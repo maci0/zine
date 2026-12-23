@@ -13,6 +13,8 @@ const kernel32_path = @import("path.zig");
 const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
 const kernel32_error = @import("error.zig");
+const fail = kernel32_error.fail;
+const invalid = kernel32_error.failOnes;
 const log = @import("../../log.zig");
 
 const ERROR_WRITE_FAULT = 29;
@@ -30,6 +32,14 @@ const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_PATH_NOT_FOUND = 3;
 const ERROR_ACCESS_DENIED = 5;
 const ERROR_FILE_EXISTS = 80;
+const ERROR_NOT_ENOUGH_MEMORY = 8;
+const MAX_PATH = 260;
+const ERROR_HANDLE_EOF = 38;
+const ERROR_NOT_SUPPORTED = 50;
+const ERROR_BROKEN_PIPE = 109;
+const ERROR_BUFFER_OVERFLOW = 111;
+const ERROR_CALL_NOT_IMPLEMENTED = 120;
+const ERROR_FILE_INVALID = 1006;
 /// ERROR_ALREADY_EXISTS: a named CreateFileMapping that opens the existing
 /// mapping reports it here.
 const ERROR_ALREADY_EXISTS = 183;
@@ -60,35 +70,29 @@ fn narrowFindDataToWide(nfd_bytes: []const u8, out: [*]u8) void {
     @memcpy(out[44..][0..@sizeOf(@TypeOf(names))], std.mem.asBytes(&names));
 }
 
+const ansiArg = kernel32_path.ansiArg;
+const wideArg = kernel32_path.wideArg;
+
 // KERNEL32.dll file I/O functions.
 /// Retrieves file system attributes for a specified file or directory.
 /// Implementation status: Partially implemented (supports basic attributes and directory detection)
 pub fn GetFileAttributesA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) u32 {
-    if (lpFileName_ptr == 0) return invalidName(w32.INVALID_FILE_ATTRIBUTES);
-    return fileAttributes(trace.c_span(lpFileName_ptr));
+    return fileAttributes(ansiArg(lpFileName_ptr));
 }
 
-/// The file attributes of the NUL-terminated guest path `filename`.
-fn fileAttributes(filename: []const u8) u32 {
-    if (trace.enable_tracing) trace.print("KERNEL32: GetFileAttributesA('{s}')\n", .{filename});
+fn fileAttributes(file_name: ?[]const u8) u32 {
+    const filename = file_name orelse return invalid(ERROR_INVALID_PARAMETER);
+    if (trace.enable_tracing) trace.print("KERNEL32: GetFileAttributes('{s}')\n", .{filename});
 
-    // posix_fs.stat takes the guest spelling: it translates and resolves it.
-    if (posix_fs.stat(@ptrCast(filename.ptr))) |stat_buf| return fileAttributesForKind(stat_buf.kind);
+    if (host_io.stat(filename)) |stat_buf| return fileAttributesForKind(stat_buf.kind);
 
     var host_buf: [1024]u8 = undefined;
-    kernel32_error.SetLastError(openErrorCode(host_buf[0..path_utils.toHostPath(filename, &host_buf)]));
-    return w32.INVALID_FILE_ATTRIBUTES;
-}
-
-/// Fails a call whose file name is NULL.
-fn invalidName(failure: anytype) @TypeOf(failure) {
-    kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
-    return failure;
+    return invalid(openErrorCode(host_buf[0..path_utils.toHostPath(filename, &host_buf)]));
 }
 
 /// Why `host_path` could not be used: access denied when it is there, file not
 /// found when only its last component is missing, else path not found.
-fn openErrorCode(host_path: []const u8) u32 {
+pub fn openErrorCode(host_path: []const u8) u32 {
     var ci_buf: [1024]u8 = undefined;
     if (host_path.len == 0) return ERROR_PATH_NOT_FOUND;
     if (fileExistsPosix(host_path) or path_utils.tryCaseInsensitiveResolve(host_path, &ci_buf) != null) return ERROR_ACCESS_DENIED;
@@ -136,31 +140,32 @@ pub fn inheritableFiles(out: *[max_inheritable]std.Io.File) []const std.Io.File 
 }
 
 /// Retrieves the size of the specified file.
-/// Implementation status: Partially implemented
+/// Implementation status: Fully implemented
 pub fn GetFileSize(hFile: usize, lpFileSizeHigh: usize) callconv(w32cc.WINAPI) u32 {
     const fd = handleToFd(hFile);
     if (trace.enable_tracing) trace.print("KERNEL32: GetFileSize(hFile={d})\n", .{fd});
-
-    const file = host_io.fileFromFd(fd);
-    if (host_io.statFile(file)) |stat| {
-        if (lpFileSizeHigh != 0) {
-            const high = @as(*align(1) u32, @ptrFromInt(trace.addr(lpFileSizeHigh)));
-            high.* = @intCast(stat.size >> 32);
-        }
-        if (trace.enable_tracing) trace.print("KERNEL32: GetFileSize -> {d}\n", .{stat.size});
-        return @as(u32, @intCast(stat.size & 0xFFFFFFFF));
-    }
-    if (trace.enable_tracing) trace.print("KERNEL32: GetFileSize -> FAILED\n", .{});
-    return w32.INVALID_FILE_SIZE;
+    const stat = host_io.statFile(host_io.fileFromFd(fd)) orelse return invalid(ERROR_INVALID_HANDLE);
+    if (lpFileSizeHigh != 0) @as(*align(1) u32, @ptrFromInt(trace.addr(lpFileSizeHigh))).* = @intCast(stat.size >> 32);
+    const low: u32 = @truncate(stat.size);
+    // A size with this low half reads as a failure unless the last error says
+    // otherwise.
+    if (low == w32.INVALID_FILE_SIZE) kernel32_error.SetLastError(0);
+    return low;
 }
 
 /// Retrieves the type of the specified file.
-/// Implementation status: Partially implemented
+/// Implementation status: Partially implemented (the standard streams are
+/// always character devices)
 pub fn GetFileType(hFile: usize) callconv(w32cc.WINAPI) u32 {
     const fd = handleToFd(hFile);
     if (trace.enable_tracing) trace.print("KERNEL32: GetFileType(hFile={d})\n", .{fd});
     if (fd == 0 or fd == 1 or fd == 2) return w32.FILE_TYPE_CHAR;
-    return w32.FILE_TYPE_DISK;
+    const stat = host_io.statFile(host_io.fileFromFd(fd)) orelse return fail(ERROR_INVALID_HANDLE);
+    return switch (stat.kind) {
+        .character_device => w32.FILE_TYPE_CHAR,
+        .named_pipe, .unix_domain_socket => 3, // FILE_TYPE_PIPE
+        else => w32.FILE_TYPE_DISK,
+    };
 }
 
 /// File attributes for one host entry, in the Win32 model: a directory
@@ -240,231 +245,197 @@ test "a file index keeps all 64 bits of the inode" {
 pub fn GetFileInformationByHandle(hFile: usize, file_info: *w32.BY_HANDLE_FILE_INFORMATION) callconv(w32cc.WINAPI) i32 {
     const fd = handleToFd(hFile);
     if (trace.enable_tracing) trace.print("KERNEL32: GetFileInformationByHandle(hFile={d})\n", .{fd});
-
-    {
-        const file = host_io.fileFromFd(fd);
-        if (host_io.statFile(file)) |stat| {
-            file_info.* = .{};
-            file_info.dwFileAttributes = fileAttributesForKind(stat.kind);
-            file_info.nFileSizeHigh = @intCast(stat.size >> 32);
-            file_info.nFileSizeLow = @intCast(stat.size & 0xFFFFFFFF);
-            file_info.nNumberOfLinks = 1;
-            setFileIndex(file_info, stat.inode);
-            file_info.ftCreationTime = fileTimeFromNs(stat.ctime.nanoseconds);
-            if (stat.atime) |atime| file_info.ftLastAccessTime = fileTimeFromNs(atime.nanoseconds);
-            file_info.ftLastWriteTime = fileTimeFromNs(stat.mtime.nanoseconds);
-
-            return 1;
-        }
-    }
-    kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
-    return 0;
+    const stat = host_io.statFile(host_io.fileFromFd(fd)) orelse return fail(ERROR_INVALID_HANDLE);
+    file_info.* = .{
+        .dwFileAttributes = fileAttributesForKind(stat.kind),
+        .nFileSizeHigh = @intCast(stat.size >> 32),
+        .nFileSizeLow = @truncate(stat.size),
+        .nNumberOfLinks = 1,
+        .ftCreationTime = fileTimeFromNs(stat.ctime.nanoseconds),
+        .ftLastWriteTime = fileTimeFromNs(stat.mtime.nanoseconds),
+    };
+    if (stat.atime) |atime| file_info.ftLastAccessTime = fileTimeFromNs(atime.nanoseconds);
+    setFileIndex(file_info, stat.inode);
+    return 1;
 }
 
 /// Creates or opens a file or I/O device.
-/// Implementation status: Partially implemented (supports basic file creation and opening)
+/// Implementation status: Partially implemented (ignores sharing modes and most flags)
 pub fn CreateFileA(lpFileName_ptr: usize, dwDesiredAccess: u32, dwShareMode: u32, lpSecurityAttributes: usize, dwCreationDisposition: u32, dwFlagsAndAttributes: u32, hTemplateFile: usize) callconv(w32cc.WINAPI) usize {
     _ = dwShareMode;
-    _ = dwFlagsAndAttributes;
     _ = hTemplateFile;
-    if (lpFileName_ptr == 0) return invalidName(w32.INVALID_HANDLE_VALUE);
-    return createFile(trace.c_span(lpFileName_ptr), dwDesiredAccess, lpSecurityAttributes, dwCreationDisposition);
+    return createFile(ansiArg(lpFileName_ptr), dwDesiredAccess, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes);
 }
 
-fn createFile(name: []const u8, dwDesiredAccess: u32, lpSecurityAttributes: usize, dwCreationDisposition: u32) usize {
-    const handle = openHandle(name, dwDesiredAccess, dwCreationDisposition);
+fn createFile(name: ?[]const u8, dwDesiredAccess: u32, lpSecurityAttributes: usize, dwCreationDisposition: u32, flags: u32) usize {
+    const handle = openHandle(name orelse return invalid(ERROR_INVALID_PARAMETER), dwDesiredAccess, dwCreationDisposition, flags);
     setInheritable(handle, wantsInheritance(lpSecurityAttributes));
     return handle;
 }
 
-fn openHandle(name: []const u8, dwDesiredAccess: u32, dwCreationDisposition: u32) usize {
-    var fixed_path: [1024]u8 = undefined;
-    // toHostPath (not win32ToPosix): resolves ".." inside the drive_c anchor
-    // so a guest cannot escape the virtual drive via C:\..\..\ paths.
-    const len = path_utils.toHostPath(name, &fixed_path);
-    if (len == 0) {
-        kernel32_error.SetLastError(ERROR_PATH_NOT_FOUND);
-        return w32.INVALID_HANDLE_VALUE;
-    }
-    const fixed_slice = fixed_path[0..len];
-    fixed_path[len] = 0;
-
-    if (trace.enable_tracing) trace.print("KERNEL32: CreateFileA('{s}', disp={d})\n", .{ fixed_slice, dwCreationDisposition });
+fn openHandle(name: []const u8, dwDesiredAccess: u32, dwCreationDisposition: u32, dwFlagsAndAttributes: u32) usize {
+    if (trace.enable_tracing) trace.print("KERNEL32: CreateFile('{s}', disp={d})\n", .{ name, dwCreationDisposition });
 
     // Device paths (\\.\DeviceName) — return fake handles for known devices
-    if (name.len > 4 and name[0] == '\\' and name[1] == '\\' and name[2] == '.' and name[3] == '\\') {
-        if (trace.enable_tracing) trace.print("KERNEL32: CreateFileA device: '{s}'\n", .{name[4..]});
-        // cpuidsdk driver device — return a fake handle
-        if (std.ascii.eqlIgnoreCase(name[4..], "CpuidSDK") or
-            std.ascii.eqlIgnoreCase(name[4..], "cpuz135"))
-        {
-            if (trace.enable_tracing) trace.print("KERNEL32: CreateFileA -> fake device handle 0xFE000100\n", .{});
-            return 0xFE000100; // Fake device handle
-        }
-        kernel32_error.SetLastError(ERROR_FILE_NOT_FOUND);
-        return w32.INVALID_HANDLE_VALUE;
+    if (std.mem.cutPrefix(u8, name, "\\\\.\\")) |device| {
+        if (!std.ascii.eqlIgnoreCase(device, "CpuidSDK") and !std.ascii.eqlIgnoreCase(device, "cpuz135")) return invalid(ERROR_FILE_NOT_FOUND);
+        if (trace.enable_tracing) trace.print("KERNEL32: CreateFile -> fake device handle 0xFE000100\n", .{});
+        return 0xFE000100;
     }
 
-    // 1=CREATE_NEW, 2=CREATE_ALWAYS, 3=OPEN_EXISTING, 4=OPEN_ALWAYS, 5=TRUNCATE_EXISTING
-    const O_CREAT = posix_fs.O_CREAT;
-    const O_RDWR = posix_fs.O_RDWR;
-    const O_TRUNC = posix_fs.O_TRUNC;
+    var path: [1024]u8 = undefined;
+    // toHostPath (not win32ToPosix): resolves ".." inside the drive_c anchor
+    // so a guest cannot escape the virtual drive via C:\..\..\ paths.
+    const len = path_utils.toHostPath(name, &path);
+    if (len == 0 or len == path.len) return invalid(ERROR_PATH_NOT_FOUND);
+    path[len] = 0;
 
-    if (dwCreationDisposition == w32.CREATE_NEW or dwCreationDisposition == w32.CREATE_ALWAYS or dwCreationDisposition == w32.OPEN_ALWAYS or dwCreationDisposition == w32.TRUNCATE_EXISTING) {
-        var flags: u32 = O_RDWR;
-        // CREATE_NEW is the guest's create-only-if-absent guard (O_EXCL):
-        // a rerun must fail with ERROR_FILE_EXISTS instead of reopening the
-        // first run's file for a second writer. TRUNCATE_EXISTING never
-        // creates: O_TRUNC without O_CREAT below.
-        if (dwCreationDisposition != w32.TRUNCATE_EXISTING) flags |= O_CREAT;
-        if (dwCreationDisposition == w32.CREATE_NEW) flags |= posix_fs.O_EXCL;
-        if (dwCreationDisposition == w32.CREATE_ALWAYS or dwCreationDisposition == w32.TRUNCATE_EXISTING) flags |= O_TRUNC;
-
-        var rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), flags, 0o666);
-        if (rc < 0) {
-            // posix_fs.open already refused an existing case variant; the
-            // folded retry below must not create the folded spelling of a
-            // file that exists under another spelling.
-            var ci_buf: [1024]u8 = undefined;
-            if (dwCreationDisposition == w32.CREATE_NEW and path_utils.tryCaseInsensitiveResolve(fixed_slice, &ci_buf) != null) {
-                kernel32_error.SetLastError(ERROR_FILE_EXISTS);
-                return w32.INVALID_HANDLE_VALUE;
-            }
-            fixed_path[path_utils.foldFilenameInPlace(&fixed_path, len)] = 0;
-            rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), flags, 0o666);
-        }
-        if (rc >= 0) return @as(usize, @intCast(rc));
-
-        // Name the refusal: CREATE_NEW over an existing file is
-        // ERROR_FILE_EXISTS, TRUNCATE_EXISTING of a missing one is
-        // ERROR_FILE_NOT_FOUND, anything else keeps the open's own failure.
-        if (dwCreationDisposition == w32.CREATE_NEW and fileExistsPosix(fixed_path[0..len])) {
-            kernel32_error.SetLastError(ERROR_FILE_EXISTS);
-        } else {
-            const code = openErrorCode(fixed_path[0..len]);
-            // A creating open does not miss the file it was to create.
-            kernel32_error.SetLastError(if (code == ERROR_FILE_NOT_FOUND and dwCreationDisposition != w32.TRUNCATE_EXISTING) ERROR_ACCESS_DENIED else code);
-        }
-        if (trace.enable_tracing) trace.print("  -> createFile failed\n", .{});
-    } else {
-        // posix_fs.open already tries exact, lowercased, and case-insensitive
-        // directory resolution, so avoid redundant retries here. Honor
-        // dwDesiredAccess: read-only opens go straight to O_RDONLY instead of
-        // probing O_RDWR first.
-        const GENERIC_ALL: u32 = 0x1000_0000;
-        const FILE_WRITE_DATA: u32 = 0x0002;
-        const FILE_APPEND_DATA: u32 = 0x0004;
-        const wants_write = (dwDesiredAccess & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA)) != 0;
-
-        if (wants_write) {
-            const rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), O_RDWR, 0);
-            if (rc >= 0) return @as(usize, @intCast(rc));
-        }
-        const rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), 0, 0);
-        if (rc >= 0) return @as(usize, @intCast(rc));
-
-        kernel32_error.SetLastError(openErrorCode(fixed_slice));
-        if (trace.enable_tracing) trace.print("  -> openFile failed\n", .{});
+    const GENERIC_ALL = 0x1000_0000;
+    const FILE_WRITE_DATA = 0x0002;
+    const FILE_APPEND_DATA = 0x0004;
+    const FILE_FLAG_BACKUP_SEMANTICS = 0x0200_0000;
+    const flags: u32 = switch (dwCreationDisposition) {
+        // The guest's create-only-if-absent guard: a rerun must fail with
+        // ERROR_FILE_EXISTS instead of reopening the first run's file for a
+        // second writer.
+        w32.CREATE_NEW => posix_fs.O_RDWR | posix_fs.O_CREAT | posix_fs.O_EXCL,
+        w32.CREATE_ALWAYS => posix_fs.O_RDWR | posix_fs.O_CREAT | posix_fs.O_TRUNC,
+        w32.OPEN_ALWAYS => posix_fs.O_RDWR | posix_fs.O_CREAT,
+        w32.TRUNCATE_EXISTING => posix_fs.O_RDWR | posix_fs.O_TRUNC,
+        w32.OPEN_EXISTING => if (dwDesiredAccess & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA) != 0) posix_fs.O_RDWR else 0,
+        else => return invalid(ERROR_INVALID_PARAMETER),
+    };
+    const creates = flags & posix_fs.O_CREAT != 0;
+    const existed = creates and host_io.stat(name) != null;
+    const fd = posix_fs.open(path[0..len :0], flags, 0o666);
+    if (fd < 0) {
+        const code = openErrorCode(path[0..len]);
+        return invalid(if (existed and dwCreationDisposition == w32.CREATE_NEW)
+            ERROR_FILE_EXISTS
+        else if (creates and code == ERROR_FILE_NOT_FOUND)
+            ERROR_ACCESS_DENIED // A creating open does not miss the file it was to create.
+        else
+            code);
     }
-    return w32.INVALID_HANDLE_VALUE;
+    if (creates) {
+        kernel32_error.SetLastError(if (existed) ERROR_ALREADY_EXISTS else 0);
+    } else if (dwFlagsAndAttributes & FILE_FLAG_BACKUP_SEMANTICS == 0) {
+        const file = host_io.fileFromFd(fd);
+        if (host_io.statFile(file)) |stat| if (stat.kind == .directory) {
+            host_io.closeFile(file);
+            return invalid(ERROR_ACCESS_DENIED);
+        };
+    }
+    return @intCast(fd);
 }
 
 const MAX_MAPPINGS = 64;
-var mapping_fds: [MAX_MAPPINGS]i32 = @as([MAX_MAPPINGS]i32, @splat(-1));
+const MAPPING_HANDLE_BASE = 0x40000000;
+/// The `fd` of a mapping without a file.
+const PAGEFILE = -2;
 
-/// Names of live file mappings, parallel to `mapping_fds`: the name a
-/// CreateFileMappingA registered for each slot, or an empty name for an
-/// unnamed/past-capacity mapping. A repeat create of a live name returns
-/// the existing handle (and reports ERROR_ALREADY_EXISTS) instead of a
-/// second slot, so revisiting the same shared file cannot fork the file
-/// into two mappings a guest then writes through inconsistently.
-var mapping_names: [MAX_MAPPINGS][256]u8 = undefined;
-var mapping_name_lens: [MAX_MAPPINGS]usize = @splat(0);
-/// Open handles per slot. Named creates hand out the same handle value
-/// for every open, so the slot (and its name) lives until the last close.
-var mapping_refs: [MAX_MAPPINGS]u32 = @splat(0);
-/// Serializes the mapping slot table, view table, and native-map table:
-/// guest threads create/map/close concurrently, and unlocked scans could
-/// claim one slot twice or tear a view entry mid-register.
+const Mapping = struct {
+    /// Open handles. Named creates hand out the same handle value for every
+    /// open, so the slot (and its name) lives until the last close.
+    refs: u32 = 0,
+    fd: i32 = 0,
+    /// The guest closed the file before this mapping, which then closes it.
+    owns_fd: bool = false,
+    /// Empty for an unnamed mapping. A repeat create of a live name returns
+    /// the existing handle (and reports ERROR_ALREADY_EXISTS) instead of a
+    /// second slot, so revisiting the same shared file cannot fork the file
+    /// into two mappings a guest then writes through inconsistently.
+    name_buf: [256]u8 = @splat(0),
+    name_len: usize = 0,
+};
+var mappings: [MAX_MAPPINGS]Mapping = @splat(.{});
+
+/// A view that UnmapViewOfFile gives back: host pages, which leak address
+/// space until process exit otherwise, or on WASM a copy in guest memory.
+const MappedView = struct {
+    /// Null for a free slot.
+    addr: usize = 0,
+    size: usize = 0,
+    /// The file a writable copy goes back to, else -1. Without this, LINK.EXE
+    /// produced an all-zeros output: it writes the image into the mapped view
+    /// and relies on unmap to flush.
+    fd: i32 = -1,
+    offset: u64 = 0,
+    /// As in `Mapping`.
+    owns_fd: bool = false,
+};
+var views: [64]MappedView = @splat(.{});
+
+/// Serializes `mappings` and `views`: guest threads create/map/close
+/// concurrently, and unlocked scans could claim one slot twice or tear a view
+/// entry mid-register.
 var mapping_mutex: runtime.Mutex = .{};
 
-fn findMappingByNameLocked(name: []const u8) ?usize {
+/// Leaves closing `fd` to a mapping or view that still uses it, if any.
+fn handDownFdLocked(fd: i32) bool {
+    for (&mappings) |*mapping| if (mapping.refs != 0 and mapping.fd == fd) {
+        mapping.owns_fd = true;
+        return true;
+    };
+    for (&views) |*view| if (view.addr != 0 and view.fd == fd) {
+        view.owns_fd = true;
+        return true;
+    };
+    return false;
+}
+
+fn findMappingLocked(name: []const u8) ?usize {
     if (name.len == 0) return null;
-    // stored may hold a truncated name (see alloc_mapping); a
-    // truncated entry only matches the same truncated repeat.
+    // A name cut by addMappingLocked only matches the same cut repeat.
     const wanted = text_utils.truncateUtf8(name, 255);
-    for (&mapping_names, mapping_name_lens, 0..MAX_MAPPINGS) |*stored, len, i| {
-        if (mapping_fds[i] == -1 or len == 0) continue;
-        const stored_len = @min(len, stored.len);
-        if (stored_len == wanted.len and text_utils.eqlIgnoreCaseName(stored[0..stored_len], wanted)) {
-            return 0x40000000 | @as(usize, @intCast(i));
-        }
+    return for (&mappings, 0..) |*mapping, i| {
+        if (mapping.refs != 0 and mapping.name_len == wanted.len and text_utils.eqlIgnoreCaseName(mapping.name_buf[0..mapping.name_len], wanted)) break i;
+    } else null;
+}
+
+/// Opens the live mapping called `name`, adding a reference to its slot.
+fn openMappingLocked(name: []const u8) ?usize {
+    const i = findMappingLocked(name) orelse return null;
+    mappings[i].refs += 1;
+    return MAPPING_HANDLE_BASE + i;
+}
+
+/// Takes a slot for `fd`. Null when every slot is taken.
+fn addMappingLocked(fd: i32, name: []const u8) ?usize {
+    for (&mappings, 0..) |*mapping, i| {
+        if (mapping.refs != 0) continue;
+        const stored = text_utils.truncateUtf8(name, 255);
+        mapping.refs = 1;
+        mapping.fd = fd;
+        mapping.owns_fd = false;
+        @memcpy(mapping.name_buf[0..stored.len], stored);
+        mapping.name_len = stored.len;
+        return MAPPING_HANDLE_BASE + i;
     }
     return null;
 }
 
-/// Opens the live mapping called `name`, adding a reference to its slot.
-fn openMappingByNameLocked(name: []const u8) ?usize {
-    const existing = findMappingByNameLocked(name) orelse return null;
-    mapping_refs[existing & 0xFFFF] += 1;
-    return existing;
-}
-
-/// Takes a slot for `fd`, or opens the live mapping `name` already names.
-/// An empty name is an unnamed mapping. Null when every slot is taken.
-fn alloc_mapping(fd: i32, name: []const u8) ?usize {
+fn addView(new: MappedView) bool {
     mapping_mutex.lock();
     defer mapping_mutex.unlock();
-    if (openMappingByNameLocked(name)) |existing| return existing;
-    const idx = std.mem.findScalar(i32, &mapping_fds, -1) orelse return null;
-    mapping_fds[idx] = fd;
-    mapping_refs[idx] = 1;
-    const stored = text_utils.truncateUtf8(name, 255);
-    @memcpy(mapping_names[idx][0..stored.len], stored);
-    mapping_name_lens[idx] = stored.len;
-    return 0x40000000 | idx;
-}
-
-// Track mapped views created in guest memory (WASM) so UnmapViewOfFile can
-// write the guest's modifications back to the file. Without this, LINK.EXE
-// produced an all-zeros output: it writes the image into the mapped view and
-// relies on unmap to flush.
-const MAX_VIEWS = 64;
-const MappedView = struct { fd: i32 = -1, addr: usize = 0, size: usize = 0, offset: u64 = 0, writable: bool = false };
-var views: [MAX_VIEWS]MappedView = @splat(.{});
-
-// Native hosts mmap real address ranges; UnmapViewOfFile must munmap them or
-// every mapping leaks address space until process exit.
-const MAX_NATIVE_MAPS = 64;
-var native_map_addrs: [MAX_NATIVE_MAPS]usize = @as([MAX_NATIVE_MAPS]usize, @splat(0));
-var native_map_sizes: [MAX_NATIVE_MAPS]usize = @as([MAX_NATIVE_MAPS]usize, @splat(0));
-
-fn registerNativeMap(addr: usize, size: usize) bool {
-    mapping_mutex.lock();
-    defer mapping_mutex.unlock();
-    const page_rounded = (size + 0xFFF) & ~@as(usize, 0xFFF);
-    for (&native_map_addrs, &native_map_sizes) |*a, *s| {
-        if (a.* == 0) {
-            a.* = addr;
-            s.* = page_rounded;
-            return true;
-        }
+    for (&views) |*view| {
+        if (view.addr != 0) continue;
+        view.* = new;
+        return true;
     }
     return false;
 }
 
-fn unregisterNativeMap(addr: usize) void {
+fn takeView(addr: usize) ?MappedView {
+    if (addr == 0) return null;
     mapping_mutex.lock();
     defer mapping_mutex.unlock();
-    if (addr == 0) return; // 0 marks a free slot, it is never a mapping
-    for (&native_map_addrs, &native_map_sizes) |*a, *s| {
-        if (a.* == addr) {
-            platform.munmap(@as([*]align(4096) u8, @ptrFromInt(a.*))[0..s.*]);
-            a.* = 0;
-            s.* = 0;
-            return;
-        }
+    for (&views) |*view| {
+        if (view.addr != addr) continue;
+        defer view.* = .{};
+        return view.*;
     }
+    return null;
 }
 
 /// Creates or opens a named or unnamed file mapping object for a specified file.
@@ -472,161 +443,114 @@ fn unregisterNativeMap(addr: usize) void {
 pub fn CreateFileMappingA(hFile: usize, lpFileMappingAttributes: usize, flProtect: u32, dwMaximumSizeHigh: u32, dwMaximumSizeLow: u32, lpName_ptr: usize) callconv(w32cc.WINAPI) usize {
     _ = lpFileMappingAttributes;
     _ = flProtect;
-    return createFileMapping(hFile, @as(u64, dwMaximumSizeHigh) << 32 | dwMaximumSizeLow, if (lpName_ptr != 0) trace.c_span(lpName_ptr) else "");
+    return createFileMapping(hFile, @as(u64, dwMaximumSizeHigh) << 32 | dwMaximumSizeLow, trace.c_span(lpName_ptr));
 }
 
 fn createFileMapping(hFile: usize, max_size: u64, name: []const u8) usize {
     const fd = handleToFd(hFile);
-    if (trace.enable_tracing) trace.print("KERNEL32: CreateFileMappingA(hFile={d}, max_size={d}, name='{s}')\n", .{ fd, max_size, name });
+    if (trace.enable_tracing) trace.print("KERNEL32: CreateFileMapping(hFile={d}, max_size={d}, name='{s}')\n", .{ fd, max_size, name });
 
+    mapping_mutex.lock();
+    defer mapping_mutex.unlock();
     // A repeat create of a live name opens the existing mapping: hand back
     // its handle, report ERROR_ALREADY_EXISTS, and never extend the file
     // again (a retry with a larger size must not grow it —
     // the first create owns the size).
-    {
-        mapping_mutex.lock();
-        defer mapping_mutex.unlock();
-        if (openMappingByNameLocked(name)) |existing| {
-            kernel32_error.SetLastError(ERROR_ALREADY_EXISTS);
-            return existing;
-        }
+    if (openMappingLocked(name)) |existing| {
+        kernel32_error.SetLastError(ERROR_ALREADY_EXISTS);
+        return existing;
     }
 
-    // INVALID_HANDLE_VALUE (pagefile-backed) mappings have no file to
-    // extend, but still take a slot: a named repeat must find them.
-    if (hFile == 0xFFFFFFFF) return alloc_mapping(-2, name) orelse 0;
-    if (max_size > 0) {
+    // A pagefile-backed mapping has no file to extend, but still takes a slot:
+    // a named repeat must find it.
+    if (hFile != w32.INVALID_HANDLE_VALUE) {
         const file = host_io.fileFromFd(fd);
-        if (host_io.statFile(file)) |stat| {
-            if (stat.size < max_size) {
-                if (trace.enable_tracing) trace.print("KERNEL32: extending file to {d}\n", .{max_size});
-                // A mapping of a file that was never extended faults past
-                // the current size; handing back a handle anyway makes
-                // the guest's later MapViewOfFile fail far from the cause.
-                // Fail here, where the extend is known to have failed.
-                host_io.setLength(file, max_size) catch |err| {
-                    log.err("CreateFileMappingA(hFile={d}, max_size={d}): extending the file failed: {t}", .{ fd, max_size, err });
-                    kernel32_error.SetLastError(ERROR_WRITE_FAULT);
-                    return 0;
-                };
-            }
-        }
+        const stat = host_io.statFile(file) orelse return fail(ERROR_INVALID_HANDLE);
+        if (stat.size == 0 and max_size == 0) return fail(ERROR_FILE_INVALID);
+        // A mapping of a file that was never extended faults past the current
+        // size; handing back a handle anyway makes the guest's later
+        // MapViewOfFile fail far from the cause. Fail here, where the extend
+        // is known to have failed.
+        if (stat.size < max_size) host_io.setLength(file, max_size) catch |err| {
+            log.err("CreateFileMapping(hFile={d}, max_size={d}): extending the file failed: {t}", .{ fd, max_size, err });
+            return fail(ERROR_WRITE_FAULT);
+        };
     }
-    return alloc_mapping(fd, name) orelse 0;
+    const handle = addMappingLocked(if (hFile == w32.INVALID_HANDLE_VALUE) PAGEFILE else fd, name) orelse return fail(ERROR_NOT_ENOUGH_MEMORY);
+    // Guests take ERROR_ALREADY_EXISTS from an earlier call for this one's.
+    kernel32_error.SetLastError(0);
+    return handle;
 }
 
 /// Maps a view of a file mapping into the address space of a calling process.
-/// Implementation status: Partially implemented
+/// Implementation status: Partially implemented (only views of files)
 pub fn MapViewOfFileEx(hFileMappingObject: usize, dwDesiredAccess: u32, dwFileOffsetHigh: u32, dwFileOffsetLow: u32, dwNumberOfBytesToMap: usize, lpBaseAddress: usize) callconv(w32cc.WINAPI) usize {
-    if ((hFileMappingObject & 0xFFFF0000) == 0x40000000) {
-        const idx = hFileMappingObject & 0xFFFF;
+    const fd = fd: {
         mapping_mutex.lock();
-        const slot_fd: i32 = if (idx < MAX_MAPPINGS) mapping_fds[idx] else -1;
-        mapping_mutex.unlock();
-        if (slot_fd != -1) {
-            const fd = slot_fd;
-            if (trace.enable_tracing) trace.print("KERNEL32: MapViewOfFileEx(mapping={x}, fd={d}, offsetHigh={d}, offsetLow={d}, bytes={d}, base={x})\n", .{ hFileMappingObject, fd, dwFileOffsetHigh, dwFileOffsetLow, dwNumberOfBytesToMap, lpBaseAddress });
+        defer mapping_mutex.unlock();
+        const i = hFileMappingObject -% MAPPING_HANDLE_BASE;
+        if (i >= MAX_MAPPINGS or mappings[i].refs == 0) return fail(ERROR_INVALID_HANDLE);
+        break :fd mappings[i].fd;
+    };
+    const offset = @as(u64, dwFileOffsetHigh) << 32 | dwFileOffsetLow;
+    if (trace.enable_tracing) trace.print("KERNEL32: MapViewOfFileEx(mapping={x}, fd={d}, offset={d}, bytes={d}, base={x})\n", .{ hFileMappingObject, fd, offset, dwNumberOfBytesToMap, lpBaseAddress });
+    if (fd == PAGEFILE) return fail(ERROR_NOT_SUPPORTED);
 
-            const file = host_io.fileFromFd(fd);
-            const stat = host_io.statFile(file) orelse return 0;
+    const file = host_io.fileFromFd(fd);
+    const stat = host_io.statFile(file) orelse return fail(ERROR_INVALID_HANDLE);
+    const map_size = if (dwNumberOfBytesToMap > 0) dwNumberOfBytesToMap else std.math.cast(usize, stat.size -| offset) orelse return fail(ERROR_NOT_ENOUGH_MEMORY);
+    if (map_size == 0) return fail(ERROR_INVALID_PARAMETER);
+    // FILE_MAP_WRITE, which FILE_MAP_ALL_ACCESS includes.
+    const is_write = dwDesiredAccess & 2 != 0;
 
-            if (stat.size > 0 or dwNumberOfBytesToMap > 0) {
-                const offset = (@as(u64, dwFileOffsetHigh) << 32) | @as(u64, dwFileOffsetLow);
-                const map_size = if (dwNumberOfBytesToMap > 0) dwNumberOfBytesToMap else @as(usize, @intCast(stat.size));
-
-                // FILE_MAP_WRITE is 2, FILE_MAP_ALL_ACCESS includes 2
-                const is_write = (dwDesiredAccess & 2) != 0 or dwDesiredAccess == 0xF001F;
-
-                // On WASM the guest x86 interpreter can only read the combined
-                // buffer (guest memory). Mapping into the WASI heap would hand
-                // the guest a host pointer it cannot dereference — LINK.EXE
-                // read 0xCC-fill from the combined buffer and passed it to
-                // printf, trapping in vsnprintf. Allocate the view in guest
-                // memory and copy the file content in.
-                if (kernel32_mem.guest_memory()) |gmem| {
-                    const guest_size: u32 = @intCast(@min(map_size, 0xFFFFFFFF));
-                    const va = gmem.guestAlloc(guest_size);
-                    if (va == 0) return 0;
-                    const slice = gmem.base[(va - gmem.base_addr)..][0..guest_size];
-                    // A short read means the file ends inside the view, which
-                    // Windows zero-fills. A read *error* must not be treated the
-                    // same: the view would be all zeros, and UnmapViewOfFile
-                    // writes a writable view back, overwriting the file with
-                    // those zeros. Fail the mapping instead of losing the data.
-                    const bytes_read = host_io.readPositional(file, slice, offset) catch |err| {
-                        log.err("MapViewOfFileEx: read of {d} bytes at offset {d} (fd={d}) failed: {t}; refusing to map", .{ guest_size, offset, fd, err });
-                        kernel32_error.SetLastError(ERROR_READ_FAULT);
-                        // Release the guest block taken above: a refused map
-                        // hands the guest no address to unmap later, so
-                        // keeping it would leak one guest-heap block per
-                        // failed map for the life of the process.
-                        gmem.guestFreeSized(va, guest_size);
-                        return 0;
-                    };
-                    if (bytes_read < guest_size) @memset(slice[bytes_read..], 0);
-                    // Register the view so UnmapViewOfFile can flush writes back.
-                    // An unregistered view would silently lose every write on
-                    // unmap (LINK.EXE output), so a full table fails the call.
-                    mapping_mutex.lock();
-                    const registered = for (&views) |*view| {
-                        if (view.fd != -1) continue;
-                        view.* = .{ .fd = fd, .addr = va, .size = guest_size, .offset = offset, .writable = is_write };
-                        break true;
-                    } else false;
-                    mapping_mutex.unlock();
-                    if (!registered) {
-                        // Same rule as the read-failure path above: no view
-                        // is handed out, so the guest block must go back to
-                        // the guest heap instead of leaking per failed map.
-                        // The view table is full: hand the guest range back
-                        // or every rejected map leaks it from the bump heap.
-                        gmem.guestFreeSized(va, guest_size);
-                        return 0;
-                    }
-                    if (trace.enable_tracing) trace.print("KERNEL32: MapViewOfFileEx -> {x} (guest)\n", .{va});
-                    return va;
-                }
-
-                var memory: []align(4096) u8 = undefined;
-                if (lpBaseAddress != 0) {
-                    memory = platform.mmap(@ptrFromInt(lpBaseAddress), map_size, false, fd, offset, is_write, true) catch |err| {
-                        // The guest gets NULL, so it needs a usable last
-                        // error beside the failure, not whatever the
-                        // previous call left behind.
-                        kernel32_error.SetLastError(ERROR_WRITE_FAULT);
-                        log.err("MapViewOfFileEx: fixed mmap of {d} bytes at 0x{X} (fd={d}, offset={d}) failed: {t}", .{ map_size, lpBaseAddress, fd, offset, err });
-                        if (trace.enable_tracing) trace.print("KERNEL32: MapViewOfFileEx FIXED mmap failed: {}\n", .{err});
-                        return 0;
-                    };
-                } else {
-                    const hint = kernel32_mem.get_aligned_hint(@intCast(map_size));
-                    memory = platform.mmap(@ptrFromInt(hint), map_size, false, fd, offset, is_write, false) catch |err| {
-                        kernel32_error.SetLastError(ERROR_WRITE_FAULT);
-                        log.err("MapViewOfFileEx: mmap of {d} bytes at hint 0x{X} (fd={d}, offset={d}) failed: {t}", .{ map_size, hint, fd, offset, err });
-                        if (trace.enable_tracing) trace.print("KERNEL32: MapViewOfFileEx HINT mmap failed: {}\n", .{err});
-                        return 0;
-                    };
-                }
-
-                if (trace.enable_tracing) {
-                    trace.print("KERNEL32: MapViewOfFileEx -> {x} [", .{@intFromPtr(memory.ptr)});
-                    if (stat.size >= 4) {
-                        trace.print("{x:0>2} {x:0>2} {x:0>2} {x:0>2}", .{ memory[0], memory[1], memory[2], memory[3] });
-                    }
-                    trace.print("]\n", .{});
-                }
-                // Register the mapping so UnmapViewOfFile munmaps it. A full
-                // table must not strand the address-space reservation: release
-                // it here and fail the call.
-                if (!registerNativeMap(@intFromPtr(memory.ptr), map_size)) {
-                    platform.munmap(memory);
-                    return 0;
-                }
-                return @intFromPtr(memory.ptr);
-            }
+    // On WASM the guest x86 interpreter can only read the combined
+    // buffer (guest memory). Mapping into the WASI heap would hand
+    // the guest a host pointer it cannot dereference — LINK.EXE
+    // read 0xCC-fill from the combined buffer and passed it to
+    // printf, trapping in vsnprintf. Allocate the view in guest
+    // memory and copy the file content in.
+    if (kernel32_mem.guest_memory()) |gmem| {
+        const guest_size = std.math.cast(u32, map_size) orelse return fail(ERROR_NOT_ENOUGH_MEMORY);
+        const va = gmem.guestAlloc(guest_size);
+        if (va == 0) return fail(ERROR_NOT_ENOUGH_MEMORY);
+        const slice = gmem.base[(va - gmem.base_addr)..][0..guest_size];
+        // A short read means the file ends inside the view, which
+        // Windows zero-fills. A read *error* must not be treated the
+        // same: the view would be all zeros, and UnmapViewOfFile
+        // writes a writable view back, overwriting the file with
+        // those zeros. Fail the mapping instead of losing the data.
+        const bytes_read = host_io.readPositional(file, slice, offset) catch |err| {
+            log.err("MapViewOfFileEx: read of {d} bytes at offset {d} (fd={d}) failed: {t}; refusing to map", .{ guest_size, offset, fd, err });
+            // A refused map hands the guest no address to unmap later, so
+            // keeping the block would leak one per failed map for the life of
+            // the process.
+            gmem.guestFreeSized(va, guest_size);
+            return fail(ERROR_READ_FAULT);
+        };
+        @memset(slice[bytes_read..], 0);
+        // An unregistered view would silently lose every write on unmap
+        // (LINK.EXE output), so a full table fails the call.
+        if (!addView(.{ .fd = if (is_write) fd else -1, .addr = va, .size = guest_size, .offset = offset })) {
+            gmem.guestFreeSized(va, guest_size);
+            return fail(ERROR_NOT_ENOUGH_MEMORY);
         }
+        if (trace.enable_tracing) trace.print("KERNEL32: MapViewOfFileEx -> {x} (guest)\n", .{va});
+        return va;
     }
-    return 0;
+
+    const address = if (lpBaseAddress != 0) lpBaseAddress else kernel32_mem.get_aligned_hint(@intCast(map_size));
+    const memory = platform.mmap(@ptrFromInt(address), map_size, false, fd, offset, is_write, lpBaseAddress != 0) catch |err| {
+        log.err("MapViewOfFileEx: mmap of {d} bytes at 0x{X} (fd={d}, offset={d}) failed: {t}", .{ map_size, address, fd, offset, err });
+        const any: anyerror = err;
+        return fail(if (any == error.AccessDenied or any == error.PermissionDenied) ERROR_ACCESS_DENIED else ERROR_NOT_ENOUGH_MEMORY);
+    };
+    const view = @intFromPtr(memory.ptr);
+    if (trace.enable_tracing) trace.print("KERNEL32: MapViewOfFileEx -> {x}\n", .{view});
+    // A full table must not strand the address-space reservation, nor may a
+    // view be anywhere but where the guest has to have it.
+    const code: u32 = if (lpBaseAddress != 0 and view != lpBaseAddress) ERROR_INVALID_ADDRESS else if (!addView(.{ .addr = view, .size = map_size })) ERROR_NOT_ENOUGH_MEMORY else return view;
+    platform.munmap(memory);
+    return fail(code);
 }
 
 /// DeviceIoControl — send a control code to a device driver.
@@ -651,8 +575,7 @@ pub fn DeviceIoControl(hDevice: usize, dwIoControlCode: u32, lpInBuffer: ?[*]ali
         return 1;
     }
 
-    // Generic stub: return FALSE
-    return 0;
+    return fail(1); // ERROR_INVALID_FUNCTION
 }
 
 /// Unmaps a mapped view of a file from the calling process's address space.
@@ -662,54 +585,28 @@ pub fn DeviceIoControl(hDevice: usize, dwIoControlCode: u32, lpInBuffer: ?[*]ali
 /// Implementation status: Partially implemented
 pub fn UnmapViewOfFile(lpBaseAddress: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: UnmapViewOfFile({x})\n", .{lpBaseAddress});
-    // Native host: release the real mapping.
-    unregisterNativeMap(lpBaseAddress);
-    // Claim the view entry under the lock, then write back unlocked:
-    // the file write must not hold the mapping lock.
-    var claimed: ?MappedView = null;
-    mapping_mutex.lock();
-    for (&views) |*view| {
-        if (view.fd == -1 or view.addr != lpBaseAddress) continue;
-        claimed = view.*;
-        view.* = .{};
-        break;
-    }
-    mapping_mutex.unlock();
-    if (claimed) |view| {
-        // A claimed guest view is released on every exit below, failures
-        // included: the slot is already cleared, so retrying the unmap
-        // cannot reach this block again. Deferring keeps the writeback's
-        // early returns from pinning one guest-heap block per failed unmap
-        // for the life of the process. The freed block is only reused
-        // after the writeback reads it, which the defer guarantees. This is
-        // the only free: a second one would link the block into its free
-        // list twice, and two later allocations would share it.
-        defer if (kernel32_mem.guest_memory()) |gmem| {
-            if (lpBaseAddress >= gmem.base_addr and view.size <= 0xFFFFFFFF)
-                gmem.guestFreeSized(@intCast(lpBaseAddress), @intCast(view.size));
-        };
-        if (view.writable) {
-            const gmem = kernel32_mem.guest_memory() orelse {
-                kernel32_error.SetLastError(ERROR_INVALID_ADDRESS);
-                return 0;
-            };
-            if (lpBaseAddress < gmem.base_addr) {
-                kernel32_error.SetLastError(ERROR_INVALID_ADDRESS);
-                return 0;
-            }
-            const offset = lpBaseAddress - gmem.base_addr;
-            if (offset > gmem.base.len or view.size > gmem.base.len - offset) {
-                kernel32_error.SetLastError(ERROR_INVALID_ADDRESS);
-                return 0;
-            }
-            const slice = gmem.base[offset..][0..view.size];
-            host_io.writePositional(host_io.fileFromFd(view.fd), slice, view.offset) catch |err| {
-                trace.print("KERNEL32: UnmapViewOfFile({x}) writeback failed (fd={d}, offset={d}, bytes={d}): {}\n", .{ lpBaseAddress, view.fd, view.offset, slice.len, err });
-                kernel32_error.SetLastError(ERROR_WRITE_FAULT);
-                return 0;
-            };
-        }
-    }
+    // Claimed under the lock, written back unlocked. The slot is free from here
+    // on, whatever fails below.
+    const view = takeView(lpBaseAddress) orelse return fail(ERROR_INVALID_ADDRESS);
+    const gmem = kernel32_mem.guest_memory() orelse {
+        platform.munmap(@as([*]align(4096) u8, @ptrFromInt(view.addr))[0..std.mem.alignForward(usize, view.size, 4096)]);
+        return 1;
+    };
+    // The only free: a second one would link the block into its free list
+    // twice, and two later allocations would share it.
+    defer gmem.guestFreeSized(@intCast(view.addr), @intCast(view.size));
+    if (view.fd == -1) return 1;
+    const file = host_io.fileFromFd(view.fd);
+    defer if (view.owns_fd) {
+        mapping_mutex.lock();
+        defer mapping_mutex.unlock();
+        if (!handDownFdLocked(view.fd)) host_io.closeFile(file);
+    };
+    const slice = gmem.base[view.addr - gmem.base_addr ..][0..view.size];
+    host_io.writePositional(file, slice, view.offset) catch |err| {
+        log.err("UnmapViewOfFile({x}): writing back {d} bytes at offset {d} (fd={d}) failed: {t}", .{ lpBaseAddress, slice.len, view.offset, view.fd, err });
+        return fail(ERROR_WRITE_FAULT);
+    };
     return 1;
 }
 
@@ -718,28 +615,17 @@ pub fn UnmapViewOfFile(lpBaseAddress: usize) callconv(w32cc.WINAPI) i32 {
 pub fn CloseHandle(hObject: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: CloseHandle({x})\n", .{hObject});
 
-    // File mapping handles carry the 0x40000000 marker (see alloc_mapping).
-    // Closing one frees its slot; the fd itself stays owned by the file handle
-    // the mapping was created from. A marked handle whose slot was never
-    // allocated names no object, so the close fails instead of reporting
-    // success over a slot it did not own.
-    if ((hObject & 0xFFFF0000) == 0x40000000) {
-        const idx = hObject & 0xFFFF;
+    // File mapping handles carry the 0x40000000 marker (see addMappingLocked).
+    // A marked handle whose slot was never allocated names no object, so the
+    // close fails instead of reporting success over a slot it did not own.
+    if ((hObject & 0xFFFF0000) == MAPPING_HANDLE_BASE) {
         mapping_mutex.lock();
         defer mapping_mutex.unlock();
-        if (idx >= MAX_MAPPINGS or mapping_fds[idx] == -1) {
-            kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
-            return 0;
-        }
-        // One close drops one reference: a mapping opened twice (same
-        // handle value) stays live until its last handle closes.
-        if (mapping_refs[idx] > 1) {
-            mapping_refs[idx] -= 1;
-            return 1;
-        }
-        mapping_refs[idx] = 0;
-        mapping_name_lens[idx] = 0;
-        mapping_fds[idx] = -1;
+        const i = hObject - MAPPING_HANDLE_BASE;
+        if (i >= MAX_MAPPINGS or mappings[i].refs == 0) return fail(ERROR_INVALID_HANDLE);
+        const mapping = &mappings[i];
+        mapping.refs -= 1;
+        if (mapping.refs == 0 and mapping.owns_fd and !handDownFdLocked(mapping.fd)) host_io.closeFile(host_io.fileFromFd(mapping.fd));
         return 1;
     }
 
@@ -760,22 +646,20 @@ pub fn CloseHandle(hObject: usize) callconv(w32cc.WINAPI) i32 {
     if (fd <= 2) return 1;
 
     setInheritable(hObject, false);
-    const file = host_io.fileFromFd(fd);
-    if (comptime builtin.target.os.tag == .linux) {
-        // Raw close: surface a failed close (e.g. delayed writeback) as
-        // FALSE + ERROR_WRITE_FAULT instead of silent success with data
-        // loss; the guest can retry/report. (On Linux the fd is released
-        // even on error, so a retry close would hit a recycled fd — the
-        // caller must not blind-retry; reporting is the contract.)
-        const rc = std.os.linux.close(file.handle);
-        if (@as(isize, @bitCast(rc)) < 0) {
-            kernel32_error.SetLastError(ERROR_WRITE_FAULT);
-            return 0;
-        }
-    } else {
-        host_io.closeFile(file);
+    // A mapping of the file outlives its handle.
+    {
+        mapping_mutex.lock();
+        defer mapping_mutex.unlock();
+        if (handDownFdLocked(fd)) return 1;
     }
-    return 1;
+    // Surface a failed close (e.g. delayed writeback) instead of silent
+    // success with data loss. (On Linux the fd is released even on error, so a
+    // retry close would hit a recycled fd — the caller must not blind-retry;
+    // reporting is the contract.)
+    const file = host_io.fileFromFd(fd);
+    const is_open = host_io.statFile(file) != null;
+    if (is_open and host_io.closeFileChecked(file)) return 1;
+    return fail(if (is_open) ERROR_WRITE_FAULT else ERROR_INVALID_HANDLE);
 }
 
 /// Moves the file pointer of the specified file.
@@ -811,28 +695,64 @@ fn seekFile(label: []const u8, hFile: usize, distance: i64, dwMoveMethod: u32) ?
     return null;
 }
 
-/// Reads data from the specified file or I/O device.
+const OVERLAPPED = extern struct { Internal: u32, InternalHigh: u32, Offset: u32, OffsetHigh: u32, hEvent: u32 };
+
+/// Goes to where the OVERLAPPED at guest address `address` wants the transfer.
+/// A handle without a position, such as a pipe, ignores it.
+fn startOverlapped(hFile: usize, address: usize) ?*align(1) OVERLAPPED {
+    if (address == 0) return null;
+    const overlapped: *align(1) OVERLAPPED = @ptrFromInt(trace.addr(address));
+    const offset = @as(u64, overlapped.OffsetHigh) << 32 | overlapped.Offset;
+    if (comptime builtin.target.os.tag != .windows) {
+        // All ones is the end of the file.
+        const to_end = offset == std.math.maxInt(u64);
+        _ = platform.lseek(host_io.fileFromFd(handleToFd(hFile)).handle, if (to_end) 0 else @bitCast(offset), if (to_end) 2 else 0);
+    }
+    return overlapped;
+}
+
+/// Every transfer is done when the call returns.
+fn finishOverlapped(overlapped: *align(1) OVERLAPPED, transferred: usize) void {
+    overlapped.Internal = 0; // STATUS_SUCCESS
+    overlapped.InternalHigh = @intCast(transferred);
+    // A set low bit only keeps the completion from a completion port.
+    if (overlapped.hEvent & ~@as(u32, 1) != 0) _ = @import("sync.zig").SetEvent(overlapped.hEvent & ~@as(u32, 1));
+}
+
+/// Retrieves the results of an overlapped operation, which is never pending.
 /// Implementation status: Fully implemented
+pub fn GetOverlappedResult(hFile: usize, lpOverlapped: *align(1) const OVERLAPPED, lpNumberOfBytesTransferred: *align(1) u32, bWait: i32) callconv(w32cc.WINAPI) i32 {
+    _ = hFile;
+    _ = bWait;
+    lpNumberOfBytesTransferred.* = lpOverlapped.InternalHigh;
+    return 1;
+}
+
+/// Reads data from the specified file or I/O device.
+/// Implementation status: Partially implemented (overlapped reads are synchronous)
 pub fn ReadFile(hFile: usize, lpBuffer: [*]u8, nNumberOfBytesToRead: u32, lpNumberOfBytesRead: ?*u32, lpOverlapped: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpOverlapped;
     const fd = handleToFd(hFile);
     if (trace.enable_tracing) trace.print("KERNEL32: ReadFile(hFile={d}, len={d})\n", .{ fd, nNumberOfBytesToRead });
 
     const file = host_io.fileFromFd(fd);
-    const buffer = lpBuffer[0..nNumberOfBytesToRead];
+    const overlapped = startOverlapped(hFile, lpOverlapped);
+    if (lpNumberOfBytesRead) |p| p.* = 0;
     // A failed read is not a short read: the guest gets FALSE with no byte
     // count, so the only way it learns the read faulted rather than hitting
     // EOF is the last error.
-    const bytes_read = host_io.readFromFile(file, buffer) catch |err| {
+    const bytes_read = host_io.readFromFile(file, lpBuffer[0..nNumberOfBytesToRead]) catch |err| {
         log.err("ReadFile(hFile={d}, len={d}) failed: {t}", .{ fd, nNumberOfBytesToRead, err });
-        kernel32_error.SetLastError(ERROR_READ_FAULT);
-        if (lpNumberOfBytesRead) |p| p.* = 0;
-        return 0;
+        return fail(if (host_io.statFile(file) == null) ERROR_INVALID_HANDLE else ERROR_READ_FAULT);
     };
 
     if (lpNumberOfBytesRead) |p| p.* = @intCast(bytes_read);
-
+    if (overlapped) |o| finishOverlapped(o, bytes_read);
     if (trace.enable_tracing) trace.print("KERNEL32: ReadFile -> {d}\n", .{bytes_read});
+    if (bytes_read == 0 and nNumberOfBytesToRead > 0) {
+        // Only a synchronous read of a file ends in success.
+        if (overlapped != null) return fail(ERROR_HANDLE_EOF);
+        if (host_io.statFile(file)) |stat| if (stat.kind == .named_pipe) return fail(ERROR_BROKEN_PIPE);
+    }
     return 1;
 }
 
@@ -882,90 +802,57 @@ pub fn GetTempPathW(nBufferLength: u32, lpBuffer: usize) callconv(w32cc.WINAPI) 
 
 var temp_counter: u32 = 0;
 
-/// Creates a name for a temporary file.
-/// Implementation status: Partially implemented
+/// Creates a name for a temporary file, and the file when `uUnique` is 0.
+/// Implementation status: Fully implemented
 pub fn GetTempFileNameA(lpPathName: usize, lpPrefixString: usize, uUnique: u32, lpTempFileName: usize) callconv(w32cc.WINAPI) u32 {
-    if (trace.enable_tracing) {
-        const path = if (lpPathName != 0) trace.c_span(lpPathName) else "null";
-        const prefix = if (lpPrefixString != 0) trace.c_span(lpPrefixString) else "null";
-        trace.print("KERNEL32: GetTempFileNameA(path='{s}', prefix='{s}', unique={d})\n", .{ path, prefix, uUnique });
-    }
-    return tempFileName(u8, uUnique, lpTempFileName);
+    return tempFileName(u8, ansiArg(lpPathName), trace.c_span(lpPrefixString), uUnique, lpTempFileName);
 }
 
-/// Writes the temporary file name for `uUnique` at guest address `lpBuffer`,
-/// having created the file when that is 0, and returns its number.
-fn tempFileName(comptime Unit: type, uUnique: u32, lpBuffer: usize) u32 {
-    if (lpBuffer == 0) return 0;
-    const unique = if (uUnique != 0) uUnique else createTempFile() orelse return 0;
-    var name_buf: [32]u8 = undefined;
-    const name = std.mem.print(&name_buf, ".\\t_{d}.tmp\x00", .{unique}) catch unreachable;
-    const out = @as([*]Unit, @ptrFromInt(trace.addr(lpBuffer)));
-    for (out[0..name.len], name) |*unit, c| unit.* = c;
-    return unique;
+/// Wide form of GetTempFileNameA.
+/// Implementation status: Fully implemented
+pub fn GetTempFileNameW(lpPathName: usize, lpPrefixString: usize, uUnique: u32, lpTempFileName: usize) callconv(w32cc.WINAPI) u32 {
+    var path_buf: [MAX_PATH]u8 = undefined;
+    var prefix_buf: [16]u8 = undefined;
+    return tempFileName(u16, wideArg(lpPathName, &path_buf), ansi.narrowWide(trace.c_span_w(lpPrefixString), &prefix_buf), uUnique, lpTempFileName);
 }
 
-/// Probes with O_EXCL so a name left by an earlier run (temp_counter resets
-/// every process) is skipped instead of handed to a second writer that
-/// truncates it.
-fn createTempFile() ?u32 {
-    for (0..10000) |_| {
-        const unique = @atomicRmw(u32, &temp_counter, .Add, 1, .monotonic) + 1;
-        var fixed_buf: [32]u8 = undefined;
-        const fixed_slice = std.mem.printSentinel(&fixed_buf, "./t_{d}.tmp", .{unique}, 0) catch unreachable;
-        const rc = posix_fs.open(fixed_slice.ptr, posix_fs.O_CREAT | posix_fs.O_EXCL | posix_fs.O_RDWR, 0o666);
-        if (rc >= 0) {
-            host_io.closeFile(host_io.fileFromFd(@intCast(rc)));
-            return unique;
+/// Writes the name at guest address `lpBuffer` and returns its number.
+fn tempFileName(comptime Unit: type, directory: ?[]const u8, prefix: []const u8, uUnique: u32, lpBuffer: usize) u32 {
+    const dir = directory orelse return fail(ERROR_INVALID_PARAMETER);
+    if (trace.enable_tracing) trace.print("KERNEL32: GetTempFileName(path='{s}', prefix='{s}', unique={d})\n", .{ dir, prefix, uUnique });
+    if (lpBuffer == 0) return fail(ERROR_INVALID_PARAMETER);
+    if (dir.len > MAX_PATH - 14) return fail(ERROR_BUFFER_OVERFLOW);
+    const separator = if (dir.len == 0 or kernel32_path.fileNameStart(u8, dir) == dir.len) "" else "\\";
+    // Four digits. CREATE_NEW skips a name that an earlier run left
+    // (temp_counter resets every process) instead of handing it to a second
+    // writer that truncates it.
+    for (0..0xFFFF) |_| {
+        const unique = if (uUnique != 0) uUnique else @atomicRmw(u32, &temp_counter, .Add, 1, .monotonic) % 0xFFFF + 1;
+        var name_buf: [MAX_PATH]u8 = undefined;
+        const name = std.mem.print(&name_buf, "{s}{s}{s}{X}.TMP", .{ dir, separator, prefix[0..@min(prefix.len, 3)], unique & 0xFFFF }) catch unreachable;
+        if (uUnique == 0) {
+            const handle = openHandle(name, GENERIC_WRITE, w32.CREATE_NEW, 0);
+            if (handle == w32.INVALID_HANDLE_VALUE) {
+                if (kernel32_error.GetLastError() == ERROR_FILE_EXISTS) continue;
+                return 0;
+            }
+            host_io.closeFile(host_io.fileFromFd(handleToFd(handle)));
         }
+        _ = kernel32_path.copyAnsiString(Unit, name, lpBuffer, MAX_PATH);
+        return unique;
     }
-    return null;
+    return 0;
 }
 
 /// Moves/rename a file or directory.
 /// Implementation status: Fully implemented
 pub fn MoveFileA(lpExistingFileName: usize, lpNewFileName: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpExistingFileName == 0 or lpNewFileName == 0) return invalidName(@as(i32, 0));
-    const old_name = trace.c_span(lpExistingFileName);
-    const new_name = trace.c_span(lpNewFileName);
-    if (trace.enable_tracing) trace.print("KERNEL32: MoveFileA('{s}' -> '{s}')\n", .{ old_name, new_name });
-
-    return moveFile(old_name, new_name, false);
-}
-
-/// Moves a file and maps the outcome onto the Win32 return and last error.
-fn moveFile(old_name: []const u8, new_name: []const u8, replace: bool) i32 {
-    return switch (posix_fs.moveFileWin32(old_name, new_name, replace)) {
-        .ok => 1,
-        .exists => blk: {
-            kernel32_error.SetLastError(ERROR_FILE_EXISTS);
-            break :blk 0;
-        },
-        .failed => blk: {
-            var host_buf: [1024]u8 = undefined;
-            const code = openErrorCode(host_buf[0..path_utils.toHostPath(old_name, &host_buf)]);
-            // The source is there, so the destination is what failed.
-            const failed = if (code != ERROR_ACCESS_DENIED) code else openErrorCode(host_buf[0..path_utils.toHostPath(new_name, &host_buf)]);
-            kernel32_error.SetLastError(if (code == ERROR_ACCESS_DENIED and failed == ERROR_FILE_NOT_FOUND) code else failed);
-            break :blk 0;
-        },
-    };
-}
-
-/// Narrow both wide paths, then move via the shared A path.
-fn moveFileWide(lpExistingFileName_ptr: usize, lpNewFileName_ptr: usize, replace: bool) i32 {
-    var old_buf: [1024]u8 = undefined;
-    const old_name = ansi.narrowWide(trace.c_span_w(lpExistingFileName_ptr), &old_buf);
-    var new_buf: [1024]u8 = undefined;
-    const new_name = ansi.narrowWide(trace.c_span_w(lpNewFileName_ptr), &new_buf);
-    return moveFile(old_name, new_name, replace);
+    return MoveFileExA(lpExistingFileName, lpNewFileName, 0);
 }
 
 /// Wide-char variant of MoveFileA (narrowed per the codebase W->A convention).
 pub fn MoveFileW(lpExistingFileName_ptr: usize, lpNewFileName_ptr: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpExistingFileName_ptr == 0 or lpNewFileName_ptr == 0) return invalidName(@as(i32, 0));
-    if (trace.enable_tracing) trace.print("KERNEL32: MoveFileW\n", .{});
-    return moveFileWide(lpExistingFileName_ptr, lpNewFileName_ptr, false);
+    return MoveFileExW(lpExistingFileName_ptr, lpNewFileName_ptr, 0);
 }
 
 /// MoveFileExA/W: like MoveFile, but MOVEFILE_REPLACE_EXISTING (0x1) opts in
@@ -973,51 +860,57 @@ pub fn MoveFileW(lpExistingFileName_ptr: usize, lpNewFileName_ptr: usize) callco
 /// ERROR_FILE_EXISTS and leaves both files alone. The remaining flags
 /// (delay-until-reboot, write-through) tune failure modes we don't model.
 pub fn MoveFileExA(lpExistingFileName: usize, lpNewFileName: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
-    if (lpExistingFileName == 0 or lpNewFileName == 0) return invalidName(@as(i32, 0));
-    const old_name = trace.c_span(lpExistingFileName);
-    const new_name = trace.c_span(lpNewFileName);
-    if (trace.enable_tracing) trace.print("KERNEL32: MoveFileExA('{s}' -> '{s}', flags={x})\n", .{ old_name, new_name, dwFlags });
-
-    return moveFile(old_name, new_name, (dwFlags & MOVEFILE_REPLACE_EXISTING) != 0);
+    return moveFile(ansiArg(lpExistingFileName), ansiArg(lpNewFileName), dwFlags);
 }
 
 pub fn MoveFileExW(lpExistingFileName_ptr: usize, lpNewFileName_ptr: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
-    if (lpExistingFileName_ptr == 0 or lpNewFileName_ptr == 0) return invalidName(@as(i32, 0));
-    if (trace.enable_tracing) trace.print("KERNEL32: MoveFileExW(flags={x})\n", .{dwFlags});
-    return moveFileWide(lpExistingFileName_ptr, lpNewFileName_ptr, (dwFlags & MOVEFILE_REPLACE_EXISTING) != 0);
+    var old_buf: [1024]u8 = undefined;
+    var new_buf: [1024]u8 = undefined;
+    return moveFile(wideArg(lpExistingFileName_ptr, &old_buf), wideArg(lpNewFileName_ptr, &new_buf), dwFlags);
+}
+
+fn moveFile(existing_name: ?[]const u8, target_name: ?[]const u8, dwFlags: u32) i32 {
+    const old_name = existing_name orelse return fail(ERROR_INVALID_PARAMETER);
+    const new_name = target_name orelse return fail(ERROR_INVALID_PARAMETER);
+    if (trace.enable_tracing) trace.print("KERNEL32: MoveFile('{s}' -> '{s}', flags={x})\n", .{ old_name, new_name, dwFlags });
+    var old_buf: [1024]u8 = undefined;
+    var new_buf: [1024]u8 = undefined;
+    var same_buf: [1024]u8 = undefined;
+    const old = posix_fs.hostPath(old_name, true, &old_buf) orelse return fail(ERROR_PATH_NOT_FOUND);
+    var new = posix_fs.hostPath(new_name, true, &new_buf) orelse return fail(ERROR_PATH_NOT_FOUND);
+    // A new case for the same name.
+    if (std.mem.eql(u8, old, new)) new = posix_fs.hostPath(new_name, false, &same_buf).?;
+    switch (posix_fs.moveFileWin32(old, new, dwFlags & MOVEFILE_REPLACE_EXISTING != 0)) {
+        .ok => return 1,
+        .exists => return fail(ERROR_FILE_EXISTS),
+        .failed => {},
+    }
+    const code = openErrorCode(old);
+    if (code != ERROR_ACCESS_DENIED) return fail(code);
+    // The source is there, so the destination is what failed.
+    return fail(if (openErrorCode(new) == ERROR_PATH_NOT_FOUND) ERROR_PATH_NOT_FOUND else ERROR_ACCESS_DENIED);
 }
 
 /// Deletes an existing file.
 /// Implementation status: Fully implemented
 pub fn DeleteFileA(lpFileName: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpFileName == 0) return invalidName(@as(i32, 0));
-    return deleteFileWin32(trace.c_span(lpFileName));
+    return deleteFile(ansiArg(lpFileName));
 }
 
 /// Wide-char variant of DeleteFileA (narrowed per the codebase W->A convention).
 pub fn DeleteFileW(lpFileName_ptr: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpFileName_ptr == 0) return invalidName(@as(i32, 0));
     var narrow_buf: [1024]u8 = undefined;
-    return deleteFileWin32(ansi.narrowWide(trace.c_span_w(lpFileName_ptr), &narrow_buf));
+    return deleteFile(wideArg(lpFileName_ptr, &narrow_buf));
 }
 
-fn deleteFileWin32(name: []const u8) i32 {
+fn deleteFile(file_name: ?[]const u8) i32 {
+    const name = file_name orelse return fail(ERROR_INVALID_PARAMETER);
     if (trace.enable_tracing) trace.print("KERNEL32: DeleteFile('{s}')\n", .{name});
-
-    var fixed_path: [1024]u8 = undefined;
+    var host_buf: [1024]u8 = undefined;
     // toHostPath anchors ".." inside drive_c/ so a guest cannot delete
     // arbitrary host files outside the virtual drive.
-    const len = path_utils.toHostPath(name, &fixed_path);
-    if (len == 0 or !host_io.deleteFilePosix(fixed_path[0..len])) {
-        // Try case-insensitive: lowercase the filename portion
-        const code = openErrorCode(fixed_path[0..len]);
-        const folded_len = path_utils.foldFilenameInPlace(&fixed_path, len);
-        if (len == 0 or !host_io.deleteFilePosix(fixed_path[0..folded_len])) {
-            kernel32_error.SetLastError(code);
-            return 0;
-        }
-    }
-    return 1;
+    const path = posix_fs.hostPath(name, true, &host_buf) orelse return fail(ERROR_PATH_NOT_FOUND);
+    return if (host_io.deleteFilePosix(path)) 1 else fail(openErrorCode(path));
 }
 
 /// Sets the physical file size for the specified file to the current position of the file pointer.
@@ -1029,47 +922,50 @@ pub fn SetEndOfFile(hFile: usize) callconv(w32cc.WINAPI) i32 {
     const pos = platform.lseek(file.handle, 0, 1); // SEEK_CUR
     if (pos < 0) {
         log.err("SetEndOfFile(hFile={d}): the current position is unavailable, the file is left at its old length", .{fd});
-        kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
-        return 0;
+        return fail(ERROR_INVALID_HANDLE);
     }
     // A failed truncate leaves the file longer than the guest believes, and
     // the guest keeps writing at offsets past the end believing they landed.
     host_io.setLength(file, @intCast(pos)) catch |err| {
         log.err("SetEndOfFile(hFile={d}): truncating to {d} bytes failed: {t}", .{ fd, pos, err });
-        kernel32_error.SetLastError(ERROR_WRITE_FAULT);
-        return 0;
+        return fail(ERROR_WRITE_FAULT);
     };
     return 1;
 }
 
 /// Searches for a specified file in a specified path.
 /// Implementation status: Partially implemented
-pub fn SearchPathA(lpPath_ptr: usize, lpFileName_ptr: usize, lpExtension_ptr: usize, nBufferLength: u32, lpBuffer_ptr: ?[*]u8, lpFilePart_ptr: ?*align(1) u32) callconv(w32cc.WINAPI) u32 {
-    if (lpFileName_ptr == 0) return invalidName(@as(u32, 0));
+pub fn SearchPathA(lpPath_ptr: usize, lpFileName_ptr: usize, lpExtension_ptr: usize, nBufferLength: u32, lpBuffer: usize, lpFilePart: usize) callconv(w32cc.WINAPI) u32 {
+    var found: [1024]u8 = undefined;
+    const hit = searchPath(trace.c_span(lpPath_ptr), ansiArg(lpFileName_ptr), trace.c_span(lpExtension_ptr), &found) orelse return 0;
+    return kernel32_path.copyPath(u8, hit, nBufferLength, lpBuffer, lpFilePart);
+}
+
+/// Wide form of SearchPathA: narrow the wide inputs, run the narrow
+/// search, and widen the found path into the wide buffer.
+/// Implementation status: Partially implemented
+pub fn SearchPathW(lpPath_ptr: usize, lpFileName_ptr: usize, lpExtension_ptr: usize, nBufferLength: u32, lpBuffer: usize, lpFilePart: usize) callconv(w32cc.WINAPI) u32 {
+    var path_buf: [1024]u8 = undefined;
+    var file_buf: [1024]u8 = undefined;
+    var ext_buf: [1024]u8 = undefined;
     var found: [1024]u8 = undefined;
     const hit = searchPath(
-        if (lpPath_ptr != 0) trace.c_span(lpPath_ptr) else "",
-        trace.c_span(lpFileName_ptr),
-        if (lpExtension_ptr != 0) trace.c_span(lpExtension_ptr) else "",
+        ansi.narrowWide(trace.c_span_w(lpPath_ptr), &path_buf),
+        wideArg(lpFileName_ptr, &file_buf),
+        ansi.narrowWide(trace.c_span_w(lpExtension_ptr), &ext_buf),
         &found,
     ) orelse return 0;
-    const out_buf = lpBuffer_ptr orelse return @intCast(hit.len + 1);
-    if (nBufferLength <= hit.len) return @intCast(hit.len + 1);
-    @memcpy(out_buf[0..hit.len], hit);
-    out_buf[hit.len] = 0;
-    if (lpFilePart_ptr) |part| part.* = guestAddress(out_buf + kernel32_path.fileNameStart(u8, hit));
-    return @intCast(hit.len);
+    return kernel32_path.copyPath(u16, hit, nBufferLength, lpBuffer, lpFilePart);
 }
 
-/// Guest address of a host pointer into guest memory.
-fn guestAddress(pointer: anytype) u32 {
-    return @truncate(@import("../../x86/memory.zig").hostToGuest(@intFromPtr(pointer)));
-}
-
-/// Win32 path of the first match for `filename`, in `out`; null with the last
+/// Win32 path of the first match for `file_name`, in `out`; null with the last
 /// error set when there is none.
-fn searchPath(lp_path: []const u8, filename: []const u8, extension: []const u8, out: *[1024]u8) ?[]const u8 {
-    if (trace.enable_tracing) trace.print("KERNEL32: SearchPathA(lpPath='{s}', '{s}')\n", .{ lp_path, filename });
+fn searchPath(lp_path: []const u8, file_name: ?[]const u8, extension: []const u8, out: *[1024]u8) ?[]const u8 {
+    const filename = file_name orelse {
+        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
+        return null;
+    };
+    if (trace.enable_tracing) trace.print("KERNEL32: SearchPath(lpPath='{s}', '{s}')\n", .{ lp_path, filename });
 
     // Probe through toHostPath, the one translation every other file stub
     // uses: a guest name is anchored in drive_c/ (or at the host root for
@@ -1138,282 +1034,136 @@ fn searchPath(lp_path: []const u8, filename: []const u8, extension: []const u8, 
     };
 }
 
-/// Wide form of SearchPathA: narrow the wide inputs, run the narrow
-/// search, and widen the found path into the wide buffer.
-/// Implementation status: Partially implemented
-pub fn SearchPathW(lpPath_ptr: usize, lpFileName_ptr: usize, lpExtension_ptr: usize, nBufferLength: u32, lpBuffer_ptr: ?[*]u16, lpFilePart_ptr: ?*align(1) u32) callconv(w32cc.WINAPI) u32 {
-    if (lpFileName_ptr == 0) return invalidName(@as(u32, 0));
-    var path_buf: [1024]u8 = undefined;
-    var file_buf: [1024]u8 = undefined;
-    var ext_buf: [1024]u8 = undefined;
-    var out_buf: [1024]u8 = undefined;
-    const found = searchPath(
-        if (lpPath_ptr != 0) ansi.narrowWide(trace.c_span_w(lpPath_ptr), &path_buf) else "",
-        ansi.narrowWide(trace.c_span_w(lpFileName_ptr), &file_buf),
-        if (lpExtension_ptr != 0) ansi.narrowWide(trace.c_span_w(lpExtension_ptr), &ext_buf) else "",
-        &out_buf,
-    ) orelse return 0;
-    const wide_len = text_utils.utf16Len(found);
-    const out_w = lpBuffer_ptr orelse return @intCast(wide_len + 1);
-    if (nBufferLength <= wide_len) return @intCast(wide_len + 1);
-    const n = text_utils.utf8ToWide(found, out_w[0..wide_len]);
-    out_w[n] = 0;
-    if (lpFilePart_ptr) |part| part.* = guestAddress(out_w + kernel32_path.fileNameStart(u16, out_w[0..n]));
-    return @intCast(n);
-}
-
-/// Wide form of GetTempFileNameA.
-/// Implementation status: Partially implemented
-pub fn GetTempFileNameW(lpPathName: usize, lpPrefixString: usize, uUnique: u32, lpTempFileName: usize) callconv(w32cc.WINAPI) u32 {
-    if (trace.enable_tracing) trace.print("KERNEL32: GetTempFileNameW(path={x}, prefix={x}, unique={d})\n", .{ lpPathName, lpPrefixString, uUnique });
-    return tempFileName(u16, uUnique, lpTempFileName);
-}
-
-// Pool of find handles for concurrent FindFirstFileA/FindNextFileA
-const MAX_FIND_HANDLES = 16;
-const MAX_FIND_ENTRIES = 512;
+// Bytes a name of at most 255 takes when folded: decomposed (up to 3x).
+const FIND_KEY_LEN = 768;
 const FIND_HANDLE_BASE = 0xF1AD0000;
 
-const FindHandleState = struct {
-    in_use: bool = false,
-    dir: ?std.Io.Dir = null,
-    iter: ?std.Io.Dir.Iterator = null,
-    // Linux raw-syscall directory scan state (getdents64). std.Io.Dir
-    // iteration goes through Io.Threaded (TLS), which faults inside the
-    // compat-mode SIGSEGV dispatch handler (FS points at the guest TEB).
-    // Every default is zero so the pool, megabytes of it, stays in .bss
-    // instead of being stored in the executable.
-    raw_dir_fd: ?i32 = null,
-    raw_buf: [4096]u8 align(8) = @splat(0),
-    raw_buf_len: usize = 0,
-    raw_pos: usize = 0,
-    raw_done: bool = false,
-    // Matching names collected at FindFirstFile time, sorted once. The host
-    // directory order (getdents64 / Io iterate) is filesystem- and
-    // creation-order-dependent, so replaying it would order the guest's
-    // enumeration differently on every host; a fixed sort makes the same
-    // directory contents always enumerate the same way.
-    entries: [MAX_FIND_ENTRIES][256]u8 = @splat(@splat(0)),
-    entry_is_dir: [MAX_FIND_ENTRIES]bool = @splat(false),
-    entry_count: usize = 0,
-    entry_index: usize = 0,
-    pattern: [256]u8 = @splat(0),
-    pattern_len: usize = 0,
-    dir_path: [1024]u8 = @splat(0),
-    dir_path_len: usize = 0,
-
-    fn close(self: *FindHandleState) void {
-        if (self.raw_dir_fd) |fd| {
-            if (comptime builtin.target.os.tag == .linux) _ = std.os.linux.close(fd);
-            self.raw_dir_fd = null;
-        }
-        if (self.dir) |d| {
-            host_io.closeDir(d);
-        }
-        self.dir = null;
-        self.iter = null;
-        self.entry_count = 0;
-        self.entry_index = 0;
-        self.in_use = false;
-    }
-};
-
-var find_handles: [MAX_FIND_HANDLES]FindHandleState = @as([MAX_FIND_HANDLES]FindHandleState, @splat(.{}));
-var find_handles_mutex: runtime.Mutex = .{};
-
-/// Claims a pool slot and returns it ready for the caller to fill.
-/// The claim (in_use=true) happens under `find_handles_mutex` in
-/// allocFindHandle; the caller then fills the slot without the lock, so a
-/// second FindFirstFile can never be handed the same slot mid-fill.
-fn allocFindHandle() ?usize {
-    find_handles_mutex.lock();
-    defer find_handles_mutex.unlock();
-    for (0..MAX_FIND_HANDLES) |i| {
-        if (!find_handles[i].in_use) {
-            find_handles[i].in_use = true;
-            return FIND_HANDLE_BASE + i;
-        }
-    }
-    return null;
-}
-
-fn getFindHandle(handle: usize) ?*FindHandleState {
-    // Borrowed pointer: valid only while the slot stays claimed by this
-    // caller. `in_use` is the claim bit — allocFindHandle sets it under
-    // find_handles_mutex and closeFindHandle clears it the same way, so a
-    // fill/close race on one slot resolves to exactly one owner.
-    if (handle >= FIND_HANDLE_BASE and handle < FIND_HANDLE_BASE + MAX_FIND_HANDLES) {
-        const idx = handle - FIND_HANDLE_BASE;
-        if (find_handles[idx].in_use) return &find_handles[idx];
-    }
-    return null;
-}
-
-/// Releases a find-search handle. Guests close search handles through
-/// either FindClose or CloseHandle; without this path a CloseHandle-closed
-/// search keeps its pool slot and host dir fd forever, and 16 such closes
-/// exhaust every later FindFirstFile. The whole close runs under the lock,
-/// so a second closer finds the slot free instead of closing the same fd
-/// twice, which would land on a recycled fd.
-fn closeFindHandle(handle: usize) bool {
-    find_handles_mutex.lock();
-    defer find_handles_mutex.unlock();
-    const state = getFindHandle(handle) orelse return false;
-    state.close();
-    return true;
-}
-
-// Fold buffer holds a 255-byte name decomposed (up to 3x), matching the
-// name length the pool stores.
-const FIND_KEY_LEN = 768;
-
-/// One candidate of a directory scan. The sort key is folded once when the
-/// entry is built instead of on every comparison: a sort over n entries
-/// compares each name O(log n) times, and the eviction rescan compares the
-/// worst entry against every kept name.
+/// A name a search found. The sort key is folded once instead of on every
+/// comparison.
 const FindEntry = struct {
-    name: [256]u8 = @splat(0),
-    is_dir: bool,
-    key_buf: [FIND_KEY_LEN]u8 = undefined,
+    name: []const u8,
     /// Null when the name is not valid UTF-8: ordering then falls back to
     /// ASCII-insensitive byte order.
-    key_len: ?usize = null,
+    key: ?[]const u8,
 
-    fn init(name: []const u8, is_dir: bool) FindEntry {
-        var entry: FindEntry = .{ .is_dir = is_dir };
-        const stored = text_utils.truncateUtf8(name, entry.name.len - 1);
-        @memcpy(entry.name[0..stored.len], stored);
-        if (std.unicode.utf8ValidateSlice(stored)) entry.key_len = text_utils.foldKeyUtf8(stored, &entry.key_buf).len;
-        return entry;
+    fn init(arena: std.mem.Allocator, name: []const u8) !FindEntry {
+        var key_buf: [FIND_KEY_LEN]u8 = undefined;
+        return .{
+            .name = try arena.dupe(u8, name),
+            .key = if (std.unicode.utf8ValidateSlice(name)) try arena.dupe(u8, text_utils.foldKeyUtf8(name, &key_buf)) else null,
+        };
     }
 
     /// Compare by folded code points so "CAFÉ" sorts with "café" (and an
     /// NFD twin beside its NFC form) instead of by raw bytes. Equal folds
     /// (equal under eqlIgnoreCase) order by the raw bytes.
-    fn lessThan(a: *const FindEntry, b: *const FindEntry) bool {
-        const an = std.mem.sliceTo(&a.name, 0);
-        const bn = std.mem.sliceTo(&b.name, 0);
-        const ord = if (a.key_len != null and b.key_len != null)
-            std.mem.order(u8, a.key_buf[0..a.key_len.?], b.key_buf[0..b.key_len.?])
+    fn lessThan(_: void, a: FindEntry, b: FindEntry) bool {
+        const ord = if (a.key != null and b.key != null)
+            std.mem.order(u8, a.key.?, b.key.?)
         else
-            std.ascii.orderIgnoreCase(an, bn);
+            std.ascii.orderIgnoreCase(a.name, b.name);
         if (ord != .eq) return ord == .lt;
-        return std.mem.order(u8, an, bn) == .lt;
-    }
-
-    fn lessByIndex(_: void, a: u16, b: u16) bool {
-        return find_scan[a].lessThan(&find_scan[b]);
+        return std.mem.order(u8, a.name, b.name) == .lt;
     }
 };
 
-/// Scratch for the one directory scan running at a time; `find_scan_mutex`
-/// is held from the first admitted entry until the sorted names are copied
-/// into the search's own pool slot.
-var find_scan: [MAX_FIND_ENTRIES]FindEntry = undefined;
-var find_scan_mutex: runtime.Mutex = .{};
+/// A search. All its names are read and sorted when it starts: the host's
+/// order (getdents64 / Io iterate) depends on the filesystem and on creation
+/// order, and a fixed one makes the same directory contents always enumerate
+/// the same way. A search for one file has none left.
+const FindSearch = struct {
+    arena: std.heap.ArenaAllocator,
+    /// Of the directory, without a slash at the end.
+    dir_path: []const u8 = "",
+    entries: std.ArrayList(FindEntry) = .empty,
+    next: usize = 0,
 
-/// Drains the host directory behind `state` into its sorted entry list.
-/// Called once from `FindFirstFileA` before the first `FindNextFileA`, so
-/// enumeration order below is a pure function of directory contents.
-fn collectFindEntries(state: *FindHandleState) void {
-    find_scan_mutex.lock();
-    defer find_scan_mutex.unlock();
-    // Bounded selection into the fixed scan scratch: a host
-    // directory can hold far more matches than MAX_FIND_ENTRIES, so an
-    // unbounded staging list would grow without limit, and keeping the
-    // first arrivals would sort the wrong subset. Keep the smallest
-    // MAX_FIND_ENTRIES names (case-insensitive), then sort that set.
-    var count: usize = 0;
-    var worst_idx: usize = 0;
-    const pattern = state.pattern[0..state.pattern_len];
-    var key_buf: [FIND_KEY_LEN]u8 = undefined;
-    const wildcard = prepWildcard(pattern, &key_buf);
-
-    if (comptime builtin.target.os.tag == .linux) {
-        const linux = std.os.linux;
-        const dir_fd = state.raw_dir_fd.?;
-        while (true) {
-            if (state.raw_pos >= state.raw_buf_len) {
-                if (state.raw_done) break;
-                const n_rc = linux.getdents64(dir_fd, &state.raw_buf, state.raw_buf.len);
-                const n: isize = @bitCast(n_rc);
-                if (n < 0) {
-                    // An interrupted or failed getdents is not EOF: treating
-                    // it as such hands the guest a truncated listing as if
-                    // it were complete. Retry EINTR; name any other failure.
-                    if (linux.errno(n_rc) == .INTR) continue;
-                    log.warn("FindFirstFile '{s}' in '{s}': directory scan failed: {t}; the listing is truncated", .{ pattern, state.dir_path[0..state.dir_path_len], linux.errno(n_rc) });
-                    state.raw_done = true;
-                    break;
-                }
-                if (n == 0) {
-                    state.raw_done = true;
-                    break;
-                }
-                state.raw_buf_len = @intCast(n);
-                state.raw_pos = 0;
-            }
-            if (state.raw_pos + @sizeOf(linux.dirent64) > state.raw_buf_len) {
-                state.raw_done = true;
-                break;
-            }
-            const d = @as(*align(1) linux.dirent64, @ptrCast(state.raw_buf[state.raw_pos..].ptr));
-            // A zero or overrunning reclen cannot advance the scan; the
-            // record is malformed, so stop rather than spin or read past the
-            // bytes getdents64 returned.
-            if (d.reclen == 0 or d.reclen < @offsetOf(linux.dirent64, "name") or state.raw_pos + d.reclen > state.raw_buf_len) {
-                state.raw_done = true;
-                break;
-            }
-            const rec_end = state.raw_pos + d.reclen;
-            const name = std.mem.sliceTo(state.raw_buf[state.raw_pos + @offsetOf(linux.dirent64, "name") .. rec_end], 0);
-            state.raw_pos = rec_end;
-            if (matchWildcard(name, wildcard)) {
-                count = collectFindEntry(count, &.init(name, d.type == linux.DT.DIR), &worst_idx);
-            }
+    /// Collects the names in `dir_path` that match `pattern`. Returns 0 or the
+    /// error code.
+    fn fill(self: *FindSearch, dir_path: []const u8, pattern: []const u8) u32 {
+        const arena = self.arena.allocator();
+        self.dir_path = arena.dupe(u8, std.mem.trimEnd(u8, dir_path, "/")) catch return ERROR_NOT_ENOUGH_MEMORY;
+        var key_buf: [FIND_KEY_LEN]u8 = undefined;
+        var scan: Scan = .{ .search = self, .wildcard = prepWildcard(pattern, &key_buf) };
+        if (comptime builtin.target.os.tag == .linux) {
+            // Raw: std.Io.Dir touches TLS, which faults inside the compat-mode
+            // SIGSEGV dispatch handler (FS points at the guest TEB).
+            const nt = std.posix.toPosixPath(dir_path) catch return ERROR_PATH_NOT_FOUND;
+            const rc = std.os.linux.open(&nt, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0);
+            if (std.os.linux.errno(rc) != .SUCCESS) return ERROR_PATH_NOT_FOUND;
+            defer _ = std.os.linux.close(@intCast(rc));
+            _ = path_utils.scanDirFdCi(@intCast(rc), &scan, Scan.add);
+        } else {
+            const dir = std.Io.Dir.cwd().openDir(runtime.io(), dir_path, .{ .iterate = true }) catch return ERROR_PATH_NOT_FOUND;
+            defer host_io.closeDir(dir);
+            var iter = dir.iterate();
+            while (iter.next(runtime.io()) catch |err| blk: {
+                // Not EOF: the guest must not see a truncated listing as complete.
+                log.warn("FindFirstFile '{s}' in '{s}': directory iteration failed: {}", .{ pattern, dir_path, err });
+                break :blk null;
+            }) |entry| _ = scan.add(entry.name) catch break;
         }
-    } else if (state.iter) |*iter| {
-        while (iter.next(runtime.io()) catch |iter_err| blk: {
-            // Not EOF: the guest must not see a truncated listing as complete.
-            log.warn("FindFirstFile '{s}' in '{s}': directory iteration failed: {}", .{ pattern, state.dir_path[0..state.dir_path_len], iter_err });
-            break :blk @as(?std.Io.Dir.Entry, null);
-        }) |entry| {
-            if (matchWildcard(entry.name, wildcard)) {
-                count = collectFindEntry(count, &.init(entry.name, entry.kind == .directory), &worst_idx);
-            }
-        }
+        if (scan.failed) return ERROR_NOT_ENOUGH_MEMORY;
+        if (self.entries.items.len == 0) return ERROR_FILE_NOT_FOUND;
+        std.mem.sort(FindEntry, self.entries.items, {}, FindEntry.lessThan);
+        return 0;
     }
 
-    // Sort indices, not the entries: one is over a kilobyte.
-    var order: [MAX_FIND_ENTRIES]u16 = undefined;
-    for (order[0..count], 0..) |*slot, i| slot.* = @intCast(i);
-    std.mem.sort(u16, order[0..count], {}, FindEntry.lessByIndex);
-    for (order[0..count], state.entries[0..count], state.entry_is_dir[0..count]) |from, *name, *is_dir| {
-        name.* = find_scan[from].name;
-        is_dir.* = find_scan[from].is_dir;
+    const Scan = struct {
+        search: *FindSearch,
+        wildcard: WildcardMatch,
+        failed: bool = false,
+
+        fn add(self: *Scan, name: []const u8) error{Stop}!?[]const u8 {
+            if (matchWildcard(name, self.wildcard)) self.append(name) catch {
+                self.failed = true;
+                return error.Stop;
+            };
+            return null;
+        }
+
+        fn append(self: *Scan, name: []const u8) !void {
+            const arena = self.search.arena.allocator();
+            try self.search.entries.append(arena, try .init(arena, name));
+        }
+    };
+};
+
+/// The searches guests have open: a recursive walk has one for each level.
+var searches: [64]?FindSearch = @splat(null);
+var searches_mutex: runtime.Mutex = .{};
+
+/// Hands `search` out under a handle.
+fn addSearch(search: FindSearch) usize {
+    {
+        searches_mutex.lock();
+        defer searches_mutex.unlock();
+        for (&searches, 0..) |*slot, i| if (slot.* == null) {
+            slot.* = search;
+            return FIND_HANDLE_BASE + i;
+        };
     }
-    state.entry_count = count;
-    state.entry_index = 0;
+    search.arena.deinit();
+    return invalid(ERROR_NOT_ENOUGH_MEMORY);
 }
 
-/// Admits `entry` to the scan's kept set (the `count` smallest names seen
-/// so far), evicting the largest kept name when the scratch is full and the
-/// new name sorts before it. Returns the new kept count. `worst_idx` tracks
-/// the largest kept name so a non-evicting entry costs one comparison
-/// instead of a scan of the whole set; the rescan runs only on eviction.
-fn collectFindEntry(count: usize, entry: *const FindEntry, worst_idx: *usize) usize {
-    if (count < find_scan.len) {
-        find_scan[count] = entry.*;
-        if (count == 0 or find_scan[worst_idx.*].lessThan(entry)) worst_idx.* = count;
-        return count + 1;
-    }
-    if (!entry.lessThan(&find_scan[worst_idx.*])) return count;
-    find_scan[worst_idx.*] = entry.*;
-    worst_idx.* = 0;
-    for (1..count) |i| {
-        if (find_scan[worst_idx.*].lessThan(&find_scan[i])) worst_idx.* = i;
-    }
-    return count;
+/// The slot of an open search, which stays valid while the guest does not
+/// close it.
+fn searchSlot(handle: usize) ?*?FindSearch {
+    const i = handle -% FIND_HANDLE_BASE;
+    return if (i < searches.len and searches[i] != null) &searches[i] else null;
+}
+
+/// Releases a search handle. Guests close them through either FindClose or
+/// CloseHandle. The whole close runs under the lock, so a second closer finds
+/// the slot free.
+fn closeFindHandle(handle: usize) bool {
+    searches_mutex.lock();
+    defer searches_mutex.unlock();
+    const slot = searchSlot(handle) orelse return false;
+    slot.*.?.arena.deinit();
+    slot.* = null;
+    return true;
 }
 
 /// A guest pattern prepared once for a whole directory scan, so its fold is not
@@ -1500,197 +1250,70 @@ fn matchGlob(name: []const u8, glob: []const u8) bool {
     return true;
 }
 
-/// Raw statx of one entry name relative to the open search directory
-/// (Linux scan path; std.Io touches TLS there). Null when the entry cannot
-/// be stat'd, in which case the find record simply carries no stamp.
-fn statFindEntry(dir_fd: i32, name: []const u8) ?std.Io.File.Stat {
-    if (comptime builtin.target.os.tag != .linux) return null;
-    const nt = std.posix.toPosixPath(name) catch return null;
-    const linux = std.os.linux;
-    var stx = std.mem.zeroes(linux.Statx);
-    const request: linux.STATX = .{ .TYPE = true, .MODE = true, .ATIME = true, .MTIME = true, .CTIME = true, .INO = true, .SIZE = true, .NLINK = true, .BLOCKS = true };
-    const rc = linux.statx(dir_fd, &nt, 0, request, &stx);
-    if (@as(isize, @bitCast(rc)) < 0) return null;
-    const check: linux.STATX = .{ .TYPE = true, .MODE = true, .ATIME = false, .MTIME = true, .CTIME = true, .INO = true, .SIZE = true, .NLINK = true, .BLOCKS = false };
-    const actual: u32 = @bitCast(stx.mask);
-    const wanted: u32 = @bitCast(check);
-    if ((actual | wanted) != actual) return null;
-    return .{
-        .inode = stx.ino,
-        .nlink = stx.nlink,
-        .size = stx.size,
-        .permissions = .fromMode(stx.mode),
-        .kind = switch (stx.mode & linux.S.IFMT) {
-            linux.S.IFDIR => .directory,
-            linux.S.IFCHR => .character_device,
-            linux.S.IFBLK => .block_device,
-            linux.S.IFREG => .file,
-            linux.S.IFIFO => .named_pipe,
-            linux.S.IFLNK => .sym_link,
-            linux.S.IFSOCK => .unix_domain_socket,
-            else => .unknown,
-        },
-        .atime = if (!stx.mask.ATIME) null else .{ .nanoseconds = @intCast(@as(i128, stx.atime.sec) * std.time.ns_per_s + stx.atime.nsec) },
-        .mtime = .{ .nanoseconds = @intCast(@as(i128, stx.mtime.sec) * std.time.ns_per_s + stx.mtime.nsec) },
-        .ctime = .{ .nanoseconds = @intCast(@as(i128, stx.ctime.sec) * std.time.ns_per_s + stx.ctime.nsec) },
-        .block_size = if (stx.mask.BLOCKS) stx.blksize else 1,
-    };
-}
-
-/// Opens `path` as the directory `state` scans, positioned at its start.
-fn openFindDir(state: *FindHandleState, path: []const u8) bool {
-    if (comptime builtin.target.os.tag == .linux) {
-        // Raw open: std.Io.Dir.openDir touches TLS (see FindHandleState).
-        const nt = std.posix.toPosixPath(path) catch return false;
-        const rc = std.os.linux.open(&nt, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0);
-        if (std.os.linux.errno(rc) != .SUCCESS) return false;
-        state.raw_dir_fd = @intCast(rc);
-        state.raw_buf_len = 0;
-        state.raw_pos = 0;
-        state.raw_done = false;
-    } else {
-        state.dir = std.Io.Dir.cwd().openDir(runtime.io(), path, .{ .iterate = true }) catch return false;
-        state.iter = state.dir.?.iterate();
-    }
-    return true;
-}
-
 /// Searches a directory for a file or subdirectory with a name that matches a specific name.
 /// Implementation status: Partially implemented
 pub fn FindFirstFileA(lpFileName_ptr: usize, lpFindFileData_ptr: *align(1) w32.WIN32_FIND_DATAA) callconv(w32cc.WINAPI) usize {
-    if (lpFileName_ptr == 0) {
-        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
-        return w32.INVALID_HANDLE_VALUE;
-    }
-    return findFirstFile(trace.c_span(lpFileName_ptr), lpFindFileData_ptr);
+    return findFirstFile(ansiArg(lpFileName_ptr), lpFindFileData_ptr);
 }
 
-fn findFirstFile(filename: []const u8, lpFindFileData_ptr: *align(1) w32.WIN32_FIND_DATAA) usize {
-    if (trace.enable_tracing) trace.print("KERNEL32: FindFirstFileA('{s}')\n", .{filename});
+fn findFirstFile(file_name: ?[]const u8, find_data: *align(1) w32.WIN32_FIND_DATAA) usize {
+    const filename = file_name orelse return invalid(ERROR_INVALID_PARAMETER);
+    if (trace.enable_tracing) trace.print("KERNEL32: FindFirstFile('{s}')\n", .{filename});
 
-    // Convert path using toHostPath: anchors ".." inside drive_c/ so a guest
-    // cannot enumerate host directories outside the virtual drive.
-    var fixed_buf: [1024]u8 = undefined;
-    const len = path_utils.toHostPath(filename, &fixed_buf);
-    if (len == 0) {
-        kernel32_error.SetLastError(ERROR_PATH_NOT_FOUND);
-        return w32.INVALID_HANDLE_VALUE;
+    // toHostPath anchors ".." inside drive_c/ so a guest cannot enumerate host
+    // directories outside the virtual drive.
+    var path_buf: [1024]u8 = undefined;
+    const path = path_buf[0..path_utils.toHostPath(filename, &path_buf)];
+    if (path.len == 0) return invalid(ERROR_PATH_NOT_FOUND);
+    const pattern = path[kernel32_path.fileNameStart(u8, path)..];
+    var search: FindSearch = .{ .arena = .init(std.heap.page_allocator) };
+
+    if (std.mem.findAny(u8, pattern, "*?") == null) {
+        // A path that ends in a separator names no entry of a directory.
+        if (kernel32_path.fileNameStart(u8, filename) == filename.len) return invalid(ERROR_FILE_NOT_FOUND);
+        var found_buf: [1024]u8 = undefined;
+        // With the name as the directory has it.
+        const found = posix_fs.hostPath(filename, true, &found_buf) orelse return invalid(ERROR_PATH_NOT_FOUND);
+        const stat = posix_fs.fsStat(found) orelse return invalid(openErrorCode(found));
+        find_data.* = .{ .dwFileAttributes = fileAttributesForKind(stat.kind) };
+        stampFindData(find_data, host_io.guestStat(stat));
+        setFindName(find_data, std.fs.path.basenamePosix(found));
+        return addSearch(search);
     }
-    const fixed_slice = fixed_buf[0..len];
 
-    // Split into directory and file pattern at last slash
-    const last_slash = std.mem.findScalarLast(u8, fixed_slice, '/');
-    const pattern = if (last_slash) |at| fixed_slice[at + 1 ..] else fixed_slice;
-    // "/x" is in the root, whose name is the slash itself.
-    const dir_path = if (last_slash) |at| fixed_slice[0..@max(at, 1)] else ".";
-
-    if (std.mem.findAny(u8, pattern, "*?") != null) {
-        // No host name is long enough to match, and the pool cannot hold it.
-        if (pattern.len > @sizeOf(@FieldType(FindHandleState, "pattern"))) {
-            kernel32_error.SetLastError(ERROR_FILE_NOT_FOUND);
-            return w32.INVALID_HANDLE_VALUE;
-        }
-        // Allocate a find handle from the pool
-        const handle = allocFindHandle() orelse {
-            if (trace.enable_tracing) trace.print("  -> FindFirstFileA: no free find handles\n", .{});
-            kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
-            return w32.INVALID_HANDLE_VALUE;
-        };
-        const state = getFindHandle(handle).?;
-
-        // Store pattern for FindNextFileA
-        @memcpy(state.pattern[0..pattern.len], pattern);
-        state.pattern_len = pattern.len;
-
-        // Try opening directory (with case-insensitive fallback)
-        var resolved_dir = dir_path;
+    // No host name is long enough to match.
+    if (pattern.len > 256) return invalid(ERROR_FILE_NOT_FOUND);
+    const dir_path = if (pattern.len == path.len) "." else path[0 .. path.len - pattern.len];
+    var code = search.fill(dir_path, pattern);
+    if (code == ERROR_PATH_NOT_FOUND) {
         var ci_buf: [1024]u8 = undefined;
-
-        if (!openFindDir(state, dir_path)) {
-            if (path_utils.tryCaseInsensitiveResolve(dir_path, &ci_buf)) |ci_dir| resolved_dir = ci_dir;
-            if (resolved_dir.ptr == dir_path.ptr or !openFindDir(state, resolved_dir)) {
-                if (trace.enable_tracing) trace.print("  -> FindFirstFileA: dir not found\n", .{});
-                state.close();
-                kernel32_error.SetLastError(ERROR_PATH_NOT_FOUND);
-                return w32.INVALID_HANDLE_VALUE;
-            }
-        }
-        @memcpy(state.dir_path[0..resolved_dir.len], resolved_dir);
-        state.dir_path_len = resolved_dir.len;
-
-        // Collect matching entries now and sort them: getdents64/Io order
-        // varies across filesystems, so handing it straight to the guest
-        // makes enumeration order host-dependent and unreplayable.
-        collectFindEntries(state);
-
-        // Find first matching entry
-        const result = FindNextFileA(handle, lpFindFileData_ptr);
-        if (result != 0) return handle;
-        state.close();
-        kernel32_error.SetLastError(ERROR_FILE_NOT_FOUND);
-        return w32.INVALID_HANDLE_VALUE;
+        if (path_utils.tryCaseInsensitiveResolve(std.mem.trimEnd(u8, dir_path, "/"), &ci_buf)) |dir| code = search.fill(dir, pattern);
     }
-
-    // No wildcard — literal file lookup
-    if (posix_fs.stat(@as([*:0]const u8, @ptrCast(&fixed_buf)))) |raw_st| {
-        const st = host_io.guestStat(raw_st);
-        const find_data = lpFindFileData_ptr;
-        find_data.* = .{};
-
-        find_data.dwFileAttributes = fileAttributesForKind(st.kind);
-        stampFindData(find_data, st);
-
-        // Copy just the filename, not the full path.
-        setFindName(find_data, pattern);
-
-        // Allocate a dummy handle for literal matches. When the pool is
-        // exhausted, fail rather than alias slot 0 of an active search.
-        return allocFindHandle() orelse {
-            kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
-            return w32.INVALID_HANDLE_VALUE;
-        };
+    if (code != 0) {
+        search.arena.deinit();
+        return invalid(code);
     }
-
-    if (trace.enable_tracing) trace.print("  -> FindFirstFileA: not found\n", .{});
-    kernel32_error.SetLastError(openErrorCode(fixed_slice));
-    return w32.INVALID_HANDLE_VALUE;
+    const handle = addSearch(search);
+    if (handle != w32.INVALID_HANDLE_VALUE) _ = FindNextFileA(handle, find_data);
+    return handle;
 }
 
 /// Continues a file search from a previous call to the FindFirstFileA function.
 /// Implementation status: Partially implemented
-pub fn FindNextFileA(hFindFile: usize, lpFindFileData_ptr: *align(1) w32.WIN32_FIND_DATAA) callconv(w32cc.WINAPI) i32 {
-    const state = getFindHandle(hFindFile) orelse {
-        kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
-        return 0;
-    };
-
-    // Entries were collected and sorted by FindFirstFileA; this walk is a
-    // pure function of that list, independent of host directory order.
-    if (state.entry_count == 0) {
-        // A literal-match handle holds no list; it enumerates nothing more.
-        if (state.raw_dir_fd != null or state.dir != null) collectFindEntries(state);
+pub fn FindNextFileA(hFindFile: usize, find_data: *align(1) w32.WIN32_FIND_DATAA) callconv(w32cc.WINAPI) i32 {
+    const search = &(searchSlot(hFindFile) orelse return fail(ERROR_INVALID_HANDLE)).*.?;
+    if (search.next == search.entries.items.len) return fail(ERROR_NO_MORE_FILES);
+    const name = search.entries.items[search.next].name;
+    search.next += 1;
+    find_data.* = .{ .dwFileAttributes = w32.FILE_ATTRIBUTE_NORMAL };
+    var path_buf: [1024 + 256]u8 = undefined;
+    // A name that is gone by now, or a dangling link, has no stamps.
+    if (posix_fs.fsStat(std.mem.print(&path_buf, "{s}/{s}", .{ search.dir_path, name }) catch unreachable)) |stat| {
+        find_data.dwFileAttributes = fileAttributesForKind(stat.kind);
+        stampFindData(find_data, host_io.guestStat(stat));
     }
-    if (state.entry_index >= state.entry_count) {
-        kernel32_error.SetLastError(ERROR_NO_MORE_FILES);
-        return 0;
-    }
-    const i = state.entry_index;
-    state.entry_index += 1;
-    const name = std.mem.sliceTo(&state.entries[i], 0);
-    const find_data = lpFindFileData_ptr;
-    find_data.* = .{};
-    find_data.dwFileAttributes = if (state.entry_is_dir[i]) w32.FILE_ATTRIBUTE_DIRECTORY else w32.FILE_ATTRIBUTE_NORMAL;
-    // stat by name relative to the search dir: the collected list carries
-    // names only, and a 1601 write time breaks guest age sorts.
-    const host_st = if (state.raw_dir_fd) |dir_fd|
-        statFindEntry(dir_fd, name)
-    else if (state.dir) |dir|
-        dir.statFile(runtime.io(), name, .{}) catch null
-    else
-        null;
-    if (host_st) |st| stampFindData(find_data, host_io.guestStat(st));
     setFindName(find_data, name);
-    if (trace.enable_tracing) trace.print("KERNEL32: FindNextFileA -> '{s}'\n", .{name});
+    if (trace.enable_tracing) trace.print("KERNEL32: FindNextFile -> '{s}'\n", .{name});
     return 1;
 }
 
@@ -1702,8 +1325,7 @@ pub fn FindClose(hFindFile: usize) callconv(w32cc.WINAPI) i32 {
     // A handle that names no search is an error, as it is for CloseHandle in
     // this file. Reporting TRUE hid a double close and a stale handle behind
     // a success the guest could not check.
-    kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
-    return 0; // FALSE
+    return fail(ERROR_INVALID_HANDLE);
 }
 
 const system_directory = "C:\\WINDOWS\\SYSTEM32";
@@ -1723,22 +1345,21 @@ pub fn GetSystemDirectoryW(lpBuffer: usize, uSize: u32) callconv(w32cc.WINAPI) u
 /// Writes data to the specified file or I/O device.
 /// Implementation status: Fully implemented
 pub fn WriteFile(hFile: usize, lpBuffer: [*]const u8, nNumberOfBytesToWrite: u32, lpNumberOfBytesWritten: ?*u32, lpOverlapped: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpOverlapped;
     const fd = handleToFd(hFile);
     if (trace.enable_tracing) trace.print("KERNEL32: WriteFile(hFile={d}, size={d})\n", .{ fd, nNumberOfBytesToWrite });
 
-    const buf = lpBuffer[0..nNumberOfBytesToWrite];
     const file = host_io.fileFromFd(fd);
+    const overlapped = startOverlapped(hFile, lpOverlapped);
+    if (lpNumberOfBytesWritten) |p| p.* = 0;
     // writeAllToFile is all-or-nothing, so a failure wrote nothing: report
     // FALSE with a zero byte count and a last error, never a silent success
     // that leaves the guest believing the bytes landed.
-    host_io.writeAllToFile(file, buf) catch |err| {
+    host_io.writeAllToFile(file, lpBuffer[0..nNumberOfBytesToWrite]) catch |err| {
         log.err("WriteFile(hFile={d}, size={d}) failed: {t}", .{ fd, nNumberOfBytesToWrite, err });
-        kernel32_error.SetLastError(ERROR_WRITE_FAULT);
-        if (lpNumberOfBytesWritten) |p| p.* = 0;
-        return 0;
+        return fail(if (host_io.statFile(file) == null) ERROR_INVALID_HANDLE else ERROR_WRITE_FAULT);
     };
-    if (lpNumberOfBytesWritten) |p| p.* = @intCast(buf.len);
+    if (lpNumberOfBytesWritten) |p| p.* = nNumberOfBytesToWrite;
+    if (overlapped) |o| finishOverlapped(o, nNumberOfBytesToWrite);
     return 1;
 }
 
@@ -1746,11 +1367,9 @@ pub fn WriteFile(hFile: usize, lpBuffer: [*]const u8, nNumberOfBytesToWrite: u32
 /// Implementation status: Partially implemented (delegates to CreateFileA)
 pub fn CreateFileW(lpFileName_ptr: usize, dwDesiredAccess: u32, dwShareMode: u32, lpSecurityAttributes: usize, dwCreationDisposition: u32, dwFlagsAndAttributes: u32, hTemplateFile: usize) callconv(w32cc.WINAPI) usize {
     _ = dwShareMode;
-    _ = dwFlagsAndAttributes;
     _ = hTemplateFile;
-    if (lpFileName_ptr == 0) return invalidName(w32.INVALID_HANDLE_VALUE);
     var narrow_buf: [1024]u8 = undefined;
-    return createFile(ansi.narrowWide(trace.c_span_w(lpFileName_ptr), &narrow_buf), dwDesiredAccess, lpSecurityAttributes, dwCreationDisposition);
+    return createFile(wideArg(lpFileName_ptr, &narrow_buf), dwDesiredAccess, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes);
 }
 
 /// Maps a view of a file mapping into the address space of a calling process.
@@ -1767,20 +1386,14 @@ pub fn MapViewOfFile(hFileMappingObject: usize, dwDesiredAccess: u32, dwFileOffs
 pub fn stub_OpenFileMappingA(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
     _ = dwDesiredAccess;
     _ = bInheritHandle;
-    if (lpName == 0) return 0;
     return openFileMapping(trace.c_span(lpName));
 }
 
 fn openFileMapping(name: []const u8) usize {
-    if (name.len == 0) return 0;
-    {
-        mapping_mutex.lock();
-        defer mapping_mutex.unlock();
-        if (openMappingByNameLocked(name)) |existing| return existing;
-    }
-    kernel32_error.SetLastError(ERROR_FILE_NOT_FOUND);
-    if (trace.enable_tracing) trace.print("KERNEL32: OpenFileMappingA('{s}') -> not found\n", .{name});
-    return 0;
+    if (name.len == 0) return fail(ERROR_INVALID_PARAMETER);
+    mapping_mutex.lock();
+    defer mapping_mutex.unlock();
+    return openMappingLocked(name) orelse fail(ERROR_FILE_NOT_FOUND);
 }
 
 /// Wide twin of `stub_OpenFileMappingA`: narrows the UTF-16 name first,
@@ -1788,11 +1401,8 @@ fn openFileMapping(name: []const u8) usize {
 pub fn OpenFileMappingW(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
     _ = dwDesiredAccess;
     _ = bInheritHandle;
-    if (lpName == 0) return 0;
     var narrow_buf: [512]u8 = undefined;
-    const name = ansi.narrowWide(trace.c_span_w(lpName), &narrow_buf);
-    if (name.len >= 511) return 0;
-    return openFileMapping(name);
+    return openFileMapping(ansi.narrowWide(trace.c_span_w(lpName), &narrow_buf));
 }
 
 /// Wide twin of `CreateFileMappingA`: narrows the UTF-16 name first, so
@@ -1802,54 +1412,36 @@ pub fn CreateFileMappingW(hFile: usize, lpFileMappingAttributes: usize, flProtec
     _ = lpFileMappingAttributes;
     _ = flProtect;
     var narrow_buf: [512]u8 = undefined;
-    const name = if (lpName_ptr != 0) ansi.narrowWide(trace.c_span_w(lpName_ptr), &narrow_buf) else "";
-    if (name.len >= 511) return 0;
-    return createFileMapping(hFile, @as(u64, dwMaximumSizeHigh) << 32 | dwMaximumSizeLow, name);
+    return createFileMapping(hFile, @as(u64, dwMaximumSizeHigh) << 32 | dwMaximumSizeLow, ansi.narrowWide(trace.c_span_w(lpName_ptr), &narrow_buf));
 }
 
 /// Retrieves file system attributes for a specified file or directory (wide-string version).
 /// Implementation status: Partially implemented (delegates to GetFileAttributesA)
 pub fn GetFileAttributesW(lpFileName_ptr: usize) callconv(w32cc.WINAPI) u32 {
-    if (lpFileName_ptr == 0) return invalidName(w32.INVALID_FILE_ATTRIBUTES);
     var narrow_buf: [1024]u8 = undefined;
-    return fileAttributes(ansi.narrowWide(trace.c_span_w(lpFileName_ptr), &narrow_buf));
+    return fileAttributes(wideArg(lpFileName_ptr, &narrow_buf));
 }
 
 /// Retrieves information about the amount of space that is available on a disk volume.
 /// Implementation status: Partially implemented (returns fixed values)
-pub fn GetDiskFreeSpaceA(
-    lpRootPathName: usize,
-    lpSectorsPerCluster: usize,
-    lpBytesPerSector: usize,
-    lpNumberOfFreeClusters: usize,
-    lpTotalNumberOfClusters: usize,
-) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) {
-        const path = if (lpRootPathName >= 0x10000) trace.c_span(lpRootPathName) else "NULL";
-        trace.print("KERNEL32: GetDiskFreeSpaceA('{s}')\n", .{path});
-    }
-    // These are guest VAs (usize params, not auto-translated).
-    if (lpSectorsPerCluster != 0) @as(*align(1) u32, @ptrFromInt(trace.addr(lpSectorsPerCluster))).* = 8;
-    if (lpBytesPerSector != 0) @as(*align(1) u32, @ptrFromInt(trace.addr(lpBytesPerSector))).* = 512;
-    if (lpNumberOfFreeClusters != 0) @as(*align(1) u32, @ptrFromInt(trace.addr(lpNumberOfFreeClusters))).* = 1024 * 1024;
-    if (lpTotalNumberOfClusters != 0) @as(*align(1) u32, @ptrFromInt(trace.addr(lpTotalNumberOfClusters))).* = 2 * 1024 * 1024;
+pub fn GetDiskFreeSpaceA(lpRootPathName: usize, lpSectorsPerCluster: ?*align(1) u32, lpBytesPerSector: ?*align(1) u32, lpNumberOfFreeClusters: ?*align(1) u32, lpTotalNumberOfClusters: ?*align(1) u32) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("KERNEL32: GetDiskFreeSpace({x})\n", .{lpRootPathName});
+    if (lpSectorsPerCluster) |p| p.* = 8;
+    if (lpBytesPerSector) |p| p.* = 512;
+    if (lpNumberOfFreeClusters) |p| p.* = 1024 * 1024;
+    if (lpTotalNumberOfClusters) |p| p.* = 2 * 1024 * 1024;
     return 1;
 }
 
 /// Retrieves the size of the specified file.
-/// Implementation status: Partially implemented
-pub fn GetFileSizeEx(hFile: usize, lpFileSize: usize) callconv(w32cc.WINAPI) i32 {
+/// Implementation status: Fully implemented
+pub fn GetFileSizeEx(hFile: usize, lpFileSize: ?*align(1) i64) callconv(w32cc.WINAPI) i32 {
     const fd = handleToFd(hFile);
     if (trace.enable_tracing) trace.print("KERNEL32: GetFileSizeEx(hFile={d})\n", .{fd});
-
-    if (lpFileSize == 0) return 0;
-    const file = host_io.fileFromFd(fd);
-    if (host_io.statFile(file)) |stat_result| {
-        // LARGE_INTEGER: 64-bit signed int
-        @as(*align(1) i64, @ptrFromInt(trace.addr(lpFileSize))).* = @intCast(stat_result.size);
-        return 1;
-    }
-    return 0; // FALSE
+    const out = lpFileSize orelse return fail(ERROR_INVALID_PARAMETER);
+    const stat = host_io.statFile(host_io.fileFromFd(fd)) orelse return fail(ERROR_INVALID_HANDLE);
+    out.* = @intCast(stat.size);
+    return 1;
 }
 
 /// Moves the file pointer of the specified file.
@@ -1880,14 +1472,21 @@ pub fn FindFirstFileExA(lpFileName: usize, fInfoLevelId: u32, lpFindFileData: *a
 }
 
 /// Sets the attributes for a file or directory.
-/// Implementation status: Stub
-pub fn stub_SetFileAttributesA(lpFileName_ptr: usize, dwFileAttributes: u32) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) {
-        if (lpFileName_ptr != 0) {
-            trace.print("KERNEL32: SetFileAttributesA('{s}', {x})\n", .{ trace.c_span(lpFileName_ptr), dwFileAttributes });
-        }
-    }
-    return 1;
+/// Implementation status: Partially implemented (no attribute is kept)
+pub fn SetFileAttributesA(lpFileName_ptr: usize, dwFileAttributes: u32) callconv(w32cc.WINAPI) i32 {
+    return setFileAttributes(ansiArg(lpFileName_ptr), dwFileAttributes);
+}
+
+/// Wide twin of `SetFileAttributesA`.
+/// Implementation status: Partially implemented (no attribute is kept)
+pub fn SetFileAttributesW(lpFileName_ptr: usize, dwFileAttributes: u32) callconv(w32cc.WINAPI) i32 {
+    var narrow_buf: [1024]u8 = undefined;
+    return setFileAttributes(wideArg(lpFileName_ptr, &narrow_buf), dwFileAttributes);
+}
+
+fn setFileAttributes(name: ?[]const u8, attributes: u32) i32 {
+    if (trace.enable_tracing) trace.print("KERNEL32: SetFileAttributes('{s}', {x})\n", .{ name orelse "(null)", attributes });
+    return @intFromBool(fileAttributes(name) != w32.INVALID_FILE_ATTRIBUTES);
 }
 
 /// Flushes the buffers of a specified file and causes all buffered data to be written to a file.
@@ -1916,31 +1515,12 @@ pub fn FlushFileBuffers(hFile: usize) callconv(w32cc.WINAPI) i32 {
 pub fn GetFileTime(hFile: usize, lpCreationTime: ?*align(1) w32.FILETIME, lpLastAccessTime: ?*align(1) w32.FILETIME, lpLastWriteTime: ?*align(1) w32.FILETIME) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetFileTime({x})\n", .{hFile});
 
-    // Fallback stamp when stat is unavailable: now, clamped into the
-    // FILETIME range the same way kernel32/time.zig clamps its clock, so a
-    // pre-1601 or past-30828 host clock cannot fail the whole call.
-    const now_ft = fileTimeFromNs(runtime.nanoTimestamp());
-
+    const st = host_io.statFile(host_io.fileFromFd(handleToFd(hFile))) orelse return fail(ERROR_INVALID_HANDLE);
     // Only the requested fields are stamped, each from its own host stat
-    // field (creation from ctime, access from atime when reported, write
-    // from mtime -- same mapping as stampFindData). Stamping all three
-    // with mtime made creation/access reads equal write time, so a guest
-    // comparing them across a DST transition or clock step could not tell
-    // the stamps apart: a file written before a spring-forward and read
-    // after it still reported identical creation and write instants.
-    const fd = handleToFd(hFile);
-    const file = host_io.fileFromFd(fd);
-    const st = host_io.statFile(file);
-
-    if (lpCreationTime) |ft| {
-        ft.* = if (st) |s| fileTimeFromNs(s.ctime.nanoseconds) else now_ft;
-    }
-    if (lpLastAccessTime) |ft| {
-        ft.* = if (st) |s| fileTimeFromNs(if (s.atime) |a| a.nanoseconds else s.mtime.nanoseconds) else now_ft;
-    }
-    if (lpLastWriteTime) |ft| {
-        ft.* = if (st) |s| fileTimeFromNs(s.mtime.nanoseconds) else now_ft;
-    }
+    // field, as stampFindData does.
+    if (lpCreationTime) |ft| ft.* = fileTimeFromNs(st.ctime.nanoseconds);
+    if (lpLastAccessTime) |ft| ft.* = fileTimeFromNs((st.atime orelse st.mtime).nanoseconds);
+    if (lpLastWriteTime) |ft| ft.* = fileTimeFromNs(st.mtime.nanoseconds);
     return 1;
 }
 
@@ -1964,8 +1544,7 @@ pub fn stub_SetFileTime(hFile: usize, lpCreationTime: ?*align(1) w32.FILETIME, l
     const fd = handleToFd(hFile);
     const file = host_io.fileFromFd(fd);
     const st = host_io.statFile(file) orelse {
-        kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
-        return 0;
+        return fail(ERROR_INVALID_HANDLE);
     };
     const atime_ns: i128 = requestedTimeNs(lpLastAccessTime) orelse if (st.atime) |a| a.nanoseconds else st.mtime.nanoseconds;
     const mtime_ns: i128 = requestedTimeNs(lpLastWriteTime) orelse st.mtime.nanoseconds;
@@ -1974,8 +1553,7 @@ pub fn stub_SetFileTime(hFile: usize, lpCreationTime: ?*align(1) w32.FILETIME, l
         .modify_timestamp = .{ .new = .{ .nanoseconds = @intCast(mtime_ns) } },
     }) catch |err| {
         log.err("KERNEL32: SetFileTime(handle={x}) setTimestamps failed, timestamps unchanged: {t}", .{ hFile, err });
-        kernel32_error.SetLastError(ERROR_ACCESS_DENIED);
-        return 0;
+        return fail(ERROR_ACCESS_DENIED);
     };
     if (trace.enable_tracing) trace.print("KERNEL32: SetFileTime({x})\n", .{hFile});
     return 1;
@@ -1984,56 +1562,65 @@ pub fn stub_SetFileTime(hFile: usize, lpCreationTime: ?*align(1) w32.FILETIME, l
 /// Copies an existing file to a new file.
 /// Implementation status: Fully implemented
 pub fn CopyFileA(lpExistingFileName: usize, lpNewFileName: usize, bFailIfExists: i32) callconv(w32cc.WINAPI) i32 {
-    if (lpExistingFileName == 0 or lpNewFileName == 0) return invalidName(@as(i32, 0));
-    return copyFile(trace.c_span(lpExistingFileName), trace.c_span(lpNewFileName), bFailIfExists);
-}
-
-fn copyFile(src_name: []const u8, dst_name: []const u8, bFailIfExists: i32) i32 {
-    if (trace.enable_tracing) trace.print("KERNEL32: CopyFileA('{s}' -> '{s}')\n", .{ src_name, dst_name });
-
-    var src_buf: [1024]u8 = undefined;
-    // toHostPath anchors ".." inside drive_c/ so a guest cannot copy
-    // arbitrary host files in or out of the virtual drive.
-    const src_len = path_utils.toHostPath(src_name, &src_buf);
-    var dst_buf: [1024]u8 = undefined;
-    const dst_len = path_utils.toHostPath(dst_name, &dst_buf);
-    if (src_len == 0 or dst_len == 0) {
-        kernel32_error.SetLastError(ERROR_PATH_NOT_FOUND);
-        return 0;
-    }
-
-    // Win32 contract: fail when the destination exists and bFailIfExists is
-    // TRUE. The namespace is case-insensitive, so a variant spelling of an
-    // existing destination also fails (and sets ERROR_FILE_EXISTS, which a
-    // caller retrying after a lost response relies on to know the first
-    // copy already landed). A copy onto itself must fail too: truncating
-    // the destination first would erase the source.
-    {
-        var ci_buf: [1024]u8 = undefined;
-        const dst_ci = path_utils.tryCaseInsensitiveResolve(dst_buf[0..dst_len], &ci_buf);
-        if (std.mem.eql(u8, src_buf[0..src_len], dst_buf[0..dst_len]) or
-            (dst_ci != null and std.mem.eql(u8, dst_ci.?, src_buf[0..src_len])))
-        {
-            kernel32_error.SetLastError(80); // ERROR_FILE_EXISTS
-            return 0;
-        }
-        if (bFailIfExists != 0 and (dst_ci != null or fileExistsPosix(dst_buf[0..dst_len]))) {
-            kernel32_error.SetLastError(80); // ERROR_FILE_EXISTS
-            return 0;
-        }
-    }
-
-    return copyFileHost(src_buf[0..src_len], dst_buf[0..dst_len]);
+    return copyFile(ansiArg(lpExistingFileName), ansiArg(lpNewFileName), bFailIfExists);
 }
 
 /// Wide-char variant of CopyFileA (narrowed per the codebase W->A convention).
 pub fn CopyFileW(lpExistingFileName_ptr: usize, lpNewFileName_ptr: usize, bFailIfExists: i32) callconv(w32cc.WINAPI) i32 {
-    if (lpExistingFileName_ptr == 0 or lpNewFileName_ptr == 0) return invalidName(@as(i32, 0));
     var src_narrow: [1024]u8 = undefined;
     var dst_narrow: [1024]u8 = undefined;
-    const src_name = ansi.narrowWide(trace.c_span_w(lpExistingFileName_ptr), &src_narrow);
-    const dst_name = ansi.narrowWide(trace.c_span_w(lpNewFileName_ptr), &dst_narrow);
-    return copyFile(src_name, dst_name, bFailIfExists);
+    return copyFile(wideArg(lpExistingFileName_ptr, &src_narrow), wideArg(lpNewFileName_ptr, &dst_narrow), bFailIfExists);
+}
+
+/// Bytes CopyFile moves per read/write pair.
+const copy_chunk_bytes = 64 * 1024;
+
+fn copyFile(existing_name: ?[]const u8, new_name: ?[]const u8, bFailIfExists: i32) i32 {
+    const src_name = existing_name orelse return fail(ERROR_INVALID_PARAMETER);
+    const dst_name = new_name orelse return fail(ERROR_INVALID_PARAMETER);
+    if (trace.enable_tracing) trace.print("KERNEL32: CopyFile('{s}' -> '{s}')\n", .{ src_name, dst_name });
+
+    var src_buf: [1024]u8 = undefined;
+    var dst_buf: [1024]u8 = undefined;
+    const src = posix_fs.hostPath(src_name, true, &src_buf) orelse return fail(ERROR_PATH_NOT_FOUND);
+    const dst = posix_fs.hostPath(dst_name, true, &dst_buf) orelse return fail(ERROR_PATH_NOT_FOUND);
+    // A copy onto itself must fail too: truncating the destination first would
+    // erase the source. Both see the file under any case.
+    if (std.mem.eql(u8, src, dst) or (bFailIfExists != 0 and fileExistsPosix(dst))) return fail(ERROR_FILE_EXISTS);
+
+    const src_fd = posix_fs.open(src, posix_fs.O_RDONLY, 0);
+    if (src_fd < 0) return fail(openErrorCode(src));
+    const src_file = host_io.fileFromFd(src_fd);
+    defer host_io.closeFile(src_file);
+    if (host_io.statFile(src_file)) |stat| if (stat.kind == .directory) return fail(ERROR_ACCESS_DENIED);
+    const dst_fd = posix_fs.open(dst, posix_fs.O_WRONLY | posix_fs.O_CREAT | posix_fs.O_TRUNC, 0o666);
+    if (dst_fd < 0) return fail(if (openErrorCode(dst) == ERROR_PATH_NOT_FOUND) ERROR_PATH_NOT_FOUND else ERROR_ACCESS_DENIED);
+    const dst_file = host_io.fileFromFd(dst_fd);
+
+    // A failed copy leaves no truncated file for a later run to mistake for a
+    // completed one.
+    const code = copyContents(src_file, dst_file) orelse if (host_io.closeFileChecked(dst_file)) return 1 else {
+        // The failed close dropped buffered data.
+        log.err("CopyFile '{s}' -> '{s}': closing the destination failed", .{ src, dst });
+        _ = host_io.deleteFilePosix(dst);
+        return fail(ERROR_WRITE_FAULT);
+    };
+    log.err("CopyFile '{s}' -> '{s}' failed, error {d}", .{ src, dst, code });
+    host_io.closeFile(dst_file);
+    _ = host_io.deleteFilePosix(dst);
+    return fail(code);
+}
+
+/// Returns null or the error code.
+fn copyContents(src: std.Io.File, dst: std.Io.File) ?u32 {
+    var buf: [copy_chunk_bytes]u8 = undefined;
+    var offset: u64 = 0;
+    while (true) {
+        const n = host_io.readPositional(src, &buf, offset) catch return ERROR_READ_FAULT;
+        host_io.writePositional(dst, buf[0..n], offset) catch return ERROR_WRITE_FAULT;
+        if (n < buf.len) return null;
+        offset += n;
+    }
 }
 
 /// Check existence of a host POSIX path.
@@ -2045,131 +1632,6 @@ fn fileExistsPosix(host_path: []const u8) bool {
     }
     _ = std.Io.Dir.cwd().statFile(runtime.io(), host_path, .{}) catch return false;
     return true;
-}
-
-/// Reports a copy failure with the paths, the failing direction, and the
-/// host errno, then returns FALSE. The caller deletes the partial
-/// destination before returning, so a failed copy leaves no truncated file
-/// for a later run to mistake for a completed one.
-fn copyFailed(src_buf: []const u8, dst_buf: []const u8, op: []const u8, errno: ?std.posix.E, err: ?anyerror) i32 {
-    log.err("CopyFile '{s}' -> '{s}': host {s} failed, errno {?}, error {?}", .{ src_buf, dst_buf, op, errno, err });
-    kernel32_error.SetLastError(copyErrorCode(op, errno));
-    return 0;
-}
-
-/// Map a host errno onto the Win32 code the failing step implies. A missing
-/// source is not a write fault, and a permission failure is not "not found".
-fn copyErrorCode(op: []const u8, errno: ?std.posix.E) u32 {
-    if (errno) |e| switch (e) {
-        .NOENT, .NOTDIR => return if (std.mem.eql(u8, op, "open")) ERROR_FILE_NOT_FOUND else ERROR_PATH_NOT_FOUND,
-        .ACCES, .PERM => return ERROR_ACCESS_DENIED,
-        else => {},
-    };
-    if (std.mem.eql(u8, op, "read")) return ERROR_READ_FAULT;
-    return ERROR_WRITE_FAULT;
-}
-
-/// Bytes CopyFile moves per read/write pair.
-const copy_chunk_bytes = 64 * 1024;
-
-/// Shared copy core given resolved POSIX paths.
-fn copyFileHost(src_buf: []const u8, dst_buf: []const u8) i32 {
-    if (comptime builtin.target.os.tag == .linux) {
-        // Raw syscalls: std.Io.Dir open/create touch TLS, which faults
-        // inside the compat-mode SIGSEGV dispatch handler.
-        const src_nt = std.posix.toPosixPath(src_buf) catch return 0;
-        const dst_nt = std.posix.toPosixPath(dst_buf) catch return 0;
-        const src_rc = std.os.linux.open(&src_nt, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
-        const src_fd: isize = @bitCast(src_rc);
-        // Open failures used to return 0 without a last error, so the guest
-        // saw a copy that "failed" with GetLastError still holding whatever
-        // the previous call set. Report the errno instead.
-        if (src_fd < 0) return copyFailed(src_buf, dst_buf, "open", std.posix.errno(src_rc), null);
-        // Read-only source: a close failure loses no guest data, so it
-        // is intentionally ignored here (only the destination close is
-        // checked, below, where buffered copy data is at stake).
-        defer _ = std.os.linux.close(@intCast(src_fd));
-
-        const dst_rc = std.os.linux.open(&dst_nt, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o666);
-        const dst_fd: isize = @bitCast(dst_rc);
-        if (dst_fd < 0) return copyFailed(src_buf, dst_buf, "create", std.posix.errno(dst_rc), null);
-        const failure: struct { []const u8, ?std.posix.E } = copy: {
-            // No deferred close: a failed copy closes before unlinking, and
-            // the success path below closes checked.
-            var buf: [copy_chunk_bytes]u8 = undefined;
-            var offset: u64 = 0;
-            while (true) {
-                const n_rc = std.os.linux.pread(@intCast(src_fd), &buf, buf.len, @as(i64, @intCast(offset)));
-                if (std.os.linux.errno(n_rc) == .INTR) continue;
-                const n: isize = @bitCast(n_rc);
-                // pread returns 0 only at end of file; a negative value is an
-                // errno. Collapsing both into a clean exit would report success
-                // for a truncated destination, so distinguish them.
-                if (n == 0) break;
-                if (n < 0) break :copy .{ "read", std.posix.errno(n_rc) };
-                const chunk = buf[0..@intCast(n)];
-                var woff: usize = 0;
-                while (woff < chunk.len) {
-                    const w_rc = std.os.linux.pwrite(@intCast(dst_fd), chunk[woff..].ptr, chunk.len - woff, @as(i64, @intCast(offset + woff)));
-                    if (std.os.linux.errno(w_rc) == .INTR) continue;
-                    const w: isize = @bitCast(w_rc);
-                    if (w == 0) break :copy .{ "write", null };
-                    if (w < 0) break :copy .{ "write", std.posix.errno(w_rc) };
-                    woff += @intCast(w);
-                }
-                offset += chunk.len;
-            }
-            // A failed close drops buffered destination data after a clean
-            // copy loop: delete the partial destination and fail instead of
-            // reporting success over a torn copy.
-            if (@as(isize, @bitCast(std.os.linux.close(@intCast(dst_fd)))) >= 0) return 1;
-            _ = std.os.linux.unlink(&dst_nt);
-            return copyFailed(src_buf, dst_buf, "write", null, null);
-        };
-        _ = std.os.linux.close(@intCast(dst_fd));
-        _ = std.os.linux.unlink(&dst_nt);
-        return copyFailed(src_buf, dst_buf, failure[0], failure[1], null);
-    }
-    const cwd = std.Io.Dir.cwd();
-    const src_file = cwd.openFile(runtime.io(), src_buf, .{}) catch |err| {
-        log.err("CopyFile '{s}' -> '{s}': host open of the source failed: {t}", .{ src_buf, dst_buf, err });
-        kernel32_error.SetLastError(ERROR_FILE_NOT_FOUND);
-        return 0;
-    };
-    defer host_io.closeFile(src_file);
-    const dst_file = cwd.createFile(runtime.io(), dst_buf, .{}) catch |err| {
-        log.err("CopyFile '{s}' -> '{s}': host create of the destination failed: {t}", .{ src_buf, dst_buf, err });
-        kernel32_error.SetLastError(ERROR_WRITE_FAULT);
-        return 0;
-    };
-
-    var buf: [copy_chunk_bytes]u8 = undefined;
-    var offset: u64 = 0;
-    while (true) {
-        const n = host_io.readPositional(src_file, &buf, offset) catch |err| {
-            host_io.closeFile(dst_file);
-            if (!host_io.deleteFilePosix(dst_buf)) {
-                log.err("CopyFile '{s}' -> '{s}': partial destination left behind after read failure", .{ src_buf, dst_buf });
-            }
-            return copyFailed(src_buf, dst_buf, "read", null, err);
-        };
-        if (n == 0) break;
-        host_io.writePositional(dst_file, buf[0..n], offset) catch |err| {
-            host_io.closeFile(dst_file);
-            if (!host_io.deleteFilePosix(dst_buf)) {
-                log.err("CopyFile '{s}' -> '{s}': partial destination left behind after write failure ({d} bytes had been copied)", .{ src_buf, dst_buf, offset });
-            }
-            return copyFailed(src_buf, dst_buf, "write", null, err);
-        };
-        offset += n;
-    }
-    // Checked close, as on Linux above: a failed close drops buffered
-    // destination data, so delete the partial file and fail the copy.
-    if (!host_io.closeFileChecked(dst_file)) {
-        _ = host_io.deleteFilePosix(dst_buf);
-        return copyFailed(src_buf, dst_buf, "write", null, null);
-    }
-    return 1;
 }
 
 /// Sets the handle for the specified standard device, which GetStdHandle then
@@ -2218,34 +1680,21 @@ pub fn SetHandleCount(uNumber: u32) callconv(w32cc.WINAPI) u32 {
 /// Searches a directory for a file or subdirectory with a name that matches a specific name (wide-string version).
 /// Implementation status: Partially implemented
 pub fn FindFirstFileW(lpFileName: usize, lpFindFileData: ?[*]u8) callconv(w32cc.WINAPI) usize {
-    const out = lpFindFileData orelse return invalidName(w32.INVALID_HANDLE_VALUE);
-    if (lpFileName == 0) return invalidName(w32.INVALID_HANDLE_VALUE);
-
-    // Convert wide filename to narrow
+    const out = lpFindFileData orelse return invalid(ERROR_INVALID_PARAMETER);
     var narrow_buf: [1024]u8 = undefined;
-    const pattern = ansi.narrowWide(trace.c_span_w(lpFileName), &narrow_buf);
-
-    // Use a temporary narrow find data buffer
-    var narrow_find_data: w32.WIN32_FIND_DATAA = .{};
-    const result = findFirstFile(pattern, &narrow_find_data);
-    if (result == w32.INVALID_HANDLE_VALUE) return result;
-    narrowFindDataToWide(@as([*]const u8, @ptrCast(&narrow_find_data))[0..318], out);
-
-    if (trace.enable_tracing) trace.print("KERNEL32: FindFirstFileW -> {d}\n", .{result});
-    return result;
+    var find_data: w32.WIN32_FIND_DATAA = .{};
+    const handle = findFirstFile(wideArg(lpFileName, &narrow_buf), &find_data);
+    if (handle != w32.INVALID_HANDLE_VALUE) narrowFindDataToWide(std.mem.asBytes(&find_data)[0..318], out);
+    return handle;
 }
 
 /// Continues a file search from a previous call to the FindFirstFileW function.
 /// Implementation status: Partially implemented
 pub fn FindNextFileW(hFindFile: usize, lpFindFileData: ?[*]u8) callconv(w32cc.WINAPI) i32 {
-    const out = lpFindFileData orelse return invalidName(@as(i32, 0));
-
-    var nfd: w32.WIN32_FIND_DATAA = .{};
-    const result = FindNextFileA(hFindFile, &nfd);
-    if (result == 0) return 0;
-
-    narrowFindDataToWide(@as([*]const u8, @ptrCast(&nfd))[0..318], out);
-
+    const out = lpFindFileData orelse return fail(ERROR_INVALID_PARAMETER);
+    var find_data: w32.WIN32_FIND_DATAA = .{};
+    if (FindNextFileA(hFindFile, &find_data) == 0) return 0;
+    narrowFindDataToWide(std.mem.asBytes(&find_data)[0..318], out);
     return 1;
 }
 
@@ -2254,10 +1703,8 @@ pub fn FindNextFileW(hFindFile: usize, lpFindFileData: ?[*]u8) callconv(w32cc.WI
 pub fn stub_OpenFile(lpFileName: usize, lpReOpenBuff: usize, uStyle: u32) callconv(w32cc.WINAPI) i32 {
     _ = lpReOpenBuff;
     _ = uStyle;
-    if (trace.enable_tracing) {
-        const name = if (lpFileName != 0) trace.c_span(lpFileName) else "(null)";
-        trace.print("KERNEL32: OpenFile('{s}')\n", .{name});
-    }
+    if (trace.enable_tracing) trace.print("KERNEL32: OpenFile('{s}')\n", .{trace.c_span(lpFileName)});
+    kernel32_error.SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return -1; // HFILE_ERROR
 }
 
@@ -2379,22 +1826,22 @@ test "stampFindData carries the host mtime, not the 1601 epoch" {
 }
 
 test "CloseHandle frees file mapping slots" {
-    const saved_fds = mapping_fds;
-    defer mapping_fds = saved_fds;
-    mapping_fds = @as([MAX_MAPPINGS]i32, @splat(-1));
+    const saved = mappings;
+    defer mappings = saved;
+    mappings = @splat(.{});
 
     var handles: [MAX_MAPPINGS]usize = undefined;
     for (0..MAX_MAPPINGS) |i| {
-        handles[i] = alloc_mapping(@intCast(100 + i), "") orelse return error.TestUnexpectedResult;
+        handles[i] = addMappingLocked(@intCast(100 + i), "") orelse return error.TestUnexpectedResult;
     }
     // Pool is exhausted now.
-    try std.testing.expect(alloc_mapping(999, "") == null);
+    try std.testing.expect(addMappingLocked(999, "") == null);
     // Closing each mapping handle must free its slot.
     for (handles) |h| {
         try std.testing.expectEqual(@as(i32, 1), CloseHandle(h));
-        const replacement = alloc_mapping(999, "") orelse return error.TestUnexpectedResult;
+        const replacement = addMappingLocked(999, "") orelse return error.TestUnexpectedResult;
         try std.testing.expectEqual(h, replacement);
-        try std.testing.expect(alloc_mapping(999, "") == null);
+        try std.testing.expect(addMappingLocked(999, "") == null);
     }
 }
 
@@ -2423,7 +1870,7 @@ test "guest view writeback failure reports the error and releases the view" {
     defer host_io.closeFile(read_only);
     const writable = try tmp.dir.openFile(runtime.io(), "mapped.bin", .{ .mode = .read_write });
     defer host_io.closeFile(writable);
-    const mapping = alloc_mapping(@intCast(read_only.handle), "") orelse return error.TestUnexpectedResult;
+    const mapping = addMappingLocked(@intCast(read_only.handle), "") orelse return error.TestUnexpectedResult;
     defer _ = CloseHandle(mapping);
     const address = MapViewOfFileEx(mapping, 2, 0, 0, 8, 0);
     try std.testing.expect(address != 0);
@@ -2482,7 +1929,7 @@ test "guest view unmap returns the guest range for reuse" {
     try tmp.dir.writeFile(runtime.io(), .{ .sub_path = "mapped.bin", .data = "original" });
     const read_only = try tmp.dir.openFile(runtime.io(), "mapped.bin", .{});
     defer host_io.closeFile(read_only);
-    const mapping = alloc_mapping(@intCast(read_only.handle), "") orelse return error.TestUnexpectedResult;
+    const mapping = addMappingLocked(@intCast(read_only.handle), "") orelse return error.TestUnexpectedResult;
     defer _ = CloseHandle(mapping);
 
     const address = MapViewOfFileEx(mapping, 0, 0, 0, 8, 0);
@@ -2518,7 +1965,7 @@ test "guest view unmap frees the guest range exactly once" {
     try tmp.dir.writeFile(runtime.io(), .{ .sub_path = "mapped.bin", .data = "original" });
     const read_only = try tmp.dir.openFile(runtime.io(), "mapped.bin", .{});
     defer host_io.closeFile(read_only);
-    const mapping = alloc_mapping(@intCast(read_only.handle), "") orelse return error.TestUnexpectedResult;
+    const mapping = addMappingLocked(@intCast(read_only.handle), "") orelse return error.TestUnexpectedResult;
     defer _ = CloseHandle(mapping);
 
     const address = MapViewOfFileEx(mapping, 0, 0, 0, 8, 0);
@@ -2529,30 +1976,28 @@ test "guest view unmap frees the guest range exactly once" {
     try std.testing.expect(memory.guestAlloc(8) != first);
 }
 
-test "native map registry unmaps registered views" {
-    const saved_addrs = native_map_addrs;
-    const saved_sizes = native_map_sizes;
+test "the view table reports when it is full and ignores unknown addresses" {
+    const saved_views = views;
+    const saved_error = kernel32_error.GetLastError();
     defer {
-        native_map_addrs = saved_addrs;
-        native_map_sizes = saved_sizes;
+        views = saved_views;
+        kernel32_error.SetLastError(saved_error);
     }
-    native_map_addrs = @as([MAX_NATIVE_MAPS]usize, @splat(0));
-    native_map_sizes = @as([MAX_NATIVE_MAPS]usize, @splat(0));
-
-    try std.testing.expect(registerNativeMap(0x1234000, 0x2001)); // page-rounded to 0x3000
-    try std.testing.expect(native_map_sizes[0] == 0x3000);
+    views = @splat(.{});
 
     // A full table reports failure instead of silently dropping the mapping.
-    var i: usize = 1;
-    while (i < MAX_NATIVE_MAPS) : (i += 1) _ = registerNativeMap(0x2000000 + i * 0x10000, 0x1000);
-    try std.testing.expect(!registerNativeMap(0xDEAD000, 0x1000));
+    for (0..views.len) |i| try std.testing.expect(addView(.{ .addr = 0x2000000 + i * 0x10000, .size = 0x1000 }));
+    try std.testing.expect(!addView(.{ .addr = 0xDEAD000, .size = 0x1000 }));
 
-    // Unknown addresses are ignored without panicking.
-    unregisterNativeMap(0xDEAD000);
-    // So is NULL, which is what a free slot holds.
-    native_map_addrs[1] = 0;
-    unregisterNativeMap(0);
-    try std.testing.expect(native_map_addrs[0] == 0x1234000);
+    // An address that is no view is an error, NULL, which is what a free slot
+    // holds, included.
+    views[1] = .{};
+    for ([_]usize{ 0xDEAD000, 0 }) |address| {
+        kernel32_error.SetLastError(0);
+        try std.testing.expectEqual(0, UnmapViewOfFile(address));
+        try std.testing.expectEqual(ERROR_INVALID_ADDRESS, kernel32_error.GetLastError());
+    }
+    try std.testing.expectEqual(0x2000000, views[0].addr);
 }
 
 test "MoveFile onto an existing destination fails and only MOVEFILE_REPLACE_EXISTING overwrites" {
@@ -2786,17 +2231,17 @@ test "GetTempFileName with uUnique=0 never reissues a name that already exists" 
     path_utils.setCurrentDirectory(dir_buf[0..dir_len]);
 
     // A previous run (or process restart, which resets temp_counter) left
-    // t_1.tmp holding output. The next run's first temp name must skip past
+    // tem1.TMP holding output. The next run's first temp name must skip past
     // it instead of handing the same name to a second writer.
-    try tmp.dir.writeFile(runtime.io(), .{ .sub_path = "t_1.tmp", .data = "keep" });
+    try tmp.dir.writeFile(runtime.io(), .{ .sub_path = "tem1.TMP", .data = "keep" });
     temp_counter = 0;
-    var out_buf: [64]u8 = undefined;
+    var out_buf: [MAX_PATH]u8 = undefined;
     @memset(&out_buf, 0);
-    const uniq = GetTempFileNameA(0, 0, 0, @intFromPtr(&out_buf));
+    const uniq = GetTempFileNameA(@intFromPtr("."), @intFromPtr("temp"), 0, @intFromPtr(&out_buf));
     try std.testing.expect(uniq != 0);
     const got = std.mem.sliceTo(&out_buf, 0);
-    try std.testing.expect(!std.mem.eql(u8, got, ".\\t_1.tmp"));
-    const kept_file = try tmp.dir.openFile(runtime.io(), "t_1.tmp", .{});
+    try std.testing.expect(!std.mem.eql(u8, got, ".\\tem1.TMP"));
+    const kept_file = try tmp.dir.openFile(runtime.io(), "tem1.TMP", .{});
     defer host_io.closeFile(kept_file);
     var kept: [4]u8 = undefined;
     try std.testing.expectEqual(@as(usize, 4), try host_io.readPositional(kept_file, &kept, 0));
@@ -2819,18 +2264,22 @@ test "GetTempFileNameW widens the narrow temp name" {
     const dir_len = try tmp.dir.realPath(runtime.io(), &dir_buf);
     path_utils.setCurrentDirectory(dir_buf[0..dir_len]);
     temp_counter = 0;
-    var out_buf: [64]u16 = @splat(0xFFFF);
-    const uniq = GetTempFileNameW(0, 0, 0, @intFromPtr(&out_buf));
-    // Counter starts at 0 with no collision, so the first name is t_1.
+    const lit = std.unicode.utf8ToUtf16LeStringLiteral;
+    var out_buf: [MAX_PATH]u16 = @splat(0xFFFF);
+    const uniq = GetTempFileNameW(@intFromPtr(lit(".\\")), @intFromPtr(lit("temp")), 0, @intFromPtr(&out_buf));
+    var unused: [MAX_PATH]u8 = undefined;
+    try std.testing.expectEqual(0, GetTempFileNameA(@intFromPtr("none"), @intFromPtr("x"), 0, @intFromPtr(&unused)));
+    try std.testing.expectEqual(ERROR_PATH_NOT_FOUND, kernel32_error.GetLastError());
+    // Counter starts at 0 with no collision, so the first name is tem1.
     // A widening that only checked a prefix and a nonzero return would
     // pass with the wrong suffix, a missing NUL, or no file created.
     try std.testing.expectEqual(@as(u32, 1), uniq);
     const got = std.mem.sliceTo(&out_buf, 0);
     var narrow_buf: [128]u8 = undefined;
     const narrow = text_utils.wideToUtf8(got, &narrow_buf);
-    try std.testing.expectEqualStrings(".\\t_1.tmp", narrow);
+    try std.testing.expectEqualStrings(".\\tem1.TMP", narrow);
     try std.testing.expectEqual(@as(u16, 0), out_buf[got.len]);
-    _ = try tmp.dir.statFile(runtime.io(), "t_1.tmp", .{});
+    _ = try tmp.dir.statFile(runtime.io(), "tem1.TMP", .{});
 }
 
 test "SearchPathW finds a file in lpPath and widens the result" {
@@ -2854,30 +2303,30 @@ test "SearchPathW finds a file in lpPath and widens the result" {
     const file_written = text_utils.utf8ToWide("needle.txt", &file_w);
     file_w[file_written] = 0;
     var out_buf: [512]u16 = @splat(0);
-    const found = SearchPathW(@intFromPtr(&path_w), @intFromPtr(&file_w), 0, @intCast(out_buf.len), @ptrCast(&out_buf), null);
+    const found = SearchPathW(@intFromPtr(&path_w), @intFromPtr(&file_w), 0, @intCast(out_buf.len), @intFromPtr(&out_buf), 0);
     try std.testing.expect(found != 0);
     const got = out_buf[0..found];
     var narrow_buf: [1024]u8 = undefined;
     const narrow = text_utils.wideToUtf8(got, &narrow_buf);
     try std.testing.expect(std.mem.endsWith(u8, narrow, "needle.txt"));
-    const sized = SearchPathW(@intFromPtr(&path_w), @intFromPtr(&file_w), 0, 0, null, null);
+    const sized = SearchPathW(@intFromPtr(&path_w), @intFromPtr(&file_w), 0, 0, 0, 0);
     try std.testing.expectEqual(found + 1, sized);
     var missing_w: [32]u16 = @splat(0);
     const missing_written = text_utils.utf8ToWide("nope-missing.txt", &missing_w);
     missing_w[missing_written] = 0;
-    try std.testing.expectEqual(@as(u32, 0), SearchPathW(@intFromPtr(&path_w), @intFromPtr(&missing_w), 0, 0, null, null));
+    try std.testing.expectEqual(@as(u32, 0), SearchPathW(@intFromPtr(&path_w), @intFromPtr(&missing_w), 0, 0, 0, 0));
 }
 
 test "CloseHandle releases a mapping slot and rejects one that was never allocated" {
     // Slots other tests may have taken, isolated so the assertions do not
     // depend on the order the suite happens to run in.
-    const saved = mapping_fds;
-    defer mapping_fds = saved;
+    const saved = mappings;
+    defer mappings = saved;
 
-    @memset(&mapping_fds, -1);
-    const handle = alloc_mapping(7, "") orelse return error.NoSlots;
+    mappings = @splat(.{});
+    const handle = addMappingLocked(7, "") orelse return error.NoSlots;
     try std.testing.expectEqual(@as(i32, 1), CloseHandle(handle));
-    try std.testing.expectEqual(@as(i32, -1), mapping_fds[handle & 0xFFFF]);
+    try std.testing.expectEqual(0, mappings[handle & 0xFFFF].refs);
 
     // The same handle again, and a marked index past the table: neither names
     // a live mapping, so neither may report success.
@@ -2886,17 +2335,13 @@ test "CloseHandle releases a mapping slot and rejects one that was never allocat
 }
 
 test "CloseHandle releases a find-search slot" {
-    const saved = find_handles;
-    defer find_handles = saved;
-    find_handles = @as([MAX_FIND_HANDLES]FindHandleState, @splat(.{}));
     // A search closed through CloseHandle rather than FindClose must free
-    // its pool slot, or 16 of them exhaust every later FindFirstFile. The
+    // its slot, or enough of them exhaust every later FindFirstFile. The
     // second close reports success too: CloseHandle accepts any synthetic
-    // handle >= 0x10000 (see its tail), so only the pool state is pinned.
-    find_handles[0].in_use = true;
-    const handle = FIND_HANDLE_BASE;
+    // handle >= 0x10000 (see its tail), so only the slot is pinned.
+    const handle = addSearch(.{ .arena = .init(std.heap.page_allocator) });
     try std.testing.expectEqual(@as(i32, 1), CloseHandle(handle));
-    try std.testing.expect(!find_handles[0].in_use);
+    try std.testing.expectEqual(null, searchSlot(handle));
 }
 
 test "widenFindName gives a non-ASCII host name one unit per character" {
@@ -2947,18 +2392,21 @@ test "narrow find names are cut on a UTF-8 boundary, not mid-character" {
     try std.testing.expect(std.mem.endsWith(u8, cut, "aaa"));
 }
 test "find entries order by folded key and keep the raw-byte tiebreak" {
-    const upper: FindEntry = .init("CAF\xc3\x89.dat", false);
-    const lower: FindEntry = .init("caf\xc3\xa9.dat", false);
-    const decomposed: FindEntry = .init("cafe\xcc\x81.dat", false);
-    try std.testing.expect(upper.key_len != null);
-    try std.testing.expectEqualSlices(u8, lower.key_buf[0..lower.key_len.?], decomposed.key_buf[0..decomposed.key_len.?]);
-    try std.testing.expect(upper.lessThan(&lower));
-    try std.testing.expect(!lower.lessThan(&upper));
-    const bad: FindEntry = .init("\xffB.dat", false);
-    try std.testing.expect(bad.key_len == null);
-    const a_entry: FindEntry = .init("a.dat", false);
-    try std.testing.expect(a_entry.lessThan(&bad));
-    try std.testing.expect(!bad.lessThan(&a_entry));
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const upper: FindEntry = try .init(arena, "CAF\xc3\x89.dat");
+    const lower: FindEntry = try .init(arena, "caf\xc3\xa9.dat");
+    const decomposed: FindEntry = try .init(arena, "cafe\xcc\x81.dat");
+    try std.testing.expect(upper.key != null);
+    try std.testing.expectEqualSlices(u8, lower.key.?, decomposed.key.?);
+    try std.testing.expect(FindEntry.lessThan({}, upper, lower));
+    try std.testing.expect(!FindEntry.lessThan({}, lower, upper));
+    const bad: FindEntry = try .init(arena, "\xffB.dat");
+    try std.testing.expect(bad.key == null);
+    const a_entry: FindEntry = try .init(arena, "a.dat");
+    try std.testing.expect(FindEntry.lessThan({}, a_entry, bad));
+    try std.testing.expect(!FindEntry.lessThan({}, bad, a_entry));
 }
 
 test "matchWildcard extension does not alias long names on a truncated fold" {
@@ -2994,7 +2442,7 @@ test "find patterns take wildcards anywhere" {
 }
 
 /// A fresh host directory as the guest's current directory.
-const TestDir = struct {
+pub const TestDir = struct {
     tmp: std.testing.TmpDir,
     saved_dir: @TypeOf(path_utils.current_directory),
     saved_len: usize,
@@ -3002,7 +2450,7 @@ const TestDir = struct {
     path_buf: [std.fs.max_path_bytes]u8,
     path_len: usize,
 
-    fn init() !TestDir {
+    pub fn init() !TestDir {
         var dir: TestDir = .{
             .tmp = std.testing.tmpDir(.{}),
             .saved_dir = path_utils.current_directory,
@@ -3021,7 +2469,7 @@ const TestDir = struct {
         return self.path_buf[0..self.path_len];
     }
 
-    fn deinit(self: *TestDir) void {
+    pub fn deinit(self: *TestDir) void {
         path_utils.current_directory = self.saved_dir;
         path_utils.current_directory_len = self.saved_len;
         kernel32_error.SetLastError(self.saved_error);
@@ -3049,30 +2497,30 @@ test "failed file calls say why" {
     const gone = @intFromPtr("gone.txt");
     const no_dir = @intFromPtr("nodir\\x.txt");
     const new = @intFromPtr("new.txt");
-    const invalid = w32.INVALID_HANDLE_VALUE;
+    const bad_handle = w32.INVALID_HANDLE_VALUE;
     const bad_attributes: usize = w32.INVALID_FILE_ATTRIBUTES;
     var find_a: w32.WIN32_FIND_DATAA = .{};
     var find_w: [592]u8 = undefined;
     kernel32_error.SetLastError(0);
     for ([_][2]usize{ .{ gone, 2 }, .{ no_dir, 3 }, .{ 0, 87 } }) |case| {
         const code: u32 = @intCast(case[1]);
-        try expectFailure(code, invalid, CreateFileA(case[0], GENERIC_READ, 1, 0, w32.OPEN_EXISTING, 0, 0));
+        try expectFailure(code, bad_handle, CreateFileA(case[0], GENERIC_READ, 1, 0, w32.OPEN_EXISTING, 0, 0));
         try expectFailure(code, bad_attributes, GetFileAttributesA(case[0]));
         try expectFailure(code, 0, @intCast(DeleteFileA(case[0])));
         try expectFailure(code, 0, @intCast(MoveFileA(case[0], new)));
-        try expectFailure(code, invalid, FindFirstFileA(case[0], &find_a));
+        try expectFailure(code, bad_handle, FindFirstFileA(case[0], &find_a));
     }
     try expectFailure(3, 0, @intCast(MoveFileA(here, no_dir)));
-    try expectFailure(3, invalid, CreateFileA(no_dir, GENERIC_WRITE, 0, 0, w32.CREATE_ALWAYS, 0, 0));
-    try expectFailure(2, invalid, CreateFileW(Wide.z("gone.txt"), GENERIC_READ, 1, 0, w32.OPEN_EXISTING, 0, 0));
+    try expectFailure(3, bad_handle, CreateFileA(no_dir, GENERIC_WRITE, 0, 0, w32.CREATE_ALWAYS, 0, 0));
+    try expectFailure(2, bad_handle, CreateFileW(Wide.z("gone.txt"), GENERIC_READ, 1, 0, w32.OPEN_EXISTING, 0, 0));
     try expectFailure(3, bad_attributes, GetFileAttributesW(Wide.z("nodir\\x.txt")));
     try expectFailure(2, 0, @intCast(DeleteFileW(Wide.z("gone.txt"))));
-    try expectFailure(3, invalid, FindFirstFileA(@intFromPtr("nodir\\*.txt"), &find_a));
-    try expectFailure(2, invalid, FindFirstFileW(Wide.z("*.none"), &find_w));
-    try expectFailure(6, 0, @intCast(FindNextFileA(invalid, &find_a)));
+    try expectFailure(3, bad_handle, FindFirstFileA(@intFromPtr("nodir\\*.txt"), &find_a));
+    try expectFailure(2, bad_handle, FindFirstFileW(Wide.z("*.none"), &find_w));
+    try expectFailure(6, 0, @intCast(FindNextFileA(bad_handle, &find_a)));
 
     const search = FindFirstFileW(Wide.z("*.txt"), &find_w);
-    try std.testing.expect(search != invalid);
+    try std.testing.expect(search != bad_handle);
     defer _ = FindClose(search);
     try expectFailure(18, 0, @intCast(FindNextFileW(search, &find_w)));
 }
@@ -3130,7 +2578,7 @@ test "file positions are 64 bits wide" {
     const mapping = CreateFileMappingA(file, 0, 4, 1, 16, 0);
     try std.testing.expect(mapping != 0);
     try std.testing.expectEqual(1, CloseHandle(mapping));
-    try std.testing.expectEqual(1, GetFileSizeEx(file, @intFromPtr(position)));
+    try std.testing.expectEqual(1, GetFileSizeEx(file, position));
     try std.testing.expectEqual((1 << 32) + 16, position.*);
 }
 
@@ -3143,7 +2591,7 @@ test "SearchPathA adds the extension in each directory and points at the file pa
     var out: [1024]u8 = undefined;
     var part: [5]u8 = undefined;
     const part_ptr: *align(1) u32 = @ptrCast(part[1..]);
-    const len = SearchPathA(@intFromPtr("none;bin"), @intFromPtr("tool"), @intFromPtr(".exe"), out.len, &out, part_ptr);
+    const len = SearchPathA(@intFromPtr("none;bin"), @intFromPtr("tool"), @intFromPtr(".exe"), out.len, @intFromPtr(&out), @intFromPtr(part_ptr));
     try std.testing.expect(len != 0);
     try std.testing.expectEqualStrings("tool.exe", out[len - 8 .. len]);
     try std.testing.expectEqual(@as(u32, @truncate(@intFromPtr(&out) + len - 8)), part_ptr.*);
@@ -3153,11 +2601,9 @@ test "FindFirstFile enumerates matching names in sorted order twice" {
     if (comptime !platform.is_native) return error.SkipZigTest;
     const saved_dir = path_utils.current_directory;
     const saved_len = path_utils.current_directory_len;
-    const saved_handles = find_handles;
     defer {
         path_utils.current_directory = saved_dir;
         path_utils.current_directory_len = saved_len;
-        find_handles = saved_handles;
     }
 
     var tmp = std.testing.tmpDir(.{});
@@ -3174,7 +2620,6 @@ test "FindFirstFile enumerates matching names in sorted order twice" {
     const expected = [_][]const u8{ "alpha.dat", "Beta.dat", "mu.dat", "zeta.dat" };
     var pass: usize = 0;
     while (pass < 2) : (pass += 1) {
-        find_handles = @as([MAX_FIND_HANDLES]FindHandleState, @splat(.{}));
         var find_data: w32.WIN32_FIND_DATAA = undefined;
         const pattern = "*.dat";
         var pat_buf: [16]u8 = undefined;
@@ -3195,39 +2640,29 @@ test "FindFirstFile enumerates matching names in sorted order twice" {
     }
 }
 
-test "FindFirstFile keeps the smallest names of an overfull directory" {
+test "FindFirstFile lists every name of a large directory" {
     if (comptime !platform.is_native) return error.SkipZigTest;
-    const saved_dir = path_utils.current_directory;
-    const saved_len = path_utils.current_directory_len;
-    defer {
-        path_utils.current_directory = saved_dir;
-        path_utils.current_directory_len = saved_len;
-    }
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    // Created largest first, so nearly every later name evicts one, with the
-    // case alternating so a raw byte order would keep a different set.
-    const total = MAX_FIND_ENTRIES + 40;
+    var dir: TestDir = try .init();
+    defer dir.deinit();
+    // With the case alternating, so a raw byte order would be a different one.
+    const total = 600;
     var name_buf: [32]u8 = undefined;
     for (0..total) |i| {
         const n = total - 1 - i;
         const name = try std.mem.print(&name_buf, "{c}{d:0>4}.dat", .{ @as(u8, if (n % 2 == 0) 'N' else 'n'), n });
-        try tmp.dir.createDir(runtime.io(), name, .default_dir);
+        try dir.tmp.dir.createDir(runtime.io(), name, .default_dir);
     }
-    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const dir_len = try tmp.dir.realPath(runtime.io(), &dir_buf);
-    path_utils.setCurrentDirectory(dir_buf[0..dir_len]);
 
     var find_data: w32.WIN32_FIND_DATAA = undefined;
     const handle = FindFirstFileA(@intFromPtr("*.dat"), &find_data);
     try std.testing.expect(handle != w32.INVALID_HANDLE_VALUE);
     defer _ = FindClose(handle);
-    for (0..MAX_FIND_ENTRIES) |n| {
+    for (0..total) |n| {
         const want = try std.mem.print(&name_buf, "{c}{d:0>4}.dat", .{ @as(u8, if (n % 2 == 0) 'N' else 'n'), n });
         try std.testing.expectEqualStrings(want, std.mem.sliceTo(&find_data.cFileName, 0));
         try std.testing.expectEqual(w32.FILE_ATTRIBUTE_DIRECTORY, find_data.dwFileAttributes);
         const more = FindNextFileA(handle, &find_data);
-        try std.testing.expectEqual(@as(i32, @intFromBool(n + 1 < MAX_FIND_ENTRIES)), more);
+        try std.testing.expectEqual(@as(i32, @intFromBool(n + 1 < total)), more);
     }
 }
 
@@ -3240,26 +2675,18 @@ test "FindFirstFile matches nothing for a pattern longer than any name" {
 test "FindClose frees the slot once and rejects a second close" {
     const saved_error = kernel32_error.GetLastError();
     defer kernel32_error.SetLastError(saved_error);
-    const handle = allocFindHandle() orelse return error.NoSlots;
+    const handle = addSearch(.{ .arena = .init(std.heap.page_allocator) });
     try std.testing.expectEqual(@as(i32, 1), FindClose(handle));
-    try std.testing.expect(!find_handles[handle - FIND_HANDLE_BASE].in_use);
+    try std.testing.expectEqual(null, searchSlot(handle));
     kernel32_error.SetLastError(0);
     try std.testing.expectEqual(@as(i32, 0), FindClose(handle));
     try std.testing.expectEqual(@as(u32, ERROR_INVALID_HANDLE), kernel32_error.GetLastError());
 }
 
 test "named CreateFileMapping repeat opens the same mapping" {
-    const saved_fds = mapping_fds;
-    const saved_refs = mapping_refs;
-    const saved_lens = mapping_name_lens;
-    defer {
-        mapping_fds = saved_fds;
-        mapping_refs = saved_refs;
-        mapping_name_lens = saved_lens;
-    }
-    mapping_fds = @as([MAX_MAPPINGS]i32, @splat(-1));
-    mapping_refs = @splat(0);
-    mapping_name_lens = @splat(0);
+    const saved = mappings;
+    defer mappings = saved;
+    mappings = @splat(.{});
 
     const name = "IdemMapping";
     // hFile = INVALID_HANDLE_VALUE shape: no backing fd needed, the name
@@ -3274,23 +2701,15 @@ test "named CreateFileMapping repeat opens the same mapping" {
     try std.testing.expectEqual(@as(u32, ERROR_ALREADY_EXISTS), kernel32_error.GetLastError());
     // Refcounted: one close leaves the mapping findable, the last frees it.
     try std.testing.expectEqual(@as(i32, 1), CloseHandle(first));
-    try std.testing.expect(findMappingByNameLocked(name) != null);
+    try std.testing.expect(findMappingLocked(name) != null);
     try std.testing.expectEqual(@as(i32, 1), CloseHandle(first));
-    try std.testing.expect(findMappingByNameLocked(name) == null);
+    try std.testing.expect(findMappingLocked(name) == null);
 }
 
 test "wide file-mapping names resolve through the narrow store" {
-    const saved_fds = mapping_fds;
-    const saved_refs = mapping_refs;
-    const saved_lens = mapping_name_lens;
-    defer {
-        mapping_fds = saved_fds;
-        mapping_refs = saved_refs;
-        mapping_name_lens = saved_lens;
-    }
-    mapping_fds = @as([MAX_MAPPINGS]i32, @splat(-1));
-    mapping_refs = @splat(0);
-    mapping_name_lens = @splat(0);
+    const saved = mappings;
+    defer mappings = saved;
+    mappings = @splat(.{});
 
     // Narrow create, wide open: the W name narrows to the stored CP1252
     // bytes instead of reading wide units as narrow (first char + NUL).
@@ -3307,24 +2726,18 @@ test "wide file-mapping names resolve through the narrow store" {
     const wide_fresh = [_:0]u16{ 'F', 'r', 'e', 's', 'h', 'M', 'a', 'p' };
     const fresh = CreateFileMappingW(0xFFFFFFFF, 0, 0, 0, 0, @intFromPtr(&wide_fresh));
     try std.testing.expect(fresh != 0);
-    try std.testing.expect(findMappingByNameLocked("freshmap") != null);
+    try std.testing.expect(findMappingLocked("freshmap") != null);
 }
 
 test "CreateFileMapping fails when extending the backing file fails" {
     if (comptime !platform.is_native) return error.SkipZigTest;
-    const saved_fds = mapping_fds;
-    const saved_refs = mapping_refs;
-    const saved_lens = mapping_name_lens;
+    const saved = mappings;
     const saved_error = kernel32_error.GetLastError();
     defer {
-        mapping_fds = saved_fds;
-        mapping_refs = saved_refs;
-        mapping_name_lens = saved_lens;
+        mappings = saved;
         kernel32_error.SetLastError(saved_error);
     }
-    mapping_fds = @as([MAX_MAPPINGS]i32, @splat(-1));
-    mapping_refs = @splat(0);
-    mapping_name_lens = @splat(0);
+    mappings = @splat(.{});
 
     // A read-only fd cannot be extended: the create must fail with a last
     // error rather than hand back a handle over a too-short file.
@@ -3337,4 +2750,122 @@ test "CreateFileMapping fails when extending the backing file fails" {
     kernel32_error.SetLastError(0);
     try std.testing.expectEqual(@as(usize, 0), CreateFileMappingA(@intCast(read_only.handle), 0, 0, 0, 4096, 0));
     try std.testing.expectEqual(@as(u32, ERROR_WRITE_FAULT), kernel32_error.GetLastError());
+}
+
+test "CreateFile reports what was there, and refuses directories and bad dispositions" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    var dir: TestDir = try .init();
+    defer dir.deinit();
+    try dir.tmp.dir.createDir(runtime.io(), "Sub", .default_dir);
+    const name = @intFromPtr("sub\\new.txt");
+    // A new file goes into the directory its path names under any case.
+    for ([_]u32{ 0, ERROR_ALREADY_EXISTS }) |code| {
+        kernel32_error.SetLastError(1);
+        const file = CreateFileA(name, GENERIC_WRITE, 0, 0, w32.CREATE_ALWAYS, 0, 0);
+        try std.testing.expect(file != w32.INVALID_HANDLE_VALUE);
+        try std.testing.expectEqual(code, kernel32_error.GetLastError());
+        try std.testing.expectEqual(1, CloseHandle(file));
+    }
+    _ = try dir.tmp.dir.statFile(runtime.io(), "Sub/new.txt", .{});
+    var find_data: w32.WIN32_FIND_DATAA = .{};
+    const search = FindFirstFileA(@intFromPtr("sub\\NEW.txt"), &find_data);
+    try std.testing.expectEqual(1, FindClose(search));
+    try std.testing.expectEqualStrings("new.txt", std.mem.sliceTo(&find_data.cFileName, 0));
+    try expectFailure(ERROR_FILE_NOT_FOUND, w32.INVALID_HANDLE_VALUE, FindFirstFileA(@intFromPtr("Sub\\"), &find_data));
+    // Not a second file beside it.
+    try std.testing.expectEqual(1, CloseHandle(CreateFileA(@intFromPtr("Sub\\NEW.TXT"), GENERIC_WRITE, 0, 0, w32.CREATE_ALWAYS, 0, 0)));
+    if (!platform.case_insensitive_fs) try std.testing.expectError(error.FileNotFound, dir.tmp.dir.statFile(runtime.io(), "Sub/NEW.TXT", .{}));
+    kernel32_error.SetLastError(0);
+    const invalid_handle = w32.INVALID_HANDLE_VALUE;
+    try expectFailure(ERROR_INVALID_PARAMETER, invalid_handle, CreateFileA(name, GENERIC_READ, 0, 0, 9, 0, 0));
+    try expectFailure(ERROR_ACCESS_DENIED, invalid_handle, CreateFileA(@intFromPtr("Sub"), GENERIC_READ, 0, 0, w32.OPEN_EXISTING, 0, 0));
+    const opened = CreateFileA(@intFromPtr("Sub"), GENERIC_READ, 0, 0, w32.OPEN_EXISTING, 0x02000000, 0);
+    try std.testing.expectEqual(1, CloseHandle(opened));
+    try expectFailure(ERROR_INVALID_HANDLE, 0, @intCast(CloseHandle(999)));
+    try expectFailure(ERROR_FILE_NOT_FOUND, 0, @intCast(SetFileAttributesA(@intFromPtr("none"), 1)));
+    try std.testing.expectEqual(1, SetFileAttributesW(@intFromPtr(std.unicode.utf8ToUtf16LeStringLiteral("SUB\\NEW.TXT")), 1));
+}
+
+test "files are copied and moved to and from any spelling" {
+    if (comptime !platform.is_native or platform.case_insensitive_fs) return error.SkipZigTest;
+    var dir: TestDir = try .init();
+    defer dir.deinit();
+    const io = runtime.io();
+    try dir.tmp.dir.createDir(io, "Sub", .default_dir);
+    try dir.tmp.dir.writeFile(io, .{ .sub_path = "Read.Me", .data = "text" });
+    try dir.tmp.dir.writeFile(io, .{ .sub_path = "Sub/Old", .data = "a longer text" });
+    try std.testing.expectEqual(1, CopyFileA(@intFromPtr("READ.ME"), @intFromPtr("SUB\\New"), 1));
+    // Over the file the guest means, not beside it.
+    try std.testing.expectEqual(1, CopyFileA(@intFromPtr("read.me"), @intFromPtr("sub\\OLD"), 0));
+    try std.testing.expectEqual(4, (try dir.tmp.dir.statFile(io, "Sub/Old", .{})).size);
+    try std.testing.expectEqual(1, MoveFileA(@intFromPtr("sub\\NEW"), @intFromPtr("SUB\\new")));
+    try std.testing.expectEqual(4, (try dir.tmp.dir.statFile(io, "Sub/new", .{})).size);
+    try std.testing.expectEqual(1, MoveFileA(@intFromPtr("sub\\NEW"), @intFromPtr("moved")));
+    try std.testing.expectEqual(4, (try dir.tmp.dir.statFile(io, "moved", .{})).size);
+    try expectFailureCall(ERROR_ACCESS_DENIED, CopyFileA(@intFromPtr("Sub"), @intFromPtr("copy"), 0));
+}
+
+fn expectFailureCall(code: u32, result: i32) !void {
+    return expectFailure(code, 0, @intCast(result));
+}
+
+test "a file mapping outlives the handle of its file" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    var dir: TestDir = try .init();
+    defer dir.deinit();
+    try dir.tmp.dir.writeFile(runtime.io(), .{ .sub_path = "map", .data = "mapped" });
+    try dir.tmp.dir.writeFile(runtime.io(), .{ .sub_path = "empty", .data = "" });
+    const file = CreateFileA(@intFromPtr("map"), GENERIC_READ | GENERIC_WRITE, 0, 0, w32.OPEN_EXISTING, 0, 0);
+    const mapping = CreateFileMappingA(file, 0, 4, 0, 0, 0);
+    try std.testing.expect(mapping != 0);
+    try std.testing.expectEqual(1, CloseHandle(file));
+    const view = MapViewOfFile(mapping, 2, 0, 0, 0);
+    try std.testing.expect(view != 0);
+    try std.testing.expectEqualStrings("mapped", @as([*]const u8, @ptrFromInt(view))[0..6]);
+    try std.testing.expectEqual(1, CloseHandle(mapping));
+    // That was the last user of the file.
+    try expectFailureCall(ERROR_INVALID_HANDLE, @intCast(GetFileType(file)));
+    @as([*]u8, @ptrFromInt(view))[0] = 'M';
+    try std.testing.expectEqual(1, UnmapViewOfFile(view));
+    try expectFailureCall(ERROR_INVALID_ADDRESS, UnmapViewOfFile(view));
+    try expectFailure(ERROR_INVALID_HANDLE, 0, MapViewOfFile(mapping, 2, 0, 0, 0));
+
+    const again = CreateFileA(@intFromPtr("map"), GENERIC_READ, 0, 0, w32.OPEN_EXISTING, 0, 0);
+    defer _ = CloseHandle(again);
+    var first: [1]u8 = undefined;
+    try std.testing.expectEqual(1, ReadFile(again, &first, 1, null, 0));
+    try std.testing.expectEqual('M', first[0]);
+    try expectFailure(ERROR_INVALID_HANDLE, 0, CreateFileMappingA(999, 0, 4, 0, 0, 0));
+    const empty = CreateFileA(@intFromPtr("empty"), GENERIC_READ, 0, 0, w32.OPEN_EXISTING, 0, 0);
+    defer _ = CloseHandle(empty);
+    kernel32_error.SetLastError(0);
+    try expectFailure(ERROR_FILE_INVALID, 0, CreateFileMappingA(empty, 0, 2, 0, 0, 0));
+}
+
+test "overlapped transfers go to their offset, and the end of a file or pipe has its code" {
+    if (comptime builtin.target.os.tag != .linux) return error.SkipZigTest;
+    var dir: TestDir = try .init();
+    defer dir.deinit();
+    const file = CreateFileA(@intFromPtr("over"), GENERIC_WRITE, 0, 0, w32.CREATE_NEW, 0, 0);
+    defer _ = CloseHandle(file);
+    try std.testing.expectEqual(1, WriteFile(file, "abcdef", 6, null, 0));
+    var overlapped: OVERLAPPED = .{ .Internal = 1, .InternalHigh = 0, .Offset = 2, .OffsetHigh = 0, .hEvent = 0 };
+    var buf: [8]u8 = undefined;
+    try std.testing.expectEqual(1, ReadFile(file, &buf, 3, null, @intFromPtr(&overlapped)));
+    try std.testing.expectEqualStrings("cde", buf[0..3]);
+    var count: u32 = 0;
+    try std.testing.expectEqual(1, GetOverlappedResult(file, &overlapped, &count, 0));
+    try std.testing.expectEqual(3, count);
+    overlapped.Offset = 6;
+    kernel32_error.SetLastError(0);
+    try expectFailureCall(ERROR_HANDLE_EOF, ReadFile(file, &buf, 1, &count, @intFromPtr(&overlapped)));
+    try std.testing.expectEqual(1, ReadFile(file, &buf, 1, &count, 0));
+    try std.testing.expectEqual(0, count);
+
+    const fds = try platform.pipe();
+    try std.testing.expectEqual(3, GetFileType(@intCast(fds[0])));
+    try std.testing.expectEqual(1, CloseHandle(@intCast(fds[1])));
+    try expectFailureCall(ERROR_BROKEN_PIPE, ReadFile(@intCast(fds[0]), &buf, 1, &count, 0));
+    try std.testing.expectEqual(1, CloseHandle(@intCast(fds[0])));
+    try expectFailureCall(ERROR_INVALID_HANDLE, ReadFile(@intCast(fds[0]), &buf, 1, &count, 0));
 }

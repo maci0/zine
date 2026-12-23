@@ -63,7 +63,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetFileInformationByHandle", kernel32_file.GetFileInformationByHandle);
     try environment.addBuiltinExportComptime(m, "GetFileAttributesA", kernel32_file.GetFileAttributesA);
     try environment.addBuiltinExportComptime(m, "GetFileAttributesW", kernel32_file.GetFileAttributesW);
-    try environment.addBuiltinExportComptime(m, "SetFileAttributesA", kernel32_file.stub_SetFileAttributesA);
+    try environment.addBuiltinExportComptime(m, "SetFileAttributesA", kernel32_file.SetFileAttributesA);
     try environment.addBuiltinExportComptime(m, "GetStdHandle", kernel32_file.GetStdHandle);
     try environment.addBuiltinExportComptime(m, "SetStdHandle", kernel32_file.SetStdHandle);
     try environment.addBuiltinExportComptime(m, "FlushFileBuffers", kernel32_file.FlushFileBuffers);
@@ -90,7 +90,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetCommState", stub_args2);
     try environment.addBuiltinExportComptime(m, "SetCommState", stub_args2);
     try environment.addBuiltinExportComptime(m, "SetCommTimeouts", stub_args2);
-    try environment.addBuiltinExportComptime(m, "GetOverlappedResult", stub_args4);
+    try environment.addBuiltinExportComptime(m, "GetOverlappedResult", kernel32_file.GetOverlappedResult);
     try environment.addBuiltinExportComptime(m, "CreateFileMappingW", kernel32_file.CreateFileMappingW);
     try environment.addBuiltinExportComptime(m, "DeleteFileW", kernel32_file.DeleteFileW);
 
@@ -174,7 +174,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "QueryDosDeviceW", stub_args3);
     try environment.addBuiltinExportComptime(m, "OpenMutexA", kernel32_sync.OpenMutexA);
     try environment.addBuiltinExportComptime(m, "GetVolumeInformationA", stub_args8);
-    try environment.addBuiltinExportComptime(m, "GetShortPathNameA", stub_args3);
+    try environment.addBuiltinExportComptime(m, "GetShortPathNameA", kernel32_path.GetShortPathNameA);
     try environment.addBuiltinExportComptime(m, "GetProfileIntA", stub_args3);
     try environment.addBuiltinExportComptime(m, "GetPrivateProfileSectionA", kernel32_profile.GetPrivateProfileSectionA);
     try environment.addBuiltinExportComptime(m, "FlushInstructionCache", kernel32_mem.FlushInstructionCache);
@@ -369,7 +369,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CreateDirectoryW", kernel32_path.CreateDirectoryW);
     try environment.addBuiltinExportComptime(m, "SetCurrentDirectoryW", kernel32_path.SetCurrentDirectoryW);
     try environment.addBuiltinExportComptime(m, "GetCurrentDirectoryW", kernel32_path.GetCurrentDirectoryW);
-    try environment.addBuiltinExportComptime(m, "GetShortPathNameW", stub_args3);
+    try environment.addBuiltinExportComptime(m, "GetShortPathNameW", kernel32_path.GetLongPathNameW);
     try environment.addBuiltinExportComptime(m, "GetNumberFormatW", stub_args6);
     try environment.addBuiltinExportComptime(m, "GetVersionExW", kernel32_time.GetVersionExW);
     try environment.addBuiltinExportComptime(m, "GetComputerNameW", kernel32_process.GetComputerNameW);
@@ -404,7 +404,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "ScrollConsoleScreenBufferW", stub_args5);
     try environment.addBuiltinExportComptime(m, "SetConsoleTextAttribute", stub_args2);
     try environment.addBuiltinExportComptime(m, "FillConsoleOutputAttribute", stub_args5);
-    try environment.addBuiltinExportComptime(m, "SetFileAttributesW", stub_args2);
+    try environment.addBuiltinExportComptime(m, "SetFileAttributesW", kernel32_file.SetFileAttributesW);
     try environment.addBuiltinExportComptime(m, "CopyFileW", kernel32_file.CopyFileW);
     try environment.addBuiltinExportComptime(m, "RemoveDirectoryW", kernel32_path.RemoveDirectoryW);
     try environment.addBuiltinExportComptime(m, "RemoveDirectoryA", kernel32_path.RemoveDirectoryA);
@@ -483,7 +483,7 @@ pub fn register(environment: *env.Environment) !void {
     // --- 7-Zip KERNEL32 stubs ---
     try environment.addBuiltinExportComptime(m, "OpenEventW", kernel32_sync.OpenEventW);
     try environment.addBuiltinExportComptime(m, "OpenFileMappingW", kernel32_file.OpenFileMappingW);
-    try environment.addBuiltinExportComptime(m, "GetDiskFreeSpaceW", stub_args5);
+    try environment.addBuiltinExportComptime(m, "GetDiskFreeSpaceW", kernel32_file.GetDiskFreeSpaceA);
     try environment.addBuiltinExportComptime(m, "GetLogicalDriveStringsW", stub_args2);
     try environment.addBuiltinExportComptime(m, "CreateSemaphoreW", kernel32_sync.CreateSemaphoreW);
     try environment.addBuiltinExportComptime(m, "OpenSemaphoreW", kernel32_sync.OpenSemaphoreW);
