@@ -10,6 +10,7 @@ const std = @import("std");
 const pe = @import("../pe.zig");
 const Module = @import("module.zig").Module;
 const Environment = @import("env.zig").Environment;
+const DllIndex = @import("registry.zig").DllIndex;
 const BuiltinExport = @import("env.zig").BuiltinExport;
 const trace = @import("../trace.zig");
 const log = @import("../log.zig");
@@ -449,6 +450,12 @@ fn patchImport(
 /// thunk addresses (on WASM). Imports that resolve to nothing are registered
 /// for diagnostics rather than aborting the load.
 pub fn resolveImports(env: *Environment, mod: *Module) !void {
+    var index = DllIndex{ .allocator = env.registry.allocator };
+    defer index.deinit();
+    return resolveImportsIndexed(env, mod, &index);
+}
+
+fn resolveImportsIndexed(env: *Environment, mod: *Module, index: *DllIndex) !void {
     if (mod.imports_resolved.load(.acquire)) return;
     // Claim atomically before walking the table: a module importing itself
     // (Zig's kernel32.dll imports KERNEL32.dll) or an import cycle returns
@@ -481,11 +488,11 @@ pub fn resolveImports(env: *Environment, mod: *Module) !void {
             break;
         };
 
-        if (env.registry.loadModule(dll_name)) |loaded_mod| {
+        if (env.registry.loadModuleIndexed(dll_name, index)) |loaded_mod| {
             log.info("Loaded dependency: {s}", .{loaded_mod.name});
 
             if (!loaded_mod.imports_resolved.load(.acquire)) {
-                resolveImports(env, loaded_mod) catch |resolve_err| {
+                resolveImportsIndexed(env, loaded_mod, index) catch |resolve_err| {
                     log.warn("loader: failed to resolve imports for {s}: {} — its exports will be stubs", .{ dll_name, resolve_err });
                 };
             }

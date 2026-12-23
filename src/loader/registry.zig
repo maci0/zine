@@ -254,6 +254,73 @@ fn findInDir(dir: std.Io.Dir, dir_path: []const u8, base: []const u8, kind: ?std
     return null;
 }
 
+/// The search paths' entries that could satisfy an import of a `*.dll`, read
+/// once for a whole import table: most imports name a built-in DLL no
+/// directory holds, and proving that costs a scan of every search path. Valid
+/// only for the walk that built it, before the guest code it loads can run.
+pub const DllIndex = struct {
+    allocator: std.mem.Allocator,
+    /// NUL-terminated names, back to back.
+    names: std.ArrayList(u8) = .empty,
+    state: enum { unbuilt, ready, unusable } = .unbuilt,
+
+    pub fn deinit(self: *DllIndex) void {
+        self.names.deinit(self.allocator);
+    }
+
+    /// False only when no search path holds `name`. Tracing logs every
+    /// directory searched, so it keeps the full search.
+    fn mayHold(self: *DllIndex, registry: *Registry, name: []const u8) bool {
+        if (builtin.target.os.tag != .linux or trace.enable_tracing) return true;
+        if (!std.ascii.endsWithIgnoreCase(name, ".dll") or std.mem.findAny(u8, name, "/\\") != null) return true;
+        if (self.state == .unbuilt) {
+            self.state = if (self.build(registry)) .ready else |_| .unusable;
+        }
+        if (self.state == .unusable) return true;
+        var it = std.mem.tokenizeScalar(u8, self.names.items, 0);
+        while (it.next()) |entry| {
+            if (nameMatchesModuleCi(entry, name)) return true;
+        }
+        return false;
+    }
+
+    /// Reads the directories `loadModule` would search, or fails when one of
+    /// them could hold a file its listing does not show.
+    fn build(self: *DllIndex, registry: *Registry) !void {
+        registry.mutex.lock();
+        defer registry.mutex.unlock();
+        for (registry.search_paths.items) |path| {
+            if (path.len == 0) return error.Unreadable;
+            try self.addDir(path);
+            const parent = std.fs.path.dirname(path) orelse continue;
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            const real_dir = findDirEntryCiLinux(parent, std.fs.path.basename(path), &buf) orelse continue;
+            if (!std.mem.eql(u8, path, real_dir)) try self.addDir(real_dir);
+        }
+    }
+
+    fn addDir(self: *DllIndex, path: []const u8) !void {
+        const fd = openDirLinux(path) catch |err| return if (err == error.Absent) {} else err;
+        defer _ = std.os.linux.close(fd);
+        const Collector = struct {
+            index: *DllIndex,
+            failed: *bool,
+            fn add(collector: @This(), name: []const u8) error{Stop}!?[]const u8 {
+                if (std.ascii.findIgnoreCase(name, ".dll") == null) return null;
+                const index = collector.index;
+                index.names.print(index.allocator, "{s}\x00", .{name}) catch {
+                    collector.failed.* = true;
+                    return error.Stop;
+                };
+                return null;
+            }
+        };
+        var failed = false;
+        _ = path_utils.scanDirFdCi(fd, Collector{ .index = self, .failed = &failed }, Collector.add);
+        if (failed) return error.OutOfMemory;
+    }
+};
+
 /// The module registry manages loaded PE modules and search paths.
 pub const Registry = struct {
     /// The allocator used for registry metadata.
@@ -323,6 +390,11 @@ pub const Registry = struct {
     /// Loads a PE module by name (or path), searching through registered search paths.
     /// Returns the loaded Module or an error if not found.
     pub fn loadModule(self: *Registry, name: []const u8) !*Module {
+        return self.loadModuleIndexed(name, null);
+    }
+
+    /// `loadModule`, skipping the search when `index` rules every path out.
+    pub fn loadModuleIndexed(self: *Registry, name: []const u8, index: ?*DllIndex) !*Module {
         // Stack scratch for ordinary names (DLL basenames, search names):
         // the heap form allocated `name.len*3+1` and freed per call, on a
         // path every LoadLibrary pays. Only an over-long name heap-allocs.
@@ -336,6 +408,7 @@ pub const Registry = struct {
             defer self.mutex.unlock();
             if (self.modules.get(key)) |mod| return mod;
         }
+        if (index) |dlls| if (!dlls.mayHold(self, name)) return error.ModuleNotFound;
 
         var file_path: ?[]const u8 = null;
 
@@ -794,4 +867,41 @@ test "registry: sameFile separates two real files sharing a basename" {
     var alias_buf: [std.fs.max_path_bytes]u8 = undefined;
     const a_alias = try std.mem.print(&alias_buf, "{s}/./game.dll", .{dir_a});
     try testing.expect(sameFile(a, a_alias));
+}
+
+test "registry: DllIndex rules out only names no search path holds" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    const io = runtime.io();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "Bin");
+    try tmp.dir.createDirPath(io, "other");
+    for ([_][]const u8{ "Bin/Found.DLL", "Bin/twice.dll.exe", "other/Caf\u{00E9}.dll", "other/plain" }) |name| {
+        try tmp.dir.writeFile(io, .{ .sub_path = name, .data = "" });
+    }
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+
+    var reg = Registry.init(testing.allocator);
+    defer reg.deinit();
+    // A differently cased directory and a missing one, as a guest PATH names them.
+    for ([_][]const u8{ "BIN", "other", "absent" }) |dir| {
+        const path = try testing.allocator.print("{s}/{s}", .{ root, dir });
+        defer testing.allocator.free(path);
+        try reg.addSearchPath(path);
+    }
+    var index = DllIndex{ .allocator = testing.allocator };
+    defer index.deinit();
+    for ([_][]const u8{ "FOUND.dll", "twice.dll", "CAFE\u{0301}.DLL" }) |name| try testing.expect(index.mayHold(&reg, name));
+    // Names the index does not cover always get the full search.
+    for ([_][]const u8{ "plain", "winspool.drv", "sub\\kernel32.dll" }) |name| try testing.expect(index.mayHold(&reg, name));
+    try testing.expect(!index.mayHold(&reg, "KERNEL32.dll"));
+    try testing.expect(!index.mayHold(&reg, "ound.dll"));
+    try testing.expectError(error.ModuleNotFound, reg.loadModuleIndexed("KERNEL32.dll", &index));
+
+    // An empty search path is read as `/name` by the exact probe but lists nothing.
+    try reg.addSearchPath("");
+    var blind = DllIndex{ .allocator = testing.allocator };
+    defer blind.deinit();
+    try testing.expect(blind.mayHold(&reg, "KERNEL32.dll"));
 }
