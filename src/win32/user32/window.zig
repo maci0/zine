@@ -9,6 +9,8 @@ const state = @import("../kernel32/state.zig");
 const gdi32 = @import("../gdi32.zig");
 const renderer = @import("../../gui/renderer.zig");
 const runtime = @import("../../runtime.zig");
+const shared = @import("../shared.zig");
+const x86_memory = @import("../../x86/memory.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const kernel32_error = @import("../kernel32/error.zig");
@@ -322,6 +324,9 @@ fn ansiClassEql(class_ptr: usize, target: []const u8) bool {
     return text_utils.eqlIgnoreCaseName(trace.c_span(class_ptr), target);
 }
 
+/// CreateWindowEx arguments that reach the WndProc as the guest passed them.
+const GuestCreateArgs = struct { class: usize, name: usize, instance: usize, param: usize };
+
 fn createWindowExInternal(
     dwExStyle: u32,
     class_name: []const u8,
@@ -336,6 +341,7 @@ fn createWindowExInternal(
     is_child: bool,
     is_edit: bool,
     is_rich_edit: bool,
+    guest: GuestCreateArgs,
 ) usize {
     if (!is_child) {
         const is_first_or_main = (user32.getGlobalHwnd() == 0) or !user32.getMainFormCreated();
@@ -381,21 +387,28 @@ fn createWindowExInternal(
         // Dispatch WM_NCCREATE (0x0081) and WM_CREATE (0x0001) to WndProc
         const wndproc = user32.getGlobalWndproc();
         if (wndproc != 0) {
-            var cs: [12]u32 = std.mem.zeroes([12]u32);
-            cs[1] = @truncate(state.main_module_handle); // hInstance
-            cs[2] = @truncate(hMenu); // hMenu
-            cs[4] = @bitCast(nHeight); // cy
-            cs[5] = @bitCast(nWidth); // cx
-            cs[6] = @bitCast(y); // y
-            cs[7] = @bitCast(x); // x
-            cs[8] = dwStyle; // style
-            cs[11] = dwExStyle; // dwExStyle
-            const lp: isize = @bitCast(@intFromPtr(&cs));
-            const proc = wndproc;
+            // CREATESTRUCT, in memory the guest can address.
+            const cs: *align(1) [12]u32 = @ptrCast(shared.raw_alloc(48) orelse return 0);
+            defer shared.raw_free(@ptrCast(cs));
+            cs.* = .{
+                @truncate(guest.param), // lpCreateParams
+                @truncate(if (guest.instance != 0) guest.instance else state.main_module_handle),
+                @truncate(hMenu),
+                @truncate(hWndParent),
+                @bitCast(nHeight),
+                @bitCast(nWidth),
+                @bitCast(y),
+                @bitCast(x),
+                dwStyle,
+                @truncate(guest.name), // lpszName
+                @truncate(guest.class), // lpszClass
+                dwExStyle,
+            };
+            const lp: isize = @bitCast(x86_memory.hostToGuest(@intFromPtr(cs)));
             var err_flag: u32 = 0;
-            _ = user32.callWndProcSafe(proc, user32.getGlobalHwnd(), 0x0081, 0, lp, &err_flag); // WM_NCCREATE
+            _ = user32.callWndProcSafe(wndproc, user32.getGlobalHwnd(), 0x0081, 0, lp, &err_flag); // WM_NCCREATE
             if (err_flag == 0) {
-                const create_result = user32.callWndProcSafe(proc, user32.getGlobalHwnd(), 0x0001, 0, lp, &err_flag); // WM_CREATE
+                const create_result = user32.callWndProcSafe(wndproc, user32.getGlobalHwnd(), 0x0001, 0, lp, &err_flag); // WM_CREATE
                 if (err_flag == 0 and create_result == -1) {
                     if (trace.enable_tracing) trace.print("USER32: WM_CREATE returned -1, window creation failed\n", .{});
                     return 0; // CreateWindowEx returns NULL
@@ -524,9 +537,6 @@ pub fn CreateWindowExA(
     hInstance: usize,
     lpParam: usize,
 ) callconv(w32cc.WINAPI) usize {
-    _ = hInstance;
-    _ = lpParam;
-
     const is_child = (dwStyle & w32.WS_CHILD) != 0;
     const is_edit = ansiClassEql(lpClassName, "Edit");
     const is_rich_edit = ansiClassEql(lpClassName, "RichEdit20A") or
@@ -535,7 +545,7 @@ pub fn CreateWindowExA(
     const class_name = if (lpClassName > 0xFFFF) trace.c_span(lpClassName) else "?";
     const window_name = if (lpWindowName > 0xFFFF) trace.c_span(lpWindowName) else "";
 
-    return createWindowExInternal(dwExStyle, class_name, window_name, dwStyle, x, y, nWidth, nHeight, hWndParent, hMenu, is_child, is_edit, is_rich_edit);
+    return createWindowExInternal(dwExStyle, class_name, window_name, dwStyle, x, y, nWidth, nHeight, hWndParent, hMenu, is_child, is_edit, is_rich_edit, .{ .class = lpClassName, .name = lpWindowName, .instance = hInstance, .param = lpParam });
 }
 
 pub fn CreateWindowExW(
@@ -552,9 +562,6 @@ pub fn CreateWindowExW(
     hInstance: usize,
     lpParam: usize,
 ) callconv(w32cc.WINAPI) usize {
-    _ = hInstance;
-    _ = lpParam;
-
     const is_child = (dwStyle & w32.WS_CHILD) != 0;
     const is_edit = wideClassEql(lpClassName, "Edit");
     const is_rich_edit = wideClassEql(lpClassName, "RichEdit20A") or
@@ -565,7 +572,7 @@ pub fn CreateWindowExW(
     const class_name = if (lpClassName > 0xFFFF) wideToUtf8Copy(lpClassName, &class_buf) else "?";
     const window_name = if (lpWindowName > 0xFFFF) wideToUtf8Copy(lpWindowName, &name_buf) else "";
 
-    return createWindowExInternal(dwExStyle, class_name, window_name, dwStyle, x, y, nWidth, nHeight, hWndParent, hMenu, is_child, is_edit, is_rich_edit);
+    return createWindowExInternal(dwExStyle, class_name, window_name, dwStyle, x, y, nWidth, nHeight, hWndParent, hMenu, is_child, is_edit, is_rich_edit, .{ .class = lpClassName, .name = lpWindowName, .instance = hInstance, .param = lpParam });
 }
 
 fn fillFramebufWhite() void {
@@ -647,13 +654,10 @@ pub fn DefWindowProcW(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callc
 }
 
 fn defWindowProc(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: bool) isize {
-
     // WM_PAINT: call BeginPaint/EndPaint to validate the paint region
     if (Msg == 0x000F) { // WM_PAINT
-        var ps: [64]u8 = undefined;
-        const paint_hdc = stub_BeginPaint(hWnd, @intFromPtr(&ps));
-        _ = paint_hdc;
-        _ = stub_EndPaint(0, @intFromPtr(&ps));
+        _ = stub_BeginPaint(hWnd, 0);
+        _ = stub_EndPaint(0, 0);
         return 0;
     }
 
