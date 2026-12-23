@@ -5,12 +5,17 @@ const runtime = @import("../runtime.zig");
 const trace = @import("../trace.zig");
 const w32cc = @import("../calling_convention.zig");
 const noop = @import("com.zig").noop;
+const failing = @import("com.zig").failing;
 const method = @import("com.zig").method;
 const callGuest = @import("com.zig").callGuest;
 
-// --- DirectInput GUID constants (Data1 field) ---
-const GUID_SysMouse: u32 = 0x6F1D2B60;
-const GUID_SysKeyboard: u32 = 0x6F1D2B61;
+const DIERR_DEVICENOTREG: u32 = 0x80040154;
+const DIERR_INVALIDPARAM: u32 = 0x80070057;
+const DIERR_OBJECTNOTFOUND: u32 = 0x80070002;
+const E_NOTIMPL: u32 = 0x80004001;
+
+/// GUID_SysMouse; that of GUID_SysKeyboard starts with 0x61.
+const GUID_SysMouse = [4]u32{ 0x6F1D2B60, 0x11CFD5A0, 0x4544C7BF, 0x00005453 };
 
 // --- COM VTables ---
 
@@ -19,7 +24,7 @@ pub const IDirectInput = extern struct {
     lpVtbl: *const IDirectInputVtbl,
 };
 
-/// IDirectInput vtable.
+/// Vtable of IDirectInput to IDirectInput7, and of IDirectInput8.
 pub const IDirectInputVtbl = extern struct {
     QueryInterface: u32,
     AddRef: u32,
@@ -29,6 +34,12 @@ pub const IDirectInputVtbl = extern struct {
     GetDeviceStatus: u32,
     RunControlPanel: u32,
     Initialize: u32,
+    // IDirectInput2
+    FindDevice: u32,
+    /// CreateDeviceEx of IDirectInput7, EnumDevicesBySemantics of IDirectInput8.
+    CreateDeviceEx: u32,
+    // IDirectInput8
+    ConfigureDevices: u32,
 };
 
 /// IDirectInputDevice interface.
@@ -129,13 +140,13 @@ pub const EventRingBuffer = struct {
 
     /// Drain events from the buffer.
     /// Implementation status: Partially implemented
-    pub fn drain(self: *EventRingBuffer, out: [*]DIDEVICEOBJECTDATA, max_items: u32, peek: bool) u32 {
+    pub fn drain(self: *EventRingBuffer, out: [*]u8, item_size: usize, max_items: u32, peek: bool) u32 {
         self.lock.lock();
         defer self.lock.unlock();
         var n: u32 = 0;
         var pos = self.tail;
         while (pos != self.head and n < max_items) {
-            out[n] = self.events[pos];
+            copyState(out[n * item_size ..][0..item_size], std.mem.asBytes(&self.events[pos]));
             pos = (pos + 1) % EVENT_BUFFER_SIZE;
             n += 1;
         }
@@ -199,25 +210,38 @@ fn getTickCount() u32 {
     return @truncate(@as(u64, @bitCast(runtime.monoMilliTimestamp())));
 }
 
-/// Global IDirectInput instance.
-pub var global_dinput: IDirectInput = undefined;
+/// What DirectInputCreate returns.
+var global_dinput: IDirectInput = undefined;
+/// What DirectInput8Create returns.
+var global_dinput8: IDirectInput = undefined;
+/// Whether the guest created its devices with DirectInput 8, which renumbered
+/// the device types.
+var is_dinput8: bool = false;
 
-/// Global keyboard IDirectInputDevice instance.
-pub var keyboard_device: IDirectInputDevice = undefined;
-/// Global mouse IDirectInputDevice instance.
-pub var mouse_device: IDirectInputDevice = undefined;
+var keyboard_device: IDirectInputDevice = undefined;
+var mouse_device: IDirectInputDevice = undefined;
 
-/// DirectInput device types.
-pub const DeviceType = enum { unknown, keyboard, mouse };
-/// Current keyboard device type.
-pub var keyboard_device_type: DeviceType = .unknown;
-/// Current mouse device type.
-pub var mouse_device_type: DeviceType = .unknown;
+fn nameOf(this: *const IDirectInputDevice) []const u8 {
+    return if (this == &mouse_device) "mouse" else "keyboard";
+}
 
-fn getDeviceType(this: *IDirectInputDevice) DeviceType {
-    if (this == &keyboard_device) return keyboard_device_type;
-    if (this == &mouse_device) return mouse_device_type;
-    return .unknown;
+/// The DIDEVTYPE or DI8DEVTYPE of a device, with the subtype in bits 8-15:
+/// unknown mouse or enhanced keyboard.
+fn typeOf(this: *const IDirectInputDevice) u32 {
+    return @as(u32, if (this == &mouse_device) 0x102 else 0x403) + @as(u32, if (is_dinput8) 0x10 else 0);
+}
+
+/// Size of a DIDEVICEINSTANCEA, and of the W one.
+const instance_size = 580;
+const wide_instance_size = 1100;
+
+/// The DIDEVICEINSTANCE of a device, without names, so that it reads the same in
+/// both widths.
+fn instanceOf(this: *const IDirectInputDevice) [wide_instance_size / 4]u32 {
+    var guid = GUID_SysMouse;
+    guid[0] += @intFromBool(this == &keyboard_device);
+    // dwSize, guidInstance, guidProduct, dwDevType.
+    return [_]u32{instance_size} ++ guid ++ guid ++ [_]u32{typeOf(this)} ++ @as([wide_instance_size / 4 - 10]u32, @splat(0));
 }
 
 // IDirectInput Implementation
@@ -233,46 +257,35 @@ fn dinput_AddRef(_: *IDirectInput) callconv(w32cc.WINAPI) u32 {
     return 1;
 }
 
-fn dinput_CreateDevice(_: *IDirectInput, rguid: usize, lplpDirectInputDevice: *?*IDirectInputDevice, _: usize) callconv(w32cc.WINAPI) i32 {
-    // Identify device by GUID.Data1
-    var dev_type: DeviceType = .unknown;
-    if (rguid != 0) {
-        const guid_data1 = @as(*align(1) const u32, @ptrFromInt(rguid)).*;
-        if (guid_data1 == GUID_SysMouse) {
-            dev_type = .mouse;
-        } else if (guid_data1 == GUID_SysKeyboard) {
-            dev_type = .keyboard;
-        }
-    }
-
-    switch (dev_type) {
-        .mouse => {
-            if (trace.enable_tracing) trace.print("DINPUT: IDirectInput::CreateDevice -> mouse (GUID_SysMouse)\n", .{});
-            mouse_device_type = .mouse;
-            lplpDirectInputDevice.* = &mouse_device;
-        },
-        .keyboard => {
-            if (trace.enable_tracing) trace.print("DINPUT: IDirectInput::CreateDevice -> keyboard (GUID_SysKeyboard)\n", .{});
-            keyboard_device_type = .keyboard;
-            lplpDirectInputDevice.* = &keyboard_device;
-        },
-        .unknown => {
-            // Unknown GUID — default to keyboard
-            if (trace.enable_tracing) trace.print("DINPUT: IDirectInput::CreateDevice -> unknown GUID, defaulting keyboard\n", .{});
-            lplpDirectInputDevice.* = &keyboard_device;
-        },
-    }
+fn dinput_CreateDevice(this: *IDirectInput, rguid: ?*align(1) const [4]u32, out: *?*IDirectInputDevice, _: usize) callconv(w32cc.WINAPI) i32 {
+    out.* = null;
+    var guid = (rguid orelse return @bitCast(DIERR_INVALIDPARAM)).*;
+    const is_keyboard = guid[0] == GUID_SysMouse[0] + 1;
+    guid[0] -%= @intFromBool(is_keyboard);
+    if (!std.meta.eql(guid, GUID_SysMouse)) return @bitCast(DIERR_DEVICENOTREG);
+    const device = if (is_keyboard) &keyboard_device else &mouse_device;
+    if (trace.enable_tracing) trace.print("DINPUT: IDirectInput::CreateDevice -> {s}\n", .{nameOf(device)});
+    is_dinput8 = this == &global_dinput8;
+    out.* = device;
     return 0; // DI_OK
 }
 
-fn dinput_EnumDevices(_: *IDirectInput, _: u32, lpCallback: usize, pvRef: usize, _: u32) callconv(w32cc.WINAPI) i32 {
+fn dinput7_CreateDeviceEx(this: *IDirectInput, rguid: ?*align(1) const [4]u32, _: usize, out: *?*IDirectInputDevice, outer: usize) callconv(w32cc.WINAPI) i32 {
+    return dinput_CreateDevice(this, rguid, out, outer);
+}
+
+/// Lists the mouse and the keyboard, unless the guest asks for another class
+/// of device or for force feedback.
+fn dinput_EnumDevices(this: *IDirectInput, class: u32, lpCallback: usize, pvRef: usize, flags: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DINPUT: IDirectInput::EnumDevices\n", .{});
-    if (lpCallback != 0) {
-        var inst: [300]u8 = undefined;
-        @memset(&inst, 0);
-        // Only the header fields exist, so dwSize is the modeled struct size, not sizeof(DIDEVICEINSTANCEA).
-        @as(*u32, @ptrCast(@alignCast(&inst[0]))).* = 260;
-        _ = callGuest(lpCallback, .{ &inst, pvRef });
+    const DIEDFL_FORCEFEEDBACK = 0x100;
+    if (lpCallback == 0) return @bitCast(DIERR_INVALIDPARAM);
+    if (flags & DIEDFL_FORCEFEEDBACK != 0) return 0;
+    is_dinput8 = this == &global_dinput8;
+    for ([_]*IDirectInputDevice{ &mouse_device, &keyboard_device }) |device| {
+        // The classes and the types agree in the low digit.
+        if (class != 0 and (class ^ typeOf(device)) & 0xF != 0) continue;
+        if (callGuest(lpCallback, .{ &instanceOf(device), pvRef }) == 0) break; // DIENUM_STOP
     }
     return 0; // DI_OK
 }
@@ -288,26 +301,43 @@ fn device_AddRef(_: *IDirectInputDevice) callconv(w32cc.WINAPI) u32 {
     return 1;
 }
 
-fn device_GetCapabilities(this: *IDirectInputDevice, lpDIDevCaps: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpDIDevCaps;
-    if (trace.enable_tracing) trace.print("DINPUT: IDirectInputDevice::GetCapabilities ({s})\n", .{@tagName(getDeviceType(this))});
-    // Game should handle zero-filled caps gracefully
+/// Fills a DIDEVCAPS of the size the guest names: that of DirectX 3 or 5.
+fn device_GetCapabilities(this: *IDirectInputDevice, caps: ?[*]align(1) u32) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("DINPUT: IDirectInputDevice::GetCapabilities ({s})\n", .{nameOf(this)});
+    const out = caps orelse return @bitCast(DIERR_INVALIDPARAM);
+    const size = out[0];
+    if (size != 24 and size != 44) return @bitCast(DIERR_INVALIDPARAM);
+    const DIDC_ATTACHED = 1;
+    const axes: u32, const buttons: u32 = if (this == &mouse_device) .{ 3, 4 } else .{ 0, 256 };
+    // The force feedback fields of DirectX 5 are 0.
+    const all = [_]u32{ size, DIDC_ATTACHED, typeOf(this), axes, buttons } ++ @as([6]u32, @splat(0));
+    @memcpy(out[0 .. size / 4], all[0 .. size / 4]);
+    return 0; // DI_OK
+}
+
+/// Fills a DIDEVICEINSTANCE of the size the guest names, that of DirectX 3 or
+/// later, in either width.
+fn device_GetDeviceInfo(this: *IDirectInputDevice, out: ?[*]align(1) u32) callconv(w32cc.WINAPI) i32 {
+    const info = out orelse return @bitCast(DIERR_INVALIDPARAM);
+    const size = info[0];
+    if (size < 40 or size > wide_instance_size or size % 4 != 0) return @bitCast(DIERR_INVALIDPARAM);
+    var instance = instanceOf(this);
+    instance[0] = size;
+    @memcpy(info[0 .. size / 4], instance[0 .. size / 4]);
     return 0; // DI_OK
 }
 
 fn device_Acquire(this: *IDirectInputDevice) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("DINPUT: IDirectInputDevice::Acquire ({s})\n", .{@tagName(getDeviceType(this))});
+    if (trace.enable_tracing) trace.print("DINPUT: IDirectInputDevice::Acquire ({s})\n", .{nameOf(this)});
     return 0; // DI_OK
 }
 
 fn device_Unacquire(this: *IDirectInputDevice) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("DINPUT: IDirectInputDevice::Unacquire ({s})\n", .{@tagName(getDeviceType(this))});
+    if (trace.enable_tracing) trace.print("DINPUT: IDirectInputDevice::Unacquire ({s})\n", .{nameOf(this)});
     return 0; // DI_OK
 }
 
-/// DIMOUSESTATE layout (16 bytes):
-/// i32 lX, lY, lZ;
-/// u8  rgbButtons[4];
+/// DIMOUSESTATE, which starts the DIMOUSESTATE2 of 8 buttons.
 const DIMOUSESTATE = extern struct {
     lX: i32,
     lY: i32,
@@ -317,51 +347,28 @@ const DIMOUSESTATE = extern struct {
 
 fn device_GetDeviceState(this: *IDirectInputDevice, cbData: u32, lpvData: usize) callconv(w32cc.WINAPI) i32 {
     if (cbData == 0 or lpvData == 0) return 0;
-
-    const dev_type = getDeviceType(this);
-    if (dev_type == .unknown) {
-        // Fallback: guess from cbData
-        if (cbData >= 256) return device_GetDeviceState_keyboard(cbData, lpvData);
-        return device_GetDeviceState_mouse(cbData, lpvData);
-    }
-
-    if (dev_type == .mouse) return device_GetDeviceState_mouse(cbData, lpvData);
-    return device_GetDeviceState_keyboard(cbData, lpvData);
-}
-
-fn device_GetDeviceState_mouse(cbData: u32, lpvData: usize) i32 {
     const renderer = @import("../gui/renderer.zig");
-    if (cbData >= @sizeOf(DIMOUSESTATE)) {
-        const mouse = @as(*DIMOUSESTATE, @ptrFromInt(lpvData));
-        // Read and clear as one step: a GUI thread accumulating a delta
-        // between the two would have it overwritten by the reset below.
-        renderer.input_mutex.lock();
-        mouse.lX = renderer.mouse_dx;
-        mouse.lY = renderer.mouse_dy;
-        mouse.lZ = renderer.mouse_dz;
-        mouse.rgbButtons = renderer.mouse_buttons;
-        // Consume deltas
+    const out = @as([*]u8, @ptrFromInt(lpvData))[0..cbData];
+    // Read and clear as one step: a GUI thread accumulating a delta between the
+    // two would have it overwritten by the reset.
+    renderer.input_mutex.lock();
+    defer renderer.input_mutex.unlock();
+    if (this == &mouse_device) {
+        const mouse: DIMOUSESTATE = .{ .lX = renderer.mouse_dx, .lY = renderer.mouse_dy, .lZ = renderer.mouse_dz, .rgbButtons = renderer.mouse_buttons };
         renderer.mouse_dx = 0;
         renderer.mouse_dy = 0;
         renderer.mouse_dz = 0;
-        renderer.input_mutex.unlock();
-    } else {
-        @memset(@as([*]u8, @ptrFromInt(lpvData))[0..cbData], 0);
-    }
+        copyState(out, std.mem.asBytes(&mouse));
+    } else copyState(out, renderer.keyboard_state[0..256]);
     return 0;
 }
 
-fn device_GetDeviceState_keyboard(cbData: u32, lpvData: usize) i32 {
-    const renderer = @import("../gui/renderer.zig");
-    const buf = @as([*]u8, @ptrFromInt(lpvData));
-    const copy_len = @min(cbData, @as(u32, 256));
-    renderer.input_mutex.lock();
-    @memcpy(buf[0..copy_len], renderer.keyboard_state[0..copy_len]);
-    renderer.input_mutex.unlock();
-    if (copy_len < cbData) {
-        @memset(buf[copy_len..cbData], 0);
-    }
-    return 0;
+/// Copies as much of a device's state as the guest has room for, and clears the
+/// rest.
+fn copyState(out: []u8, held: []const u8) void {
+    const len = @min(out.len, held.len);
+    @memcpy(out[0..len], held[0..len]);
+    @memset(out[len..], 0);
 }
 
 /// IDirectInputDevice::GetDeviceData — returns buffered input events.
@@ -370,8 +377,7 @@ fn device_GetDeviceState_keyboard(cbData: u32, lpvData: usize) i32 {
 /// pdwInOut: IN = max items to read, OUT = items actually read
 /// dwFlags: 0 = consume events, 1 = DIGDD_PEEK (don't consume)
 fn device_GetDeviceData(this: *IDirectInputDevice, cbObjectData: u32, rgdod: usize, pdwInOut: *u32, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
-    const dev_type = getDeviceType(this);
-    const buffer = if (dev_type == .mouse) &mouse_events else &keyboard_events;
+    const buffer = if (this == &mouse_device) &mouse_events else &keyboard_events;
     const peek = (dwFlags & 1) != 0; // DIGDD_PEEK = 1
 
     if (rgdod == 0) {
@@ -382,42 +388,21 @@ fn device_GetDeviceData(this: *IDirectInputDevice, cbObjectData: u32, rgdod: usi
         return 0; // DI_OK
     }
 
-    const max_items = pdwInOut.*;
-    _ = cbObjectData; // We always use sizeof(DIDEVICEOBJECTDATA) = 16
-
-    const out_ptr = @as([*]DIDEVICEOBJECTDATA, @ptrFromInt(rgdod));
-    const items_read = buffer.drain(out_ptr, max_items, peek);
+    // DirectX 8 added uAppData, which is 0 without an action map.
+    if (cbObjectData != 16 and cbObjectData != 20) return @bitCast(DIERR_INVALIDPARAM);
+    const items_read = buffer.drain(@ptrFromInt(rgdod), cbObjectData, pdwInOut.*, peek);
     pdwInOut.* = items_read;
 
     if (trace.enable_tracing and items_read > 0) {
-        trace.print("DINPUT: GetDeviceData({s}) -> {d} events\n", .{ @tagName(dev_type), items_read });
+        trace.print("DINPUT: GetDeviceData({s}) -> {d} events\n", .{ nameOf(this), items_read });
     }
 
-    return 0; // DI_OK
-}
-
-fn device_SetDataFormat(this: *IDirectInputDevice, lpFormat: usize) callconv(w32cc.WINAPI) i32 {
-    var data_size: u32 = 0;
-    if (lpFormat != 0) {
-        data_size = @as(*align(1) const u32, @ptrFromInt(lpFormat + 12)).*;
-    }
-    const dev_type: DeviceType = if (data_size == 256) .keyboard else if (data_size <= 20) .mouse else .unknown;
-    if (this == &keyboard_device) {
-        keyboard_device_type = dev_type;
-    } else if (this == &mouse_device) {
-        mouse_device_type = dev_type;
-    }
-    if (trace.enable_tracing) trace.print("DINPUT: IDirectInputDevice::SetDataFormat (dataSize={d} -> {s})\n", .{ data_size, @tagName(dev_type) });
     return 0; // DI_OK
 }
 
 fn device_CreateEffect(_: *IDirectInputDevice, _: usize, _: usize, ppEffect: *?*anyopaque, _: usize) callconv(w32cc.WINAPI) i32 {
     ppEffect.* = null;
-    return @bitCast(@as(u32, 0x80004001)); // E_NOTIMPL
-}
-
-fn device_GetEffectInfo(_: *IDirectInputDevice, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
-    return @bitCast(@as(u32, 0x80004001)); // E_NOTIMPL
+    return @bitCast(E_NOTIMPL);
 }
 
 fn device_GetForceFeedbackState(_: *IDirectInputDevice, pdwOut: *u32) callconv(w32cc.WINAPI) i32 {
@@ -430,16 +415,11 @@ fn device_SendDeviceData(_: *IDirectInputDevice, _: u32, _: usize, pdwInOut: *u3
     return 0; // DI_OK
 }
 
-fn device_GetImageInfo(_: *IDirectInputDevice, _: usize) callconv(w32cc.WINAPI) i32 {
-    return @bitCast(@as(u32, 0x80004001)); // E_NOTIMPL
-}
-
 // VTable Initialization
 
-/// IDirectInputDevice vtable instance.
-pub var device_vtbl: IDirectInputDeviceVtbl = undefined;
-/// IDirectInput vtable instance.
-pub var dinput_vtbl: IDirectInputVtbl = undefined;
+var device_vtbl: IDirectInputDeviceVtbl = undefined;
+var dinput_vtbl: IDirectInputVtbl = undefined;
+var dinput8_vtbl: IDirectInputVtbl = undefined;
 
 /// Initialize DirectInput vtables.
 /// Implementation status: Partially implemented
@@ -450,22 +430,22 @@ pub fn initVtables() void {
         .Release = noop(1, "DINPUT: IDirectInputDevice::Release"),
         .GetCapabilities = method(device_GetCapabilities),
         .EnumObjects = noop(4, "DINPUT: IDirectInputDevice::EnumObjects"),
-        .GetProperty = noop(3, "DINPUT: IDirectInputDevice::GetProperty"),
+        .GetProperty = failing(3, E_NOTIMPL),
         .SetProperty = noop(3, "DINPUT: IDirectInputDevice::SetProperty"),
         .Acquire = method(device_Acquire),
         .Unacquire = method(device_Unacquire),
         .GetDeviceState = method(device_GetDeviceState),
         .GetDeviceData = method(device_GetDeviceData),
-        .SetDataFormat = method(device_SetDataFormat),
+        .SetDataFormat = noop(2, "DINPUT: IDirectInputDevice::SetDataFormat"),
         .SetEventNotification = noop(2, "DINPUT: IDirectInputDevice::SetEventNotification"),
         .SetCooperativeLevel = noop(3, "DINPUT: IDirectInputDevice::SetCooperativeLevel"),
-        .GetObjectInfo = noop(4, "DINPUT: IDirectInputDevice::GetObjectInfo"),
-        .GetDeviceInfo = noop(2, "DINPUT: IDirectInputDevice::GetDeviceInfo"),
+        .GetObjectInfo = failing(4, DIERR_OBJECTNOTFOUND),
+        .GetDeviceInfo = method(device_GetDeviceInfo),
         .RunControlPanel = noop(3, null),
         .Initialize = noop(4, null),
         .CreateEffect = method(device_CreateEffect),
         .EnumEffects = noop(4, null),
-        .GetEffectInfo = method(device_GetEffectInfo),
+        .GetEffectInfo = failing(3, E_NOTIMPL),
         .GetForceFeedbackState = method(device_GetForceFeedbackState),
         .SendForceFeedbackCommand = noop(2, null),
         .EnumCreatedEffectObjects = noop(4, null),
@@ -476,7 +456,7 @@ pub fn initVtables() void {
         .WriteEffectToFile = noop(5, null),
         .BuildActionMap = noop(4, null),
         .SetActionMap = noop(4, null),
-        .GetImageInfo = method(device_GetImageInfo),
+        .GetImageInfo = failing(2, E_NOTIMPL),
     };
 
     dinput_vtbl = .{
@@ -488,9 +468,15 @@ pub fn initVtables() void {
         .GetDeviceStatus = noop(2, null),
         .RunControlPanel = noop(3, null),
         .Initialize = noop(3, null),
+        .FindDevice = failing(4, DIERR_DEVICENOTREG),
+        .CreateDeviceEx = method(dinput7_CreateDeviceEx),
+        .ConfigureDevices = failing(5, E_NOTIMPL),
     };
+    dinput8_vtbl = dinput_vtbl;
+    dinput8_vtbl.CreateDeviceEx = failing(6, E_NOTIMPL); // EnumDevicesBySemantics
 
     global_dinput.lpVtbl = &dinput_vtbl;
+    global_dinput8.lpVtbl = &dinput8_vtbl;
     keyboard_device.lpVtbl = &device_vtbl;
     mouse_device.lpVtbl = &device_vtbl;
 }
@@ -507,7 +493,7 @@ pub fn stub_DirectInputCreateA(_: usize, _: u32, ppDI: *?*IDirectInput, _: usize
 /// Implementation status: Stub
 pub fn stub_DirectInput8Create(_: usize, _: u32, _: usize, ppvOut: *?*IDirectInput, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DINPUT8: DirectInput8Create\n", .{});
-    ppvOut.* = &global_dinput;
+    ppvOut.* = &global_dinput8;
     return 0; // DI_OK
 }
 
@@ -599,5 +585,57 @@ test "DirectInput vtables match the SDK's slot count and argument counts" {
     initVtables();
     const expectArity = @import("com.zig").expectArity;
     try expectArity("31124331135223423454322421555442", &device_vtbl);
-    try expectArity("31145233", &dinput_vtbl);
+    try expectArity("31145233455", &dinput_vtbl);
+    try expectArity("31145233465", &dinput8_vtbl);
+}
+
+test "DirectInput creates the two devices it lists, and no other" {
+    initVtables();
+    var device: ?*IDirectInputDevice = null;
+    for ([_]*IDirectInputDevice{ &mouse_device, &keyboard_device }) |want| {
+        const guid: *align(1) const [4]u32 = instanceOf(want)[1..5];
+        try std.testing.expectEqual(@as(i32, 0), dinput_CreateDevice(&global_dinput, guid, &device, 0));
+        try std.testing.expectEqual(want, device.?);
+    }
+    // GUID_Joystick.
+    try std.testing.expectEqual(DIERR_DEVICENOTREG, @as(u32, @bitCast(dinput_CreateDevice(&global_dinput, &.{ 0x6F1D2B70, 0x11CFD5A0, 0x4544C7BF, 0x00005453 }, &device, 0))));
+    try std.testing.expect(device == null);
+
+    var caps = [_]u32{24} ++ @as([6]u32, @splat(0xAA));
+    try std.testing.expectEqual(@as(i32, 0), device_GetCapabilities(&mouse_device, &caps));
+    try std.testing.expectEqual([7]u32{ 24, 1, 0x102, 3, 4, 0, 0xAA }, caps);
+    var short = [1]u32{20};
+    try std.testing.expectEqual(DIERR_INVALIDPARAM, @as(u32, @bitCast(device_GetCapabilities(&mouse_device, &short))));
+    // DirectInput 8 has its own type numbers.
+    try std.testing.expectEqual(@as(i32, 0), dinput_CreateDevice(&global_dinput8, instanceOf(&keyboard_device)[1..5], &device, 0));
+    var info = [_]u32{instance_size} ++ @as([145]u32, @splat(0xAA));
+    try std.testing.expectEqual(@as(i32, 0), device_GetDeviceInfo(device.?, &info));
+    try std.testing.expectEqual([2]u32{ 0x413, 0 }, info[9..11].*);
+    try std.testing.expectEqual(@as(u32, 0xAA), info[145]);
+    is_dinput8 = false;
+}
+
+test "GetDeviceData and GetDeviceState fill what the guest's structures have more" {
+    const renderer = @import("../gui/renderer.zig");
+    mouse_events.flush();
+    pushMouseEvent(0, 5);
+    pushMouseEvent(12, 0x80);
+    // DIDEVICEOBJECTDATA has 20 bytes from DirectX 8 on.
+    var events: [2][5]u32 = @splat(@splat(0xAA));
+    var count: u32 = 2;
+    try std.testing.expectEqual(@as(i32, 0), device_GetDeviceData(&mouse_device, 20, @intFromPtr(&events), &count, 0));
+    try std.testing.expectEqual(@as(u32, 2), count);
+    try std.testing.expectEqual([2]u32{ 0, 5 }, events[0][0..2].*);
+    try std.testing.expectEqual([2]u32{ 12, 0x80 }, events[1][0..2].*);
+    try std.testing.expectEqual([2]u32{ 0, 0 }, .{ events[0][4], events[1][4] });
+
+    const saved = .{ renderer.mouse_dx, renderer.mouse_buttons };
+    defer renderer.mouse_dx, renderer.mouse_buttons = saved;
+    renderer.mouse_dx = 7;
+    renderer.mouse_buttons = .{ 0x80, 0, 0, 0 };
+    var state: [6]u32 = @splat(0xAAAAAAAA);
+    // DIMOUSESTATE2 has 20.
+    try std.testing.expectEqual(@as(i32, 0), device_GetDeviceState(&mouse_device, 20, @intFromPtr(&state)));
+    try std.testing.expectEqual([4]u32{ 7, 0x80, 0, 0xAAAAAAAA }, .{ state[0], state[3], state[4], state[5] });
+    try std.testing.expectEqual(@as(i32, 0), renderer.mouse_dx);
 }
