@@ -78,8 +78,7 @@ pub fn responseFile(path: []const u8, bytes: usize) void {
 pub fn c_span(ptr: usize) []const u8 {
     if (ptr < 0x10000) return ""; // NULL or near-NULL pointer guard
     const p = @as([*]const u8, @ptrFromInt(addr(ptr)));
-    const len = std.mem.findScalarPos(u8, p[0..65536], 0, 0) orelse 65536;
-    return p[0..len];
+    return boundedSpan(u8, p, 65536);
 }
 
 /// Returns a slice of HOST memory containing a null-terminated C string.
@@ -90,8 +89,7 @@ pub fn c_span(ptr: usize) []const u8 {
 pub fn host_c_span(ptr: usize) []const u8 {
     if (ptr == 0) return "";
     const p = @as([*]const u8, @ptrFromInt(ptr));
-    const len = std.mem.findScalarPos(u8, p[0..65536], 0, 0) orelse 65536;
-    return p[0..len];
+    return boundedSpan(u8, p, 65536);
 }
 
 /// Returns a slice of the guest memory containing a null-terminated UTF-16 C string.
@@ -100,8 +98,41 @@ pub fn c_span_w(ptr: usize) []const u16 {
     const p = @as([*]const u16, @ptrFromInt(addr(ptr)));
     // 32768 wide units = 64 KiB, the same byte ceiling as c_span: the
     // previous 65536-element slice named a 128 KiB window.
-    const len = std.mem.findScalarPos(u16, p[0..32768], 0, 0) orelse 32768;
-    return p[0..len];
+    return boundedSpan(u16, p, 32768);
+}
+
+/// The elements of `p` before the first zero, at most `max`. Reads no page past
+/// the one holding the zero: a string may end where the guest's mapping does,
+/// and a vector load across that end faults.
+fn boundedSpan(comptime T: type, p: [*]const T, max: usize) []const T {
+    const page_size = 4096;
+    var start: usize = 0;
+    var end = (page_size - @intFromPtr(p) % page_size) / @sizeOf(T);
+    while (start < max) {
+        end = @min(end, max);
+        if (std.mem.findScalarPos(T, p[0..end], start, 0)) |len| return p[0..len];
+        start = end;
+        end += page_size / @sizeOf(T);
+    }
+    return p[0..max];
+}
+
+test "guest strings may end at the last byte of a mapping" {
+    const platform = @import("platform.zig");
+    if (comptime !platform.is_native or builtin.os.tag != .linux) return error.SkipZigTest;
+    const pages = try platform.mmap(null, 3 * 4096, false, -1, 0, false, false);
+    defer platform.munmap(pages);
+    try std.testing.expectEqual(0, std.os.linux.mprotect(pages.ptr + 2 * 4096, 4096, .{}));
+    const mapped = pages[0 .. 2 * 4096];
+    for ([_]usize{ 0, 1, 2, 15, 31, 33, 63, 4095, 5000 }) |len| {
+        @memset(mapped, 'x');
+        mapped[mapped.len - 1] = 0;
+        try std.testing.expectEqual(len, c_span(@intFromPtr(mapped.ptr) + mapped.len - 1 - len).len);
+        try std.testing.expectEqual(len, host_c_span(@intFromPtr(mapped.ptr) + mapped.len - 1 - len).len);
+        if (len > 4000) continue;
+        mapped[mapped.len - 2] = 0;
+        try std.testing.expectEqual(len, c_span_w(@intFromPtr(mapped.ptr) + mapped.len - 2 * (len + 1)).len);
+    }
 }
 
 /// Translate a guest virtual address to a host address.
