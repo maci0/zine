@@ -215,7 +215,7 @@ select.win2k-combo {
 /* ===================================================================
  * Up-Down / Spin Button  (msctls_updown32)
  *
- * Two stacked 3D arrow buttons, typically 15px wide.
+ * An arrow button at each end of the value, along the control's longer side.
  * =================================================================== */
 
 .win2k-updown {
@@ -243,9 +243,8 @@ select.win2k-combo {
     padding: 0 6px;
 }
 
-/* Guest trackbar: volume slider's track/thumb, so it reads as the era
-   control, not the browser's rounded stock one. Each engine drops a whole
-   rule that names the other's pseudo-element, so the two never share one. */
+/* The guest trackbar; win2k.css paints its track and thumb with the volume
+   slider's. */
 .win2k-trackbar input[type="range"] {
     -webkit-appearance: none;
     appearance: none;
@@ -253,45 +252,7 @@ select.win2k-combo {
     margin: 0;
     min-height: 24px;
 }
-
-.win2k-trackbar input[type="range"]::-webkit-slider-runnable-track {
-    height: 4px;
-    background-color: var(--sys-face);
-    border: 1px solid;
-    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
-    box-shadow: inset 1px 1px 0 var(--sys-dk-shadow);
-}
-
-.win2k-trackbar input[type="range"]::-moz-range-track {
-    height: 4px;
-    background-color: var(--sys-face);
-    border: 1px solid;
-    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
-    box-shadow: inset 1px 1px 0 var(--sys-dk-shadow);
-}
-
-.win2k-trackbar input[type="range"]::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    appearance: none;
-    margin-top: -10px;
-    /* Square like the volume slider's thumbs: WebKit rounds this
-       pseudo by default, which read as a stock browser slider beside
-       the era track. */
-    border-radius: 0;
-    width: 11px;
-    height: 21px;
-    background-color: var(--sys-face);
-    border: 1px solid;
-    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
-    box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
-}
-
-.win2k-trackbar input[type="range"]::-moz-range-thumb {
-    border-radius: 0;
-    width: 11px;
-    height: 21px;
-    background-color: var(--sys-face);
-    border: 1px solid;
-    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
-    box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
-}
+.win2k-trackbar input[type="range"]::-webkit-slider-runnable-track { height: 4px; }
+.win2k-trackbar input[type="range"]::-moz-range-track { height: 4px; }
+.win2k-trackbar input[type="range"]::-webkit-slider-thumb { width: 11px; height: 21px; margin-top: -10px; }
+.win2k-trackbar input[type="range"]::-moz-range-thumb { width: 11px; height: 21px; }

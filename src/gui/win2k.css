@@ -430,19 +430,23 @@ body {
 
 /* Popup / dropdown menu */
 
-.popup-menu {
+.popup-menu,
+.taskbar-context-menu {
     display: none;
-    position: absolute;
-    top: 100%;
-    left: 0;
     background-color: var(--sys-menu);
     border: 1px solid var(--sys-frame);
     box-shadow: inset 1px 1px 0 var(--sys-hilight),
                 inset -1px -1px 0 var(--sys-shadow),
                 2px 2px 3px var(--sys-drop-shadow);
     min-width: 160px;
-    z-index: 3000;
     padding: 2px 0;
+}
+
+.popup-menu {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    z-index: 3000;
 }
 
 /* A hover opens a dropdown for a mouse; a tap opens it for a finger, and the
@@ -510,16 +514,8 @@ body {
  * =================================================================== */
 
 .taskbar-context-menu {
-    display: none;
     position: fixed;
-    background-color: var(--sys-menu);
-    border: 1px solid var(--sys-frame);
-    box-shadow: inset 1px 1px 0 var(--sys-hilight),
-                inset -1px -1px 0 var(--sys-shadow),
-                2px 2px 3px var(--sys-drop-shadow);
-    min-width: 160px;
     z-index: 7000;
-    padding: 2px 0;
 }
 
 .taskbar-context-menu .popup-item {
@@ -1016,48 +1012,47 @@ input[type="radio"]:focus-visible {
     left: 50%;
 }
 
-/* Track (channel) */
-.volume-range::-webkit-slider-runnable-track {
-    width: 4px;
+/* Track (channel) and thumb (knob) of every slider. Each engine drops a whole
+   rule that names the other's pseudo-element, so the two never share one. The
+   thumb is square: WebKit rounds it by default, a stock browser slider beside
+   the era track. */
+.volume-range::-webkit-slider-runnable-track,
+.win2k-trackbar input[type="range"]::-webkit-slider-runnable-track {
     background-color: var(--sys-face);
     border: 1px solid;
     border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
     box-shadow: inset 1px 1px 0 var(--sys-dk-shadow);
 }
-
-.volume-range::-moz-range-track {
-    width: 4px;
+.volume-range::-moz-range-track,
+.win2k-trackbar input[type="range"]::-moz-range-track {
     background-color: var(--sys-face);
     border: 1px solid;
     border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
     box-shadow: inset 1px 1px 0 var(--sys-dk-shadow);
 }
-
-/* Thumb (slider knob) — negative margin centers it on the narrow track */
-.volume-range::-webkit-slider-thumb {
+.volume-range::-webkit-slider-thumb,
+.win2k-trackbar input[type="range"]::-webkit-slider-thumb {
     -webkit-appearance: none;
-    /* Square like the -moz thumb below: WebKit rounds this pseudo by
-       default, which read as a stock browser slider beside the era
-       track. */
     border-radius: 0;
-    width: 16px;
-    height: 10px;
-    margin-left: -6px;
+    background-color: var(--sys-face);
+    border: 1px solid;
+    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
+    box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
+}
+.volume-range::-moz-range-thumb,
+.win2k-trackbar input[type="range"]::-moz-range-thumb {
+    border-radius: 0;
     background-color: var(--sys-face);
     border: 1px solid;
     border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
     box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
 }
 
-.volume-range::-moz-range-thumb {
-    width: 16px;
-    height: 10px;
-    background-color: var(--sys-face);
-    border: 1px solid;
-    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
-    box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
-    border-radius: 0;
-}
+.volume-range::-webkit-slider-runnable-track { width: 4px; }
+.volume-range::-moz-range-track { width: 4px; }
+/* The negative margin centers the knob on the narrow track. */
+.volume-range::-webkit-slider-thumb { width: 16px; height: 10px; margin-left: -6px; }
+.volume-range::-moz-range-thumb { width: 16px; height: 10px; }
 
 .volume-mute-label {
     font-size: 10px;
