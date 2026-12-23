@@ -118,7 +118,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "DrawMenuBar", menu.stub_DrawMenuBar);
     try environment.addBuiltinExportComptime(m, "SetMenu", menu.SetMenu);
     try environment.addBuiltinExportComptime(m, "DestroyMenu", menu.stub_DestroyMenu);
-    try environment.addBuiltinExportComptime(m, "GetSubMenu", menu.stub_GetSubMenu);
+    try environment.addBuiltinExportComptime(m, "GetSubMenu", menu.GetSubMenu);
     try environment.addBuiltinExportComptime(m, "TrackPopupMenu", menu.TrackPopupMenu);
     try environment.addBuiltinExportComptime(m, "AppendMenuA", menu.stub_AppendMenuA);
     try environment.addBuiltinExportComptime(m, "CheckMenuItem", menu.CheckMenuItem);
@@ -475,7 +475,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetTabbedTextExtentW", stub_ret0_5);
     try environment.addBuiltinExportComptime(m, "GetTabbedTextExtentA", stub_ret0_5);
     try environment.addBuiltinExportComptime(m, "GetMenuItemInfoA", menu.GetMenuItemInfoA);
-    try environment.addBuiltinExportComptime(m, "GetMenuItemID", stub_ret0_2);
+    try environment.addBuiltinExportComptime(m, "GetMenuItemID", menu.GetMenuItemID);
     try environment.addBuiltinExportComptime(m, "FindWindowExA", stub_ret0_4);
     try environment.addBuiltinExportComptime(m, "EnumDesktopWindows", window.EnumDesktopWindows);
     try environment.addBuiltinExportComptime(m, "EnumChildWindows", window.EnumChildWindows);
