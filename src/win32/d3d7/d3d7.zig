@@ -625,7 +625,8 @@ fn texture2_GetHandle(this: *IDirect3DTexture2, hDevice: usize, lpHandle: *u32) 
 fn device_EndScene(this: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
     if (trace.enable_tracing) trace.print("D3D7: EndScene\n", .{});
-    display_surface.pushFrame();
+    // A run without a GUI has no framebuffer to present to.
+    if (renderer.global_framebuf.len != 0) display_surface.pushFrame();
     return w32.D3D_OK;
 }
 
@@ -1078,6 +1079,25 @@ test "device7_Clear: target clear fills BGRA bytes and forces alpha" {
     @memset(&buf, 0xA5);
     try std.testing.expectEqual(w32.D3D_OK, device7_Clear(undefined, 0, 0, 0x2, 0x00112233, 1.0, 0));
     for (buf) |v| try std.testing.expectEqual(@as(u8, 0xA5), v);
+}
+
+test "EndScene without a framebuffer presents nothing" {
+    const saved_buf = display_surface.buffer;
+    const saved_fb = renderer.global_framebuf;
+    const saved_w = renderer.frameWidth();
+    const saved_h = renderer.frameHeight();
+    defer {
+        display_surface.buffer = saved_buf;
+        renderer.global_framebuf = saved_fb;
+        renderer.setFrameWidth(saved_w);
+        renderer.setFrameHeight(saved_h);
+    }
+    var px: [2 * 2 * 4]u8 = @splat(7);
+    display_surface.buffer = &px;
+    renderer.global_framebuf = &.{};
+    renderer.setFrameWidth(2);
+    renderer.setFrameHeight(2);
+    try std.testing.expectEqual(w32.D3D_OK, device_EndScene(0));
 }
 
 test "D3D7 vtables match the SDK's slot count and argument counts" {

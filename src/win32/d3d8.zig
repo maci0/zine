@@ -551,7 +551,9 @@ fn device_Present(this: *IDirect3DDevice8, pSourceRect: usize, pDestRect: usize,
     const frame = frameSurface() orelse return @bitCast(w32.D3DERR_INVALIDCALL);
     // surface_buffer is already BGRA (device_Clear writes B,G,R,A), and
     // global_framebuf is BGRA: copy verbatim, preserving alpha. setResolution
-    // keeps global_framebuf at least a frame long.
+    // keeps global_framebuf at least a frame long, but a run without a GUI has
+    // none.
+    if (renderer.global_framebuf.len < frame.len) return 0;
     @memcpy(renderer.global_framebuf[0..frame.len], frame);
     renderer.pushFrame();
     return 0;
@@ -1222,6 +1224,9 @@ test "D3D8 Present copies BGRA verbatim and Clear fills each pixel" {
     try std.testing.expectEqual(@as(i32, 0), device_Clear(&global_d3d8_device, 0, 0, 3, 0x00A1B2C3, 0, 0));
     for (0..6) |i| try std.testing.expectEqualSlices(u8, &[_]u8{ 0xC3, 0xB2, 0xA1, 255 }, sb[i * 4 ..][0..4]);
     try std.testing.expectEqualSlices(u8, &[_]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24 }, &fb);
+    // Without a GUI there is no framebuffer to present to.
+    renderer.global_framebuf = &.{};
+    try std.testing.expectEqual(@as(i32, 0), device_Present(&global_d3d8_device, 0, 0, 0, 0));
 }
 
 test "D3D8 creation refuses sizes past the advertised caps before allocating" {

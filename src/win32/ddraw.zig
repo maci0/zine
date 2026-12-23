@@ -886,7 +886,7 @@ fn surface_Flip(this: *IDirectDrawSurface, lpDDSurfaceTargetOverride: usize, dwF
 
     if (src_buf) |buf| {
         pushSurfaceFrameFrom(buf, renderer.frameWidth(), renderer.frameHeight(), getBufLenByPtr(buf));
-    } else {
+    } else if (renderer.global_framebuf.len != 0) {
         display_surface.pushFrame();
     }
     return w32.DD_OK;
