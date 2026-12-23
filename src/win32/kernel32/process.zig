@@ -753,6 +753,9 @@ pub const ChildProc = struct {
     /// sentinel stands for "still running", since an atomic optional has no
     /// guaranteed representation.
     exit_code: std.atomic.Value(u32) = std.atomic.Value(u32).init(child_still_running),
+    /// The host process is stopped while this is not 0. Only touched under
+    /// `child_procs_mutex`.
+    suspend_count: u32 = 0,
 
     pub fn exitCode(self: *const ChildProc) ?u32 {
         const code = self.exit_code.load(.acquire);
@@ -764,6 +767,8 @@ pub const ChildProc = struct {
 };
 var child_procs: [max_child_procs]ChildProc = @as([max_child_procs]ChildProc, @splat(.{}));
 var next_process_handle: usize = 0xCA000001;
+/// From a child's process handle to that of its primary thread.
+const child_thread_offset = 0x10000;
 /// Serializes the slot scans below. `reapExitedChildren` runs on a timer
 /// alongside guest waits, so a create/evict scan and a reap pass touch the
 /// same table concurrently.
@@ -826,6 +831,7 @@ fn adoptReservedChild(cp: *ChildProc, child: if (platform.is_native) std.process
     cp.handle = h;
     cp.child = child;
     cp.setExitCode(null);
+    cp.suspend_count = 0;
     return h;
 }
 
@@ -1298,6 +1304,9 @@ fn createProcess(
     child_procs_mutex.lock();
     const proc_handle = adoptReservedChild(reserved_slot, child);
     child_procs_mutex.unlock();
+    // The child emulator is only starting up here, long before it runs any
+    // guest code. spawn's own option would deadlock: it waits for the exec.
+    if (dwCreationFlags & CREATE_SUSPENDED != 0) _ = changeChildSuspension(proc_handle + child_thread_offset, true);
 
     if (lpProcessInformation) |info| {
         // Guest-visible ids are guest handles, not the host pid: the host
@@ -1305,9 +1314,9 @@ fn createProcess(
         // not replay byte-for-byte. Same rule as GetCurrentProcessId.
         info.* = .{
             .hProcess = @truncate(proc_handle),
-            .hThread = @truncate(proc_handle + 0x10000), // fake thread handle
+            .hThread = @truncate(proc_handle + child_thread_offset),
             .dwProcessId = @truncate(proc_handle & 0xFFFF),
-            .dwThreadId = @truncate((proc_handle + 0x10000) & 0xFFFF),
+            .dwThreadId = @truncate((proc_handle + child_thread_offset) & 0xFFFF),
         };
     }
 
@@ -1483,6 +1492,11 @@ const ThreadInfo = struct {
     teb_mem: ?[]u8 = null,
     /// x86: host ESP that ExitThread returns to (see `callGuestThread`).
     host_esp: usize = 0,
+    start_address: usize = 0,
+    parameter: usize = 0,
+    /// The thread runs while this is 0. Only touched under
+    /// `thread_registry_mutex`.
+    suspend_count: u32 = 0,
 
     pub fn isRunning(self: *const ThreadInfo) bool {
         return self.running.load(.acquire);
@@ -1688,25 +1702,32 @@ fn endLiveThread(exit_code: u32) void {
     if (live_threads.fetchSub(1, .acq_rel) == 1) ExitProcess(exit_code);
 }
 
-const ThreadWrapperCtx = struct {
-    start_address: usize,
-    parameter: usize,
-    thread_info: *ThreadInfo,
-};
+/// Signalled when a thread's suspend count reaches 0.
+var thread_resumed: runtime.Condition = .{};
 
-fn threadWrapper(ctx: ThreadWrapperCtx) void {
-    const thread_info = ctx.thread_info;
+/// Blocks the calling guest thread while its suspend count is not 0. Runs under
+/// `thread_registry_mutex`.
+fn waitWhileSuspended(ti: *ThreadInfo) void {
+    if (comptime !platform.is_native) return;
+    while (ti.suspend_count != 0) thread_resumed.wait(&thread_registry_mutex, null);
+}
 
+fn threadWrapper(thread_info: *ThreadInfo) void {
     // Publish this host thread's id before any guest code runs, so an
     // ExitThread from the guest lands on this slot and not on another
     // running thread's.
     thread_info.setHostThreadId(runtime.currentThreadId());
+    {
+        thread_registry_mutex.lock();
+        defer thread_registry_mutex.unlock();
+        waitWhileSuspended(thread_info);
+    }
 
-    if (ctx.start_address != 0) {
+    if (thread_info.start_address != 0) {
         const exit_code = if (comptime platform.uses_guest_memory)
-            interpretGuestThread(thread_info, ctx.start_address, ctx.parameter)
+            interpretGuestThread(thread_info, thread_info.start_address, thread_info.parameter)
         else
-            runGuestThreadOnTeb(thread_info, ctx.start_address, ctx.parameter);
+            runGuestThreadOnTeb(thread_info, thread_info.start_address, thread_info.parameter);
         thread_info.setExitCode(exit_code);
     }
 
@@ -1891,8 +1912,7 @@ fn interpretGuestThread(thread_info: *ThreadInfo, start_address: usize, paramete
 pub fn CreateThread(lpThreadAttributes: usize, dwStackSize: usize, lpStartAddress: usize, lpParameter: usize, dwCreationFlags: u32, lpThreadId: usize) callconv(w32cc.WINAPI) usize {
     _ = lpThreadAttributes;
     _ = dwStackSize;
-    _ = dwCreationFlags;
-    if (trace.enable_tracing) trace.print("KERNEL32: CreateThread(start={x}, param={x})\n", .{ lpStartAddress, lpParameter });
+    if (trace.enable_tracing) trace.print("KERNEL32: CreateThread(start={x}, param={x}, flags={x})\n", .{ lpStartAddress, lpParameter, dwCreationFlags });
 
     // The slot is claimed and published under one lock, so a concurrent
     // CreateThread cannot pick the same entry and spawn into it too. The
@@ -1903,6 +1923,9 @@ pub fn CreateThread(lpThreadAttributes: usize, dwStackSize: usize, lpStartAddres
         return 0;
     };
     const handle = ti.handle;
+    ti.start_address = lpStartAddress;
+    ti.parameter = lpParameter;
+    ti.suspend_count = @intFromBool(dwCreationFlags & CREATE_SUSPENDED != 0);
 
     // The thread cannot run without a TEB: FS-relative guest accesses would
     // reach host TLS, or the SEH chain of the main thread.
@@ -1917,22 +1940,14 @@ pub fn CreateThread(lpThreadAttributes: usize, dwStackSize: usize, lpStartAddres
 
     _ = live_threads.fetchAdd(1, .monotonic);
     if (comptime platform.is_native) {
-        const thread = std.Thread.spawn(.{}, threadWrapper, .{ThreadWrapperCtx{
-            .start_address = lpStartAddress,
-            .parameter = lpParameter,
-            .thread_info = ti,
-        }}) catch |err| {
+        const thread = std.Thread.spawn(.{}, threadWrapper, .{ti}) catch |err| {
             _ = live_threads.fetchSub(1, .monotonic);
             return failThreadStart(ti, "starting it", err);
         };
         setThreadHandle(ti, thread);
-    } else {
-        // WASM: run synchronously (no real threading)
-        threadWrapper(ThreadWrapperCtx{
-            .start_address = lpStartAddress,
-            .parameter = lpParameter,
-            .thread_info = ti,
-        });
+    } else if (ti.suspend_count == 0) {
+        // WASM: run synchronously (no real threading), here or in ResumeThread
+        threadWrapper(ti);
     }
 
     return handle;
@@ -2165,10 +2180,83 @@ pub fn stub_SetThreadPriority(hThread: usize, nPriority: i32) callconv(w32cc.WIN
     return 1; // TRUE
 }
 
-/// Implementation status: No-op fallback
-pub fn stub_ResumeThread(hThread: usize) callconv(w32cc.WINAPI) u32 {
-    _ = hThread;
-    return 1; // Previous suspend count = 1
+const CREATE_SUSPENDED = 4;
+const MAXIMUM_SUSPEND_COUNT = 127;
+/// What SuspendThread and ResumeThread return for a failure.
+const suspend_failed: u32 = 0xFFFFFFFF;
+
+fn suspendFailure(last_error: u32) u32 {
+    kernel32_error.SetLastError(last_error);
+    return suspend_failed;
+}
+
+/// Pins the slot of the thread `hThread`, a handle or GetCurrentThread's.
+fn getThreadToSuspend(hThread: usize) ?*ThreadInfo {
+    if (hThread != GetCurrentThread()) return getThreadInfo(hThread);
+    thread_registry_mutex.lock();
+    defer thread_registry_mutex.unlock();
+    const ti = callingThreadInfoLocked() orelse return null;
+    ti.users += 1;
+    return ti;
+}
+
+/// Decrements the suspend count of a thread and returns the previous one. The
+/// thread runs on when it reaches 0.
+/// Implementation status: Fully implemented
+pub fn ResumeThread(hThread: usize) callconv(w32cc.WINAPI) u32 {
+    const ti = getThreadToSuspend(hThread) orelse return changeChildSuspension(hThread, false) orelse suspendFailure(6); // ERROR_INVALID_HANDLE
+    defer releaseThreadInfoRef(ti);
+    const previous = blk: {
+        thread_registry_mutex.lock();
+        defer thread_registry_mutex.unlock();
+        defer ti.suspend_count -|= 1;
+        break :blk ti.suspend_count;
+    };
+    if (trace.enable_tracing) trace.print("KERNEL32: ResumeThread({x}) -> {d}\n", .{ hThread, previous });
+    if (previous == 1) if (comptime platform.is_native) thread_resumed.broadcast() else threadWrapper(ti);
+    return previous;
+}
+
+/// Increments the suspend count of a thread and returns the previous one.
+/// Implementation status: Partially implemented (the calling thread, one that
+/// is suspended already, and the thread of a child process; stopping another
+/// running thread could leave it holding an emulator lock, so that fails)
+pub fn SuspendThread(hThread: usize) callconv(w32cc.WINAPI) u32 {
+    const ti = getThreadToSuspend(hThread) orelse return changeChildSuspension(hThread, true) orelse suspendFailure(6); // ERROR_INVALID_HANDLE
+    defer releaseThreadInfoRef(ti);
+    thread_registry_mutex.lock();
+    defer thread_registry_mutex.unlock();
+    const previous = ti.suspend_count;
+    if (previous == MAXIMUM_SUSPEND_COUNT) return suspendFailure(156); // ERROR_SIGNAL_REFUSED
+    // A suspended WASM thread is one that has not started yet.
+    const calling = platform.is_native and callingThreadInfoLocked() == ti;
+    if (previous == 0 and !calling) {
+        log.warn("SuspendThread({x}): stopping a running thread is not supported", .{hThread});
+        return suspendFailure(50); // ERROR_NOT_SUPPORTED
+    }
+    ti.suspend_count += 1;
+    if (calling) waitWhileSuspended(ti);
+    return previous;
+}
+
+/// SuspendThread or ResumeThread for the handle that CreateProcess returned for
+/// a child's primary thread: stops or continues the whole host process. Null
+/// when `hThread` is no such handle.
+fn changeChildSuspension(hThread: usize, suspend_it: bool) ?u32 {
+    if (comptime !platform.is_native) return null;
+    child_procs_mutex.lock();
+    defer child_procs_mutex.unlock();
+    for (&child_procs) |*cp| {
+        // The process handle may be closed: this one outlives it.
+        if (cp.handle == 0 or cp.handle + child_thread_offset != hThread) continue;
+        const previous = cp.suspend_count;
+        if (suspend_it and previous == MAXIMUM_SUSPEND_COUNT) return suspendFailure(156); // ERROR_SIGNAL_REFUSED
+        cp.suspend_count = if (suspend_it) previous + 1 else previous -| 1;
+        const child = cp.child orelse return previous;
+        if ((previous == 0) != (cp.suspend_count == 0)) signalChildGroup(child.id orelse return previous, if (suspend_it) .STOP else .CONT);
+        return previous;
+    }
+    return null;
 }
 
 /// Implementation status: Partially implemented (tracked native children)
@@ -2228,12 +2316,6 @@ pub fn GetExitCodeThread(hThread: usize, lpExitCode: usize) callconv(w32cc.WINAP
     }
     kernel32_error.SetLastError(6); // ERROR_INVALID_HANDLE
     return 0;
-}
-
-/// Implementation status: Stub
-pub fn stub_SuspendThread(hThread: usize) callconv(w32cc.WINAPI) u32 {
-    _ = hThread;
-    return 0; // Previous suspend count = 0
 }
 
 // Module / atom / env-string
@@ -2844,6 +2926,79 @@ test "interpreted threads and callbacks run on guest addresses" {
         try std.testing.expect(memory.read32(0x402010) != 0);
         try std.testing.expectEqual(1, GetExitCodeThread(thread, 0x402020));
         try std.testing.expectEqual(case[2], memory.read32(0x402020));
+    }
+
+    // A suspended thread runs in the ResumeThread that starts it.
+    const thread = CreateThread(0, 0, 0x401040, 7, CREATE_SUSPENDED, 0);
+    defer _ = closeThreadHandle(thread);
+    try std.testing.expectEqual(1, GetExitCodeThread(thread, 0x402020));
+    try std.testing.expectEqual(259, memory.read32(0x402020)); // STILL_ACTIVE
+    try std.testing.expectEqual(1, ResumeThread(thread));
+    try std.testing.expectEqual(1, GetExitCodeThread(thread, 0x402020));
+    try std.testing.expectEqual(8, memory.read32(0x402020));
+}
+
+test "a thread created suspended waits for its last ResumeThread" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const sync = @import("sync.zig");
+    // A thread without a start address ends as soon as it runs.
+    const thread = CreateThread(0, 0, 0, 0, CREATE_SUSPENDED, 0);
+    defer _ = closeThreadHandle(thread);
+    try std.testing.expectEqual(1, SuspendThread(thread));
+    try std.testing.expectEqual(2, ResumeThread(thread));
+    try std.testing.expectEqual(0x102, sync.WaitForSingleObject(thread, 20)); // WAIT_TIMEOUT
+    try std.testing.expectEqual(1, ResumeThread(thread));
+    try std.testing.expectEqual(0, sync.WaitForSingleObject(thread, 10_000));
+    try std.testing.expectEqual(0, ResumeThread(thread));
+    // Neither a thread nor a child process.
+    for ([_]*const fn (usize) callconv(w32cc.WINAPI) u32{ &SuspendThread, &ResumeThread }) |call| {
+        try std.testing.expectEqual(suspend_failed, call(0xDEAD));
+        try std.testing.expectEqual(6, kernel32_error.GetLastError()); // ERROR_INVALID_HANDLE
+    }
+}
+
+test "CreateThread fails when there is no memory for the thread's TEB" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    const teb = @import("../../teb_layout.zig");
+    const saved_teb = teb.tebBaseAddr();
+    defer teb.setTebBaseAddr(saved_teb);
+    teb.setTebBaseAddr(0x1000); // Only read once the thread runs.
+    // Every slot that kept a TEB from an earlier test has to go without it.
+    const saved_registry = thread_registry;
+    defer thread_registry = saved_registry;
+    for (&thread_registry) |*ti| ti.* = .{};
+    const limits = try std.posix.getrlimit(.AS);
+    try std.posix.setrlimit(.AS, .{ .cur = 0, .max = limits.max });
+    const thread = CreateThread(0, 0, 0, 0, 0, 0);
+    try std.posix.setrlimit(.AS, limits);
+    try std.testing.expectEqual(0, thread);
+    try std.testing.expectEqual(8, kernel32_error.GetLastError()); // ERROR_NOT_ENOUGH_MEMORY
+    try std.testing.expectEqual(0, thread_registry[0].handle);
+}
+
+test "the thread handle of a child suspends and resumes the process" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    const io = std.testing.io;
+    const child = try std.process.spawn(io, .{ .argv = &.{ "sleep", "60" }, .pgid = 0 });
+    var path_buf: [64]u8 = undefined;
+    const stat_path = try std.mem.print(&path_buf, "/proc/{d}/stat", .{child.id.?});
+    const process = allocChildProc(child) orelse return error.TestUnexpectedResult;
+    defer _ = closeChildProcHandle(process);
+    defer _ = stub_TerminateProcess(process, 0);
+    const thread = process + child_thread_offset;
+    try std.testing.expectEqual(0, SuspendThread(thread));
+    try std.testing.expectEqual(1, SuspendThread(thread));
+    try std.testing.expectEqual(2, ResumeThread(thread));
+    // "pid (sleep) state ...", where T is stopped.
+    var stat: [512]u8 = undefined;
+    for ([_]bool{ true, false }) |stopped| {
+        for (0..1000) |_| {
+            const text = try std.Io.Dir.cwd().readFile(io, stat_path, &stat);
+            const state_at = std.mem.findScalarLast(u8, text, ')').? + 2;
+            if ((text[state_at] == 'T') == stopped) break;
+            platform.sleep(std.time.ns_per_ms);
+        } else return error.TestUnexpectedResult;
+        if (stopped) try std.testing.expectEqual(1, ResumeThread(thread));
     }
 }
 

@@ -629,8 +629,11 @@ pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.W
                 runtime.pauseOrAdvance(wait_poll_ns);
             }
             if (process.takeThreadForJoin(ti)) |thread| thread.join();
+        } else if (ti.isRunning()) {
+            // On WASM a thread runs to its end synchronously, unless it is
+            // still suspended.
+            return WAIT_TIMEOUT;
         }
-        // On WASM, thread already ran synchronously
         return 0; // WAIT_OBJECT_0
     }
 

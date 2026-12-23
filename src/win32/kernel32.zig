@@ -149,8 +149,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "TerminateProcess", kernel32_process.stub_TerminateProcess);
     try environment.addBuiltinExportComptime(m, "SetPriorityClass", kernel32_process.stub_SetPriorityClass);
     try environment.addBuiltinExportComptime(m, "SetThreadPriority", kernel32_process.stub_SetThreadPriority);
-    try environment.addBuiltinExportComptime(m, "ResumeThread", kernel32_process.stub_ResumeThread);
-    try environment.addBuiltinExportComptime(m, "SuspendThread", kernel32_process.stub_SuspendThread);
+    try environment.addBuiltinExportComptime(m, "ResumeThread", kernel32_process.ResumeThread);
+    try environment.addBuiltinExportComptime(m, "SuspendThread", kernel32_process.SuspendThread);
     try environment.addBuiltinExportComptime(m, "GetProcessTimes", stub_args5);
     try environment.addBuiltinExportComptime(m, "GetThreadTimes", stub_args5);
     try environment.addBuiltinExportComptime(m, "GetExitCodeProcess", kernel32_process.GetExitCodeProcess);
