@@ -6,7 +6,6 @@
 
 const std = @import("std");
 const env = @import("../loader/env.zig");
-const x86_memory = @import("../x86/memory.zig");
 const trace = @import("../trace.zig");
 const log = @import("../log.zig");
 const renderer = @import("../gui/renderer.zig");
@@ -14,7 +13,9 @@ const w32 = @import("constants.zig");
 const w32cc = @import("../calling_convention.zig");
 const d3d7 = @import("d3d7/d3d7.zig");
 const display_surface = @import("display_surface.zig");
-const noop = @import("com_noop.zig").noop;
+const noop = @import("com.zig").noop;
+const method = @import("com.zig").method;
+const callGuest = @import("com.zig").callGuest;
 const runtime = @import("../runtime.zig");
 
 // --- COM VTables ---
@@ -33,37 +34,37 @@ const IDirectDrawSurface = extern struct {
 /// All `usize` entries are filled with @intFromPtr(&ddraw_Dummy) at init
 /// to prevent EIP=0 crashes when the game calls unimplemented methods.
 const IDirectDrawVtbl = extern struct {
-    QueryInterface: *const fn (*anyopaque, usize, *?*anyopaque) callconv(w32cc.WINAPI) i32,
-    AddRef: usize,
-    Release: *const fn (*anyopaque) callconv(w32cc.WINAPI) u32,
-    Compact: usize,
-    CreateClipper: *const fn (*IDirectDraw, u32, *?*IDirectDrawClipper, usize) callconv(w32cc.WINAPI) i32,
-    CreatePalette: usize,
-    CreateSurface: *const fn (*IDirectDraw, usize, *?*IDirectDrawSurface, usize) callconv(w32cc.WINAPI) i32,
-    DuplicateSurface: usize,
-    EnumDisplayModes: *const fn (*IDirectDraw, u32, usize, usize, usize) callconv(w32cc.WINAPI) i32,
-    EnumSurfaces: usize,
-    FlipToGDISurface: usize,
-    GetCaps: usize,
-    GetDisplayMode: *const fn (*IDirectDraw, usize) callconv(w32cc.WINAPI) i32,
-    GetFourCCCodes: usize,
-    GetGDISurface: usize,
-    GetMonitorFrequency: usize,
-    GetScanLine: usize,
-    GetVerticalBlankStatus: usize,
-    Initialize: usize,
-    RestoreDisplayMode: *const fn (*IDirectDraw) callconv(w32cc.WINAPI) i32,
-    SetCooperativeLevel: usize,
-    SetDisplayMode: *const fn (*IDirectDraw, u32, u32, u32, u32, u32) callconv(w32cc.WINAPI) i32,
-    WaitForVerticalBlank: usize,
+    QueryInterface: u32,
+    AddRef: u32,
+    Release: u32,
+    Compact: u32,
+    CreateClipper: u32,
+    CreatePalette: u32,
+    CreateSurface: u32,
+    DuplicateSurface: u32,
+    EnumDisplayModes: u32,
+    EnumSurfaces: u32,
+    FlipToGDISurface: u32,
+    GetCaps: u32,
+    GetDisplayMode: u32,
+    GetFourCCCodes: u32,
+    GetGDISurface: u32,
+    GetMonitorFrequency: u32,
+    GetScanLine: u32,
+    GetVerticalBlankStatus: u32,
+    Initialize: u32,
+    RestoreDisplayMode: u32,
+    SetCooperativeLevel: u32,
+    SetDisplayMode: u32,
+    WaitForVerticalBlank: u32,
     // IDirectDraw7 additions (indices 23-29):
-    GetAvailableVidMem: usize,
-    GetSurfaceFromDC: usize,
-    RestoreAllSurfaces: usize,
-    TestCooperativeLevel: usize,
-    GetDeviceIdentifier: usize,
-    StartModeTest: usize,
-    EvaluateMode: usize,
+    GetAvailableVidMem: u32,
+    GetSurfaceFromDC: u32,
+    RestoreAllSurfaces: u32,
+    TestCooperativeLevel: u32,
+    GetDeviceIdentifier: u32,
+    StartModeTest: u32,
+    EvaluateMode: u32,
 };
 
 /// DirectDraw clipper COM object.
@@ -73,69 +74,69 @@ const IDirectDrawClipper = extern struct {
 
 /// IDirectDrawClipper vtable.
 const IDirectDrawClipperVtbl = extern struct {
-    QueryInterface: *const fn (*anyopaque, usize, *?*anyopaque) callconv(w32cc.WINAPI) i32,
-    AddRef: usize,
-    Release: *const fn (*anyopaque) callconv(w32cc.WINAPI) u32,
-    GetClipList: usize,
-    GetHWnd: usize,
-    Initialize: usize,
-    IsClipListChanged: usize,
-    SetClipList: usize,
-    SetHWnd: usize,
+    QueryInterface: u32,
+    AddRef: u32,
+    Release: u32,
+    GetClipList: u32,
+    GetHWnd: u32,
+    Initialize: u32,
+    IsClipListChanged: u32,
+    SetClipList: u32,
+    SetHWnd: u32,
 };
 
 /// IDirectDrawSurface7 vtable (superset of IDirectDrawSurface — 40+ entries).
 const IDirectDrawSurfaceVtbl = extern struct {
-    QueryInterface: *const fn (*anyopaque, usize, *?*anyopaque) callconv(w32cc.WINAPI) i32,
-    AddRef: usize,
-    Release: *const fn (*anyopaque) callconv(w32cc.WINAPI) u32,
-    AddAttachedSurface: usize,
-    AddOverlay: usize,
-    Blt: *const fn (*IDirectDrawSurface, usize, usize, usize, u32, usize) callconv(w32cc.WINAPI) i32,
-    BltBatch: usize,
-    BltFast: *const fn (*IDirectDrawSurface, u32, u32, usize, usize, u32) callconv(w32cc.WINAPI) i32,
-    DeleteAttachedSurface: usize,
-    EnumAttachedSurfaces: usize,
-    EnumOverlayZOrders: usize,
-    Flip: *const fn (*IDirectDrawSurface, usize, u32) callconv(w32cc.WINAPI) i32,
-    GetAttachedSurface: *const fn (*IDirectDrawSurface, usize, *?*IDirectDrawSurface) callconv(w32cc.WINAPI) i32,
-    GetBltStatus: usize,
-    GetCaps: *const fn (*IDirectDrawSurface, usize) callconv(w32cc.WINAPI) i32,
-    GetClipper: usize,
-    GetColorKey: usize,
-    GetDC: *const fn (*IDirectDrawSurface, *u32) callconv(w32cc.WINAPI) i32,
-    GetFlipStatus: usize,
-    GetOverlayPosition: usize,
-    GetPalette: usize,
-    GetPixelFormat: *const fn (*IDirectDrawSurface, usize) callconv(w32cc.WINAPI) i32,
-    GetSurfaceDesc: *const fn (*IDirectDrawSurface, usize) callconv(w32cc.WINAPI) i32,
-    Initialize: usize,
-    IsLost: usize,
-    Lock: *const fn (*IDirectDrawSurface, usize, usize, u32, usize) callconv(w32cc.WINAPI) i32,
-    ReleaseDC: *const fn (*IDirectDrawSurface, u32) callconv(w32cc.WINAPI) i32,
-    Restore: usize,
-    SetClipper: usize,
-    SetColorKey: usize,
-    SetOverlayPosition: usize,
-    SetPalette: usize,
-    Unlock: *const fn (*IDirectDrawSurface, usize) callconv(w32cc.WINAPI) i32,
-    UpdateOverlay: usize,
-    UpdateOverlayDisplay: usize,
-    UpdateOverlayZOrder: usize,
+    QueryInterface: u32,
+    AddRef: u32,
+    Release: u32,
+    AddAttachedSurface: u32,
+    AddOverlayDirtyRect: u32,
+    Blt: u32,
+    BltBatch: u32,
+    BltFast: u32,
+    DeleteAttachedSurface: u32,
+    EnumAttachedSurfaces: u32,
+    EnumOverlayZOrders: u32,
+    Flip: u32,
+    GetAttachedSurface: u32,
+    GetBltStatus: u32,
+    GetCaps: u32,
+    GetClipper: u32,
+    GetColorKey: u32,
+    GetDC: u32,
+    GetFlipStatus: u32,
+    GetOverlayPosition: u32,
+    GetPalette: u32,
+    GetPixelFormat: u32,
+    GetSurfaceDesc: u32,
+    Initialize: u32,
+    IsLost: u32,
+    Lock: u32,
+    ReleaseDC: u32,
+    Restore: u32,
+    SetClipper: u32,
+    SetColorKey: u32,
+    SetOverlayPosition: u32,
+    SetPalette: u32,
+    Unlock: u32,
+    UpdateOverlay: u32,
+    UpdateOverlayDisplay: u32,
+    UpdateOverlayZOrder: u32,
     // IDirectDrawSurface7 additions:
-    GetDDInterface: usize,
-    PageLock: usize,
-    PageUnlock: usize,
-    SetSurfaceDesc: usize,
-    SetPrivateData: usize,
-    GetPrivateData: usize,
-    FreePrivateData: usize,
-    GetUniquenessValue: usize,
-    ChangeUniquenessValue: usize,
-    SetPriority: usize,
-    GetPriority: usize,
-    SetLOD: usize,
-    GetLOD: usize,
+    GetDDInterface: u32,
+    PageLock: u32,
+    PageUnlock: u32,
+    SetSurfaceDesc: u32,
+    SetPrivateData: u32,
+    GetPrivateData: u32,
+    FreePrivateData: u32,
+    GetUniquenessValue: u32,
+    ChangeUniquenessValue: u32,
+    SetPriority: u32,
+    GetPriority: u32,
+    SetLOD: u32,
+    GetLOD: u32,
 };
 
 // --- Instances ---
@@ -189,6 +190,14 @@ fn findSurfaceBufferLocked(this_addr: usize) ?usize {
     return std.mem.findScalar(usize, sbuf_keys[0..sbuf_count], this_addr);
 }
 
+/// Pixels of a pool surface, or 0 for any other address. Caller holds ddraw_mutex.
+fn surfacePixelsLocked(this_addr: usize) usize {
+    for (surface_pool[0..surface_count], 0..) |*surface, i| {
+        if (@intFromPtr(surface) == this_addr) return @as(usize, surface_widths[i]) * surface_heights[i];
+    }
+    return 0;
+}
+
 /// Look up the dimensions for a given surface pointer.
 fn getSurfaceDims(surf: *IDirectDrawSurface) struct { w: u32, h: u32 } {
     ddraw_mutex.lock();
@@ -220,9 +229,11 @@ fn getOrAllocSurfaceBuffer(this_addr: usize) ?[*]u8 {
     // allocate yet. Handing out a zero-length buffer would let a later
     // Flip publish an empty frame and Blt copy nothing, silently.
     if (w == 0 or h == 0) return null;
-    const size = @as(usize, w) * @as(usize, h) * 4;
-    if (@import("kernel32/state.zig").global_env) |genv| {
-        const buf = genv.allocator.alloc(u8, size) catch return null;
+    // A surface may be larger than the viewport, and Lock tells the guest its
+    // full size.
+    const size = @max(@as(usize, w) * h, surfacePixelsLocked(this_addr)) * 4;
+    if (@import("kernel32/state.zig").global_env != null) {
+        const buf = @import("com.zig").allocLockable(size) orelse return null;
         @memset(buf, 0);
         sbuf_keys[sbuf_count] = this_addr;
         sbuf_ptrs[sbuf_count] = buf.ptr;
@@ -235,8 +246,8 @@ fn getOrAllocSurfaceBuffer(this_addr: usize) ?[*]u8 {
 }
 
 /// Length of the buffer `getOrAllocSurfaceBuffer` handed out for a surface.
-/// The declared surface dimensions do not bound it: a surface can be created
-/// larger than the viewport, while every buffer is viewport-sized.
+/// The declared surface dimensions do not bound it: the primary has none, and
+/// the viewport can grow after the buffer was allocated.
 fn getSurfaceBufSize(this_addr: usize) usize {
     ddraw_mutex.lock();
     defer ddraw_mutex.unlock();
@@ -353,9 +364,7 @@ fn releaseSurfaceBuffer(this_addr: usize) ?usize {
     defer ddraw_mutex.unlock();
     const i = findSurfaceBufferLocked(this_addr) orelse return null;
     const size = sbuf_sizes[i];
-    if (@import("kernel32/state.zig").global_env) |genv| {
-        if (sbuf_ptrs[i]) |p| genv.allocator.free(p[0..size]);
-    }
+    if (sbuf_ptrs[i]) |p| @import("shared.zig").raw_free(p);
     sbuf_count -= 1;
     if (i != sbuf_count) {
         sbuf_keys[i] = sbuf_keys[sbuf_count];
@@ -437,8 +446,8 @@ fn ddraw_CreateSurface(this: *IDirectDraw, lpDDSurfaceDesc: usize, lplpDDSurface
     // bounds its copy by the clamped viewport, which setResolution caps
     // at renderer.framebuf_bytes.
     if (display_surface.buffer.len == 0) {
-        if (@import("kernel32/state.zig").global_env) |genv| {
-            display_surface.buffer = genv.allocator.alloc(u8, renderer.framebuf_bytes) catch {
+        if (@import("kernel32/state.zig").global_env != null) {
+            display_surface.buffer = @import("com.zig").allocLockable(renderer.framebuf_bytes) orelse {
                 log.err("ddraw: failed to allocate {d}-byte surface buffer", .{renderer.framebuf_bytes});
                 return @bitCast(@as(u32, 0x8007000E)); // E_OUTOFMEMORY
             };
@@ -602,39 +611,11 @@ fn ddraw_EnumDisplayModes(this: *IDirectDraw, dwFlags: u32, lpDDSurfaceDesc: usi
 
             setPixelFormat(&desc.ddpfPixelFormat, mode.bpp, 0);
 
-            const cont = ddrawCallEnumCallback(lpEnumCallback, @intFromPtr(&desc), lpContext);
+            const cont = callGuest(lpEnumCallback, .{ &desc, lpContext });
             if (cont == 0) break; // DDENUMRET_CANCEL
         }
     }
     return w32.DD_OK;
-}
-
-/// Invoke a 32-bit guest callback with (arg0, arg1): direct on native x86,
-/// via the compat dispatcher on native x86_64 (a direct 64-bit call
-/// misdecodes the 32-bit machine code), interpreter on WASM.
-fn ddrawCallEnumCallback(cb_addr: usize, arg0: usize, arg1: usize) i32 {
-    const platform = @import("../platform.zig");
-    if (comptime platform.is_x86) {
-        const cb = @as(*const fn (usize, usize) callconv(w32cc.WINAPI) i32, @ptrFromInt(cb_addr));
-        return cb(arg0, arg1);
-    }
-    if (comptime platform.is_x86_64) {
-        const compat = @import("../x86/compat_thunks.zig");
-        return @bitCast(compat.callCompat32_4(@truncate(cb_addr), @truncate(arg0), @truncate(arg1), 0, 0));
-    }
-    // WASM: interpreter.
-    const x86_cpu = @import("../x86/cpu.zig");
-    const x86_execute = @import("../x86/execute.zig");
-    var cpu = x86_cpu.Cpu{};
-    if (x86_memory.guest_memory) |gm| cpu.memory = gm.*;
-    var stack: [256]u8 = undefined;
-    cpu.esp = @truncate(@intFromPtr(&stack) + stack.len - 16);
-    cpu.push32(@intCast(arg1));
-    cpu.push32(@intCast(arg0));
-    cpu.push32(0);
-    cpu.eip = @intCast(cb_addr);
-    x86_execute.run(&cpu);
-    return @bitCast(cpu.eax);
 }
 
 /// IDirectDrawSurface::Blt — performs a bit block transfer.
@@ -662,15 +643,16 @@ fn surface_Blt(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSrcSurface_raw:
             const buf = getOrAllocSurfaceBuffer(@intFromPtr(this)) orelse return w32.DD_OK;
             const w = renderer.frameWidth();
             const h = renderer.frameHeight();
-            const pixels = @as(usize, w) * @as(usize, h);
-            if (pixels == 0) return w32.DD_OK;
+            if (w == 0 or h == 0) return w32.DD_OK;
+            const dims = getSurfaceDims(this);
+            const pixels = @max(@as(usize, w) * h, @as(usize, dims.w) * dims.h);
             // In 16bpp mode, fill_color is a raw 16-bit value; otherwise it is
             // a BGRX word made opaque. Seed one pixel, then double the written
             // prefix with memcpy (as renderer.fillBtnface does): log2 vectorized
             // block copies instead of a per-pixel loop over the whole surface.
             const px_bytes: usize = if (display_surface.bpp == 16) 2 else 4;
             const px: u32 = if (px_bytes == 2) fill_color else fill_color | 0xFF000000;
-            const words = buf[0 .. pixels * px_bytes];
+            const words = buf[0..@min(pixels * px_bytes, getSurfaceBufSize(@intFromPtr(this)))];
             @memcpy(words[0..px_bytes], std.mem.asBytes(&std.mem.nativeToLittle(u32, px))[0..px_bytes]);
             var filled: usize = px_bytes;
             while (filled < words.len) {
@@ -699,8 +681,8 @@ fn surface_Blt(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSrcSurface_raw:
         const src_surf: *IDirectDrawSurface = @ptrFromInt(lpDDSrcSurface_raw);
         const src_dims = getSurfaceDims(src_surf);
         const bpp: u32 = if (display_surface.bpp == 16) 2 else 4;
-        // The buffers are viewport-sized; a surface can declare more pixels
-        // than that, so the copy stops at the shorter of the two.
+        // The two surfaces can differ in size, so the copy stops at the
+        // shorter buffer.
         const size = @min(
             @as(u64, src_dims.w) * src_dims.h * bpp,
             @min(
@@ -904,7 +886,7 @@ fn surface_Flip(this: *IDirectDrawSurface, lpDDSurfaceTargetOverride: usize, dwF
 
     if (src_buf) |buf| {
         pushSurfaceFrameFrom(buf, renderer.frameWidth(), renderer.frameHeight(), getBufLenByPtr(buf));
-    } else {
+    } else if (renderer.global_framebuf.len != 0) {
         display_surface.pushFrame();
     }
     return w32.DD_OK;
@@ -973,48 +955,47 @@ var surface_vtbl: IDirectDrawSurfaceVtbl = undefined;
 /// Registers the DirectDraw module and its vtables.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
-    const comPtr = @import("../x86/thunks.zig").comPtr;
-    const D1: usize = comPtr(ddraw_Dummy, "IDirectDraw::Dummy1");
-    const D2: usize = noop(2, "DDRAW: Dummy2");
-    const D3: usize = comPtr(ddraw_Dum3, "IDirectDraw::Dummy3");
-    const D4: usize = noop(4, "DDRAW: Dummy4");
-    const D5: usize = comPtr(ddraw_Dum5, "IDirectDraw::Dummy5");
+    const D1 = method(ddraw_Dummy);
+    const D2 = noop(2, "DDRAW: Dummy2");
+    const D3 = method(ddraw_Dum3);
+    const D4 = noop(4, "DDRAW: Dummy4");
+    const D5 = method(ddraw_Dum5);
 
     clipper_vtbl = .{
-        .QueryInterface = @ptrCast(&ddraw_QueryInterface),
+        .QueryInterface = method(ddraw_QueryInterface),
         .AddRef = D1,
-        .Release = ddraw_Release,
+        .Release = method(ddraw_Release),
         .GetClipList = D4, // this,rect,rgn,size
         .GetHWnd = D2, // this,hwnd
-        .Initialize = D2, // this,dd
+        .Initialize = D3, // this,dd,flags
         .IsClipListChanged = D2, // this,changed
         .SetClipList = D3, // this,rgn,flags
         .SetHWnd = noop(3, "DDRAW: IDirectDrawClipper::SetHWnd"),
     };
 
     ddraw_vtbl = .{
-        .QueryInterface = @ptrCast(&ddraw_QueryInterface),
+        .QueryInterface = method(ddraw_QueryInterface),
         .AddRef = D1,
-        .Release = ddraw_Release,
+        .Release = method(ddraw_Release),
         .Compact = D1,
-        .CreateClipper = ddraw_CreateClipper,
+        .CreateClipper = method(ddraw_CreateClipper),
         .CreatePalette = D5, // this,flags,entries,pal,unk
-        .CreateSurface = ddraw_CreateSurface,
+        .CreateSurface = method(ddraw_CreateSurface),
         .DuplicateSurface = D3, // this,src,dst
-        .EnumDisplayModes = ddraw_EnumDisplayModes,
+        .EnumDisplayModes = method(ddraw_EnumDisplayModes),
         .EnumSurfaces = D5, // this,flags,desc,ctx,cb
         .FlipToGDISurface = D1,
         .GetCaps = D3, // this,drivercaps,helcaps
-        .GetDisplayMode = ddraw_GetDisplayMode,
+        .GetDisplayMode = method(ddraw_GetDisplayMode),
         .GetFourCCCodes = D3, // this,numcodes,codes
         .GetGDISurface = D2, // this,surf
         .GetMonitorFrequency = D2, // this,freq
         .GetScanLine = D2, // this,scanline
         .GetVerticalBlankStatus = D2, // this,status
         .Initialize = D2, // this,guid
-        .RestoreDisplayMode = @ptrCast(&ddraw_RestoreDisplayMode),
+        .RestoreDisplayMode = method(ddraw_RestoreDisplayMode),
         .SetCooperativeLevel = noop(3, "DDRAW: IDirectDraw::SetCooperativeLevel"),
-        .SetDisplayMode = ddraw_SetDisplayMode,
+        .SetDisplayMode = method(ddraw_SetDisplayMode),
         .WaitForVerticalBlank = noop(3, null),
         // IDirectDraw7 extras:
         .GetAvailableVidMem = D4, // this,caps,total,free
@@ -1027,48 +1008,48 @@ pub fn register(environment: *env.Environment) !void {
     };
 
     surface_vtbl = .{
-        .QueryInterface = @ptrCast(&ddraw_QueryInterface),
+        .QueryInterface = method(ddraw_QueryInterface),
         .AddRef = noop(1, "DDRAW.Surf: AddRef"),
-        .Release = ddraw_Release,
+        .Release = method(ddraw_Release),
         .AddAttachedSurface = noop(2, "DDRAW.Surf: AddAttachedSurface"),
-        .AddOverlay = noop(6, "DDRAW.Surf: AddOverlayDirtyRect"),
-        .Blt = surface_Blt,
+        .AddOverlayDirtyRect = noop(2, "DDRAW.Surf: AddOverlayDirtyRect"),
+        .Blt = method(surface_Blt),
         .BltBatch = noop(4, "DDRAW.Surf: BltBatch"),
-        .BltFast = surface_BltFast,
-        .DeleteAttachedSurface = comPtr(surf_tn3("DeleteAttachedSurface"), "IDirectDrawSurface::DeleteAttachedSurface"),
-        .EnumAttachedSurfaces = comPtr(surf_tn3("EnumAttachedSurfaces"), "IDirectDrawSurface::EnumAttachedSurfaces"),
+        .BltFast = method(surface_BltFast),
+        .DeleteAttachedSurface = method(surf_tn3("DeleteAttachedSurface")),
+        .EnumAttachedSurfaces = method(surf_tn3("EnumAttachedSurfaces")),
         .EnumOverlayZOrders = noop(4, "DDRAW.Surf: EnumOverlayZOrders"),
-        .Flip = surface_Flip,
-        .GetAttachedSurface = surface_GetAttachedSurface,
+        .Flip = method(surface_Flip),
+        .GetAttachedSurface = method(surface_GetAttachedSurface),
         .GetBltStatus = noop(2, "DDRAW.Surf: GetBltStatus"),
-        .GetCaps = @ptrCast(&surface_GetCaps),
+        .GetCaps = method(surface_GetCaps),
         .GetClipper = noop(2, "DDRAW.Surf: GetClipper"),
-        .GetColorKey = comPtr(surf_tn3("GetColorKey"), "IDirectDrawSurface::GetColorKey"),
-        .GetDC = surface_GetDC,
+        .GetColorKey = method(surf_tn3("GetColorKey")),
+        .GetDC = method(surface_GetDC),
         .GetFlipStatus = noop(2, "DDRAW.Surf: GetFlipStatus"),
-        .GetOverlayPosition = comPtr(surf_tn3("GetOverlayPosition"), "IDirectDrawSurface::GetOverlayPosition"),
+        .GetOverlayPosition = method(surf_tn3("GetOverlayPosition")),
         .GetPalette = noop(2, "DDRAW.Surf: GetPalette"),
-        .GetPixelFormat = @ptrCast(&surface_GetPixelFormat),
-        .GetSurfaceDesc = @ptrCast(&surface_GetSurfaceDesc),
-        .Initialize = comPtr(surf_tn3("Initialize"), "IDirectDrawSurface::Initialize"),
+        .GetPixelFormat = method(surface_GetPixelFormat),
+        .GetSurfaceDesc = method(surface_GetSurfaceDesc),
+        .Initialize = method(surf_tn3("Initialize")),
         .IsLost = noop(1, null),
-        .Lock = surface_Lock,
-        .ReleaseDC = surface_ReleaseDC,
+        .Lock = method(surface_Lock),
+        .ReleaseDC = method(surface_ReleaseDC),
         .Restore = noop(1, null),
         .SetClipper = noop(2, null),
-        .SetColorKey = comPtr(surf_tn3("SetColorKey"), "IDirectDrawSurface::SetColorKey"),
-        .SetOverlayPosition = comPtr(surf_tn3("SetOverlayPosition"), "IDirectDrawSurface::SetOverlayPosition"),
+        .SetColorKey = method(surf_tn3("SetColorKey")),
+        .SetOverlayPosition = method(surf_tn3("SetOverlayPosition")),
         .SetPalette = noop(2, "DDRAW.Surf: SetPalette"),
-        .Unlock = surface_Unlock,
+        .Unlock = method(surface_Unlock),
         .UpdateOverlay = noop(6, "DDRAW.Surf: UpdateOverlay"),
         .UpdateOverlayDisplay = noop(2, "DDRAW.Surf: UpdateOverlayDisplay"),
-        .UpdateOverlayZOrder = comPtr(surf_tn3("UpdateOverlayZOrder"), "IDirectDrawSurface::UpdateOverlayZOrder"),
+        .UpdateOverlayZOrder = method(surf_tn3("UpdateOverlayZOrder")),
         // IDirectDrawSurface2+ extras:
         .GetDDInterface = noop(2, "DDRAW.Surf: GetDDInterface"),
         .PageLock = noop(2, "DDRAW.Surf: PageLock"),
         .PageUnlock = noop(2, "DDRAW.Surf: PageUnlock"),
-        .SetSurfaceDesc = comPtr(surf_tn3("SetSurfaceDesc"), "IDirectDrawSurface::SetSurfaceDesc"),
-        .SetPrivateData = comPtr(surf_tn5("SetPrivateData"), "IDirectDrawSurface::SetPrivateData"),
+        .SetSurfaceDesc = method(surf_tn3("SetSurfaceDesc")),
+        .SetPrivateData = method(surf_tn5("SetPrivateData")),
         .GetPrivateData = noop(4, "DDRAW.Surf: GetPrivateData"),
         .FreePrivateData = noop(2, "DDRAW.Surf: FreePrivateData"),
         .GetUniquenessValue = noop(2, "DDRAW.Surf: GetUniquenessValue"),
@@ -1088,12 +1069,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(builtin_module, "DirectDrawCreateEx", stub_DirectDrawCreateEx);
     try environment.addBuiltinExportComptime(builtin_module, "DirectDrawEnumerateExA", stub_DirectDrawEnumerateExA);
 
-    environment.addBuiltinVtableComptime(IDirectDrawVtbl, &ddraw_vtbl);
-    environment.addBuiltinVtableComptime(IDirectDrawSurfaceVtbl, &surface_vtbl);
-    environment.addBuiltinVtableComptime(IDirectDrawClipperVtbl, &clipper_vtbl);
-
     d3d7.init();
-    d3d7.registerVtables(environment);
 }
 
 /// DirectDrawCreate — creates an instance of a DirectDraw object.
@@ -1125,9 +1101,7 @@ fn stub_DirectDrawEnumerateExA(lpCallback: usize, lpContext: usize, dwFlags: u32
     if (trace.enable_tracing) trace.print("DDRAW: DirectDrawEnumerateExA()\n", .{});
     if (lpCallback != 0) {
         // Call back once with NULL GUID = primary display device
-        // Must pass valid string pointers — the game's callback reads them
-        const cb = @as(*const fn (usize, usize, usize, usize, usize) callconv(w32cc.WINAPI) i32, @ptrFromInt(lpCallback));
-        _ = cb(0, @intFromPtr("Primary Display Driver\x00".ptr), @intFromPtr("display\x00".ptr), lpContext, 0);
+        _ = callGuest(lpCallback, .{ 0, "Primary Display Driver", "display", lpContext, 0 });
     }
     return w32.DD_OK;
 }
@@ -1301,4 +1275,70 @@ test "SetDisplayMode rejects zero and oversized modes, keeps the old mode" {
     try testing.expectEqual(@as(u32, 640), display_surface.width);
     try testing.expectEqual(@as(i32, 0), ddraw_SetDisplayMode(&dd, 800, 600, 32, 0, 0));
     try testing.expectEqual(@as(u32, 800), display_surface.width);
+}
+
+test "DirectDraw vtables match the SDK's slot count and argument counts" {
+    var environment = env.Environment.init(std.testing.allocator);
+    defer environment.deinit();
+    try register(&environment);
+    const expectArity = @import("com.zig").expectArity;
+    try expectArity("311423233", &clipper_vtbl);
+    try expectArity("311145435513232222213634311343", &ddraw_vtbl);
+    try expectArity("3112264633433222322322231521233226232223542212222", &surface_vtbl);
+}
+
+test "a surface handed out by Lock lies below 4 GiB" {
+    const state = @import("kernel32/state.zig");
+    var environment = env.Environment.init(std.heap.page_allocator);
+    defer environment.deinit();
+    const saved_env = state.global_env;
+    state.global_env = &environment;
+    defer state.global_env = saved_env;
+    const saved_w = renderer.global_width.swap(64, .acq_rel);
+    const saved_h = renderer.global_height.swap(32, .acq_rel);
+    defer {
+        renderer.global_width.store(saved_w, .release);
+        renderer.global_height.store(saved_h, .release);
+    }
+    const key = 0xDEAD0002;
+    const buf = getOrAllocSurfaceBuffer(key).?;
+    defer _ = releaseSurfaceBuffer(key);
+    try std.testing.expect(@intFromPtr(buf) <= std.math.maxInt(u32));
+}
+
+test "a surface larger than the viewport gets a buffer of its own size" {
+    const state = @import("kernel32/state.zig");
+    var environment = env.Environment.init(std.heap.page_allocator);
+    defer environment.deinit();
+    const saved_env = state.global_env;
+    state.global_env = &environment;
+    defer state.global_env = saved_env;
+    const saved_w = renderer.global_width.swap(64, .acq_rel);
+    const saved_h = renderer.global_height.swap(32, .acq_rel);
+    const saved_count = surface_count;
+    defer {
+        renderer.global_width.store(saved_w, .release);
+        renderer.global_height.store(saved_h, .release);
+        surface_count = saved_count;
+    }
+    ddraw_mutex.lock();
+    const surface = claimSurfaceLocked(128, 100).?;
+    ddraw_mutex.unlock();
+    var desc: w32.DDSURFACEDESC = .{};
+    try std.testing.expectEqual(@as(i32, w32.DD_OK), surface_Lock(surface, 0, @intFromPtr(&desc), 0, 0));
+    defer _ = releaseSurfaceBuffer(@intFromPtr(surface));
+    try std.testing.expectEqual(@as(usize, 128 * 100 * 4), getSurfaceBufSize(@intFromPtr(surface)));
+
+    // A fill after the viewport grew stays inside the buffer.
+    renderer.global_width.store(256, .release);
+    renderer.global_height.store(256, .release);
+    var fx: [80]u8 = @splat(0);
+    std.mem.writeInt(u32, fx[76..80], 0x00112233, .little);
+    try std.testing.expectEqual(@as(i32, w32.DD_OK), surface_Blt(surface, 0, 0, 0, 0x400, @intFromPtr(&fx)));
+    const pixels: [*]const u32 = @ptrFromInt(desc.lpSurface);
+    try std.testing.expectEqual(@as(u32, 0xFF112233), pixels[128 * 100 - 1]);
+}
+
+test {
+    _ = @import("dinput.zig");
 }

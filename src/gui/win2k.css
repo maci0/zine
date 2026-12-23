@@ -493,6 +493,45 @@ body {
 }
 
 /* ===================================================================
+ * Taskbar Context Menu  (right-click on taskbar app button)
+ * =================================================================== */
+
+.taskbar-context-menu {
+    display: none;
+    position: fixed;
+    background-color: var(--sys-menu);
+    border: 1px solid var(--sys-frame);
+    box-shadow: inset 1px 1px 0 var(--sys-hilight),
+                inset -1px -1px 0 var(--sys-shadow),
+                2px 2px 3px var(--sys-drop-shadow);
+    min-width: 160px;
+    z-index: 7000;
+    padding: 2px 0;
+}
+
+.taskbar-context-menu .popup-item {
+    padding: 2px 20px;
+}
+
+.taskbar-context-menu .popup-header {
+    padding: 2px 8px;
+    color: var(--sys-gray-text);
+    font-size: 10px;
+    font-weight: bold;
+}
+
+/* Start menu drops above the taskbar's left edge. It is host chrome
+   opening from the Start button that wears the mark, so it carries
+   the same 4px slab as the button and the status line; the taskbar
+   window's own context menu (guest chrome) has none. */
+#start-menu {
+    left: 3px;
+    bottom: 32px;
+    min-width: 180px;
+    border-left: 4px solid var(--zine-accent);
+}
+
+/* ===================================================================
  * Push Button
  *
  * Min height  24px (WCAG 2.5.8)  |  H padding  12px  |  V padding  ~4px
@@ -768,6 +807,7 @@ canvas {
 .win2k-listbox:focus-visible,
 .win2k-listview:focus-visible,
 .win2k-treeview:focus-visible,
+select.win2k-combo:focus-visible,
 input[type="range"]:focus-visible {
     outline: 1px dotted var(--sys-text);
     outline-offset: -2px;
@@ -1254,6 +1294,100 @@ input[type="radio"]:focus-visible {
     }
 }
 
+/* ===================================================================
+ * Form Controls (Checkbox, Radio, Select)
+ * =================================================================== */
+
+input[type="checkbox"],
+input[type="radio"] {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 13px;
+    height: 13px;
+    margin: 0 4px 0 0;
+    background-color: var(--sys-window);
+    border: 1px solid;
+    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+    box-shadow: inset 1px 1px 0 var(--sys-dk-shadow), inset -1px -1px 0 var(--sys-light);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    vertical-align: middle;
+    /* WCAG 2.5.8: the visible box stays 13px like the era control, the
+       hit area grows to 24x24 the way the titlebar buttons do. Without
+       it a motor-impaired user must hit a 13px box to toggle (2.5.8). */
+    position: relative;
+    flex: none;
+}
+
+input[type="checkbox"]::before,
+input[type="radio"]::before {
+    content: '';
+    position: absolute;
+    top: -6px;
+    left: -6px;
+    right: -6px;
+    bottom: -6px;
+}
+
+input[type="radio"] {
+    border-radius: 50%;
+}
+
+/* The tick/dot lives on ::after so ::before stays the hit area above in
+   both states; reusing it for the mark would shrink the target back to
+   13px the moment the box is checked. */
+input[type="checkbox"]:checked::after,
+input[type="radio"]:checked::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+}
+
+input[type="checkbox"]:checked::after {
+    width: 7px;
+    height: 7px;
+    background-image: url('data:image/svg+xml;utf8,<svg width="7" height="7" viewBox="0 0 7 7" xmlns="http://www.w3.org/2000/svg"><path d="M2 3 L3 4 L6 1 L7 2 L3 6 L1 4 Z" fill="black"/></svg>');
+    background-position: center;
+    background-repeat: no-repeat;
+}
+
+input[type="radio"]:checked::after {
+    width: 5px;
+    height: 5px;
+    background-color: var(--sys-text);
+    border-radius: 50%;
+}
+
+/* The era arrow well. Without appearance:none the well cannot paint and the
+   native arrow plus the browser's rounded corner stay. */
+select.win2k-combo,
+select.win2k-edit {
+    -webkit-appearance: none;
+    appearance: none;
+    padding-right: 18px;
+    background-image: url('data:image/svg+xml;utf8,<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="16" height="16" fill="%23D4D0C8"/><rect x="0" y="0" width="15" height="15" fill="none" stroke="%23FFFFFF" stroke-width="1"/><rect x="0" y="0" width="16" height="16" fill="none" stroke="%23404040" stroke-width="1"/><path d="M4 6 L12 6 L8 11 Z" fill="black"/></svg>');
+    background-position: right 1px center;
+    background-repeat: no-repeat;
+}
+
+/* ===================================================================
+ * Disabled States
+ * =================================================================== */
+
+:disabled {
+    color: var(--sys-gray-text);
+    text-shadow: 1px 1px 0 var(--sys-hilight);
+}
+
+input[type="checkbox"]:disabled,
+input[type="radio"]:disabled,
+select.win2k-edit:disabled {
+    background-color: var(--sys-face);
+}
+
 .skip-link { position: absolute; top: -48px; left: 8px; z-index: 10001; padding: 6px 10px; min-height: 24px; background-color: var(--sys-face); color: var(--sys-text); border: 1px solid var(--sys-dk-shadow); }
 .skip-link:focus-visible { top: 8px; outline: 2px solid var(--sys-text); outline-offset: 1px; }
 /* WCAG 1.4.12: labels grow under raised text spacing instead of clipping. */
@@ -1273,7 +1407,9 @@ input[type="radio"]:focus-visible {
 }
 
 /* A forced-colors theme drops the authored palette, so a cue that was only a
-   background or a text color has to be a system color to survive it. */
+   background or a text color has to be a system color to survive it.
+   controls.css and dialogs.css load after this sheet, and a tab styles itself
+   inline, so what they also set is !important here. */
 @media (forced-colors: active) {
     .menu-item:focus-visible,
     .popup-item:focus-visible,
@@ -1281,6 +1417,8 @@ input[type="radio"]:focus-visible {
     .win2k-desktop-icon:focus-visible .win2k-desktop-icon-label,
     #edit-control:focus-visible,
     .win2k-edit:focus-visible,
+    .win2k-color:focus-visible,
+    select.win2k-combo:focus-visible,
     .fontdlg-list:focus-visible,
     .comdlg-file-list:focus-visible,
     .win2k-listbox:focus-visible,
@@ -1303,7 +1441,7 @@ input[type="radio"]:focus-visible {
     .tray-volume:focus-visible,
     .skip-link:focus-visible,
     #screen:focus {
-        outline: 2px solid Highlight;
+        outline: 2px solid Highlight !important;
     }
 
     /* Selection is background-only in author colors; forced-colors needs
@@ -1313,8 +1451,8 @@ input[type="radio"]:focus-visible {
     .win2k-treeview-row.selected, .popup-item.checked,
     .win2k-desktop-icon.selected .win2k-desktop-icon-label,
     .taskbar-window-btn.active, .win2k-tab.active {
-        background-color: Highlight;
-        color: HighlightText;
+        background-color: Highlight !important;
+        color: HighlightText !important;
         forced-color-adjust: none;
     }
 
@@ -1336,6 +1474,8 @@ input[type="radio"]:focus-visible {
         color: ButtonText;
     }
 
+    .popup-item.disabled, :disabled { color: GrayText; }
+
     .win2k-edit, .comdlg-file-list, .fontdlg-list,
     .win2k-listbox, .win2k-listview, .win2k-treeview,
     .win2k-updown, .win2k-dtp, .win2k-progress {
@@ -1354,7 +1494,7 @@ input[type="radio"]:focus-visible {
     }
 
     .win2k-progress-fill {
-        background-color: Highlight;
+        background-color: Highlight !important;
         forced-color-adjust: none;
     }
 
@@ -1375,8 +1515,10 @@ input[type="radio"]:focus-visible {
 
     /* Forced colors drop the thumb fill; give it a system edge. */
     .win2k-trackbar input[type="range"]::-webkit-slider-thumb,
+    .volume-range::-webkit-slider-thumb {
+        border: 1px solid CanvasText;
+    }
     .win2k-trackbar input[type="range"]::-moz-range-thumb,
-    .volume-range::-webkit-slider-thumb,
     .volume-range::-moz-range-thumb {
         border: 1px solid CanvasText;
     }

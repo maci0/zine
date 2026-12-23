@@ -749,13 +749,10 @@ function closeDialog(suppressBackend = false) {
 // The Escape key and the titlebar close button dismiss the same dialog, so
 // they must reach the guest the same way the dialog's own buttons do.
 function dismissDialog() {
-    if (dialogCancel) {
-        const cancel = dialogCancel;
-        dialogCancel = null;
-        cancel();
-        return;
-    }
-    closeDialog();
+    // An answer that was not sent keeps the dialog up, so it also keeps the
+    // dialog's own cancel for the next try; hideDialog drops it.
+    if (dialogCancel) dialogCancel();
+    else closeDialog();
 }
 let isMinimized = false;
 let isMaximized = false;
@@ -1015,9 +1012,7 @@ function fillControl(el, id, items) {
         fillRows({class: 'win2k-listview-row', role: 'option'});
     } else if (el.classList.contains('win2k-tab-control')) {
         const panelId = 'tab-panel-' + id;
-        // A caption update replaces the strip along with the rest of the control.
         const strip = el.querySelector('.tab-header-row');
-        if (!strip) return;
         // Each tab carries the id its panel is named by, so aria-labelledby
         // names the panel by the tab (WCAG 4.1.2) instead of a copied caption.
         refill(strip, (it, idx) => ChooserRow(id, idx, it, {
@@ -1444,7 +1439,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             // BS_GROUPBOX. The legend text is the group name, so strip the
             // '&' accelerator marker the caption carries: a legend reading
             // "&Options" names the group with a stray marker (WCAG 4.1.2).
-            return fieldset({style: absPos + SUNKEN_BORDER + ' margin:0; padding:4px;'},
+            return fieldset({"data-id": item.id, style: absPos + SUNKEN_BORDER + ' margin:0; padding:4px;'},
                 legend({style: 'font-size:11px; padding:0 4px; color:var(--sys-text);', dir: 'auto'},
                     stripAccel(item.text))
             );
@@ -1560,26 +1555,20 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         const spinEl = span({class: 'win2k-updown-val', role: 'spinbutton', tabindex: '0',
             'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0', 'aria-valuetext': '0',
             'aria-label': nameOr('Value'), style: 'font-size:11px;'}, '0');
+        // Bounds follow aria-valuemin/max: a guest range update rewrites
+        // them on this element, so a step clamps where the reader says.
+        const bound = (name) => parseInt(spinEl.getAttribute(name), 10);
         function stepSpin(delta) {
-            setSpinValue(spinEl, Math.max(0, Math.min(100, (spinEl._spinValue ?? 0) + delta)));
+            const target = (spinEl._spinValue ?? 0) + delta;
+            setSpinValue(spinEl, Math.max(bound('aria-valuemin'), Math.min(bound('aria-valuemax'), target)));
             sendCommand(item.id);
         }
+        const keySteps = {ArrowUp: 1, ArrowDown: -1, PageUp: 10, PageDown: -10, Home: -Infinity, End: Infinity};
         spinEl.addEventListener('keydown', (e) => {
-            if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' &&
-                e.key !== 'PageUp' && e.key !== 'PageDown' &&
-                e.key !== 'Home' && e.key !== 'End') return;
+            if (!Object.hasOwn(keySteps, e.key)) return;
             e.preventDefault();
             e.stopPropagation();
-            // Bounds follow aria-valuemin/max: a guest range update rewrites
-            // them on this element, so the keys clamp where the reader says.
-            const lo = parseInt(spinEl.getAttribute('aria-valuemin'), 10) || 0;
-            const hiRaw = parseInt(spinEl.getAttribute('aria-valuemax'), 10);
-            const hi = isNaN(hiRaw) ? 100 : hiRaw;
-            const step = e.key === 'PageUp' ? 10 : e.key === 'PageDown' ? -10 : 1;
-            const target = e.key === 'Home' ? lo : e.key === 'End' ? hi
-                : (spinEl._spinValue ?? 0) + (e.key === 'ArrowDown' || e.key === 'PageDown' ? -step : step);
-            setSpinValue(spinEl, Math.max(lo, Math.min(hi, target)));
-            sendCommand(item.id);
+            stepSpin(keySteps[e.key]);
         });
         const spinName = nameOr('Value');
         const stepBtn = (glyph, label, delta) => button({
@@ -1826,6 +1815,7 @@ function connect() {
                     // Typed boxes report the chosen id; Escape/X answer cancel.
                     const buttons = Array.isArray(msg.buttons) && msg.buttons.length > 0
                         ? msg.buttons : [{id: 1, label: 'OK'}];
+                    const defaultId = msg.default ?? buttons[0].id;
                     // A disconnected answer keeps the box up
                     // so the question is not lost: hideDialog first
                     // made Escape/X look answered while the guest stayed
@@ -1838,7 +1828,7 @@ function connect() {
                     const btnRow = div({style: 'text-align:center; padding:0 8px 4px; display:flex; gap:6px; justify-content:center;'},
                         ...buttons.map(b => button({
                             class: 'win2k-button',
-                            'data-dialog-default': b.id === msg.default ? '' : undefined,
+                            ...(b.id === defaultId && {'data-dialog-default': ''}),
                             onclick: () => answer(b.id),
                         }, b.label)));
                     showDialog(msg.title, div(textEl, btnRow), true, 'message-box-text');
@@ -1897,6 +1887,9 @@ function connect() {
                         const sbPane = el.querySelector('.win2k-statusbar-pane');
                         if (sbPane) {
                             setGuestText(sbPane, displayText);
+                        } else if (el.matches('fieldset, input[type=checkbox], input[type=radio]')) {
+                            // The caption is the legend, or the text beside the box.
+                            if (displayText) setGuestText(el.querySelector('legend') || el.nextElementSibling, displayText);
                         } else if (el.matches('input, textarea, select')) {
                             // A field's text is its value, not its name: an
                             // Edit/DTP/combo update must move the value and
@@ -1905,7 +1898,8 @@ function connect() {
                             // contents (the FLTK update_control_text twin
                             // routes the same way).
                             if (el.tagName === 'SELECT') { /* chosen entry: options carry it */ }
-                            else el.value = displayText;
+                            // '&' is an accelerator mark only in a caption.
+                            else el.value = msg.text;
                         } else if (el.matches('.win2k-progress, .win2k-trackbar, .win2k-updown, .win2k-dtp')) {
                             // Value control: the guest text is the current
                             // value. Speak it as the value (spinbutton /
@@ -1920,6 +1914,10 @@ function connect() {
                             if (rangeEl && isNumber) setTrackbarValue(rangeEl, text);
                             const dtpEl = el.querySelector('input[type=date]');
                             if (dtpEl && /^\d{4}-\d{2}-\d{2}$/.test(text)) dtpEl.value = text;
+                        } else if (el.matches('.win2k-listbox, .win2k-listview, .win2k-treeview, .win2k-header, .win2k-tab-control')) {
+                            // Win32 keeps the window text of a list, a header
+                            // or a tab control but never draws it. Their
+                            // rows live here, so writing it removed them.
                         } else if (displayText) {
                             // Caption controls (button/static/label): the
                             // text is the visible caption. An empty update
@@ -1980,7 +1978,11 @@ function connect() {
                             el.setAttribute('aria-valuetext', Math.round(pct) + ' percent');
                         }
                         const rangeEl = el.querySelector('input[type=range]');
-                        if (rangeEl) setTrackbarValue(rangeEl, st.value);
+                        if (rangeEl) {
+                            rangeEl.min = st.min;
+                            rangeEl.max = st.max;
+                            setTrackbarValue(rangeEl, st.value);
+                        }
                         const spinEl = el.querySelector('.win2k-updown-val');
                         if (spinEl) {
                             // The guest range is the spinbutton's range too:
