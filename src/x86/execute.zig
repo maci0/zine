@@ -1418,9 +1418,10 @@ fn execGroup3(cpu: *Cpu, insn: *const Instruction) void {
             const unused: u6 = @intCast(64 - 2 * @as(u7, size.bits()));
             const dividend = @as(i64, @bitCast(readWideAccumulator(cpu, size) << unused)) >> unused;
             const divisor: i64 = signExtend(val, size);
-            const quot = if (divisor == 0) null else @divTrunc(dividend, divisor);
-            const low: u32 = @truncate(@as(u64, @bitCast(quot orelse 0)));
-            if (quot == null or quot.? != signExtend(low, size)) {
+            // Fails for a zero divisor and for INT64_MIN / -1.
+            const quot = std.math.divTrunc(i64, dividend, divisor) catch std.math.maxInt(i64);
+            const low: u32 = @truncate(@as(u64, @bitCast(quot)));
+            if (quot != signExtend(low, size)) {
                 cpu.halted = true;
                 return;
             }
@@ -2515,5 +2516,33 @@ test "execute: NEG overflows on the most negative value" {
         .{ .code = &.{ 0xF7, 0xD8 }, .eax = 0x80000000, .out = .{ 0x80000000, 0, 0 }, .ef_out = 0x885, .mask = status_flags },
         .{ .code = &.{ 0xF6, 0xD8 }, .eax = 0x80, .out = .{ 0x80, 0, 0 }, .ef_out = 0x881, .mask = status_flags },
         .{ .code = &.{ 0xF7, 0xD8 }, .eax = 5, .out = .{ 0xFFFFFFFB, 0, 0 }, .ef_out = 0x91, .mask = status_flags },
+    });
+}
+
+test "execute: IDIV raises #DE when the quotient does not fit, at every width" {
+    const cases = [_]struct { code: []const u8, eax: u32, ecx: u32, edx: u32 = 0 }{
+        .{ .code = &.{ 0xF7, 0xF9 }, .eax = 0, .edx = 0x80000000, .ecx = 0xFFFFFFFF }, // INT64_MIN / -1
+        .{ .code = &.{ 0x66, 0xF7, 0xF9 }, .eax = 0, .edx = 0x8000, .ecx = 0xFFFF }, // INT32_MIN / -1
+        .{ .code = &.{ 0x66, 0xF7, 0xF9 }, .eax = 0x8000, .edx = 0xFFFF, .ecx = 0xFFFF }, // INT16_MIN / -1
+        .{ .code = &.{ 0xF6, 0xF9 }, .eax = 0x8000, .ecx = 0xFF }, // INT16_MIN / -1
+        .{ .code = &.{ 0xF7, 0xF9 }, .eax = 1, .ecx = 0 },
+    };
+    for (cases) |case| {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..case.code.len], case.code);
+        // Reached only when IDIV does not stop: MOV AL, 0x55; HLT.
+        @memcpy(mem[case.code.len..][0..3], &[_]u8{ 0xB0, 0x55, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.eax = case.eax;
+        cpu.ecx = case.ecx;
+        cpu.edx = case.edx;
+        run(&cpu);
+        try testing.expect(cpu.halted);
+        try testing.expectEqual(case.eax, cpu.eax);
+        try testing.expectEqual(case.edx, cpu.edx);
+    }
+    // The word form divides DX:AX: -7 / 2 = -3 remainder -1.
+    try expectHardware(&.{
+        .{ .code = &.{ 0x66, 0xF7, 0xF9 }, .eax = 0x1234FFF9, .ecx = 2, .edx = 0x5678FFFF, .out = .{ 0x1234FFFD, 2, 0x5678FFFF } },
     });
 }
