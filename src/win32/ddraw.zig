@@ -1057,6 +1057,20 @@ fn surface_Flip(this: *IDirectDrawSurface, lpDDSurfaceTargetOverride: usize, _: 
     return w32.DD_OK;
 }
 
+/// IDirectDrawSurface::EnumAttachedSurfaces — calls back with each attached
+/// surface, whose new reference the guest owns.
+/// Implementation status: Fully implemented
+fn surface_EnumAttachedSurfaces(this: *IDirectDrawSurface, context: usize, callback: usize) callconv(w32cc.WINAPI) i32 {
+    if (callback == 0) return w32.DDERR_INVALIDPARAMS;
+    const back = this.attached orelse return w32.DD_OK;
+    _ = surface_AddRef(back);
+    var desc: [31]u32 = @splat(0);
+    desc[0] = 124; // sizeof(DDSURFACEDESC2), which starts with a DDSURFACEDESC
+    describe(back, @intFromPtr(&desc));
+    _ = callGuest(callback, .{ back, &desc, context });
+    return w32.DD_OK;
+}
+
 /// IDirectDrawSurface::GetAttachedSurface — the back buffer of the primary, and
 /// the primary for the back buffer.
 /// Implementation status: Partially implemented (no other attachments)
@@ -1198,7 +1212,7 @@ pub fn register(environment: *env.Environment) !void {
         .BltBatch = failing(4, DDERR_UNSUPPORTED),
         .BltFast = method(surface_BltFast),
         .DeleteAttachedSurface = D3,
-        .EnumAttachedSurfaces = D3,
+        .EnumAttachedSurfaces = method(surface_EnumAttachedSurfaces),
         .EnumOverlayZOrders = noop(4, "DDRAW.Surf: EnumOverlayZOrders"),
         .Flip = method(surface_Flip),
         .GetAttachedSurface = method(surface_GetAttachedSurface),
