@@ -494,6 +494,12 @@ pub const Environment = struct {
         return self.putTypedExport(dll, name, func, conv, null);
     }
 
+    /// Registers an `exports` table: tuples of a name and its function, which
+    /// the standalone DLL in src/dll exports too.
+    pub fn addBuiltinExports(self: *Environment, comptime dll: []const u8, comptime exports: anytype) !void {
+        inline for (exports) |e| try self.addBuiltinExportComptime(dll, e[0], e[1]);
+    }
+
     fn putTypedExport(self: *Environment, dll: []const u8, name: []const u8, comptime func: anytype, conv: Convention, handler: ?*const fn (*Cpu) void) !void {
         const builtin = try self.getOrCreateModule(dll);
         try builtin.exports.put(name, .{

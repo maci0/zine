@@ -10,9 +10,9 @@ const seh = @import("../kernel32/error.zig");
 
 /// Saves the current execution context for later use by longjmp.
 /// Implementation status: Fully implemented
-pub const setjmp3 = if (platform.is_x86) &stub_setjmp3_x86 else if (platform.is_x86_64) &stub_setjmp3_x64 else &stub_setjmp3_generic;
+pub const setjmp3 = if (platform.is_x86) &setjmp3_x86 else &runByDispatcher;
 
-fn stub_setjmp3_x86() callconv(.naked) i32 {
+fn setjmp3_x86() callconv(.naked) i32 {
     asm volatile (
         \\mov 4(%esp), %eax   # env
         \\mov %ebp, 0(%eax)
@@ -27,24 +27,9 @@ fn stub_setjmp3_x86() callconv(.naked) i32 {
     );
 }
 
-fn stub_setjmp3_x64(env_ptr: usize) callconv(.c) i32 {
-    const env = @as([*]u64, @ptrFromInt(env_ptr));
-    env[0] = asm volatile ("movq %%rbp, %[out]"
-        : [out] "=r" (-> u64),
-    );
-    env[1] = asm volatile ("movq %%rbx, %[out]"
-        : [out] "=r" (-> u64),
-    );
-    return 0;
-}
-
-fn stub_setjmp3_generic(_: usize) callconv(.c) i32 {
-    return 0; // On WASM, setjmp is handled by the interpreter
-}
-
 /// Standard MSVC exception handling prolog.
 /// Implementation status: Fully implemented
-pub const stub_EH_prolog = if (platform.is_x86) &EH_prolog_x86 else if (platform.is_x86_64) &stub_EH_prolog_x64 else &EH_prolog_generic;
+pub const EH_prolog = if (platform.is_x86) &EH_prolog_x86 else &runByDispatcher;
 
 fn EH_prolog_x86() callconv(.naked) void {
     asm volatile (
@@ -60,17 +45,11 @@ fn EH_prolog_x86() callconv(.naked) void {
     );
 }
 
-fn stub_EH_prolog_x64() callconv(.c) void {
-    // 32-bit SEH prolog N/A on x86_64
-}
-
-fn EH_prolog_generic() callconv(.c) void {}
-
 /// Restores the execution context saved by a previous call to setjmp.
 /// Implementation status: Fully implemented
-pub const longjmp = if (platform.is_x86) &stub_longjmp_x86 else if (platform.is_x86_64) &stub_longjmp_x64 else &stub_longjmp_generic;
+pub const longjmp = if (platform.is_x86) &longjmp_x86 else &runByDispatcher;
 
-fn stub_longjmp_x86() callconv(.naked) void {
+fn longjmp_x86() callconv(.naked) void {
     asm volatile (
         \\mov 4(%esp), %edx   # env
         \\mov 8(%esp), %eax   # value
@@ -88,14 +67,10 @@ fn stub_longjmp_x86() callconv(.naked) void {
     );
 }
 
-fn stub_longjmp_x64(env_ptr: usize, value: i32) callconv(.c) void {
-    _ = env_ptr;
-    _ = value;
-    if (trace.enable_tracing) trace.print("MSVCRT: WARNING: longjmp called on x86_64 (not fully implemented)\n", .{});
-}
-
-fn stub_longjmp_generic(_: usize, _: i32) callconv(.c) void {
-    // On WASM, longjmp is handled by the interpreter
+/// Where guest code does not run natively, the dispatchers carry these out on
+/// its CPU state (`RegisterHelper` in src/x86/thunks.zig) and never call here.
+fn runByDispatcher() callconv(.c) void {
+    unreachable;
 }
 
 /// MSVC's handler for frames with __try blocks. Runs the filters of the blocks

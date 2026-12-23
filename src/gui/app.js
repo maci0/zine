@@ -1968,6 +1968,8 @@ function connect() {
                             ...(msg.items || []).map(item => DialogControl(item, DIALOG_UNIT_X, DIALOG_UNIT_Y, msg.items))
                         );
                         showDialog(msg.title, container);
+                        // The guest may refuse, so its close_dialog hides this.
+                        dialogCancel = () => sendMessage({ type: 'cancel_dialog' }, 'The dialog was not closed.');
                         setDialogWidth(dlgW + 14);
                     });
                 } else if (msg.type === "show_controls") {

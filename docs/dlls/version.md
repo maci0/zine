@@ -11,9 +11,9 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|
-| `GetFileVersionInfoSizeA` | stdcall | Partially implemented | `src/win32/version.zig:20` (`stub_GetFileVersionInfoSizeA`) |
-| `GetFileVersionInfoA` | stdcall | Stub | `src/win32/version.zig:28` (`stub_GetFileVersionInfoA`) |
-| `VerQueryValueA` | stdcall | Partially implemented | `src/win32/version.zig:33` (`stub_VerQueryValueA`) |
-| `GetFileVersionInfoSizeW` | stdcall | Partially implemented | `src/win32/version.zig:41` (`stub_GetFileVersionInfoSizeW`) |
-| `GetFileVersionInfoW` | stdcall | Stub | `src/win32/version.zig:49` (`stub_GetFileVersionInfoW`) |
-| `VerQueryValueW` | stdcall | Partially implemented | `src/win32/version.zig:54` (`stub_VerQueryValueW`) |
+| `GetFileVersionInfoSizeA` | stdcall | Partially implemented | `src/win32/version.zig:24` (`stub_GetFileVersionInfoSize`) |
+| `GetFileVersionInfoA` | stdcall | Stub | `src/win32/version.zig:12` (`stub_args(4)`) |
+| `VerQueryValueA` | stdcall | Partially implemented | `src/win32/version.zig:30` (`stub_VerQueryValue`) |
+| `GetFileVersionInfoSizeW` | stdcall | Partially implemented | `src/win32/version.zig:24` (`stub_GetFileVersionInfoSize`) |
+| `GetFileVersionInfoW` | stdcall | Stub | `src/win32/version.zig:13` (`stub_args(4)`) |
+| `VerQueryValueW` | stdcall | Partially implemented | `src/win32/version.zig:30` (`stub_VerQueryValue`) |

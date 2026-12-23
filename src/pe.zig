@@ -25,6 +25,8 @@ pub const IMAGE_DIRECTORY_ENTRY_IMPORT = 1;
 pub const IMAGE_DIRECTORY_ENTRY_RESOURCE = 2;
 /// Index of the Base Relocation Table in the Data Directory.
 pub const IMAGE_DIRECTORY_ENTRY_BASERELOC = 5;
+/// Import address table directory index.
+pub const IMAGE_DIRECTORY_ENTRY_IAT = 12;
 
 /// Standard MS-DOS header.
 pub const IMAGE_DOS_HEADER = extern struct {
