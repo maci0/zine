@@ -16,16 +16,99 @@ compatibility promise, so breaking changes take the next minor version.
 
 ### Unreleased
 
+#### Breaking changes
+
+- `ExitThread` ends the calling thread, the main thread too: the process then
+  runs until its last thread ends. A program that relied on the old behavior has
+  to call `ExitProcess`.
+- Many functions that do nothing now fail with the documented code instead of
+  reporting success, among them mixer, aux, wave-in, MCI and joystick calls,
+  unsupported display depths and `QueryInterface` for interfaces zine does not
+  have. A program that stops there needs a fallback for the missing device.
+
+#### Security fixes
+
+- JIT-compiled code checks guest memory accesses as the interpreter does: a
+  guest could reach zine's own memory or write to a read-only section.
+- Calls that wrote past the guest's buffer no longer do:
+  `IDirect3DDevice7::GetCaps` and `GetViewport`, `CryptAcquireContext`,
+  `SHGetFileInfoA` and the find dialog.
+
+#### Added
+
+- KERNEL32: `PulseEvent`, `SuspendThread` and `ResumeThread` counts,
+  `CREATE_SUSPENDED`; SHELL32: `CommandLineToArgvW`.
+- MSVCRT: the whole `scanf` family, `%a`, `%n` and `%Z`, the 64-bit integer
+  conversions, the maths functions with MSVC's `_CI*` intrinsics, the `__p_*`
+  accessors, `_local_unwind2` and `_global_unwind2`.
+- USER32: `WH_KEYBOARD`, `WH_GETMESSAGE` and `WH_CBT` hooks, window enumeration,
+  `InsertMenuItemW`, `TrackPopupMenuEx`, indirect dialog templates and templates
+  found by name.
+- GDI32: drawable DIB sections, `GetDIBits`, `SetDIBits`, `CreateDIBitmap`, RLE
+  and OS/2 DIBs, and every raster operation.
+- DirectX: 256-color modes, surfaces and palettes; surface rectangles, color
+  keys, scaling, mirroring and `GetDC`; Direct3D 3 and 7 vertex buffers.
+  DirectSound mixes, loops and duplicates buffers.
+
+#### Fixed
+
+- Threads: programs with several threads no longer crash at random on x86_64,
+  with `--fltk` included; threads get a TEB of their own; an abandoned mutex is
+  reported; `Sleep` lasts the full interval under WASI.
+- Exceptions: every guest exception reaches its handler, `__finally` blocks and
+  C++ destructors run, catch blocks match types and can rethrow. Under the
+  interpreter, division errors, breakpoints and illegal instructions do too.
+- `CreateProcess` passes on the command line, environment, current directory,
+  standard handles and inherited handles. A WASM child gets its own streams, TEB
+  and resources, and its exit no longer ends the run.
+- `FindFirstFile` patterns, `SearchPath`, INI calls, 64-bit file positions, and
+  the last error of file and path calls follow Windows.
+- `printf` and `sprintf` no longer cut their output at 4095 characters.
+- x86_64 and `--interpret`: C runtime functions take and return `double` and
+  64-bit values; `_chkstk`, `_EH_prolog`, `_setjmp3` and `longjmp` work.
+- Interpreter: the x87 runs in 80-bit precision with rounding and precision
+  control; INC and DEC keep CF; shift, rotate, BCD, string, MMX and SSE results
+  match the CPU; the 67 prefix, LES, LDS, LAR, LSL and BOUND work.
+- 32-bit x86 builds computed wrong `floor`, `ceil`, `round`, `sin`, `cos`, `tan`
+  and `exp2` results.
+- `--jit`: multiply, divide, carry, shift, rotate, string and 16-bit translations
+  match the CPU, and `zine-host` starts under current Wasmer.
+- Stubs in many DLLs remove the right number of argument bytes, wrong ordinals
+  are corrected, and imports by ordinal from a DLL on disk resolve.
+- Windows and messages: `MsgWaitForMultipleObjects`, `SetTimer` procedures, list
+  and combo box errors, menu item info, wide text functions, `WM_NCDESTROY`,
+  `IsWindow` and the complete `CREATESTRUCT` follow Windows.
+- Dialogs: controls are windows that the guest can find and enumerate, and a
+  nested dialog no longer closes the outer one. Menu states and status bar parts
+  show on screen, also after a reload.
+- FLTK: the window no longer deadlocks at startup; menus appear, controls can be
+  clicked, and dialogs stay open until the program closes them.
+- `--no-gui` no longer crashes for programs with a menu or a dialog.
+- Web UI: frames reach the canvas again; Enter presses the focused dialog button
+  instead of the default one; submenus open; radio groups are independent; a
+  dialog comes back after the message box it opened; a new client gets the
+  current frame and no longer resets the others.
+- GDI text is no longer mirrored, DIB colors no longer have red and blue swapped,
+  and `LineTo` leaves out the last pixel.
+- DirectDraw programs no longer run out of surfaces, `WaitForVerticalBlank`
+  waits, and DirectX and multimedia timer callbacks no longer crash on x86_64.
+- Winsock `select` no longer waits its timeout twice when no socket becomes
+  ready; sockets report addresses and Winsock error codes.
+- Registry strings convert between the A and W calls, and the built-in `rc.exe`
+  keeps control styles, icon ids and nested popups.
+
 #### Performance
 
 - Startup reads the module search paths once per import table instead of once
   per imported DLL: a guest importing ten built-in DLLs starts with a `PATH` of
   sixteen directories in about a quarter of the instructions.
-
-#### Fixed
-
-- Winsock `select` no longer waits its timeout twice when no socket becomes
-  ready.
+- Waits on events, mutexes, semaphores, critical sections, threads, processes,
+  timers, messages and dialogs block instead of using a core or waking every
+  millisecond.
+- Stretched 8 and 16 bpp blits are 2 to 4 times faster, and a guest that changes
+  the palette after `Flip` runs at 60 instead of 30 frames per second.
+- The browser demo no longer spins a core when the page is not cross-origin
+  isolated, and stops audio and hidden-tab frame work when idle.
 
 ### 0.17.1 (2026-12-22)
 
