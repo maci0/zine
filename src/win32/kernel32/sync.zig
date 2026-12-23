@@ -92,11 +92,7 @@ const CriticalSection = struct {
     }
 };
 
-var cs_table: [MAX_CRITICAL_SECTIONS]CriticalSection = init_cs: {
-    var arr: [MAX_CRITICAL_SECTIONS]CriticalSection = undefined;
-    for (&arr) |*cs| cs.* = .{};
-    break :init_cs arr;
-};
+var cs_table: [MAX_CRITICAL_SECTIONS]CriticalSection = @splat(.{});
 
 var cs_table_mutex: runtime.Mutex = .{};
 
@@ -210,8 +206,6 @@ const EventData = struct {
     signaled: bool = false,
     mutex: runtime.Mutex = .{},
     cond: runtime.Condition = .{},
-    name: [128]u8 = @as([128]u8, @splat(0)),
-    name_len: u8 = 0,
 
     fn ready(self: *const EventData) bool {
         return self.signaled;
@@ -228,8 +222,6 @@ const MutexData = struct {
     /// borrowing the lock the recursive path does not hold.
     owner: std.atomic.Value(std.Thread.Id) = std.atomic.Value(std.Thread.Id).init(0),
     recursion: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
-    name: [128]u8 = @as([128]u8, @splat(0)),
-    name_len: u8 = 0,
 
     /// Bumps the recursion count when the calling thread already owns it.
     fn reenter(self: *MutexData) bool {
@@ -259,8 +251,6 @@ const SemaphoreData = struct {
     cond: runtime.Condition = .{},
     count: i32 = 0,
     max_count: i32 = 1,
-    name: [128]u8 = @as([128]u8, @splat(0)),
-    name_len: u8 = 0,
 
     fn ready(self: *const SemaphoreData) bool {
         return self.count > 0;
@@ -294,6 +284,8 @@ const KernelObject = struct {
     /// open: the second close is the one that releases it. Counted under
     /// `kernel_objects_mutex` like `users`.
     refs: u32 = 0,
+    name: [128]u8 = @splat(0),
+    name_len: u8 = 0,
     event: EventData = .{},
     mutex_obj: MutexData = .{},
     semaphore: SemaphoreData = .{},
@@ -321,19 +313,37 @@ fn kernelHandleForSlot(i: usize) usize {
 /// inside the other's object) and both hand out the same synthetic handle.
 var kernel_objects_mutex: runtime.Mutex = .{};
 
-fn allocKernelObject(obj_type: KernelObjectType) ?*KernelObject {
-    kernel_objects_mutex.lock();
-    defer kernel_objects_mutex.unlock();
+/// Creation parameters, applied under `kernel_objects_mutex`, so a concurrent
+/// opener of the same name never sees a half-initialized object.
+const KernelObjectInit = union(KernelObjectType) {
+    event: struct { manual_reset: bool, signaled: bool },
+    mutex: struct { owned: bool },
+    semaphore: struct { count: i32, max_count: i32 },
+};
+
+/// Claims a free slot. The caller holds `kernel_objects_mutex`.
+fn claimSlotLocked(params: KernelObjectInit) ?*KernelObject {
     for (&kernel_objects, 0..) |*ko, i| {
         // A closed slot (`handle == 0`) with users still pinned is not
         // free: resetting it would hand its storage to the new object
         // while the old waiter is still blocked on it.
-        if (ko.handle == 0 and ko.users == 0) {
-            ko.* = .{ .obj_type = obj_type };
-            ko.handle = kernelHandleForSlot(i);
-            ko.refs = 1;
-            return ko;
+        if (ko.handle != 0 or ko.users != 0) continue;
+        ko.* = .{ .obj_type = params, .handle = kernelHandleForSlot(i), .refs = 1 };
+        switch (params) {
+            .event => |event| {
+                ko.event.manual_reset = event.manual_reset;
+                ko.event.signaled = event.signaled;
+            },
+            .mutex => |mutex| if (mutex.owned) {
+                ko.mutex_obj.inner.lock();
+                ko.mutex_obj.own();
+            },
+            .semaphore => |semaphore| {
+                ko.semaphore.count = semaphore.count;
+                ko.semaphore.max_count = semaphore.max_count;
+            },
         }
+        return ko;
     }
     return null;
 }
@@ -404,87 +414,44 @@ fn findByNameLocked(obj_type: KernelObjectType, name: []const u8) ?*KernelObject
     for (&kernel_objects) |*ko| {
         if (ko.handle == 0) continue;
         if (ko.obj_type != obj_type) continue;
-        const stored = switch (obj_type) {
-            .event => ko.event.name[0..ko.event.name_len],
-            .mutex => ko.mutex_obj.name[0..ko.mutex_obj.name_len],
-            .semaphore => ko.semaphore.name[0..ko.semaphore.name_len],
-        };
         // Named-object identity is case-insensitive (like filenames and
         // file mappings): "GLOBAL\CAFÉ" and "global\cafe\u{0301}" name
         // one object. Byte equality split NFC/NFD and upper/lower pairs.
-        if (text_utils.eqlIgnoreCaseName(stored, name)) return ko;
+        if (text_utils.eqlIgnoreCaseName(ko.name[0..ko.name_len], name)) return ko;
     }
     return null;
 }
 
-fn copyName(dest: *[128]u8, dest_len: *u8, name: []const u8) void {
-    // Cut on a UTF-8 boundary: a raw byte cut can leave a lead byte whose
-    // continuation bytes the next lookup never sees, so the stored name
-    // would not compare equal to the name that created it.
-    const stored = text_utils.truncateUtf8(name, 127);
-    @memcpy(dest[0..stored.len], stored);
-    dest_len.* = @intCast(stored.len);
+/// The part of `name` an object stores and lookups compare. A longer name
+/// keeps only its truncated form, so a repeat of it still resolves to the
+/// first object. Cut on a UTF-8 boundary: a raw byte cut can leave a lead byte
+/// whose continuation bytes the next lookup never sees.
+fn storedName(name: []const u8) []const u8 {
+    return text_utils.truncateUtf8(name, 127);
 }
 
-/// Finds or creates the named object of `obj_type` under one lock, so two
-/// concurrent creators cannot both miss the lookup and allocate a second
-/// object under one name. An existing object gains a reference and the
-/// caller learns via `created` that this call opened rather than created
-/// it. `params` runs only on the creating call, under the same lock, so
-/// the first creator's parameters win without a second unlocked write.
-/// A name too long for the entry keeps only its truncated form, so a
-/// repeat of that same long name still resolves to the first object.
-const NamedInit = struct {
-    event_manual: bool = false,
-    event_signaled: bool = false,
-    mutex_initial_owner: bool = false,
-    semaphore_count: i32 = 0,
-    semaphore_max: i32 = 1,
-
-    fn apply(self: NamedInit, ko: *KernelObject) void {
-        switch (ko.obj_type) {
-            .event => {
-                ko.event.manual_reset = self.event_manual;
-                ko.event.signaled = self.event_signaled;
-            },
-            .mutex => {
-                if (self.mutex_initial_owner) {
-                    ko.mutex_obj.inner.lock();
-                    ko.mutex_obj.own();
-                }
-            },
-            .semaphore => {
-                ko.semaphore.count = self.semaphore_count;
-                ko.semaphore.max_count = self.semaphore_max;
-            },
-        }
-    }
-};
-
-fn getOrCreateNamed(obj_type: KernelObjectType, name: []const u8, params: NamedInit) struct { ko: ?*KernelObject, created: bool } {
-    if (name.len == 0) return .{ .ko = null, .created = false };
-    kernel_objects_mutex.lock();
-    defer kernel_objects_mutex.unlock();
-    const stored_len = text_utils.truncateUtf8(name, 127).len;
-    if (findByNameLocked(obj_type, name[0..stored_len])) |existing| {
-        existing.refs += 1;
-        return .{ .ko = existing, .created = false };
-    }
-    for (&kernel_objects, 0..) |*ko, i| {
-        if (ko.handle == 0 and ko.users == 0) {
-            ko.* = .{ .obj_type = obj_type };
-            ko.handle = kernelHandleForSlot(i);
-            ko.refs = 1;
-            switch (obj_type) {
-                .event => copyName(&ko.event.name, &ko.event.name_len, name),
-                .mutex => copyName(&ko.mutex_obj.name, &ko.mutex_obj.name_len, name),
-                .semaphore => copyName(&ko.semaphore.name, &ko.semaphore.name_len, name),
-            }
-            params.apply(ko);
-            return .{ .ko = ko, .created = true };
-        }
-    }
-    return .{ .ko = null, .created = false };
+/// Creates a kernel object and returns its handle, or 0 when the table is
+/// full. A guest `lpName` that names a live object of this type opens that one
+/// instead: it gains a reference, keeps its state, and the call reports
+/// ERROR_ALREADY_EXISTS. Finding and creating share one lock, so two
+/// concurrent creators cannot allocate two objects under one name.
+fn createKernelObject(lpName: usize, params: KernelObjectInit) usize {
+    const name = if (lpName != 0) storedName(trace.c_span(lpName)) else "";
+    if (lpName != 0 and name.len == 0) return 0;
+    const ko, const created = found: {
+        kernel_objects_mutex.lock();
+        defer kernel_objects_mutex.unlock();
+        if (name.len != 0) if (findByNameLocked(params, name)) |existing| {
+            existing.refs += 1;
+            break :found .{ existing, false };
+        };
+        const ko = claimSlotLocked(params) orelse return 0;
+        @memcpy(ko.name[0..name.len], name);
+        ko.name_len = @intCast(name.len);
+        break :found .{ ko, true };
+    };
+    if (!created) kernel32_error.SetLastError(ERROR_ALREADY_EXISTS);
+    return ko.handle;
 }
 
 /// Opens the existing named object, taking a reference. Null when no live
@@ -493,8 +460,7 @@ fn openNamed(obj_type: KernelObjectType, name: []const u8) ?*KernelObject {
     if (name.len == 0) return null;
     kernel_objects_mutex.lock();
     defer kernel_objects_mutex.unlock();
-    const stored_len = text_utils.truncateUtf8(name, 127).len;
-    const ko = findByNameLocked(obj_type, name[0..stored_len]) orelse return null;
+    const ko = findByNameLocked(obj_type, storedName(name)) orelse return null;
     ko.refs += 1;
     return ko;
 }
@@ -510,20 +476,7 @@ pub fn CreateEventA(lpEventAttributes: usize, bManualReset: i32, bInitialState: 
     _ = lpEventAttributes;
     if (trace.enable_tracing) trace.print("KERNEL32: CreateEventA(manual={d}, initial={d})\n", .{ bManualReset, bInitialState });
 
-    if (lpName != 0) {
-        const found = getOrCreateNamed(.event, trace.c_span(lpName), .{
-            .event_manual = bManualReset != 0,
-            .event_signaled = bInitialState != 0,
-        });
-        const ko = found.ko orelse return 0;
-        if (!found.created) kernel32_error.SetLastError(ERROR_ALREADY_EXISTS);
-        return ko.handle;
-    }
-
-    const ko = allocKernelObject(.event) orelse return 0;
-    ko.event.manual_reset = bManualReset != 0;
-    ko.event.signaled = bInitialState != 0;
-    return ko.handle;
+    return createKernelObject(lpName, .{ .event = .{ .manual_reset = bManualReset != 0, .signaled = bInitialState != 0 } });
 }
 
 /// SetEvent: Sets the specified event object to the signaled state.
@@ -903,27 +856,17 @@ var tls_in_use: [MAX_TLS_SLOTS]bool = @as([MAX_TLS_SLOTS]bool, @splat(false));
 const MAX_TLS_THREADS = @import("../thread_limits.zig").MAX_GUEST_THREADS + 1;
 
 const TlsThreadEntry = struct {
-    thread_id: u64,
-    slots: [MAX_TLS_SLOTS]usize,
+    thread_id: u64 = 0,
+    slots: [MAX_TLS_SLOTS]usize = @splat(0),
 };
 
-var tls_threads: [MAX_TLS_THREADS]TlsThreadEntry = init: {
-    var entries: [MAX_TLS_THREADS]TlsThreadEntry = undefined;
-    for (&entries) |*e| {
-        e.thread_id = 0;
-        e.slots = @as([MAX_TLS_SLOTS]usize, @splat(0));
-    }
-    break :init entries;
-};
+var tls_threads: [MAX_TLS_THREADS]TlsThreadEntry = @splat(.{});
 
 /// The entry handed to a thread the table has no room for. Reads see zero
 /// and writes are dropped, which is what a thread without TLS storage looks
 /// like; the alternative, another thread's entry, would hand one guest thread
 /// the values of another.
-var tls_overflow_entry: TlsThreadEntry = .{
-    .thread_id = 0,
-    .slots = @as([MAX_TLS_SLOTS]usize, @splat(0)),
-};
+var tls_overflow_entry: TlsThreadEntry = .{};
 
 fn getOrCreateTlsEntry() *TlsThreadEntry {
     const tid = runtime.currentThreadId();
@@ -952,7 +895,7 @@ pub fn releaseTlsEntryForCurrentThread() void {
     defer tls_mutex.unlock();
     for (&tls_threads) |*entry| {
         if (entry.thread_id == tid) {
-            entry.* = .{ .thread_id = 0, .slots = @as([MAX_TLS_SLOTS]usize, @splat(0)) };
+            entry.* = .{};
             return;
         }
     }
@@ -1033,21 +976,11 @@ pub fn TlsFree(dwTlsIndex: u32) callconv(w32cc.WINAPI) i32 {
 pub fn CreateMutexA(lpMutexAttributes: usize, bInitialOwner: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
     _ = lpMutexAttributes;
     if (lpName != 0) {
-        const name = trace.c_span(lpName);
-        if (trace.enable_tracing) trace.print("KERNEL32: CreateMutexA('{s}')\n", .{name});
-        const found = getOrCreateNamed(.mutex, name, .{ .mutex_initial_owner = bInitialOwner != 0 });
-        const ko = found.ko orelse return 0;
-        if (!found.created) kernel32_error.SetLastError(ERROR_ALREADY_EXISTS);
-        return ko.handle;
+        if (trace.enable_tracing) trace.print("KERNEL32: CreateMutexA('{s}')\n", .{trace.c_span(lpName)});
+    } else {
+        if (trace.enable_tracing) trace.print("KERNEL32: CreateMutexA(unnamed)\n", .{});
     }
-    if (trace.enable_tracing) trace.print("KERNEL32: CreateMutexA(unnamed)\n", .{});
-
-    const ko = allocKernelObject(.mutex) orelse return 0;
-    if (bInitialOwner != 0) {
-        ko.mutex_obj.inner.lock();
-        ko.mutex_obj.own();
-    }
-    return ko.handle;
+    return createKernelObject(lpName, .{ .mutex = .{ .owned = bInitialOwner != 0 } });
 }
 
 /// OpenMutexA: Opens an existing named mutex object.
@@ -1087,22 +1020,11 @@ pub fn ReleaseMutex(hMutex: usize) callconv(w32cc.WINAPI) i32 {
 pub fn CreateSemaphoreA(lpSemaphoreAttributes: usize, lInitialCount: i32, lMaximumCount: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
     _ = lpSemaphoreAttributes;
     if (lpName != 0) {
-        const name = trace.c_span(lpName);
-        if (trace.enable_tracing) trace.print("KERNEL32: CreateSemaphoreA('{s}')\n", .{name});
-        const found = getOrCreateNamed(.semaphore, name, .{
-            .semaphore_count = lInitialCount,
-            .semaphore_max = lMaximumCount,
-        });
-        const ko = found.ko orelse return 0;
-        if (!found.created) kernel32_error.SetLastError(ERROR_ALREADY_EXISTS);
-        return ko.handle;
+        if (trace.enable_tracing) trace.print("KERNEL32: CreateSemaphoreA('{s}')\n", .{trace.c_span(lpName)});
+    } else {
+        if (trace.enable_tracing) trace.print("KERNEL32: CreateSemaphoreA(unnamed, init={d}, max={d})\n", .{ lInitialCount, lMaximumCount });
     }
-    if (trace.enable_tracing) trace.print("KERNEL32: CreateSemaphoreA(unnamed, init={d}, max={d})\n", .{ lInitialCount, lMaximumCount });
-
-    const ko = allocKernelObject(.semaphore) orelse return 0;
-    ko.semaphore.count = lInitialCount;
-    ko.semaphore.max_count = lMaximumCount;
-    return ko.handle;
+    return createKernelObject(lpName, .{ .semaphore = .{ .count = lInitialCount, .max_count = lMaximumCount } });
 }
 
 /// OpenSemaphoreA: Opens an existing named semaphore object.
@@ -1621,8 +1543,7 @@ test "semaphore timed wait returns WAIT_TIMEOUT when empty" {
     runtime.installVirtualClock(&clock);
     defer runtime.useHostClock();
 
-    const ko = allocKernelObject(.semaphore) orelse return error.NoSlots;
-    ko.semaphore.max_count = 4;
+    const ko = findKernelObject(CreateSemaphoreA(0, 0, 4, 0)) orelse return error.NoSlots;
     const started = runtime.monoMilliTimestamp();
     try std.testing.expectEqual(@as(u32, 258), WaitForSingleObject(ko.handle, 30));
     try std.testing.expectEqual(@as(i64, 30), runtime.monoMilliTimestamp() - started);
@@ -1645,7 +1566,7 @@ test "WaitForSingleObject times out on a mutex held by another thread" {
     runtime.installVirtualClock(&clock);
     defer runtime.useHostClock();
 
-    const ko = allocKernelObject(.mutex) orelse return error.NoSlots;
+    const ko = findKernelObject(CreateMutexA(0, 0, 0)) orelse return error.NoSlots;
     // Held without recording an owner, so the waiter takes the contended path
     // rather than the recursive one.
     ko.mutex_obj.inner.lock();
@@ -1931,7 +1852,7 @@ test "finite waits block for at least the timeout on the host clock" {
     kernel_objects = @as([MAX_KERNEL_OBJECTS]KernelObject, @splat(.{}));
 
     const event = CreateEventA(0, 0, 0, 0);
-    const mutex = allocKernelObject(.mutex) orelse return error.NoSlots;
+    const mutex = findKernelObject(CreateMutexA(0, 0, 0)) orelse return error.NoSlots;
     mutex.mutex_obj.inner.lock(); // Held by no recorded owner: contended.
     defer mutex.mutex_obj.inner.unlock();
     var set = [_]u32{@intCast(event)};
