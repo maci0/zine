@@ -24,12 +24,6 @@ select.win2k-combo {
     border-radius: 0;
 }
 
-input[type="date"].win2k-edit:focus-visible,
-select.win2k-combo:focus-visible {
-    outline: 1px dotted var(--sys-text);
-    outline-offset: -2px;
-}
-
 /* ===================================================================
  * Tab Control  (SysTabControl32)
  *

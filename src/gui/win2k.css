@@ -807,6 +807,7 @@ canvas {
 .win2k-listbox:focus-visible,
 .win2k-listview:focus-visible,
 .win2k-treeview:focus-visible,
+select.win2k-combo:focus-visible,
 input[type="range"]:focus-visible {
     outline: 1px dotted var(--sys-text);
     outline-offset: -2px;
@@ -1406,7 +1407,9 @@ select.win2k-edit:disabled {
 }
 
 /* A forced-colors theme drops the authored palette, so a cue that was only a
-   background or a text color has to be a system color to survive it. */
+   background or a text color has to be a system color to survive it.
+   controls.css and dialogs.css load after this sheet, and a tab styles itself
+   inline, so what they also set is !important here. */
 @media (forced-colors: active) {
     .menu-item:focus-visible,
     .popup-item:focus-visible,
@@ -1414,6 +1417,8 @@ select.win2k-edit:disabled {
     .win2k-desktop-icon:focus-visible .win2k-desktop-icon-label,
     #edit-control:focus-visible,
     .win2k-edit:focus-visible,
+    .win2k-color:focus-visible,
+    select.win2k-combo:focus-visible,
     .fontdlg-list:focus-visible,
     .comdlg-file-list:focus-visible,
     .win2k-listbox:focus-visible,
@@ -1436,7 +1441,7 @@ select.win2k-edit:disabled {
     .tray-volume:focus-visible,
     .skip-link:focus-visible,
     #screen:focus {
-        outline: 2px solid Highlight;
+        outline: 2px solid Highlight !important;
     }
 
     /* Selection is background-only in author colors; forced-colors needs
@@ -1446,8 +1451,8 @@ select.win2k-edit:disabled {
     .win2k-treeview-row.selected, .popup-item.checked,
     .win2k-desktop-icon.selected .win2k-desktop-icon-label,
     .taskbar-window-btn.active, .win2k-tab.active {
-        background-color: Highlight;
-        color: HighlightText;
+        background-color: Highlight !important;
+        color: HighlightText !important;
         forced-color-adjust: none;
     }
 
@@ -1469,6 +1474,8 @@ select.win2k-edit:disabled {
         color: ButtonText;
     }
 
+    .popup-item.disabled, :disabled { color: GrayText; }
+
     .win2k-edit, .comdlg-file-list, .fontdlg-list,
     .win2k-listbox, .win2k-listview, .win2k-treeview,
     .win2k-updown, .win2k-dtp, .win2k-progress {
@@ -1487,7 +1494,7 @@ select.win2k-edit:disabled {
     }
 
     .win2k-progress-fill {
-        background-color: Highlight;
+        background-color: Highlight !important;
         forced-color-adjust: none;
     }
 
