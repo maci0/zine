@@ -15,6 +15,7 @@ const ansi = @import("../../ansi.zig");
 const kernel32_error = @import("error.zig");
 const kernel32_path = @import("path.zig");
 const path_utils = @import("../../path_utils.zig");
+const host_io = @import("../host_io.zig");
 const msvcrt = @import("../msvcrt/state.zig");
 
 /// Signal a tracked child and, when it leads its own process group
@@ -583,39 +584,15 @@ fn ensureCommandLineA() usize {
         var pos = text_utils.truncateUtf8(exe, 4094).len;
         @memcpy(buf[0..pos], exe[0..pos]);
 
-        var i: usize = 1;
-        while (i < msvcrt.global_argc) : (i += 1) {
-            if (msvcrt.global_argv[i]) |arg_ptr| {
-                const arg = trace.host_c_span(@intFromPtr(arg_ptr));
-
-                if (pos < 4094) {
-                    buf[pos] = ' ';
-                    pos += 1;
-                }
-
-                var write_arg = arg;
-                var needs_quotes = std.mem.findAny(u8, arg, " \t") != null;
-
-                if (write_arg.len >= 2 and write_arg[0] == '"' and write_arg[write_arg.len - 1] == '"') {
-                    write_arg = write_arg[1 .. write_arg.len - 1];
-                    needs_quotes = true;
-                }
-
-                if (needs_quotes and pos < 4094) {
-                    buf[pos] = '"';
-                    pos += 1;
-                }
-
-                const copy_len = text_utils.truncateUtf8(write_arg, 4094 - pos).len;
-                @memcpy(buf[pos .. pos + copy_len], write_arg[0..copy_len]);
-                pos += copy_len;
-
-                if (needs_quotes and pos < 4094) {
-                    buf[pos] = '"';
-                    pos += 1;
-                }
-            }
+        var writer: std.Io.Writer = .fixed(buf[pos..4095]);
+        for (1..@max(1, @as(usize, @intCast(msvcrt.global_argc)))) |i| {
+            const arg = trace.host_c_span(@intFromPtr(msvcrt.global_argv[i] orelse continue));
+            // One given with its quotes already on keeps them.
+            const quoted = arg.len >= 2 and arg[0] == '"' and arg[arg.len - 1] == '"';
+            writer.writeByte(' ') catch break;
+            (if (quoted) writer.writeAll(arg) else appendQuotedArg(&writer, arg)) catch break;
         }
+        pos += text_utils.truncateUtf8(writer.buffered(), writer.end).len;
         buf[pos] = 0;
         cmdline_guest_addr = @import("../shared.zig").hostToGuest(@intFromPtr(raw));
     }
@@ -985,28 +962,61 @@ pub fn releaseChild(cp: *ChildProc, pid: ?i32, code: u32) void {
     }
 }
 
-/// Launch arguments of a Win32 command line: split at spaces, a leading
-/// quote running to its closing one.
-const CommandLineArgs = struct {
-    text: []const u8,
-    pos: usize = 0,
+/// Splits the program name off a Win32 command line, as CreateProcess and the
+/// CRT's argv[0] do: a leading quote runs to its closing one, else a space or
+/// tab ends it, and no backslash escapes.
+fn splitProgram(cmd_line: []const u8) struct { program: []const u8, args: []const u8 } {
+    const quoted = std.mem.startsWith(u8, cmd_line, "\"");
+    const start = @intFromBool(quoted);
+    const end = std.mem.findAnyPos(u8, cmd_line, start, if (quoted) "\"" else " \t") orelse cmd_line.len;
+    return .{ .program = cmd_line[start..end], .args = cmd_line[@min(end + start, cmd_line.len)..] };
+}
 
-    fn next(self: *CommandLineArgs) ?[]const u8 {
-        if (self.pos >= self.text.len) return null;
-        const quoted = self.text[self.pos] == '"';
-        const start = self.pos + @intFromBool(quoted);
-        const end = std.mem.findScalarPos(u8, self.text, start, if (quoted) '"' else ' ') orelse self.text.len;
-        self.pos = end + @intFromBool(quoted);
-        while (self.pos < self.text.len and self.text[self.pos] == ' ') self.pos += 1;
-        return self.text[start..end];
+/// Appends `arg` so that the CRT splits it off as one argument again: quoted
+/// when it is empty or holds a blank or a quote, the quotes in it and the
+/// backslashes before each quote escaped.
+fn appendQuotedArg(writer: *std.Io.Writer, arg: []const u8) std.Io.Writer.Error!void {
+    if (arg.len != 0 and std.mem.findAny(u8, arg, " \t\"") == null) return writer.writeAll(arg);
+    try writer.writeByte('"');
+    var slashes: usize = 0;
+    for (arg) |c| {
+        if (c == '"') try writer.splatByteAll('\\', slashes + 1);
+        slashes = if (c == '\\') slashes + 1 else 0;
+        try writer.writeByte(c);
     }
-};
+    try writer.splatByteAll('\\', slashes);
+    try writer.writeByte('"');
+}
+
+/// Copies the guest's `lpEnvironment` block (NAME=VALUE strings ended by an
+/// empty one) into the environment of a child emulator, less the names
+/// `inheritEnvironment` also keeps back.
+fn putEnvironmentBlock(comptime Unit: type, child_env: *std.process.Environ.Map, block: [*]align(1) const Unit) void {
+    var pos: usize = 0;
+    while (block[pos] != 0) {
+        const start = pos;
+        while (block[pos] != 0) pos += 1;
+        const text = std.heap.page_allocator.alloc(u8, pos - start) catch |err| {
+            log.warn("CreateProcessA: environment block cut short: {t}", .{err});
+            return;
+        };
+        defer std.heap.page_allocator.free(text);
+        for (text, block[start..pos]) |*c, unit| c.* = if (Unit == u8) unit else ansi.codepointToByte(unit) orelse '?';
+        pos += 1;
+        // cmd's per-drive directories ("=C:=C:\\dir") have no host spelling.
+        const eq = std.mem.findScalar(u8, text, '=') orelse continue;
+        if (eq == 0) continue;
+        const name = text[0..eq];
+        if (std.ascii.startsWithIgnoreCase(name, "ZINE_") or @import("../shared.zig").isHostLoaderVar(name)) continue;
+        putChildSetting(child_env, name, text[eq + 1 ..]);
+    }
+}
 
 /// The documented fallback where no child can be spawned: TRUE with handles
 /// that name nothing.
-fn reportFakeChild(lpProcessInformation: usize) i32 {
-    if (lpProcessInformation != 0) {
-        @as(*align(1) w32.PROCESS_INFORMATION, @ptrFromInt(lpProcessInformation)).* = .{
+fn reportFakeChild(lpProcessInformation: ?*align(1) w32.PROCESS_INFORMATION) i32 {
+    if (lpProcessInformation) |info| {
+        info.* = .{
             .hProcess = 0x1234,
             .hThread = 0x5678,
             .dwProcessId = 1337,
@@ -1014,6 +1024,11 @@ fn reportFakeChild(lpProcessInformation: usize) i32 {
         };
     }
     return 1;
+}
+
+fn outOfMemory() i32 {
+    kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
+    return 0;
 }
 
 fn putChildSetting(child_env: *std.process.Environ.Map, name: []const u8, value: []const u8) void {
@@ -1025,10 +1040,10 @@ fn putChildNumber(child_env: *std.process.Environ.Map, name: []const u8, value: 
     putChildSetting(child_env, name, std.mem.print(&buf, "{d}", .{value}) catch unreachable);
 }
 
-/// Fills the environment of a spawned child emulator: the host block with the
-/// guest's overrides applied, minus every `ZINE_*` and loader variable, then
-/// the parent's own effective settings.
-fn buildChildEnvironment(child_env: *std.process.Environ.Map) void {
+/// Gives a child emulator the environment a NULL lpEnvironment stands for: the
+/// host block with the guest's overrides applied, minus every `ZINE_*` and
+/// loader variable.
+fn inheritEnvironment(child_env: *std.process.Environ.Map) void {
     var host_map = runtime.environ().createMap(std.heap.page_allocator) catch |err| blk: {
         log.warn("CreateProcessA: host environment unreadable ({}); child starts with a bare environment", .{err});
         break :blk null;
@@ -1101,6 +1116,10 @@ fn buildChildEnvironment(child_env: *std.process.Environ.Map) void {
             };
         }
     }
+}
+
+/// Adds the parent's own effective settings to a child emulator's environment.
+fn putChildSettings(child_env: *std.process.Environ.Map) void {
     putChildSetting(child_env, "ZINE_LOG_LEVEL", @tagName(log.getMinLevel()));
     // The parent's remaining effective settings propagate the same way
     // (see the MSVCRT spawner): live globals, never inherited strings a
@@ -1140,19 +1159,30 @@ pub fn CreateProcessA(
     lpEnvironment: usize,
     lpCurrentDirectory: usize,
     lpStartupInfo: usize,
-    lpProcessInformation: usize,
+    lpProcessInformation: ?*align(1) w32.PROCESS_INFORMATION,
 ) callconv(w32cc.WINAPI) i32 {
     _ = lpProcessAttributes;
     _ = lpThreadAttributes;
     _ = bInheritHandles;
-    _ = dwCreationFlags;
-    _ = lpEnvironment;
-    _ = lpCurrentDirectory;
     _ = lpStartupInfo;
+    return createProcess(
+        if (lpApplicationName != 0) trace.c_span(lpApplicationName) else "",
+        if (lpCommandLine != 0) trace.c_span(lpCommandLine) else "",
+        dwCreationFlags,
+        lpEnvironment,
+        if (lpCurrentDirectory != 0) trace.c_span(lpCurrentDirectory) else null,
+        lpProcessInformation,
+    );
+}
 
-    const app_name: []const u8 = if (lpApplicationName != 0) trace.c_span(lpApplicationName) else "";
-    const cmd_line: []const u8 = if (lpCommandLine != 0) trace.c_span(lpCommandLine) else "";
-
+fn createProcess(
+    app_name: []const u8,
+    cmd_line: []const u8,
+    dwCreationFlags: u32,
+    lpEnvironment: usize,
+    current_directory: ?[]const u8,
+    lpProcessInformation: ?*align(1) w32.PROCESS_INFORMATION,
+) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: CreateProcessA(app='{s}', cmd='{s}')\n", .{ app_name, cmd_line });
 
     if (comptime !platform.is_native) {
@@ -1161,9 +1191,8 @@ pub fn CreateProcessA(
     }
 
     // Determine the target PE path from either app_name or cmd_line
-    var cmd_args: CommandLineArgs = .{ .text = cmd_line };
-    const cmd_exe = cmd_args.next() orelse "";
-    const requested = if (app_name.len > 0) app_name else cmd_exe;
+    const cmd = splitProgram(cmd_line);
+    const requested = if (app_name.len > 0) app_name else cmd.program;
     const target_path = requested[0..@min(requested.len, 1023)];
 
     if (target_path.len == 0) {
@@ -1206,16 +1235,43 @@ pub fn CreateProcessA(
     }
     const self_exe = self_exe_buf[0..self_exe_len];
 
-    // Build argv: [zine, "--", <posix_path>]
-    // Also pass through any additional command-line args from cmd_line
-    var argv_buf: [15][]const u8 = undefined;
-    argv_buf[0..3].* = .{ self_exe, "--", posix_buf[0..posix_len] };
-    var argc: usize = 3;
-    while (argc < argv_buf.len) : (argc += 1) argv_buf[argc] = cmd_args.next() orelse break;
+    // The child starts in lpCurrentDirectory, so its PE path must not depend
+    // on where that is. A directory on C: names a place below the drive_c the
+    // child finds from where it starts; moving there would lose the drive.
+    var child_cwd: std.process.Child.Cwd = .inherit;
+    defer if (child_cwd == .dir) child_cwd.dir.close(rt_io);
+    var pe_path: []const u8 = posix_buf[0..posix_len];
+    var absolute_buf: [2048]u8 = undefined;
+    if (current_directory) |dir| {
+        var dir_buf: [1024]u8 = undefined;
+        const host_dir = dir_buf[0..path_utils.toHostPath(dir, &dir_buf)];
+        const opened = std.Io.Dir.cwd().openDir(rt_io, if (host_dir.len == 0) "." else host_dir, .{}) catch |err| {
+            log.warn("CreateProcessA('{s}'): current directory '{s}' unusable: {t}", .{ target_path, dir, err });
+            kernel32_error.SetLastError(267); // ERROR_DIRECTORY
+            return 0;
+        };
+        if (path_utils.isInsideDriveC(host_dir)) {
+            opened.close(rt_io);
+            log.warn("CreateProcessA('{s}'): current directory '{s}' not applied to the child", .{ target_path, dir });
+        } else {
+            child_cwd = .{ .dir = opened };
+            if (pe_path[0] != '/') {
+                const len = host_io.getCwd(absolute_buf[0..1024]);
+                pe_path = std.mem.print(&absolute_buf, "{s}/{s}", .{ absolute_buf[0..len], pe_path }) catch pe_path;
+            }
+        }
+    }
+
+    // Build argv: [zine, "--", <posix_path>] and the arguments of cmd_line
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    var argv: std.ArrayList([]const u8) = .empty;
+    argv.appendSlice(arena.allocator(), &.{ self_exe, "--", pe_path }) catch return outOfMemory();
+    @import("../msvcrt/process.zig").appendCrtArgs(arena.allocator(), &argv, cmd.args) catch return outOfMemory();
 
     if (trace.enable_tracing) {
         trace.print("KERNEL32: CreateProcessA -> exec:", .{});
-        for (argv_buf[0..argc]) |arg| {
+        for (argv.items) |arg| {
             trace.print(" '{s}'", .{arg});
         }
         trace.print("\n", .{});
@@ -1243,7 +1299,14 @@ pub fn CreateProcessA(
     // the parent's effective level, as on the MSVCRT spawn path.
     var child_env = std.process.Environ.Map.init(std.heap.page_allocator);
     defer child_env.deinit();
-    buildChildEnvironment(&child_env);
+    if (lpEnvironment == 0) {
+        inheritEnvironment(&child_env);
+    } else if (dwCreationFlags & 0x400 != 0) { // CREATE_UNICODE_ENVIRONMENT
+        putEnvironmentBlock(u16, &child_env, @ptrFromInt(lpEnvironment));
+    } else {
+        putEnvironmentBlock(u8, &child_env, @ptrFromInt(lpEnvironment));
+    }
+    putChildSettings(&child_env);
     // `pgid = 0`: the child leads its own process group (setpgid(0, 0) in
     // the fork child, before exec), so TerminateProcess/reapAllChildren-
     // OnExit can kill(-pid) the whole tree instead of orphaning whatever
@@ -1251,7 +1314,7 @@ pub fn CreateProcessA(
     // exec'd past setpgid, which cannot happen before the fork child
     // runs it; on non-Linux/WASM the option is ignored by the backend.
     const child_pgid: ?std.posix.pid_t = if (comptime platform.is_native and @import("builtin").target.os.tag == .linux) 0 else null;
-    const child = std.process.spawn(rt_io, .{ .argv = argv_buf[0..argc], .environ_map = &child_env, .pgid = child_pgid }) catch |err| {
+    const child = std.process.spawn(rt_io, .{ .argv = argv.items, .cwd = child_cwd, .environ_map = &child_env, .pgid = child_pgid }) catch |err| {
         releaseChildSlot(reserved_slot);
         log.warn("CreateProcessA('{s}'): spawn failed: {t}", .{ target_path, err });
         kernel32_error.SetLastError(switch (err) {
@@ -1267,11 +1330,11 @@ pub fn CreateProcessA(
     const proc_handle = adoptReservedChild(reserved_slot, child);
     child_procs_mutex.unlock();
 
-    if (lpProcessInformation != 0) {
+    if (lpProcessInformation) |info| {
         // Guest-visible ids are guest handles, not the host pid: the host
         // pid differs on every run, so a guest writing it to output could
         // not replay byte-for-byte. Same rule as GetCurrentProcessId.
-        @as(*align(1) w32.PROCESS_INFORMATION, @ptrFromInt(lpProcessInformation)).* = .{
+        info.* = .{
             .hProcess = @truncate(proc_handle),
             .hThread = @truncate(proc_handle + 0x10000), // fake thread handle
             .dwProcessId = @truncate(proc_handle & 0xFFFF),
@@ -1294,35 +1357,22 @@ pub fn CreateProcessW(
     lpEnvironment: usize,
     lpCurrentDirectory: usize,
     lpStartupInfo: usize,
-    lpProcessInformation: usize,
+    lpProcessInformation: ?*align(1) w32.PROCESS_INFORMATION,
 ) callconv(w32cc.WINAPI) i32 {
-    // Convert wide strings to narrow, then delegate to CreateProcessA
+    _ = lpProcessAttributes;
+    _ = lpThreadAttributes;
+    _ = bInheritHandles;
+    _ = lpStartupInfo;
     var narrow_app: [1024]u8 = undefined;
-    var narrow_app_addr: usize = 0;
-    if (lpApplicationName != 0) {
-        const app = ansi.narrowWide(trace.c_span_w(lpApplicationName), &narrow_app);
-        narrow_app_addr = @intFromPtr(app.ptr);
-        if (trace.enable_tracing) trace.print("KERNEL32: CreateProcessW(app='{s}')\n", .{app});
-    }
-
-    var narrow_cmd: [4096]u8 = undefined;
-    var narrow_cmd_addr: usize = 0;
-    if (lpCommandLine != 0) {
-        const cmd = ansi.narrowWide(trace.c_span_w(lpCommandLine), &narrow_cmd);
-        narrow_cmd_addr = @intFromPtr(cmd.ptr);
-        if (trace.enable_tracing) trace.print("KERNEL32: CreateProcessW(cmd='{s}')\n", .{cmd});
-    }
-
-    return CreateProcessA(
-        narrow_app_addr,
-        narrow_cmd_addr,
-        lpProcessAttributes,
-        lpThreadAttributes,
-        bInheritHandles,
+    // CreateProcess takes command lines up to 32767 characters.
+    var narrow_cmd: [32768]u8 = undefined;
+    var narrow_dir: [1024]u8 = undefined;
+    return createProcess(
+        if (lpApplicationName != 0) ansi.narrowWide(trace.c_span_w(lpApplicationName), &narrow_app) else "",
+        if (lpCommandLine != 0) ansi.narrowWide(trace.c_span_w(lpCommandLine), &narrow_cmd) else "",
         dwCreationFlags,
         lpEnvironment,
-        lpCurrentDirectory,
-        lpStartupInfo,
+        if (lpCurrentDirectory != 0) ansi.narrowWide(trace.c_span_w(lpCurrentDirectory), &narrow_dir) else null,
         lpProcessInformation,
     );
 }
@@ -2555,16 +2605,44 @@ test "ExpandEnvironmentStringsW returns text past 2048 units whole" {
     try std.testing.expectEqual(@as(u16, 0), out[2083]);
 }
 
-test "CommandLineArgs splits at spaces and honors quotes" {
-    var args: CommandLineArgs = .{ .text = "\"my app.exe\"tail  a \"b c\" \"\" \"open" };
-    for ([_][]const u8{ "my app.exe", "tail", "a", "b c", "", "open" }) |want| {
-        try std.testing.expectEqualStrings(want, args.next().?);
+test "command lines split the way they were quoted" {
+    const cases = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ "a.exe x y", "a.exe", " x y" },
+        .{ "a.exe\tx", "a.exe", "\tx" },
+        .{ "\"C:\\my dir\\\" x", "C:\\my dir\\", " x" },
+        .{ "\"open", "open", "" },
+        .{ "", "", "" },
+    };
+    for (cases) |case| {
+        const split = splitProgram(case[0]);
+        try std.testing.expectEqualStrings(case[1], split.program);
+        try std.testing.expectEqualStrings(case[2], split.args);
     }
-    try std.testing.expect(args.next() == null);
-    // A leading space names an empty executable, which CreateProcess refuses.
-    var blank: CommandLineArgs = .{ .text = " x" };
-    try std.testing.expectEqualStrings("", blank.next().?);
-    try std.testing.expectEqualStrings("x", blank.next().?);
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const args = [_][]const u8{ "plain", "", "a b", "say \"hi\"", "C:\\dir\\", "C:\\my dir\\", "a\\\"b", "1", "2", "3", "4", "5", "6", "7", "8" };
+    var buf: [256]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    for (args) |arg| {
+        try writer.writeByte(' ');
+        try appendQuotedArg(&writer, arg);
+    }
+    var list: std.ArrayList([]const u8) = .empty;
+    try @import("../msvcrt/process.zig").appendCrtArgs(arena.allocator(), &list, writer.buffered());
+    try std.testing.expectEqual(args.len, list.items.len);
+    for (args, list.items) |want, got| try std.testing.expectEqualStrings(want, got);
+}
+
+test "an lpEnvironment block reaches the child without emulator settings" {
+    var child_env = std.process.Environ.Map.init(std.testing.allocator);
+    defer child_env.deinit();
+    putEnvironmentBlock(u8, &child_env, "FOO=bar\x00zine_trace=1\x00LD_PRELOAD=x\x00=C:=C:\\d\x00EMPTY=\x00");
+    try std.testing.expectEqual(2, child_env.count());
+    try std.testing.expectEqualStrings("bar", child_env.get("FOO").?);
+    try std.testing.expectEqualStrings("", child_env.get("EMPTY").?);
+    putEnvironmentBlock(u16, &child_env, std.unicode.utf8ToUtf16LeStringLiteral("FOO=wide\x00"));
+    try std.testing.expectEqualStrings("wide", child_env.get("FOO").?);
 }
 
 test "SetEnvironmentVariableW shares the A store" {
