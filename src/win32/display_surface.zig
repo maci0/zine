@@ -33,20 +33,14 @@ pub inline fn unpack16Pixel(rgb565: u16) u32 {
 
 pub inline fn unpack16To32(src: [*]const u8, si: usize, di: usize) void {
     const rgb565 = std.mem.readInt(u16, src[si * 2 ..][0..2], .little);
-    const px = unpack16Pixel(rgb565);
-    renderer.global_framebuf[di * 4 + 0] = @truncate(px);
-    renderer.global_framebuf[di * 4 + 1] = @truncate(px >> 8);
-    renderer.global_framebuf[di * 4 + 2] = @truncate(px >> 16);
-    renderer.global_framebuf[di * 4 + 3] = 255;
+    std.mem.writeInt(u32, renderer.global_framebuf[di * 4 ..][0..4], unpack16Pixel(rgb565), .little);
 }
 
 pub inline fn unpack32To32(src: [*]const u8, si: usize, di: usize) void {
     // Source and global_framebuf are both BGRA: copy verbatim. Alpha is
     // forced opaque, as this path has no guest alpha to preserve.
-    renderer.global_framebuf[di * 4 + 0] = src[si * 4 + 0]; // B
-    renderer.global_framebuf[di * 4 + 1] = src[si * 4 + 1]; // G
-    renderer.global_framebuf[di * 4 + 2] = src[si * 4 + 2]; // R
-    renderer.global_framebuf[di * 4 + 3] = 255; // A
+    const bgra = std.mem.readInt(u32, src[si * 4 ..][0..4], .little);
+    std.mem.writeInt(u32, renderer.global_framebuf[di * 4 ..][0..4], bgra | 0xFF000000, .little);
 }
 
 /// Bulk form of unpack16To32 over `pixels` consecutive pixels: single-pass
