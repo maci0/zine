@@ -1811,6 +1811,17 @@ pub fn GetMessageTime() callconv(w32cc.WINAPI) i32 {
     return @bitCast(user32.msgTime());
 }
 
+/// Whether `handle` names a thread or a child process.
+fn signaledByExit(handle: usize) bool {
+    const process = @import("../kernel32/process.zig");
+    if (process.getThreadInfo(handle)) |thread| {
+        process.releaseThreadInfoRef(thread);
+        return true;
+    }
+    process.releaseChildProc(process.getChildProc(handle) orelse return false);
+    return true;
+}
+
 /// Waits for any of the handles (its index is returned) or for input of a kind
 /// in `dwWakeMask` (`nCount`), or with `fWaitAll` for all handles and input
 /// together (0). Implementation status: Partially implemented (input a
@@ -1826,8 +1837,15 @@ pub fn MsgWaitForMultipleObjects(nCount: u32, pHandles: usize, fWaitAll: i32, dw
         std.math.maxInt(i64)
     else
         runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
+    // The exit of a thread or process reaches no event, so a set naming one is
+    // looked at again every millisecond.
+    const handles: [*]align(1) const u32 = @ptrFromInt(if (nCount != 0) trace.addr(pHandles) else 1);
+    const poll_handles = !user32.WakeEvent.has_futex or for (handles[0..nCount]) |h| {
+        if (signaledByExit(h)) break true;
+    } else false;
     while (true) {
         const epoch = user32.queue_event.epoch();
+        const seen = runtime.object_signaled.current(); // Queue wakes reach it too.
         const has_input = (queuedInput() & dwWakeMask) != 0;
         if (nCount != 0 and (fWaitAll == 0 or has_input)) {
             const signaled = kernel32_sync.WaitForMultipleObjects(nCount, pHandles, fWaitAll, 0);
@@ -1837,8 +1855,11 @@ pub fn MsgWaitForMultipleObjects(nCount: u32, pHandles: usize, fWaitAll: i32, dw
         if (dwMilliseconds == 0) return WAIT_TIMEOUT;
         const left_ms: u64 = @intCast(@max(0, deadline_ms - runtime.monoMilliTimestamp()));
         if (left_ms == 0) return WAIT_TIMEOUT;
-        // A signaled handle does not wake the queue event, so a wait on
-        // handles looks again every millisecond, like WaitForMultipleObjects.
+        if (nCount != 0 and !poll_handles) {
+            if (!runtime.advanceVirtualClock(std.time.ns_per_ms))
+                runtime.object_signaled.park(seen, if (dwMilliseconds == INFINITE) null else left_ms * std.time.ns_per_ms);
+            continue;
+        }
         const poll_ms: u64 = @min(@as(u64, if (nCount != 0) 1 else 10), left_ms);
         const limit_ms: ?u64 = if (nCount != 0) poll_ms else if (dwMilliseconds == INFINITE) null else left_ms;
         _ = user32.queue_event.wait(
@@ -2747,4 +2768,20 @@ test "progress bar positions stay in range and step" {
     try testing.expectEqual(@as(isize, 10), SendMessageA(hwnd, 0x0404, 7, 0)); // PBM_SETSTEP
     _ = SendMessageA(hwnd, 0x0402, 500, 0);
     try testing.expectEqual(@as(isize, 100), SendMessageA(hwnd, 0x0408, 0, 0));
+}
+
+test "an event ends an infinite MsgWaitForMultipleObjects without a poll" {
+    const saved = QueueSnapshot.take();
+    defer saved.restore();
+    const event: u32 = @intCast(kernel32_sync.CreateEventA(0, 1, 0, 0));
+    defer _ = @import("../kernel32/file.zig").CloseHandle(event);
+    try testing.expect(!signaledByExit(event));
+    const setter = try std.Thread.spawn(.{}, struct {
+        fn run(handle: usize) void {
+            runtime.pauseOrAdvance(20 * std.time.ns_per_ms);
+            _ = kernel32_sync.SetEvent(handle);
+        }
+    }.run, .{event});
+    defer setter.join();
+    try testing.expectEqual(@as(u32, 0), MsgWaitForMultipleObjects(1, @intFromPtr(&event), 0, 0xFFFFFFFF, 0));
 }
