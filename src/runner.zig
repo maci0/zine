@@ -453,6 +453,48 @@ pub fn resolveAllImports(environment: *Environment, allocator: std.mem.Allocator
     }
 }
 
+/// Joins `args` into the NUL-terminated command line the CRT and
+/// GetCommandLineA hand the guest, and returns its length. A line that does
+/// not fit in `out` is cut at a character boundary.
+pub fn writeCommandLine(out: []u8, args: []const ?[*:0]u8) usize {
+    const limit = out.len - 1;
+    var pos: usize = 0;
+    for (args) |arg_opt| {
+        const arg = std.mem.span(arg_opt orelse continue);
+        // Quote an argument that contains a blank or a quote (or is
+        // empty) so the CRT's split of _acmdln/GetCommandLineA returns
+        // the same argv the guest was launched with; an argument that
+        // arrives already quoted keeps its quotes without doubling.
+        const already_quoted = arg.len >= 2 and arg[0] == '"' and arg[arg.len - 1] == '"';
+        const quote = if (arg.len == 0 or std.mem.findAny(u8, arg, " \t\"") != null) "\"" else "";
+        const text = if (already_quoted) arg[1 .. arg.len - 1] else arg;
+        pos = appendClipped(out[0..limit], pos, if (pos > 0) " " else "");
+        pos = appendClipped(out[0..limit], pos, quote);
+        var at: usize = 0;
+        while (at < text.len) {
+            const c = text[at];
+            // Escape an embedded quote.
+            if (c == '"') pos = appendClipped(out[0..limit], pos, "\\");
+            // One UTF-8 scalar at a time, so the cut never splits a character.
+            const scalar_len: usize = if (c >= 0xF0) 4 else if (c >= 0xE0) 3 else if (c >= 0xC0) 2 else 1;
+            const scalar = text[at..@min(at + scalar_len, text.len)];
+            if (pos + scalar.len > limit) break;
+            pos = appendClipped(out[0..limit], pos, scalar);
+            at += scalar.len;
+        }
+        pos = appendClipped(out[0..limit], pos, quote);
+    }
+    out[pos] = 0;
+    return pos;
+}
+
+/// Copies as much of `text` to `out[pos..]` as fits. Returns the new end.
+fn appendClipped(out: []u8, pos: usize, text: []const u8) usize {
+    const len = @min(text.len, out.len - pos);
+    @memcpy(out[pos..][0..len], text[0..len]);
+    return pos + len;
+}
+
 // JIT / Interpreter Helpers
 
 /// Scan x86 code to find the end of a basic block (up to a terminating
@@ -722,4 +764,19 @@ test "jit validation compiles every block entered, not just the first" {
     // counts because one step executes DEC and JNZ together.
     try testing.expectEqual(@as(u32, 4), validateBlocks(&cpu, testing.allocator));
     try testing.expectEqual(@as(u32, 1), cpu.eax);
+}
+
+test "command line quotes what the CRT would split and cuts at a character" {
+    var out: [64]u8 = undefined;
+    const args = [_]?[*:0]u8{
+        @constCast("Z:\\a.exe"), @constCast("b c"), @constCast(""), @constCast("\"q r\""), @constCast("s\"t"), null,
+    };
+    var len = writeCommandLine(&out, &args);
+    try testing.expectEqualStrings("Z:\\a.exe \"b c\" \"\" \"q r\" \"s\\\"t\"", out[0..len]);
+    try testing.expectEqual(@as(u8, 0), out[len]);
+
+    len = writeCommandLine(out[0..10], &.{@constCast("1234567é9")});
+    try testing.expectEqualStrings("1234567é", out[0..len]);
+    len = writeCommandLine(out[0..9], &.{@constCast("1234567é9")});
+    try testing.expectEqualStrings("1234567", out[0..len]);
 }
