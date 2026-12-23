@@ -13,9 +13,10 @@ const w32 = @import("constants.zig");
 const w32cc = @import("../calling_convention.zig");
 const d3d7 = @import("d3d7/d3d7.zig");
 const display_surface = @import("display_surface.zig");
-const noop = @import("com.zig").noop;
-const method = @import("com.zig").method;
-const callGuest = @import("com.zig").callGuest;
+const com = @import("com.zig");
+const noop = com.noop;
+const method = com.method;
+const callGuest = com.callGuest;
 const runtime = @import("../runtime.zig");
 const shared = @import("shared.zig");
 const gdi = @import("gdi32/state.zig");
@@ -51,12 +52,12 @@ const DDERR_OUTOFMEMORY: i32 = @bitCast(@as(u32, 0x8007000E));
 
 /// DirectDraw COM object.
 const IDirectDraw = extern struct {
-    lpVtbl: *const IDirectDrawVtbl,
+    lpVtbl: *const [30]u32,
 };
 
 /// DirectDraw surface COM object. All zero is a free slot of the pool.
 const IDirectDrawSurface = extern struct {
-    lpVtbl: ?*const IDirectDrawSurfaceVtbl = null,
+    lpVtbl: ?*const [49]u32 = null,
     /// 0 for a free slot.
     refs: u32 = 0,
     width: u32 = 0,
@@ -83,7 +84,7 @@ const IDirectDrawSurface = extern struct {
 
 /// DirectDraw palette COM object. All zero is a free slot of the pool.
 const IDirectDrawPalette = extern struct {
-    lpVtbl: ?*const IDirectDrawPaletteVtbl = null,
+    lpVtbl: ?*const [7]u32 = null,
     /// 0 for a free slot.
     refs: u32 = 0,
     caps: u32 = 0,
@@ -99,124 +100,9 @@ const IDirectDrawPalette = extern struct {
     }
 };
 
-/// IDirectDrawPalette vtable.
-const IDirectDrawPaletteVtbl = extern struct {
-    QueryInterface: u32,
-    AddRef: u32,
-    Release: u32,
-    GetCaps: u32,
-    GetEntries: u32,
-    Initialize: u32,
-    SetEntries: u32,
-};
-
-/// IDirectDraw7 vtable (superset of IDirectDraw — 30 entries).
-/// All `usize` entries are filled with @intFromPtr(&ddraw_Dummy) at init
-/// to prevent EIP=0 crashes when the game calls unimplemented methods.
-const IDirectDrawVtbl = extern struct {
-    QueryInterface: u32,
-    AddRef: u32,
-    Release: u32,
-    Compact: u32,
-    CreateClipper: u32,
-    CreatePalette: u32,
-    CreateSurface: u32,
-    DuplicateSurface: u32,
-    EnumDisplayModes: u32,
-    EnumSurfaces: u32,
-    FlipToGDISurface: u32,
-    GetCaps: u32,
-    GetDisplayMode: u32,
-    GetFourCCCodes: u32,
-    GetGDISurface: u32,
-    GetMonitorFrequency: u32,
-    GetScanLine: u32,
-    GetVerticalBlankStatus: u32,
-    Initialize: u32,
-    RestoreDisplayMode: u32,
-    SetCooperativeLevel: u32,
-    SetDisplayMode: u32,
-    WaitForVerticalBlank: u32,
-    // IDirectDraw7 additions (indices 23-29):
-    GetAvailableVidMem: u32,
-    GetSurfaceFromDC: u32,
-    RestoreAllSurfaces: u32,
-    TestCooperativeLevel: u32,
-    GetDeviceIdentifier: u32,
-    StartModeTest: u32,
-    EvaluateMode: u32,
-};
-
 /// DirectDraw clipper COM object.
 const IDirectDrawClipper = extern struct {
-    lpVtbl: *const IDirectDrawClipperVtbl,
-};
-
-/// IDirectDrawClipper vtable.
-const IDirectDrawClipperVtbl = extern struct {
-    QueryInterface: u32,
-    AddRef: u32,
-    Release: u32,
-    GetClipList: u32,
-    GetHWnd: u32,
-    Initialize: u32,
-    IsClipListChanged: u32,
-    SetClipList: u32,
-    SetHWnd: u32,
-};
-
-/// IDirectDrawSurface7 vtable (superset of IDirectDrawSurface — 40+ entries).
-const IDirectDrawSurfaceVtbl = extern struct {
-    QueryInterface: u32,
-    AddRef: u32,
-    Release: u32,
-    AddAttachedSurface: u32,
-    AddOverlayDirtyRect: u32,
-    Blt: u32,
-    BltBatch: u32,
-    BltFast: u32,
-    DeleteAttachedSurface: u32,
-    EnumAttachedSurfaces: u32,
-    EnumOverlayZOrders: u32,
-    Flip: u32,
-    GetAttachedSurface: u32,
-    GetBltStatus: u32,
-    GetCaps: u32,
-    GetClipper: u32,
-    GetColorKey: u32,
-    GetDC: u32,
-    GetFlipStatus: u32,
-    GetOverlayPosition: u32,
-    GetPalette: u32,
-    GetPixelFormat: u32,
-    GetSurfaceDesc: u32,
-    Initialize: u32,
-    IsLost: u32,
-    Lock: u32,
-    ReleaseDC: u32,
-    Restore: u32,
-    SetClipper: u32,
-    SetColorKey: u32,
-    SetOverlayPosition: u32,
-    SetPalette: u32,
-    Unlock: u32,
-    UpdateOverlay: u32,
-    UpdateOverlayDisplay: u32,
-    UpdateOverlayZOrder: u32,
-    // IDirectDrawSurface7 additions:
-    GetDDInterface: u32,
-    PageLock: u32,
-    PageUnlock: u32,
-    SetSurfaceDesc: u32,
-    SetPrivateData: u32,
-    GetPrivateData: u32,
-    FreePrivateData: u32,
-    GetUniquenessValue: u32,
-    ChangeUniquenessValue: u32,
-    SetPriority: u32,
-    GetPriority: u32,
-    SetLOD: u32,
-    GetLOD: u32,
+    lpVtbl: *const [9]u32,
 };
 
 // --- Instances ---
@@ -472,7 +358,7 @@ fn memoryView(surface: *IDirectDrawSurface) ?View {
         if (surface.pixels) |pixels| shared.raw_free(pixels);
         surface.pixels = null;
         surface.size = 0;
-        const pixels = @import("com.zig").allocLockable(size) orelse return null;
+        const pixels = com.allocLockable(size) orelse return null;
         @memset(pixels, 0);
         surface.pixels = pixels.ptr;
         surface.size = size;
@@ -698,7 +584,7 @@ fn answering(comptime answer: u32) u32 {
 
 /// Vtable entry of a method without an answer that the guest could use.
 fn failing(comptime argc: usize, comptime result: i32) u32 {
-    return @import("com.zig").failing(argc, @bitCast(result));
+    return com.failing(argc, @bitCast(result));
 }
 
 /// The refresh rate that EnumDisplayModes reports.
@@ -866,7 +752,7 @@ fn ddraw_CreateSurface(_: *IDirectDraw, lpDDSurfaceDesc: usize, lplpDDSurface: *
     // at renderer.framebuf_bytes.
     if (display_surface.buffer.len == 0) {
         if (@import("kernel32/state.zig").global_env != null) {
-            display_surface.buffer = @import("com.zig").allocLockable(renderer.framebuf_bytes) orelse {
+            display_surface.buffer = com.allocLockable(renderer.framebuf_bytes) orelse {
                 log.err("ddraw: failed to allocate {d}-byte surface buffer", .{renderer.framebuf_bytes});
                 return @bitCast(@as(u32, 0x8007000E)); // E_OUTOFMEMORY
             };
@@ -1347,11 +1233,11 @@ fn surface_GetPixelFormat(_: *IDirectDrawSurface, lpDDPixelFormat: usize) callco
     return w32.DD_OK;
 }
 
-var clipper_vtbl: IDirectDrawClipperVtbl = undefined;
-var ddraw_vtbl: IDirectDrawVtbl = undefined;
-var ddraw1_vtbl: IDirectDrawVtbl = undefined;
-var palette_vtbl: IDirectDrawPaletteVtbl = undefined;
-var surface_vtbl: IDirectDrawSurfaceVtbl = undefined;
+var clipper_vtbl: [9]u32 = undefined;
+var ddraw_vtbl: [30]u32 = undefined;
+var ddraw1_vtbl: [30]u32 = undefined;
+var palette_vtbl: [7]u32 = undefined;
+var surface_vtbl: [49]u32 = undefined;
 
 /// Registers the DirectDraw module and its vtables.
 /// Implementation status: Partially implemented
@@ -1362,7 +1248,7 @@ pub fn register(environment: *env.Environment) !void {
     const D4 = noop(4, "DDRAW: Dummy4");
     const D5 = method(ddraw_Dum5);
 
-    clipper_vtbl = .{
+    clipper_vtbl = com.vtable(.{
         .QueryInterface = method(ddraw_QueryInterface),
         .AddRef = D1,
         .Release = method(ddraw_Release),
@@ -1372,19 +1258,19 @@ pub fn register(environment: *env.Environment) !void {
         .IsClipListChanged = answering(0), // this,changed
         .SetClipList = D3, // this,rgn,flags
         .SetHWnd = method(clipper_SetHWnd),
-    };
+    });
 
-    palette_vtbl = .{
-        .QueryInterface = method(@import("com.zig").noInterface),
+    palette_vtbl = com.vtable(.{
+        .QueryInterface = method(com.noInterface),
         .AddRef = method(palette_AddRef),
         .Release = method(palette_Release),
         .GetCaps = method(palette_GetCaps),
         .GetEntries = method(palette_GetEntries),
         .Initialize = failing(4, DDERR_ALREADYINITIALIZED), // this,dd,flags,entries
         .SetEntries = method(palette_SetEntries),
-    };
+    });
 
-    ddraw_vtbl = .{
+    ddraw_vtbl = com.vtable(.{
         .QueryInterface = method(ddraw_QueryInterface),
         .AddRef = D1,
         .Release = method(ddraw_Release),
@@ -1416,9 +1302,9 @@ pub fn register(environment: *env.Environment) !void {
         .GetDeviceIdentifier = method(ddraw_GetDeviceIdentifier), // this,devid,flags
         .StartModeTest = D4, // this,modes,count,flags
         .EvaluateMode = D3, // this,flags,timeout
-    };
+    });
 
-    surface_vtbl = .{
+    surface_vtbl = com.vtable(.{
         .QueryInterface = method(surface_QueryInterface),
         .AddRef = method(surface_AddRef),
         .Release = method(surface_Release),
@@ -1469,10 +1355,11 @@ pub fn register(environment: *env.Environment) !void {
         .GetPriority = answering(0),
         .SetLOD = noop(2, "DDRAW.Surf: SetLOD"),
         .GetLOD = answering(0),
-    };
+    });
 
     ddraw1_vtbl = ddraw_vtbl;
-    ddraw1_vtbl.SetDisplayMode = method(ddraw1_SetDisplayMode);
+    // SetDisplayMode.
+    ddraw1_vtbl[21] = method(ddraw1_SetDisplayMode);
 
     @import("gdi32/surface.zig").indexed_screen = indexedScreen;
     renderer.before_frame = updateFramebuffer;
@@ -1704,7 +1591,7 @@ test "DirectDraw vtables match the SDK's slot count and argument counts" {
     var environment = env.Environment.init(std.testing.allocator);
     defer environment.deinit();
     try register(&environment);
-    const expectArity = @import("com.zig").expectArity;
+    const expectArity = com.expectArity;
     try expectArity("311423233", &clipper_vtbl);
     try expectArity("3112545", &palette_vtbl);
     try expectArity("311145435513232222213634311343", &ddraw_vtbl);

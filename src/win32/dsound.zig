@@ -17,46 +17,8 @@ const platform = @import("../platform.zig");
 // 4-byte-per-slot layout that 32-bit guest code expects when it does
 // e.g. CALL [vtable + 0x10].
 
-const IDirectSoundBufferVtbl = extern struct {
-    QueryInterface: u32, // 0
-    AddRef: u32, // 1
-    Release: u32, // 2
-    GetCaps: u32, // 3
-    GetCurrentPosition: u32, // 4
-    GetFormat: u32, // 5
-    GetVolume: u32, // 6
-    GetPan: u32, // 7
-    GetFrequency: u32, // 8
-    GetStatus: u32, // 9
-    Initialize: u32, // 10
-    Lock: u32, // 11
-    Play: u32, // 12
-    SetCurrentPosition: u32, // 13
-    SetFormat: u32, // 14
-    SetVolume: u32, // 15
-    SetPan: u32, // 16
-    SetFrequency: u32, // 17
-    Stop: u32, // 18
-    Unlock: u32, // 19
-    Restore: u32, // 20
-};
-
 const IDirectSoundBuffer = extern struct {
     lpVtbl: u32, // guest pointer to vtable (u32 for 32-bit COM)
-};
-
-const IDirectSoundVtbl = extern struct {
-    QueryInterface: u32, // 0
-    AddRef: u32, // 1
-    Release: u32, // 2
-    CreateSoundBuffer: u32, // 3
-    GetCaps: u32, // 4
-    DuplicateSoundBuffer: u32, // 5
-    SetCooperativeLevel: u32, // 6
-    Compact: u32, // 7
-    GetSpeakerConfig: u32, // 8
-    SetSpeakerConfig: u32, // 9
-    Initialize: u32, // 10
 };
 
 const IDirectSound = extern struct {
@@ -280,8 +242,8 @@ fn takeMixed(out: *Output, now: i128) usize {
 // --- COM Instances ---
 
 var global_dsound: IDirectSound = undefined;
-var dsound_vtbl: IDirectSoundVtbl = undefined;
-var dsbuffer_vtbl: IDirectSoundBufferVtbl = undefined;
+var dsound_vtbl: [11]u32 = undefined;
+var dsbuffer_vtbl: [21]u32 = undefined;
 
 /// Truncate a host pointer to a 32-bit address for COM vtable entries
 /// and register it as a native import with correct param count.
@@ -785,7 +747,7 @@ pub fn register(environment: *env.Environment) !void {
     const d2 = noop(2, "DSOUND: DummyStub2");
     const d3 = noop(3, "DSOUND: DummyStub3");
 
-    dsound_vtbl = .{
+    dsound_vtbl = com.vtable(.{
         .QueryInterface = method(dsound_QueryInterface),
         .AddRef = d1,
         .Release = d1,
@@ -797,10 +759,10 @@ pub fn register(environment: *env.Environment) !void {
         .GetSpeakerConfig = d2,
         .SetSpeakerConfig = d2,
         .Initialize = d2,
-    };
+    });
 
-    dsbuffer_vtbl = .{
-        .QueryInterface = method(@import("com.zig").noInterface),
+    dsbuffer_vtbl = com.vtable(.{
+        .QueryInterface = method(com.noInterface),
         .AddRef = d1,
         .Release = method(dsbuffer_Release),
         .GetCaps = method(dsbuffer_GetCaps),
@@ -821,7 +783,7 @@ pub fn register(environment: *env.Environment) !void {
         .Stop = method(dsbuffer_Stop),
         .Unlock = noop(5, "DSOUND: Unlock"),
         .Restore = d1,
-    };
+    });
 
     global_dsound.lpVtbl = @truncate(@intFromPtr(&dsound_vtbl));
     primary_buffer.com_obj.lpVtbl = @truncate(@intFromPtr(&dsbuffer_vtbl));
@@ -920,7 +882,7 @@ test "DirectSound vtables match the SDK's slot count and argument counts" {
     var environment = env.Environment.init(std.testing.allocator);
     defer environment.deinit();
     try register(&environment);
-    const expectArity = @import("com.zig").expectArity;
+    const expectArity = com.expectArity;
     try expectArity("31142331222", &dsound_vtbl);
     try expectArity("311234222238422222151", &dsbuffer_vtbl);
 }
@@ -1024,7 +986,8 @@ test "QueryInterface of a buffer clears the pointer and fails" {
     var environment = env.Environment.init(std.testing.allocator);
     defer environment.deinit();
     try register(&environment);
-    try std.testing.expectEqual(method(com.noInterface), dsbuffer_vtbl.QueryInterface);
+    // QueryInterface.
+    try std.testing.expectEqual(method(com.noInterface), dsbuffer_vtbl[0]);
     var object: u32 = 0x1234;
     try std.testing.expect(com.noInterface(0, 0, @intFromPtr(&object)) < 0);
     try std.testing.expectEqual(@as(u32, 0), object);

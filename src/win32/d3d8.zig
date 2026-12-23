@@ -16,138 +16,13 @@ const D3DERR_NOTAVAILABLE: u32 = 0x8876086A;
 // --- IDirect3D8 COM Interface ---
 
 const IDirect3D8 = extern struct {
-    lpVtbl: *const IDirect3D8Vtbl,
-};
-
-const IDirect3D8Vtbl = extern struct {
-    // IUnknown
-    QueryInterface: u32, // 0
-    AddRef: u32, // 1
-    Release: u32, // 2
-    // IDirect3D8
-    RegisterSoftwareDevice: u32, // 3
-    GetAdapterCount: u32, // 4
-    GetAdapterIdentifier: u32, // 5
-    GetAdapterModeCount: u32, // 6
-    EnumAdapterModes: u32, // 7
-    GetAdapterDisplayMode: u32, // 8
-    CheckDeviceType: u32, // 9
-    CheckDeviceFormat: u32, // 10
-    CheckDeviceMultiSampleType: u32, // 11
-    CheckDepthStencilMatch: u32, // 12
-    GetDeviceCaps: u32, // 13
-    GetAdapterMonitor: u32, // 14
-    CreateDevice: u32, // 15
+    lpVtbl: *const [16]u32,
 };
 
 // --- IDirect3DDevice8 COM Interface ---
 
 const IDirect3DDevice8 = extern struct {
-    lpVtbl: *const IDirect3DDevice8Vtbl,
-};
-
-// IDirect3DDevice8 has 97 methods (0-96)
-// We only implement the ones needed
-const IDirect3DDevice8Vtbl = extern struct {
-    // IUnknown
-    QueryInterface: u32, // 0
-    AddRef: u32, // 1
-    Release: u32, // 2
-    // IDirect3DDevice8
-    TestCooperativeLevel: u32, // 3
-    GetAvailableTextureMem: u32, // 4
-    ResourceManagerDiscardBytes: u32, // 5
-    GetDirect3D: u32, // 6
-    GetDeviceCaps: u32, // 7
-    GetDisplayMode: u32, // 8
-    GetCreationParameters: u32, // 9
-    SetCursorProperties: u32, // 10
-    SetCursorPosition: u32, // 11
-    ShowCursor: u32, // 12
-    CreateAdditionalSwapChain: u32, // 13
-    Reset: u32, // 14
-    Present: u32, // 15
-    GetBackBuffer: u32, // 16
-    GetRasterStatus: u32, // 17
-    SetGammaRamp: u32, // 18
-    GetGammaRamp: u32, // 19
-    CreateTexture: u32, // 20
-    CreateVolumeTexture: u32, // 21
-    CreateCubeTexture: u32, // 22
-    CreateVertexBuffer: u32, // 23
-    CreateIndexBuffer: u32, // 24
-    CreateRenderTarget: u32, // 25
-    CreateDepthStencilSurface: u32, // 26
-    CreateImageSurface: u32, // 27
-    CopyRects: u32, // 28
-    UpdateTexture: u32, // 29
-    GetFrontBuffer: u32, // 30
-    SetRenderTarget: u32, // 31
-    GetRenderTarget: u32, // 32
-    GetDepthStencilSurface: u32, // 33
-    BeginScene: u32, // 34
-    EndScene: u32, // 35
-    Clear: u32, // 36
-    SetTransform: u32, // 37
-    GetTransform: u32, // 38
-    MultiplyTransform: u32, // 39
-    SetViewport: u32, // 40
-    GetViewport: u32, // 41
-    SetMaterial: u32, // 42
-    GetMaterial: u32, // 43
-    SetLight: u32, // 44
-    GetLight: u32, // 45
-    LightEnable: u32, // 46
-    GetLightEnable: u32, // 47
-    SetClipPlane: u32, // 48
-    GetClipPlane: u32, // 49
-    SetRenderState: u32, // 50
-    GetRenderState: u32, // 51
-    BeginStateBlock: u32, // 52
-    EndStateBlock: u32, // 53
-    ApplyStateBlock: u32, // 54
-    CaptureStateBlock: u32, // 55
-    DeleteStateBlock: u32, // 56
-    CreateStateBlock: u32, // 57
-    SetClipStatus: u32, // 58
-    GetClipStatus: u32, // 59
-    GetTexture: u32, // 60
-    SetTexture: u32, // 61
-    GetTextureStageState: u32, // 62
-    SetTextureStageState: u32, // 63
-    ValidateDevice: u32, // 64
-    GetInfo: u32, // 65
-    SetPaletteEntries: u32, // 66
-    GetPaletteEntries: u32, // 67
-    SetCurrentTexturePalette: u32, // 68
-    GetCurrentTexturePalette: u32, // 69
-    DrawPrimitive: u32, // 70
-    DrawIndexedPrimitive: u32, // 71
-    DrawPrimitiveUP: u32, // 72
-    DrawIndexedPrimitiveUP: u32, // 73
-    ProcessVertices: u32, // 74
-    CreateVertexShader: u32, // 75
-    SetVertexShader: u32, // 76
-    GetVertexShader: u32, // 77
-    DeleteVertexShader: u32, // 78
-    SetVertexShaderConstant: u32, // 79
-    GetVertexShaderConstant: u32, // 80
-    GetVertexShaderDeclaration: u32, // 81
-    GetVertexShaderFunction: u32, // 82
-    SetStreamSource: u32, // 83
-    GetStreamSource: u32, // 84
-    SetIndices: u32, // 85
-    GetIndices: u32, // 86
-    CreatePixelShader: u32, // 87
-    SetPixelShader: u32, // 88
-    GetPixelShader: u32, // 89
-    DeletePixelShader: u32, // 90
-    SetPixelShaderConstant: u32, // 91
-    GetPixelShaderConstant: u32, // 92
-    GetPixelShaderFunction: u32, // 93
-    DrawRectPatch: u32, // 94
-    DrawTriPatch: u32, // 95
-    DeletePatch: u32, // 96
+    lpVtbl: *const [97]u32,
 };
 
 // --- Generic D3D8 Resource (fake texture/surface/VB/IB) ---
@@ -251,8 +126,8 @@ fn releaseResource(this: *D3D8Resource) u32 {
 var global_d3d8: IDirect3D8 = undefined;
 var global_d3d8_device: IDirect3DDevice8 = undefined;
 
-var d3d8_vtbl: IDirect3D8Vtbl = undefined;
-var device_vtbl: IDirect3DDevice8Vtbl = undefined;
+var d3d8_vtbl: [16]u32 = undefined;
+var device_vtbl: [97]u32 = undefined;
 
 // --- IDirect3D8 Implementations ---
 
@@ -832,7 +707,7 @@ fn resource_VBLock(this: *D3D8Resource, OffsetToLock: u32, SizeToLock: u32, ppbD
 /// --- Registration ---
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
-    d3d8_vtbl = .{
+    d3d8_vtbl = com.vtable(.{
         .QueryInterface = method(d3d8_QueryInterface),
         .AddRef = method(d3d8_AddRef),
         .Release = noop(1, null),
@@ -849,7 +724,7 @@ pub fn register(environment: *env.Environment) !void {
         .GetDeviceCaps = method(d3d8_GetDeviceCaps),
         .GetAdapterMonitor = method(d3d8_GetAdapterMonitor),
         .CreateDevice = method(d3d8_CreateDevice),
-    };
+    });
 
     // Arg counts: this + params. E.g. QueryInterface(this, riid, ppv) = 3 args
     const n1 = noop(1, null);
@@ -864,7 +739,7 @@ pub fn register(environment: *env.Environment) !void {
     const get2 = failing(2, w32.D3DERR_INVALIDCALL);
     const get3 = failing(3, w32.D3DERR_INVALIDCALL);
     const get4 = failing(4, w32.D3DERR_INVALIDCALL);
-    device_vtbl = .{
+    device_vtbl = com.vtable(.{
         .QueryInterface = method(com.noInterface), // 0: this, riid, ppv
         .AddRef = n1, // 1: this
         .Release = noop(1, null),
@@ -962,7 +837,7 @@ pub fn register(environment: *env.Environment) !void {
         .DrawRectPatch = n4, // 94: this, Handle, pNumSegs, pRectPatchInfo
         .DrawTriPatch = n4, // 95: this, Handle, pNumSegs, pTriPatchInfo
         .DeletePatch = n2, // 96: this, Handle
-    };
+    });
 
     resource_vtbl = @splat(n3);
     resource_vtbl[0] = method(com.noInterface);
@@ -1019,7 +894,7 @@ fn stub_Direct3DCreate8(SDKVersion: u32) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) {
         trace.print("D3D8: Direct3DCreate8(version={d})\n", .{SDKVersion});
         trace.print("D3D8: global_d3d8 at {x}, vtbl at {x}\n", .{ @intFromPtr(&global_d3d8), @intFromPtr(global_d3d8.lpVtbl) });
-        trace.print("D3D8: vtbl[10] CheckDeviceFormat at {x}\n", .{global_d3d8.lpVtbl.CheckDeviceFormat});
+        trace.print("D3D8: vtbl[10] CheckDeviceFormat at {x}\n", .{global_d3d8.lpVtbl[10]});
     }
     return @intFromPtr(&global_d3d8);
 }
@@ -1329,13 +1204,18 @@ test "D3D8 does not succeed at what it leaves undone" {
     var environment = env.Environment.init(std.testing.allocator);
     defer environment.deinit();
     try register(&environment);
-    for ([_]u32{ device_vtbl.GetTransform, device_vtbl.GetLight, device_vtbl.GetTexture, device_vtbl.GetIndices }) |slot|
+    // GetTransform, GetLight, GetTexture, GetIndices.
+    for ([_]u32{ device_vtbl[38], device_vtbl[45], device_vtbl[60], device_vtbl[86] }) |slot|
         try std.testing.expectEqual(failing(3, w32.D3DERR_INVALIDCALL), slot);
-    for ([_]u32{ device_vtbl.GetMaterial, device_vtbl.GetGammaRamp, device_vtbl.GetFrontBuffer, device_vtbl.GetPixelShader }) |slot|
+    // GetMaterial, GetGammaRamp, GetFrontBuffer, GetPixelShader.
+    for ([_]u32{ device_vtbl[43], device_vtbl[19], device_vtbl[30], device_vtbl[89] }) |slot|
         try std.testing.expectEqual(failing(2, w32.D3DERR_INVALIDCALL), slot);
-    try std.testing.expectEqual(failing(4, w32.D3DERR_INVALIDCALL), device_vtbl.GetTextureStageState);
-    try std.testing.expectEqual(failing(9, D3DERR_NOTAVAILABLE), device_vtbl.CreateVolumeTexture);
-    try std.testing.expectEqual(failing(7, D3DERR_NOTAVAILABLE), device_vtbl.CreateCubeTexture);
+    // GetTextureStageState.
+    try std.testing.expectEqual(failing(4, w32.D3DERR_INVALIDCALL), device_vtbl[62]);
+    // CreateVolumeTexture.
+    try std.testing.expectEqual(failing(9, D3DERR_NOTAVAILABLE), device_vtbl[21]);
+    // CreateCubeTexture.
+    try std.testing.expectEqual(failing(7, D3DERR_NOTAVAILABLE), device_vtbl[22]);
     try std.testing.expectEqual(method(com.noInterface), resource_vtbl[0]);
     // The capabilities say so as well: D3DPTEXTURECAPS_CUBEMAP and _VOLUMEMAP.
     try std.testing.expectEqual(@as(u32, 0), caps[15] & 0x2800);
@@ -1353,7 +1233,8 @@ test "D3D8 vtables match the SDK's slot count and argument counts" {
     try expectArity("3112142436766427", &d3d8_vtbl);
     try expectArity("3111122222442325423289766765632322117333222233333333122223223344243322465965222444444333222444442", &device_vtbl);
     // A state block that is not kept has no token to hand out.
-    try std.testing.expectEqual(failing(3, w32.D3DERR_INVALIDCALL), device_vtbl.CreateStateBlock);
+    // CreateStateBlock.
+    try std.testing.expectEqual(failing(3, w32.D3DERR_INVALIDCALL), device_vtbl[57]);
 }
 
 test "D3DERR and DDERR constants have the SDK's values" {

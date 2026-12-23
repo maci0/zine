@@ -4,10 +4,11 @@ const env = @import("../loader/env.zig");
 const runtime = @import("../runtime.zig");
 const trace = @import("../trace.zig");
 const w32cc = @import("../calling_convention.zig");
-const noop = @import("com.zig").noop;
-const failing = @import("com.zig").failing;
-const method = @import("com.zig").method;
-const callGuest = @import("com.zig").callGuest;
+const com = @import("com.zig");
+const noop = com.noop;
+const failing = com.failing;
+const method = com.method;
+const callGuest = com.callGuest;
 
 const DIERR_DEVICENOTREG: u32 = 0x80040154;
 const DIERR_INVALIDPARAM: u32 = 0x80070057;
@@ -21,71 +22,12 @@ const GUID_SysMouse = [4]u32{ 0x6F1D2B60, 0x11CFD5A0, 0x4544C7BF, 0x00005453 };
 
 /// IDirectInput interface.
 pub const IDirectInput = extern struct {
-    lpVtbl: *const IDirectInputVtbl,
-};
-
-/// Vtable of IDirectInput to IDirectInput7, and of IDirectInput8.
-pub const IDirectInputVtbl = extern struct {
-    QueryInterface: u32,
-    AddRef: u32,
-    Release: u32,
-    CreateDevice: u32,
-    EnumDevices: u32,
-    GetDeviceStatus: u32,
-    RunControlPanel: u32,
-    Initialize: u32,
-    // IDirectInput2
-    FindDevice: u32,
-    /// CreateDeviceEx of IDirectInput7, EnumDevicesBySemantics of IDirectInput8.
-    CreateDeviceEx: u32,
-    // IDirectInput8
-    ConfigureDevices: u32,
+    lpVtbl: *const [11]u32,
 };
 
 /// IDirectInputDevice interface.
 pub const IDirectInputDevice = extern struct {
-    lpVtbl: *const IDirectInputDeviceVtbl,
-};
-
-/// IDirectInputDevice vtable — matches real DirectX SDK layout exactly.
-pub const IDirectInputDeviceVtbl = extern struct {
-    // IUnknown
-    QueryInterface: u32,
-    AddRef: u32,
-    Release: u32,
-    // IDirectInputDevice
-    GetCapabilities: u32,
-    EnumObjects: u32,
-    GetProperty: u32,
-    SetProperty: u32,
-    Acquire: u32,
-    Unacquire: u32,
-    GetDeviceState: u32,
-    GetDeviceData: u32,
-    SetDataFormat: u32,
-    SetEventNotification: u32,
-    SetCooperativeLevel: u32,
-    GetObjectInfo: u32,
-    GetDeviceInfo: u32,
-    RunControlPanel: u32,
-    Initialize: u32,
-    // IDirectInputDevice2
-    CreateEffect: u32,
-    EnumEffects: u32,
-    GetEffectInfo: u32,
-    GetForceFeedbackState: u32,
-    SendForceFeedbackCommand: u32,
-    EnumCreatedEffectObjects: u32,
-    Escape: u32,
-    Poll: u32,
-    SendDeviceData: u32,
-    // IDirectInputDevice7
-    EnumEffectsInFile: u32,
-    WriteEffectToFile: u32,
-    // IDirectInputDevice8
-    BuildActionMap: u32,
-    SetActionMap: u32,
-    GetImageInfo: u32,
+    lpVtbl: *const [32]u32,
 };
 
 /// DirectInput device object data.
@@ -417,14 +359,14 @@ fn device_SendDeviceData(_: *IDirectInputDevice, _: u32, _: usize, pdwInOut: *u3
 
 // VTable Initialization
 
-var device_vtbl: IDirectInputDeviceVtbl = undefined;
-var dinput_vtbl: IDirectInputVtbl = undefined;
-var dinput8_vtbl: IDirectInputVtbl = undefined;
+var device_vtbl: [32]u32 = undefined;
+var dinput_vtbl: [11]u32 = undefined;
+var dinput8_vtbl: [11]u32 = undefined;
 
 /// Initialize DirectInput vtables.
 /// Implementation status: Partially implemented
 pub fn initVtables() void {
-    device_vtbl = .{
+    device_vtbl = com.vtable(.{
         .QueryInterface = method(device_QueryInterface),
         .AddRef = method(device_AddRef),
         .Release = noop(1, "DINPUT: IDirectInputDevice::Release"),
@@ -457,9 +399,9 @@ pub fn initVtables() void {
         .BuildActionMap = noop(4, null),
         .SetActionMap = noop(4, null),
         .GetImageInfo = failing(2, E_NOTIMPL),
-    };
+    });
 
-    dinput_vtbl = .{
+    dinput_vtbl = com.vtable(.{
         .QueryInterface = method(dinput_QueryInterface),
         .AddRef = method(dinput_AddRef),
         .Release = noop(1, "DINPUT: IDirectInput::Release"),
@@ -471,9 +413,9 @@ pub fn initVtables() void {
         .FindDevice = failing(4, DIERR_DEVICENOTREG),
         .CreateDeviceEx = method(dinput7_CreateDeviceEx),
         .ConfigureDevices = failing(5, E_NOTIMPL),
-    };
+    });
     dinput8_vtbl = dinput_vtbl;
-    dinput8_vtbl.CreateDeviceEx = failing(6, E_NOTIMPL); // EnumDevicesBySemantics
+    dinput8_vtbl[9] = failing(6, E_NOTIMPL); // EnumDevicesBySemantics
 
     global_dinput.lpVtbl = &dinput_vtbl;
     global_dinput8.lpVtbl = &dinput8_vtbl;
@@ -583,7 +525,7 @@ pub fn register(environment: *env.Environment) !void {
 
 test "DirectInput vtables match the SDK's slot count and argument counts" {
     initVtables();
-    const expectArity = @import("com.zig").expectArity;
+    const expectArity = com.expectArity;
     try expectArity("31124331135223423454322421555442", &device_vtbl);
     try expectArity("31145233455", &dinput_vtbl);
     try expectArity("31145233465", &dinput8_vtbl);

@@ -140,6 +140,14 @@ pub fn validateDevice(_: usize, passes: usize) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
 
+/// The vtable with `slots`, a struct literal that names the methods in their order.
+/// Each takes one dword.
+pub fn vtable(slots: anytype) [std.meta.fieldNames(@TypeOf(slots)).len]u32 {
+    var table: [std.meta.fieldNames(@TypeOf(slots)).len]u32 = undefined;
+    inline for (comptime std.meta.fieldNames(@TypeOf(slots)), &table) |name, *slot| slot.* = @field(slots, name);
+    return table;
+}
+
 /// Vtable entry for `func`, whose stdcall arguments the guest passes as
 /// dwords. 32-bit code cannot run x86_64 code, so there the entry is a thunk
 /// from the pool the import table uses, one per function however many slots
@@ -178,10 +186,10 @@ fn thunkAt(slot: u32) ?*const x86_thunks.ThunkEntry {
     return x86_thunks.getEntry(std.mem.readInt(u32, code[2..], .little));
 }
 
-/// Test helper: `vtable` has one dword slot per digit of `arity`, the SDK's
+/// Test helper: `table` has one dword slot per digit of `arity`, the SDK's
 /// argument count (`this` included) of the method at that index.
-pub fn expectArity(comptime arity: []const u8, vtable: anytype) !void {
-    const slots: []const u32 = @ptrCast(vtable);
+pub fn expectArity(comptime arity: []const u8, table: anytype) !void {
+    const slots: []const u32 = @ptrCast(table);
     try std.testing.expectEqual(arity.len, slots.len);
     if (comptime !platform.is_x86_64) return;
     for (slots, arity, 0..) |slot, digit, index| {

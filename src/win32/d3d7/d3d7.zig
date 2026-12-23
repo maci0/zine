@@ -24,248 +24,51 @@ const state = @import("state.zig");
 // ===== IDirect3D7 =====
 
 pub const IDirect3D7 = extern struct {
-    lpVtbl: *const IDirect3D7Vtbl,
-};
-
-// IDirect3D7 vtable: 8 methods
-const IDirect3D7Vtbl = extern struct {
-    QueryInterface: u32, // 0
-    AddRef: u32, // 1
-    Release: u32, // 2
-    EnumDevices: u32, // 3
-    CreateDevice: u32, // 4
-    CreateVertexBuffer: u32, // 5
-    EnumZBufferFormats: u32, // 6
-    EvictManagedTextures: u32, // 7
-};
-
-// IDirect3D3 vtable: 12 methods (from Wine d3d.h)
-// 0: QueryInterface
-// 1: AddRef
-// 2: Release
-// 3: EnumDevices
-// 4: CreateLight
-// 5: CreateMaterial
-// 6: CreateViewport
-// 7: FindDevice
-// 8: CreateDevice
-// 9: CreateVertexBuffer
-// 10: EnumZBufferFormats
-// 11: EvictManagedTextures
-const IDirect3D3Vtbl = extern struct {
-    QueryInterface: u32, // 0
-    AddRef: u32, // 1
-    Release: u32, // 2
-    EnumDevices: u32, // 3
-    CreateLight: u32, // 4
-    CreateMaterial: u32, // 5
-    CreateViewport: u32, // 6
-    FindDevice: u32, // 7
-    CreateDevice: u32, // 8
-    CreateVertexBuffer: u32, // 9
-    EnumZBufferFormats: u32, // 10
-    EvictManagedTextures: u32, // 11
+    lpVtbl: *const [8]u32,
 };
 
 // ===== IDirect3DDevice3 =====
 // 42 methods — see docs/DX_VTABLES.md for the reference
 
 pub const IDirect3DDevice3 = extern struct {
-    lpVtbl: *const IDirect3DDevice3Vtbl,
-};
-
-const IDirect3DDevice3Vtbl = extern struct {
-    // IUnknown (0-2)
-    QueryInterface: u32, // 0: 0x00
-    AddRef: u32, // 1: 0x04
-    Release: u32, // 2: 0x08
-    // IDirect3DDevice3 (3-41)
-    GetCaps: u32, // 3: 0x0C  GetCaps(D3DDEVICEDESC*, D3DDEVICEDESC*)
-    GetStats: u32, // 4: 0x10
-    AddViewport: u32, // 5: 0x14  AddViewport(IDirect3DViewport3*)
-    DeleteViewport: u32, // 6: 0x18
-    NextViewport: u32, // 7: 0x1C
-    EnumTextureFormats: u32, // 8: 0x20  EnumTextureFormats(callback, ctx)
-    BeginScene: u32, // 9: 0x24
-    EndScene: u32, // 10: 0x28
-    GetDirect3D: u32, // 11: 0x2C
-    SetCurrentViewport: u32, // 12: 0x30
-    GetCurrentViewport: u32, // 13: 0x34
-    SetRenderTarget: u32, // 14: 0x38
-    GetRenderTarget: u32, // 15: 0x3C
-    Begin: u32, // 16: 0x40
-    BeginIndexed: u32, // 17: 0x44
-    Vertex: u32, // 18: 0x48
-    Index: u32, // 19: 0x4C
-    End: u32, // 20: 0x50
-    GetRenderState: u32, // 21: 0x54
-    SetRenderState: u32, // 22: 0x58
-    GetLightState: u32, // 23: 0x5C
-    SetLightState: u32, // 24: 0x60
-    SetTransform: u32, // 25: 0x64
-    GetTransform: u32, // 26: 0x68
-    MultiplyTransform: u32, // 27: 0x6C
-    DrawPrimitive: u32, // 28: 0x70
-    DrawIndexedPrimitive: u32, // 29: 0x74
-    SetClipStatus: u32, // 30: 0x78
-    GetClipStatus: u32, // 31: 0x7C
-    DrawPrimitiveStrided: u32, // 32: 0x80
-    DrawIndexedPrimitiveStrided: u32, // 33: 0x84
-    DrawPrimitiveVB: u32, // 34: 0x88
-    DrawIndexedPrimitiveVB: u32, // 35: 0x8C
-    ComputeSphereVisibility: u32, // 36: 0x90
-    GetTexture: u32, // 37: 0x94
-    SetTexture: u32, // 38: 0x98
-    GetTextureStageState: u32, // 39: 0x9C
-    SetTextureStageState: u32, // 40: 0xA0
-    ValidateDevice: u32, // 41: 0xA4
+    lpVtbl: *const [42]u32,
 };
 
 // ===== IDirect3DViewport3 =====
 // 21 methods — see docs/DX_VTABLES.md
 
 pub const IDirect3DViewport3 = extern struct {
-    lpVtbl: *const IDirect3DViewport3Vtbl,
-};
-
-const IDirect3DViewport3Vtbl = extern struct {
-    QueryInterface: u32, // 0: 0x00
-    AddRef: u32, // 1: 0x04
-    Release: u32, // 2: 0x08
-    Initialize: u32, // 3: 0x0C
-    GetViewport: u32, // 4: 0x10
-    SetViewport: u32, // 5: 0x14
-    TransformVertices: u32, // 6: 0x18
-    LightElements: u32, // 7: 0x1C
-    SetBackground: u32, // 8: 0x20
-    GetBackground: u32, // 9: 0x24
-    SetBackgroundDepth: u32, // 10: 0x28
-    GetBackgroundDepth: u32, // 11: 0x2C
-    Clear: u32, // 12: 0x30
-    AddLight: u32, // 13: 0x34
-    DeleteLight: u32, // 14: 0x38
-    NextLight: u32, // 15: 0x3C
-    GetViewport2: u32, // 16: 0x40
-    SetViewport2: u32, // 17: 0x44
-    SetBackgroundDepth2: u32, // 18: 0x48
-    GetBackgroundDepth2: u32, // 19: 0x4C
-    Clear2: u32, // 20: 0x50
+    lpVtbl: *const [21]u32,
 };
 
 // ===== IDirect3DDevice7 (still needed for IDirect3D7 path) =====
 
 pub const IDirect3DDevice7 = extern struct {
-    lpVtbl: *const IDirect3DDevice7Vtbl,
-};
-
-// IDirect3DDevice7 vtable: 48 methods
-const IDirect3DDevice7Vtbl = extern struct {
-    QueryInterface: u32, // 0: 0x00
-    AddRef: u32, // 1: 0x04
-    Release: u32, // 2: 0x08
-    GetCaps: u32, // 3: 0x0C
-    EnumTextureFormats: u32, // 4: 0x10
-    BeginScene: u32, // 5: 0x14
-    EndScene: u32, // 6: 0x18
-    GetDirect3D: u32, // 7
-    SetRenderTarget: u32, // 8
-    GetRenderTarget: u32, // 9
-    Clear: u32, // 10
-    SetTransform: u32, // 11
-    GetTransform: u32, // 12
-    SetViewport: u32, // 13
-    MultiplyTransform: u32, // 14
-    GetViewport: u32, // 15
-    SetMaterial: u32, // 16
-    GetMaterial: u32, // 17
-    SetLight: u32, // 18
-    GetLight: u32, // 19
-    SetRenderState: u32, // 20
-    GetRenderState: u32, // 21
-    BeginStateBlock: u32, // 22
-    EndStateBlock: u32, // 23
-    PreLoad: u32, // 24
-    DrawPrimitive: u32, // 25
-    DrawIndexedPrimitive: u32, // 26
-    SetClipStatus: u32, // 27
-    GetClipStatus: u32, // 28
-    DrawPrimitiveStrided: u32, // 29
-    DrawIndexedPrimitiveStrided: u32, // 30
-    DrawPrimitiveVB: u32, // 31
-    DrawIndexedPrimitiveVB: u32, // 32
-    ComputeSphereVisibility: u32, // 33
-    GetTexture: u32, // 34
-    SetTexture: u32, // 35
-    GetTextureStageState: u32, // 36
-    SetTextureStageState: u32, // 37
-    ValidateDevice: u32, // 38
-    ApplyStateBlock: u32, // 39
-    CaptureStateBlock: u32, // 40
-    DeleteStateBlock: u32, // 41
-    CreateStateBlock: u32, // 42
-    Load: u32, // 43
-    LightEnable: u32, // 44
-    GetLightEnable: u32, // 45
-    SetClipPlane: u32, // 46
-    GetClipPlane: u32, // 47
-    GetInfo: u32, // 48
+    lpVtbl: *const [49]u32,
 };
 
 // ===== IDirect3DMaterial3 =====
 
 pub const IDirect3DMaterial3 = extern struct {
-    lpVtbl: *const IDirect3DMaterial3Vtbl,
-};
-
-const IDirect3DMaterial3Vtbl = extern struct {
-    // IUnknown
-    QueryInterface: u32, // 0
-    AddRef: u32, // 1
-    Release: u32, // 2
-    // IDirect3DMaterial3
-    SetMaterial: u32, // 3
-    GetMaterial: u32, // 4
-    GetHandle: u32, // 5
+    lpVtbl: *const [6]u32,
 };
 
 // ===== IDirect3DLight =====
 
 pub const IDirect3DLight = extern struct {
-    lpVtbl: *const IDirect3DLightVtbl,
-};
-
-const IDirect3DLightVtbl = extern struct {
-    // IUnknown
-    QueryInterface: u32, // 0
-    AddRef: u32, // 1
-    Release: u32, // 2
-    // IDirect3DLight
-    Initialize: u32, // 3
-    SetLight: u32, // 4
-    GetLight: u32, // 5
+    lpVtbl: *const [6]u32,
 };
 
 // ===== IDirect3DTexture2 =====
 
 pub const IDirect3DTexture2 = extern struct {
-    lpVtbl: *const IDirect3DTexture2Vtbl,
-};
-
-const IDirect3DTexture2Vtbl = extern struct {
-    // IUnknown (0-2)
-    QueryInterface: u32, // 0
-    AddRef: u32, // 1
-    Release: u32, // 2
-    // IDirect3DTexture2 (3-5)
-    GetHandle: u32, // 3
-    PaletteChanged: u32, // 4
-    Load: u32, // 5
+    lpVtbl: *const [6]u32,
 };
 
 const MAX_TEXTURES = 64;
 var texture_pool: [MAX_TEXTURES]IDirect3DTexture2 = undefined;
 var texture_pool_count: u32 = 0;
-var texture2_vtbl: IDirect3DTexture2Vtbl = undefined;
+var texture2_vtbl: [6]u32 = undefined;
 
 // ===== Instances =====
 
@@ -275,20 +78,20 @@ var texture2_vtbl: IDirect3DTexture2Vtbl = undefined;
 var texture_pool_mutex: @import("../../runtime.zig").Mutex = .{};
 
 pub var global_d3d7: IDirect3D7 = undefined;
-pub var global_d3d3: IDirect3D7 = undefined; // IDirect3D3-compatible vtable, same struct type
+pub var global_d3d3: extern struct { lpVtbl: *const [12]u32 } = undefined;
 var global_d3d7_device: IDirect3DDevice7 = undefined;
 var global_d3d3_device: IDirect3DDevice3 = undefined;
 var global_viewport3: IDirect3DViewport3 = undefined;
 var global_material3: IDirect3DMaterial3 = undefined;
 var global_light: IDirect3DLight = undefined;
 
-var d3d7_vtbl: IDirect3D7Vtbl = undefined;
-var d3d3_vtbl: IDirect3D3Vtbl = undefined;
-var device7_vtbl: IDirect3DDevice7Vtbl = undefined;
-var device3_vtbl: IDirect3DDevice3Vtbl = undefined;
-var viewport3_vtbl: IDirect3DViewport3Vtbl = undefined;
-var material3_vtbl: IDirect3DMaterial3Vtbl = undefined;
-var light_vtbl: IDirect3DLightVtbl = undefined;
+var d3d7_vtbl: [8]u32 = undefined;
+var d3d3_vtbl: [12]u32 = undefined;
+var device7_vtbl: [49]u32 = undefined;
+var device3_vtbl: [42]u32 = undefined;
+var viewport3_vtbl: [21]u32 = undefined;
+var material3_vtbl: [6]u32 = undefined;
+var light_vtbl: [6]u32 = undefined;
 
 /// Allocate a texture object from the pool for QueryInterface.
 pub fn allocTexture() *IDirect3DTexture2 {
@@ -794,7 +597,7 @@ pub fn init() void {
     const N3 = noop(3, null);
     const N6 = noop(6, null);
 
-    d3d7_vtbl = .{
+    d3d7_vtbl = com.vtable(.{
         .QueryInterface = method(d3d7_QueryInterface),
         .AddRef = method(d3d7_AddRef),
         .Release = method(d3d7_Release),
@@ -803,9 +606,9 @@ pub fn init() void {
         .CreateVertexBuffer = method(d3d7_CreateVertexBuffer),
         .EnumZBufferFormats = method(d3d7_EnumZBufferFormats),
         .EvictManagedTextures = noop(1, null),
-    };
+    });
 
-    d3d3_vtbl = .{
+    d3d3_vtbl = com.vtable(.{
         .QueryInterface = method(d3d7_QueryInterface),
         .AddRef = method(d3d7_AddRef),
         .Release = method(d3d7_Release),
@@ -818,7 +621,7 @@ pub fn init() void {
         .CreateVertexBuffer = method(d3d3_CreateVertexBuffer),
         .EnumZBufferFormats = method(d3d7_EnumZBufferFormats),
         .EvictManagedTextures = noop(1, null),
-    };
+    });
 
     // Queries of state that is not kept, state blocks and vertices given one by
     // one fail: the guest gets no answer that is not true.
@@ -826,7 +629,7 @@ pub fn init() void {
     const F3 = failing(3, 0x80004001);
 
     // IDirect3DDevice3 vtable — 42 methods (traced stubs)
-    device3_vtbl = .{
+    device3_vtbl = com.vtable(.{
         .QueryInterface = method(com.noInterface), // 0
         .AddRef = noop(1, "D3D3Dev: AddRef"), // 1
         .Release = noop(1, "D3D3Dev: Release"), // 2
@@ -869,10 +672,10 @@ pub fn init() void {
         .GetTextureStageState = method(impl_GetTextureStageState), // 39
         .SetTextureStageState = method(impl_SetTextureStageState), // 40
         .ValidateDevice = method(com.validateDevice), // 41
-    };
+    });
 
     // IDirect3DDevice7 vtable — 49 methods
-    device7_vtbl = .{
+    device7_vtbl = com.vtable(.{
         .QueryInterface = method(com.noInterface),
         .AddRef = N1,
         .Release = N1,
@@ -922,10 +725,10 @@ pub fn init() void {
         .SetClipPlane = N3,
         .GetClipPlane = F3,
         .GetInfo = method(com.getInfo),
-    };
+    });
 
     // IDirect3DViewport3 vtable — 21 methods
-    viewport3_vtbl = .{
+    viewport3_vtbl = com.vtable(.{
         .QueryInterface = method(com.noInterface), // 0
         .AddRef = N1, // 1
         .Release = N1, // 2
@@ -947,41 +750,41 @@ pub fn init() void {
         .SetBackgroundDepth2 = F2, // 18
         .GetBackgroundDepth2 = F3, // 19
         .Clear2 = method(vp_Clear2), // 20: this, count, rects, flags, color, z, stencil
-    };
+    });
 
     // IDirect3DMaterial3 vtable — 6 methods
-    material3_vtbl = .{
+    material3_vtbl = com.vtable(.{
         .QueryInterface = method(com.noInterface),
         .AddRef = N1,
         .Release = N1,
         .SetMaterial = method(material3_SetMaterial),
         .GetMaterial = F2,
         .GetHandle = method(material3_GetHandle),
-    };
+    });
 
     // IDirect3DLight vtable — 6 methods
-    light_vtbl = .{
+    light_vtbl = com.vtable(.{
         .QueryInterface = method(com.noInterface),
         .AddRef = N1,
         .Release = N1,
         .Initialize = N2,
         .SetLight = N2,
         .GetLight = F2,
-    };
+    });
 
     // IDirect3DTexture2 vtable — 6 methods
-    texture2_vtbl = .{
+    texture2_vtbl = com.vtable(.{
         .QueryInterface = method(com.noInterface),
         .AddRef = N1,
         .Release = N1,
         .GetHandle = method(texture2_GetHandle),
         .PaletteChanged = N3,
         .Load = N2,
-    };
+    });
 
     vertex_buffer.init();
     global_d3d7.lpVtbl = &d3d7_vtbl;
-    global_d3d3.lpVtbl = @ptrCast(&d3d3_vtbl);
+    global_d3d3.lpVtbl = &d3d3_vtbl;
     global_d3d7_device.lpVtbl = &device7_vtbl;
     global_d3d3_device.lpVtbl = &device3_vtbl;
     global_viewport3.lpVtbl = &viewport3_vtbl;
@@ -1087,8 +890,10 @@ test "D3D7 vtables match the SDK's slot count and argument counts" {
     try expectArity("311332", &texture2_vtbl);
     try expectArity("311418238", &vertex_buffer.vtbl);
     // Neither keeps what it is given, so neither succeeds.
-    try std.testing.expectEqual(failing(3, 0x80004001), device7_vtbl.CreateStateBlock);
-    try std.testing.expectEqual(failing(4, 0x80004001), device3_vtbl.Begin);
+    // CreateStateBlock.
+    try std.testing.expectEqual(failing(3, 0x80004001), device7_vtbl[42]);
+    // Begin.
+    try std.testing.expectEqual(failing(4, 0x80004001), device3_vtbl[16]);
 }
 
 test "a vertex buffer keeps its vertices, draws them and transforms them" {
