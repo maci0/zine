@@ -16,6 +16,8 @@
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
+#include <cstdint>
+#include <unistd.h>
 
 #include "fltk_bridge.h"
 
@@ -306,6 +308,19 @@ void fltk_run_check(void) {
     Fl::check();
 }
 
+void fltk_wait(double seconds) {
+    Fl::wait(seconds);
+}
+
+void fltk_watch_wake_fd(int fd) {
+    /* Consume the count so the level-triggered poll blocks again. The caller
+       drains its queue after fltk_wait returns. */
+    Fl::add_fd(fd, FL_READ, [](FL_SOCKET ready, void*) {
+        uint64_t count;
+        if (read(ready, &count, sizeof(count)) < 0) return;
+    }, nullptr);
+}
+
 void fltk_set_title(const char* title) {
     if (g_window) g_window->copy_label(title);
     /* FLTK exposes the tooltip as the canvas AT name: a static
@@ -331,7 +346,7 @@ void fltk_set_framebuf(const unsigned char* rgba, int w, int h) {
        recording the new size against a null buffer would skip the retry
        and leave the canvas on a stale image. */
     if (w != g_img_w || h != g_img_h) {
-        unsigned char* buf = (unsigned char*)malloc(sz);
+        unsigned char* buf = (unsigned char*)calloc(1, sz);
         if (!buf) return;
         free(g_imgbuf);
         g_imgbuf = buf;
@@ -342,16 +357,20 @@ void fltk_set_framebuf(const unsigned char* rgba, int w, int h) {
 
     /* global_framebuf is BGRA (B,G,R,A); Fl_RGB_Image(depth=4) reads RGBA.
        Swap R and B per pixel so the native window shows the same colors as
-       the web Canvas2D path (which swaps at blit time in app.js queueFrame). */
+       the web Canvas2D path (which swaps at blit time in app.js queueFrame).
+       Whole little-endian words, so the compiler can vectorize it. */
+    uint32_t changed = 0;
     for (size_t i = 0; i < sz; i += 4) {
-        unsigned char b = rgba[i + 0];
-        unsigned char g = rgba[i + 1];
-        unsigned char r = rgba[i + 2];
-        g_imgbuf[i + 0] = r;
-        g_imgbuf[i + 1] = g;
-        g_imgbuf[i + 2] = b;
-        g_imgbuf[i + 3] = rgba[i + 3];
+        uint32_t bgra, old;
+        memcpy(&bgra, rgba + i, 4);
+        memcpy(&old, g_imgbuf + i, 4);
+        const uint32_t swapped = (bgra & 0xFF00FF00u) | ((bgra >> 16) & 0xFFu) | ((bgra & 0xFFu) << 16);
+        changed |= swapped ^ old;
+        memcpy(g_imgbuf + i, &swapped, 4);
     }
+    /* An idle guest repaints the same pixels on every synthetic WM_PAINT.
+       The canvas already shows them; skip the upload and the redraw. */
+    if (!changed && g_image && w == g_image->w() && h == g_image->h()) return;
 
     /* Replace the image only when its size changes. Fl_RGB_Image wraps
        g_imgbuf by reference (alloc_array==0), so at the same size the
@@ -774,10 +793,6 @@ int fltk_message_box(const char* title, const char* text, const char* b0, const 
     return host_message_box(title, text, present, n, cancel_index, Fl::focus());
 }
 
-void fltk_awake(void) {
-    Fl::awake();
-}
-
 void fltk_lock(void) {
     Fl::lock();
 }
@@ -807,7 +822,6 @@ void fltk_set_event_callback(fltk_event_cb cb) {
 #include <FL/Fl_Slider.H>
 #include <FL/Fl_Spinner.H>
 #include <FL/Fl_PNG_Image.H>
-#include <cstdint>
 
 /* Era wells for the list/combo family: the FLTK twins of the web theme's
  * sunk white wells with navy selection (select.win2k-combo, ::selection).

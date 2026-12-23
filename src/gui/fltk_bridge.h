@@ -9,6 +9,8 @@ extern "C" {
 void fltk_init(int w, int h, const char* title);
 void fltk_show_window(void);
 void fltk_run_check(void);  /* non-blocking event pump (Fl::check()) */
+void fltk_wait(double seconds);     /* blocking event pump (Fl::wait()) */
+void fltk_watch_wake_fd(int fd);    /* end fltk_wait when this eventfd is written */
 
 /* Window chrome */
 void fltk_set_title(const char* title);
@@ -103,7 +105,6 @@ void fltk_statusbar_set_parts(int count);
 void fltk_statusbar_set_text(int part, const char* text);
 
 /* Threading */
-void fltk_awake(void);      /* wake FLTK main thread from worker */
 void fltk_lock(void);
 void fltk_unlock(void);
 

@@ -11,12 +11,14 @@
 //!     interpreter on a worker thread and calls runMainThreadLoop() on the main
 //!     thread.
 //!
-//! The guest thread enqueues commands into a lock-free ring buffer. No
+//! The guest thread enqueues commands into a mutex-guarded ring buffer. No
 //! Fl::awake() is called: host TLS is corrupted in the guest-thread signal
-//! dispatch context (compat mode leaves FS = guest TEB), which crashed Xlib;
-//! the 1ms event-loop poll picks commands up anyway.
+//! dispatch context (compat mode leaves FS = guest TEB), which crashed Xlib.
+//! On Linux a raw eventfd write, which needs no TLS, ends the event loop's
+//! Fl::wait instead; the macOS loop polls every 1ms.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const platform = @import("../platform.zig");
 const runtime = @import("../runtime.zig");
 const log = @import("../log.zig");
@@ -29,10 +31,10 @@ const c = if (build_options.use_fltk) @import("fltk_bridge") else struct {};
 
 var g_allocator: std.mem.Allocator = undefined;
 
-/// Set by the FLTK thread after the window is initialized and shown. The guest
-/// thread waits for this before the app runs, so no enqueue/awake can race
-/// window creation.
-var init_ready: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
+/// Eventfd the FLTK thread watches from Fl::wait, or -1 when there is none:
+/// macOS, before init, or a failed eventfd call (the loop then polls every
+/// 1ms). Written once by init, before the guest runs.
+var wake_fd: i32 = -1;
 
 // --- Command queue (worker → FLTK thread) ---
 
@@ -153,8 +155,14 @@ fn enqueue(cmd: Command) void {
     // NOTE: no Fl::awake() here — it crashes when called from the guest thread
     // (host TLS is corrupted there because compat mode leaves FS pointing at
     // the guest TEB, and Fl::awake -> fl_open_display -> Xlib reads TLS).
-    // The FLTK event loop polls every 1ms, so commands are picked up within
-    // a millisecond anyway.
+    // The raw syscall touches no TLS and no errno. Only the command that makes
+    // the queue non-empty needs it: drainQueue runs until the queue is empty.
+    if (comptime builtin.os.tag == .linux) {
+        if (wake_fd >= 0 and w == cmd_read.load(.acquire)) {
+            const one: u64 = 1;
+            _ = std.os.linux.write(wake_fd, std.mem.asBytes(&one), @sizeOf(u64));
+        }
+    }
 }
 
 fn drainQueue() void {
@@ -688,16 +696,11 @@ fn fltkEventLoop() void {
     // only pumps events and drains commands. It owns FLTK's lock from here on:
     // Fl::check() releases and retakes it around its poll.
     c.fltk_lock();
-    init_ready.store(true, .release);
 
     while (true) {
-        // Process FLTK events (non-blocking would spin CPU, so use a brief wait)
-        c.fltk_run_check();
-
+        // Blocks until an X event, an FLTK timeout, or a queued command.
+        c.fltk_wait(if (wake_fd >= 0) std.math.floatMax(f64) else 0.001);
         drainQueue();
-
-        // Brief sleep to avoid burning CPU (FLTK check() returns immediately)
-        platform.sleep(1 * std.time.ns_per_ms);
     }
 }
 
@@ -739,9 +742,17 @@ pub fn init(allocator: std.mem.Allocator) !void {
     c.fltk_show_window();
 
     if (comptime platform.is_macos) {
-        init_ready.store(true, .release);
         log.info("FLTK native GUI backend initialized (main-thread loop)", .{});
         return;
+    }
+
+    const linux = std.os.linux;
+    const fd = linux.eventfd(0, linux.EFD.CLOEXEC | linux.EFD.NONBLOCK);
+    if (linux.errno(fd) == .SUCCESS) {
+        wake_fd = @intCast(fd);
+        c.fltk_watch_wake_fd(wake_fd);
+    } else {
+        log.warn("fltk: eventfd failed ({t}); the event loop polls every 1ms instead", .{linux.errno(fd)});
     }
 
     // fltk_init took FLTK's lock on this thread, and its mutex is recursive, so
@@ -750,16 +761,6 @@ pub fn init(allocator: std.mem.Allocator) !void {
     c.fltk_unlock();
     const thread = try std.Thread.spawn(.{}, fltkEventLoop, .{});
     thread.detach();
-
-    // Wait until the window is up before the guest starts running, so the
-    // guest's first enqueue/Fl::awake() cannot race window creation (which
-    // crashed with a NULL deref in the X11 layer).
-    var spins: usize = 0;
-    while (!init_ready.load(.acquire)) {
-        platform.yield();
-        spins += 1;
-        if (spins > 10_000_000) break; // safety: don't hang forever
-    }
 
     log.info("FLTK native GUI backend initialized", .{});
 }
