@@ -1,6 +1,5 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
-const ansi = @import("../../ansi.zig");
 const hostToGuest = @import("../../x86/memory.zig").hostToGuest;
 const runtime = @import("../../runtime.zig");
 
@@ -58,7 +57,7 @@ pub fn FindResourceW(hModule: usize, lpName: usize, lpType: usize) callconv(w32c
 
 /// What `value` names: an id below 64K, else a string, where "#123" is the id
 /// 123 too.
-fn resourceKey(comptime Char: type, value: usize) ResourceKey {
+pub fn resourceKey(comptime Char: type, value: usize) ResourceKey {
     if (value <= 0xFFFF) return .{ .id = @intCast(value) };
     const name = if (Char == u8) trace.c_span(value) else trace.c_span_w(value);
     if (name.len > 1 and name.len <= 6 and name[0] == '#') {
@@ -128,24 +127,14 @@ pub fn FreeResource(hResData: usize) callconv(w32cc.WINAPI) i32 {
 
 test "a resource name is a number, text of either width, or a number as text" {
     const wide = std.unicode.utf8ToUtf16LeStringLiteral;
-    var buf: [16]u8 = undefined;
-    try std.testing.expectEqual(7, ResourceName.from(7, u16, &buf).id);
-    try std.testing.expectEqual(12, ResourceName.from(@intFromPtr("#12"), u8, &buf).id);
-    try std.testing.expectEqual(12, ResourceName.from(@intFromPtr(wide("#12")), u16, &buf).id);
-    try std.testing.expectEqualStrings("MAIN", ResourceName.from(@intFromPtr("MAIN"), u8, &buf).text);
-    try std.testing.expectEqualStrings("MAIN", ResourceName.from(@intFromPtr(wide("MAIN")), u16, &buf).text);
-    @import("error.zig").SetLastError(0);
-    try std.testing.expectEqual(0, FindResourceW(0x999, 1, 2));
-    try std.testing.expectEqual(ERROR_RESOURCE_NAME_NOT_FOUND, @import("error.zig").GetLastError());
-}
-
-test "FindResource keys: ids, #ids and names in both widths" {
-    const std = @import("std");
     try std.testing.expectEqual(7, resourceKey(u8, 7).id);
-    if (comptime @import("../../platform.zig").uses_guest_memory) return error.SkipZigTest;
-    const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+    try std.testing.expectEqual(7, resourceKey(u16, 7).id);
     try std.testing.expectEqual(123, resourceKey(u8, @intFromPtr("#123")).id);
     try std.testing.expectEqual(123, resourceKey(u16, @intFromPtr(wide("#123"))).id);
     try std.testing.expectEqualStrings("#1x", resourceKey(u8, @intFromPtr("#1x")).name);
-    try std.testing.expectEqualSlices(u16, wide("ICO"), resourceKey(u16, @intFromPtr(wide("ICO"))).wide_name);
+    try std.testing.expectEqualStrings("MAIN", resourceKey(u8, @intFromPtr("MAIN")).name);
+    try std.testing.expectEqualSlices(u16, wide("MAIN"), resourceKey(u16, @intFromPtr(wide("MAIN"))).wide_name);
+    @import("error.zig").SetLastError(0);
+    try std.testing.expectEqual(0, FindResourceW(0x999, 1, 2));
+    try std.testing.expectEqual(ERROR_RESOURCE_NAME_NOT_FOUND, @import("error.zig").GetLastError());
 }
