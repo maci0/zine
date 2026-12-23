@@ -221,7 +221,7 @@ function queueFrame(bytes) {
         framePaintQueued = false;
         const pending = framePending;
         framePending = null;
-        if (!pending || pending.length !== currentRenderWidth * currentRenderHeight * 4) return;
+        if (!pending || pending.data.length !== currentRenderWidth * currentRenderHeight * 4) return;
         // Host framebuffer is BGRA; ImageData is RGBA. Swap R/B in place
         // on the one frame being painted, so guest red draws red
         // (matching the FLTK path swap). A frame that replaces a queued

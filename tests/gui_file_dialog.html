@@ -524,6 +524,12 @@
             queued[0]();
             assert(frameImage === null || frameImage.width !== currentRenderWidth,
                 'The dropped frame must not be painted at the new size');
+            // The paint must reach the canvas, with guest BGRA drawn as RGBA.
+            queued.length = 0;
+            receive({type: 'set_resolution', width: 1, height: 1});
+            socket.onmessage({data: new Uint8Array([10, 20, 200, 255]).buffer});
+            queued.forEach(fn => fn());
+            assert([...ctx.getImageData(0, 0, 1, 1).data].join() === '200,20,10,255', 'The frame must be painted with red and blue swapped');
             window.requestAnimationFrame = realFrame;
         }
 
