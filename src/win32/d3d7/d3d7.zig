@@ -1062,9 +1062,6 @@ pub fn init() void {
     global_light.lpVtbl = &light_vtbl;
 }
 
-/// Implementation status: Partially implemented
-pub fn registerVtables(environment: anytype) void {}
-
 test "device7_Clear: target clear fills BGRA bytes and forces alpha" {
     const saved_buf = display_surface.buffer;
     const saved_w = renderer.global_width.load(.acquire);
