@@ -72,7 +72,7 @@ fn nextIniLine(content: []const u8, pos: *usize) ?IniLine {
     if (start >= content.len) return null;
     pos.* = if (std.mem.findScalarPos(u8, content, start, '\n')) |at| at + 1 else content.len;
     const raw = content[start..pos.*];
-    return .{ .start = start, .raw = raw, .text = std.mem.trim(u8, raw, "\r\n \t") };
+    return .{ .start = start, .raw = raw, .text = std.mem.trimStart(u8, std.mem.trimEnd(u8, raw, "\r\n \t"), " \t") };
 }
 
 /// INI lookup over raw bytes: `[section]` then `key=value`, both matched

@@ -53,6 +53,8 @@ pub const seeds = [_][]const u8{
     "",
     "\x00\x00\x00",
     "[main]\n\x00main\x00\x00empty key",
+    // A CR ends a line, so one that starts a key belongs to it.
+    "[main]\r\nname=old\r\n\x00main\x00\rame\x00crlf value",
 };
 
 /// Errors that mean the write side broke its stated contract.
