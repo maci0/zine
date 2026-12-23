@@ -329,7 +329,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetFullPathNameA", kernel32_path.GetFullPathNameA);
     try environment.addBuiltinExportComptime(m, "CreateDirectoryA", kernel32_path.CreateDirectoryA);
     try environment.addBuiltinExportComptime(m, "SetFileApisToOEM", kernel32_sysinfo.stub_SetFileApisToOEM);
-    try environment.addBuiltinExportComptime(m, "AreFileApisANSI", kernel32_console.stub_ret_true_1); // Returns TRUE
+    try environment.addBuiltinExportComptime(m, "AreFileApisANSI", kernel32_console.AreFileApisANSI);
     try environment.addBuiltinExportComptime(m, "LoadLibraryExA", kernel32_process.LoadLibraryExA);
     try environment.addBuiltinExportComptime(m, "GetDriveTypeA", kernel32_path.stub_GetDriveTypeA);
     try environment.addBuiltinExportComptime(m, "MoveFileA", kernel32_file.MoveFileA);
@@ -498,3 +498,18 @@ pub const stub_args7 = stub_common.stub_args(7);
 pub const stub_args8 = stub_common.stub_args(8);
 pub const stub_args9 = stub_common.stub_args(9);
 pub const stub_args10 = stub_common.stub_args(10);
+
+test "exports pop the bytes their Win32 prototypes push" {
+    var environment = env.Environment.init(std.testing.allocator);
+    defer environment.deinit();
+    const saved_env = state.global_env;
+    defer state.global_env = saved_env;
+    try register(&environment);
+    const m = environment.builtins.get("kernel32.dll").?;
+    const expected = [_]struct { []const u8, u32 }{
+        .{ "AreFileApisANSI", 0 },
+        .{ "GetStringTypeA", 20 },
+        .{ "GetStringTypeW", 16 },
+    };
+    for (expected) |e| try std.testing.expectEqual(e[1], m.exports.get(e[0]).?.param_bytes);
+}

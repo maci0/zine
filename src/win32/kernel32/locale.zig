@@ -515,7 +515,9 @@ pub fn GetStringTypeW(dwInfoType: u32, lpSrcStr: usize, cchSrc: i32, lpCharType:
 
 /// Retrieves character-type information for the characters in the specified ANSI source string.
 /// Implementation status: Partially implemented
-pub fn GetStringTypeA(dwInfoType: u32, lpSrcStr: usize, cchSrc: i32, lpCharType: usize) callconv(w32cc.WINAPI) i32 {
+pub fn GetStringTypeA(Locale: u32, dwInfoType: u32, lpSrcStr: usize, cchSrc: i32, lpCharType: usize) callconv(w32cc.WINAPI) i32 {
+    // The A string decodes through CP1252 whatever the locale (see LCMapStringA).
+    _ = Locale;
     if (trace.enable_tracing) trace.print("KERNEL32: GetStringTypeA(type={d}, src={x}, len={d})\n", .{ dwInfoType, lpSrcStr, cchSrc });
 
     if (lpCharType == 0 or lpSrcStr == 0) return 0;
@@ -1643,6 +1645,13 @@ test "WideCharToMultiByte CP_UTF8 encodes without splitting sequences" {
     const k = WideCharToMultiByte(65001, 0, @intFromPtr(&lone), -1, @intFromPtr(&dst2), dst2.len, null, null);
     try testing.expectEqual(@as(i32, 6), k);
     try testing.expectEqualSlices(u8, &.{ 'a', 0xEF, 0xBF, 0xBD, 'b', 0 }, dst2[0..6]);
+}
+
+test "GetStringTypeA takes the locale before the info type" {
+    var types: [2]u16 = undefined;
+    try testing.expectEqual(@as(i32, 1), GetStringTypeA(0x409, 1, @intFromPtr("a7"), 2, @intFromPtr(&types)));
+    try testing.expect(types[0] & C1_ALPHA != 0);
+    try testing.expect(types[1] & C1_DIGIT != 0);
 }
 
 test "GetStringType CT_CTYPE2 and CT_CTYPE3 classify from the CT_CTYPE1 tables" {
