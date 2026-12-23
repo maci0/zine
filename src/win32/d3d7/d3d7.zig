@@ -8,10 +8,10 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
 const renderer = @import("../../gui/renderer.zig");
-const kernel32 = @import("../kernel32.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const display_surface = @import("../display_surface.zig");
+const noop = @import("../com_noop.zig").noop;
 const rasterizer = @import("rasterizer.zig");
 const state = @import("state.zig");
 
@@ -30,7 +30,7 @@ const IDirect3D7Vtbl = extern struct {
     CreateDevice: *const fn (*IDirect3D7, usize, usize, *?*anyopaque) callconv(w32cc.WINAPI) i32, // 4
     CreateVertexBuffer: *const fn (*IDirect3D7, usize, *?*anyopaque, u32) callconv(w32cc.WINAPI) i32, // 5
     EnumZBufferFormats: *const fn (*IDirect3D7, usize, usize, usize) callconv(w32cc.WINAPI) i32, // 6
-    EvictManagedTextures: *const fn (*IDirect3D7) callconv(w32cc.WINAPI) i32, // 7
+    EvictManagedTextures: usize, // 7
 };
 
 // IDirect3D3 vtable: 12 methods (from Wine d3d.h)
@@ -58,7 +58,7 @@ const IDirect3D3Vtbl = extern struct {
     CreateDevice: *const fn (*IDirect3D7, usize, usize, *?*anyopaque, usize) callconv(w32cc.WINAPI) i32, // 8
     CreateVertexBuffer: *const fn (*IDirect3D7, usize, *?*anyopaque, u32) callconv(w32cc.WINAPI) i32, // 9
     EnumZBufferFormats: *const fn (*IDirect3D7, usize, usize, usize) callconv(w32cc.WINAPI) i32, // 10
-    EvictManagedTextures: *const fn (*IDirect3D7) callconv(w32cc.WINAPI) i32, // 11
+    EvictManagedTextures: usize, // 11
 };
 
 // ===== IDirect3DDevice3 =====
@@ -80,7 +80,7 @@ const IDirect3DDevice3Vtbl = extern struct {
     DeleteViewport: usize, // 6: 0x18
     NextViewport: usize, // 7: 0x1C
     EnumTextureFormats: usize, // 8: 0x20  EnumTextureFormats(callback, ctx)
-    BeginScene: *const fn (usize) callconv(w32cc.WINAPI) i32, // 9: 0x24
+    BeginScene: usize, // 9: 0x24
     EndScene: *const fn (usize) callconv(w32cc.WINAPI) i32, // 10: 0x28
     GetDirect3D: usize, // 11: 0x2C
     SetCurrentViewport: usize, // 12: 0x30
@@ -159,8 +159,8 @@ const IDirect3DDevice7Vtbl = extern struct {
     Release: usize, // 2: 0x08
     GetCaps: *const fn (*IDirect3DDevice7, usize) callconv(w32cc.WINAPI) i32, // 3: 0x0C
     EnumTextureFormats: *const fn (*IDirect3DDevice7, usize, usize) callconv(w32cc.WINAPI) i32, // 4: 0x10
-    BeginScene: *const fn (*IDirect3DDevice7) callconv(w32cc.WINAPI) i32, // 5: 0x14
-    EndScene: *const fn (*IDirect3DDevice7) callconv(w32cc.WINAPI) i32, // 6: 0x18
+    BeginScene: usize, // 5: 0x14
+    EndScene: *const fn (usize) callconv(w32cc.WINAPI) i32, // 6: 0x18
     GetDirect3D: usize, // 7
     SetRenderTarget: usize, // 8
     GetRenderTarget: usize, // 9
@@ -297,12 +297,36 @@ pub fn allocTexture() *IDirect3DTexture2 {
     return &texture_pool[MAX_TEXTURES - 1];
 }
 
-// Storage for viewport data — D3DVIEWPORT2 is 44 bytes
-var viewport2_data: [44]u8 = @as([44]u8, @splat(0));
-var viewport2_valid: bool = false;
-// D3DVIEWPORT (legacy) is 44 bytes too
-var viewport_data: [44]u8 = @as([44]u8, @splat(0));
-var viewport_valid: bool = false;
+/// A viewport struct the guest set: D3DVIEWPORT and D3DVIEWPORT2 are both 44
+/// bytes and share dwSize(0), dwX(4), dwY(8), dwWidth(12), dwHeight(16).
+const StoredViewport = struct {
+    data: [44]u8 = @splat(0),
+    valid: bool = false,
+
+    fn set(self: *StoredViewport, lpData: usize) void {
+        const fields = @as(*const [5]u32, @ptrFromInt(lpData));
+        const copy_len = @min(fields[0], 44); // the guest's dwSize
+        @memcpy(self.data[0..copy_len], @as([*]const u8, @ptrFromInt(lpData))[0..copy_len]);
+        self.valid = true;
+        if (copy_len >= 20) rasterizer.setViewportRect(fields[1], fields[2], fields[3], fields[4]);
+    }
+
+    /// The stored struct, or the display mode's size before any set.
+    fn get(self: *const StoredViewport, lpData: usize) void {
+        const dst = @as(*[44]u8, @ptrFromInt(lpData));
+        if (self.valid) {
+            dst.* = self.data;
+        } else {
+            @memset(dst, 0);
+            const fields = @as(*[5]u32, @ptrFromInt(lpData));
+            fields[0] = 44;
+            fields[3] = display_surface.width;
+            fields[4] = display_surface.height;
+        }
+    }
+};
+var stored_viewport2: StoredViewport = .{};
+var stored_viewport: StoredViewport = .{}; // legacy D3DVIEWPORT
 
 // ===== Pipeline State Storage =====
 
@@ -343,30 +367,13 @@ fn vp_SetBackgroundDepth(this: usize, lpDepth: usize) callconv(w32cc.WINAPI) i32
     return w32.D3D_OK;
 }
 
-fn vp_SetBackgroundDepth2(this: usize, lpDepth: usize) callconv(w32cc.WINAPI) i32 {
-    return vp_SetBackgroundDepth(this, lpDepth);
-}
-
 // ===== Viewport Implementations =====
 
 /// IDirect3DViewport3::SetViewport2(this, lpViewport2)
 fn vp_SetViewport2(this: usize, lpData: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
     if (lpData != 0) {
-        const src = @as(*const [44]u8, @ptrFromInt(lpData));
-        // Read dwSize (first DWORD) to determine copy length
-        const size = @as(*const u32, @ptrFromInt(lpData)).*;
-        const copy_len = @min(size, 44);
-        @memcpy(viewport2_data[0..copy_len], src[0..copy_len]);
-        viewport2_valid = true;
-        if (copy_len >= 20) {
-            rasterizer.setViewportRect(
-                @as(*const u32, @ptrFromInt(lpData + 4)).*,
-                @as(*const u32, @ptrFromInt(lpData + 8)).*,
-                @as(*const u32, @ptrFromInt(lpData + 12)).*,
-                @as(*const u32, @ptrFromInt(lpData + 16)).*,
-            );
-        }
+        stored_viewport2.set(lpData);
         if (trace.enable_tracing) {
             // D3DVIEWPORT2 layout: dwSize(0), dwX(4), dwY(8), dwWidth(12), dwHeight(16)
             const w = @as(*const u32, @ptrFromInt(lpData + 12)).*;
@@ -381,17 +388,7 @@ fn vp_SetViewport2(this: usize, lpData: usize) callconv(w32cc.WINAPI) i32 {
 fn vp_GetViewport2(this: usize, lpData: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
     if (lpData != 0) {
-        if (viewport2_valid) {
-            const dst = @as(*[44]u8, @ptrFromInt(lpData));
-            @memcpy(dst, &viewport2_data);
-        } else {
-            // Not set yet — fill with display mode defaults
-            const dst = @as(*[44]u8, @ptrFromInt(lpData));
-            @memset(dst, 0);
-            @as(*u32, @ptrFromInt(lpData + 0)).* = 44; // dwSize
-            @as(*u32, @ptrFromInt(lpData + 12)).* = display_surface.width; // dwWidth
-            @as(*u32, @ptrFromInt(lpData + 16)).* = display_surface.height; // dwHeight
-        }
+        stored_viewport2.get(lpData);
         if (trace.enable_tracing) {
             const w = @as(*const u32, @ptrFromInt(lpData + 12)).*;
             const h = @as(*const u32, @ptrFromInt(lpData + 16)).*;
@@ -405,19 +402,7 @@ fn vp_GetViewport2(this: usize, lpData: usize) callconv(w32cc.WINAPI) i32 {
 fn vp_SetViewport(this: usize, lpData: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
     if (lpData != 0) {
-        const src = @as(*const [44]u8, @ptrFromInt(lpData));
-        const size = @as(*const u32, @ptrFromInt(lpData)).*;
-        const copy_len = @min(size, 44);
-        @memcpy(viewport_data[0..copy_len], src[0..copy_len]);
-        viewport_valid = true;
-        if (copy_len >= 20) {
-            rasterizer.setViewportRect(
-                @as(*const u32, @ptrFromInt(lpData + 4)).*,
-                @as(*const u32, @ptrFromInt(lpData + 8)).*,
-                @as(*const u32, @ptrFromInt(lpData + 12)).*,
-                @as(*const u32, @ptrFromInt(lpData + 16)).*,
-            );
-        }
+        stored_viewport.set(lpData);
         if (trace.enable_tracing) trace.print("D3D7: SetViewport\n", .{});
     }
     return w32.D3D_OK;
@@ -427,23 +412,16 @@ fn vp_SetViewport(this: usize, lpData: usize) callconv(w32cc.WINAPI) i32 {
 fn vp_GetViewport(this: usize, lpData: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
     if (lpData != 0) {
-        if (viewport_valid) {
-            const dst = @as(*[44]u8, @ptrFromInt(lpData));
-            @memcpy(dst, &viewport_data);
-        } else {
-            // Not set yet — fill with display mode defaults
-            const dst = @as(*[44]u8, @ptrFromInt(lpData));
-            @memset(dst, 0);
-            @as(*u32, @ptrFromInt(lpData + 0)).* = 44; // dwSize
-            @as(*u32, @ptrFromInt(lpData + 12)).* = display_surface.width; // dwWidth
-            @as(*u32, @ptrFromInt(lpData + 16)).* = display_surface.height; // dwHeight
-        }
+        stored_viewport.get(lpData);
         if (trace.enable_tracing) trace.print("D3D7: GetViewport\n", .{});
     }
     return w32.D3D_OK;
 }
 
 // ===== IDirect3D7/D3D3 Implementations =====
+
+// IID_IDirect3DHALDevice = {84E63dE0-46AA-11CF-816F-0000C020156E}
+const hal_guid = [16]u8{ 0xE0, 0x3D, 0xE6, 0x84, 0xAA, 0x46, 0xCF, 0x11, 0x81, 0x6F, 0x00, 0x00, 0xC0, 0x20, 0x15, 0x6E };
 
 fn d3d7_QueryInterface(this: *IDirect3D7, riid: usize, ppvObj: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
     _ = riid;
@@ -492,86 +470,47 @@ fn d3d3_EnumDevices(this: *IDirect3D7, lpEnumDevicesCallback: usize, lpUserArg: 
     if (lpEnumDevicesCallback != 0) {
         const cb = @as(*const fn (usize, usize, usize, usize, usize, usize) callconv(w32cc.WINAPI) i32, @ptrFromInt(lpEnumDevicesCallback));
 
-        // IID_IDirect3DHALDevice = {84E63dE0-46AA-11CF-816F-0000C020156E}
-        const hal_guid = [16]u8{ 0xE0, 0x3D, 0xE6, 0x84, 0xAA, 0x46, 0xCF, 0x11, 0x81, 0x6F, 0x00, 0x00, 0xC0, 0x20, 0x15, 0x6E };
-
-        // D3DDEVICEDESC (old-style) = 252 bytes (0xFC)
+        // D3DDEVICEDESC (old-style) = 252 bytes (0xFC), as DWORDs.
         // IMPORTANT: D3DPRIMCAPS is 56 bytes (14 DWORDs), NOT 48!
         // Layout verified from Wine d3dcaps.h — see docs/DX_VTABLES.md
-        var hw_desc: [252]u8 = @as([252]u8, @splat(0));
-        var hel_desc: [252]u8 = @as([252]u8, @splat(0));
-
-        // ---------- hw_desc ----------
-        // 0x00: dwSize = 252
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x00)).* = 252;
-        // 0x04: dwFlags = all capability groups present (0x7FF)
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x04)).* = 0x7FF;
-        // 0x08: dcmColorModel = D3DCOLOR_RGB = 2 (NOT 1 which is MONO!)
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x08)).* = 2;
-        // 0x0C: dwDevCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x0C)).* = 0x00017FF1;
-        // 0x10: dtcTransformCaps.dwSize = 8
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x10)).* = 8;
-        // 0x14: dtcTransformCaps.dwCaps = D3DTRANSFORMCAPS_CLIP
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x14)).* = 1;
-        // 0x18: bClipping = TRUE
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x18)).* = 1;
-        // 0x1C-0x2B: dlcLightingCaps (16 bytes)
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x1C)).* = 16; // dwSize
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x20)).* = 0x1E; // dwCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x24)).* = 0; // dwLightingModel
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x28)).* = 8; // dwNumLights
-
-        // 0x2C-0x63: dpcLineCaps (D3DPRIMCAPS = 56 bytes)
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x2C)).* = 56; // dwSize
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x30)).* = 0x3FF; // dwMiscCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x34)).* = 0x1F01; // dwRasterCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x38)).* = 0xFF; // dwZCmpCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x3C)).* = 0x1FF; // dwSrcBlendCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x40)).* = 0x1FF; // dwDestBlendCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x44)).* = 0xFF; // dwAlphaCmpCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x48)).* = 0x1F; // dwShadeCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x4C)).* = 0x1FF; // dwTextureCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x50)).* = 0x7; // dwTextureFilterCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x54)).* = 0x7; // dwTextureBlendCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x58)).* = 0x7; // dwTextureAddressCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x5C)).* = 32; // dwStippleWidth
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x60)).* = 32; // dwStippleHeight
-
-        // 0x64-0x9B: dpcTriCaps (D3DPRIMCAPS = 56 bytes)
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x64)).* = 56; // dwSize
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x68)).* = 0x3FF; // dwMiscCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x6C)).* = 0x1F01; // dwRasterCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x70)).* = 0xFF; // dwZCmpCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x74)).* = 0x1FF; // dwSrcBlendCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x78)).* = 0x1FF; // dwDestBlendCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x7C)).* = 0xFF; // dwAlphaCmpCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x80)).* = 0x1F; // dwShadeCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x84)).* = 0x1FF; // dwTextureCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x88)).* = 0x7; // dwTextureFilterCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x8C)).* = 0x7; // dwTextureBlendCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x90)).* = 0x7; // dwTextureAddressCaps
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x94)).* = 32; // dwStippleWidth
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x98)).* = 32; // dwStippleHeight
-
-        // 0x9C: dwDeviceRenderBitDepth = DDBD_8|DDBD_16|DDBD_24|DDBD_32 = 0x0F00
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0x9C)).* = 0x0F00;
-        // 0xA0: dwDeviceZBufferBitDepth = DDBD_16|DDBD_24|DDBD_32 = 0x0E00
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0xA0)).* = 0x0E00;
-        // 0xA4: dwMaxBufferSize = 0
-        // 0xA8: dwMaxVertexCount = 65536
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0xA8)).* = 65536;
-        // 0xAC: dwMinTextureWidth = 1
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0xAC)).* = 1;
-        // 0xB0: dwMinTextureHeight = 1
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0xB0)).* = 1;
-        // 0xB4: dwMaxTextureWidth = 2048
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0xB4)).* = 2048;
-        // 0xB8: dwMaxTextureHeight = 2048
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hw_desc) + 0xB8)).* = 2048;
-
-        // ---------- hel_desc ----------
-        @as(*align(1) u32, @ptrFromInt(@intFromPtr(&hel_desc) + 0x00)).* = 252; // dwSize
+        const primitive_caps = [14]u32{
+            56, // dwSize
+            0x3FF, // dwMiscCaps
+            0x1F01, // dwRasterCaps
+            0xFF, // dwZCmpCaps
+            0x1FF, // dwSrcBlendCaps
+            0x1FF, // dwDestBlendCaps
+            0xFF, // dwAlphaCmpCaps
+            0x1F, // dwShadeCaps
+            0x1FF, // dwTextureCaps
+            0x7, // dwTextureFilterCaps
+            0x7, // dwTextureBlendCaps
+            0x7, // dwTextureAddressCaps
+            32, // dwStippleWidth
+            32, // dwStippleHeight
+        };
+        var hw_desc: [63]u32 = @splat(0);
+        hw_desc[0x00 / 4] = 252; // dwSize
+        hw_desc[0x04 / 4] = 0x7FF; // dwFlags = all capability groups present
+        hw_desc[0x08 / 4] = 2; // dcmColorModel = D3DCOLOR_RGB (NOT 1 which is MONO!)
+        hw_desc[0x0C / 4] = 0x00017FF1; // dwDevCaps
+        hw_desc[0x10 / 4] = 8; // dtcTransformCaps.dwSize
+        hw_desc[0x14 / 4] = 1; // dtcTransformCaps.dwCaps = D3DTRANSFORMCAPS_CLIP
+        hw_desc[0x18 / 4] = 1; // bClipping = TRUE
+        hw_desc[0x1C / 4] = 16; // dlcLightingCaps.dwSize
+        hw_desc[0x20 / 4] = 0x1E; // dlcLightingCaps.dwCaps
+        hw_desc[0x28 / 4] = 8; // dlcLightingCaps.dwNumLights
+        hw_desc[0x2C / 4 ..][0..14].* = primitive_caps; // dpcLineCaps
+        hw_desc[0x64 / 4 ..][0..14].* = primitive_caps; // dpcTriCaps
+        hw_desc[0x9C / 4] = 0x0F00; // dwDeviceRenderBitDepth = DDBD_8|DDBD_16|DDBD_24|DDBD_32
+        hw_desc[0xA0 / 4] = 0x0E00; // dwDeviceZBufferBitDepth = DDBD_16|DDBD_24|DDBD_32
+        hw_desc[0xA8 / 4] = 65536; // dwMaxVertexCount
+        hw_desc[0xAC / 4] = 1; // dwMinTextureWidth
+        hw_desc[0xB0 / 4] = 1; // dwMinTextureHeight
+        hw_desc[0xB4 / 4] = 2048; // dwMaxTextureWidth
+        hw_desc[0xB8 / 4] = 2048; // dwMaxTextureHeight
+        var hel_desc: [63]u32 = @splat(0);
+        hel_desc[0x00 / 4] = 252; // dwSize
 
         const device_desc_str = "Zine HAL Device\x00";
         const device_name_str = "HAL\x00";
@@ -633,11 +572,6 @@ fn d3d7_EnumZBufferFormats(this: *IDirect3D7, riidDevice: usize, lpEnumCallback:
     return w32.D3D_OK;
 }
 
-fn d3d7_EvictManagedTextures(this: *IDirect3D7) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    return w32.D3D_OK;
-}
-
 // ===== IDirect3D3 Specific Stubs =====
 
 fn d3d3_CreateLight(this: *IDirect3D7, ppLight: *?*anyopaque, pUnk: usize) callconv(w32cc.WINAPI) i32 {
@@ -668,7 +602,6 @@ fn d3d3_FindDevice(this: *IDirect3D7, pSearch: usize, pResult: usize) callconv(w
     _ = this;
     if (trace.enable_tracing) trace.print("D3D7: IDirect3D3::FindDevice(search=0x{x}, result=0x{x})\n", .{ pSearch, pResult });
     if (pResult != 0) {
-        const hal_guid = [16]u8{ 0xE0, 0x3D, 0xE6, 0x84, 0xAA, 0x46, 0xCF, 0x11, 0x81, 0x6F, 0x00, 0x00, 0xC0, 0x20, 0x15, 0x6E };
         const dest = @as([*]u8, @ptrFromInt(pResult + 4));
         @memcpy(dest[0..16], &hal_guid);
     }
@@ -690,13 +623,7 @@ fn texture2_GetHandle(this: *IDirect3DTexture2, hDevice: usize, lpHandle: *u32) 
 
 // ===== IDirect3DDevice3 Implementations =====
 
-fn device3_BeginScene(this: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    if (trace.enable_tracing) trace.print("D3D7: BeginScene\n", .{});
-    return w32.D3D_OK;
-}
-
-fn device3_EndScene(this: usize) callconv(w32cc.WINAPI) i32 {
+fn device_EndScene(this: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
     if (trace.enable_tracing) trace.print("D3D7: EndScene\n", .{});
     display_surface.pushFrame();
@@ -761,19 +688,6 @@ fn device7_EnumTextureFormats(this: *IDirect3DDevice7, lpd3dEnumPixelProc: usize
     return w32.D3D_OK;
 }
 
-fn device7_BeginScene(this: *IDirect3DDevice7) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    if (trace.enable_tracing) trace.print("D3D7: BeginScene\n", .{});
-    return w32.D3D_OK;
-}
-
-fn device7_EndScene(this: *IDirect3DDevice7) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    if (trace.enable_tracing) trace.print("D3D7: EndScene\n", .{});
-    display_surface.pushFrame();
-    return w32.D3D_OK;
-}
-
 /// Clear target+z-buffer over `rects` (null/empty count = whole surface),
 /// packed-color channel decode shared by device/viewport Clear. Rects are
 /// guest D3DRECTs {x1,y1,x2,y2} as i32, one per count; out-of-surface and
@@ -820,10 +734,8 @@ fn clearRects(dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32, dvZ: f32
         const cy1: i64 = @min(y1, @as(i64, vh));
         if (cx1 <= cx0 or cy1 <= cy0) continue;
         if (has_color and display_surface.buffer.len >= @as(usize, vw) * @as(usize, vh) * 4) {
-            // One BGRA word per pixel (ARGB dwColor -> B,G,R,255) over the
-            // clipped row span: same bytes as the old per-byte fill, one
-            // store per pixel.
-            const px: u32 = (dwColor & 0xFF) | (((dwColor >> 8) & 0xFF) << 8) | (((dwColor >> 16) & 0xFF) << 16) | 0xFF000000;
+            // One BGRA word per pixel: an ARGB color is that word.
+            const px: u32 = dwColor | 0xFF000000;
             var y: i64 = cy0;
             while (y < cy1) : (y += 1) {
                 const row_start = (@as(usize, @intCast(y)) * @as(usize, vw) + @as(usize, @intCast(cx0))) * 4;
@@ -864,134 +776,6 @@ fn vp_Clear2(this: usize, dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u
     if (trace.enable_tracing) trace.print("D3D7: Viewport3::Clear2(count={d}, flags=0x{x})\n", .{ dwCount, dwFlags });
     clearRects(dwCount, lpRects, dwFlags, dwColor, dvZ);
     return w32.D3D_OK;
-}
-
-// Traced N-ary no-ops for D3D Device3 method tracing
-fn tn1(comptime name: []const u8) *const fn (usize) callconv(w32cc.WINAPI) usize {
-    return &struct {
-        fn func(a: usize) callconv(w32cc.WINAPI) usize {
-            _ = a;
-            if (trace.enable_tracing) trace.print("D3D3Dev: " ++ name ++ "\n", .{});
-            return 0;
-        }
-    }.func;
-}
-fn tn2(comptime name: []const u8) *const fn (usize, usize) callconv(w32cc.WINAPI) usize {
-    return &struct {
-        fn func(a: usize, b: usize) callconv(w32cc.WINAPI) usize {
-            _ = a;
-            _ = b;
-            if (trace.enable_tracing) trace.print("D3D3Dev: " ++ name ++ "\n", .{});
-            return 0;
-        }
-    }.func;
-}
-fn tn3(comptime name: []const u8) *const fn (usize, usize, usize) callconv(w32cc.WINAPI) usize {
-    return &struct {
-        fn func(a: usize, b: usize, c: usize) callconv(w32cc.WINAPI) usize {
-            _ = a;
-            _ = b;
-            _ = c;
-            if (trace.enable_tracing) trace.print("D3D3Dev: " ++ name ++ "\n", .{});
-            return 0;
-        }
-    }.func;
-}
-fn tn4(comptime name: []const u8) *const fn (usize, usize, usize, usize) callconv(w32cc.WINAPI) usize {
-    return &struct {
-        fn func(a: usize, b: usize, c: usize, d: usize) callconv(w32cc.WINAPI) usize {
-            _ = a;
-            _ = b;
-            _ = c;
-            _ = d;
-            if (trace.enable_tracing) trace.print("D3D3Dev: " ++ name ++ "\n", .{});
-            return 0;
-        }
-    }.func;
-}
-fn tn6(comptime name: []const u8) *const fn (usize, usize, usize, usize, usize, usize) callconv(w32cc.WINAPI) usize {
-    return &struct {
-        fn func(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) callconv(w32cc.WINAPI) usize {
-            _ = a;
-            _ = b;
-            _ = c;
-            _ = d;
-            _ = e;
-            _ = f;
-            if (trace.enable_tracing) trace.print("D3D3Dev: " ++ name ++ "\n", .{});
-            return 0;
-        }
-    }.func;
-}
-fn tn8(comptime name: []const u8) *const fn (usize, usize, usize, usize, usize, usize, usize, usize) callconv(w32cc.WINAPI) usize {
-    return &struct {
-        fn func(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize) callconv(w32cc.WINAPI) usize {
-            _ = a;
-            _ = b;
-            _ = c;
-            _ = d;
-            _ = e;
-            _ = f;
-            _ = g;
-            _ = h;
-            if (trace.enable_tracing) trace.print("D3D3Dev: " ++ name ++ "\n", .{});
-            return 0;
-        }
-    }.func;
-}
-
-// Typed no-ops (stdcall)
-fn n1(a: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
-    return 0;
-}
-fn n2(a: usize, b: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
-    _ = b;
-    return 0;
-}
-fn n3(a: usize, b: usize, c: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
-    _ = b;
-    _ = c;
-    return 0;
-}
-fn n4(a: usize, b: usize, c: usize, d: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
-    _ = b;
-    _ = c;
-    _ = d;
-    return 0;
-}
-fn n6(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
-    _ = b;
-    _ = c;
-    _ = d;
-    _ = e;
-    _ = f;
-    return 0;
-}
-fn n7(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
-    _ = b;
-    _ = c;
-    _ = d;
-    _ = e;
-    _ = f;
-    _ = g;
-    return 0;
-}
-fn n8(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
-    _ = b;
-    _ = c;
-    _ = d;
-    _ = e;
-    _ = f;
-    _ = g;
-    _ = h;
-    return 0;
 }
 
 /// ===== Pipeline State Implementations =====
@@ -1084,12 +868,12 @@ fn impl_GetTextureStageState(this: usize, dwStage: usize, dwState: usize, lpdwVa
 pub fn init() void {
     const comPtr = @import("../../x86/thunks.zig").comPtr;
 
-    const N1 = comPtr(n1, "IDirect3DDevice7::noop1");
-    const N2 = comPtr(n2, "IDirect3DDevice7::noop2");
-    const N3 = comPtr(n3, "IDirect3DDevice7::noop3");
-    const N4 = comPtr(n4, "IDirect3DDevice7::noop4");
-    const N6 = comPtr(n6, "IDirect3DDevice7::noop6");
-    const N8 = comPtr(n8, "IDirect3DDevice7::noop8");
+    const N1 = noop(1, null);
+    const N2 = noop(2, null);
+    const N3 = noop(3, null);
+    const N4 = noop(4, null);
+    const N6 = noop(6, null);
+    const N8 = noop(8, null);
 
     d3d7_vtbl = .{
         .QueryInterface = d3d7_QueryInterface,
@@ -1099,7 +883,7 @@ pub fn init() void {
         .CreateDevice = d3d7_CreateDevice,
         .CreateVertexBuffer = d3d7_CreateVertexBuffer,
         .EnumZBufferFormats = d3d7_EnumZBufferFormats,
-        .EvictManagedTextures = d3d7_EvictManagedTextures,
+        .EvictManagedTextures = noop(1, null),
     };
 
     d3d3_vtbl = .{
@@ -1114,53 +898,53 @@ pub fn init() void {
         .CreateDevice = d3d3_CreateDevice,
         .CreateVertexBuffer = d3d7_CreateVertexBuffer,
         .EnumZBufferFormats = d3d7_EnumZBufferFormats,
-        .EvictManagedTextures = d3d7_EvictManagedTextures,
+        .EvictManagedTextures = noop(1, null),
     };
 
     // IDirect3DDevice3 vtable — 42 methods (traced stubs)
     device3_vtbl = .{
-        .QueryInterface = comPtr(tn3("QueryInterface").*, "IDirect3DDevice3::QueryInterface"), // 0
-        .AddRef = comPtr(tn1("AddRef").*, "IDirect3DDevice3::AddRef"), // 1
-        .Release = comPtr(tn1("Release").*, "IDirect3DDevice3::Release"), // 2
-        .GetCaps = comPtr(tn3("GetCaps").*, "IDirect3DDevice3::GetCaps"), // 3
-        .GetStats = comPtr(tn2("GetStats").*, "IDirect3DDevice3::GetStats"), // 4
-        .AddViewport = comPtr(tn2("AddViewport").*, "IDirect3DDevice3::AddViewport"), // 5
-        .DeleteViewport = comPtr(tn2("DeleteViewport").*, "IDirect3DDevice3::DeleteViewport"), // 6
-        .NextViewport = comPtr(tn4("NextViewport").*, "IDirect3DDevice3::NextViewport"), // 7
+        .QueryInterface = noop(3, "D3D3Dev: QueryInterface"), // 0
+        .AddRef = noop(1, "D3D3Dev: AddRef"), // 1
+        .Release = noop(1, "D3D3Dev: Release"), // 2
+        .GetCaps = noop(3, "D3D3Dev: GetCaps"), // 3
+        .GetStats = noop(2, "D3D3Dev: GetStats"), // 4
+        .AddViewport = noop(2, "D3D3Dev: AddViewport"), // 5
+        .DeleteViewport = noop(2, "D3D3Dev: DeleteViewport"), // 6
+        .NextViewport = noop(4, "D3D3Dev: NextViewport"), // 7
         .EnumTextureFormats = comPtr(device3_EnumTextureFormats, "IDirect3DDevice3::EnumTextureFormats"), // 8
-        .BeginScene = device3_BeginScene, // 9
-        .EndScene = device3_EndScene, // 10
-        .GetDirect3D = comPtr(tn2("GetDirect3D").*, "IDirect3DDevice3::GetDirect3D"), // 11
-        .SetCurrentViewport = comPtr(tn2("SetCurrentViewport").*, "IDirect3DDevice3::SetCurrentViewport"), // 12
-        .GetCurrentViewport = comPtr(tn2("GetCurrentViewport").*, "IDirect3DDevice3::GetCurrentViewport"), // 13
-        .SetRenderTarget = comPtr(tn3("SetRenderTarget").*, "IDirect3DDevice3::SetRenderTarget"), // 14
-        .GetRenderTarget = comPtr(tn2("GetRenderTarget").*, "IDirect3DDevice3::GetRenderTarget"), // 15
-        .Begin = comPtr(tn4("Begin").*, "IDirect3DDevice3::Begin"), // 16
-        .BeginIndexed = comPtr(tn6("BeginIndexed").*, "IDirect3DDevice3::BeginIndexed"), // 17
-        .Vertex = comPtr(tn2("Vertex").*, "IDirect3DDevice3::Vertex"), // 18
-        .Index = comPtr(tn2("Index").*, "IDirect3DDevice3::Index"), // 19
-        .End = comPtr(tn2("End").*, "IDirect3DDevice3::End"), // 20
+        .BeginScene = noop(1, "D3D7: BeginScene"), // 9
+        .EndScene = device_EndScene, // 10
+        .GetDirect3D = noop(2, "D3D3Dev: GetDirect3D"), // 11
+        .SetCurrentViewport = noop(2, "D3D3Dev: SetCurrentViewport"), // 12
+        .GetCurrentViewport = noop(2, "D3D3Dev: GetCurrentViewport"), // 13
+        .SetRenderTarget = noop(3, "D3D3Dev: SetRenderTarget"), // 14
+        .GetRenderTarget = noop(2, "D3D3Dev: GetRenderTarget"), // 15
+        .Begin = noop(4, "D3D3Dev: Begin"), // 16
+        .BeginIndexed = noop(6, "D3D3Dev: BeginIndexed"), // 17
+        .Vertex = noop(2, "D3D3Dev: Vertex"), // 18
+        .Index = noop(2, "D3D3Dev: Index"), // 19
+        .End = noop(2, "D3D3Dev: End"), // 20
         .GetRenderState = comPtr(impl_GetRenderState, "IDirect3DDevice3::GetRenderState"), // 21
         .SetRenderState = comPtr(impl_SetRenderState, "IDirect3DDevice3::SetRenderState"), // 22
-        .GetLightState = comPtr(tn3("GetLightState").*, "IDirect3DDevice3::GetLightState"), // 23
-        .SetLightState = comPtr(tn3("SetLightState").*, "IDirect3DDevice3::SetLightState"), // 24
+        .GetLightState = noop(3, "D3D3Dev: GetLightState"), // 23
+        .SetLightState = noop(3, "D3D3Dev: SetLightState"), // 24
         .SetTransform = comPtr(impl_SetTransform, "IDirect3DDevice3::SetTransform"), // 25
         .GetTransform = comPtr(impl_GetTransform, "IDirect3DDevice3::GetTransform"), // 26
         .MultiplyTransform = comPtr(impl_MultiplyTransform, "IDirect3DDevice3::MultiplyTransform"), // 27
         .DrawPrimitive = comPtr(rasterizer.impl_DrawPrimitive, "IDirect3DDevice3::DrawPrimitive"), // 28
         .DrawIndexedPrimitive = comPtr(rasterizer.impl_DrawIndexedPrimitive, "IDirect3DDevice3::DrawIndexedPrimitive"), // 29
-        .SetClipStatus = comPtr(tn2("SetClipStatus").*, "IDirect3DDevice3::SetClipStatus"), // 30
-        .GetClipStatus = comPtr(tn2("GetClipStatus").*, "IDirect3DDevice3::GetClipStatus"), // 31
-        .DrawPrimitiveStrided = comPtr(tn6("DrawPrimitiveStrided").*, "IDirect3DDevice3::DrawPrimitiveStrided"), // 32
-        .DrawIndexedPrimitiveStrided = comPtr(tn8("DrawIndexedPrimitiveStrided").*, "IDirect3DDevice3::DrawIndexedPrimitiveStrided"), // 33
-        .DrawPrimitiveVB = comPtr(tn6("DrawPrimitiveVB").*, "IDirect3DDevice3::DrawPrimitiveVB"), // 34
-        .DrawIndexedPrimitiveVB = comPtr(tn6("DrawIndexedPrimitiveVB").*, "IDirect3DDevice3::DrawIndexedPrimitiveVB"), // 35
-        .ComputeSphereVisibility = comPtr(tn6("ComputeSphereVisibility").*, "IDirect3DDevice3::ComputeSphereVisibility"), // 36
-        .GetTexture = comPtr(tn3("GetTexture").*, "IDirect3DDevice3::GetTexture"), // 37
+        .SetClipStatus = noop(2, "D3D3Dev: SetClipStatus"), // 30
+        .GetClipStatus = noop(2, "D3D3Dev: GetClipStatus"), // 31
+        .DrawPrimitiveStrided = noop(6, "D3D3Dev: DrawPrimitiveStrided"), // 32
+        .DrawIndexedPrimitiveStrided = noop(8, "D3D3Dev: DrawIndexedPrimitiveStrided"), // 33
+        .DrawPrimitiveVB = noop(6, "D3D3Dev: DrawPrimitiveVB"), // 34
+        .DrawIndexedPrimitiveVB = noop(6, "D3D3Dev: DrawIndexedPrimitiveVB"), // 35
+        .ComputeSphereVisibility = noop(6, "D3D3Dev: ComputeSphereVisibility"), // 36
+        .GetTexture = noop(3, "D3D3Dev: GetTexture"), // 37
         .SetTexture = comPtr(impl_SetTexture, "IDirect3DDevice3::SetTexture"), // 38
         .GetTextureStageState = comPtr(impl_GetTextureStageState, "IDirect3DDevice3::GetTextureStageState"), // 39
         .SetTextureStageState = comPtr(impl_SetTextureStageState, "IDirect3DDevice3::SetTextureStageState"), // 40
-        .ValidateDevice = comPtr(tn2("ValidateDevice").*, "IDirect3DDevice3::ValidateDevice"), // 41
+        .ValidateDevice = noop(2, "D3D3Dev: ValidateDevice"), // 41
     };
 
     // IDirect3DDevice7 vtable — 48 methods. SetViewport/GetViewport are
@@ -1172,8 +956,8 @@ pub fn init() void {
         .Release = N1,
         .GetCaps = device7_GetCaps,
         .EnumTextureFormats = device7_EnumTextureFormats,
-        .BeginScene = device7_BeginScene,
-        .EndScene = device7_EndScene,
+        .BeginScene = noop(1, "D3D7: BeginScene"),
+        .EndScene = device_EndScene,
         .GetDirect3D = N2,
         .SetRenderTarget = N3,
         .GetRenderTarget = N2,
@@ -1237,7 +1021,7 @@ pub fn init() void {
         .NextLight = N4, // 15
         .GetViewport2 = comPtr(vp_GetViewport2, "IDirect3DViewport3::GetViewport2"), // 16
         .SetViewport2 = comPtr(vp_SetViewport2, "IDirect3DViewport3::SetViewport2"), // 17
-        .SetBackgroundDepth2 = comPtr(vp_SetBackgroundDepth2, "IDirect3DViewport3::SetBackgroundDepth2"), // 18
+        .SetBackgroundDepth2 = comPtr(vp_SetBackgroundDepth, "IDirect3DViewport3::SetBackgroundDepth2"), // 18
         .GetBackgroundDepth2 = N3, // 19
         .Clear2 = comPtr(vp_Clear2, "IDirect3DViewport3::Clear2"), // 20: this, count, rects, flags, color, z, stencil
     };
