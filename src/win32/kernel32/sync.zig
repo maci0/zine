@@ -1142,8 +1142,6 @@ pub fn DuplicateHandle(
     _ = hSourceProcessHandle;
     _ = hTargetProcessHandle;
     _ = dwDesiredAccess;
-    _ = bInheritHandle;
-    _ = dwOptions;
     if (trace.enable_tracing) trace.print("KERNEL32: DuplicateHandle(src={x})\n", .{hSourceHandle});
     if (lpTargetHandle == 0) return 1;
 
@@ -1162,6 +1160,9 @@ pub fn DuplicateHandle(
             };
             if (trace.enable_tracing) trace.print("KERNEL32: DuplicateHandle fd {d} -> {d}\n", .{ src_fd, new_fd });
             @as(*u32, @ptrFromInt(lpTargetHandle)).* = @as(u32, @bitCast(new_fd));
+            const file = @import("file.zig");
+            file.setInheritable(@as(u32, @bitCast(new_fd)), bInheritHandle != 0);
+            if (dwOptions & 1 != 0) _ = file.CloseHandle(hSourceHandle); // DUPLICATE_CLOSE_SOURCE
             return 1;
         }
     }

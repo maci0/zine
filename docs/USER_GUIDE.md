@@ -149,7 +149,7 @@ color detection. Pass WASI variables through the runtime's environment options, 
 | `ZINE_WEB_PORT` | Native web UI port, 1-65535; default `1995` |
 | `ZINE_VIRTUAL_CLOCK_NS` | Nanoseconds since the Unix epoch that the first guest clock read returns; unset uses the host clock |
 | `ZINE_CLOCK_STEP_NS` | Nanoseconds the virtual clock advances per read, default `1000000`; requires `ZINE_VIRTUAL_CLOCK_NS` |
-| `ZINE_CWD` | Absolute POSIX path used as the guest working directory by the WASI builds, at most 1021 bytes; unset uses `.` |
+| `ZINE_CWD` | Absolute POSIX path used as the guest working directory, at most 1021 bytes; unset uses the current directory (`.` on WASI) |
 | `ZINE_SEED` | Unsigned integer seed (decimal or `0x`-prefixed) for guest-visible randomness (`UuidCreate`); unset keeps host secure randomness |
 | `NO_COLOR` | Any value disables native diagnostic colors; WASI never emits colors |
 
@@ -229,8 +229,8 @@ or inode, which change between runs.
 `ZINE_CWD` is how a WASI runtime tells the build where the guest should run,
 since WASI has no `realpath`. It must be an absolute POSIX path; a relative or
 empty value exits with status 2 instead of silently running the guest in `.`.
-Both builds validate it at startup, so a rejected value is reported by the
-native binary too, and only the WASI build reads the accepted one.
+The native build reads it too: a guest that starts a program in a directory
+names it with this variable, so `drive_c/` stays where the first one found it.
 
 ## Build options
 

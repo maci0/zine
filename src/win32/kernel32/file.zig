@@ -101,6 +101,40 @@ fn handleToFd(hFile: usize) i32 {
     return @bitCast(@as(u32, @truncate(hFile)));
 }
 
+/// Descriptors above this are never inherited.
+pub const max_inheritable = 1024;
+/// The descriptors whose handle is inheritable, one bit each. The host's
+/// close-on-exec flag stays set: a child gets them only when CreateProcess is
+/// told to inherit handles.
+var inheritable_fds: [max_inheritable / 32]std.atomic.Value(u32) = @splat(.init(0));
+
+pub fn setInheritable(handle: usize, inherit: bool) void {
+    if (handle >= max_inheritable) return;
+    const bit = @as(u32, 1) << @intCast(handle % 32);
+    const word = &inheritable_fds[handle / 32];
+    _ = if (inherit) word.fetchOr(bit, .monotonic) else word.fetchAnd(~bit, .monotonic);
+}
+
+/// bInheritHandle of the guest's optional SECURITY_ATTRIBUTES.
+pub fn wantsInheritance(attributes: usize) bool {
+    return attributes != 0 and @as(*align(1) const u32, @ptrFromInt(trace.addr(attributes + 8))).* != 0;
+}
+
+/// The open files a child inherits. The standard streams are not among them.
+pub fn inheritableFiles(out: *[max_inheritable]std.Io.File) []const std.Io.File {
+    var len: usize = 0;
+    for (&inheritable_fds, 0..) |*word, i| {
+        var bits = word.load(.monotonic);
+        while (bits != 0) : (bits &= bits - 1) {
+            const file = host_io.fileFromFd(@intCast(i * 32 + @ctz(bits)));
+            if (file.handle <= 2 or host_io.statFile(file) == null) continue;
+            out[len] = file;
+            len += 1;
+        }
+    }
+    return out[0..len];
+}
+
 /// Retrieves the size of the specified file.
 /// Implementation status: Partially implemented
 pub fn GetFileSize(hFile: usize, lpFileSizeHigh: usize) callconv(w32cc.WINAPI) u32 {
@@ -231,14 +265,19 @@ pub fn GetFileInformationByHandle(hFile: usize, file_info: *w32.BY_HANDLE_FILE_I
 /// Implementation status: Partially implemented (supports basic file creation and opening)
 pub fn CreateFileA(lpFileName_ptr: usize, dwDesiredAccess: u32, dwShareMode: u32, lpSecurityAttributes: usize, dwCreationDisposition: u32, dwFlagsAndAttributes: u32, hTemplateFile: usize) callconv(w32cc.WINAPI) usize {
     _ = dwShareMode;
-    _ = lpSecurityAttributes;
     _ = dwFlagsAndAttributes;
     _ = hTemplateFile;
     if (lpFileName_ptr == 0) return invalidName(w32.INVALID_HANDLE_VALUE);
-    return createFile(trace.c_span(lpFileName_ptr), dwDesiredAccess, dwCreationDisposition);
+    return createFile(trace.c_span(lpFileName_ptr), dwDesiredAccess, lpSecurityAttributes, dwCreationDisposition);
 }
 
-fn createFile(name: []const u8, dwDesiredAccess: u32, dwCreationDisposition: u32) usize {
+fn createFile(name: []const u8, dwDesiredAccess: u32, lpSecurityAttributes: usize, dwCreationDisposition: u32) usize {
+    const handle = openHandle(name, dwDesiredAccess, dwCreationDisposition);
+    setInheritable(handle, wantsInheritance(lpSecurityAttributes));
+    return handle;
+}
+
+fn openHandle(name: []const u8, dwDesiredAccess: u32, dwCreationDisposition: u32) usize {
     var fixed_path: [1024]u8 = undefined;
     // toHostPath (not win32ToPosix): resolves ".." inside the drive_c anchor
     // so a guest cannot escape the virtual drive via C:\..\..\ paths.
@@ -720,6 +759,7 @@ pub fn CloseHandle(hObject: usize) callconv(w32cc.WINAPI) i32 {
     const fd = @as(i32, @bitCast(@as(u32, @truncate(hObject))));
     if (fd <= 2) return 1;
 
+    setInheritable(hObject, false);
     const file = host_io.fileFromFd(fd);
     if (comptime builtin.target.os.tag == .linux) {
         // Raw close: surface a failed close (e.g. delayed writeback) as
@@ -796,26 +836,24 @@ pub fn ReadFile(hFile: usize, lpBuffer: [*]u8, nNumberOfBytesToRead: u32, lpNumb
     return 1;
 }
 
+/// The standard input, output and error handles.
+pub var std_handles: [3]std.atomic.Value(u32) = .{ .init(0), .init(1), .init(2) };
+
+/// The entry of STD_INPUT_HANDLE (-10), STD_OUTPUT_HANDLE (-11) or
+/// STD_ERROR_HANDLE (-12). An unknown selector has no device; aliasing it to
+/// stdin would let the guest use a stream it never asked for.
+fn stdHandle(nStdHandle: u32) ?*std.atomic.Value(u32) {
+    const slot = @as(u32, @bitCast(@as(i32, -10))) -% nStdHandle;
+    if (slot < std_handles.len) return &std_handles[slot];
+    kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
+    return null;
+}
+
 /// Retrieves a handle for the specified standard device (standard input, standard output, or standard error).
 /// Implementation status: Fully implemented
 pub fn GetStdHandle(nStdHandle: u32) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("KERNEL32: GetStdHandle({d})\n", .{nStdHandle});
-    const STD_INPUT_HANDLE: u32 = @bitCast(@as(i32, -10));
-    const STD_OUTPUT_HANDLE: u32 = @bitCast(@as(i32, -11));
-    const STD_ERROR_HANDLE: u32 = @bitCast(@as(i32, -12));
-    return switch (nStdHandle) {
-        STD_INPUT_HANDLE => 0,
-        STD_OUTPUT_HANDLE => 1,
-        STD_ERROR_HANDLE => 2,
-        else => blk: {
-            // An unknown selector has no device; aliasing it to stdin (0)
-            // would let the guest read/write a stream it never asked for.
-            // Windows returns INVALID_HANDLE_VALUE with
-            // ERROR_INVALID_PARAMETER.
-            kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
-            break :blk w32.INVALID_HANDLE_VALUE;
-        },
-    };
+    return if (stdHandle(nStdHandle)) |handle| handle.load(.monotonic) else w32.INVALID_HANDLE_VALUE;
 }
 
 test "GetStdHandle maps the three standard selectors and rejects others" {
@@ -1708,12 +1746,11 @@ pub fn WriteFile(hFile: usize, lpBuffer: [*]const u8, nNumberOfBytesToWrite: u32
 /// Implementation status: Partially implemented (delegates to CreateFileA)
 pub fn CreateFileW(lpFileName_ptr: usize, dwDesiredAccess: u32, dwShareMode: u32, lpSecurityAttributes: usize, dwCreationDisposition: u32, dwFlagsAndAttributes: u32, hTemplateFile: usize) callconv(w32cc.WINAPI) usize {
     _ = dwShareMode;
-    _ = lpSecurityAttributes;
     _ = dwFlagsAndAttributes;
     _ = hTemplateFile;
     if (lpFileName_ptr == 0) return invalidName(w32.INVALID_HANDLE_VALUE);
     var narrow_buf: [1024]u8 = undefined;
-    return createFile(ansi.narrowWide(trace.c_span_w(lpFileName_ptr), &narrow_buf), dwDesiredAccess, dwCreationDisposition);
+    return createFile(ansi.narrowWide(trace.c_span_w(lpFileName_ptr), &narrow_buf), dwDesiredAccess, lpSecurityAttributes, dwCreationDisposition);
 }
 
 /// Maps a view of a file mapping into the address space of a calling process.
@@ -2135,11 +2172,40 @@ fn copyFileHost(src_buf: []const u8, dst_buf: []const u8) i32 {
     return 1;
 }
 
-/// Sets the handle for the specified standard device.
-/// Implementation status: Stub
-pub fn stub_SetStdHandle(nStdHandle: u32, hHandle: usize) callconv(w32cc.WINAPI) i32 {
+/// Sets the handle for the specified standard device, which GetStdHandle then
+/// returns and a child process gets.
+/// Implementation status: Fully implemented
+pub fn SetStdHandle(nStdHandle: u32, hHandle: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: SetStdHandle({d}, {x})\n", .{ nStdHandle, hHandle });
+    const handle = stdHandle(nStdHandle) orelse return 0;
+    handle.store(@truncate(hHandle), .monotonic);
     return 1;
+}
+
+test "SetStdHandle replaces the handle GetStdHandle returns" {
+    const output: u32 = @bitCast(@as(i32, -11));
+    defer _ = SetStdHandle(output, 1);
+    try std.testing.expectEqual(1, SetStdHandle(output, 77));
+    try std.testing.expectEqual(77, GetStdHandle(output));
+    try std.testing.expectEqual(0, GetStdHandle(output + 1));
+    try std.testing.expectEqual(0, SetStdHandle(0, 77));
+}
+
+test "only open handles marked inheritable reach a child" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const attributes = [_]u32{ 12, 0, 1 };
+    var handles: [4]u32 = undefined;
+    const process = @import("process.zig");
+    try std.testing.expectEqual(1, process.CreatePipe(&handles[0], &handles[1], @intFromPtr(&attributes), 0));
+    try std.testing.expectEqual(1, process.CreatePipe(&handles[2], &handles[3], 0, 0));
+    // As in a parent that keeps its end of the pipe to itself.
+    try std.testing.expectEqual(1, process.SetHandleInformation(handles[0], 1, 0));
+    var buf: [max_inheritable]std.Io.File = undefined;
+    const files = inheritableFiles(&buf);
+    try std.testing.expectEqual(1, files.len);
+    try std.testing.expectEqual(@as(i32, @bitCast(handles[1])), files[0].handle);
+    for (handles) |handle| try std.testing.expectEqual(1, CloseHandle(handle));
+    try std.testing.expectEqual(0, inheritableFiles(&buf).len);
 }
 
 /// Sets the number of handles that a process can use.

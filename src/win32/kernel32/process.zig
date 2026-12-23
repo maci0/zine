@@ -12,6 +12,7 @@ const text_utils = @import("../../text_utils.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const ansi = @import("../../ansi.zig");
+const kernel32_file = @import("file.zig");
 const kernel32_error = @import("error.zig");
 const kernel32_path = @import("path.zig");
 const path_utils = @import("../../path_utils.zig");
@@ -1106,7 +1107,6 @@ fn putChildSettings(child_env: *std.process.Environ.Map) void {
     if (trace.enable_tracing) putChildSetting(child_env, "ZINE_TRACE", "");
     if (trace.enable_instructions) putChildSetting(child_env, "ZINE_TRACE_INSN", "");
     if (@import("../../profiler.zig").enabled.load(.acquire)) putChildSetting(child_env, "ZINE_PROFILE", "");
-    if (cfg.guest.cwd()) |cwd| putChildSetting(child_env, "ZINE_CWD", cwd);
     const web = cfg.web_server;
     if (!std.mem.eql(u8, web.host(), cfg.default_host) or web.port != cfg.default_port) {
         putChildSetting(child_env, "ZINE_WEB_HOST", web.host());
@@ -1122,6 +1122,47 @@ fn putChildSettings(child_env: *std.process.Environ.Map) void {
     }
 }
 
+/// Names the directory the child guest starts in: `directory`, or the current
+/// one of this guest. The child emulator itself starts in the host directory of
+/// this one, below which it finds the same drive_c. False when `directory` is
+/// not one.
+pub fn putChildDirectory(child_env: *std.process.Environ.Map, directory: ?[]const u8) bool {
+    var current: [path_utils.current_directory.len]u8 = undefined;
+    const win_dir = directory orelse current[0..path_utils.copyCurrentDirectory(&current)];
+    var host_buf: [1024]u8 = undefined;
+    var host_dir: []const u8 = host_buf[0..path_utils.toHostPath(win_dir, &host_buf)];
+    var resolved_buf: [1024]u8 = undefined;
+    if (directory != null) {
+        const dir = std.Io.Dir.cwd();
+        if (dir.openDir(runtime.io(), host_dir, .{}) catch blk: {
+            host_dir = path_utils.tryCaseInsensitiveResolve(host_dir, &resolved_buf) orelse return false;
+            break :blk dir.openDir(runtime.io(), host_dir, .{}) catch return false;
+        }) |opened| opened.close(runtime.io());
+    }
+    var root_buf: [1024]u8 = undefined;
+    const root = root_buf[0..host_io.getCwd(&root_buf)];
+    var absolute_buf: [2050]u8 = undefined;
+    const absolute = if (host_dir[0] == '/') host_dir else std.mem.print(&absolute_buf, "{s}/{s}", .{ root, host_dir }) catch "";
+    if (host_dir.len == 0 or absolute.len == 0 or absolute.len > @import("../../config.zig").max_guest_cwd_len) return directory == null;
+    putChildSetting(child_env, "ZINE_CWD", absolute);
+    return true;
+}
+
+const STARTF_USESTDHANDLES = 0x100;
+
+/// What standard stream `slot` of a child is when the guest gives `handle` for
+/// it: a handle is a host descriptor. NULL, which is this process's input, and
+/// one that is not open stand for none as an output. `copy` is for the caller
+/// to close.
+fn childStream(slot: usize, handle: u32, copy: *?i32) std.process.SpawnOptions.StdIo {
+    if (handle == slot) return .inherit;
+    if (handle == 0) return .ignore;
+    // The child moves its streams into place one by one, so one of them given
+    // for another has to be moved from a copy.
+    copy.* = platform.dup(@bitCast(handle)) catch return .ignore;
+    return .{ .file = host_io.fileFromFd(copy.*.?) };
+}
+
 /// Creates a new process and its primary thread.
 /// Implementation status: Partially implemented (spawns a new instance of zine with the target PE)
 pub fn CreateProcessA(
@@ -1133,19 +1174,19 @@ pub fn CreateProcessA(
     dwCreationFlags: u32,
     lpEnvironment: usize,
     lpCurrentDirectory: usize,
-    lpStartupInfo: usize,
+    lpStartupInfo: ?*align(1) const w32.STARTUPINFOA,
     lpProcessInformation: ?*align(1) w32.PROCESS_INFORMATION,
 ) callconv(w32cc.WINAPI) i32 {
     _ = lpProcessAttributes;
     _ = lpThreadAttributes;
-    _ = bInheritHandles;
-    _ = lpStartupInfo;
     return createProcess(
         if (lpApplicationName != 0) trace.c_span(lpApplicationName) else "",
         if (lpCommandLine != 0) trace.c_span(lpCommandLine) else "",
+        bInheritHandles != 0,
         dwCreationFlags,
         lpEnvironment,
         if (lpCurrentDirectory != 0) trace.c_span(lpCurrentDirectory) else null,
+        lpStartupInfo,
         lpProcessInformation,
     );
 }
@@ -1153,9 +1194,11 @@ pub fn CreateProcessA(
 fn createProcess(
     app_name: []const u8,
     cmd_line: []const u8,
+    inherit_handles: bool,
     dwCreationFlags: u32,
     lpEnvironment: usize,
     current_directory: ?[]const u8,
+    lpStartupInfo: ?*align(1) const w32.STARTUPINFOA,
     lpProcessInformation: ?*align(1) w32.PROCESS_INFORMATION,
 ) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: CreateProcessA(app='{s}', cmd='{s}')\n", .{ app_name, cmd_line });
@@ -1210,38 +1253,11 @@ fn createProcess(
     }
     const self_exe = self_exe_buf[0..self_exe_len];
 
-    // The child starts in lpCurrentDirectory, so its PE path must not depend
-    // on where that is. A directory on C: names a place below the drive_c the
-    // child finds from where it starts; moving there would lose the drive.
-    var child_cwd: std.process.Child.Cwd = .inherit;
-    defer if (child_cwd == .dir) child_cwd.dir.close(rt_io);
-    var pe_path: []const u8 = posix_buf[0..posix_len];
-    var absolute_buf: [2048]u8 = undefined;
-    if (current_directory) |dir| {
-        var dir_buf: [1024]u8 = undefined;
-        const host_dir = dir_buf[0..path_utils.toHostPath(dir, &dir_buf)];
-        const opened = std.Io.Dir.cwd().openDir(rt_io, if (host_dir.len == 0) "." else host_dir, .{}) catch |err| {
-            log.warn("CreateProcessA('{s}'): current directory '{s}' unusable: {t}", .{ target_path, dir, err });
-            kernel32_error.SetLastError(267); // ERROR_DIRECTORY
-            return 0;
-        };
-        if (path_utils.isInsideDriveC(host_dir)) {
-            opened.close(rt_io);
-            log.warn("CreateProcessA('{s}'): current directory '{s}' not applied to the child", .{ target_path, dir });
-        } else {
-            child_cwd = .{ .dir = opened };
-            if (pe_path[0] != '/') {
-                const len = host_io.getCwd(absolute_buf[0..1024]);
-                pe_path = std.mem.print(&absolute_buf, "{s}/{s}", .{ absolute_buf[0..len], pe_path }) catch pe_path;
-            }
-        }
-    }
-
     // Build argv: [zine, "--", <posix_path>] and the arguments of cmd_line
     var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer arena.deinit();
     var argv: std.ArrayList([]const u8) = .empty;
-    argv.appendSlice(arena.allocator(), &.{ self_exe, "--", pe_path }) catch return outOfMemory();
+    argv.appendSlice(arena.allocator(), &.{ self_exe, "--", posix_buf[0..posix_len] }) catch return outOfMemory();
     @import("../msvcrt/process.zig").appendCrtArgs(arena.allocator(), &argv, cmd.args) catch return outOfMemory();
 
     if (trace.enable_tracing) {
@@ -1252,22 +1268,7 @@ fn createProcess(
         trace.print("\n", .{});
     }
 
-    // Reclaim slots of children that already exited un-waited, then reserve
-    // a table slot BEFORE spawning: spawning a child we cannot track would
-    // leave it permanently unreaped (zombie) and unwaitable.
-    reapExitedChildren();
-    child_procs_mutex.lock();
-    const reserved_slot = reserveChildSlot() orelse {
-        child_procs_mutex.unlock();
-        log.warn("CreateProcessA('{s}'): child process table full ({d} live children)", .{ target_path, max_child_procs });
-        kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
-        return 0; // FALSE
-    };
-    child_procs_mutex.unlock();
-
-    // Spawn the child process. The slot stays reserved across this call, so
-    // a concurrent CreateProcessA cannot claim it and a reaper cannot see the
-    // half-published entry. The child is a fresh emulator: pass it a copy of
+    // The child is a fresh emulator: pass it a copy of
     // the host environment with the operator's `ZINE_*` settings removed, so
     // a guest that can read its own environment (GetEnvironmentVariable)
     // does not receive the operator's settings, and the child's log level is
@@ -1282,6 +1283,35 @@ fn createProcess(
         putEnvironmentBlock(u8, &child_env, @ptrFromInt(lpEnvironment));
     }
     putChildSettings(&child_env);
+    if (!putChildDirectory(&child_env, current_directory)) {
+        log.warn("CreateProcessA('{s}'): current directory '{s}' unusable", .{ target_path, current_directory.? });
+        kernel32_error.SetLastError(267); // ERROR_DIRECTORY
+        return 0;
+    }
+
+    var stream_copies: [3]?i32 = @splat(null);
+    defer for (stream_copies) |copy| if (copy) |fd| host_io.closeFile(host_io.fileFromFd(fd));
+    var streams: [3]std.process.SpawnOptions.StdIo = undefined;
+    const given: ?[3]u32 = if (lpStartupInfo) |si| if (si.dwFlags & STARTF_USESTDHANDLES != 0) .{ si.hStdInput, si.hStdOutput, si.hStdError } else null else null;
+    for (&streams, &stream_copies, 0..) |*stream, *copy, i| {
+        stream.* = childStream(i, if (given) |handles| handles[i] else kernel32_file.std_handles[i].load(.monotonic), copy);
+    }
+    var inherited: [kernel32_file.max_inheritable]std.Io.File = undefined;
+
+    // Reclaim slots of children that already exited un-waited, then reserve
+    // a table slot BEFORE spawning: spawning a child we cannot track would
+    // leave it permanently unreaped (zombie) and unwaitable. The slot stays
+    // reserved across the spawn, so a concurrent CreateProcessA cannot claim
+    // it and a reaper cannot see the half-published entry.
+    reapExitedChildren();
+    child_procs_mutex.lock();
+    const reserved_slot = reserveChildSlot() orelse {
+        child_procs_mutex.unlock();
+        log.warn("CreateProcessA('{s}'): child process table full ({d} live children)", .{ target_path, max_child_procs });
+        kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
+        return 0; // FALSE
+    };
+    child_procs_mutex.unlock();
     // `pgid = 0`: the child leads its own process group (setpgid(0, 0) in
     // the fork child, before exec), so TerminateProcess/reapAllChildren-
     // OnExit can kill(-pid) the whole tree instead of orphaning whatever
@@ -1289,7 +1319,15 @@ fn createProcess(
     // exec'd past setpgid, which cannot happen before the fork child
     // runs it; on non-Linux/WASM the option is ignored by the backend.
     const child_pgid: ?std.posix.pid_t = if (comptime platform.is_native and @import("builtin").target.os.tag == .linux) 0 else null;
-    const child = std.process.spawn(rt_io, .{ .argv = argv.items, .cwd = child_cwd, .environ_map = &child_env, .pgid = child_pgid }) catch |err| {
+    const child = std.process.spawn(rt_io, .{
+        .argv = argv.items,
+        .environ_map = &child_env,
+        .pgid = child_pgid,
+        .stdin = streams[0],
+        .stdout = streams[1],
+        .stderr = streams[2],
+        .inherit_files = if (inherit_handles) kernel32_file.inheritableFiles(&inherited) else &.{},
+    }) catch |err| {
         releaseChildSlot(reserved_slot);
         log.warn("CreateProcessA('{s}'): spawn failed: {t}", .{ target_path, err });
         kernel32_error.SetLastError(switch (err) {
@@ -1334,13 +1372,11 @@ pub fn CreateProcessW(
     dwCreationFlags: u32,
     lpEnvironment: usize,
     lpCurrentDirectory: usize,
-    lpStartupInfo: usize,
+    lpStartupInfo: ?*align(1) const w32.STARTUPINFOA,
     lpProcessInformation: ?*align(1) w32.PROCESS_INFORMATION,
 ) callconv(w32cc.WINAPI) i32 {
     _ = lpProcessAttributes;
     _ = lpThreadAttributes;
-    _ = bInheritHandles;
-    _ = lpStartupInfo;
     var narrow_app: [1024]u8 = undefined;
     // CreateProcess takes command lines up to 32767 characters.
     var narrow_cmd: [32768]u8 = undefined;
@@ -1348,9 +1384,11 @@ pub fn CreateProcessW(
     return createProcess(
         if (lpApplicationName != 0) ansi.narrowWide(trace.c_span_w(lpApplicationName), &narrow_app) else "",
         if (lpCommandLine != 0) ansi.narrowWide(trace.c_span_w(lpCommandLine), &narrow_cmd) else "",
+        bInheritHandles != 0,
         dwCreationFlags,
         lpEnvironment,
         if (lpCurrentDirectory != 0) ansi.narrowWide(trace.c_span_w(lpCurrentDirectory), &narrow_dir) else null,
+        lpStartupInfo,
         lpProcessInformation,
     );
 }
@@ -2075,11 +2113,10 @@ pub fn stub_OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: 
     return 0;
 }
 
-/// Implementation status: No-op fallback
-pub fn stub_SetHandleInformation(hObject: usize, dwMask: u32, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
-    _ = hObject;
-    _ = dwMask;
-    _ = dwFlags;
+/// Implementation status: Partially implemented (HANDLE_FLAG_INHERIT of files
+/// and pipes; others are accepted and ignored)
+pub fn SetHandleInformation(hObject: usize, dwMask: u32, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
+    if (dwMask & 1 != 0) kernel32_file.setInheritable(hObject, dwFlags & 1 != 0);
     return 1;
 }
 
@@ -2090,7 +2127,6 @@ fn missingParameter() i32 {
 
 /// Implementation status: Partially implemented
 pub fn CreatePipe(hReadPipe: ?*align(1) u32, hWritePipe: ?*align(1) u32, lpPipeAttributes: usize, nSize: u32) callconv(w32cc.WINAPI) i32 {
-    _ = lpPipeAttributes;
     _ = nSize;
     if (trace.enable_tracing) trace.print("KERNEL32: CreatePipe()\n", .{});
 
@@ -2113,6 +2149,7 @@ pub fn CreatePipe(hReadPipe: ?*align(1) u32, hWritePipe: ?*align(1) u32, lpPipeA
     };
     read.* = @bitCast(fds[0]);
     write.* = @bitCast(fds[1]);
+    for ([_]u32{ read.*, write.* }) |handle| kernel32_file.setInheritable(handle, kernel32_file.wantsInheritance(lpPipeAttributes));
     if (trace.enable_tracing) trace.print("KERNEL32: CreatePipe -> read={d}, write={d}\n", .{ fds[0], fds[1] });
     return 1; // TRUE
 }
@@ -3000,6 +3037,44 @@ test "the thread handle of a child suspends and resumes the process" {
         } else return error.TestUnexpectedResult;
         if (stopped) try std.testing.expectEqual(1, ResumeThread(thread));
     }
+}
+
+test "a child's streams are the handles it is given" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    var copy: ?i32 = null;
+    try std.testing.expectEqual(.inherit, childStream(1, 1, &copy));
+    try std.testing.expectEqual(.ignore, childStream(1, 0, &copy));
+    try std.testing.expectEqual(.ignore, childStream(1, 0xFFFFFFFF, &copy));
+    try std.testing.expectEqual(null, copy);
+    // Standard output given for the error stream too.
+    const stream = childStream(2, 1, &copy);
+    defer host_io.closeFile(stream.file);
+    try std.testing.expectEqual(copy.?, stream.file.handle);
+    try std.testing.expect(copy.? > 2);
+}
+
+test "a child starts in the directory it is given" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var child_env = std.process.Environ.Map.init(std.testing.allocator);
+    defer child_env.deinit();
+    var dir_buf: [1024]u8 = undefined;
+    const dir = dir_buf[0..try tmp.dir.realPath(io, &dir_buf)];
+    try std.testing.expect(putChildDirectory(&child_env, dir));
+    try std.testing.expectEqualStrings(dir, child_env.get("ZINE_CWD").?);
+    try std.testing.expect(!putChildDirectory(&child_env, "C:\\no such directory"));
+    // Without one, where this guest is, also below C:.
+    var saved: [path_utils.current_directory.len]u8 = undefined;
+    const saved_len = path_utils.copyCurrentDirectory(&saved);
+    defer path_utils.setCurrentDirectory(saved[0..saved_len]);
+    path_utils.setCurrentDirectory("C:\\sub");
+    try std.testing.expect(putChildDirectory(&child_env, null));
+    var root_buf: [1024]u8 = undefined;
+    const root = root_buf[0..host_io.getCwd(&root_buf)];
+    var want_buf: [1100]u8 = undefined;
+    try std.testing.expectEqualStrings(try std.mem.print(&want_buf, "{s}/drive_c/sub", .{root}), child_env.get("ZINE_CWD").?);
 }
 
 test "UnhandledExceptionFilter reads 32-bit exception pointers" {

@@ -232,7 +232,7 @@ if [[ "$expected_version" == zine\ * ]]; then
         done
         # The virtual guest clock is validated below, on every build.
     else
-        # ZINE_CWD is the WASI-only guest working directory. It is validated at
+        # ZINE_CWD is the guest working directory. It is validated at
         # startup like the other ZINE_* settings, so --version reports it.
         for cwd in '' relative/path 'dir/'; do
             status=0
