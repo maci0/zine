@@ -749,13 +749,10 @@ function closeDialog(suppressBackend = false) {
 // The Escape key and the titlebar close button dismiss the same dialog, so
 // they must reach the guest the same way the dialog's own buttons do.
 function dismissDialog() {
-    if (dialogCancel) {
-        const cancel = dialogCancel;
-        dialogCancel = null;
-        cancel();
-        return;
-    }
-    closeDialog();
+    // An answer that was not sent keeps the dialog up, so it also keeps the
+    // dialog's own cancel for the next try; hideDialog drops it.
+    if (dialogCancel) dialogCancel();
+    else closeDialog();
 }
 let isMinimized = false;
 let isMaximized = false;
