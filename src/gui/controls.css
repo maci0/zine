@@ -1,91 +1,13 @@
-/* Guest-control stylesheet: the Form Controls through ListBox sections
- * that used to ride the render-blocking win2k.css. Nothing on the first
+/* Guest-control stylesheet: the rules that only guest controls use, which
+ * used to ride the render-blocking win2k.css. Nothing on the first
  * paint (shell window, taskbar, desktop) uses these selectors; they
  * style controls the guest creates after connecting, so app.js appends
  * this sheet on the first custom_dialog / show_controls / add_control
  * message and waits for it before building them. The base
- * .win2k-button / .win2k-edit rules stay in win2k.css: message boxes
- * and common dialogs use them without ever creating a guest control.
+ * .win2k-button / .win2k-edit rules, the checkbox, radio and select faces
+ * and the disabled state stay in win2k.css: the volume popup, message
+ * boxes and common dialogs use them without ever creating a guest control.
  */
-
-/* ===================================================================
- * Form Controls (Checkbox, Radio, Select)
- * =================================================================== */
-
-input[type="checkbox"],
-input[type="radio"] {
-    -webkit-appearance: none;
-    appearance: none;
-    width: 13px;
-    height: 13px;
-    margin: 0 4px 0 0;
-    background-color: var(--sys-window);
-    border: 1px solid;
-    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
-    box-shadow: inset 1px 1px 0 var(--sys-dk-shadow), inset -1px -1px 0 var(--sys-light);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    vertical-align: middle;
-    /* WCAG 2.5.8: the visible box stays 13px like the era control, the
-       hit area grows to 24x24 the way the titlebar buttons do. Without
-       it a motor-impaired user must hit a 13px box to toggle (2.5.8). */
-    position: relative;
-    flex: none;
-}
-
-input[type="checkbox"]::before,
-input[type="radio"]::before {
-    content: '';
-    position: absolute;
-    top: -6px;
-    left: -6px;
-    right: -6px;
-    bottom: -6px;
-}
-
-input[type="radio"] {
-    border-radius: 50%;
-}
-
-/* The tick/dot lives on ::after so ::before stays the hit area above in
-   both states; reusing it for the mark would shrink the target back to
-   13px the moment the box is checked. */
-input[type="checkbox"]:checked::after,
-input[type="radio"]:checked::after {
-    content: "";
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-}
-
-input[type="checkbox"]:checked::after {
-    width: 7px;
-    height: 7px;
-    background-image: url('data:image/svg+xml;utf8,<svg width="7" height="7" viewBox="0 0 7 7" xmlns="http://www.w3.org/2000/svg"><path d="M2 3 L3 4 L6 1 L7 2 L3 6 L1 4 Z" fill="black"/></svg>');
-    background-position: center;
-    background-repeat: no-repeat;
-}
-
-input[type="radio"]:checked::after {
-    width: 5px;
-    height: 5px;
-    background-color: var(--sys-text);
-    border-radius: 50%;
-}
-
-/* The era arrow well. Without appearance:none the well cannot paint and the
-   native arrow plus the browser's rounded corner stay. */
-select.win2k-combo,
-select.win2k-edit {
-    -webkit-appearance: none;
-    appearance: none;
-    padding-right: 18px;
-    background-image: url('data:image/svg+xml;utf8,<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="16" height="16" fill="%23D4D0C8"/><rect x="0" y="0" width="15" height="15" fill="none" stroke="%23FFFFFF" stroke-width="1"/><rect x="0" y="0" width="16" height="16" fill="none" stroke="%23404040" stroke-width="1"/><path d="M4 6 L12 6 L8 11 Z" fill="black"/></svg>');
-    background-position: right 1px center;
-    background-repeat: no-repeat;
-}
 
 /* Guest combo boxes reuse the select face; without it the native arrow
    sat at the 20px classic height and the control fell under the 24px
@@ -100,72 +22,6 @@ select.win2k-combo {
     border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
     box-shadow: inset 1px 1px var(--sys-dk-shadow), inset -1px -1px var(--sys-light);
     border-radius: 0;
-}
-
-input[type="date"].win2k-edit:focus-visible,
-select.win2k-combo:focus-visible {
-    outline: 1px dotted var(--sys-text);
-    outline-offset: -2px;
-}
-
-/* ===================================================================
- * Taskbar Context Menu  (right-click on taskbar app button)
- * =================================================================== */
-
-.taskbar-context-menu {
-    display: none;
-    position: fixed;
-    background-color: var(--sys-menu);
-    border: 1px solid var(--sys-frame);
-    box-shadow: inset 1px 1px 0 var(--sys-hilight),
-                inset -1px -1px 0 var(--sys-shadow),
-                2px 2px 3px var(--sys-drop-shadow);
-    min-width: 160px;
-    z-index: 7000;
-    padding: 2px 0;
-}
-
-.taskbar-context-menu .popup-item {
-    padding: 2px 20px;
-    color: var(--sys-menu-text);
-}
-
-.taskbar-context-menu .popup-item:hover {
-    background-color: var(--sys-sel);
-    color: var(--sys-sel-text);
-}
-
-.taskbar-context-menu .popup-header {
-    padding: 2px 8px;
-    color: var(--sys-gray-text);
-    font-size: 10px;
-    font-weight: bold;
-}
-
-/* Start menu drops above the taskbar's left edge. It is host chrome
-   opening from the Start button that wears the mark, so it carries
-   the same 4px slab as the button and the status line; the taskbar
-   window's own context menu (guest chrome) has none. */
-#start-menu {
-    left: 3px;
-    bottom: 32px;
-    min-width: 180px;
-    border-left: 4px solid var(--zine-accent);
-}
-
-/* ===================================================================
- * Disabled States
- * =================================================================== */
-
-:disabled {
-    color: var(--sys-gray-text);
-    text-shadow: 1px 1px 0 var(--sys-hilight);
-}
-
-input[type="checkbox"]:disabled,
-input[type="radio"]:disabled,
-select.win2k-edit:disabled {
-    background-color: var(--sys-face);
 }
 
 /* ===================================================================
@@ -259,6 +115,14 @@ select.win2k-edit:disabled {
 .win2k-treeview-row.selected {
     background-color: var(--sys-sel);
     color: var(--sys-sel-text);
+}
+
+/* Rows and the spinbutton value keep a 24px target (WCAG 2.5.8). */
+.win2k-listbox-item, .win2k-listview-row, .win2k-treeview-row,
+.win2k-updown-val {
+    min-height: 24px;
+    display: flex;
+    align-items: center;
 }
 
 /* ===================================================================
@@ -360,6 +224,11 @@ select.win2k-edit:disabled {
     min-width: 24px;
 }
 
+.win2k-updown-val {
+    min-width: 24px;
+    flex: 1 1 auto;
+    justify-content: center;
+}
 
 /* ===================================================================
  * Trackbar / Slider  (msctls_trackbar32)
@@ -374,7 +243,8 @@ select.win2k-edit:disabled {
 }
 
 /* Guest trackbar: volume slider's track/thumb, so it reads as the era
-   control, not the browser's rounded stock one. */
+   control, not the browser's rounded stock one. Each engine drops a whole
+   rule that names the other's pseudo-element, so the two never share one. */
 .win2k-trackbar input[type="range"] {
     -webkit-appearance: none;
     appearance: none;
@@ -383,7 +253,14 @@ select.win2k-edit:disabled {
     min-height: 24px;
 }
 
-.win2k-trackbar input[type="range"]::-webkit-slider-runnable-track,
+.win2k-trackbar input[type="range"]::-webkit-slider-runnable-track {
+    height: 4px;
+    background-color: var(--sys-face);
+    border: 1px solid;
+    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+    box-shadow: inset 1px 1px 0 var(--sys-dk-shadow);
+}
+
 .win2k-trackbar input[type="range"]::-moz-range-track {
     height: 4px;
     background-color: var(--sys-face);
@@ -392,8 +269,10 @@ select.win2k-edit:disabled {
     box-shadow: inset 1px 1px 0 var(--sys-dk-shadow);
 }
 
-.win2k-trackbar input[type="range"]::-webkit-slider-thumb,
-.win2k-trackbar input[type="range"]::-moz-range-thumb {
+.win2k-trackbar input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    margin-top: -10px;
     /* Square like the volume slider's thumbs: WebKit rounds this
        pseudo by default, which read as a stock browser slider beside
        the era track. */
@@ -406,8 +285,12 @@ select.win2k-edit:disabled {
     box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
 }
 
-.win2k-trackbar input[type="range"]::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    appearance: none;
-    margin-top: -10px;
+.win2k-trackbar input[type="range"]::-moz-range-thumb {
+    border-radius: 0;
+    width: 11px;
+    height: 21px;
+    background-color: var(--sys-face);
+    border: 1px solid;
+    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
+    box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
 }
