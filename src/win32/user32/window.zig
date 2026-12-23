@@ -901,7 +901,7 @@ fn placeChild(hWnd: usize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) void {
     };
     if (proc == 0) return;
     var err: u32 = 0;
-    _ = user32.callWndProcSafe(proc, hWnd, w32.WM_SIZE, w32.SIZE_RESTORED, @as(i32, @bitCast(@as(u32, @bitCast(cy)) << 16 | @as(u32, @bitCast(cx)) & 0xFFFF)), &err);
+    _ = user32.callWndProcSafe(proc, hWnd, w32.WM_SIZE, w32.SIZE_RESTORED, @as(i32, @bitCast((@as(u32, @bitCast(cy)) << 16) | (@as(u32, @bitCast(cx)) & 0xFFFF))), &err);
 }
 
 pub fn stub_MoveWindow(hWnd: usize, X: i32, Y: i32, nWidth: i32, nHeight: i32, bRepaint: i32) callconv(w32cc.WINAPI) i32 {
