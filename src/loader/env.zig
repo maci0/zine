@@ -139,10 +139,12 @@ fn isTwoDwords(comptime T: type) bool {
 }
 
 /// The guest stack slots the parameters of `Fn` fill.
-fn argDwords(comptime Fn: type) u32 {
-    var count: u32 = 0;
-    for (@typeInfo(Fn).@"fn".param_types) |param| count += if (isTwoDwords(param.?)) 2 else 1;
-    return count;
+fn argDwords(comptime Fn: type) comptime_int {
+    comptime {
+        var count = 0;
+        for (@typeInfo(Fn).@"fn".param_types) |param| count += if (isTwoDwords(param.?)) 2 else 1;
+        return count;
+    }
 }
 
 /// Calls the stub `func` with arguments read from the guest stack and leaves
@@ -179,7 +181,7 @@ fn GuestCall(comptime func: anytype, comptime conv: Convention) type {
                     const value = pointer_slots[i];
                     cpu.memory.write32(args[slot], if (value == 0) 0 else toU32(@as(*anyopaque, @ptrFromInt(value)), cpu));
                 }
-                slot += if (isTwoDwords(param.?)) 2 else 1;
+                slot += comptime if (isTwoDwords(param.?)) 2 else 1;
             }
             const Result = @TypeOf(result);
             if (comptime Result == f64 or Result == f32) {
@@ -471,7 +473,7 @@ pub const Environment = struct {
         try builtin.exports.put(name, .{
             .name = name,
             .addr = @import("../x86/compat_abi.zig").nativeAddress(func),
-            .param_bytes = comptime argDwords(FnType(func)) * 4,
+            .param_bytes = argDwords(FnType(func)) * 4,
             .thunk_handler = handler,
             .conv = conv,
             .thiscall_entry = if (conv == .thiscall and comptime platform.is_x86) thiscallShim(func) else 0,
