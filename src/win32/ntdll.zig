@@ -33,6 +33,7 @@ pub fn register(environment: *env.Environment) !void {
 
     // CRT intrinsics
     try environment.addBuiltinExport(m, "_chkstk", @intFromPtr(stubs.stub_chkstk));
+    try environment.addBuiltinExport(m, "_alloca_probe", @intFromPtr(stubs.stub_chkstk));
     try environment.addBuiltinExportComptime(m, "_allmul", stubs.allmul);
     try environment.addBuiltinExportComptime(m, "_alldiv", stubs.alldiv);
 

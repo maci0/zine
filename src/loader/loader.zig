@@ -852,6 +852,12 @@ fn runGuestCode(
     try check(page, base);
 }
 
+/// Writes instruction bytes that end in a 32-bit immediate or address.
+fn op(code: *std.Io.Writer, bytes: []const u8, immediate: u32) void {
+    code.writeAll(bytes) catch unreachable;
+    code.writeInt(u32, immediate, .little) catch unreachable;
+}
+
 /// The address GetProcAddress returns for the builtin `name` of msvcrt.dll.
 fn testExport(env: *Environment, name: []const u8) u32 {
     const exp = env.builtins.get("msvcrt.dll").?.exports.get(name).?;
@@ -887,10 +893,6 @@ test "guest calls pass and return 64-bit integers and doubles" {
             op(&code, "\x89\x15", base + 3092);
             code.writeByte(0xC3) catch unreachable;
         }
-        fn op(code: *std.Io.Writer, bytes: []const u8, immediate: u32) void {
-            code.writeAll(bytes) catch unreachable;
-            code.writeInt(u32, immediate, .little) catch unreachable;
-        }
         fn check(page: []align(4096) u8, _: u32) !void {
             const doubles: *const [2]f64 = @ptrCast(page[3072..]);
             try testing.expectEqual([2]f64{ -4_999_999_990, 1 }, doubles.*);
@@ -901,5 +903,54 @@ test "guest calls pass and return 64-bit integers and doubles" {
     defer env.deinit();
     try env.addBuiltinExportComptime("MSVCRT.dll", "scale", Guest.scale);
     try env.addBuiltinExportComptime("MSVCRT.dll", "negate", Guest.negate);
+    try runGuestCode(&env, Guest.emit, Guest.check);
+}
+
+test "guest calls to register helpers change ESP and the x87 stack" {
+    if (comptime !platform.is_x86_64 or !platform.is_native) return error.SkipZigTest;
+    const Guest = struct {
+        fn emit(env: *Environment, page: []align(4096) u8, base: u32) void {
+            @as(*f64, @ptrCast(page[3136..])).* = 4294967297.75;
+            var code: std.Io.Writer = .fixed(page);
+            // fld1; fld [x]; _ftol; store EDX:EAX; fldz; _ftol; store EAX; fstp the 1
+            op(&code, "\xD9\xE8\xDD\x05", base + 3136);
+            op(&code, "\xB8", testExport(env, "_ftol"));
+            op(&code, "\xFF\xD0\xA3", base + 3072);
+            op(&code, "\x89\x15", base + 3076);
+            op(&code, "\xD9\xEE\xB8", testExport(env, "_ftol"));
+            op(&code, "\xFF\xD0\xA3", base + 3080);
+            op(&code, "\xDD\x1D", base + 3088);
+            // mov esi, esp; probe EAX bytes; sub esi, esp; store ESI; add esp, esi
+            for ([_][]const u8{ "_chkstk", "_alloca_probe" }, 0..) |name, i| {
+                op(&code, "\x89\xE6\xB8", 0x2345);
+                op(&code, "\xB9", testExport(env, name));
+                op(&code, "\xFF\xD1\x29\xE6\x89\x35", base + 3096 + @as(u32, @intCast(i)) * 4);
+                code.writeAll("\x01\xF4") catch unreachable;
+            }
+            // _setjmp3(env, 0); inc [count]; if it returned 0, longjmp(env, 0); store EAX
+            op(&code, "\x6A\x00\x68", base + 3200);
+            op(&code, "\xB8", testExport(env, "_setjmp3"));
+            op(&code, "\xFF\xD0\x83\xC4\x08\xFF\x05", base + 3104);
+            op(&code, "\x85\xC0\x75\x0E\x6A\x00\x68", base + 3200);
+            op(&code, "\xB8", testExport(env, "longjmp"));
+            op(&code, "\xFF\xD0\xA3", base + 3108);
+            code.writeByte(0xC3) catch unreachable;
+        }
+        fn check(page: []align(4096) u8, _: u32) !void {
+            const results: *const [10]u32 = @ptrCast(page[3072..]);
+            try testing.expectEqual([_]u32{ 1, 1, 0 }, results[0..3].*);
+            try testing.expectEqual(1, @as(*const f64, @ptrCast(page[3088..])).*);
+            try testing.expectEqual([_]u32{ 0x2345, 0x2345, 2, 1 }, results[6..10].*);
+        }
+    };
+    var env = Environment.init(testing.allocator);
+    defer env.deinit();
+    for ([_][]const u8{ "_ftol", "_chkstk", "_alloca_probe", "_setjmp3", "longjmp" }) |name| {
+        try env.addBuiltinExport("MSVCRT.dll", name, @intFromPtr(&struct {
+            fn stub() callconv(.c) u32 {
+                return 0;
+            }
+        }.stub));
+    }
     try runGuestCode(&env, Guest.emit, Guest.check);
 }

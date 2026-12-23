@@ -1,6 +1,6 @@
 # Win32 DLL API Coverage
 
-> **Interactive Explorer:** Search, filter, and inspect all 37 DLLs and 2,021 exported Win32 symbols in the Windows 2000-themed web explorer at [maci0.github.io/zine](https://maci0.github.io/zine/) ([`docs/index.html`](index.html)).
+> **Interactive Explorer:** Search, filter, and inspect all 37 DLLs and 2,022 exported Win32 symbols in the Windows 2000-themed web explorer at [maci0.github.io/zine](https://maci0.github.io/zine/) ([`docs/index.html`](index.html)).
 
 This document indexes the 37 embedded Win32 stub modules under `src/win32/` and their standalone x86-windows DLL counterparts under `src/dll/`. Each DLL row links to its per-DLL reference under `docs/dlls/`, listing every exported function and its implementation status.
 
@@ -15,7 +15,7 @@ Counts below are measured directly from `addBuiltinExport*` / `addBuiltinDataExp
 
 - **Embedded DLL modules:** 37 (36 on native Linux & macOS, 37 on WASM)
 - **Standalone DLL builds (`-Ddll=all`):** 36 (all except `mpr`)
-- **Total exported symbols:** 2021 (Full: 72, Partial: 1180, Stub / No-op: 755, Data: 14; includes 10 variadic `VA` and 9 `__thiscall` exports)
+- **Total exported symbols:** 2022 (Full: 72, Partial: 1181, Stub / No-op: 755, Data: 14; includes 10 variadic `VA` and 9 `__thiscall` exports)
 
 ## Per-DLL Coverage
 
@@ -37,7 +37,7 @@ Counts below are measured directly from `addBuiltinExport*` / `addBuiltinDataExp
 | [`shell32.dll`](dlls/shell32.md) | Shell | 38 | 0 | 0 | 0 | 0 | 6 | 32 | Yes | `ShellExecute`, `SHGetSpecialFolderPath`, drag-and-drop |
 | [`ole32.dll`](dlls/ole32.md) | OLE / COM | 31 | 0 | 0 | 0 | 0 | 3 | 28 | Yes | `CoInitialize`, `CoCreateInstance`, `CoTaskMem*`, structured storage |
 | [`mpr.dll`](dlls/mpr.md) | Networking | 25 | 0 | 0 | 0 | 0 | 0 | 25 | No | WNet stubs |
-| [`ntdll.dll`](dlls/ntdll.md) | Kernel | 24 | 0 | 0 | 0 | 2 | 11 | 11 | Yes | `NtQuerySystemInformation`, `Rtl*` helpers |
+| [`ntdll.dll`](dlls/ntdll.md) | Kernel | 25 | 0 | 0 | 0 | 2 | 12 | 11 | Yes | `NtQuerySystemInformation`, `Rtl*` helpers |
 | [`oleaut32.dll`](dlls/oleaut32.md) | OLE Automation | 22 | 0 | 0 | 0 | 7 | 9 | 6 | Yes | `SysAllocString`, `Variant*`, `SafeArray*` |
 | [`mspdb60.dll`](dlls/mspdb60.md) | MSVC PDB | 18 | 0 | 0 | 0 | 0 | 0 | 18 | Yes | WASM-only PDB stub for MSVC 6.0 |
 | [`comdlg32.dll`](dlls/comdlg32.md) | Common Dialogs | 17 | 0 | 0 | 0 | 0 | 14 | 3 | Yes | File open/save, font, color, print, find dialogs |
