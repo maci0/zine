@@ -368,7 +368,7 @@ pub const RegisterHelper = enum {
         switch (helper) {
             // A C cast: drops the fraction whatever the control word says.
             ._ftol => {
-                const value: u64 = @bitCast(fpu.ftolFromControlWord(0x0C00, cpu.fpu.pop()));
+                const value: u64 = @bitCast(fpu.toInt(i64, 0b11, cpu.fpu.pop()));
                 cpu.eax = @truncate(value);
                 cpu.edx = @truncate(value >> 32);
             },

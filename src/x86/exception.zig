@@ -49,9 +49,10 @@ pub fn raiseAt(cpu: *Cpu, eip: u32, code: u32) void {
     record.ExceptionCode = code;
     record.ExceptionAddress = eip;
     if (code == access_violation) {
-        // A general protection fault names no address.
+        // The unmapped address it ran into; a general protection fault names
+        // none.
         record.NumberParameters = 2;
-        record.ExceptionInformation[1] = 0xFFFFFFFF;
+        record.ExceptionInformation[1] = if (cpu.memory.readRangeInBounds(eip, 16)) 0xFFFFFFFF else eip;
     }
     // Without a TEB there is no chain to look at.
     if (cpu.fs_base == 0) return unhandled(cpu, code, eip);

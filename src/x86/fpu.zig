@@ -578,17 +578,6 @@ fn atan2(y: f80, x: f80) f80 {
     return near + (a * cos - b * sin) / (b * cos + a * sin);
 }
 
-/// Convert per an x87 control word's rounding-control field (bits 10-11):
-/// the guest's FLDCW setting governs FISTP and `_ftol` alike. Routing
-/// `_ftol` through the bare truncating conversion below dropped the RC:
-/// with RC=up a ST(0) of 1.9 read back 1 where the hardware stub's
-/// `fistpll` gives 2, and a 3.5 tie under the default RC=nearest-even
-/// read back 3 instead of 4. NaN/out-of-range still yield the integer
-/// indefinite (most-negative), never a clamp.
-pub fn ftolFromControlWord(control_word: u16, val: f80) i64 {
-    return toInt(i64, @truncate(control_word >> 10), val);
-}
-
 /// `val` rounded per `rc`; NaN and out-of-range values yield the integer
 /// indefinite (most-negative), as FIST does.
 pub fn toInt(comptime T: type, rc: u2, val: f80) T {
@@ -751,21 +740,29 @@ test "fpu: float-to-int truncates and returns integer indefinite" {
     try testing.expectEqual(@as(i64, 9223372036854774784), toInt(i64, 0b11, 9223372036854774784.0));
 }
 
-test "ftolFromControlWord honors the x87 rounding-control field" {
-    // RC=00 nearest-even (default 0x037F): 3.5 ties to 4, 2.5 ties to 2.
-    try testing.expectEqual(@as(i64, 4), ftolFromControlWord(0x037F, 3.5));
-    try testing.expectEqual(@as(i64, 2), ftolFromControlWord(0x037F, 2.5));
-    try testing.expectEqual(@as(i64, -2), ftolFromControlWord(0x037F, -2.5));
-    // RC=10 up (0x0B7F): 1.9 -> 2, -1.9 -> -1.
-    try testing.expectEqual(@as(i64, 2), ftolFromControlWord(0x0B7F, 1.9));
-    try testing.expectEqual(@as(i64, -1), ftolFromControlWord(0x0B7F, -1.9));
-    // RC=01 down (0x077F) and RC=11 toward zero (0x0F7F).
-    try testing.expectEqual(@as(i64, 1), ftolFromControlWord(0x077F, 1.9));
-    try testing.expectEqual(@as(i64, 1), ftolFromControlWord(0x0F7F, 1.9));
-    try testing.expectEqual(@as(i64, -1), ftolFromControlWord(0x0F7F, -1.9));
-    // NaN/out-of-range stay the integer indefinite under every RC.
-    try testing.expectEqual(std.math.minInt(i64), ftolFromControlWord(0x0B7F, std.math.nan(f64)));
-    try testing.expectEqual(std.math.minInt(i64), ftolFromControlWord(0x037F, 1e19));
+test "fpu: toInt rounds as the rounding control says" {
+    const nan = std.math.nan(f64);
+    const Case = struct { rc: u2, value: f80, want: i64 };
+    const min = std.math.minInt(i64);
+    for ([_]Case{
+        .{ .rc = 0b00, .value = 3.5, .want = 4 },
+        .{ .rc = 0b00, .value = 2.5, .want = 2 },
+        .{ .rc = 0b00, .value = -2.5, .want = -2 },
+        .{ .rc = 0b00, .value = 1.5, .want = 2 },
+        .{ .rc = 0b10, .value = 1.9, .want = 2 },
+        .{ .rc = 0b10, .value = 1.1, .want = 2 },
+        .{ .rc = 0b10, .value = -1.9, .want = -1 },
+        .{ .rc = 0b01, .value = 1.9, .want = 1 },
+        .{ .rc = 0b11, .value = 1.9, .want = 1 },
+        .{ .rc = 0b11, .value = -1.9, .want = -1 },
+        .{ .rc = 0b10, .value = nan, .want = min },
+        .{ .rc = 0b00, .value = 1e19, .want = min },
+    }) |case| {
+        errdefer std.debug.print("{any}\n", .{case});
+        try testing.expectEqual(case.want, toInt(i64, case.rc, case.value));
+        try testing.expectEqual(if (case.want == min) std.math.minInt(i32) else @as(i32, @intCast(case.want)), toInt(i32, case.rc, case.value));
+    }
+    try testing.expectEqual(@as(i16, std.math.minInt(i16)), toInt(i16, 0b00, 40000.0));
 }
 
 test "fpu: init resets state" {

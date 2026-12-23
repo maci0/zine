@@ -585,7 +585,7 @@ fn execConvertDqPs(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
         },
         .p66 => floatsToI32(f32, mxcsrRc(cpu), &fs), // CVTPS2DQ (round per MXCSR)
         .pF3 => floatsToI32(f32, 0b11, &fs), // CVTTPS2DQ (truncate)
-        .pF2 => return,
+        .pF2 => return exception.raise(cpu, insn, exception.illegal_instruction),
     };
 }
 
@@ -599,7 +599,7 @@ fn execConvertE6(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
             const ints: [4]i32 = @bitCast(@as(u128, src));
             break :blk @bitCast([2]f64{ @floatFromInt(ints[0]), @floatFromInt(ints[1]) });
         },
-        .none => return,
+        .none => return exception.raise(cpu, insn, exception.illegal_instruction),
     };
 }
 
@@ -764,20 +764,19 @@ fn shiftRegister(cpu: *Cpu, pfx: SsePrefix, dst: u3, count: u64, comptime elem: 
 }
 
 fn execGroupShift(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix, comptime elem: comptime_int) void {
-    if (!insn.has_modrm or insn.op0_kind != .reg) return;
-    const kind: ShiftKind = switch (insn.modrm_reg) {
+    const kind: ?ShiftKind = if (insn.op0_kind == .reg) switch (insn.modrm_reg) {
         2 => .srl,
-        4 => .sra,
+        4 => if (elem == 8) null else .sra,
         6 => .sll,
         3, 7 => if (elem == 8 and pfx == .p66) { // PSRLDQ, PSLLDQ
             const val = &cpu.xmm[insn.op0_reg];
             const bits = @as(u7, @min(insn.imm, 15)) * 8;
             val.* = if (insn.imm > 15) 0 else if (insn.modrm_reg == 3) val.* >> bits else val.* << bits;
             return;
-        } else return,
-        else => return,
-    };
-    shiftRegister(cpu, pfx, insn.op0_reg, insn.imm, elem, kind);
+        } else null,
+        else => null,
+    } else null;
+    shiftRegister(cpu, pfx, insn.op0_reg, insn.imm, elem, kind orelse return exception.raise(cpu, insn, exception.illegal_instruction));
 }
 
 fn shiftImpl(comptime total: comptime_int, comptime elem: comptime_int, data: [total]u8, count: u64, kind: ShiftKind) [total]u8 {
@@ -804,7 +803,7 @@ fn execAddsub(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
             for (&r, src, 0..) |*d, b, i| d.* = applyBinOp(form.Lane, mxcsrRc(cpu), d.*, b, if (i % 2 == 0) .sub else .add);
             cpu.xmm[insn.op0_reg] = @bitCast(r);
         },
-        .none, .pF3 => {},
+        .none, .pF3 => exception.raise(cpu, insn, exception.illegal_instruction),
     }
 }
 
