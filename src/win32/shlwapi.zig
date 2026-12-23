@@ -76,7 +76,12 @@ const separators = [_]u16{ '\\', '/' };
 
 /// A LocalAlloc copy of the string, which the caller passes to LocalFree.
 fn duplicate(comptime C: type, source: []const C) ?*anyopaque {
-    const memory = @import("kernel32/mem.zig").LocalAlloc(0, (source.len + 1) * @sizeOf(C)) orelse return null;
+    // The standalone DLL shares a heap with whichever kernel32 is loaded.
+    const LocalAlloc = if (@import("builtin").target.os.tag == .windows)
+        @extern(*const fn (u32, usize) callconv(w32cc.WINAPI) ?*anyopaque, .{ .name = "LocalAlloc", .library_name = "kernel32" })
+    else
+        @import("kernel32/mem.zig").LocalAlloc;
+    const memory = LocalAlloc(0, (source.len + 1) * @sizeOf(C)) orelse return null;
     const copy: [*]C = @ptrCast(@alignCast(memory));
     @memcpy(copy, source);
     copy[source.len] = 0;
