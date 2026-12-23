@@ -2,6 +2,7 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
 const state = @import("state.zig");
+const display_surface = @import("../display_surface.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const kernel32_error = @import("../kernel32/error.zig");
@@ -14,16 +15,22 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
 /// Implementation status: Partially implemented (returns fixed values for a 1024x768 32bpp display)
 pub fn GetDeviceCaps(_: usize, nIndex: i32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("GDI32: GetDeviceCaps({d})\n", .{nIndex});
+    const bpp: i32 = @intCast(display_surface.bpp);
+    const RASTERCAPS = 38;
+    const RC_BITBLT = 1;
+    const RC_PALETTE = 0x100;
     return switch (nIndex) {
         w32.TECHNOLOGY => 1, // DT_RASDISPLAY
         w32.HORZRES => 1024,
         w32.VERTRES => 768,
-        w32.BITSPIXEL => 32,
+        w32.BITSPIXEL => bpp,
         w32.PLANES => 1,
-        w32.NUMCOLORS => 256,
+        // -1 for a device that has more than 8 bits per pixel.
+        w32.NUMCOLORS => if (bpp == 8) 256 else -1,
+        RASTERCAPS => if (bpp == 8) RC_BITBLT | RC_PALETTE else RC_BITBLT,
         w32.LOGPIXELSX => 96,
         w32.LOGPIXELSY => 96,
-        w32.SIZEPALETTE => 256,
+        w32.SIZEPALETTE => if (bpp == 8) 256 else 0,
         w32.DESKTOPVERTRES => 768,
         w32.DESKTOPHORZRES => 1024,
         else => 1,
@@ -407,6 +414,17 @@ test "text queries follow their counts and limits" {
     var wide: [4]u16 = @splat('x');
     try testing.expectEqual(@as(i32, 3), GetTextFaceW(0, 3, @intFromPtr(&wide)));
     try testing.expectEqual([4]u16{ 'M', 'S', 0, 'x' }, wide);
+}
+
+test "GetDeviceCaps describes the color depth of the display mode" {
+    const saved = display_surface.bpp;
+    defer display_surface.bpp = saved;
+    for ([_]struct { u32, i32, i32 }{ .{ 8, 256, 0x100 }, .{ 16, -1, 0 }, .{ 32, -1, 0 } }) |case| {
+        display_surface.bpp = case[0];
+        try std.testing.expectEqual(@as(i32, @intCast(case[0])), GetDeviceCaps(0, w32.BITSPIXEL));
+        try std.testing.expectEqual(case[1], GetDeviceCaps(0, w32.NUMCOLORS));
+        try std.testing.expectEqual(case[2], GetDeviceCaps(0, 38) & 0x100); // RASTERCAPS, RC_PALETTE
+    }
 }
 
 test "SaveDC and RestoreDC keep the states of each DC apart" {
