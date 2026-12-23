@@ -337,14 +337,19 @@ function resumeAudio() {
 }
 document.addEventListener('click', resumeAudio);
 document.addEventListener('keydown', resumeAudio);
+// A hidden tab shows no clock, so its minute timer stops until it is shown.
+let clockTimer = null;
 function updateClock() {
+    clearTimeout(clockTimer);
+    if (document.hidden) return;
     const now = new Date();
     gid('taskbar-clock').textContent =
         now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const msToNextMinute = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
-    setTimeout(updateClock, msToNextMinute + 50);
+    clockTimer = setTimeout(updateClock, msToNextMinute + 50);
 }
 updateClock();
+document.addEventListener('visibilitychange', updateClock);
 // The titlebar is the only handle that moves a window, so a window dragged
 // past the edge of the page can be lost for good. Keep this much of it, and
 // the whole title bar, on screen.
