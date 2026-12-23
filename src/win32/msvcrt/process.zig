@@ -473,7 +473,7 @@ pub fn beginthreadex(
 /// `"` give n backslashes and a quote toggle; 2n+1 give n backslashes and a
 /// literal `"`. Inside quotes, `""` gives a literal `"` and ends the quoted span.
 /// Other backslashes are literal.
-fn appendCrtArgs(alloc: std.mem.Allocator, args: *std.ArrayList([]const u8), cmdline: []const u8) error{OutOfMemory}!void {
+pub fn appendCrtArgs(alloc: std.mem.Allocator, args: *std.ArrayList([]const u8), cmdline: []const u8) error{OutOfMemory}!void {
     var i: usize = 0;
     while (true) {
         while (i < cmdline.len and (cmdline[i] == ' ' or cmdline[i] == '\t')) i += 1;
