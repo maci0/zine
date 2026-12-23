@@ -970,12 +970,9 @@ fn sigsegvHandler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, ctx_ptr:
                 }
             }
         }
-        // Recovery exhausted — halt the thread but keep web server alive
-        if (trace.enable_tracing) trace.print("AppCompat: Invalid IP=0x{X} — halting main thread\n", .{ip});
-        while (true) {
-            const req = std.os.linux.timespec{ .sec = 1, .nsec = 0 };
-            _ = std.os.linux.nanosleep(&req, null);
-        }
+        // Recovery exhausted: the guest crashed, which ends its process.
+        log.fatal("Guest crashed: invalid instruction address 0x{X}, fault_addr=0x{X}", .{ ip, fault_addr });
+        exitProcess(1);
     }
 
     if (ip != 0 and !is_app_code and !is_guest_alloc and !is_native_dll and !is_zine_code and sig != std.posix.SIG.ILL) {
@@ -1399,4 +1396,26 @@ pub fn raiseStackLimit() void {
             };
         } else |_| {}
     }
+}
+
+test "a jump to an unmapped address ends the process" {
+    if (comptime !is_x86_64) return error.SkipZigTest;
+    const pid: linux.pid_t = @intCast(linux.fork());
+    if (pid == 0) {
+        _ = linux.close(2); // the crash message
+        installSegfaultHandler();
+        @as(*const fn () callconv(.c) void, @ptrFromInt(0xBAD000))();
+        exitProcess(2);
+    }
+    var status: i32 = 0;
+    for (0..1000) |_| {
+        if (linux.wait4(pid, &status, linux.W.NOHANG, null) == @as(usize, @intCast(pid))) break;
+        sleep(10 * std.time.ns_per_ms);
+    } else {
+        _ = linux.kill(pid, .KILL);
+        _ = linux.wait4(pid, &status, 0, null);
+        return error.TestUnexpectedResult;
+    }
+    try std.testing.expect(linux.W.IFEXITED(@bitCast(status)));
+    try std.testing.expectEqual(1, linux.W.EXITSTATUS(@bitCast(status)));
 }
