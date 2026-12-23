@@ -522,16 +522,7 @@ pub fn vfprintf(stream: ?*anyopaque, fmt: [*:0]const u8, ap: [*]const u32) callc
     const len = x86_vsnprintf(&buf, 4096, fmt, @intFromPtr(ap));
     if (trace.enable_tracing) trace.print("MSVCRT: vfprintf '{s}'\n", .{buf[0..len]});
 
-    // Detect stdout/stderr by comparing stream pointer to known FILE addresses
-    const iob_base = @intFromPtr(&io.msvcrt_iob);
-    const iob_end = iob_base + @sizeOf(@TypeOf(io.msvcrt_iob));
-    const stream_addr = if (stream) |s| @intFromPtr(s) else 0;
-    const out_file = if (stream_addr >= iob_base and stream_addr < iob_end)
-        host_io.fileFromFd(@intCast((stream_addr - iob_base) / @sizeOf(io.MSVCRT_FILE)))
-    else if (stream != null)
-        io.getFile(stream) orelse host_io.fileFromFd(1)
-    else
-        host_io.fileFromFd(1);
+    const out_file = io.getFile(stream) orelse host_io.fileFromFd(1);
     host_io.writeAllToFile(out_file, buf[0..len]) catch |err| {
         // Match fwrite: set the _IOERR indicator (and errno) so ferror()
         // agrees with the -1 return instead of reporting a clean stream

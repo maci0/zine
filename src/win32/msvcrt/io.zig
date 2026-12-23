@@ -235,6 +235,12 @@ fn recycleFileSlotPtr(ptr: usize) void {
     file_ptr_free_count += 1;
 }
 
+/// Host address of the `_iob` array the guest sees: its guest-heap copy once
+/// published, the host table before that.
+fn iobAddr() usize {
+    return if (iob_guest_addr != 0) trace.addr(iob_guest_addr) else @intFromPtr(&msvcrt_iob);
+}
+
 const ResolvedStream = struct {
     file: std.Io.File,
     buf_idx: usize,
@@ -245,7 +251,7 @@ const ResolvedStream = struct {
 fn getFileAndBufIndex(ptr: ?*anyopaque) ?ResolvedStream {
     const p = ptr orelse return null;
     const ptr_val = @intFromPtr(p);
-    const iob_start = if (iob_guest_addr != 0) trace.addr(iob_guest_addr) else @intFromPtr(&msvcrt_iob);
+    const iob_start = iobAddr();
     if (ptr_val >= iob_start and ptr_val < iob_start + @sizeOf(@TypeOf(msvcrt_iob))) {
         // _iob index is the descriptor: 0 stdin, 1 stdout, 2 stderr.
         const std_idx = (ptr_val - iob_start) / @sizeOf(MSVCRT_FILE);
@@ -855,7 +861,7 @@ pub fn fgetc(f: ?*anyopaque) callconv(.c) i32 {
 /// Gets a character from stdin.
 /// Implementation status: Partially implemented
 pub fn getchar() callconv(.c) i32 {
-    return fgetc(@ptrCast(&msvcrt_iob[0]));
+    return fgetc(@ptrFromInt(iobAddr()));
 }
 
 /// Writes a character to a stream.
@@ -1128,4 +1134,64 @@ test "_setmode records the mode, returns the previous, and rejects bad input" {
     try std.testing.expectEqual(@as(i32, -1), setmode(1, O_BINARY | 0x0001));
     try std.testing.expectEqual(@as(i32, 22), state.getErrno());
     try std.testing.expectEqual(@as(i32, O_TEXT), setmode(1, O_BINARY));
+}
+
+/// Points fd `fd` at `file` until `restore`.
+const RedirectedFd = struct {
+    fd: i32,
+    saved: i32,
+
+    fn init(fd: i32, file: std.Io.File) RedirectedFd {
+        const saved: i32 = @intCast(std.os.linux.dup(fd));
+        _ = std.os.linux.dup2(file.handle, fd);
+        return .{ .fd = fd, .saved = saved };
+    }
+
+    fn restore(self: RedirectedFd) void {
+        _ = std.os.linux.dup2(self.saved, self.fd);
+        _ = std.os.linux.close(self.saved);
+    }
+};
+
+test "standard streams resolve through the published _iob copy" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    const saved_addr = iob_guest_addr;
+    const saved_buf = stream_read_bufs[max_files];
+    defer {
+        iob_guest_addr = saved_addr;
+        stream_read_bufs[max_files] = saved_buf;
+    }
+    var copy = msvcrt_iob;
+    iob_guest_addr = @intFromPtr(&copy);
+    stream_read_bufs[max_files].clear();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile(std.testing.io, "std", .{ .read = true });
+    defer file.close(std.testing.io);
+
+    // vfprintf(stderr) must reach fd 2, not fall back to stdout.
+    const args = [_]u32{7};
+    {
+        const err_fd = RedirectedFd.init(2, file);
+        defer err_fd.restore();
+        try std.testing.expectEqual(@as(i32, 2), fmt_mod.vfprintf(@ptrCast(&copy[2]), "%d\n", &args));
+        const wide_format = std.unicode.utf8ToUtf16LeStringLiteral("\u{20ac}%d");
+        const wide_args = [_]u32{8};
+        try std.testing.expectEqual(@as(i32, 2), if (comptime platform_mod.is_x86)
+            fwprintf(@ptrCast(&copy[2]), @intFromPtr(wide_format), @as(u32, 8))
+        else
+            fwprintf(@ptrCast(&copy[2]), wide_format, @intFromPtr(&wide_args)));
+    }
+    var text: [8]u8 = undefined;
+    const n = try host_io.readPositional(file, &text, 0);
+    try std.testing.expectEqualStrings("7\n\x808", text[0..n]);
+
+    _ = std.os.linux.lseek(file.handle, 0, 0);
+    const in_fd = RedirectedFd.init(0, file);
+    defer in_fd.restore();
+    for ("7\n\x808") |c| try std.testing.expectEqual(@as(i32, c), getchar());
+    try std.testing.expectEqual(@as(i32, -1), getchar());
+    // The end-of-file indicator lands in the FILE the guest tests.
+    try std.testing.expect(feof(@ptrCast(&copy[0])) != 0);
 }
