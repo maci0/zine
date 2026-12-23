@@ -57,6 +57,20 @@ pub fn init() !void {
         .param_count = null,
         .handler = &exitHandler,
     });
+
+    // Everything callCompat32_4 needs is set up here, before a second guest
+    // thread exists.
+    return_thunk_id = thunks.registerThunk(.{
+        .name = "__compat_return",
+        .param_count = null,
+        .handler = &struct {
+            fn handler(cpu: *@import("cpu.zig").Cpu) void {
+                _ = cpu;
+            }
+        }.handler,
+    });
+    return_stub = allocThunk(return_thunk_id) orelse return error.OutOfMemory;
+    call_stacks = try platform.mmap(null, MAX_COMPAT_CALLS * CALL_STACK_SIZE, true, -1, 0, false, false);
 }
 
 fn exitHandler(cpu: *@import("cpu.zig").Cpu) void {
@@ -142,8 +156,8 @@ pub fn dispatchFromSignal(uctx: *@import("../platform/signal_context.zig").ucont
     // The 32-bit function returned via RET to our stub. EAX holds the result.
     if (return_thunk_id != 0 and thunk_id == return_thunk_id) {
         if (trace.enable_tracing) {
-            trace.print("compat: return thunk fired, depth={d} eax=0x{X}\n", .{
-                saved_depth, @as(usize, @bitCast(uctx.mcontext.gregs[REG.RAX])),
+            trace.print("compat: return thunk fired, slot={?d} eax=0x{X}\n", .{
+                callSlotOf(uctx), @as(usize, @bitCast(uctx.mcontext.gregs[REG.RAX])),
             });
         }
         returnFromCompat(uctx);
@@ -283,8 +297,11 @@ pub fn dispatchFromSignal(uctx: *@import("../platform/signal_context.zig").ucont
 
 // callCompat32: call a 32-bit function from 64-bit mode and return
 
-/// Saved state for returning from compat mode calls. Supports nesting
-/// (e.g. DllMain -> _initterm -> callCompat32 for each init function).
+/// Saved state for returning from one compat mode call. Calls nest (DllMain
+/// -> _initterm -> callCompat32 for each init function) and run on several
+/// guest threads at once, so each claims its own slot: a state entry and the
+/// stack of the same index. The return thunk finds the slot from ESP, since
+/// FS is the guest TEB there and no host thread-local can be read.
 /// The callee-saved registers are not held here: the asm block pushes and
 /// pops them on the stack, so only the two addresses it takes by name and the
 /// returned value live in the struct.
@@ -294,22 +311,41 @@ const SavedState = struct {
     result: u32,
 };
 
-const MAX_COMPAT_DEPTH = 8;
-var saved_stack: [MAX_COMPAT_DEPTH]SavedState = undefined;
-var saved_depth: u32 = 0;
+const MAX_COMPAT_CALLS = 32;
+const CALL_STACK_SIZE = 1024 * 1024;
+var saved_states: [MAX_COMPAT_CALLS]SavedState = undefined;
+var call_stacks: []align(4096) u8 = &.{};
+/// One bit per claimed slot.
+var slots_used: std.atomic.Value(u32) = .init(0);
 var return_thunk_id: u32 = 0;
+var return_stub: u32 = 0;
+
+fn claimCallSlot() ?u5 {
+    var used = slots_used.load(.monotonic);
+    while (used != std.math.maxInt(u32)) {
+        const slot: u5 = @intCast(@ctz(~used));
+        used = slots_used.cmpxchgWeak(used, used | (@as(u32, 1) << slot), .acquire, .monotonic) orelse return slot;
+    }
+    return null;
+}
+
+/// The slot whose stack holds the guest ESP, or null when it is on none.
+fn callSlotOf(uctx: *@import("../platform/signal_context.zig").ucontext_t) ?usize {
+    const REG = @import("../platform/signal_context.zig").REG;
+    const esp: u32 = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[REG.RSP])));
+    const offset = @as(usize, esp) -% @intFromPtr(call_stacks.ptr);
+    return if (offset < call_stacks.len) offset / CALL_STACK_SIZE else null;
+}
 
 /// Signal-level return handler. Called by dispatchFromSignal for the return thunk.
 /// Restores 64-bit mode by modifying the ucontext.
 fn returnFromCompat(uctx: *@import("../platform/signal_context.zig").ucontext_t) void {
     const REG = @import("../platform/signal_context.zig").REG;
-    if (saved_depth == 0) {
-        log.err("compat_thunks: return with empty saved stack", .{});
+    const slot = callSlotOf(uctx) orelse {
+        log.err("compat_thunks: return with ESP outside the compat call stacks", .{});
         std.process.exit(1);
-    }
-    // Don't decrement saved_depth here — callCompat32 does it after landing.
-    const depth = saved_depth - 1;
-    const s = &saved_stack[depth];
+    };
+    const s = &saved_states[slot];
     s.result = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[REG.RAX])));
     // Restore RSP to the point where callee-saved regs were pushed.
     // The landing label (s.rip) will pop them and continue in callCompat32.
@@ -337,70 +373,22 @@ pub noinline fn callCompat32_4(target: u32, arg0: u32, arg1: u32, arg2: u32, arg
         log.err("compat: no thunk pool, cannot call a 32-bit target", .{});
         return 0;
     }
-    // Allocate and cache the return stub (INT 0xFE) once so repeated compat
-    // callbacks do not leak 6-byte slots from the fixed thunk pool.
-    const RetStub = struct {
-        var addr: u32 = 0;
-    };
-    if (return_thunk_id == 0) {
-        return_thunk_id = thunks.registerThunk(.{
-            .name = "__compat_return",
-            .param_count = null,
-            .handler = &struct {
-                fn handler(cpu: *@import("cpu.zig").Cpu) void {
-                    _ = cpu;
-                }
-            }.handler,
-        });
-    }
-    if (RetStub.addr == 0) {
-        RetStub.addr = allocThunk(return_thunk_id) orelse {
-            log.err("compat: thunk pool exhausted, cannot allocate a return stub", .{});
-            return 0;
-        };
-    }
-    const ret_stub = RetStub.addr;
-
-    // Use a shared 1MB guest stack for all compat calls (avoid C1063 stack
-    // overflow errors from CRT stack checks). The stack is allocated once
-    // and never freed — reused across all callCompat32 invocations.
-    const S = struct {
-        var stack_mem: ?[]align(4096) u8 = null;
-    };
-    if (S.stack_mem == null) {
-        S.stack_mem = platform.mmap(null, 1024 * 1024, true, -1, 0, false, false) catch |err| {
-            log.err("compat: cannot map the {d}-byte compat call stack: {}", .{ 1024 * 1024, err });
-            return 0;
-        };
-    }
-    const call_stack_mem = S.stack_mem.?;
-    // Each nesting level uses a different region of the 1MB stack to avoid
-    // overwriting the outer call's stack frame. Each level gets 128KB.
-    const level_size: usize = 128 * 1024;
-    const level_offset = saved_depth * level_size;
-    if (level_offset + level_size > call_stack_mem.len) {
-        log.err("compat: 32-bit call nested {d} deep, past the {d}-byte compat call stack", .{ saved_depth, call_stack_mem.len });
+    const slot = claimCallSlot() orelse {
+        log.err("compat: more than {d} 32-bit calls at once", .{MAX_COMPAT_CALLS});
         return 0;
-    }
-    const esp: u32 = @intCast(@intFromPtr(call_stack_mem.ptr) + level_offset + level_size - 64);
+    };
+    const esp: u32 = @intCast(@intFromPtr(call_stacks.ptr) + (@as(usize, slot) + 1) * CALL_STACK_SIZE - 64);
 
     // Build stdcall frame: [ret_stub] [arg0] [arg1] [arg2] [arg3]
     const stack_ptr = @as([*]u32, @ptrFromInt(@as(usize, esp)));
-    stack_ptr[0] = ret_stub;
+    stack_ptr[0] = return_stub;
     stack_ptr[1] = arg0;
     stack_ptr[2] = arg1;
     stack_ptr[3] = arg2;
     stack_ptr[4] = arg3;
 
-    // Save state for nesting
-    if (saved_depth >= MAX_COMPAT_DEPTH) {
-        log.err("compat: 32-bit call nested past the limit of {d}", .{MAX_COMPAT_DEPTH});
-        return 0;
-    }
-    const depth = saved_depth;
-    const save_entry = &saved_stack[depth];
+    const save_entry = &saved_states[slot];
     save_entry.result = 0;
-    saved_depth += 1;
 
     // Use inline asm to: save callee-saved regs, do iretq into compat mode,
     // and provide a landing label for returnFromCompat to jump to.
@@ -448,7 +436,7 @@ pub noinline fn callCompat32_4(target: u32, arg0: u32, arg1: u32, arg2: u32, arg
 
     // returnFromCompat wrote the result and restored RSP/RIP to land here
     const result = save_entry.result;
-    saved_depth -= 1;
+    _ = slots_used.fetchAnd(~(@as(u32, 1) << slot), .release);
     return result;
 }
 
