@@ -86,10 +86,8 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
                 // lock drops below: callWndProcSafe runs guest code whose
                 // PostMessage/PeekMessage would re-take this non-reentrant
                 // spinlock and spin forever on the same thread.
-                if (user32.getGlobalWndproc()) |wndproc| {
-                    paint_infos = user32.snapshotAllWindowInfo();
-                    paint_proc = @intFromPtr(wndproc);
-                }
+                paint_proc = user32.getGlobalWndproc();
+                if (paint_proc != 0) paint_infos = user32.snapshotAllWindowInfo();
             }
             // Return WM_PAINT for the main form
             lpMsg.* = user32.makeMsg(user32.getGlobalHwnd(), w32.WM_PAINT, 0, 0);
@@ -386,9 +384,10 @@ fn sendMessage(comptime api: []const u8, hWnd: usize, Msg: u32, wParam: usize, l
 
     // Fall back to global WndProc only for the main window / dialog hwnd
     if (hWnd == user32.getGlobalHwnd() or hWnd == 0) {
-        if (user32.getGlobalWndproc()) |wndproc| {
+        const wndproc = user32.getGlobalWndproc();
+        if (wndproc != 0) {
             var err_flag: u32 = 0;
-            return user32.callWndProcSafe(@intFromPtr(wndproc), hWnd, Msg, wParam, lParam, &err_flag);
+            return user32.callWndProcSafe(wndproc, hWnd, Msg, wParam, lParam, &err_flag);
         }
     }
 

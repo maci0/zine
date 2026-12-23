@@ -168,8 +168,7 @@ fn trackedClassLong(hWnd: usize, nIndex: i32) ?u32 {
     return switch (nIndex) {
         GCL_WNDPROC => blk: {
             if (user32.getWndProc(hWnd)) |p| break :blk @truncate(p);
-            if (user32.getGlobalWndproc()) |proc| break :blk @truncate(@intFromPtr(proc));
-            break :blk 0;
+            break :blk @truncate(user32.getGlobalWndproc());
         },
         GCL_HBRBACKGROUND => user32.getWndclassBgBrush(),
         GCL_HMODULE => @truncate(@import("../kernel32/state.zig").main_module_handle),
@@ -198,7 +197,7 @@ pub fn SetClassLongA(hWnd: usize, nIndex: i32, dwNewLong: u32) callconv(w32cc.WI
             if (dwNewLong != 0) {
                 user32.setWndProc(hWnd, dwNewLong);
                 if (hWnd == user32.getGlobalHwnd() or hWnd == 0) {
-                    user32.setGlobalWndproc(@ptrFromInt(dwNewLong));
+                    user32.setGlobalWndproc(dwNewLong);
                 }
             }
         },
@@ -263,7 +262,7 @@ pub fn GetClassInfoA(hInstance: usize, lpClassName: usize, lpWndClass: usize) ca
         @memset(wc_ptr[0..40], 0);
 
         // Set lpfnWndProc at offset 8
-        const wndproc_val: usize = if (user32.getGlobalWndproc()) |proc| @intFromPtr(proc) else 0;
+        const wndproc_val: usize = user32.getGlobalWndproc();
         @as(*align(1) u32, @ptrFromInt(lpWndClass + 8)).* = @truncate(wndproc_val);
 
         // Set hInstance at offset 20

@@ -242,7 +242,7 @@ pub fn RegisterClassA(wc_ptr: ?*const w32.WNDCLASSA) callconv(w32cc.WINAPI) u16 
             return classAlreadyExists();
         }
         if (wc.lpfnWndProc != 0) {
-            user32.setGlobalWndproc(@as(*const fn (usize, u32, usize, isize) callconv(w32cc.WINAPI) isize, @ptrFromInt(wc.lpfnWndProc)));
+            user32.setGlobalWndproc(wc.lpfnWndProc);
         }
 
         // Store background brush for WM_ERASEBKGND
@@ -379,7 +379,8 @@ fn createWindowExInternal(
         user32.setGlobalHwnd(0x00000123);
 
         // Dispatch WM_NCCREATE (0x0081) and WM_CREATE (0x0001) to WndProc
-        if (user32.getGlobalWndproc()) |wndproc| {
+        const wndproc = user32.getGlobalWndproc();
+        if (wndproc != 0) {
             var cs: [12]u32 = std.mem.zeroes([12]u32);
             cs[1] = @truncate(state.main_module_handle); // hInstance
             cs[2] = @truncate(hMenu); // hMenu
@@ -390,7 +391,7 @@ fn createWindowExInternal(
             cs[8] = dwStyle; // style
             cs[11] = dwExStyle; // dwExStyle
             const lp: isize = @bitCast(@intFromPtr(&cs));
-            const proc = @intFromPtr(wndproc);
+            const proc = wndproc;
             var err_flag: u32 = 0;
             _ = user32.callWndProcSafe(proc, user32.getGlobalHwnd(), 0x0081, 0, lp, &err_flag); // WM_NCCREATE
             if (err_flag == 0) {
@@ -728,7 +729,7 @@ pub fn stub_GetWindowLongA(hWnd: usize, nIndex: i32) callconv(w32cc.WINAPI) i32 
 
     // Fallback for main window WndProc if not in info table
     if (nIndex == w32.GWL_WNDPROC and result == 0 and is_main) {
-        if (user32.getGlobalWndproc()) |wndproc| result = @bitCast(@as(u32, @truncate(@intFromPtr(wndproc))));
+        result = @bitCast(@as(u32, @truncate(user32.getGlobalWndproc())));
     }
 
     if (trace.enable_tracing) trace.print("USER32: GetWindowLongA(hwnd={x}, index={d}) -> {x}\n", .{ hWnd, nIndex, @as(u32, @bitCast(result)) });
@@ -775,7 +776,7 @@ pub fn stub_SetWindowLongA(hWnd: usize, nIndex: i32, dwNewLong: i32) callconv(w3
                         return_value = @bitCast(info.original_proc);
                     }
                     info.proc = new_proc;
-                    if (is_main) user32.setGlobalWndproc(@ptrFromInt(new_proc));
+                    if (is_main) user32.setGlobalWndproc(new_proc);
                 }
             }
         },
@@ -841,9 +842,10 @@ pub fn stub_ShowWindow(hWnd: usize, nCmdShow: i32) callconv(w32cc.WINAPI) i32 {
 pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("USER32: DestroyWindow(0x{X})\n", .{hWnd});
     // Send WM_DESTROY to WndProc so the app calls PostQuitMessage
-    if (user32.getGlobalWndproc()) |wndproc| {
+    const wndproc = user32.getGlobalWndproc();
+    if (wndproc != 0) {
         var err: u32 = 0;
-        _ = user32.callWndProcSafe(@intFromPtr(wndproc), hWnd, w32.WM_DESTROY, 0, 0, &err);
+        _ = user32.callWndProcSafe(wndproc, hWnd, w32.WM_DESTROY, 0, 0, &err);
     }
     // Release the per-window registry entries so create/destroy cycles don't
     // exhaust the fixed tables. Descendants first (deepest last is fine —
@@ -936,10 +938,11 @@ pub fn stub_UpdateWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     // In real Windows, UpdateWindow always sends WM_PAINT if the window has an
     // invalid region. After CreateWindow, the entire client area is invalid.
     // Always dispatch WM_PAINT to the WndProc.
-    if (user32.getGlobalWndproc()) |wndproc| {
+    const wndproc = user32.getGlobalWndproc();
+    if (wndproc != 0) {
         if (trace.enable_tracing) trace.print("USER32: UpdateWindow -> dispatching WM_PAINT to WndProc\n", .{});
         var err: u32 = 0;
-        _ = user32.callWndProcSafe(@intFromPtr(wndproc), hWnd, w32.WM_PAINT, 0, 0, &err);
+        _ = user32.callWndProcSafe(wndproc, hWnd, w32.WM_PAINT, 0, 0, &err);
     }
     user32.setNeedsPaint(false);
     return 1;
