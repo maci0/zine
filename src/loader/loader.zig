@@ -831,7 +831,8 @@ fn runGuestCode(
     for (signals, &saved) |sig, *act| std.posix.sigaction(sig, null, act);
     platform.installSegfaultHandler();
     defer for (signals, &saved) |sig, *act| std.posix.sigaction(sig, act, null);
-    if (compat_thunks.getPoolRange() == null) try compat_thunks.init();
+    // Always: another test may have reset the thunk table under the pool.
+    try compat_thunks.init();
 
     const page = try platform.mmap(null, 4096, true, -1, 0, false, false);
     defer platform.munmap(page);
@@ -844,7 +845,7 @@ fn runGuestCode(
     emit(env, page, base);
     var cpu = @import("../x86/cpu.zig").Cpu{ .memory = .{ .base = page, .base_addr = base, .native_linear = true } };
     page[2048] = 0xF4; // HLT
-    cpu.esp = base + 4096;
+    cpu.esp = base + 4096 - 256; // dispatch reads 16 dwords whatever the arity
     cpu.push32(base + 2048);
     cpu.eip = base;
     @import("../x86/execute.zig").run(&cpu);
