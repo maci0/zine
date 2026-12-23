@@ -306,7 +306,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "RegisterClipboardFormatW", class.RegisterClipboardFormatW);
     try environment.addBuiltinExportComptime(m, "RemoveMenu", menu.stub_DeleteMenu);
     try environment.addBuiltinExportComptime(m, "AppendMenuW", menu.AppendMenuW);
-    try environment.addBuiltinExportComptime(m, "TrackPopupMenuEx", stub_ret0_6);
+    try environment.addBuiltinExportComptime(m, "TrackPopupMenuEx", menu.TrackPopupMenuEx);
     try environment.addBuiltinExportComptime(m, "CountClipboardFormats", stub_ret0_0);
     try environment.addBuiltinExportComptime(m, "GetMessagePos", stub_ret0_0);
     try environment.addBuiltinExportComptime(m, "DrawIcon", stub_ret0_4);

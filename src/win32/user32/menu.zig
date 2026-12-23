@@ -4,6 +4,7 @@ const log = @import("../../log.zig");
 const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
 const user32 = @import("state.zig");
+const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const json_escape = @import("../../json_escape.zig");
 /// Guards the popup-menu table, item-state table, and handle counter in
@@ -171,10 +172,7 @@ pub fn AppendMenuW(hMenu: usize, uFlags: u32, uIDNewItem: usize, lpNewItem: usiz
 /// TrackPopupMenu: show the popup menu in the web/FLTK UI and block modally
 /// until the user picks an item (context_menu_select) or dismisses it.
 pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32, hWnd: usize, prcRect: usize) callconv(w32cc.WINAPI) i32 {
-    _ = uFlags;
-    _ = nReserved;
-    _ = hWnd;
-    _ = prcRect;
+    _ = .{ nReserved, prcRect };
     const renderer = @import("../../gui/renderer.zig");
     const platform = @import("../../platform.zig");
     if (!platform.is_native or renderer.active_backend == .none) return 0; // no UI to show — don't block
@@ -241,7 +239,15 @@ pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32,
     }
     const chosen = renderer.context_menu_result.load(.acquire);
     if (trace.enable_tracing) trace.print("USER32: TrackPopupMenu -> {d}\n", .{chosen});
-    return @intCast(chosen);
+    const TPM_NONOTIFY: u32 = 0x0080;
+    const TPM_RETURNCMD: u32 = 0x0100;
+    if ((uFlags & TPM_RETURNCMD) != 0) return @intCast(chosen);
+    if (chosen != 0 and (uFlags & TPM_NONOTIFY) == 0) user32.postMessageTo(hWnd, w32.WM_COMMAND, chosen, 0);
+    return 1;
+}
+
+pub fn TrackPopupMenuEx(hMenu: usize, uFlags: u32, x: i32, y: i32, hWnd: usize, lptpm: usize) callconv(w32cc.WINAPI) i32 {
+    return TrackPopupMenu(hMenu, uFlags, x, y, 0, hWnd, lptpm);
 }
 
 // Menu item state tracking: key = (hMenu, uId), value = MF_* flags
@@ -872,4 +878,44 @@ test "menu item info uses the documented 48-byte layout" {
     try std.testing.expectEqual(@as(u32, 0xCCCCCCCC), raw[8]);
     try std.testing.expectEqual(@as(u32, 0), raw[10]);
     try std.testing.expectEqual(@as(u8, 0), guest.text[0]);
+}
+
+test "TrackPopupMenu returns the command or posts it" {
+    const renderer = @import("../../gui/renderer.zig");
+    const Frontend = struct {
+        fn choose() void {
+            // TrackPopupMenu resets the flag before it shows the menu.
+            while (renderer.context_menu_chosen.load(.acquire)) std.atomic.spinLoopHint();
+            @import("../../runtime.zig").pauseOrAdvance(20 * std.time.ns_per_ms);
+            renderer.context_menu_result.store(941, .release);
+            renderer.context_menu_chosen.store(true, .release);
+        }
+    };
+    const saved_backend = renderer.active_backend;
+    defer renderer.active_backend = saved_backend;
+    renderer.active_backend = .browser_wasm; // Shows nothing and does not refuse.
+    defer releasePopupMenu(0x7776);
+    _ = stub_AppendMenuA(0x7776, 0, 941, @intFromPtr("Item"));
+    user32.pending_command_mutex.lock();
+    const saved_head = user32.pending_messages_head;
+    user32.pending_messages_head = user32.pending_messages_tail;
+    user32.pending_command_mutex.unlock();
+    defer {
+        user32.pending_command_mutex.lock();
+        user32.pending_messages_head = saved_head;
+        user32.pending_command_mutex.unlock();
+    }
+    for ([_]struct { u32, i32, bool }{
+        .{ 0x0100, 941, false }, // TPM_RETURNCMD
+        .{ 0x0080, 1, false }, // TPM_NONOTIFY
+        .{ 0, 1, true },
+    }) |case| {
+        renderer.context_menu_chosen.store(true, .release);
+        const frontend = try std.Thread.spawn(.{}, Frontend.choose, .{});
+        defer frontend.join();
+        try std.testing.expectEqual(case[1], TrackPopupMenu(0x7776, case[0], 0, 0, 0, 0x4321, 0));
+        try std.testing.expectEqual(case[2], user32.pending_messages_head != user32.pending_messages_tail);
+    }
+    const msg = user32.pending_messages[user32.pending_messages_tail];
+    try std.testing.expectEqual([3]u32{ 0x4321, w32.WM_COMMAND, 941 }, [3]u32{ msg.hwnd, msg.message, msg.wParam });
 }
