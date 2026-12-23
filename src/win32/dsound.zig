@@ -197,6 +197,13 @@ fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usiz
             return 0;
         }
 
+        // DSBSIZE_MIN and DSBSIZE_MAX. A shorter buffer than the guest asked
+        // for would be written past its end.
+        if (desc.dwBufferBytes < 4 or desc.dwBufferBytes > 0x0FFFFFFF) {
+            if (ppDSBuffer != 0) @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = 0;
+            return @bitCast(@as(u32, 0x80070057)); // DSERR_INVALIDPARAM
+        }
+
         // Secondary buffer: reuse a slot a released buffer freed, else take
         // the next one. Reusing keeps create/release cycles from exhausting
         // the pool. Claim the slot under `dsound_mutex` (two guest threads
@@ -218,7 +225,7 @@ fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usiz
         dsound_mutex.unlock();
         if (free_slot) |idx| {
             // Set buffer size
-            const buf_size = if (desc.dwBufferBytes > 0) @min(desc.dwBufferBytes, 262144) else 65536;
+            const buf_size = desc.dwBufferBytes;
             var data_ptr: ?[*]u8 = null;
             if (@import("kernel32/state.zig").global_env != null) {
                 const data = @import("com.zig").allocLockable(buf_size) orelse {
@@ -1014,4 +1021,28 @@ test "QueryInterface of a buffer clears the pointer and fails" {
     var object: u32 = 0x1234;
     try std.testing.expect(com.noInterface(0, 0, @intFromPtr(&object)) < 0);
     try std.testing.expectEqual(@as(u32, 0), object);
+}
+
+test "a sound buffer has the size the guest asked for, or none" {
+    var environment = env.Environment.init(std.testing.allocator);
+    defer environment.deinit();
+    const state = @import("kernel32/state.zig");
+    const saved_env = state.global_env;
+    state.global_env = &environment;
+    defer state.global_env = saved_env;
+    try register(&environment);
+    var desc = w32.DSBUFFERDESC{ .dwBufferBytes = 1_000_000 };
+    var buffer: u32 = 0;
+    try std.testing.expectEqual(@as(i32, 0), dsound_CreateSoundBuffer(0, @intFromPtr(&desc), @intFromPtr(&buffer), 0));
+    defer _ = dsbuffer_Release(@ptrFromInt(buffer));
+    var samples: u32 = 0;
+    var bytes: u32 = 0;
+    try std.testing.expectEqual(@as(i32, 0), dsbuffer_Lock(buffer, 0, 1_000_000, @intFromPtr(&samples), @intFromPtr(&bytes), 0, 0, 0));
+    try std.testing.expectEqual(@as(u32, 1_000_000), bytes);
+    for ([_]u32{ 0, 3, 0x10000000 }) |size| {
+        desc.dwBufferBytes = size;
+        var none: u32 = 1;
+        try std.testing.expectEqual(@as(i32, @bitCast(@as(u32, 0x80070057))), dsound_CreateSoundBuffer(0, @intFromPtr(&desc), @intFromPtr(&none), 0));
+        try std.testing.expectEqual(@as(u32, 0), none);
+    }
 }
