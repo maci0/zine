@@ -1499,9 +1499,10 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             'aria-label': nameOr('List'), style: absPos, "data-id": item.id});
     }
     // ComboBox. A bare select has no accessible name, so it borrows the caption
-    // of the Static drawn beside it, the same way an edit box does.
+    // of the Static drawn beside it, the same way an edit box does. Its height
+    // includes the closed list, except for CBS_SIMPLE, whose list stays open.
     if (cls === 'ComboBox') {
-        return select({class: 'win2k-combo', style: absPos, "data-id": item.id,
+        return select({class: 'win2k-combo', style: absPos + ((sty & 3) === 1 ? '' : ' height:24px;'), "data-id": item.id,
             'aria-label': nameOr('List')});
     }
     // SysHeader32. Each column is a named, focusable header (WCAG 1.3.1,
@@ -1581,7 +1582,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             'aria-label': label + ' ' + spinName, title: label,
             style: 'min-width:24px; min-height:24px; padding:0 4px; font-size:11px; line-height:1;',
             onclick: (e) => { e.stopPropagation(); stepSpin(delta); }}, glyph);
-        return div({"data-id": item.id, class: 'win2k-updown', style: absPos + ' display:flex; align-items:center; justify-content:center; gap:2px; ' + SUNKEN_BORDER + ' background:var(--sys-window);'},
+        return div({"data-id": item.id, class: 'win2k-updown', style: absPos + ` flex-direction:${pcx < pcy ? 'column' : 'row'};` + ' display:flex; align-items:center; justify-content:center; gap:2px; ' + SUNKEN_BORDER + ' background:var(--sys-window);'},
             stepBtn('\u25B2', 'Increase', 1), spinEl, stepBtn('\u25BC', 'Decrease', -1));
     }
     // SysDateTimePick32. A native date input replaces the inert
@@ -1681,6 +1682,13 @@ function updateControl(id, update) {
     queueControlsBuild(() => {
         const el = controlById(id);
         if (el) update(el);
+    });
+}
+/** `updateControl` for the status bar, which its messages do not name. */
+function updateStatusBar(update) {
+    queueControlsBuild(() => {
+        const sb = document.querySelector('.win2k-statusbar');
+        if (sb) update(sb);
     });
 }
 // Send the edit control's text to the guest once typing pauses.
@@ -2037,18 +2045,14 @@ function connect() {
                 } else if (msg.type === "enable_menu_item") {
                     setMenuItemState(msg.id, 'disabled', !msg.enabled, 0x0001, 0x0003);
                 } else if (msg.type === "set_statusbar_parts") {
-                    const sb = document.querySelector('.win2k-statusbar');
-                    if (sb) {
-                        sb.replaceChildren(...Array.from({ length: msg.count }, (_, i) =>
-                            div({class: 'win2k-statusbar-pane', 'data-pane-idx': i, ...(i < msg.count - 1 && {style: 'flex:none;'})})));
-                    }
+                    updateStatusBar((sb) => sb.replaceChildren(...Array.from({ length: msg.count }, (_, i) =>
+                        div({class: 'win2k-statusbar-pane', 'data-pane-idx': i}))));
                 } else if (msg.type === "set_statusbar_text") {
                     // Fallback: with no pane of that number, the first pane or the bar itself.
-                    const sb = document.querySelector('.win2k-statusbar');
-                    if (sb) {
+                    updateStatusBar((sb) => {
                         const pane = sb.querySelector(`[data-pane-idx="${msg.part}"]`);
                         setGuestText(pane || sb.querySelector('.win2k-statusbar-pane') || sb, msg.text);
-                    }
+                    });
                 } else if (msg.type === "set_clipboard") {
                     // Backend → browser clipboard
                     if (navigator.clipboard && navigator.clipboard.writeText) {

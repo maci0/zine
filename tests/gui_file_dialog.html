@@ -172,6 +172,8 @@
             block47();
             await settleControls();
             block48();
+            await settleControls();
+            block49();
             document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name, nested menu keyboard, hover expanded, disabled row inert, accelerator-marker drop, queued fills, canvas label halves, desktop icon selected state, message box default, up-down steps, trackbar range, offline retry, control window text, control captions, deferred stylesheets, trackbar face, forced colors, error descriptions';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
@@ -1766,6 +1768,28 @@
             assert(checked() === '481,483,485', 'Each group must keep its own check, got ' + checked());
             document.querySelector('#controls-container [data-id="484"]').click();
             assert(checked() === '481,484,485', 'A click must clear its own group only, got ' + checked());
+            document.getElementById('controls-container').remove();
+        }
+
+        // block49: guest controls stay in the box the guest gave them. A combo
+        // box is as tall as its closed field, an up-down keeps its buttons
+        // inside, and the last status bar part fills the bar.
+        function block49() {
+            receive({type: 'add_control', id: 490, class: 'ComboBox', style: 3, x: 0, y: 0, cx: 100, cy: 120, text: ''});
+            receive({type: 'add_control', id: 491, class: 'msctls_updown32', style: 0, x: 0, y: 150, cx: 100, cy: 28, text: ''});
+            receive({type: 'add_control', id: 492, class: 'msctls_statusbar32', style: 0, x: 0, y: 0, cx: 0, cy: 0, text: ''});
+            receive({type: 'set_statusbar_parts', count: 3});
+            receive({type: 'set_statusbar_text', part: 2, text: 'End'});
+            const box = selector => document.querySelector('#controls-container ' + selector).getBoundingClientRect();
+            assert(box('[data-id="490"]').height === 24, 'A combo box must be one row tall, got ' + box('[data-id="490"]').height);
+            const spin = box('[data-id="491"]');
+            for (const el of document.querySelectorAll('#controls-container [data-id="491"] > *')) {
+                const part = el.getBoundingClientRect();
+                assert(part.top >= spin.top && part.bottom <= spin.bottom && part.left >= spin.left && part.right <= spin.right,
+                    'An up-down must keep its parts inside, got ' + JSON.stringify(part) + ' in ' + JSON.stringify(spin));
+            }
+            const bar = box('.win2k-statusbar'), last = box('[data-pane-idx="2"]');
+            assert(bar.right - last.right <= 5, 'The last part must reach the edge, got ' + last.right + ' of ' + bar.right);
             document.getElementById('controls-container').remove();
         }
     </script>

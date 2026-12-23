@@ -188,6 +188,9 @@ select.win2k-combo {
     text-overflow: ellipsis;
 }
 
+/* The last part reaches the right edge, as a right edge of -1 asks. */
+.win2k-statusbar-pane:last-child { flex: 1; }
+
 /* ===================================================================
  * Progress Bar  (msctls_progress32)
  *
@@ -216,8 +219,6 @@ select.win2k-combo {
  * =================================================================== */
 
 .win2k-updown {
-    display: flex;
-    flex-direction: column;
     /* Was 15px (the classic buddy width): under the WCAG 2.5.8 24px
        minimum for the spinbutton value inside it. */
     width: 24px;
