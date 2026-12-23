@@ -8,6 +8,7 @@ const platform = @import("../platform.zig");
 const shared = @import("shared.zig");
 const x86_memory = @import("../x86/memory.zig");
 const x86_thunks = @import("../x86/thunks.zig");
+const is_test = @import("builtin").is_test;
 
 /// Call the 32-bit guest function `target` with the tuple `args` as stdcall
 /// dwords and return its EAX. An integer passes as it is. A pointer passes the
@@ -126,14 +127,26 @@ pub fn method(comptime func: anytype) u32 {
         const target = func;
         var thunk: u32 = 0;
     };
+    // The unit tests also reset the thunk table under the cached entry.
+    if (is_test and entry.thunk != 0) {
+        const current = thunkAt(entry.thunk);
+        if (current == null or current.?.native_addr != address) entry.thunk = 0;
+    }
     if (entry.thunk == 0) {
         const compat_thunks = @import("../x86/compat_thunks.zig");
         // The unit tests register stubs without main's startup.
-        if (@import("builtin").is_test and compat_thunks.getPoolRange() == null) compat_thunks.init() catch @panic("compat thunk pool");
+        if (is_test and compat_thunks.getPoolRange() == null) compat_thunks.init() catch @panic("compat thunk pool");
         entry.thunk = compat_thunks.allocThunk(x86_thunks.registerNativeThunk("COM method", address, param_bytes, .stdcall)) orelse
             @panic("no compat thunk for a COM method");
     }
     return entry.thunk;
+}
+
+/// The thunk whose `CD FE <id>` code lies at `slot`.
+fn thunkAt(slot: u32) ?*const x86_thunks.ThunkEntry {
+    const code: *const [6]u8 = @ptrFromInt(slot);
+    std.debug.assert(code[0] == 0xCD and code[1] == 0xFE);
+    return x86_thunks.getEntry(std.mem.readInt(u32, code[2..], .little));
 }
 
 /// Test helper: `vtable` has one dword slot per digit of `arity`, the SDK's
@@ -143,9 +156,7 @@ pub fn expectArity(comptime arity: []const u8, vtable: anytype) !void {
     try std.testing.expectEqual(arity.len, slots.len);
     if (comptime !platform.is_x86_64) return;
     for (slots, arity, 0..) |slot, digit, index| {
-        const code: *const [6]u8 = @ptrFromInt(slot);
-        try std.testing.expectEqualSlices(u8, &.{ 0xCD, 0xFE }, code[0..2]);
-        const thunk = x86_thunks.getEntry(std.mem.readInt(u32, code[2..], .little)).?;
+        const thunk = thunkAt(slot).?;
         if (thunk.native_param_bytes != (digit - '0') * 4) {
             std.debug.print("slot {d}: {d} bytes, SDK {c} arguments\n", .{ index, thunk.native_param_bytes, digit });
             return error.TestUnexpectedResult;
