@@ -5,6 +5,9 @@ const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
 const nfd = @import("../../nfd.zig");
 const user32 = @import("state.zig");
+const window = @import("window.zig");
+const dialog = @import("dialog.zig");
+const renderer = @import("../../gui/renderer.zig");
 const w32 = @import("../constants.zig");
 const civil_time = @import("../civil_time.zig");
 const w32cc = @import("../../calling_convention.zig");
@@ -18,8 +21,7 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
     _ = wMsgFilterMax;
 
     {
-        const rend_poll = @import("../../gui/renderer.zig");
-        rend_poll.pollHostEvents();
+        renderer.pollHostEvents();
     }
 
     // Scope the mutex to just the message queue checks. The WM_PAINT branch
@@ -132,8 +134,7 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
     // (with FS base save/restore for TEB access), so no dispatch here.
 
     // No messages — flush any pending screen updates
-    const rend = @import("../../gui/renderer.zig");
-    rend.flushScreenIfDirty();
+    renderer.flushScreenIfDirty();
 
     // Disable AV suppression once the message loop is idle (init complete)
     const k32_err = @import("../kernel32/error.zig");
@@ -162,7 +163,6 @@ pub fn TranslateMessage(lpMsg: ?*user32.MSG) callconv(w32cc.WINAPI) i32 {
 /// Map a virtual key code to the character it produces (US layout), honoring
 /// the Shift state tracked in renderer.keyboard_state.
 fn charFromVk(vk: u8) ?usize {
-    const renderer = @import("../../gui/renderer.zig");
     // The FLTK thread updates the shift byte from its own event callback, so
     // the read takes the lock the table's contract names.
     renderer.input_mutex.lock();
@@ -214,7 +214,6 @@ pub fn DispatchMessageA(lpMsg: *user32.MSG) callconv(w32cc.WINAPI) isize {
         // (e.g. PostMessageA(edit, WM_CHAR, ...)). Handled before any
         // WndProc dispatch, mirroring the real edit class wndproc.
         if ((@as(usize, msg.hwnd) == user32.getEditHwnd() or @as(usize, msg.hwnd) == user32.getRichEditHwnd()) and msg.message == 0x0102) {
-            const renderer = @import("../../gui/renderer.zig");
             renderer.editInsertChar(ansi.byteToCodepoint(@intCast(msg.wParam & 0xFF)));
             return 1;
         }
@@ -291,8 +290,7 @@ pub fn GetMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFilt
         }
 
         // Flush any pending screen updates while idle
-        const rend = @import("../../gui/renderer.zig");
-        rend.flushScreenIfDirty();
+        renderer.flushScreenIfDirty();
         // Due timers wake this through the dispatcher thread's post.
         waited_ns += user32.queue_event.wait(epoch, paint_interval_ns - waited_ns, idle_poll_ns);
     }
@@ -312,56 +310,35 @@ pub fn PostQuitMessage(nExitCode: i32) callconv(w32cc.WINAPI) void {
 }
 
 pub fn SendMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) isize {
-    if (trace.enable_tracing) trace.print("USER32: SendMessageA(hwnd={x}, Msg={x}, wParam={x})\n", .{ hWnd, Msg, wParam });
+    return sendMessage("SendMessageA", hWnd, Msg, wParam, lParam, false);
+}
 
-    const renderer = @import("../../gui/renderer.zig");
+pub fn SendMessageW(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) isize {
+    return sendMessage("SendMessageW", hWnd, Msg, wParam, lParam, true);
+}
 
-    // WM_SETTEXT = 0x000C — update the text of a control
-    if (Msg == 0x000C and lParam != 0) {
-        // EDIT/RichEdit controls take the text into their buffer.
-        if (hWnd == user32.getEditHwnd() or hWnd == user32.getRichEditHwnd()) {
-            if (handleEditMsg(Msg, wParam, lParam)) |r| return r;
-        }
-        // WM_SETTEXT hands over CP1252 ANSI bytes; the stores and the renderer
-        // take UTF-8.
-        var text_buf: [1024]u8 = undefined;
-        const text = ansi.toUtf8(trace.c_span(@as(usize, @bitCast(lParam))), &text_buf);
-        // Try to extract control ID from the synthetic child hwnd
-        // GetDlgItem returns (hDlg << 8) ^ nIDDlgItem, so reverse it
-        const DIALOG_HWND: usize = 0x00000456;
-        const dialog_base = DIALOG_HWND << 8;
-        if (hWnd >= dialog_base and hWnd < dialog_base + 0x10000) {
-            const ctrl_id: i32 = @intCast(hWnd ^ dialog_base);
-            renderer.updateControlText(ctrl_id, text);
-        } else if (hWnd == user32.getGlobalHwnd() or hWnd == DIALOG_HWND) {
-            // Main window title update
-            renderer.setTitle(text);
-        } else if (hWnd != 0) {
-            // Other child controls: store per-hwnd so WM_GETTEXT /
-            // GetWindowText read it back.
-            user32.hwnd_texts.set(hWnd, text);
-        }
-        return 1;
-    }
+/// `wide` is the caller's character set. It decides how the built-in controls
+/// read and write the strings a message points at; a guest WndProc gets the
+/// parameters unchanged.
+fn sendMessage(comptime api: []const u8, hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: bool) isize {
+    if (trace.enable_tracing) trace.print("USER32: " ++ api ++ "(hwnd={x}, Msg={x}, wParam={x})\n", .{ hWnd, Msg, wParam });
 
-    // WM_GETTEXT = 0x000D for non-edit controls: uniform control text
-    // read-back (dialog children, ListBox/ComboBox selection, per-hwnd text).
-    if (Msg == 0x000D and lParam != 0 and wParam > 0) {
-        if (hWnd != user32.getEditHwnd() and hWnd != user32.getRichEditHwnd()) {
-            var text_buf: [512]u8 = undefined;
-            const text = getControlTextInto(hWnd, &text_buf);
-            if (text.len > 0) {
-                return user32.copyAnsiToGuest(text, @as(usize, @bitCast(lParam)), @intCast(wParam));
-            }
-            return 0;
-        }
+    const is_edit = window.isEditHwnd(hWnd);
+    // Window text goes through the SetWindowText/GetWindowText stores: main
+    // window title, dialog children, edit buffer, ListBox/ComboBox selection
+    // and per-hwnd text.
+    switch (Msg) {
+        0x000C => if (lParam != 0) return window.setGuestWindowText("WM_SETTEXT", hWnd, @bitCast(lParam), wide), // WM_SETTEXT
+        0x000D => return if (lParam == 0 or wParam == 0) 0 else getWindowText(hWnd, @bitCast(lParam), std.math.lossyCast(i32, wParam), wide), // WM_GETTEXT
+        0x000E => if (is_edit) return getWindowText(hWnd, 0, 0, wide), // WM_GETTEXTLENGTH
+        else => {},
     }
 
     // EDIT / RichEdit control class behavior (built-in, like the real edit
     // wndproc). RichEdit is an EDIT superset — same text machinery, plus the
     // RichEdit 2.0 EM_* messages (WM_USER + n, per the MSVC6 richedit.h).
-    if (hWnd == user32.getEditHwnd() or hWnd == user32.getRichEditHwnd()) {
-        if (handleEditMsg(Msg, wParam, lParam)) |r| return r;
+    if (is_edit) {
+        if (handleEditMsg(Msg, wParam, lParam, wide)) |r| return r;
     }
 
     // BUTTON class: checkbox/radio state (BM_*) and simulated clicks.
@@ -415,8 +392,10 @@ pub fn SendMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callcon
         }
     }
 
+    if (Msg == 0x000E) return getWindowText(hWnd, 0, 0, wide); // WM_GETTEXTLENGTH
+
     // ListBox messages (LB_*)
-    if (handleListBoxMsg(hWnd, Msg, wParam, lParam)) |lb_result| {
+    if (handleListBoxMsg(hWnd, Msg, wParam, lParam, wide)) |lb_result| {
         return lb_result;
     }
 
@@ -424,12 +403,15 @@ pub fn SendMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callcon
     return handleCommonControlMsg(hWnd, Msg, wParam, lParam);
 }
 
+pub fn getWindowText(hWnd: usize, dst: usize, max: i32, wide: bool) i32 {
+    return if (wide) window.getWindowText(hWnd, dst, max, window.copyTextW) else window.getWindowText(hWnd, dst, max, window.copyTextA);
+}
+
 /// Shared EDIT / RichEdit wndproc. RichEdit is an EDIT superset: the classic
 /// EM_* (0x00B0+) work identically, plus the RichEdit 2.0 messages at
 /// WM_USER + n (per the MSVC6 richedit.h). The text itself lives in the
 /// renderer's shared edit buffer, synced to the frontend textarea.
-fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
-    const renderer = @import("../../gui/renderer.zig");
+fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize, wide: bool) ?isize {
     // EM_* selection/length indexes are in code points (the CP1252 byte
     // count of a guest string, and the code-point count of the UTF-8 edit
     // buffer, agree one-to-one); byte offsets are used only inside the
@@ -441,7 +423,7 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
 
     switch (Msg) {
         0x0102 => { // WM_CHAR: insert character at the caret
-            renderer.editInsertChar(ansi.byteToCodepoint(@intCast(wParam & 0xFF)));
+            renderer.editInsertChar(if (wide) @as(u16, @truncate(wParam)) else ansi.byteToCodepoint(@truncate(wParam)));
             const new_len: i32 = blk: {
                 const owned = renderer.copyEditText(runtime.gpa());
                 defer if (owned.len > 0) runtime.gpa().free(owned);
@@ -451,15 +433,11 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
             user32.setEditSelEnd(new_len);
             return 1;
         },
-        0x000C => { // WM_SETTEXT
-            var buf: [1024]u8 = undefined;
-            const str = if (lParam != 0) ansi.toUtf8(trace.c_span(@as(usize, @bitCast(lParam))), &buf) else "";
-            renderer.setEditTextFromSlice(str);
-            renderer.setEditText(str);
+        0x000C => { // WM_SETTEXT with no string: empties the control
+            renderer.setEditTextFromSlice("");
+            renderer.setEditText("");
             return 1;
         },
-        0x000D => return user32.copyAnsiToGuest(text, @as(usize, @bitCast(lParam)), @intCast(wParam)), // WM_GETTEXT
-        0x000E => return user32.ansiLen(text), // WM_GETTEXTLENGTH
         0x00B0 => { // EM_GETSEL: write (start, end) — wParam=start*, lParam=end*
             if (wParam != 0) {
                 @as(*align(1) u32, @ptrFromInt(trace.addr(wParam))).* =
@@ -469,32 +447,28 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
                 @as(*align(1) u32, @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))))).* =
                     @bitCast(@as(u32, @intCast(user32.getEditSelEnd())));
             }
-            return 0;
+            // Both ends again as 16-bit halves, or -1 when they do not fit.
+            const start: u32 = @intCast(user32.getEditSelStart());
+            const end: u32 = @intCast(user32.getEditSelEnd());
+            return if (start | end > 0xFFFF) -1 else @as(i32, @bitCast(end << 16 | start));
         },
         0x00B1 => { // EM_SETSEL: wParam=start, lParam=end (-1 = end of text)
             editSetSel(editClampSel(@as(i32, @bitCast(@as(u32, @intCast(wParam)))), text_len), editClampSel(@as(i32, @bitCast(@as(u32, @intCast(lParam)))), text_len));
             return 1;
         },
         0x00C2 => { // EM_REPLACESEL: replace [sel_start, sel_end) (code points) with lParam string
-            // The guest string is CP1252; the edit buffer is UTF-8, so the
-            // replacement is converted (WM_SETTEXT does the same), and the
-            // selection indexes are code points converted to byte offsets
-            // here, never sliced as bytes.
-            var conv_buf: [16384]u8 = undefined;
-            const raw_str = if (lParam != 0) trace.c_span(@as(usize, @bitCast(lParam))) else "";
-            const str = ansi.toUtf8(raw_str, &conv_buf);
+            // Converted to the buffer's UTF-8 like WM_SETTEXT. The selection
+            // indexes are code points, turned into byte offsets here and
+            // never sliced as bytes.
+            const str = user32.dupGuestText(runtime.gpa(), @bitCast(lParam), wide) orelse return 1;
+            defer runtime.gpa().free(str);
             const s_cp = @max(user32.getEditSelStart(), 0);
             const e_cp = @min(@max(user32.getEditSelEnd(), s_cp), text_len);
             const head_len = text_utils.byteOffsetOfCodepoint(text, @intCast(s_cp));
             const tail_start = text_utils.byteOffsetOfCodepoint(text, @intCast(e_cp));
-            var buf: [16384]u8 = undefined;
-            const total = head_len + str.len + (text.len - tail_start);
-            if (total < buf.len) {
-                @memcpy(buf[0..head_len], text[0..head_len]);
-                @memcpy(buf[head_len .. head_len + str.len], str);
-                @memcpy(buf[head_len + str.len .. total], text[tail_start..]);
-                renderer.setEditTextFromSlice(buf[0..total]);
-            }
+            const joined = std.mem.concat(runtime.gpa(), u8, &.{ text[0..head_len], str, text[tail_start..] }) catch return 1;
+            defer runtime.gpa().free(joined);
+            renderer.setEditTextFromSlice(joined);
             renderer.replaceEditSelection(str);
             const new_sel: i32 = @intCast(s_cp + @as(i32, @intCast(text_utils.utf8CodepointCount(str))));
             user32.setEditSelStart(new_sel);
@@ -549,7 +523,7 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
             return 1;
         },
         // EM_GETSELTEXT: copy selected text to lParam
-        WM_USER + 62 => return copyRangeToGuest(editRange(text, text_len, user32.getEditSelStart(), user32.getEditSelEnd()), @bitCast(lParam)),
+        WM_USER + 62 => return copyRangeToGuest(editRange(text, text_len, user32.getEditSelStart(), user32.getEditSelEnd()), @bitCast(lParam), wide),
         WM_USER + 67 => return 1, // EM_SETBKGNDCOLOR: accepted
         WM_USER + 68 => return 1, // EM_SETCHARFORMAT: accepted
         WM_USER + 75 => { // EM_GETTEXTRANGE: lParam = TEXTRANGEA* {CHARRANGE chrg; LPSTR lpstrText}
@@ -558,7 +532,7 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
                 const cp_min = @as(*align(1) const i32, @ptrCast(tr + 0)).*;
                 const cp_max = @as(*align(1) const i32, @ptrCast(tr + 4)).*;
                 const dst_ptr = @as(*align(1) const u32, @ptrCast(tr + 8)).*;
-                return copyRangeToGuest(editRange(text, text_len, cp_min, cp_max), dst_ptr);
+                return copyRangeToGuest(editRange(text, text_len, cp_min, cp_max), dst_ptr, wide);
             }
             return 0;
         },
@@ -612,17 +586,15 @@ fn editRange(text: []const u8, text_len: i32, start: i32, end: i32) []const u8 {
 }
 
 /// Copies `range` to the guest NUL-terminated and returns its length; an empty
-/// range or a null pointer writes nothing. The guest buffer holds CP1252 (one
-/// byte per code point); unmappable code points take '?' in ansi.fromUtf8, as
-/// in copyAnsiToGuest, so the byte count is the code-point count.
-fn copyRangeToGuest(range: []const u8, dst_addr: usize) isize {
-    if (dst_addr == 0 or range.len == 0) return 0;
-    var cp_buf: [16384]u8 = undefined;
-    const converted = ansi.fromUtf8(range, &cp_buf);
-    const dst: [*]u8 = @ptrFromInt(trace.addr(dst_addr));
-    @memcpy(dst[0..converted.len], converted);
-    dst[converted.len] = 0;
-    return @intCast(converted.len);
+/// range or a null pointer writes nothing. The caller sized the buffer from
+/// the selection, so no count bounds the copy.
+fn copyRangeToGuest(range: []const u8, dst_addr: usize, wide: bool) isize {
+    if (range.len == 0) return 0;
+    return copyTextToGuest(range, dst_addr, @intCast(range.len + 1), wide);
+}
+
+fn copyTextToGuest(text: []const u8, dst_addr: usize, max: i32, wide: bool) i32 {
+    return if (wide) user32.copyWideToGuest(text, dst_addr, max) else user32.copyAnsiToGuest(text, dst_addr, max);
 }
 
 /// Clamp an EM_SETSEL position: -1 (or huge) means end of text.
@@ -633,7 +605,6 @@ fn editClampSel(pos: i32, text_len: i32) i32 {
 
 /// Apply a guest-side selection change: update state + sync to the frontend.
 fn editSetSel(start: i32, end: i32) void {
-    const renderer = @import("../../gui/renderer.zig");
     user32.setEditSelStart(start);
     user32.setEditSelEnd(end);
     const text = renderer.copyEditText(runtime.gpa());
@@ -781,7 +752,7 @@ fn buttonTypeOf(hwnd: usize) u32 {
 }
 
 /// Control id of a child window (window_info.id, stored at creation).
-fn controlIdOf(hwnd: usize) i32 {
+pub fn controlIdOf(hwnd: usize) i32 {
     if (user32.snapshotWindowInfo(hwnd)) |info| return info.id;
     return @intCast(hwnd);
 }
@@ -836,7 +807,6 @@ fn uncheckRadioGroup(hwnd: usize) void {
     var end = self_i + 1;
     while (end < n and (styles[end] & DLG_WS_GROUP) == 0) end += 1;
 
-    const renderer = @import("../../gui/renderer.zig");
     for (start..end) |idx| {
         if (idx == self_i) continue;
         // The renderer notify runs after the lock drops.
@@ -869,7 +839,6 @@ pub fn toggleAutoButton(ctrl_id: u32) void {
         if (!std.ascii.eqlIgnoreCase(cls, "Button")) continue;
         const bs = applyAutoButtonClickLocked(hwnd) orelse return;
         if (buttonTypeOf(hwnd) == 9) uncheckRadioGroup(hwnd);
-        const renderer = @import("../../gui/renderer.zig");
         renderer.updateControlChecked(@intCast(ctrl_id), bs.checked != 0);
         return;
     }
@@ -952,13 +921,7 @@ pub fn copyListBoxSelectedText(hwnd: usize, buf: []u8) []const u8 {
 /// Copy-out variant of `getControlText`: every branch fills `buf`, so the
 /// caller never borrows a live store slice past its lock.
 pub fn getControlTextInto(hWnd: usize, buf: []u8) []const u8 {
-    const DIALOG_HWND: usize = 0x00000456;
-    const dialog_base = DIALOG_HWND << 8;
-    if (hWnd >= dialog_base and hWnd < dialog_base + 0x10000) {
-        const ctrl_id: i32 = @intCast(hWnd ^ dialog_base);
-        const dialog = @import("dialog.zig");
-        return dialog.ctrl_texts.copy(ctrl_id, buf);
-    }
+    if (dialog.controlIdFromHwnd(hWnd)) |id| return dialog.ctrl_texts.copy(id, buf);
     var cls_buf: [64]u8 = undefined;
     if (copyControlClass(hWnd, &cls_buf)) |cls| {
         if (std.ascii.eqlIgnoreCase(cls, "ListBox") or std.ascii.eqlIgnoreCase(cls, "ComboBox")) {
@@ -970,7 +933,6 @@ pub fn getControlTextInto(hWnd: usize, buf: []u8) []const u8 {
 
 /// Push the current items of a listbox to the renderer (web/FLTK display).
 fn notifyListboxItems(st: *const ListBoxState) void {
-    const renderer = @import("../../gui/renderer.zig");
     const id = controlIdOf(st.hwnd);
     var joined: [MAX_LB_ITEMS * MAX_LB_ITEM_LEN]u8 = undefined;
     var pos: usize = 0;
@@ -1020,17 +982,12 @@ fn listBoxStartsWith(item: []const u8, prefix: []const u8) bool {
     }
 }
 
-/// Store a guest ANSI item as UTF-8 (the store's encoding, like every
-/// other control-text path here): CP1252 bytes widened through
-/// `ansi.toUtf8`, then the UTF-8-boundary copy into the slot. Storing the
-/// raw CP1252 bytes instead left a single-byte é (0xE9) as invalid UTF-8
-/// in the store: the renderer/JSON layer saw mojibake, and `LB_GETTEXT`
-/// handed the lone byte back where the guest expected its own 0xE9 only
-/// by accident of the same wrong encoding on both sides.
-fn listBoxStoreItem(st: *ListBoxState, idx: usize, ansi_text: []const u8) void {
-    var utf8_buf: [MAX_LB_ITEM_LEN * 2]u8 = undefined;
-    const utf8 = ansi.toUtf8(ansi_text, &utf8_buf);
-    st.item_lens[idx] = @intCast(text_utils.copyCString(&st.items[idx], utf8));
+/// Longest item text a guest string can store: the slot in UTF-8 bytes.
+const LbText = [MAX_LB_ITEM_LEN * 2]u8;
+
+/// Stores an item's UTF-8 text, cut on a UTF-8 boundary to the slot.
+fn listBoxStoreItem(st: *ListBoxState, idx: usize, text: []const u8) void {
+    st.item_lens[idx] = @intCast(text_utils.copyCString(&st.items[idx], text));
 }
 
 fn listBoxAddString(st: *ListBoxState, idx: i32, text: []const u8) i32 {
@@ -1047,16 +1004,17 @@ fn listBoxAddString(st: *ListBoxState, idx: i32, text: []const u8) i32 {
 
 /// Text of a guest item struct (HDITEM, TVINSERTSTRUCT, LVITEM, TCITEM): the
 /// string its `psz_off` field points at, or "" unless `mask_bit` marks that
-/// field valid.
-fn guestItemText(lParam: isize, mask_off: usize, mask_bit: u32, psz_off: usize) []const u8 {
+/// field valid. These structs come from the ANSI messages; the wide ones have
+/// their own numbers.
+fn guestItemText(lParam: isize, mask_off: usize, mask_bit: u32, psz_off: usize, buf: *LbText) []const u8 {
     const item = @as([*]const u8, @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam)))));
     const mask = std.mem.readInt(u32, item[mask_off..][0..4], .little);
     const psz = std.mem.readInt(u32, item[psz_off..][0..4], .little);
-    return if ((mask & mask_bit) != 0 and psz != 0) trace.c_span(psz) else "";
+    return if ((mask & mask_bit) != 0 and psz != 0) user32.guestText(psz, false, buf) else "";
 }
 
 /// Handle ListBox (LB_*) messages. Returns null if the message isn't LB_*.
-fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) ?isize {
+fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: bool) ?isize {
     var class_buf: [max_control_class_len]u8 = undefined;
     const class = copyControlClass(hWnd, &class_buf) orelse return null;
     const is_lb = std.ascii.eqlIgnoreCase(class, "ListBox");
@@ -1145,16 +1103,18 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) ?isize 
             else => return null,
         };
     }
+    const failed: isize = st.count -| 1;
+    var text_buf: LbText = undefined;
     switch (op) {
-        0x0180 => return listBoxAddString(st, -1, trace.c_span(@as(usize, @bitCast(lParam)))), // LB_ADDSTRING
-        0x0181 => return listBoxAddString(st, w32val(wParam), trace.c_span(@as(usize, @bitCast(lParam)))), // LB_INSERTSTRING
+        0x0180 => return listBoxAddString(st, -1, user32.guestText(@bitCast(lParam), wide, &text_buf)), // LB_ADDSTRING
+        0x0181 => return listBoxAddString(st, w32val(wParam), user32.guestText(@bitCast(lParam), wide, &text_buf)), // LB_INSERTSTRING
         // Indexed inserts: wParam is a natural key, so a retry/rerun at an
         // existing index replaces that item instead of stacking a duplicate,
         // and returns that index. An index at/past the end appends.
-        0x01A5 => return if (lParam == 0) 0 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x2, 8)), // HDM_INSERTITEMA: HDITEM*
-        0x01A1 => return if (lParam == 0) -1 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x1, 20)), // LVM_INSERTITEMA: LVITEM*
-        0x01A0 => return if (lParam == 0) -1 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x1, 12)), // TCM_INSERTITEMA: TCITEM*
-        0x01A4 => return if (lParam == 0) 0 else listBoxAddString(st, -1, guestItemText(lParam, 8, 0x1, 24)), // TVM_INSERTITEMA: TVINSERTSTRUCT*
+        0x01A5 => return if (lParam == 0) 0 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x2, 8, &text_buf)), // HDM_INSERTITEMA: HDITEM*
+        0x01A1 => return if (lParam == 0) -1 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x1, 20, &text_buf)), // LVM_INSERTITEMA: LVITEM*
+        0x01A0 => return if (lParam == 0) -1 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x1, 12, &text_buf)), // TCM_INSERTITEMA: TCITEM*
+        0x01A4 => return if (lParam == 0) 0 else listBoxAddString(st, -1, guestItemText(lParam, 8, 0x1, 24, &text_buf)), // TVM_INSERTITEMA: TVINSERTSTRUCT*
         0x01A2 => { // LVM_INSERTCOLUMNA: index is the natural key, per control.
             // A retry/rerun at an existing index replaces that column (same
             // index back, no new column); an index past the end appends.
@@ -1176,14 +1136,14 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) ?isize 
             const item = @as([*]const u8, @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam)))));
             const psz = std.mem.readInt(u32, item[20..24], .little);
             if (psz != 0) {
-                listBoxStoreItem(st, idx, trace.c_span(psz));
+                listBoxStoreItem(st, idx, user32.guestText(psz, false, &text_buf));
                 notifyListboxItems(st);
             }
             return 1;
         },
         0x0182 => { // LB_DELETESTRING
             const idx: usize = @intCast(wParam);
-            if (idx >= st.count) return @intCast(st.count -| 1);
+            if (idx >= st.count) return failed;
             var i = idx;
             while (i + 1 < st.count) : (i += 1) {
                 st.items[i] = st.items[i + 1];
@@ -1204,7 +1164,7 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) ?isize 
         },
         0x0186 => { // LB_SETCURSEL
             const prev = st.cursor;
-            st.cursor = if (wParam == 0xFFFFFFFF) -1 else @intCast(@as(i32, @bitCast(@as(u32, @truncate(wParam)))));
+            st.cursor = if (wParam == 0xFFFFFFFF) -1 else w32val(wParam);
             return prev;
         },
         0x0188 => return st.cursor, // LB_GETCURSEL
@@ -1225,43 +1185,33 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) ?isize 
                 if (psz == 0) return 0;
                 dst_addr = @as(usize, psz);
             }
-            if (idx >= st.count or lParam == 0) return @intCast(st.count -| 1);
-            // The store is UTF-8; this A-API reply is CP1252 bytes, whose
-            // length (one byte per code point) differs from the stored
-            // byte length for every non-ASCII item. Copying the stored
-            // bytes raw wrote UTF-8 into a buffer the guest sized for
-            // CP1252 (LB_GETTEXTLEN) and read as ANSI: "café" came back
-            // as a mojibake 5-byte string. Convert at this boundary,
-            // like copyAnsiToGuest does for WM_GETTEXT.
+            if (idx >= st.count or lParam == 0) return failed;
+            // The store is UTF-8 and the guest sized its buffer from
+            // LB_GETTEXTLEN, so the reply is converted to CP1252 or UTF-16
+            // here, like WM_GETTEXT.
             const item = st.items[idx][0..st.item_lens[idx]];
-            const n = user32.copyAnsiToGuest(item, dst_addr, @intCast(MAX_LB_ITEM_LEN * 4));
+            const n = copyTextToGuest(item, dst_addr, @intCast(item.len + 1), wide and !is_common);
             // TCM_GETITEM / LVM_GETITEMTEXT return 1 on success (LB_GETTEXT
             // returns the length).
             return if (is_common) @as(isize, 1) else @as(isize, n);
         },
         0x018A => { // LB_GETTEXTLEN
             const idx: usize = @intCast(wParam);
-            if (idx >= st.count) return @intCast(st.count -| 1);
-            // CP1252 byte count, the unit LB_GETTEXT copies and the unit
-            // a guest sizes its buffer by: stored UTF-8 length overcounts
-            // every accented letter (é is 2 UTF-8 bytes, 1 CP1252 byte).
-            return user32.ansiLen(st.items[idx][0..st.item_lens[idx]]);
+            if (idx >= st.count) return failed;
+            // In the unit LB_GETTEXT copies: the stored UTF-8 length
+            // overcounts every accented letter.
+            const item = st.items[idx][0..st.item_lens[idx]];
+            return if (wide) @intCast(text_utils.utf16Len(item)) else user32.ansiLen(item);
         },
         0x018B => return @intCast(st.count), // LB_GETCOUNT
         0x018C, 0x018F => { // LB_SELECTSTRING / LB_FINDSTRING: item starting with lParam; only the first selects it
-            // The prefix crosses the same ANSI boundary as the stored
-            // items: CP1252 guest bytes widened to UTF-8 before the
-            // folded compare, so an accented prefix meets its item.
-            var prefix_buf: [128]u8 = undefined;
-            const prefix = ansi.toUtf8(trace.c_span(@as(usize, @bitCast(lParam))), &prefix_buf);
-            var start: usize = if (wParam == 0xFFFFFFFF) 0 else @intCast(wParam);
-            while (start < st.count) : (start += 1) {
-                if (listBoxStartsWith(st.items[start][0..st.item_lens[start]], prefix)) {
-                    if (op == 0x018C) st.cursor = @intCast(start);
-                    return @intCast(start);
-                }
+            const prefix = user32.guestText(@bitCast(lParam), wide, &text_buf);
+            for (0..st.count) |at| {
+                if (!listBoxStartsWith(st.items[at][0..st.item_lens[at]], prefix)) continue;
+                if (op == 0x018C) st.cursor = @intCast(at);
+                return @intCast(at);
             }
-            return st.count -| 1;
+            return failed;
         },
         0x0199, 0x019A => return 0, // LB_GETITEMDATA / LB_SETITEMDATA
         else => return null,
@@ -1340,7 +1290,6 @@ pub fn applyCtlColor(control_hwnd: usize, class_name: []const u8) u32 {
 
     if (color != 0xFFFFFFFF) {
         const id = controlIdOf(control_hwnd);
-        const renderer = @import("../../gui/renderer.zig");
         renderer.updateControlColor(id, color);
     }
     return color;
@@ -1374,8 +1323,6 @@ fn progressStateOf(hwnd: usize) ?*ProgressState {
 /// Handle common control messages (ListView, TabControl, StatusBar, ProgressBar, etc.)
 /// Returns sensible default values so apps don't loop or crash.
 pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) isize {
-    const renderer = @import("../../gui/renderer.zig");
-
     var class_buf: [max_control_class_len]u8 = undefined;
     const class = copyControlClass(hWnd, &class_buf);
     if (class != null and std.ascii.eqlIgnoreCase(class.?, "msctls_statusbar32")) {
@@ -2025,7 +1972,6 @@ test "a date the calendar does not have is rejected and leaves the state alone" 
 
 test "EM_GETTEXTEX with cb 0 copies nothing" {
     // cb=0 room for the NUL only minus one underflowed to a huge copy bound.
-    const renderer = @import("../../gui/renderer.zig");
     const saved_text = renderer.edit_text_data;
     const saved_cap = renderer.edit_text_data_cap;
     const saved_edit = user32.getEditHwnd();
@@ -2242,7 +2188,6 @@ test "retry: setControlClass for same hwnd twice keeps one entry" {
 }
 
 test "EM_GETTEXTEX never splits a UTF-8 sequence at the cb limit" {
-    const renderer = @import("../../gui/renderer.zig");
     const saved_text = renderer.edit_text_data;
     const saved_cap = renderer.edit_text_data_cap;
     const saved_edit = user32.getEditHwnd();
@@ -2409,7 +2354,6 @@ test "postMessageTo preserves bit-31 lParam from WM_KEYUP without overflow" {
 }
 
 test "edit range messages clamp the selection and copy CP1252" {
-    const renderer = @import("../../gui/renderer.zig");
     const saved_text = renderer.edit_text_data;
     const saved_cap = renderer.edit_text_data_cap;
     const saved_edit = user32.getEditHwnd();
@@ -2637,4 +2581,26 @@ test "MsgWaitForMultipleObjects sees a pending command and honors the wake mask"
     user32.postMessageTo(0, w32.WM_KEYDOWN, 'A', 0);
     try testing.expectEqual(@as(u32, 0), MsgWaitForMultipleObjects(0, 0, 0, 5, 0x0001));
     try testing.expectEqual(@as(u32, 258), MsgWaitForMultipleObjects(0, 0, 0, 5, 0x0002)); // QS_MOUSEMOVE
+}
+
+fn sendText(send: *const @TypeOf(SendMessageA), hwnd: usize, msg: u32, wParam: usize, text: anytype) isize {
+    return send(hwnd, msg, wParam, @bitCast(@intFromPtr(text)));
+}
+
+test "SendMessageW list box strings are UTF-16" {
+    const L = std.unicode.utf8ToUtf16LeStringLiteral;
+    const hwnd: usize = 0x10016;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "ListBox");
+    try testing.expectEqual(@as(isize, 0), sendText(SendMessageW, hwnd, 0x0180, 0, L("caf\u{00E9}")));
+    try testing.expectEqual(@as(isize, 1), sendText(SendMessageW, hwnd, 0x0180, 0, L("\u{0416}uk")));
+    var wide: [8]u16 = @splat(0xFFFF);
+    try testing.expectEqual(@as(isize, 3), SendMessageW(hwnd, 0x018A, 1, 0));
+    try testing.expectEqual(@as(isize, 3), sendText(SendMessageW, hwnd, 0x0189, 1, &wide));
+    try testing.expectEqualSlices(u16, L("\u{0416}uk") ++ .{ 0, 0xFFFF }, wide[0..5]);
+    try testing.expectEqual(@as(isize, 1), sendText(SendMessageW, hwnd, 0x018F, 0xFFFFFFFF, L("\u{0436}U")));
+    // The same item through the ANSI message.
+    var narrow: [8]u8 = @splat(0xFF);
+    try testing.expectEqual(@as(isize, 4), sendText(SendMessageA, hwnd, 0x0189, 0, &narrow));
+    try testing.expectEqualStrings("caf\xE9\x00\xFF", narrow[0..6]);
 }

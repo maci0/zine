@@ -2,6 +2,7 @@ const std = @import("std");
 const trace = @import("../../trace.zig");
 const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
+const dialog = @import("dialog.zig");
 const user32 = @import("state.zig");
 const kernel32 = @import("../kernel32.zig");
 const state = @import("../kernel32/state.zig");
@@ -582,37 +583,36 @@ fn fillFramebufWhite() void {
 }
 
 pub fn stub_SetWindowTextA(hWnd: usize, lpString: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpString != 0) {
-        // CP1252 in, UTF-8 in the stores and the renderer.
-        var buf: [1024]u8 = undefined;
-        const title = ansi.toUtf8(trace.c_span(lpString), &buf);
-        // EDIT/RichEdit control: WM_SETTEXT semantics — replace the text buffer.
-        if (hWnd == user32.getEditHwnd() or hWnd == user32.getRichEditHwnd()) {
-            renderer.setEditTextFromSlice(title);
-            renderer.setEditText(title);
-            return 1;
-        }
-        if (trace.enable_tracing) trace.print("USER32: SetWindowTextA('{s}')\n", .{title});
-        // Cache the title so GetWindowText on the main window reads it back.
-        if (hWnd == user32.getGlobalHwnd() or hWnd == 0) {
-            user32.setMainWindowTitle(title);
-            renderer.setTitle(title);
-        } else {
-            // Other child controls: store per-hwnd text (control-ization).
-            user32.hwnd_texts.set(hWnd, title);
-            renderer.updateControlText(@intCast(hWnd), title);
-        }
-    }
-
-    return 1;
+    return setGuestWindowText("SetWindowTextA", hWnd, lpString, false);
 }
 
 pub fn stub_SetWindowTextW(hWnd: usize, lpString: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hWnd;
-    if (lpString != 0) {
-        const title = wideToUtf8(lpString);
-        if (trace.enable_tracing) trace.print("USER32: SetWindowTextW('{s}')\n", .{title});
-        if (title.len > 0) renderer.setTitle(title);
+    return setGuestWindowText("SetWindowTextW", hWnd, lpString, true);
+}
+
+/// SetWindowText and WM_SETTEXT: stores the guest string where the matching
+/// getters read it back, and shows it. A null string leaves the text alone.
+pub fn setGuestWindowText(comptime api: []const u8, hWnd: usize, lpString: usize, wide: bool) i32 {
+    if (lpString == 0) return 1;
+    const text = user32.dupGuestText(runtime.gpa(), lpString, wide) orelse return 0;
+    defer runtime.gpa().free(text);
+    if (isEditHwnd(hWnd)) {
+        renderer.setEditTextFromSlice(text);
+        renderer.setEditText(text);
+        return 1;
+    }
+    if (trace.enable_tracing) trace.print("USER32: " ++ api ++ "('{s}')\n", .{text});
+    if (hWnd == user32.getGlobalHwnd() or hWnd == 0) {
+        user32.setMainWindowTitle(text);
+        renderer.setTitle(text);
+    } else if (hWnd == dialog.DIALOG_HWND) {
+        user32.hwnd_texts.set(hWnd, text);
+        renderer.setTitle(text);
+    } else if (dialog.controlIdFromHwnd(hWnd)) |id| {
+        dialog.setCtrlText(id, text);
+    } else {
+        user32.hwnd_texts.set(hWnd, text);
+        renderer.updateControlText(@import("message.zig").controlIdOf(hWnd), text);
     }
     return 1;
 }
@@ -638,7 +638,14 @@ pub fn stub_GetWindowRect(hWnd: usize, lpRect: *user32.RECT) callconv(w32cc.WINA
 }
 
 pub fn stub_DefWindowProcA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) isize {
-    _ = lParam;
+    return defWindowProc(hWnd, Msg, wParam, lParam, false);
+}
+
+pub fn DefWindowProcW(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) isize {
+    return defWindowProc(hWnd, Msg, wParam, lParam, true);
+}
+
+fn defWindowProc(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: bool) isize {
 
     // WM_PAINT: call BeginPaint/EndPaint to validate the paint region
     if (Msg == 0x000F) { // WM_PAINT
@@ -683,8 +690,9 @@ pub fn stub_DefWindowProcA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) 
         0x0081 => 1, // WM_NCCREATE: must return TRUE to continue creation
         0x0001 => 0, // WM_CREATE: 0 = continue, -1 = fail
         0x0082 => 0, // WM_NCDESTROY
-        0x000D => 0, // WM_GETTEXT: 0 chars copied
-        0x000E => 0, // WM_GETTEXTLENGTH: 0 length
+        0x000C => setGuestWindowText("WM_SETTEXT", hWnd, @bitCast(lParam), wide), // WM_SETTEXT
+        0x000D => if (lParam == 0 or wParam == 0) 0 else @import("message.zig").getWindowText(hWnd, @bitCast(lParam), std.math.lossyCast(i32, wParam), wide), // WM_GETTEXT
+        0x000E => @import("message.zig").getWindowText(hWnd, 0, 0, wide), // WM_GETTEXTLENGTH
         0x0084 => 1, // WM_NCHITTEST: HTCLIENT
         0x0010 => blk: { // WM_CLOSE: destroy the window (→ WM_DESTROY → PostQuitMessage)
             _ = stub_DestroyWindow(hWnd);
@@ -1563,7 +1571,8 @@ pub fn stub_FindWindowA(lpClassName: usize, lpWindowName: usize) callconv(w32cc.
 /// The text the window-text APIs report for `hWnd`, or null when the window
 /// has none. GetWindowTextA and GetWindowTextLengthA both read it, so sizing a
 /// buffer with the length API and filling it with the text API cannot disagree.
-fn isEditHwnd(hWnd: usize) bool {
+pub fn isEditHwnd(hWnd: usize) bool {
+    if (hWnd == 0) return false; // Both hold 0 until their control exists.
     return hWnd == user32.getEditHwnd() or hWnd == user32.getRichEditHwnd();
 }
 
@@ -1588,7 +1597,7 @@ fn windowText(hWnd: usize, out: []u8) ?[]u8 {
 
 /// Hands `hWnd`'s text to `copy` with the guest's buffer and count. No text is
 /// the empty string: it reads back as a NUL and a length of 0.
-fn getWindowText(hWnd: usize, lpString: usize, nMaxCount: i32, comptime copy: fn ([]const u8, usize, i32) i32) i32 {
+pub fn getWindowText(hWnd: usize, lpString: usize, nMaxCount: i32, comptime copy: fn ([]const u8, usize, i32) i32) i32 {
     if (isEditHwnd(hWnd)) {
         const text = renderer.copyEditText(runtime.gpa());
         defer if (text.len > 0) runtime.gpa().free(text);
@@ -1599,13 +1608,13 @@ fn getWindowText(hWnd: usize, lpString: usize, nMaxCount: i32, comptime copy: fn
 }
 
 /// The CP1252 length when the guest gave no buffer, else what was copied.
-fn copyTextA(text: []const u8, lpString: usize, nMaxCount: i32) i32 {
+pub fn copyTextA(text: []const u8, lpString: usize, nMaxCount: i32) i32 {
     if (lpString == 0 or nMaxCount <= 0) return user32.ansiLen(text);
     return user32.copyAnsiToGuest(text, lpString, nMaxCount);
 }
 
 /// Wide twin of `copyTextA`: UTF-16 code units, not CP1252 bytes.
-fn copyTextW(text: []const u8, lpString: usize, nMaxCount: i32) i32 {
+pub fn copyTextW(text: []const u8, lpString: usize, nMaxCount: i32) i32 {
     if (lpString == 0 or nMaxCount <= 0) return @intCast(text_utils.utf16Len(text));
     return user32.copyWideToGuest(text, lpString, nMaxCount);
 }
@@ -1844,4 +1853,51 @@ test "creating a standard control child returns and records its id" {
     const info = user32.snapshotWindowInfo(child).?;
     try testing.expectEqual(@as(i32, 77), info.id);
     try testing.expectEqual(@as(usize, 0x456), info.parent);
+}
+
+test "SetWindowTextW sets the text of the window it names" {
+    const L = std.unicode.utf8ToUtf16LeStringLiteral;
+    const child: usize = 0x779C;
+    defer user32.hwnd_texts.remove(child);
+    var title_buf: [512]u8 = undefined;
+    const saved_title = user32.copyMainWindowTitle(&title_buf) orelse "";
+    defer user32.setMainWindowTitle(saved_title);
+    user32.setMainWindowTitle("Main");
+
+    var out: [16]u16 = @splat(0xFFFF);
+    try testing.expectEqual(@as(i32, 1), stub_SetWindowTextW(child, @intFromPtr(L("\u{0416}uk"))));
+    try testing.expectEqual(@as(i32, 3), GetWindowTextW(child, @intFromPtr(&out), out.len));
+    try testing.expectEqualSlices(u16, L("\u{0416}uk"), out[0..3]);
+    try testing.expectEqual(@as(i32, 4), stub_GetWindowTextLengthA(0));
+
+    try testing.expectEqual(@as(i32, 1), stub_SetWindowTextW(0, @intFromPtr(L("Title"))));
+    try testing.expectEqual(@as(i32, 5), stub_GetWindowTextLengthA(0));
+    // An empty string clears the text.
+    try testing.expectEqual(@as(i32, 1), stub_SetWindowTextW(child, @intFromPtr(L(""))));
+    try testing.expectEqual(@as(i32, 0), GetWindowTextLengthW(child));
+}
+
+test "WM_SETTEXT and WM_GETTEXT share the SetWindowText stores" {
+    const L = std.unicode.utf8ToUtf16LeStringLiteral;
+    const message = @import("message.zig");
+    const child: usize = 0x779D;
+    defer user32.hwnd_texts.remove(child);
+    var title_buf: [512]u8 = undefined;
+    const saved_title = user32.copyMainWindowTitle(&title_buf) orelse "";
+    defer user32.setMainWindowTitle(saved_title);
+
+    // The dialog's own children, by the handle GetDlgItem gives for id 77.
+    const dialog_child: usize = (dialog.DIALOG_HWND << 8) ^ 77;
+    var out: [16]u16 = @splat(0xFFFF);
+    for ([_]usize{ child, dialog_child }) |hWnd| {
+        try testing.expectEqual(@as(isize, 1), message.SendMessageW(hWnd, 0x000C, 0, @bitCast(@intFromPtr(L("caf\u{00E9}")))));
+        try testing.expectEqual(@as(isize, 4), message.SendMessageW(hWnd, 0x000E, 0, 0));
+        try testing.expectEqual(@as(isize, 4), message.SendMessageW(hWnd, 0x000D, out.len, @bitCast(@intFromPtr(&out))));
+        try testing.expectEqualSlices(u16, L("caf\u{00E9}"), out[0..4]);
+    }
+    try testing.expectEqual(@as(isize, 1), message.SendMessageA(0, 0x000C, 0, @bitCast(@intFromPtr("Title"))));
+    try testing.expectEqual(@as(i32, 5), stub_GetWindowTextLengthA(0));
+    // A guest WndProc that forwards the message gets the same answers.
+    try testing.expectEqual(@as(isize, 1), DefWindowProcW(0, 0x000C, 0, @bitCast(@intFromPtr(L("Other title")))));
+    try testing.expectEqual(@as(isize, 11), stub_DefWindowProcA(0, 0x000E, 0, 0));
 }

@@ -250,11 +250,11 @@ pub fn register(environment: *env.Environment) !void {
     // --- Wide (W) variants for Unicode apps ---
     try environment.addBuiltinExportComptime(m, "RegisterClassExW", class.RegisterClassExW);
     try environment.addBuiltinExportComptime(m, "CreateWindowExW", window.CreateWindowExW);
-    try environment.addBuiltinExportComptime(m, "DefWindowProcW", window.stub_DefWindowProcA);
+    try environment.addBuiltinExportComptime(m, "DefWindowProcW", window.DefWindowProcW);
     try environment.addBuiltinExportComptime(m, "GetMessageW", message.GetMessageA);
     try environment.addBuiltinExportComptime(m, "PeekMessageW", message.PeekMessageA);
     try environment.addBuiltinExportComptime(m, "DispatchMessageW", message.DispatchMessageA);
-    try environment.addBuiltinExportComptime(m, "SendMessageW", message.SendMessageA);
+    try environment.addBuiltinExportComptime(m, "SendMessageW", message.SendMessageW);
     try environment.addBuiltinExportComptime(m, "PostMessageW", message.PostMessageA);
     try environment.addBuiltinExportComptime(m, "TranslateAcceleratorW", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "LoadAcceleratorsW", resource.stub_LoadAcceleratorsW);
