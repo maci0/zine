@@ -319,7 +319,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "OpenWindowStationW", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "SetProcessWindowStation", stub_ret0_1);
     try environment.addBuiltinExportComptime(m, "GetUserObjectInformationW", stub_ret0_5);
-    try environment.addBuiltinExportComptime(m, "GrayStringW", stub_ret0_9);
+    try environment.addBuiltinExportComptime(m, "GrayStringA", format.GrayStringA);
+    try environment.addBuiltinExportComptime(m, "GrayStringW", format.GrayStringW);
     try environment.addBuiltinExportComptime(m, "TabbedTextOutW", stub_ret0_8);
     try environment.addBuiltinExportComptime(m, "GetWindowTextLengthW", window.GetWindowTextLengthW);
     try environment.addBuiltinExportComptime(m, "IsMenu", stub_ret0_1);
@@ -1006,6 +1007,7 @@ test "exports pop the stack bytes their Win32 prototypes push" {
         .{ "EnumDesktopWindows", 12 },
         .{ "EnumThreadWindows", 12 },
         .{ "EnumWindows", 8 },
+        .{ "GrayStringA", 36 },
         .{ "GrayStringW", 36 },
         .{ "SendMessageTimeoutA", 28 },
         .{ "SendMessageTimeoutW", 28 },
