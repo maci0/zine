@@ -642,7 +642,8 @@ pub fn TextOutA(hdc: usize, x: i32, y: i32, lpString: usize, c: i32) callconv(w3
         const rows = font.glyphForChar(ch);
         var row: i32 = 0;
         while (row < font.glyph_height) : (row += 1) {
-            const bits = rows[@intCast(row)];
+            // The face keeps the leftmost pixel in bit 4; the walk wants it in bit 0.
+            const bits = @bitReverse(@as(u5, @truncate(rows[@intCast(row)])));
             var col: i32 = 0;
             while (col < 5) {
                 if ((bits >> @intCast(col)) & 1 == 0) {
@@ -1019,6 +1020,57 @@ fn makeDibHeader(w: i32, h: i32, bpp: u16) w32.BITMAPINFOHEADER {
     hdr.biHeight = h;
     hdr.biBitCount = bpp;
     return hdr;
+}
+
+/// Saves the object and DC tables a test registers into; `restore` puts them back.
+const SavedTables = struct {
+    objects: @TypeOf(state.gdi_objects),
+    object_count: usize,
+    dcs: @TypeOf(state.dc_entries),
+    dc_count: usize,
+
+    fn take() SavedTables {
+        return .{ .objects = state.gdi_objects, .object_count = state.gdi_object_count, .dcs = state.dc_entries, .dc_count = state.dc_count };
+    }
+
+    fn restore(self: *const SavedTables) void {
+        state.gdi_objects = self.objects;
+        state.gdi_object_count = self.object_count;
+        state.dc_entries = self.dcs;
+        state.dc_count = self.dc_count;
+    }
+};
+
+/// Registers a memory DC with a caller-owned 32bpp top-down bitmap selected.
+fn testDc(pixels: []u32, w: u32) !usize {
+    const bitmap = state.nextHandle();
+    const hdc = state.nextHandle();
+    try testing.expect(state.registerDib(bitmap, @intFromPtr(pixels.ptr), w, @intCast(pixels.len / w), 32, 0, false));
+    try testing.expect(state.registerDc(hdc));
+    state.bindDcBitmap(hdc, bitmap);
+    return hdc;
+}
+
+test "TextOutA: glyphs read left to right" {
+    const saved: SavedTables = .take();
+    defer saved.restore();
+    var px: [12 * 7]u32 = @splat(0);
+    const hdc = try testDc(&px, 12);
+    state.getDc(hdc).?.bk_mode = 1; // TRANSPARENT
+    state.getDc(hdc).?.text_color = 0x00FFFFFF;
+    try testing.expectEqual(@as(i32, 1), TextOutA(hdc, 0, 0, @intFromPtr("LF"), 2));
+    const want = [7]*const [12]u8{
+        "#.....#####.",
+        "#.....#.....",
+        "#.....#.....",
+        "#.....####..",
+        "#.....#.....",
+        "#.....#.....",
+        "#####.#.....",
+    };
+    for (px, 0..) |got, i| {
+        try testing.expectEqual(@as(u32, if (want[i / 12][i % 12] == '#') 0xFFFFFFFF else 0), got);
+    }
 }
 
 test "blitDIBScaled: matches a per-pixel reference for every depth, ROP and scale" {
