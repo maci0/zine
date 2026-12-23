@@ -253,7 +253,7 @@ const seen = struct {
 /// - an accepted `launch`/`open_file` path stays inside the virtual drive
 ///   (recorded length > 0 only; the path bytes are stack slices the
 ///   dispatch resolved, never freed storage);
-/// - an accepted `text_sync` lands byte-for-byte in the edit cache.
+/// - an accepted `text_sync` lands in the edit cache, unchanged but for CR LF line ends.
 ///
 /// Malformed or refused input is not a failure: the dispatch answers it with
 /// the error envelope and drops the frame. Only a broken envelope, an
@@ -361,7 +361,7 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
     if (seen.color > 0xFFFFFF) return error.CallbackOutOfRange;
 
     // Pair assertion across the JSON boundary: when the client sent an
-    // accepted text_sync, the edit cache must hold exactly that text.
+    // accepted text_sync, the edit cache must hold that text.
     if (std.json.parseFromSlice(std.json.Value, allocator, data, .{})) |parsed| {
         defer parsed.deinit();
         if (parsed.value == .object) {
@@ -371,12 +371,22 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
                     if (text_value == .string) {
                         const cached = renderer.copyEditText(allocator);
                         defer allocator.free(cached);
-                        if (!std.mem.eql(u8, cached, text_value.string)) return error.EditCacheMismatch;
+                        // The cache ends every line with CR LF; nothing else differs.
+                        const expected = try crlfLines(allocator, text_value.string);
+                        defer allocator.free(expected);
+                        if (!std.mem.eql(u8, cached, expected)) return error.EditCacheMismatch;
                     }
                 }
             }
         }
     } else |_| {}
+}
+
+/// `text` with every line feed that follows no carriage return made CR LF.
+fn crlfLines(allocator: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]u8 {
+    const lone = try std.mem.replaceOwned(u8, allocator, text, "\r\n", "\n");
+    defer allocator.free(lone);
+    return std.mem.replaceOwned(u8, allocator, lone, "\n", "\r\n");
 }
 
 /// Parses `frame` as one server-to-client WebSocket text frame and checks
