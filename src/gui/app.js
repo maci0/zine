@@ -639,32 +639,33 @@ function inertBackground(on) {
     }
 }
 
-// Fourth argument: id of the content element that states the dialog's
-// question, so the dialog announces it as its description (WCAG 4.1.2)
-// instead of making the reader hunt the body after the title. When it
-// names a real description the box is an alertdialog: a message box is a
-// prompt the reader must hear before answering, which plain dialog does
-// not convey (WCAG 4.1.2).
-function showDialog(title, content, host = false, describedById = null) {
-    dialogOverlay.setAttribute('role', describedById ? 'alertdialog' : 'dialog');
-    dialogReturnFocus = document.activeElement;
-    inertBackground(true);
-    const dialogContent = gid('dialog-content');
-    // The empty alert slot for reportDisconnected: created and left hidden
-    // before focus moves in, so filling it later is a live-region change
-    // that announces without moving focus off the control that failed.
-    const hostAlert = div({id: 'dialog-host-alert', class: 'dlg-error',
-        'data-host-alert': '', role: 'alert', style: 'display:none;'});
+// Dialogs under the one on screen: a guest dialog can open a message box or a
+// common dialog, and comes back as it was when that one closes. A dialog's
+// kind says which host message closes it: 'modal' close_dialog, 'find'
+// close_find_dialog, and 'box' (a message box) none.
+const coveredDialogs = [];
+let dialogKind = 'modal';
+// The host confirms the end of a modal dialog with close_dialog. When the
+// answer already closed it here, that message is not for the dialog below.
+let closeEchoDue = false;
+function dialogShown() {
+    return dialogOverlay.style.display === 'flex';
+}
+function coverDialog() {
+    coveredDialogs.push({kind: dialogKind, title: gid('dialog-title').textContent,
+        host: dialogOverlay.classList.contains('host'), describedBy: dialogOverlay.getAttribute('aria-describedby'),
+        nodes: [...gid('dialog-content').childNodes], width: dialogPreferredWidth, cancel: dialogCancel,
+        focus: document.activeElement});
+}
+function placeDialog({kind, title, host, describedBy, nodes, width, cancel}) {
+    dialogKind = kind;
+    dialogOverlay.setAttribute('role', kind === 'box' ? 'alertdialog' : 'dialog');
+    dialogOverlay.setAttribute('aria-describedby', describedBy);
     setGuestText(gid('dialog-title'), title);
-    // A dialog with no description of its own (every host dialog except a
-    // message box) describes itself by the alert slot, so a failed send is
-    // part of what a reader hears about the dialog, not a stray line.
-    dialogOverlay.setAttribute('aria-describedby', describedById || 'dialog-host-alert');
-    gid('dialog-titlebar').classList.toggle('host', !!host);
-    dialogOverlay.classList.toggle('host', !!host);
-
-    // A string becomes a text node, never innerHTML: guest text must not parse as markup.
-    dialogContent.replaceChildren(content, hostAlert);
+    gid('dialog-titlebar').classList.toggle('host', host);
+    dialogOverlay.classList.toggle('host', host);
+    const dialogContent = gid('dialog-content');
+    dialogContent.replaceChildren(...nodes);
     indexControls(dialogContent);
     dialogOverlay.style.display = 'flex';
     dialogOverlay.style.transform = 'translate(-50%, -50%)';
@@ -672,8 +673,33 @@ function showDialog(title, content, host = false, describedById = null) {
     dialogOverlay.style.top = '50%';
     dialogOverlay.style.width = '';
     dialogPreferredWidth = 0;
-    dialogCancel = null;
+    if (width > 0) setDialogWidth(width);
+    dialogCancel = cancel;
     dialogOverlay.style.zIndex = 3000;
+}
+
+// Fourth argument: id of the content element that states the dialog's
+// question, so the dialog announces it as its description (WCAG 4.1.2)
+// instead of making the reader hunt the body after the title. When it
+// names a real description the box is an alertdialog: a message box is a
+// prompt the reader must hear before answering, which plain dialog does
+// not convey (WCAG 4.1.2).
+function showDialog(title, content, host = false, describedById = null) {
+    if (dialogShown()) coverDialog();
+    else dialogReturnFocus = document.activeElement;
+    inertBackground(true);
+    // The empty alert slot for reportDisconnected: created and left hidden
+    // before focus moves in, so filling it later is a live-region change
+    // that announces without moving focus off the control that failed.
+    const hostAlert = div({id: 'dialog-host-alert', class: 'dlg-error',
+        'data-host-alert': '', role: 'alert', style: 'display:none;'});
+    closeEchoDue = false;
+    // A dialog with no description of its own (every host dialog except a
+    // message box) describes itself by the alert slot, so a failed send is
+    // part of what a reader hears about the dialog, not a stray line.
+    placeDialog({kind: describedById ? 'box' : 'modal', title, host, describedBy: describedById || 'dialog-host-alert',
+        // A string becomes a text node, never innerHTML: guest text must not parse as markup.
+        nodes: [content, hostAlert], width: 0, cancel: null});
     gid('main-titlebar').classList.add('inactive');
     // Trap focus, and let Enter in a text field run the dialog's action
     // button, the way a Win32 dialog does. The button marks itself with
@@ -706,15 +732,16 @@ function showDialog(title, content, host = false, describedById = null) {
             }
         }
     };
-    requestAnimationFrame(() => {
-        // Land on the default button (WCAG 2.4.3), not the titlebar close
-        // button that leads the trap: Enter must answer the prompt asked.
-        const def = dialogOverlay.querySelector('[data-dialog-default]:not([disabled])');
-        if (def) { def.focus(); return; }
-        const focusables = dialogFocusables().filter(el => el !== gid('dialog-close-button'));
-        if (focusables.length > 0) focusables[0].focus();
-        else gid('dialog-close-button').focus();
-    });
+    requestAnimationFrame(focusDialog);
+}
+/** Land on the default button (WCAG 2.4.3), not the titlebar close button that
+ * leads the trap: Enter must answer the prompt asked. */
+function focusDialog() {
+    const def = dialogOverlay.querySelector('[data-dialog-default]:not([disabled])');
+    if (def) { def.focus(); return; }
+    const focusables = dialogFocusables().filter(el => el !== gid('dialog-close-button'));
+    if (focusables.length > 0) focusables[0].focus();
+    else gid('dialog-close-button').focus();
 }
 // What Tab cycles through while a dialog is up. A disabled control and a
 // control the author took out of the tab order are not among them, and the
@@ -726,18 +753,38 @@ function dialogFocusables() {
             el.tabIndex >= 0);
 }
 function hideDialog() {
+    closeEchoDue = dialogKind === 'modal';
+    window._fileDialogUpdate = null; // Clean up file dialog navigation handler
+    const below = coveredDialogs.pop();
+    if (below) {
+        placeDialog(below);
+        if (dialogOverlay.contains(below.focus)) below.focus.focus();
+        else focusDialog();
+        return;
+    }
     dialogOverlay.style.display = 'none';
     dialogOverlay.classList.remove('host');
     dialogOverlay.removeAttribute('aria-describedby');
     dialogOverlay.onkeydown = null;
     inertBackground(false);
     gid('main-titlebar').classList.remove('inactive');
-    window._fileDialogUpdate = null; // Clean up file dialog navigation handler
     dialogCancel = null;
     // Focus left the dialog when it closed; put it back where it was taken from.
     const restore = dialogReturnFocus;
     dialogReturnFocus = null;
     if (restore && document.body.contains(restore)) restore.focus();
+}
+/** Close the newest dialog of this kind because the host says so. */
+function closeDialogFromHost(kind) {
+    if (kind === 'modal' && closeEchoDue) {
+        closeEchoDue = false;
+    } else if (dialogShown() && dialogKind === kind) {
+        hideDialog();
+        closeEchoDue = false;
+    } else {
+        const at = coveredDialogs.findLastIndex(dialog => dialog.kind === kind);
+        if (at >= 0) coveredDialogs.splice(at, 1);
+    }
 }
 function closeDialog(suppressBackend = false) {
     // Offline, keep the dialog up: hiding first made Cancel/Escape/X look
@@ -1613,9 +1660,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         const isButton = cls === 'Button' || (cls === '' || cls === 'Unknown') && item.id !== 0;
         if (isButton) {
             const label = stripAccel(item.text);
-            return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => {
-                if (sendCommand(item.id)) closeDialog(true);
-            }}, label);
+            return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => sendCommand(item.id)}, label);
         }
         // Same strip as the classified Static above (WCAG 4.1.2).
         return div({style: absPos + ' white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;', dir: 'auto'}, stripAccel(item.text));
@@ -1731,7 +1776,9 @@ function connect() {
         reconnectAttempts = 0;
         if (reconnected) setStatus('Reconnected.', false, 3000);
         else clearStatus();
+        coveredDialogs.length = 0;
         closeDialog(true);
+        closeEchoDue = false;
         closeStartMenu();
         menuBar.innerHTML = '';
         currentMenuData = null;
@@ -2015,8 +2062,10 @@ function connect() {
                     if (window._fileDialogUpdate) {
                         window._fileDialogUpdate(msg.folders, msg.files, msg.path);
                     }
-                } else if (msg.type === "close_dialog" || msg.type === "close_find_dialog") {
-                    hideDialog();
+                } else if (msg.type === "close_dialog") {
+                    closeDialogFromHost('modal');
+                } else if (msg.type === "close_find_dialog") {
+                    closeDialogFromHost('find');
                 } else if (msg.type === "set_edit_font") {
                     editControl.style.fontFamily = "'" + msg.face + "', monospace";
                     editControl.style.fontSize = msg.size + 'pt';

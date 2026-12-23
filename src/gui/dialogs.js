@@ -678,6 +678,7 @@ function openFindDialog(msg) {
                 actionButton('Cancel', closeFindDialog))), true
     );
     dialogCancel = closeFindDialog;
+    dialogKind = 'find';
     setDialogWidth(isReplace ? 420 : 380);
 }
 

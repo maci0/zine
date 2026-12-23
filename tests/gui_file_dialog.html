@@ -174,6 +174,8 @@
             block48();
             await settleControls();
             block49();
+            await settleControls();
+            block50();
             document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name, nested menu keyboard, hover expanded, disabled row inert, accelerator-marker drop, queued fills, canvas label halves, desktop icon selected state, message box default, up-down steps, trackbar range, offline retry, control window text, control captions, deferred stylesheets, trackbar face, forced colors, error descriptions';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
@@ -1791,6 +1793,47 @@
             const bar = box('.win2k-statusbar'), last = box('[data-pane-idx="2"]');
             assert(bar.right - last.right <= 5, 'The last part must reach the edge, got ' + last.right + ' of ' + bar.right);
             document.getElementById('controls-container').remove();
+        }
+
+        // block50: a dialog comes back as the user left it when the message
+        // box or common dialog it opened closes, and closes on its own message.
+        function block50() {
+            const overlay = document.getElementById('dialog-overlay');
+            const shown = () => overlay.style.display === 'flex' ? document.getElementById('dialog-title').textContent : '';
+            const click = text => [...overlay.querySelectorAll('button')].find(el => el.textContent === text).click();
+            const openForm = () => {
+                receive({type: 'custom_dialog', title: 'Form', cx: 200, cy: 80, items: [
+                    {id: 500, class: 'Edit', x: 0, y: 0, cx: 80, cy: 14, style: 0, text: ''},
+                    {id: 501, class: 'Unknown', x: 0, y: 20, cx: 80, cy: 14, style: 0, text: 'Go'}]});
+                overlay.querySelector('[data-id="500"]').value = 'typed';
+            };
+            const expectForm = when => assert(shown() === 'Form' && overlay.querySelector('[data-id="500"]').value === 'typed',
+                when + ' must bring the form back, got "' + shown() + '"');
+            openForm();
+            click('Go');
+            expectForm('A command');
+            receive({type: 'message_box', title: 'Q', text: 'Sure?', buttons: [{id: 1, label: 'OK'}], default: 1, cancel: 1});
+            assert(shown() === 'Q' && overlay.getAttribute('role') === 'alertdialog', 'The message box must show');
+            click('OK');
+            expectForm('A message box');
+            assert(overlay.getAttribute('role') === 'dialog', 'The form must not stay an alertdialog');
+            receive({type: 'update_control_text', id: 500, text: 'typed'});
+            receive({type: 'show_color_dialog', initial: 0});
+            click('Cancel');
+            receive({type: 'close_dialog'});
+            expectForm('A color dialog');
+            receive({type: 'close_dialog'});
+            assert(shown() === '', 'The guest must close its own form, got "' + shown() + '"');
+
+            receive({type: 'open_find_dialog', mode: 'find', findText: 'x'});
+            receive({type: 'message_box', title: 'Find', text: 'Cannot find x', buttons: [{id: 1, label: 'OK'}], default: 1, cancel: 1});
+            click('OK');
+            assert(document.getElementById('find-input'), 'The find dialog must come back after its message box');
+            receive({type: 'message_box', title: 'Last', text: 'Done', buttons: [{id: 1, label: 'OK'}], default: 1, cancel: 1});
+            receive({type: 'close_find_dialog'});
+            assert(shown() === 'Last', 'Closing the find dialog must leave the message box, got "' + shown() + '"');
+            click('OK');
+            assert(shown() === '', 'The closed find dialog must not come back, got "' + shown() + '"');
         }
     </script>
 </body>
