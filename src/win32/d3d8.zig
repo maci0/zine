@@ -139,10 +139,10 @@ const IDirect3DDevice8Vtbl = extern struct {
     DeletePixelShader: u32, // 90
     SetPixelShaderConstant: u32, // 91
     GetPixelShaderConstant: u32, // 92
-    DrawRectPatch: u32, // 93
-    DrawTriPatch: u32, // 94
-    DeletePatch: u32, // 95
-    CreateQuery: u32, // 96 -- D3D9 only, padded to keep the slot
+    GetPixelShaderFunction: u32, // 93
+    DrawRectPatch: u32, // 94
+    DrawTriPatch: u32, // 95
+    DeletePatch: u32, // 96
 };
 
 // --- Generic D3D8 Resource (fake texture/surface/VB/IB) ---
@@ -992,13 +992,13 @@ pub fn register(environment: *env.Environment) !void {
         .GetTextureStageState = n4, // 62: this, Stage, Type, pValue
         .SetTextureStageState = n4, // 63: this, Stage, Type, Value
         .ValidateDevice = n2, // 64: this, pNumPasses
-        .GetInfo = n4, // 65: this, DevInfoID, pDevInfoStruct, Size
+        .GetInfo = method(@import("com.zig").getInfo), // 65: this, DevInfoID, pDevInfoStruct, Size
         .SetPaletteEntries = n3, // 66: this, PaletteNumber, pEntries
         .GetPaletteEntries = n3, // 67: this, PaletteNumber, pEntries
         .SetCurrentTexturePalette = n2, // 68: this, PaletteNumber
         .GetCurrentTexturePalette = n2, // 69: this, pPaletteNumber
         .DrawPrimitive = n4, // 70: this, PrimitiveType, StartVertex, PrimitiveCount
-        .DrawIndexedPrimitive = n7, // 71: this, Type, MinIndex, NumVertices, StartIndex, PrimCount, unused
+        .DrawIndexedPrimitive = n6, // 71: this, Type, MinIndex, NumVertices, StartIndex, PrimCount
         .DrawPrimitiveUP = n5, // 72: this, PrimitiveType, PrimitiveCount, pVertexStreamZeroData, VertexStreamZeroStride
         .DrawIndexedPrimitiveUP = n9, // 73: this, PrimType, MinVertexIdx, NumVertexIdx, PrimCount, pIdxData, IdxDataFmt, pVertData, VertStride
         .ProcessVertices = n6, // 74: this, SrcStartIdx, DestIdx, VertexCount, pDestBuf, Flags
@@ -1020,10 +1020,10 @@ pub fn register(environment: *env.Environment) !void {
         .DeletePixelShader = n2, // 90: this, Handle
         .SetPixelShaderConstant = n4, // 91: this, Register, pConstantData, ConstantCount
         .GetPixelShaderConstant = n4, // 92: this, Register, pConstantData, ConstantCount
-        .DrawRectPatch = n4, // 93: this, Handle, pNumSegs, pRectPatchInfo
-        .DrawTriPatch = n4, // 94: this, Handle, pNumSegs, pTriPatchInfo
-        .DeletePatch = n2, // 95: this, Handle
-        .CreateQuery = n1, // 96: padding
+        .GetPixelShaderFunction = n4, // 93: this, Handle, pData, pSizeOfData
+        .DrawRectPatch = n4, // 94: this, Handle, pNumSegs, pRectPatchInfo
+        .DrawTriPatch = n4, // 95: this, Handle, pNumSegs, pTriPatchInfo
+        .DeletePatch = n2, // 96: this, Handle
     };
 
     // Initialize resource vtable — all entries use noop3 (handles up to this+2 args safely)
@@ -1325,4 +1325,13 @@ test "D3D8 Present and Clear fail instead of silently skipping after a grow" {
     try std.testing.expect(device_Present(&global_d3d8_device, 0, 0, 0, 0) < 0);
     try std.testing.expect(device_Clear(&global_d3d8_device, 0, 0, 3, 0x00A1B2C3, 0, 0) < 0);
     for (fb) |b| try std.testing.expectEqual(@as(u8, 0xEE), b);
+}
+
+test "D3D8 vtables match the SDK's slot count and argument counts" {
+    var environment = env.Environment.init(std.testing.allocator);
+    defer environment.deinit();
+    try register(&environment);
+    const expectArity = @import("com.zig").expectArity;
+    try expectArity("3112142436766427", &d3d8_vtbl);
+    try expectArity("3111122222442325423289766765632322117333222233333333122223223344243322465965222444444333222444442", &device_vtbl);
 }

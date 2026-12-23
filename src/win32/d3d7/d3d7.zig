@@ -204,6 +204,7 @@ const IDirect3DDevice7Vtbl = extern struct {
     GetLightEnable: u32, // 45
     SetClipPlane: u32, // 46
     GetClipPlane: u32, // 47
+    GetInfo: u32, // 48
 };
 
 // ===== IDirect3DMaterial3 =====
@@ -549,6 +550,12 @@ fn d3d7_CreateVertexBuffer(this: *IDirect3D7, lpVBDesc: usize, lplpD3DVertexBuff
     return w32.D3D_OK;
 }
 
+/// IDirect3D3 takes a trailing pUnkOuter that IDirect3D7 dropped.
+fn d3d3_CreateVertexBuffer(this: *IDirect3D7, lpVBDesc: usize, lplpD3DVertexBuffer: *?*anyopaque, dwFlags: u32, pUnkOuter: usize) callconv(w32cc.WINAPI) i32 {
+    _ = pUnkOuter;
+    return d3d7_CreateVertexBuffer(this, lpVBDesc, lplpD3DVertexBuffer, dwFlags);
+}
+
 fn d3d7_EnumZBufferFormats(this: *IDirect3D7, riidDevice: usize, lpEnumCallback: usize, lpContext: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
     _ = riidDevice;
@@ -776,7 +783,7 @@ fn impl_SetTransform(this: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.
     if (d3dts < state.max_transforms and lpMatrix != 0) {
         const src = @as(*const [16]f32, @ptrFromInt(lpMatrix));
         state.transform_matrices[d3dts] = src.*;
-        if (trace.enable_tracing) trace.print("D3D7: SetTransform(type={d})\\n", .{d3dts});
+        if (trace.enable_tracing) trace.print("D3D7: SetTransform(type={d})\n", .{d3dts});
     }
     return 0; // D3D_OK
 }
@@ -787,7 +794,7 @@ fn impl_GetTransform(this: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.
     if (d3dts < state.max_transforms and lpMatrix != 0) {
         const dst = @as(*[16]f32, @ptrFromInt(lpMatrix));
         dst.* = state.transform_matrices[d3dts];
-        if (trace.enable_tracing) trace.print("D3D7: GetTransform(type={d})\\n", .{d3dts});
+        if (trace.enable_tracing) trace.print("D3D7: GetTransform(type={d})\n", .{d3dts});
     }
     return 0;
 }
@@ -798,7 +805,7 @@ fn impl_MultiplyTransform(this: usize, d3dts: usize, lpMatrix: usize) callconv(w
     if (d3dts < state.max_transforms and lpMatrix != 0) {
         const m = @as(*const [16]f32, @ptrFromInt(lpMatrix));
         state.transform_matrices[d3dts] = state.mat4x4Multiply(state.transform_matrices[d3dts], m.*);
-        if (trace.enable_tracing) trace.print("D3D7: MultiplyTransform(type={d})\\n", .{d3dts});
+        if (trace.enable_tracing) trace.print("D3D7: MultiplyTransform(type={d})\n", .{d3dts});
     }
     return 0;
 }
@@ -809,7 +816,7 @@ fn impl_SetRenderState(this: usize, dwState: usize, dwValue: usize) callconv(w32
 
     if (dwState < state.max_render_states) {
         state.render_states[dwState] = @truncate(dwValue);
-        if (trace.enable_tracing) trace.print("D3D7: SetRenderState({d} = 0x{x})\\n", .{ dwState, dwValue });
+        if (trace.enable_tracing) trace.print("D3D7: SetRenderState({d} = 0x{x})\n", .{ dwState, dwValue });
     }
     return 0;
 }
@@ -829,7 +836,7 @@ fn impl_SetTexture(this: usize, dwStage: usize, lpTexture: usize) callconv(w32cc
     _ = this;
     if (dwStage < MAX_TEXTURE_STAGES) {
         texture_handles[dwStage] = lpTexture;
-        if (trace.enable_tracing) trace.print("D3D7: SetTexture(stage={d}, tex=0x{x})\\n", .{ dwStage, lpTexture });
+        if (trace.enable_tracing) trace.print("D3D7: SetTexture(stage={d}, tex=0x{x})\n", .{ dwStage, lpTexture });
     }
     return 0;
 }
@@ -839,7 +846,7 @@ fn impl_SetTextureStageState(this: usize, dwStage: usize, dwState: usize, dwValu
     _ = this;
     if (dwStage < MAX_TEXTURE_STAGES and dwState < MAX_TSS_STATES) {
         texture_stage_states[dwStage][dwState] = @truncate(dwValue);
-        if (trace.enable_tracing) trace.print("D3D7: SetTextureStageState(stage={d}, state={d}, val=0x{x})\\n", .{ dwStage, dwState, dwValue });
+        if (trace.enable_tracing) trace.print("D3D7: SetTextureStageState(stage={d}, state={d}, val=0x{x})\n", .{ dwStage, dwState, dwValue });
     }
     return 0;
 }
@@ -860,6 +867,7 @@ pub fn init() void {
     const N2 = noop(2, null);
     const N3 = noop(3, null);
     const N4 = noop(4, null);
+    const N5 = noop(5, null);
     const N6 = noop(6, null);
     const N8 = noop(8, null);
 
@@ -884,7 +892,7 @@ pub fn init() void {
         .CreateViewport = method(d3d3_CreateViewport),
         .FindDevice = method(d3d3_FindDevice),
         .CreateDevice = method(d3d3_CreateDevice),
-        .CreateVertexBuffer = method(d3d7_CreateVertexBuffer),
+        .CreateVertexBuffer = method(d3d3_CreateVertexBuffer),
         .EnumZBufferFormats = method(d3d7_EnumZBufferFormats),
         .EvictManagedTextures = noop(1, null),
     };
@@ -987,6 +995,7 @@ pub fn init() void {
         .GetLightEnable = N3,
         .SetClipPlane = N3,
         .GetClipPlane = N3,
+        .GetInfo = method(@import("../com.zig").getInfo),
     };
 
     // IDirect3DViewport3 vtable — 21 methods
@@ -997,7 +1006,7 @@ pub fn init() void {
         .Initialize = N2, // 3
         .GetViewport = method(vp_GetViewport), // 4
         .SetViewport = method(vp_SetViewport), // 5
-        .TransformVertices = N4, // 6
+        .TransformVertices = N5, // 6
         .LightElements = N3, // 7
         .SetBackground = method(vp_SetBackground), // 8
         .GetBackground = N3, // 9
@@ -1040,8 +1049,8 @@ pub fn init() void {
         .AddRef = N1,
         .Release = N1,
         .GetHandle = method(texture2_GetHandle),
-        .PaletteChanged = N2,
-        .Load = N3,
+        .PaletteChanged = N3,
+        .Load = N2,
     };
 
     global_d3d7.lpVtbl = &d3d7_vtbl;
@@ -1072,4 +1081,17 @@ test "device7_Clear: target clear fills BGRA bytes and forces alpha" {
     @memset(&buf, 0xA5);
     try std.testing.expectEqual(w32.D3D_OK, device7_Clear(undefined, 0, 0, 0x2, 0x00112233, 1.0, 0));
     for (buf) |v| try std.testing.expectEqual(@as(u8, 0xA5), v);
+}
+
+test "D3D7 vtables match the SDK's slot count and argument counts" {
+    init();
+    const expectArity = @import("../com.zig").expectArity;
+    try expectArity("31134441", &d3d7_vtbl);
+    try expectArity("311333335541", &d3d3_vtbl);
+    try expectArity("311322243112223246222333333368226866633442", &device3_vtbl);
+    try expectArity("3112311232733232223333122682268686334422223633334", &device7_vtbl);
+    try expectArity("311222532323422422237", &viewport3_vtbl);
+    try expectArity("311223", &material3_vtbl);
+    try expectArity("311222", &light_vtbl);
+    try expectArity("311332", &texture2_vtbl);
 }

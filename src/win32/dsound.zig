@@ -896,3 +896,12 @@ test "play cursor: a poll gap past u32 bytes wraps looping and stops one-shot" {
     try testing.expectEqual(@as(u32, 1000), advancePlayCursor(&one_shot, base + gap));
     try testing.expect(!one_shot.playing);
 }
+
+test "DirectSound vtables match the SDK's slot count and argument counts" {
+    var environment = env.Environment.init(std.testing.allocator);
+    defer environment.deinit();
+    try register(&environment);
+    const expectArity = @import("com.zig").expectArity;
+    try expectArity("31142331222", &dsound_vtbl);
+    try expectArity("311234222238422222151", &dsbuffer_vtbl);
+}

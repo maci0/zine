@@ -594,3 +594,10 @@ pub fn register(environment: *env.Environment) !void {
     const builtin_module = "DINPUT.dll";
     try environment.addBuiltinExportComptime(builtin_module, "DirectInputCreateA", stub_DirectInputCreateA);
 }
+
+test "DirectInput vtables match the SDK's slot count and argument counts" {
+    initVtables();
+    const expectArity = @import("com.zig").expectArity;
+    try expectArity("31124331135223423454322421555442", &device_vtbl);
+    try expectArity("31145233", &dinput_vtbl);
+}

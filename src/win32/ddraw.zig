@@ -91,7 +91,7 @@ const IDirectDrawSurfaceVtbl = extern struct {
     AddRef: u32,
     Release: u32,
     AddAttachedSurface: u32,
-    AddOverlay: u32,
+    AddOverlayDirtyRect: u32,
     Blt: u32,
     BltBatch: u32,
     BltFast: u32,
@@ -958,7 +958,7 @@ pub fn register(environment: *env.Environment) !void {
         .Release = method(ddraw_Release),
         .GetClipList = D4, // this,rect,rgn,size
         .GetHWnd = D2, // this,hwnd
-        .Initialize = D2, // this,dd
+        .Initialize = D3, // this,dd,flags
         .IsClipListChanged = D2, // this,changed
         .SetClipList = D3, // this,rgn,flags
         .SetHWnd = noop(3, "DDRAW: IDirectDrawClipper::SetHWnd"),
@@ -1003,7 +1003,7 @@ pub fn register(environment: *env.Environment) !void {
         .AddRef = noop(1, "DDRAW.Surf: AddRef"),
         .Release = method(ddraw_Release),
         .AddAttachedSurface = noop(2, "DDRAW.Surf: AddAttachedSurface"),
-        .AddOverlay = noop(6, "DDRAW.Surf: AddOverlayDirtyRect"),
+        .AddOverlayDirtyRect = noop(2, "DDRAW.Surf: AddOverlayDirtyRect"),
         .Blt = method(surface_Blt),
         .BltBatch = noop(4, "DDRAW.Surf: BltBatch"),
         .BltFast = method(surface_BltFast),
@@ -1266,4 +1266,18 @@ test "SetDisplayMode rejects zero and oversized modes, keeps the old mode" {
     try testing.expectEqual(@as(u32, 640), display_surface.width);
     try testing.expectEqual(@as(i32, 0), ddraw_SetDisplayMode(&dd, 800, 600, 32, 0, 0));
     try testing.expectEqual(@as(u32, 800), display_surface.width);
+}
+
+test "DirectDraw vtables match the SDK's slot count and argument counts" {
+    var environment = env.Environment.init(std.testing.allocator);
+    defer environment.deinit();
+    try register(&environment);
+    const expectArity = @import("com.zig").expectArity;
+    try expectArity("311423233", &clipper_vtbl);
+    try expectArity("311145435513232222213634311343", &ddraw_vtbl);
+    try expectArity("3112264633433222322322231521233226232223542212222", &surface_vtbl);
+}
+
+test {
+    _ = @import("dinput.zig");
 }

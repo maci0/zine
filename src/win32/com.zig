@@ -98,6 +98,11 @@ pub fn noop(comptime argc: usize, comptime message: ?[]const u8) u32 {
     return method(@field(by_argc, std.fmt.comptimePrint("{d}", .{argc})));
 }
 
+/// IDirect3DDevice7/8::GetInfo: S_FALSE, there are no driver statistics.
+pub fn getInfo(_: usize, _: u32, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
+    return 1;
+}
+
 /// Vtable entry for `func`, whose stdcall arguments the guest passes as
 /// dwords. 32-bit code cannot run x86_64 code, so there the entry is a thunk
 /// from the pool the import table uses, one per function however many slots
@@ -122,4 +127,21 @@ pub fn method(comptime func: anytype) u32 {
             @panic("no compat thunk for a COM method");
     }
     return entry.thunk;
+}
+
+/// Test helper: `vtable` has one dword slot per digit of `arity`, the SDK's
+/// argument count (`this` included) of the method at that index.
+pub fn expectArity(comptime arity: []const u8, vtable: anytype) !void {
+    const slots: []const u32 = @ptrCast(vtable);
+    try std.testing.expectEqual(arity.len, slots.len);
+    if (comptime !platform.is_x86_64) return;
+    for (slots, arity, 0..) |slot, digit, index| {
+        const code: *const [6]u8 = @ptrFromInt(slot);
+        try std.testing.expectEqualSlices(u8, &.{ 0xCD, 0xFE }, code[0..2]);
+        const thunk = x86_thunks.getEntry(std.mem.readInt(u32, code[2..], .little)).?;
+        if (thunk.native_param_bytes != (digit - '0') * 4) {
+            std.debug.print("slot {d}: {d} bytes, SDK {c} arguments\n", .{ index, thunk.native_param_bytes, digit });
+            return error.TestUnexpectedResult;
+        }
+    }
 }
