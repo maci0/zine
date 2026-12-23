@@ -1559,7 +1559,7 @@ pub fn build(b: *std.Build) void {
         .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu },
         queryForArch(.x86, null),
     }) |lvl_query| {
-        const lvl_test = addRootTest(b, b.resolveTargetQuery(lvl_query), shipped_optimize, &(shipped_filters ++ [_][]const u8{"pool claim"}), test_options, web_assets);
+        const lvl_test = addRootTest(b, b.resolveTargetQuery(lvl_query), shipped_optimize, &(shipped_filters ++ [_][]const u8{ "pool claim", "x86." }), test_options, web_assets);
         shipped_test_step.dependOn(&b.addRunArtifact(lvl_test).step);
     }
     {
