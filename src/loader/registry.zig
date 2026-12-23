@@ -7,11 +7,13 @@ const std = @import("std");
 const runtime = @import("../runtime.zig");
 const pe = @import("../pe.zig");
 const Module = @import("module.zig").Module;
+const ExportRef = @import("module.zig").ExportRef;
 const builtin = @import("builtin");
 const log = @import("../log.zig");
 const trace = @import("../trace.zig");
 const path_utils = @import("../path_utils.zig");
 const text_utils = @import("../text_utils.zig");
+const nullTermBuf = @import("../win32/posix_fs.zig").nullTermBuf;
 const is_wasi = builtin.target.os.tag == .wasi;
 
 /// Size of the fold-key scratch for a name: `name.len * 3 + 1`, refusing a
@@ -41,10 +43,8 @@ fn fileExists(path: []const u8) bool {
         // Raw faccessat: std.Io.Dir.openFile touches TLS, which faults when
         // called from a stub inside the compat-mode SIGSEGV dispatch handler.
         var buf: [std.posix.PATH_MAX]u8 = undefined;
-        if (path.len >= buf.len) return false;
-        @memcpy(buf[0..path.len], path);
-        buf[path.len] = 0;
-        const rc = std.os.linux.faccessat(std.os.linux.AT.FDCWD, @ptrCast(&buf), 0, 0); // F_OK
+        const path_nt = nullTermBuf(path, &buf) orelse return false;
+        const rc = std.os.linux.faccessat(std.os.linux.AT.FDCWD, path_nt, 0, 0); // F_OK
         return @as(isize, @bitCast(rc)) == 0;
     }
     // On WASI, absolute paths must be resolved through preopened dirs
@@ -148,26 +148,38 @@ fn nameMatchesModuleExact(name: []const u8, base: []const u8, suffix: []const u8
     return text_utils.eqlIgnoreCaseName(name[base.len..], suffix);
 }
 
+fn openDirLinux(dir_path: []const u8) error{ Absent, Unreadable }!i32 {
+    var buf: [std.posix.PATH_MAX]u8 = undefined;
+    const path = nullTermBuf(dir_path, &buf) orelse return error.Unreadable;
+    const rc = std.os.linux.open(path, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0);
+    return switch (std.os.linux.errno(rc)) {
+        .SUCCESS => @intCast(rc),
+        .NOENT, .NOTDIR => error.Absent,
+        else => error.Unreadable,
+    };
+}
+
+/// Whether two names can be the same under the folded comparison, from their
+/// first bytes alone. An ASCII byte folds to its lowercase and never reorders,
+/// so two that differ decide it; a non-ASCII byte decides nothing.
+fn sameFirstLetter(a: []const u8, b: []const u8) bool {
+    if (a.len == 0 or b.len == 0 or a[0] >= 0x80 or b[0] >= 0x80) return true;
+    return std.ascii.toLower(a[0]) == std.ascii.toLower(b[0]);
+}
+
 /// Raw getdents64 scan of `dir_path` for an entry matching `base` via
 /// `matches`. Returns a "dir/EntryName" path in `out`, or null.
 fn scanDirEntriesCi(dir_path: []const u8, base: []const u8, out: []u8, comptime matchesFn: fn ([]const u8, []const u8) bool) ?[]const u8 {
-    const linux = std.os.linux;
     if (base.len == 0 or base.len > 255) return null;
-    var buf: [std.posix.PATH_MAX]u8 = undefined;
-    if (dir_path.len >= buf.len) return null;
-    @memcpy(buf[0..dir_path.len], dir_path);
-    buf[dir_path.len] = 0;
-    const open_rc = linux.open(@ptrCast(&buf), .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0);
-    const fd: isize = @bitCast(open_rc);
-    if (fd < 0) return null;
-    defer _ = linux.close(@intCast(fd));
+    const fd = openDirLinux(dir_path) catch return null;
+    defer _ = std.os.linux.close(fd);
 
     const Matcher = struct {
         dir_path: []const u8,
         base: []const u8,
         out: []u8,
         fn matches(self: @This(), name: []const u8) error{Stop}!?[]const u8 {
-            if (!matchesFn(name, self.base)) return null;
+            if (!sameFirstLetter(name, self.base) or !matchesFn(name, self.base)) return null;
             const total = self.dir_path.len + 1 + name.len;
             if (total >= self.out.len) return error.Stop;
             @memcpy(self.out[0..self.dir_path.len], self.dir_path);
@@ -177,7 +189,7 @@ fn scanDirEntriesCi(dir_path: []const u8, base: []const u8, out: []u8, comptime 
         }
     };
     const matcher = Matcher{ .dir_path = dir_path, .base = base, .out = out };
-    return path_utils.scanDirFdCi(@intCast(fd), matcher, Matcher.matches);
+    return path_utils.scanDirFdCi(fd, matcher, Matcher.matches);
 }
 
 /// Raw getdents64 scan for a case-insensitive filename match (Linux only).
@@ -194,18 +206,9 @@ fn findModuleEntryCiLinux(dir_path: []const u8, base: []const u8, out: []u8) ?[]
     return scanDirEntriesCi(dir_path, base, out, nameMatchesModuleCi);
 }
 
-/// Open a directory portably — resolves through WASI preopened dirs for absolute paths.
+/// Opens a directory on the hosts that scan through `std.Io.Dir`; absolute WASI
+/// paths resolve through the preopened dirs.
 fn openDirPortable(path: []const u8, args: std.Io.Dir.OpenOptions) !std.Io.Dir {
-    if (comptime builtin.target.os.tag == .linux) {
-        var buf: [std.posix.PATH_MAX]u8 = undefined;
-        if (path.len >= buf.len) return error.NameTooLong;
-        @memcpy(buf[0..path.len], path);
-        buf[path.len] = 0;
-        const rc = std.os.linux.open(@ptrCast(&buf), .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0);
-        const fd: isize = @bitCast(rc);
-        if (fd < 0) return error.FileNotFound;
-        return std.Io.Dir{ .handle = @intCast(fd) };
-    }
     if (comptime is_wasi) {
         if (std.fs.path.isAbsolute(path)) {
             if (path_utils.resolveWasiPath(path)) |resolved| {
@@ -227,6 +230,90 @@ fn openDirPortable(path: []const u8, args: std.Io.Dir.OpenOptions) !std.Io.Dir {
     }
     return std.Io.Dir.cwd().openDir(runtime.io(), path, args);
 }
+
+/// `std.Io.Dir` counterpart of `scanDirEntriesCi` for the other hosts: scans the
+/// open `dir`, named `dir_path`, for an entry of `kind` (any when null).
+fn findInDir(dir: std.Io.Dir, dir_path: []const u8, base: []const u8, kind: ?std.Io.File.Kind, out: []u8, comptime matchesFn: fn ([]const u8, []const u8) bool) ?[]const u8 {
+    var it = dir.iterate();
+    while (it.next(runtime.io()) catch |iter_err| {
+        // An iteration error is not EOF: treating it as end-of-directory
+        // reports ModuleNotFound for a module that may exist past the
+        // failed read.
+        log.warn("Module search in '{s}': directory iteration failed: {}", .{ dir_path, iter_err });
+        return null;
+    }) |entry| {
+        if (kind) |wanted| if (entry.kind != wanted) continue;
+        if (matchesFn(entry.name, base)) return std.mem.print(out, "{s}/{s}", .{ dir_path, entry.name }) catch null;
+    }
+    return null;
+}
+
+/// The search paths' entries that could satisfy an import of a `*.dll`, read
+/// once for a whole import table: most imports name a built-in DLL no
+/// directory holds, and proving that costs a scan of every search path. Valid
+/// only for the walk that built it, before the guest code it loads can run.
+pub const DllIndex = struct {
+    allocator: std.mem.Allocator,
+    /// NUL-terminated names, back to back.
+    names: std.ArrayList(u8) = .empty,
+    state: enum { unbuilt, ready, unusable } = .unbuilt,
+
+    pub fn deinit(self: *DllIndex) void {
+        self.names.deinit(self.allocator);
+    }
+
+    /// False only when no search path holds `name`. Tracing logs every
+    /// directory searched, so it keeps the full search.
+    fn mayHold(self: *DllIndex, registry: *Registry, name: []const u8) bool {
+        if (builtin.target.os.tag != .linux or trace.enable_tracing) return true;
+        if (!std.ascii.endsWithIgnoreCase(name, ".dll") or std.mem.findAny(u8, name, "/\\") != null) return true;
+        if (self.state == .unbuilt) {
+            self.state = if (self.build(registry)) .ready else |_| .unusable;
+        }
+        if (self.state == .unusable) return true;
+        var it = std.mem.tokenizeScalar(u8, self.names.items, 0);
+        while (it.next()) |entry| {
+            if (nameMatchesModuleCi(entry, name)) return true;
+        }
+        return false;
+    }
+
+    /// Reads the directories `loadModule` would search, or fails when one of
+    /// them could hold a file its listing does not show.
+    fn build(self: *DllIndex, registry: *Registry) !void {
+        registry.mutex.lock();
+        defer registry.mutex.unlock();
+        for (registry.search_paths.items) |path| {
+            if (path.len == 0) return error.Unreadable;
+            try self.addDir(path);
+            const parent = std.fs.path.dirname(path) orelse continue;
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            const real_dir = findDirEntryCiLinux(parent, std.fs.path.basename(path), &buf) orelse continue;
+            if (!std.mem.eql(u8, path, real_dir)) try self.addDir(real_dir);
+        }
+    }
+
+    fn addDir(self: *DllIndex, path: []const u8) !void {
+        const fd = openDirLinux(path) catch |err| return if (err == error.Absent) {} else err;
+        defer _ = std.os.linux.close(fd);
+        const Collector = struct {
+            index: *DllIndex,
+            failed: *bool,
+            fn add(collector: @This(), name: []const u8) error{Stop}!?[]const u8 {
+                if (std.ascii.findIgnoreCase(name, ".dll") == null) return null;
+                const index = collector.index;
+                index.names.print(index.allocator, "{s}\x00", .{name}) catch {
+                    collector.failed.* = true;
+                    return error.Stop;
+                };
+                return null;
+            }
+        };
+        var failed = false;
+        _ = path_utils.scanDirFdCi(fd, Collector{ .index = self, .failed = &failed }, Collector.add);
+        if (failed) return error.OutOfMemory;
+    }
+};
 
 /// The module registry manages loaded PE modules and search paths.
 pub const Registry = struct {
@@ -297,6 +384,11 @@ pub const Registry = struct {
     /// Loads a PE module by name (or path), searching through registered search paths.
     /// Returns the loaded Module or an error if not found.
     pub fn loadModule(self: *Registry, name: []const u8) !*Module {
+        return self.loadModuleIndexed(name, null);
+    }
+
+    /// `loadModule`, skipping the search when `index` rules every path out.
+    pub fn loadModuleIndexed(self: *Registry, name: []const u8, index: ?*DllIndex) !*Module {
         // Stack scratch for ordinary names (DLL basenames, search names):
         // the heap form allocated `name.len*3+1` and freed per call, on a
         // path every LoadLibrary pays. Only an over-long name heap-allocs.
@@ -310,6 +402,7 @@ pub const Registry = struct {
             defer self.mutex.unlock();
             if (self.modules.get(key)) |mod| return mod;
         }
+        if (index) |dlls| if (!dlls.mayHold(self, name)) return error.ModuleNotFound;
 
         var file_path: ?[]const u8 = null;
 
@@ -327,28 +420,13 @@ pub const Registry = struct {
             } else {
                 if (std.fs.path.dirname(fixed_path_ref)) |dir| {
                     const base = std.fs.path.basename(fixed_path_ref);
-                    if (comptime builtin.target.os.tag == .linux) {
-                        var ci_buf: [std.fs.max_path_bytes]u8 = undefined;
-                        if (findDirEntryCiLinux(dir, base, &ci_buf)) |ci_path| {
-                            file_path = try self.allocator.dupe(u8, ci_path);
-                        }
-                    } else {
-                        var d = openDirPortable(dir, .{ .iterate = true }) catch return error.ModuleNotFound;
+                    var ci_buf: [std.fs.max_path_bytes]u8 = undefined;
+                    const found = if (comptime builtin.target.os.tag == .linux) findDirEntryCiLinux(dir, base, &ci_buf) else found: {
+                        const d = openDirPortable(dir, .{ .iterate = true }) catch return error.ModuleNotFound;
                         defer d.close(runtime.io());
-                        var it = d.iterate();
-                        while (it.next(runtime.io()) catch |iter_err| blk: {
-                            // An iteration error is not EOF: treating it as
-                            // end-of-directory reports ModuleNotFound for a
-                            // module that may exist past the failed read.
-                            log.warn("Module search in '{s}': directory iteration failed: {}", .{ dir, iter_err });
-                            break :blk @as(?std.Io.Dir.Entry, null);
-                        }) |entry| {
-                            if (text_utils.eqlIgnoreCaseName(entry.name, base)) {
-                                file_path = try self.allocator.print("{s}/{s}", .{ dir, entry.name });
-                                break;
-                            }
-                        }
-                    }
+                        break :found findInDir(d, dir, base, null, &ci_buf, nameEqualsCi);
+                    };
+                    if (found) |ci_path| file_path = try self.allocator.dupe(u8, ci_path);
                 }
             }
         }
@@ -372,11 +450,12 @@ pub const Registry = struct {
                 }
 
                 // Open the directory and search case-insensitively
+                var scan_buf: [std.fs.max_path_bytes]u8 = undefined;
+                var parent_buf: [std.fs.max_path_bytes]u8 = undefined;
                 if (comptime builtin.target.os.tag == .linux) {
                     // Raw getdents64 scans: std.Io.Dir iteration goes through
                     // Io.Threaded (TLS), which faults inside the compat-mode
                     // SIGSEGV dispatch handler (FS points at the guest TEB).
-                    var scan_buf: [std.fs.max_path_bytes]u8 = undefined;
                     if (findModuleEntryCiLinux(path, name, &scan_buf)) |found| {
                         file_path = try self.allocator.dupe(u8, found);
                         break;
@@ -385,7 +464,6 @@ pub const Registry = struct {
                     // case (e.g. BIN vs Bin) — resolve it via the parent scan.
                     if (std.fs.path.dirname(path)) |parent| {
                         const base = std.fs.path.basename(path);
-                        var parent_buf: [std.fs.max_path_bytes]u8 = undefined;
                         if (findDirEntryCiLinux(parent, base, &parent_buf)) |real_dir| {
                             // A parent match can name the directory we just
                             // scanned. Retry only for a different spelling.
@@ -397,93 +475,26 @@ pub const Registry = struct {
                         }
                     }
                 } else {
-                    var dir = openDirPortable(path, .{ .iterate = true }) catch {
+                    const dir = openDirPortable(path, .{ .iterate = true }) catch {
                         // If the path itself fails to open, it might be due to casing (e.g. BIN vs Bin)
                         // Check parent directory
                         const parent = std.fs.path.dirname(path) orelse continue;
-                        const base = std.fs.path.basename(path);
-                        var parent_dir = openDirPortable(parent, .{ .iterate = true }) catch continue;
+                        const parent_dir = openDirPortable(parent, .{ .iterate = true }) catch continue;
                         defer parent_dir.close(runtime.io());
-
-                        var found_real_base: ?[]const u8 = null;
-                        var p_it = parent_dir.iterate();
-                        while (p_it.next(runtime.io()) catch |iter_err| blk: {
-                            log.warn("Module search in '{s}': directory iteration failed: {}", .{ parent, iter_err });
-                            break :blk @as(?std.Io.Dir.Entry, null);
-                        }) |entry| {
-                            if (entry.kind == .directory and text_utils.eqlIgnoreCaseName(entry.name, base)) {
-                                found_real_base = try self.allocator.dupe(u8, entry.name);
-                                break;
-                            }
-                        }
-
-                        if (found_real_base) |real_base| {
-                            defer self.allocator.free(real_base);
-                            const real_path = try self.allocator.print("{s}/{s}", .{ parent, real_base });
-                            defer self.allocator.free(real_path);
-                            var real_dir = openDirPortable(real_path, .{ .iterate = true }) catch continue;
-                            // Closed on every exit, including `try` failures
-                            // below: an explicit close after the loop leaked
-                            // the fd when print/dupe returned OutOfMemory.
-                            defer real_dir.close(runtime.io());
-
-                            var it = real_dir.iterate();
-                            const real_name_exe = try self.allocator.print("{s}.exe", .{name});
-                            defer self.allocator.free(real_name_exe);
-                            const real_name_dll = try self.allocator.print("{s}.dll", .{name});
-                            defer self.allocator.free(real_name_dll);
-                            while (it.next(runtime.io()) catch |iter_err| blk: {
-                                log.warn("Module search in '{s}': directory iteration failed: {}", .{ real_path, iter_err });
-                                break :blk @as(?std.Io.Dir.Entry, null);
-                            }) |entry| {
-                                if (text_utils.eqlIgnoreCaseName(entry.name, name)) {
-                                    file_path = try self.allocator.print("{s}/{s}", .{ real_path, entry.name });
-                                    break;
-                                }
-                                if (text_utils.eqlIgnoreCaseName(entry.name, real_name_exe)) {
-                                    file_path = try self.allocator.print("{s}/{s}", .{ real_path, entry.name });
-                                    break;
-                                }
-                                if (text_utils.eqlIgnoreCaseName(entry.name, real_name_dll)) {
-                                    file_path = try self.allocator.print("{s}/{s}", .{ real_path, entry.name });
-                                    break;
-                                }
-                            }
-                            if (file_path != null) break;
-                        }
-                        continue;
+                        const real_path = findInDir(parent_dir, parent, std.fs.path.basename(path), .directory, &parent_buf, nameEqualsCi) orelse continue;
+                        const real_dir = openDirPortable(real_path, .{ .iterate = true }) catch continue;
+                        defer real_dir.close(runtime.io());
+                        const found = findInDir(real_dir, real_path, name, null, &scan_buf, nameMatchesModuleCi) orelse continue;
+                        file_path = try self.allocator.dupe(u8, found);
+                        break;
                     };
                     defer dir.close(runtime.io());
-
-                    var it = dir.iterate();
-                    // Built once per directory, not once per entry: the
-                    // extension variants are compared against every name the
-                    // directory holds.
-                    const name_exe = try self.allocator.print("{s}.exe", .{name});
-                    defer self.allocator.free(name_exe);
-                    const name_dll = try self.allocator.print("{s}.dll", .{name});
-                    defer self.allocator.free(name_dll);
-                    while (it.next(runtime.io()) catch |iter_err| blk: {
-                        log.warn("Module search in '{s}': directory iteration failed: {}", .{ path, iter_err });
-                        break :blk @as(?std.Io.Dir.Entry, null);
-                    }) |entry| {
-                        if (text_utils.eqlIgnoreCaseName(entry.name, name)) {
-                            file_path = try self.allocator.print("{s}/{s}", .{ path, entry.name });
-                            break;
-                        }
-
-                        if (text_utils.eqlIgnoreCaseName(entry.name, name_exe)) {
-                            file_path = try self.allocator.print("{s}/{s}", .{ path, entry.name });
-                            break;
-                        }
-
-                        if (text_utils.eqlIgnoreCaseName(entry.name, name_dll)) {
-                            file_path = try self.allocator.print("{s}/{s}", .{ path, entry.name });
-                            log.info("Found match for {s} -> {s}", .{ name, file_path.? });
-                            break;
-                        }
+                    const found = findInDir(dir, path, name, null, &scan_buf, nameMatchesModuleCi) orelse continue;
+                    file_path = try self.allocator.dupe(u8, found);
+                    if (std.ascii.endsWithIgnoreCase(found, ".dll") and !nameEqualsCi(std.fs.path.basename(found), name)) {
+                        log.info("Found match for {s} -> {s}", .{ name, found });
                     }
-                    if (file_path != null) break;
+                    break;
                 }
             }
         }
@@ -549,12 +560,6 @@ pub const Registry = struct {
         return error.ModuleNotFound;
     }
 
-    fn cachedFile(self: *Registry, path: []const u8) ?*Module {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        return self.cachedFileLocked(path);
-    }
-
     /// Returns the already-loaded module mapped from the same file as `path`
     /// without the lock, for callers already holding `mutex` (a spinlock is
     /// not reentrant). Used to avoid mapping one image twice when a later
@@ -585,10 +590,7 @@ pub const Registry = struct {
     /// registry keys by basename), so the first one loaded wins: the answer
     /// depends on the guest's own load sequence, not on map order.
     pub fn findModuleByName(self: *Registry, name: []const u8) ?*Module {
-        var basename = name;
-        for (name, 0..) |c, i| {
-            if (c == '\\' or c == '/') basename = name[i + 1 ..];
-        }
+        const basename = name[if (std.mem.findLastAny(u8, name, "\\/")) |i| i + 1 else 0..];
         self.mutex.lock();
         defer self.mutex.unlock();
         var key_stack: [256]u8 = undefined;
@@ -607,34 +609,37 @@ pub const Registry = struct {
     /// needs only the base identity and does not pay `modulesInLoadOrder`'s
     /// heap snapshot (one dupe of every module pointer, per call).
     pub fn moduleForImageBase(self: *Registry, handle: usize) ?*Module {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        for (self.load_order.items) |m| {
-            if (m.image_base == handle) return m;
-        }
-        var it = self.modules.valueIterator();
-        while (it.next()) |m| {
-            if (m.*.image_base == handle) return m.*;
-        }
-        return null;
+        return self.findModuleBy(handle, struct {
+            fn key(m: *const Module) usize {
+                return m.image_base;
+            }
+        }.key);
     }
 
     /// Finds the loaded module whose mapping starts at `handle`, the guest
     /// HINSTANCE form. A handle that names no mapping is not readable: every
     /// offset inside such an image would be unchecked.
     pub fn moduleForHandle(self: *Registry, handle: usize) ?*Module {
+        return self.findModuleBy(handle, struct {
+            fn key(m: *const Module) usize {
+                return @intFromPtr(m.mapped_memory.ptr);
+            }
+        }.key);
+    }
+
+    /// The map values are the same set load_order holds, so either walk
+    /// answers identically; prefer load_order when it has been filled
+    /// (production loads append to both) and fall back to the map so a
+    /// module registered directly in the map still resolves.
+    fn findModuleBy(self: *Registry, handle: usize, comptime key: fn (*const Module) usize) ?*Module {
         self.mutex.lock();
         defer self.mutex.unlock();
-        // The map values are the same set load_order holds, so either walk
-        // answers identically; prefer load_order when it has been filled
-        // (production loads append to both) and fall back to the map so a
-        // module registered directly in the map still resolves.
         for (self.load_order.items) |m| {
-            if (@intFromPtr(m.mapped_memory.ptr) == handle) return m;
+            if (key(m) == handle) return m;
         }
         var it = self.modules.valueIterator();
         while (it.next()) |m| {
-            if (@intFromPtr(m.*.mapped_memory.ptr) == handle) return m.*;
+            if (key(m.*) == handle) return m.*;
         }
         return null;
     }
@@ -644,109 +649,43 @@ pub const Registry = struct {
     /// target module. A forwarder chain that cycles back to a module and
     /// name already visited yields null instead of looping.
     pub fn getExport(self: *Registry, dll_name: []const u8, func_name: []const u8) ?usize {
-        var cur_dll = dll_name;
-        var cur_func = func_name;
-        var hops: usize = 0;
-        // One fold scratch for the whole chain: DLL names are short, so the
-        // common length folds on the stack (as `loadModule`'s callers do for
-        // search paths) and only an over-long name takes the heap buffer.
-        // The previous form allocated and freed per hop, on the import
-        // resolution path every PE import walks.
-        var stack_key_buf: [256]u8 = undefined;
-        while (hops < 16) : (hops += 1) {
-            var heap_key_buf: ?[]u8 = null;
-            defer if (heap_key_buf) |b| self.allocator.free(b);
-            const key_buf: []u8 = blk: {
-                if (foldKeyBufLen(cur_dll)) |need| {
-                    if (need <= stack_key_buf.len) break :blk stack_key_buf[0..need];
-                    heap_key_buf = self.allocator.alloc(u8, need) catch return null;
-                    break :blk heap_key_buf.?;
-                }
-                return null;
-            };
-            const key = text_utils.foldKeyUtf8(cur_dll, key_buf);
+        return self.resolveExport(dll_name, .{ .name = func_name });
+    }
 
+    /// Ordinal form of `getExport`.
+    pub fn getExportByOrdinal(self: *Registry, dll_name: []const u8, ordinal: u32) ?usize {
+        return self.resolveExport(dll_name, .{ .ordinal = ordinal });
+    }
+
+    fn resolveExport(self: *Registry, first_dll: []const u8, first: ExportRef) ?usize {
+        var dll = first_dll;
+        var wanted = first;
+        for (0..32) |_| {
+            // Import resolution walks this for every PE import, so a DLL
+            // name of ordinary length folds on the stack.
+            var key_stack: [256]u8 = undefined;
+            const folded = foldKeyScratch(self.allocator, dll, &key_stack) catch return null;
+            defer if (folded.heap) |b| self.allocator.free(b);
             const mod = blk: {
                 self.mutex.lock();
                 defer self.mutex.unlock();
-                break :blk self.modules.get(key);
+                break :blk self.modules.get(folded.key);
             } orelse return null;
-            const fwd = switch (mod.getExportOrForward(cur_func)) {
+            // A forwarder string points into `mod`'s image, which outlives
+            // this call.
+            const fwd = switch (mod.lookupExport(wanted)) {
                 .addr => |addr| return addr,
                 .absent => return null,
                 .forward => |f| f,
             };
             const dot = std.mem.indexOfScalar(u8, fwd, '.') orelse return null;
-            const target_dll = fwd[0..dot];
-            const target_func = fwd[dot + 1 ..];
-            if (target_func.len == 0) return null;
-            if (target_func[0] == '#') {
-                // Ordinal forwarder ("DLL.#123"): resolve by ordinal in the
-                // next hop instead of treating "#123" as a name.
-                const ord: u32 = std.fmt.parseInt(u32, target_func[1..], 10) catch return null;
-                return self.getExportByOrdinal(target_dll, ord);
-            }
-            cur_dll = target_dll;
-            cur_func = target_func;
-            // The forwarder string points into `mod`'s image, which outlives
-            // this call; the next iteration refolds its DLL half before any
-            // free could matter.
-        }
-        return null;
-    }
-
-    /// Ordinal form of `getExport`: resolves PE ordinal `ordinal` in the
-    /// named module, then follows forwarder chains (named or ordinal)
-    /// exactly as the named walk does.
-    pub fn getExportByOrdinal(self: *Registry, dll_name: []const u8, ordinal: u32) ?usize {
-        var stack_key_buf: [256]u8 = undefined;
-        var cur_dll = dll_name;
-        var cur_ordinal: ?u32 = ordinal;
-        var cur_func: ?[]const u8 = null;
-        var hops: usize = 0;
-        while (hops < 16) : (hops += 1) {
-            var heap_key_buf: ?[]u8 = null;
-            defer if (heap_key_buf) |b| self.allocator.free(b);
-            const key_buf: []u8 = blk: {
-                if (foldKeyBufLen(cur_dll)) |need| {
-                    if (need <= stack_key_buf.len) break :blk stack_key_buf[0..need];
-                    heap_key_buf = self.allocator.alloc(u8, need) catch return null;
-                    break :blk heap_key_buf.?;
-                }
-                return null;
-            };
-            const key = text_utils.foldKeyUtf8(cur_dll, key_buf);
-            const mod = blk: {
-                self.mutex.lock();
-                defer self.mutex.unlock();
-                break :blk self.modules.get(key);
-            } orelse return null;
-            const fwd = blk: {
-                if (cur_ordinal) |ord| {
-                    switch (mod.getExportByOrdinalOrForward(ord)) {
-                        .addr => |addr| return addr,
-                        .absent => return null,
-                        .forward => |f| break :blk f,
-                    }
-                }
-                switch (mod.getExportOrForward(cur_func.?)) {
-                    .addr => |addr| return addr,
-                    .absent => return null,
-                    .forward => |f| break :blk f,
-                }
-            };
-            const dot = std.mem.indexOfScalar(u8, fwd, '.') orelse return null;
-            const target_dll = fwd[0..dot];
             const target = fwd[dot + 1 ..];
             if (target.len == 0) return null;
-            cur_dll = target_dll;
-            if (target[0] == '#') {
-                cur_ordinal = std.fmt.parseInt(u32, target[1..], 10) catch return null;
-                cur_func = null;
-            } else {
-                cur_ordinal = null;
-                cur_func = target;
-            }
+            dll = fwd[0..dot];
+            wanted = if (target[0] == '#')
+                .{ .ordinal = std.fmt.parseInt(u32, target[1..], 10) catch return null }
+            else
+                .{ .name = target };
         }
         return null;
     }
@@ -786,11 +725,11 @@ test "registry: name lookup follows load order, not map order" {
     try testing.expect(reg.findModuleByName("missing.dll") == null);
 }
 
-test "registry: cachedFile reuses a mapping only for the same file" {
+test "registry: cachedFileLocked reuses a mapping only for the same file" {
     var reg = Registry.init(testing.allocator);
     defer reg.deinit();
 
-    // Stand-in for a mapped module: cachedFile only reads its path, but
+    // Stand-in for a mapped module: cachedFileLocked only reads its path, but
     // deinit would try to unmap it, so drop it from the table first.
     var stand_in: Module = undefined;
     stand_in.path = "bin/game.dll";
@@ -799,12 +738,12 @@ test "registry: cachedFile reuses a mapping only for the same file" {
 
     // Same file, other spellings: no file exists here, so the comparison falls
     // back to the normalized path text.
-    try testing.expect(reg.cachedFile("bin/GAME.DLL") == &stand_in);
-    try testing.expect(reg.cachedFile("./bin/game.dll") != &stand_in);
+    try testing.expect(reg.cachedFileLocked("bin/GAME.DLL") == &stand_in);
+    try testing.expect(reg.cachedFileLocked("./bin/game.dll") != &stand_in);
     // Same basename, different directory: a different image.
-    try testing.expect(reg.cachedFile("other/game.dll") == null);
-    try testing.expect(reg.cachedFile("bin/other.dll") == null);
-    try testing.expect(reg.cachedFile("") == null);
+    try testing.expect(reg.cachedFileLocked("other/game.dll") == null);
+    try testing.expect(reg.cachedFileLocked("bin/other.dll") == null);
+    try testing.expect(reg.cachedFileLocked("") == null);
 }
 
 test "registry: addSearchPath ignores a path already present" {
@@ -851,7 +790,7 @@ test "registry: a module name differing only in non-ASCII case is one module" {
     // NFD spelling of the same name is the same module.
     try testing.expect(reg.findModuleByName("CAFE\u{0301}.DLL") == &stand_in);
     try testing.expect(reg.findModuleByName("bin\\Café.dll") == &stand_in);
-    try testing.expect(reg.cachedFile("bin/CAFÉ.DLL") == &stand_in);
+    try testing.expect(reg.cachedFileLocked("bin/CAFÉ.DLL") == &stand_in);
     try testing.expect(reg.findModuleByName("cafe.dll") == null);
 }
 
@@ -919,4 +858,41 @@ test "registry: sameFile separates two real files sharing a basename" {
     var alias_buf: [std.fs.max_path_bytes]u8 = undefined;
     const a_alias = try std.mem.print(&alias_buf, "{s}/./game.dll", .{dir_a});
     try testing.expect(sameFile(a, a_alias));
+}
+
+test "registry: DllIndex rules out only names no search path holds" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    const io = runtime.io();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "Bin");
+    try tmp.dir.createDirPath(io, "other");
+    for ([_][]const u8{ "Bin/Found.DLL", "Bin/twice.dll.exe", "other/Caf\u{00E9}.dll", "other/plain" }) |name| {
+        try tmp.dir.writeFile(io, .{ .sub_path = name, .data = "" });
+    }
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+
+    var reg = Registry.init(testing.allocator);
+    defer reg.deinit();
+    // A differently cased directory and a missing one, as a guest PATH names them.
+    for ([_][]const u8{ "BIN", "other", "absent" }) |dir| {
+        const path = try testing.allocator.print("{s}/{s}", .{ root, dir });
+        defer testing.allocator.free(path);
+        try reg.addSearchPath(path);
+    }
+    var index = DllIndex{ .allocator = testing.allocator };
+    defer index.deinit();
+    for ([_][]const u8{ "FOUND.dll", "twice.dll", "CAFE\u{0301}.DLL" }) |name| try testing.expect(index.mayHold(&reg, name));
+    // Names the index does not cover always get the full search.
+    for ([_][]const u8{ "plain", "winspool.drv", "sub\\kernel32.dll" }) |name| try testing.expect(index.mayHold(&reg, name));
+    try testing.expect(!index.mayHold(&reg, "KERNEL32.dll"));
+    try testing.expect(!index.mayHold(&reg, "ound.dll"));
+    try testing.expectError(error.ModuleNotFound, reg.loadModuleIndexed("KERNEL32.dll", &index));
+
+    // An empty search path is read as `/name` by the exact probe but lists nothing.
+    try reg.addSearchPath("");
+    var blind = DllIndex{ .allocator = testing.allocator };
+    defer blind.deinit();
+    try testing.expect(blind.mayHold(&reg, "KERNEL32.dll"));
 }

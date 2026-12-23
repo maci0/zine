@@ -16,6 +16,17 @@ compatibility promise, so breaking changes take the next minor version.
 
 ### Unreleased
 
+#### Performance
+
+- Startup reads the module search paths once per import table instead of once
+  per imported DLL: a guest importing ten built-in DLLs starts with a `PATH` of
+  sixteen directories in about a quarter of the instructions.
+
+#### Fixed
+
+- Winsock `select` no longer waits its timeout twice when no socket becomes
+  ready.
+
 ### 0.17.1 (2026-12-22)
 
 #### Fixed

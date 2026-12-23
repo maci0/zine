@@ -1,6 +1,5 @@
 //! IMM32.dll registration.
 
-const std = @import("std");
 const env = @import("../loader/env.zig");
 const trace = @import("../trace.zig");
 const w32cc = @import("../calling_convention.zig");
@@ -28,27 +27,27 @@ pub fn stub_ImmGetContext(_: usize) callconv(w32cc.WINAPI) usize {
     return 0;
 }
 
-fn stub_ImmReleaseContext(_: usize, _: usize) callconv(w32cc.WINAPI) i32 {
+pub fn stub_ImmReleaseContext(_: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("IMM32: ImmReleaseContext\n", .{});
     return 1;
 }
 
-fn stub_ImmGetCompositionStringW(_: usize, _: u32, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
+pub fn stub_ImmGetCompositionStringW(_: usize, _: u32, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("IMM32: ImmGetCompositionStringW\n", .{});
     return 0;
 }
 
-fn stub_ImmSetCompositionWindow(_: usize, _: usize) callconv(w32cc.WINAPI) i32 {
+pub fn stub_ImmSetCompositionWindow(_: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("IMM32: ImmSetCompositionWindow\n", .{});
     return 0;
 }
 
-fn stub_ImmSetCompositionFontA(_: usize, _: usize) callconv(w32cc.WINAPI) i32 {
+pub fn stub_ImmSetCompositionFontA(_: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("IMM32: ImmSetCompositionFontA\n", .{});
     return 0;
 }
 
-fn stub_ImmGetVirtualKey(_: usize) callconv(w32cc.WINAPI) u32 {
+pub fn stub_ImmGetVirtualKey(_: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("IMM32: ImmGetVirtualKey\n", .{});
     return 0;
 }

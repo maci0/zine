@@ -111,12 +111,7 @@ fn handleVolumeFromUI(linear_in: f32) void {
     const vol16: u32 = @intFromFloat(@round(@as(f64, linear) * 65535.0));
     stubs.setWaveoutVolume(vol16 | (vol16 << 16));
 
-    if (linear <= 0.0001) {
-        dsound_stubs.setDsoundVolume(-10000);
-    } else {
-        const db100: i32 = @intFromFloat(@round(@log10(@as(f64, linear)) * 2000.0));
-        dsound_stubs.setDsoundVolume(std.math.clamp(db100, -10000, 0));
-    }
+    dsound_stubs.setDsoundVolumeLinear(linear);
     if (trace.enable_tracing) trace.print("WINMM: UI volume -> linear={d:.3}, waveOut=0x{x:0>8}, dsound={d}\n", .{ linear, stubs.waveoutVolume(), dsound_stubs.dsoundVolume() });
 }
 

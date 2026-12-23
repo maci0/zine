@@ -31,6 +31,8 @@ const SAB_STOP_FLAG = 3;
 const SAB_RING_BASE = 4;
 const SAB_RING_MASK = 127; // 128 slots x 4 i32s
 
+const SAB_HIDDEN_FLAG = 516; // first i32 past the ring
+
 const EVENT_NONE = 0;
 const EVENT_CLOSE = 3;
 
@@ -58,6 +60,20 @@ function normPath(base, rel) {
   return "/" + parts.join("/");
 }
 
+/**
+ * Returns `data` extended to at least `size` bytes, zero-filled. Growth doubles
+ * the backing buffer, so a guest appending small records does not copy the
+ * whole file on every write. Bytes past a view's end are always zero: files
+ * only shrink by moving to a fresh buffer.
+ */
+function growFile(data, size) {
+  if (size <= data.length) return data;
+  if (size <= data.buffer.byteLength) return new Uint8Array(data.buffer, 0, size);
+  const next = new Uint8Array(new ArrayBuffer(Math.max(size, data.length * 2)), 0, size);
+  next.set(data);
+  return next;
+}
+
 function createVfs(initialFiles) {
   const files = new Map();
   const dirs = new Set(["/", "/drive_c"]);
@@ -74,19 +90,37 @@ function createVfs(initialFiles) {
   for (const [rawPath, bytes] of Object.entries(initialFiles || {})) {
     const p = normPath("/", rawPath);
     ensureParentDirs(p);
-    files.set(p, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+    // Owned copy: writes go to the stored bytes in place.
+    files.set(p, new Uint8Array(bytes));
   }
 
   return { files, dirs, ensureParentDirs };
 }
 
-function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallbacks, inputSab) {
+function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbacks, inputSab) {
   const vfs = createVfs(initialFiles);
   let memory = null;
   let view = null;
   let u8 = null;
   const sab = inputSab ? new Int32Array(inputSab) : null;
   let lastFramePost = 0;
+  let sleepCell = sab;
+
+  // Arguments of the latest frame not posted yet, because the tab is hidden or
+  // the previous frame went out under 14 ms ago.
+  let heldFrame = null;
+
+  function presentFrame(ptr, width, height) {
+    const now = performance.now();
+    if (now - lastFramePost < 14 || (sab && Atomics.load(sab, SAB_HIDDEN_FLAG) !== 0)) {
+      heldFrame = [ptr, width, height];
+      return;
+    }
+    heldFrame = null;
+    lastFramePost = now;
+    refreshMem();
+    uiCallbacks.onFrame(width, height, u8.slice(ptr, ptr + width * height * 4));
+  }
 
   function refreshMem() {
     if (!u8 || u8.buffer !== memory.buffer) {
@@ -315,12 +349,12 @@ function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallback
       if (!entry) return ERRNO_BADF;
       refreshMem();
       let total = 0;
-      const chunks = [];
+      const chunks = []; // views; every consumer below copies out of them
       for (let i = 0; i < iovsLen; i++) {
         const ptr = view.getUint32(iovsPtr + i * 8, true);
         const len = view.getUint32(iovsPtr + i * 8 + 4, true);
         if (len > 0) {
-          chunks.push(u8.slice(ptr, ptr + len));
+          chunks.push(u8.subarray(ptr, ptr + len));
           total += len;
         }
       }
@@ -335,12 +369,10 @@ function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallback
           onOutput(entry.type, decoder.decode(merged));
         }
       } else if (entry.type === "file") {
-        const prev = vfs.files.get(entry.path) || new Uint8Array(0);
         const endPos = entry.offset + total;
-        const next = new Uint8Array(Math.max(prev.length, endPos));
-        next.set(prev);
-        next.set(merged, entry.offset);
-        vfs.files.set(entry.path, next);
+        const data = growFile(vfs.files.get(entry.path) || new Uint8Array(0), endPos);
+        data.set(merged, entry.offset);
+        vfs.files.set(entry.path, data);
         entry.offset = endPos;
       }
       view.setUint32(nwrittenPtr, total, true);
@@ -401,21 +433,16 @@ function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallback
       const isDir = vfs.dirs.has(full);
       const existsFile = vfs.files.has(full);
 
-      if ((oflags & OFLAG_DIRECTORY) !== 0) {
-        if (!isDir) return existsFile ? ERRNO_NOTDIR : ERRNO_NOENT;
+      const openFd = (entry) => {
         const newFd = nextFd++;
-        fds.set(newFd, { type: "dir", path: full });
+        fds.set(newFd, entry);
         refreshMem();
         view.setUint32(openedFdPtr, newFd, true);
         return ERRNO_SUCCESS;
-      }
-      if (isDir) {
-        const newFd = nextFd++;
-        fds.set(newFd, { type: "dir", path: full });
-        refreshMem();
-        view.setUint32(openedFdPtr, newFd, true);
-        return ERRNO_SUCCESS;
-      }
+      };
+
+      if (isDir) return openFd({ type: "dir", path: full });
+      if ((oflags & OFLAG_DIRECTORY) !== 0) return existsFile ? ERRNO_NOTDIR : ERRNO_NOENT;
       if (!existsFile) {
         if ((oflags & OFLAG_CREAT) === 0) return ERRNO_NOENT;
         vfs.ensureParentDirs(full);
@@ -425,11 +452,7 @@ function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallback
       } else if ((oflags & OFLAG_TRUNC) !== 0) {
         vfs.files.set(full, new Uint8Array(0));
       }
-      const newFd = nextFd++;
-      fds.set(newFd, { type: "file", path: full, offset: 0 });
-      refreshMem();
-      view.setUint32(openedFdPtr, newFd, true);
-      return ERRNO_SUCCESS;
+      return openFd({ type: "file", path: full, offset: 0 });
     },
     path_filestat_get(dirFd, _flags, pathPtr, pathLen, bufPtr) {
       const base = fds.get(dirFd);
@@ -491,8 +514,19 @@ function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallback
     path_readlink() { return ERRNO_NOSYS; },
   };
 
+  /** Stores an event's three arguments at `ptr` and returns its kind. */
+  function writeEvent(ptr, [kind, a, b, c]) {
+    refreshMem();
+    view.setInt32(ptr, a || 0, true);
+    view.setInt32(ptr + 4, b || 0, true);
+    view.setInt32(ptr + 8, c || 0, true);
+    view.setInt32(ptr + 12, 0, true);
+    return (kind || 0) >>> 0;
+  }
+
   const zineUi = {
     zine_ui_set_resolution(w, h) {
+      heldFrame = null;
       if (uiCallbacks && uiCallbacks.onResolution) {
         uiCallbacks.onResolution(w >>> 0, h >>> 0);
       }
@@ -501,15 +535,7 @@ function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallback
       const width = w >>> 0;
       const height = h >>> 0;
       if (!width || !height || !uiCallbacks || !uiCallbacks.onFrame) return;
-      const now = performance.now();
-      if (now - lastFramePost < 14) return;
-      lastFramePost = now;
-
-      refreshMem();
-      const total = width * height * 4;
-      const rgba = new Uint8ClampedArray(total);
-      rgba.set(u8.subarray(ptr >>> 0, (ptr >>> 0) + total));
-      uiCallbacks.onFrame(width, height, rgba);
+      presentFrame(ptr >>> 0, width, height);
     },
     zine_ui_set_title(ptr, len) {
       if (!uiCallbacks || !uiCallbacks.onTitle) return;
@@ -527,6 +553,7 @@ function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallback
       uiCallbacks.onAudio(copy);
     },
     zine_ui_poll_event(outPtr) {
+      if (heldFrame) presentFrame(...heldFrame);
       if (sab) {
         if (Atomics.load(sab, SAB_STOP_FLAG) !== 0) {
           Atomics.store(sab, SAB_STOP_FLAG, 0);
@@ -536,45 +563,28 @@ function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallback
         const w = Atomics.load(sab, SAB_WRITE_HEAD);
         if (r === w) return EVENT_NONE;
         const slot = SAB_RING_BASE + (r & SAB_RING_MASK) * 4;
-        const kind = sab[slot];
-        const a = sab[slot + 1];
-        const b = sab[slot + 2];
-        const c = sab[slot + 3];
+        const event = sab.slice(slot, slot + 4);
         Atomics.store(sab, SAB_READ_HEAD, r + 1);
-        refreshMem();
-        const p = outPtr >>> 0;
-        view.setInt32(p, a, true);
-        view.setInt32(p + 4, b, true);
-        view.setInt32(p + 8, c, true);
-        view.setInt32(p + 12, 0, true);
-        return kind >>> 0;
+        return writeEvent(outPtr >>> 0, event);
       }
-      if (uiCallbacks && uiCallbacks.onPollEvent) {
-        const ev = uiCallbacks.onPollEvent();
-        if (ev) {
-          refreshMem();
-          const p = outPtr >>> 0;
-          view.setInt32(p, ev[1] || 0, true);
-          view.setInt32(p + 4, ev[2] || 0, true);
-          view.setInt32(p + 8, ev[3] || 0, true);
-          view.setInt32(p + 12, 0, true);
-          return (ev[0] || 0) >>> 0;
-        }
-      }
-      return EVENT_NONE;
+      const event = uiCallbacks && uiCallbacks.onPollEvent && uiCallbacks.onPollEvent();
+      return event ? writeEvent(outPtr >>> 0, event) : EVENT_NONE;
     },
     zine_ui_sleep_ms(ms) {
       const dur = Math.min(Math.max(ms >>> 0, 1), 1000);
-      if (sab) {
-        Atomics.wait(sab, SAB_SLEEP_LOCK, 0, dur);
-      } else if (uiCallbacks && uiCallbacks.onSleep) {
+      if (!sleepCell && uiCallbacks && uiCallbacks.onSleep) {
         uiCallbacks.onSleep(dur);
+        return;
       }
+      // A page without cross-origin isolation has no SharedArrayBuffer to
+      // send, but a shared WebAssembly.Memory still backs a timed wait here.
+      // Returning at once would leave the guest's frame loop spinning.
+      sleepCell ??= new Int32Array(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }).buffer);
+      Atomics.wait(sleepCell, SAB_SLEEP_LOCK, 0, dur);
     },
   };
 
-  const mod = new WebAssembly.Module(wasmBytes);
-  const inst = new WebAssembly.Instance(mod, {
+  const inst = new WebAssembly.Instance(wasmModule, {
     wasi_snapshot_preview1: wasi,
     zine_ui: zineUi,
   });
@@ -596,7 +606,7 @@ function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallback
 
 if (typeof self !== "undefined" && typeof self.postMessage === "function") {
   self.onmessage = async (ev) => {
-    const { wasmBytes, args, env, files, inputSab } = ev.data;
+    const { wasmModule, args, env, files, inputSab } = ev.data;
     const t0 = performance.now();
     try {
       const uiCallbacks = {
@@ -617,7 +627,7 @@ if (typeof self !== "undefined" && typeof self.postMessage === "function") {
         },
       };
       const exitCode = runZineWasi(
-        wasmBytes,
+        wasmModule,
         args,
         env,
         files,

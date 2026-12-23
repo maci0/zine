@@ -57,25 +57,13 @@ pub fn build(allocator: std.mem.Allocator) ![]const u8 {
         try json.appendSlice(allocator, "\",\"is_dir\":");
         try json.appendSlice(allocator, if (entry.kind == .directory) "true" else "false");
 
-        // Extract extension
-        const ext = blk: {
-            var i = entry.name.len;
-            while (i > 0) {
-                i -= 1;
-                if (entry.name[i] == '.') break :blk entry.name[i + 1 ..];
-            }
-            break :blk "";
-        };
+        const ext = if (std.mem.findScalarLast(u8, entry.name, '.')) |dot| entry.name[dot + 1 ..] else "";
         try json.appendSlice(allocator, ",\"ext\":\"");
         try json_escape.jsonEscapeAppend(allocator, &json, ext);
         try json.appendSlice(allocator, "\"");
 
         // For .exe files, try to extract icon from PE resources
-        if (entry.kind == .file and ext.len >= 3 and
-            (ext[0] == 'e' or ext[0] == 'E') and
-            (ext[1] == 'x' or ext[1] == 'X') and
-            (ext[2] == 'e' or ext[2] == 'E'))
-        {
+        if (entry.kind == .file and std.ascii.startsWithIgnoreCase(ext, "exe")) {
             if (extractExeIconBase64(allocator, entry.name)) |icon_b64| {
                 try json.appendSlice(allocator, ",\"icon\":\"");
                 try json.appendSlice(allocator, icon_b64);
@@ -137,8 +125,7 @@ fn extractExeIconBase64(allocator: std.mem.Allocator, filename: []const u8) ?[]c
         log.warn("desktop_icons: short read of '{s}' for its icon: {d} of {d} bytes (no icon shown)", .{ filename, bytes_read, file_data.len });
         return null;
     }
-    if (bytes_read < 64) return null;
 
     // Parse PE to find icon resources
-    return pe_icon.extractIconBase64(allocator, file_data[0..bytes_read]);
+    return pe_icon.extractIconBase64(allocator, file_data);
 }

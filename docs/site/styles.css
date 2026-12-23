@@ -113,15 +113,46 @@ code {
   display: none !important;
 }
 
+/* Outer bevel edges; each rule adds its own inner box-shadow. */
+.win2k-input,
+.win2k-select,
+.kpi-card,
+.win2k-listview,
+.win2k-sunken,
+.stack-bar,
+.meta-chip,
+.doc-link-card,
+.win2k-console,
+.status-pane {
+  border: 1px solid;
+  border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+}
+
+.win2k-cap-btn,
+.win2k-btn,
+.win2k-tab-page {
+  border: 1px solid;
+  border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
+}
+
+.win2k-cap-btn:active,
+.win2k-btn:active:not(:disabled),
+.win2k-btn[aria-pressed="true"] {
+  border: 1px solid;
+  border-color: var(--sys-dk-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-dk-shadow);
+}
+
+.win2k-window,
+.guest-win2k-frame {
+  border: 1px solid;
+  border-color: var(--sys-light) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-light);
+}
+
 /* Main Win2K Window Chrome */
 .win2k-window {
   max-width: 1240px;
   margin: 0 auto;
   background: var(--sys-face);
-  border-top: 1px solid var(--sys-light);
-  border-left: 1px solid var(--sys-light);
-  border-right: 1px solid var(--sys-dk-shadow);
-  border-bottom: 1px solid var(--sys-dk-shadow);
   box-shadow:
     inset 1px 1px 0 var(--sys-hilight),
     inset -1px -1px 0 var(--sys-shadow),
@@ -184,23 +215,10 @@ code {
   font-size: 11px;
   font-weight: 700;
   line-height: 1;
-  border-top: 1px solid var(--sys-hilight);
-  border-left: 1px solid var(--sys-hilight);
-  border-right: 1px solid var(--sys-dk-shadow);
-  border-bottom: 1px solid var(--sys-dk-shadow);
   box-shadow: inset -1px -1px 0 var(--sys-shadow);
 }
 
-.win2k-cap-btn:hover {
-  color: var(--sys-text);
-  text-decoration: none;
-}
-
 .win2k-cap-btn:active {
-  border-top: 1px solid var(--sys-dk-shadow);
-  border-left: 1px solid var(--sys-dk-shadow);
-  border-right: 1px solid var(--sys-hilight);
-  border-bottom: 1px solid var(--sys-hilight);
   box-shadow: none;
 }
 
@@ -224,7 +242,6 @@ code {
 .menu-item:hover, .menu-item:focus-visible {
   background: var(--sys-sel);
   color: var(--sys-sel-text);
-  text-decoration: none;
   outline: none;
 }
 
@@ -256,10 +273,6 @@ code {
   font-family: var(--font-ui);
   font-size: 12px;
   padding: 4px 6px;
-  border-top: 1px solid var(--sys-shadow);
-  border-left: 1px solid var(--sys-shadow);
-  border-right: 1px solid var(--sys-hilight);
-  border-bottom: 1px solid var(--sys-hilight);
   box-shadow:
     inset 1px 1px 0 var(--sys-dk-shadow),
     inset -1px -1px 0 var(--sys-light);
@@ -285,26 +298,18 @@ code {
   font-size: 12px;
   padding: 4px 12px;
   text-decoration: none;
-  border-top: 1px solid var(--sys-hilight);
-  border-left: 1px solid var(--sys-hilight);
-  border-right: 1px solid var(--sys-dk-shadow);
-  border-bottom: 1px solid var(--sys-dk-shadow);
   box-shadow:
     inset 1px 1px 0 var(--sys-light),
     inset -1px -1px 0 var(--sys-shadow);
 }
 
-.win2k-btn:hover {
+.win2k-btn:hover,
+.win2k-cap-btn:hover {
   color: var(--sys-text);
-  text-decoration: none;
 }
 
 .win2k-btn:active:not(:disabled),
 .win2k-btn[aria-pressed="true"] {
-  border-top: 1px solid var(--sys-dk-shadow);
-  border-left: 1px solid var(--sys-dk-shadow);
-  border-right: 1px solid var(--sys-hilight);
-  border-bottom: 1px solid var(--sys-hilight);
   box-shadow: inset 1px 1px 0 var(--sys-shadow);
   background: #DFDCD4;
 }
@@ -312,11 +317,6 @@ code {
 .win2k-btn[aria-pressed="true"] {
   font-weight: 700;
   color: var(--sys-title);
-}
-
-.win2k-btn:focus-visible {
-  outline: 1px dotted var(--sys-text);
-  outline-offset: -4px;
 }
 
 .win2k-btn:disabled {
@@ -358,6 +358,7 @@ code {
   top: 2px;
 }
 
+.win2k-btn:focus-visible,
 .win2k-tab:focus-visible {
   outline: 1px dotted var(--sys-text);
   outline-offset: -4px;
@@ -367,10 +368,6 @@ code {
   margin: 0 10px 10px;
   padding: 14px;
   background: var(--sys-face);
-  border-top: 1px solid var(--sys-hilight);
-  border-left: 1px solid var(--sys-hilight);
-  border-right: 1px solid var(--sys-dk-shadow);
-  border-bottom: 1px solid var(--sys-dk-shadow);
   box-shadow: inset -1px -1px 0 var(--sys-shadow);
   position: relative;
   z-index: 1;
@@ -416,10 +413,6 @@ h1 {
 
 .kpi-card {
   background: var(--sys-window);
-  border-top: 1px solid var(--sys-shadow);
-  border-left: 1px solid var(--sys-shadow);
-  border-right: 1px solid var(--sys-hilight);
-  border-bottom: 1px solid var(--sys-hilight);
   box-shadow: inset 1px 1px 0 var(--sys-dk-shadow);
   padding: 8px 10px;
   display: flex;
@@ -469,10 +462,10 @@ h1 {
   border: 1px solid var(--sys-dk-shadow);
 }
 
-.swatch-full { background: var(--st-full); }
-.swatch-partial { background: var(--st-partial); }
-.swatch-stub { background: var(--st-stub); }
-.swatch-data { background: var(--st-data); }
+.swatch-full, .stack-seg-full { background: var(--st-full); }
+.swatch-partial, .stack-seg-partial { background: var(--st-partial); }
+.swatch-stub, .stack-seg-stub { background: var(--st-stub); }
+.swatch-data, .stack-seg-data { background: var(--st-data); }
 
 .controls-row {
   display: flex;
@@ -509,10 +502,6 @@ h1 {
 /* Sunken Win2K ListView Table */
 .win2k-listview, .win2k-sunken {
   background: var(--sys-window);
-  border-top: 1px solid var(--sys-shadow);
-  border-left: 1px solid var(--sys-shadow);
-  border-right: 1px solid var(--sys-hilight);
-  border-bottom: 1px solid var(--sys-hilight);
   box-shadow:
     inset 1px 1px 0 var(--sys-dk-shadow),
     inset -1px -1px 0 var(--sys-light);
@@ -583,16 +572,8 @@ h1 {
   max-width: 170px;
   padding: 1px;
   background: var(--sys-window);
-  border-top: 1px solid var(--sys-shadow);
-  border-left: 1px solid var(--sys-shadow);
-  border-right: 1px solid var(--sys-hilight);
-  border-bottom: 1px solid var(--sys-hilight);
 }
 
-.stack-seg-full { background: var(--st-full); }
-.stack-seg-partial { background: var(--st-partial); }
-.stack-seg-stub { background: var(--st-stub); }
-.stack-seg-data { background: var(--st-data); }
 
 .status-pill {
   display: inline-block;
@@ -639,10 +620,6 @@ h1 {
   font-size: 11px;
   padding: 2px 7px;
   background: var(--sys-face);
-  border-top: 1px solid var(--sys-shadow);
-  border-left: 1px solid var(--sys-shadow);
-  border-right: 1px solid var(--sys-hilight);
-  border-bottom: 1px solid var(--sys-hilight);
 }
 
 .detail-bar-wrap .stack-bar {
@@ -708,17 +685,12 @@ h1 {
   background: var(--sys-window);
   color: var(--sys-text);
   text-decoration: none;
-  border-top: 1px solid var(--sys-shadow);
-  border-left: 1px solid var(--sys-shadow);
-  border-right: 1px solid var(--sys-hilight);
-  border-bottom: 1px solid var(--sys-hilight);
   box-shadow: inset 1px 1px 0 var(--sys-dk-shadow);
 }
 
 .doc-link-card:hover {
   background: var(--sys-sel);
   color: var(--sys-sel-text);
-  text-decoration: none;
 }
 
 .doc-link-card strong {
@@ -775,10 +747,6 @@ h1 {
   line-height: 1.4;
   white-space: pre-wrap;
   word-break: break-word;
-  border-top: 1px solid var(--sys-shadow);
-  border-left: 1px solid var(--sys-shadow);
-  border-right: 1px solid var(--sys-hilight);
-  border-bottom: 1px solid var(--sys-hilight);
   box-shadow: inset 1px 1px 0 var(--sys-dk-shadow);
 }
 
@@ -804,10 +772,6 @@ h1 {
 
 .guest-win2k-frame {
   background: var(--sys-face);
-  border-top: 1px solid var(--sys-light);
-  border-left: 1px solid var(--sys-light);
-  border-right: 1px solid var(--sys-dk-shadow);
-  border-bottom: 1px solid var(--sys-dk-shadow);
   box-shadow:
     inset 1px 1px 0 var(--sys-hilight),
     inset -1px -1px 0 var(--sys-shadow);
@@ -960,10 +924,6 @@ h1 {
 
 .status-pane {
   padding: 2px 8px;
-  border-top: 1px solid var(--sys-shadow);
-  border-left: 1px solid var(--sys-shadow);
-  border-right: 1px solid var(--sys-hilight);
-  border-bottom: 1px solid var(--sys-hilight);
   white-space: nowrap;
 }
 

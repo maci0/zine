@@ -65,10 +65,7 @@ fn upperIdentityAlloc(allocator: std.mem.Allocator, src: []const u8) ![]u8 {
     const buf = try allocator.alloc(u8, src.len * 3 + 3);
     errdefer allocator.free(buf);
     const folded = upperIdentity(buf, src);
-    if (folded.len == buf.len) return buf;
-    const trimmed = try allocator.dupe(u8, folded);
-    allocator.free(buf);
-    return trimmed;
+    return allocator.realloc(buf, folded.len);
 }
 
 /// TOML string values are UTF-8; the A APIs serve CP1252 bytes, so the
@@ -78,11 +75,7 @@ fn upperIdentityAlloc(allocator: std.mem.Allocator, src: []const u8) ![]u8 {
 fn ansiString(allocator: std.mem.Allocator, utf8: []const u8) ![]u8 {
     const buf = try allocator.alloc(u8, utf8.len);
     errdefer allocator.free(buf);
-    const enc = ansi.fromUtf8(utf8, buf);
-    if (enc.len == buf.len) return buf;
-    const trimmed = try allocator.dupe(u8, enc);
-    allocator.free(buf);
-    return trimmed;
+    return allocator.realloc(buf, ansi.fromUtf8(utf8, buf).len);
 }
 
 fn oomFatal(what: []const u8) noreturn {
@@ -199,71 +192,43 @@ fn parseEmbeddedTomlLocked(allocator: std.mem.Allocator) void {
         if (table_val != .table) continue;
         const sub_table = table_val.table;
 
-        const base_key = if (std.ascii.startsWithIgnoreCase(key_path, "app:")) blk: {
-            // Split "app:<MODULE>:<KEY>" into module + key.
+        if (std.ascii.startsWithIgnoreCase(key_path, "app:")) {
+            // Split "app:<MODULE>:<KEY>"; entries are "MODULE\x00KEY\x00VALUE".
             const rest = key_path[4..];
             const colon = std.mem.findScalar(u8, rest, ':') orelse continue;
-            const module_name = rest[0..colon];
-            const upper_module = upperIdentityAlloc(allocator, module_name) catch oomFatal("allocating a module name");
-            const key_part = rest[colon + 1 ..];
-            const upper_key = upperIdentityAlloc(allocator, key_part) catch oomFatal("allocating a key path");
-            break :blk .{ .module = upper_module, .key = upper_key };
-        } else null;
-
-        if (base_key) |bk| {
-            defer {
-                allocator.free(bk.module);
-                allocator.free(bk.key);
-            }
-            // Per-app entries: "MODULE\x00KEY\x00VALUE"
-            var val_it = sub_table.iterator();
-            while (val_it.next()) |val_entry| {
-                const value_name = val_entry.key_ptr.*;
-                const value = val_entry.value_ptr.*;
-                const upper_val = upperIdentityAlloc(allocator, value_name) catch oomFatal("allocating a value name");
-                defer allocator.free(upper_val);
-                const lookup_key = allocator.print("{s}\x00{s}\x00{s}", .{ bk.module, bk.key, upper_val }) catch oomFatal("allocating a lookup key");
-                switch (value) {
-                    .string => |s| {
-                        const copy = ansiString(allocator, s) catch oomFatal("allocating a value");
-                        config.app_entries.put(lookup_key, .{ .string = copy }) catch oomFatal("inserting a value");
-                    },
-                    .integer => |i| {
-                        config.app_entries.put(lookup_key, .{ .dword = @truncate(@as(u64, @bitCast(i))) }) catch oomFatal("inserting a value");
-                    },
-                    else => allocator.free(lookup_key),
-                }
-            }
+            const upper_module = upperIdentityAlloc(allocator, rest[0..colon]) catch oomFatal("allocating a module name");
+            defer allocator.free(upper_module);
+            const upper_key = upperIdentityAlloc(allocator, rest[colon + 1 ..]) catch oomFatal("allocating a key path");
+            defer allocator.free(upper_key);
+            const prefix = allocator.print("{s}\x00{s}", .{ upper_module, upper_key }) catch oomFatal("allocating a lookup key");
+            defer allocator.free(prefix);
+            addValues(allocator, &config.app_entries, prefix, sub_table);
             continue;
         }
 
         // Register the key path as known (for RegOpenKeyEx)
         const upper_key = upperIdentityAlloc(allocator, key_path) catch oomFatal("allocating a key path");
         config.keys.put(upper_key, {}) catch oomFatal("inserting a key path");
-
-        var val_it = sub_table.iterator();
-        while (val_it.next()) |val_entry| {
-            const value_name = val_entry.key_ptr.*;
-            const value = val_entry.value_ptr.*;
-
-            const upper_val = upperIdentityAlloc(allocator, value_name) catch oomFatal("allocating a value name");
-            defer allocator.free(upper_val);
-            const lookup_key = allocator.print("{s}\x00{s}", .{ upper_key, upper_val }) catch oomFatal("allocating a lookup key");
-
-            switch (value) {
-                .string => |s| {
-                    const copy = ansiString(allocator, s) catch oomFatal("allocating a value");
-                    config.entries.put(lookup_key, .{ .string = copy }) catch oomFatal("inserting a value");
-                },
-                .integer => |i| {
-                    config.entries.put(lookup_key, .{ .dword = @truncate(@as(u64, @bitCast(i))) }) catch oomFatal("inserting a value");
-                },
-                else => allocator.free(lookup_key),
-            }
-        }
+        addValues(allocator, &config.entries, upper_key, sub_table);
     }
 
     global_config = config;
+}
+
+/// Adds a table's values to `map` under "`key`\x00VALUE".
+fn addValues(allocator: std.mem.Allocator, map: *std.StringHashMap(RegValue), key: []const u8, table: anytype) void {
+    var it = table.iterator();
+    while (it.next()) |entry| {
+        const value: RegValue = switch (entry.value_ptr.*) {
+            .string => |s| .{ .string = ansiString(allocator, s) catch oomFatal("allocating a value") },
+            .integer => |i| .{ .dword = @truncate(@as(u64, @bitCast(i))) },
+            else => continue,
+        };
+        const name = upperIdentityAlloc(allocator, entry.key_ptr.*) catch oomFatal("allocating a value name");
+        defer allocator.free(name);
+        const lookup_key = allocator.print("{s}\x00{s}", .{ key, name }) catch oomFatal("allocating a lookup key");
+        map.put(lookup_key, value) catch oomFatal("inserting a value");
+    }
 }
 
 /// Release the parsed config and clear the singleton. A guest process parses
@@ -325,13 +290,9 @@ pub fn lookup(key_path: []const u8, value_name: []const u8) ?RegValue {
     // Per-app override first.
     if (current_app_module.len > 0) {
         var abuf: [2048]u8 = undefined;
-        const akey_len = current_app_module.len + 1 + total;
-        if (akey_len <= abuf.len) {
-            @memcpy(abuf[0..current_app_module.len], current_app_module);
-            abuf[current_app_module.len] = 0;
-            @memcpy(abuf[current_app_module.len + 1 ..][0..total], buf[0..total]);
-            if (config.app_entries.get(abuf[0..akey_len])) |v| return v;
-        }
+        if (std.mem.print(&abuf, "{s}\x00{s}", .{ current_app_module, buf[0..total] })) |app_key| {
+            if (config.app_entries.get(app_key)) |v| return v;
+        } else |_| {}
     }
 
     return config.entries.get(buf[0..total]);

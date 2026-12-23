@@ -6,14 +6,6 @@ const runtime = @import("../../runtime.zig");
 const ansi = @import("../../ansi.zig");
 const unicase = @import("../../unicase.zig");
 
-fn wideEqualsAsciiIgnoreCase(wide: []const u16, ascii: []const u8) bool {
-    if (wide.len != ascii.len) return false;
-    for (wide, ascii) |wc, ac| {
-        if (wc > 0x7f or std.ascii.toLower(@as(u8, @intCast(wc))) != std.ascii.toLower(ac)) return false;
-    }
-    return true;
-}
-
 /// Uppercase a CP1252 byte string for a registry key identity. ASCII-only
 /// upperString left byte 0xE9 distinct from 0xC9, so a key created through
 /// the A API and opened through W with the accented letter never met.
@@ -32,6 +24,16 @@ fn eqlNameIgnoreCaseAnsi(a: []const u8, b: []const u8) bool {
         if (unicase.toLowerAnsiByte(ca) != unicase.toLowerAnsiByte(cb)) return false;
     }
     return true;
+}
+
+/// `full_path` uppercased as the created-key table stores it. A path too long
+/// for the table comes back as is and matches nothing there.
+fn upperPath(full_path: []const u8, buf: *[768]u8) []const u8 {
+    return if (full_path.len < buf.len) upperAnsiString(buf, full_path) else full_path;
+}
+
+fn writeOut(ptr: usize, value: u32) void {
+    if (ptr != 0) @as(*u32, @ptrFromInt(trace.addr(ptr))).* = value;
 }
 
 /// Narrow a wide registry name to the CP1252 bytes the A APIs and the
@@ -129,41 +131,41 @@ const CPU_REG_HANDLE: u32 = 0xDE00C000;
 pub fn RegOpenKeyExA(hKey: usize, lpSubKey: usize, ulOptions: u32, samDesired: u32, phkResult: usize) callconv(w32cc.WINAPI) u32 {
     _ = ulOptions;
     _ = samDesired;
-    const key = if (lpSubKey != 0) trace.c_span(lpSubKey) else "";
+    const key = trace.c_span(lpSubKey);
 
-    // Build full registry path from root key handle + subkey
     var path_buf: [1024]u8 = undefined;
-    const full_path = buildFullPath(hKey, key, &path_buf);
-
-    // A key this process created is openable on a rerun: RegCreateKeyEx*
-    // recorded it, so RegOpenKeyEx* must find it instead of reporting
-    // not-found for a key the guest just created.
-    var upper_buf: [768]u8 = undefined;
-    const upper_full = if (full_path.len < upper_buf.len) upperAnsiString(&upper_buf, full_path) else full_path;
-    const guest_created = isCreatedRegKey(upper_full);
-    // Check TOML config first
-    if (guest_created or reg_config.keyExists(full_path)) {
+    if (openStoredKey(buildFullPath(hKey, key, &path_buf), phkResult)) {
         if (trace.enable_tracing) trace.print("ADVAPI32: RegOpenKeyExA(0x{X}, '{s}') -> OK (config)\n", .{ hKey, key });
-        if (phkResult != 0) {
-            // phkResult is a guest pointer (usize param — not auto-translated).
-            const handle = allocRegHandle();
-            @as(*u32, @ptrFromInt(trace.addr(phkResult))).* = handle;
-            // Store the path for later RegQueryValueEx lookups
-            storeHandlePath(handle, full_path);
-        }
         return 0; // ERROR_SUCCESS
     }
 
     // Legacy: hardcoded CPU registry key
     if (isCpuRegKey(hKey, key)) {
         if (trace.enable_tracing) trace.print("ADVAPI32: RegOpenKeyExA(0x{X}, '{s}') -> OK (CPU)\n", .{ hKey, key });
-        if (phkResult != 0) @as(*u32, @ptrFromInt(trace.addr(phkResult))).* = CPU_REG_HANDLE;
+        writeOut(phkResult, CPU_REG_HANDLE);
         return 0; // ERROR_SUCCESS
     }
 
     if (trace.enable_tracing) trace.print("ADVAPI32: RegOpenKeyExA(0x{X}, '{s}') -> ERROR_FILE_NOT_FOUND\n", .{ hKey, key });
-    if (phkResult != 0) @as(*u32, @ptrFromInt(trace.addr(phkResult))).* = 0;
+    writeOut(phkResult, 0);
     return 2; // ERROR_FILE_NOT_FOUND
+}
+
+/// Opens a key this process created or the TOML config holds. A key the guest
+/// created is openable on a rerun: RegCreateKeyEx* recorded it, so
+/// RegOpenKeyEx* must find it instead of reporting not-found.
+fn openStoredKey(full_path: []const u8, phkResult: usize) bool {
+    var upper_buf: [768]u8 = undefined;
+    if (!isCreatedRegKey(upperPath(full_path, &upper_buf)) and !reg_config.keyExists(full_path)) return false;
+    if (phkResult != 0) newKeyHandle(full_path, phkResult);
+    return true;
+}
+
+/// Hands the guest a new handle, keeping its path for later value lookups.
+fn newKeyHandle(full_path: []const u8, phkResult: usize) void {
+    const handle = allocRegHandle();
+    writeOut(phkResult, handle);
+    storeHandlePath(handle, full_path);
 }
 
 // Handle → key path mapping (for TOML config lookups)
@@ -197,22 +199,17 @@ fn storeHandlePath(handle: u32, path: []const u8) void {
     // Reuse a slot freed by RegCloseKey within [0..handle_count], else append.
     // Bounding scans by handle_count avoids walking 256 empty 512-byte slots
     // (133 KiB) when only a handful of keys have ever been opened.
-    for (handle_paths[0..handle_count]) |*entry| {
-        if (entry.handle == 0) {
-            entry.handle = handle;
-            const copy_len = @min(path.len, entry.path.len);
-            @memcpy(entry.path[0..copy_len], path[0..copy_len]);
-            entry.len = @intCast(copy_len);
-            return;
-        }
-    }
-    if (handle_count >= MAX_HANDLES) return;
-    var entry = &handle_paths[handle_count];
+    const entry = for (handle_paths[0..handle_count]) |*entry| {
+        if (entry.handle == 0) break entry;
+    } else new: {
+        if (handle_count >= MAX_HANDLES) return;
+        handle_count += 1;
+        break :new &handle_paths[handle_count - 1];
+    };
     entry.handle = handle;
     const copy_len = @min(path.len, entry.path.len);
     @memcpy(entry.path[0..copy_len], path[0..copy_len]);
     entry.len = @intCast(copy_len);
-    handle_count += 1;
 }
 
 /// Copies a handle's path into `out` under the lock. The caller reads the
@@ -259,28 +256,28 @@ var created_reg_keys: [MAX_CREATED_REG_KEYS][768]u8 = undefined;
 var created_reg_key_lens: [MAX_CREATED_REG_KEYS]usize = @splat(0);
 var created_reg_key_count: usize = 0;
 
-fn rememberCreatedRegKey(full_path_upper: []const u8) bool {
+/// Slot of a created key, for callers holding `registry_mutex`.
+fn createdRegKeyIndex(full_path_upper: []const u8) ?usize {
+    for (created_reg_keys[0..created_reg_key_count], created_reg_key_lens[0..created_reg_key_count], 0..) |*stored, len, i| {
+        if (std.mem.eql(u8, stored[0..len], full_path_upper)) return i;
+    }
+    return null;
+}
+
+fn rememberCreatedRegKey(full_path_upper: []const u8) void {
     registry_mutex.lock();
     defer registry_mutex.unlock();
-    if (full_path_upper.len >= created_reg_keys[0].len) return false;
-    for (created_reg_keys[0..created_reg_key_count], created_reg_key_lens[0..created_reg_key_count]) |*stored, len| {
-        if (std.mem.eql(u8, stored[0..len], full_path_upper)) return false;
-    }
-    if (created_reg_key_count >= MAX_CREATED_REG_KEYS) return false;
-    const stored = &created_reg_keys[created_reg_key_count];
-    @memcpy(stored[0..full_path_upper.len], full_path_upper);
+    if (full_path_upper.len >= created_reg_keys[0].len) return;
+    if (createdRegKeyIndex(full_path_upper) != null or created_reg_key_count >= MAX_CREATED_REG_KEYS) return;
+    @memcpy(created_reg_keys[created_reg_key_count][0..full_path_upper.len], full_path_upper);
     created_reg_key_lens[created_reg_key_count] = full_path_upper.len;
     created_reg_key_count += 1;
-    return true;
 }
 
 fn isCreatedRegKey(full_path_upper: []const u8) bool {
     registry_mutex.lock();
     defer registry_mutex.unlock();
-    for (created_reg_keys[0..created_reg_key_count], created_reg_key_lens[0..created_reg_key_count]) |*stored, len| {
-        if (std.mem.eql(u8, stored[0..len], full_path_upper)) return true;
-    }
-    return false;
+    return createdRegKeyIndex(full_path_upper) != null;
 }
 
 /// Disposition for a RegCreateKeyEx* of `full_path_upper`: 2 when the key
@@ -289,7 +286,7 @@ fn isCreatedRegKey(full_path_upper: []const u8) bool {
 fn regCreateDisposition(full_path_upper: []const u8) u32 {
     if (reg_config.keyExists(full_path_upper)) return 2;
     if (isCreatedRegKey(full_path_upper)) return 2;
-    _ = rememberCreatedRegKey(full_path_upper);
+    rememberCreatedRegKey(full_path_upper);
     return 1;
 }
 
@@ -326,6 +323,23 @@ fn regValueKeyMatches(entry: *const GuestRegValue, key_path_upper: []const u8) b
         std.mem.eql(u8, entry.key_upper[0..entry.key_upper_len], key_path_upper);
 }
 
+/// Slot of a guest value, for callers holding `registry_mutex`.
+fn guestRegValueIndex(key_path_upper: []const u8, value_name: []const u8) ?usize {
+    for (guest_reg_values[0..guest_reg_value_count], 0..) |*entry, i| {
+        if (regValueKeyMatches(entry, key_path_upper) and
+            eqlNameIgnoreCaseAnsi(entry.name[0..entry.name_len], value_name)) return i;
+    }
+    return null;
+}
+
+/// Drops slot `i` by moving the last value into it; caller holds `registry_mutex`.
+fn removeGuestRegValue(i: usize) void {
+    guest_reg_value_count -= 1;
+    const last = &guest_reg_values[guest_reg_value_count];
+    if (i != guest_reg_value_count) guest_reg_values[i] = last.*;
+    last.* = .{};
+}
+
 fn upperGuestKey(key_path: []const u8, buf: *[MAX_GUEST_REG_KEY_LEN]u8) ?[]const u8 {
     if (key_path.len > buf.len) return null;
     return upperAnsiString(buf, key_path);
@@ -344,20 +358,14 @@ const GuestRegValueCopy = struct {
 fn findGuestRegValue(key_path_upper: []const u8, value_name: []const u8) ?GuestRegValueCopy {
     registry_mutex.lock();
     defer registry_mutex.unlock();
-    for (guest_reg_values[0..guest_reg_value_count]) |*entry| {
-        if (regValueKeyMatches(entry, key_path_upper) and
-            eqlNameIgnoreCaseAnsi(entry.name[0..entry.name_len], value_name))
-        {
-            var copy: GuestRegValueCopy = .{
-                .reg_type = entry.reg_type,
-                .data_len = entry.data_len,
-                .data = undefined,
-            };
-            @memcpy(copy.data[0..entry.data_len], entry.data[0..entry.data_len]);
-            return copy;
-        }
-    }
-    return null;
+    const entry = &guest_reg_values[guestRegValueIndex(key_path_upper, value_name) orelse return null];
+    var copy: GuestRegValueCopy = .{
+        .reg_type = entry.reg_type,
+        .data_len = entry.data_len,
+        .data = undefined,
+    };
+    @memcpy(copy.data[0..entry.data_len], entry.data[0..entry.data_len]);
+    return copy;
 }
 
 fn storeGuestRegValue(key_path: []const u8, value_name: []const u8, reg_type: u32, data: []const u8) u32 {
@@ -368,48 +376,30 @@ fn storeGuestRegValue(key_path: []const u8, value_name: []const u8, reg_type: u3
 
     registry_mutex.lock();
     defer registry_mutex.unlock();
-    for (guest_reg_values[0..guest_reg_value_count]) |*entry| {
-        if (regValueKeyMatches(entry, key_upper) and
-            eqlNameIgnoreCaseAnsi(entry.name[0..entry.name_len], value_name))
-        {
-            // A rerun of the same set overwrites in place: same slot, same
-            // bytes, same state as running once.
-            entry.reg_type = reg_type;
-            @memcpy(entry.data[0..data.len], data);
-            entry.data_len = @intCast(data.len);
-            return 0;
-        }
-    }
-    if (guest_reg_value_count >= MAX_GUEST_REG_VALUES) return 234; // ERROR_MORE_DATA
-    var entry = &guest_reg_values[guest_reg_value_count];
-    entry.key_upper_len = @intCast(key_upper.len);
-    @memcpy(entry.key_upper[0..key_upper.len], key_upper);
-    entry.name_len = @intCast(value_name.len);
-    @memcpy(entry.name[0..value_name.len], value_name);
+    // A rerun of the same set overwrites in place: same slot, same bytes,
+    // same state as running once.
+    const entry = if (guestRegValueIndex(key_upper, value_name)) |i| &guest_reg_values[i] else new: {
+        if (guest_reg_value_count >= MAX_GUEST_REG_VALUES) return 234; // ERROR_MORE_DATA
+        const added = &guest_reg_values[guest_reg_value_count];
+        guest_reg_value_count += 1;
+        added.key_upper_len = @intCast(key_upper.len);
+        @memcpy(added.key_upper[0..key_upper.len], key_upper);
+        added.name_len = @intCast(value_name.len);
+        @memcpy(added.name[0..value_name.len], value_name);
+        break :new added;
+    };
     entry.data_len = @intCast(data.len);
     @memcpy(entry.data[0..data.len], data);
     entry.reg_type = reg_type;
-    guest_reg_value_count += 1;
     return 0;
 }
 
-fn deleteGuestRegValue(key_path: []const u8, value_name: []const u8) bool {
+fn deleteGuestRegValue(key_path: []const u8, value_name: []const u8) void {
     var key_upper_buf: [MAX_GUEST_REG_KEY_LEN]u8 = undefined;
-    const key_upper = upperGuestKey(key_path, &key_upper_buf) orelse return false;
+    const key_upper = upperGuestKey(key_path, &key_upper_buf) orelse return;
     registry_mutex.lock();
     defer registry_mutex.unlock();
-    for (guest_reg_values[0..guest_reg_value_count], 0..guest_reg_value_count) |*entry, i| {
-        if (regValueKeyMatches(entry, key_upper) and
-            eqlNameIgnoreCaseAnsi(entry.name[0..entry.name_len], value_name))
-        {
-            const last = guest_reg_value_count - 1;
-            if (i != last) guest_reg_values[i] = guest_reg_values[last];
-            guest_reg_values[last] = .{};
-            guest_reg_value_count = last;
-            return true;
-        }
-    }
-    return false;
+    if (guestRegValueIndex(key_upper, value_name)) |i| removeGuestRegValue(i);
 }
 
 fn deleteGuestRegValuesForKey(key_path_upper: []const u8) void {
@@ -418,10 +408,7 @@ fn deleteGuestRegValuesForKey(key_path_upper: []const u8) void {
     var i: usize = 0;
     while (i < guest_reg_value_count) {
         if (regValueKeyMatches(&guest_reg_values[i], key_path_upper)) {
-            const last = guest_reg_value_count - 1;
-            if (i != last) guest_reg_values[i] = guest_reg_values[last];
-            guest_reg_values[last] = .{};
-            guest_reg_value_count = last;
+            removeGuestRegValue(i);
         } else {
             i += 1;
         }
@@ -431,18 +418,14 @@ fn deleteGuestRegValuesForKey(key_path_upper: []const u8) void {
 fn forgetCreatedRegKey(full_path_upper: []const u8) void {
     registry_mutex.lock();
     defer registry_mutex.unlock();
-    for (created_reg_keys[0..created_reg_key_count], 0..created_reg_key_count) |*stored, i| {
-        if (std.mem.eql(u8, stored[0..created_reg_key_lens[i]], full_path_upper)) {
-            const last = created_reg_key_count - 1;
-            if (i != last) {
-                @memcpy(stored, &created_reg_keys[last]);
-                created_reg_key_lens[i] = created_reg_key_lens[last];
-            }
-            created_reg_key_lens[last] = 0;
-            created_reg_key_count = last;
-            return;
-        }
+    const i = createdRegKeyIndex(full_path_upper) orelse return;
+    const last = created_reg_key_count - 1;
+    if (i != last) {
+        @memcpy(&created_reg_keys[i], &created_reg_keys[last]);
+        created_reg_key_lens[i] = created_reg_key_lens[last];
     }
+    created_reg_key_lens[last] = 0;
+    created_reg_key_count = last;
 }
 
 /// Closes a registry key handle (RegCloseKey). Frees the handle-table slot
@@ -463,41 +446,18 @@ pub fn RegCloseKey(hKey: usize) callconv(w32cc.WINAPI) u32 {
 fn buildFullPath(hKey: usize, subkey: []const u8, buf: *[1024]u8) []const u8 {
     // Check predefined root key handles first: they are never stored in
     // `handle_paths`, so checking them first skips a mutex lock + table scan.
-    const root_prefix: ?[]const u8 = switch (hKey) {
+    // Otherwise prepend the path of a previously opened handle.
+    var parent_buf: [512]u8 = undefined;
+    const parent = switch (hKey) {
         0x80000000 => "HKCR",
         0x80000001 => "HKCU",
         0x80000002 => "HKLM",
         0x80000003 => "HKU",
         0x80000005 => "HKCC",
-        else => null,
+        else => lookupHandlePathInto(@truncate(hKey), &parent_buf) orelse return subkey,
     };
-    if (root_prefix) |prefix| {
-        if (subkey.len == 0) return prefix;
-        const total = prefix.len + 1 + subkey.len;
-        if (total > buf.len) return subkey;
-        @memcpy(buf[0..prefix.len], prefix);
-        buf[prefix.len] = '\\';
-        @memcpy(buf[prefix.len + 1 ..][0..subkey.len], subkey);
-        return buf[0..total];
-    }
-
-    // If hKey is a previously opened handle, prepend its path
-    var parent_buf: [512]u8 = undefined;
-    if (lookupHandlePathInto(@truncate(hKey), &parent_buf)) |parent_path| {
-        if (subkey.len == 0) {
-            const total = parent_path.len;
-            @memcpy(buf[0..total], parent_path);
-            return buf[0..total];
-        }
-        const total = parent_path.len + 1 + subkey.len;
-        if (total > buf.len) return subkey;
-        @memcpy(buf[0..parent_path.len], parent_path);
-        buf[parent_path.len] = '\\';
-        @memcpy(buf[parent_path.len + 1 ..][0..subkey.len], subkey);
-        return buf[0..total];
-    }
-
-    return subkey;
+    const separator = if (subkey.len == 0) "" else "\\";
+    return std.mem.print(buf, "{s}{s}{s}", .{ parent, separator, subkey }) catch subkey;
 }
 
 fn isCpuRegKey(hKey: usize, key: []const u8) bool {
@@ -514,42 +474,12 @@ fn isCpuRegKey(hKey: usize, key: []const u8) bool {
 pub fn RegQueryValueExA(hKey: usize, lpValueName: ?[*:0]const u8, lpReserved: usize, lpType: ?*u32, lpData: ?[*]u8, lpcbData: ?*u32) callconv(w32cc.WINAPI) u32 {
     _ = lpReserved;
     const name = if (lpValueName) |n| std.mem.span(n) else "";
-    const REG_SZ: u32 = 1;
-    const REG_DWORD: u32 = 4;
-
-    // Look up by handle → path mapping. A guest-written value overrides
-    // the embedded config; deleting it reveals the config value again.
-    var key_buf: [512]u8 = undefined;
-    if (lookupHandlePathInto(@truncate(hKey), &key_buf)) |key_path| {
-        var g_upper: [MAX_GUEST_REG_KEY_LEN]u8 = undefined;
-        if (upperGuestKey(key_path, &g_upper)) |key_upper| {
-            if (findGuestRegValue(key_upper, name)) |gv_copy| {
-                if (trace.enable_tracing) trace.print("ADVAPI32: RegQueryValueExA('{s}\\{s}') -> guest value\n", .{ key_path, name });
-                return writeGuestRegValue(lpType, lpData, lpcbData, &gv_copy);
-            }
-        }
-        if (reg_config.lookup(key_path, name)) |val| {
-            if (trace.enable_tracing) trace.print("ADVAPI32: RegQueryValueExA('{s}\\{s}') -> config\n", .{ key_path, name });
-            return switch (val) {
-                .string => |s| writeRegString(lpType, lpData, lpcbData, REG_SZ, s),
-                .dword => |d| writeRegDword(lpType, if (lpData) |p| @ptrCast(@alignCast(p)) else null, lpcbData, REG_DWORD, d),
-            };
-        }
-    }
+    const out = RegOut{ .reg_type = lpType, .data = lpData, .size = lpcbData };
+    if (queryStoredValue(hKey, name, out, false)) |status| return status;
 
     // Legacy: hardcoded CPU registry values
     if (hKey == CPU_REG_HANDLE) {
-        if (std.ascii.eqlIgnoreCase(name, "ProcessorNameString")) {
-            return writeRegString(lpType, lpData, lpcbData, REG_SZ, "Intel Pentium III");
-        } else if (std.ascii.eqlIgnoreCase(name, "Identifier")) {
-            return writeRegString(lpType, lpData, lpcbData, REG_SZ, "x86 Family 6 Model 8 Stepping 3");
-        } else if (std.ascii.eqlIgnoreCase(name, "VendorIdentifier")) {
-            return writeRegString(lpType, lpData, lpcbData, REG_SZ, "GenuineIntel");
-        } else if (std.ascii.eqlIgnoreCase(name, "~MHz")) {
-            return writeRegDword(lpType, if (lpData) |p| @ptrCast(@alignCast(p)) else null, lpcbData, REG_DWORD, 1000);
-        } else if (std.ascii.eqlIgnoreCase(name, "FeatureSet")) {
-            return writeRegDword(lpType, if (lpData) |p| @ptrCast(@alignCast(p)) else null, lpcbData, REG_DWORD, 0x2FFF);
-        }
+        if (cpuValue(name)) |val| return out.writeConfig(val, false);
         if (trace.enable_tracing) trace.print("ADVAPI32: RegQueryValueExA(CPU, '{s}') -> NOT_FOUND\n", .{name});
         return 2;
     }
@@ -558,70 +488,89 @@ pub fn RegQueryValueExA(hKey: usize, lpValueName: ?[*:0]const u8, lpReserved: us
     return 2; // ERROR_FILE_NOT_FOUND
 }
 
-fn writeRegString(lpType: ?*u32, lpData: ?[*]u8, lpcbData: ?*u32, regType: u32, value: []const u8) u32 {
-    const needed: u32 = @intCast(value.len + 1);
-    if (lpType) |p| p.* = regType;
-    if (lpcbData) |cb| {
-        const buf_size = cb.*;
-        cb.* = needed;
-        if (lpData) |dst| {
-            if (buf_size >= needed) {
-                @memcpy(dst[0..value.len], value);
-                dst[value.len] = 0;
-                return 0;
-            }
-            return 234; // ERROR_MORE_DATA
-        }
-        return 0; // just querying size
-    }
-    return 0;
+fn cpuValue(name: []const u8) ?reg_config.RegValue {
+    const values = [_]struct { []const u8, reg_config.RegValue }{
+        .{ "ProcessorNameString", .{ .string = "Intel Pentium III" } },
+        .{ "Identifier", .{ .string = "x86 Family 6 Model 8 Stepping 3" } },
+        .{ "VendorIdentifier", .{ .string = "GenuineIntel" } },
+        .{ "~MHz", .{ .dword = 1000 } },
+        .{ "FeatureSet", .{ .dword = 0x2FFF } },
+    };
+    for (values) |entry| if (std.ascii.eqlIgnoreCase(name, entry[0])) return entry[1];
+    return null;
 }
 
-fn writeRegDword(lpType: ?*u32, lpData: ?*align(1) u32, lpcbData: ?*u32, regType: u32, value: u32) u32 {
-    if (lpType) |p| p.* = regType;
-    if (lpcbData) |p| p.* = 4;
-    if (lpData) |p| p.* = value;
-    return 0;
+/// Value of an opened key. A guest-written value overrides the embedded
+/// config; deleting it reveals the config value again. Null when neither
+/// holds the name.
+fn queryStoredValue(hKey: usize, name: []const u8, out: RegOut, wide: bool) ?u32 {
+    var key_buf: [512]u8 = undefined;
+    const key_path = lookupHandlePathInto(@truncate(hKey), &key_buf) orelse return null;
+    if (queryGuestValue(key_path, name)) |guest| {
+        if (!wide and trace.enable_tracing) trace.print("ADVAPI32: RegQueryValueExA('{s}\\{s}') -> guest value\n", .{ key_path, name });
+        return out.write(guest.reg_type, guest.data[0..guest.data_len], 0);
+    }
+    const val = reg_config.lookup(key_path, name) orelse return null;
+    if (!wide and trace.enable_tracing) trace.print("ADVAPI32: RegQueryValueExA('{s}\\{s}') -> config\n", .{ key_path, name });
+    return out.writeConfig(val, wide);
 }
 
-/// Creates the specified registry key.
-/// Copy a guest-written value out with the RegQueryValueEx contract: the
-/// size (or ERROR_MORE_DATA) is reported even when the buffer is absent
-/// or short, and a short buffer is left untouched.
-fn writeGuestRegValue(lpType: ?*u32, lpData: ?[*]u8, lpcbData: ?*u32, gv: *const GuestRegValueCopy) u32 {
-    if (lpType) |pp| pp.* = gv.reg_type;
-    if (lpcbData) |cb| {
-        const buf_size = cb.*;
-        cb.* = gv.data_len;
-        if (lpData) |dst| {
-            if (buf_size >= gv.data_len) {
-                @memcpy(dst[0..gv.data_len], gv.data[0..gv.data_len]);
-                return 0;
-            }
-            return 234; // ERROR_MORE_DATA
-        }
-        return 0; // just querying size
-    }
-    return 0;
+fn queryGuestValue(key_path: []const u8, name: []const u8) ?GuestRegValueCopy {
+    var upper_buf: [MAX_GUEST_REG_KEY_LEN]u8 = undefined;
+    return findGuestRegValue(upperGuestKey(key_path, &upper_buf) orelse return null, name);
 }
 
-fn writeGuestRegValueW(lpType: usize, lpData: usize, lpcbData: usize, gv: *const GuestRegValueCopy) u32 {
-    if (lpType != 0) @as(*u32, @ptrFromInt(lpType)).* = gv.reg_type;
-    if (lpcbData != 0) {
-        const cb = @as(*u32, @ptrFromInt(lpcbData));
-        const buf_size = cb.*;
-        cb.* = gv.data_len;
-        if (lpData != 0) {
-            if (buf_size >= gv.data_len) {
-                @memcpy(@as([*]u8, @ptrFromInt(lpData))[0..gv.data_len], gv.data[0..gv.data_len]);
-                return 0;
-            }
-            return 234; // ERROR_MORE_DATA
-        }
-        return 0; // just querying size
+/// The caller's output parameters of a value query.
+const RegOut = struct {
+    reg_type: ?*align(1) u32 = null,
+    data: ?[*]u8,
+    size: ?*align(1) u32,
+
+    /// The RegQueryValueEx contract: the size (or ERROR_MORE_DATA) is
+    /// reported even when the buffer is absent or short, and a short buffer
+    /// is left untouched. `nul_len` zero bytes follow `value`.
+    fn write(out: RegOut, reg_type: u32, value: []const u8, nul_len: usize) u32 {
+        const needed: u32 = @intCast(value.len + nul_len);
+        if (out.reg_type) |p| p.* = reg_type;
+        const size = out.size orelse return 0;
+        const capacity = size.*;
+        size.* = needed;
+        const dst = out.data orelse return 0; // just querying size
+        if (capacity < needed) return 234; // ERROR_MORE_DATA
+        @memcpy(dst[0..value.len], value);
+        @memset(dst[value.len..needed], 0);
+        return 0;
     }
-    return 0;
-}
+
+    fn writeConfig(out: RegOut, value: reg_config.RegValue, wide: bool) u32 {
+        switch (value) {
+            .string => |s| return if (wide) out.writeWide(s) else out.write(1, s, 1), // REG_SZ
+            .dword => |d| {
+                if (out.reg_type) |p| p.* = 4; // REG_DWORD
+                if (out.size) |p| p.* = 4;
+                if (out.data) |p| @as(*align(1) u32, @ptrCast(p)).* = d;
+                return 0;
+            },
+        }
+    }
+
+    /// `value` is CP1252 bytes (hardcoded strings are ASCII, config
+    /// strings were encoded at insert): expand each byte through the
+    /// code page to its code point instead of copying the byte as a
+    /// UTF-16 unit, or 0x80 (euro) would arrive as U+0080.
+    fn writeWide(out: RegOut, value: []const u8) u32 {
+        var units: [2047]u16 = undefined;
+        if (value.len > units.len) {
+            // Longer than the scratch: report the needed size only.
+            if (out.reg_type) |p| p.* = 1; // REG_SZ
+            if (out.size) |p| p.* = @intCast((value.len + 1) * 2);
+            return if (out.data == null) 0 else 234;
+        }
+        // Every CP1252 code point is in the BMP (table max U+2122).
+        for (value, units[0..value.len]) |b, *unit| unit.* = @intCast(ansi.byteToCodepoint(b));
+        return out.write(1, std.mem.sliceAsBytes(units[0..value.len]), 2); // REG_SZ
+    }
+};
 
 /// Creates the specified registry key.
 /// Implementation status: Stub (always returns ERROR_SUCCESS, creates a synthetic handle)
@@ -641,27 +590,24 @@ pub fn RegCreateKeyExA(
     _ = dwOptions;
     _ = samDesired;
     _ = lpSecurityAttributes;
-    const key = if (lpSubKey != 0) trace.c_span(lpSubKey) else "";
+    const key = trace.c_span(lpSubKey);
     if (trace.enable_tracing) {
         trace.print("ADVAPI32: RegCreateKeyExA('{s}')\n", .{key});
     }
+    return createKey(hKey, key, phkResult, lpdwDisposition);
+}
+
+fn createKey(hKey: usize, key: []const u8, phkResult: usize, lpdwDisposition: usize) u32 {
     // The full path decides created-vs-opened; a key with no subkey is its
     // parent. Uppercase it once, as keyExists compares case-insensitively.
     var upper_buf: [768]u8 = undefined;
     var path_buf: [1024]u8 = undefined;
     const full_path = buildFullPath(hKey, key, &path_buf);
-    const upper_path = if (full_path.len < upper_buf.len) upperAnsiString(&upper_buf, full_path) else full_path;
-    const disposition = regCreateDisposition(upper_path);
-    if (phkResult != 0) {
-        const handle = allocRegHandle();
-        @as(*u32, @ptrFromInt(trace.addr(phkResult))).* = handle;
-        // Keep the handle→path mapping so the created key resolves to the
-        // same config values RegOpenKeyEx-found keys do.
-        storeHandlePath(handle, full_path);
-    }
-    if (lpdwDisposition != 0) {
-        @as(*u32, @ptrFromInt(trace.addr(lpdwDisposition))).* = disposition;
-    }
+    const disposition = regCreateDisposition(upperPath(full_path, &upper_buf));
+    // Keep the handle→path mapping so the created key resolves to the
+    // same config values RegOpenKeyEx-found keys do.
+    if (phkResult != 0) newKeyHandle(full_path, phkResult);
+    writeOut(lpdwDisposition, disposition);
     return 0; // ERROR_SUCCESS
 }
 
@@ -673,13 +619,18 @@ pub fn RegCreateKeyExA(
 /// the embedded config stays read-only and is never mutated)
 pub fn RegSetValueExA(hKey: usize, lpValueName: usize, reserved: u32, dwType: u32, lpData: usize, cbData: u32) callconv(w32cc.WINAPI) u32 {
     _ = reserved;
-    const name = if (lpValueName != 0) trace.c_span(lpValueName) else "";
+    const name = trace.c_span(lpValueName);
     if (trace.enable_tracing) trace.print("ADVAPI32: RegSetValueExA('{s}')\n", .{name});
+    return setValue(hKey, name, dwType, lpData, cbData);
+}
+
+/// `name` is null when a wide name has no CP1252 form.
+fn setValue(hKey: usize, name: ?[]const u8, dwType: u32, lpData: usize, cbData: u32) u32 {
     if (hKey == CPU_REG_HANDLE or cbData == 0 or lpData == 0) return 87; // ERROR_INVALID_PARAMETER
     var key_buf: [512]u8 = undefined;
     const key_path = lookupHandlePathInto(@truncate(hKey), &key_buf) orelse return 2; // ERROR_FILE_NOT_FOUND
     const data = @as([*]const u8, @ptrFromInt(trace.addr(lpData)))[0..cbData];
-    return storeGuestRegValue(key_path, name, dwType, data);
+    return storeGuestRegValue(key_path, name orelse return 234, dwType, data); // ERROR_MORE_DATA
 }
 
 /// Deletes a subkey and its values from the specified platform-specific view of the registry.
@@ -688,16 +639,16 @@ pub fn RegSetValueExA(hKey: usize, lpValueName: usize, reserved: u32, dwType: u3
 /// of the delete still succeeds: deleting an already-deleted guest key
 /// is the same state.
 pub fn RegDeleteKeyA(hKey: usize, lpSubKey: usize) callconv(w32cc.WINAPI) u32 {
-    const key = if (lpSubKey != 0) trace.c_span(lpSubKey) else "";
     if (trace.enable_tracing) trace.print("ADVAPI32: RegDeleteKeyA\n", .{});
+    return deleteKey(hKey, trace.c_span(lpSubKey));
+}
+
+fn deleteKey(hKey: usize, key: []const u8) u32 {
     var upper_buf: [768]u8 = undefined;
     var path_buf: [1024]u8 = undefined;
-    const full_path = buildFullPath(hKey, key, &path_buf);
-    if (full_path.len < upper_buf.len) {
-        const upper = upperAnsiString(&upper_buf, full_path);
-        deleteGuestRegValuesForKey(upper);
-        forgetCreatedRegKey(upper);
-    }
+    const upper = upperPath(buildFullPath(hKey, key, &path_buf), &upper_buf);
+    deleteGuestRegValuesForKey(upper);
+    forgetCreatedRegKey(upper);
     return 0;
 }
 
@@ -705,12 +656,13 @@ pub fn RegDeleteKeyA(hKey: usize, lpSubKey: usize) callconv(w32cc.WINAPI) u32 {
 /// guest-written override goes: a config-backed value is revealed again
 /// on the next query. Rerunning the delete is a no-op success.
 pub fn stub_RegDeleteValueA(hKey: usize, lpValueName: usize) callconv(w32cc.WINAPI) u32 {
-    const name = if (lpValueName != 0) trace.c_span(lpValueName) else "";
     if (trace.enable_tracing) trace.print("ADVAPI32: RegDeleteValueA\n", .{});
+    return deleteValue(hKey, trace.c_span(lpValueName));
+}
+
+fn deleteValue(hKey: usize, name: []const u8) u32 {
     var key_buf: [512]u8 = undefined;
-    if (lookupHandlePathInto(@truncate(hKey), &key_buf)) |key_path| {
-        _ = deleteGuestRegValue(key_path, name);
-    }
+    if (lookupHandlePathInto(@truncate(hKey), &key_buf)) |key_path| deleteGuestRegValue(key_path, name);
     return 0;
 }
 
@@ -759,13 +711,9 @@ pub fn RegQueryInfoKeyA(hKey: usize, lpClass: usize, lpcchClass: usize, lpReserv
     _ = lpftLastWriteTime;
     if (trace.enable_tracing) trace.print("ADVAPI32: RegQueryInfoKeyA\n", .{});
     // Fill counts with 0
-    if (lpcSubKeys != 0) @as(*u32, @ptrFromInt(lpcSubKeys)).* = 0;
-    if (lpcbMaxSubKeyLen != 0) @as(*u32, @ptrFromInt(lpcbMaxSubKeyLen)).* = 0;
-    if (lpcbMaxClassLen != 0) @as(*u32, @ptrFromInt(lpcbMaxClassLen)).* = 0;
-    if (lpcValues != 0) @as(*u32, @ptrFromInt(lpcValues)).* = 0;
-    if (lpcbMaxValueNameLen != 0) @as(*u32, @ptrFromInt(lpcbMaxValueNameLen)).* = 0;
-    if (lpcbMaxValueLen != 0) @as(*u32, @ptrFromInt(lpcbMaxValueLen)).* = 0;
-    if (lpcbSecurityDescriptor != 0) @as(*u32, @ptrFromInt(lpcbSecurityDescriptor)).* = 0;
+    for ([_]usize{ lpcSubKeys, lpcbMaxSubKeyLen, lpcbMaxClassLen, lpcValues, lpcbMaxValueNameLen, lpcbMaxValueLen, lpcbSecurityDescriptor }) |count| {
+        if (count != 0) @as(*u32, @ptrFromInt(count)).* = 0;
+    }
     return 0;
 }
 
@@ -791,103 +739,23 @@ pub fn stub_RegOpenKeyA(hKey: usize, lpSubKey: usize, phkResult: usize) callconv
 pub fn RegQueryValueExW(hKey: usize, lpValueName: usize, lpReserved: usize, lpType: usize, lpData: usize, lpcbData: usize) callconv(w32cc.WINAPI) u32 {
     _ = lpReserved;
     const name = trace.c_span_w(lpValueName);
+    const out = RegOut{ .reg_type = @ptrFromInt(lpType), .data = @ptrFromInt(lpData), .size = @ptrFromInt(lpcbData) };
+
+    // Registry names narrow to CP1252. A name with no CP1252 form cannot
+    // have been stored, so it falls through to not-found.
+    var narrow_buf: [MAX_GUEST_REG_NAME_LEN]u8 = undefined;
+    const narrow = narrowWideName(name, &narrow_buf);
 
     if (hKey == CPU_REG_HANDLE) {
-        const REG_SZ: u32 = 1;
-        const REG_DWORD: u32 = 4;
-        if (wideEqualsAsciiIgnoreCase(name, "ProcessorNameString")) {
-            return writeRegStringW(lpType, lpData, lpcbData, REG_SZ, "Intel Pentium III");
-        } else if (wideEqualsAsciiIgnoreCase(name, "Identifier")) {
-            return writeRegStringW(lpType, lpData, lpcbData, REG_SZ, "x86 Family 6 Model 8 Stepping 3");
-        } else if (wideEqualsAsciiIgnoreCase(name, "VendorIdentifier")) {
-            return writeRegStringW(lpType, lpData, lpcbData, REG_SZ, "GenuineIntel");
-        } else if (wideEqualsAsciiIgnoreCase(name, "~MHz")) {
-            return writeRegDword(
-                if (lpType != 0) @as(?*u32, @ptrFromInt(lpType)) else null,
-                if (lpData != 0) @as(?*align(1) u32, @ptrFromInt(lpData)) else null,
-                if (lpcbData != 0) @as(?*u32, @ptrFromInt(lpcbData)) else null,
-                REG_DWORD,
-                1000,
-            );
-        } else if (wideEqualsAsciiIgnoreCase(name, "FeatureSet")) {
-            return writeRegDword(
-                if (lpType != 0) @as(?*u32, @ptrFromInt(lpType)) else null,
-                if (lpData != 0) @as(?*align(1) u32, @ptrFromInt(lpData)) else null,
-                if (lpcbData != 0) @as(?*u32, @ptrFromInt(lpcbData)) else null,
-                REG_DWORD,
-                0x2FFF,
-            );
-        }
+        if (narrow) |n| if (cpuValue(n)) |val| return out.writeConfig(val, true);
         if (trace.enable_tracing) trace.print("ADVAPI32: RegQueryValueExW(CPU, {any}) -> NOT_FOUND\n", .{name});
         return 2;
     }
 
-    // Guest-written values, narrowed like the CPU names. A non-ASCII
-    // value name cannot have been stored by the W set (it narrows the
-    // same way), so the miss falls through to not-found. A guest value
-    // overrides the embedded config, exactly as the A twin orders them.
-    var narrow_buf: [MAX_GUEST_REG_NAME_LEN]u8 = undefined;
-    if (narrowWideName(name, &narrow_buf)) |narrow| {
-        var key_buf: [512]u8 = undefined;
-        if (lookupHandlePathInto(@truncate(hKey), &key_buf)) |key_path| {
-            var g_upper: [MAX_GUEST_REG_KEY_LEN]u8 = undefined;
-            if (upperGuestKey(key_path, &g_upper)) |key_upper| {
-                if (findGuestRegValue(key_upper, narrow)) |gv_copy| {
-                    return writeGuestRegValueW(lpType, lpData, lpcbData, &gv_copy);
-                }
-            }
-            // The embedded config serves the W twin too: same key path
-            // and value name the A query used, narrowed to the CP1252
-            // bytes the config keys on. Stored strings are CP1252, so
-            // `writeRegStringW` expands each byte to its code point.
-            if (reg_config.lookup(key_path, narrow)) |val| {
-                return switch (val) {
-                    .string => |s| writeRegStringW(lpType, lpData, lpcbData, 1, s),
-                    .dword => |d| writeRegDword(
-                        if (lpType != 0) @as(?*u32, @ptrFromInt(lpType)) else null,
-                        if (lpData != 0) @as(?*align(1) u32, @ptrFromInt(lpData)) else null,
-                        if (lpcbData != 0) @as(?*u32, @ptrFromInt(lpcbData)) else null,
-                        4,
-                        d,
-                    ),
-                };
-            }
-        }
-    }
+    if (narrow) |n| if (queryStoredValue(hKey, n, out, true)) |status| return status;
 
     if (trace.enable_tracing) trace.print("ADVAPI32: RegQueryValueExW({any}) -> ERROR_FILE_NOT_FOUND\n", .{name});
     return 2; // ERROR_FILE_NOT_FOUND
-}
-
-fn writeRegStringW(lpType: usize, lpData: usize, lpcbData: usize, regType: u32, value: []const u8) u32 {
-    // `value` is CP1252 bytes (hardcoded strings are ASCII, config
-    // strings were encoded at insert): expand each byte through the
-    // code page to its code point instead of copying the byte as a
-    // UTF-16 unit, or 0x80 (euro) would arrive as U+0080.
-    var units: [2048]u16 = undefined;
-    if (value.len + 1 > units.len) {
-        // Longer than the scratch: report the needed size only.
-        if (lpType != 0) @as(*u32, @ptrFromInt(lpType)).* = regType;
-        if (lpcbData != 0) @as(*u32, @ptrFromInt(lpcbData)).* = @intCast((value.len + 1) * 2);
-        return if (lpData == 0) 0 else 234;
-    }
-    // Every CP1252 code point is in the BMP (table max U+2122).
-    for (value, 0..) |b, i| units[i] = @intCast(ansi.byteToCodepoint(b));
-    units[value.len] = 0;
-    const needed: u32 = @intCast((value.len + 1) * 2); // UTF-16 bytes
-    if (lpType != 0) @as(*u32, @ptrFromInt(lpType)).* = regType;
-    if (lpcbData != 0) {
-        const buf_size = @as(*u32, @ptrFromInt(lpcbData)).*;
-        @as(*u32, @ptrFromInt(lpcbData)).* = needed;
-        if (lpData != 0 and buf_size >= needed) {
-            const dst = @as([*]u16, @ptrFromInt(lpData));
-            @memcpy(dst[0 .. value.len + 1], units[0 .. value.len + 1]);
-            return 0;
-        }
-        if (lpData == 0) return 0;
-        return 234; // ERROR_MORE_DATA
-    }
-    return 0;
 }
 
 /// Wide twin of RegSetValueExA: the value name narrows to CP1252 bytes
@@ -896,13 +764,8 @@ fn writeRegStringW(lpType: usize, lpData: usize, lpcbData: usize, regType: u32, 
 pub fn RegSetValueExW(hKey: usize, lpValueName: usize, reserved: u32, dwType: u32, lpData: usize, cbData: u32) callconv(w32cc.WINAPI) u32 {
     _ = reserved;
     if (trace.enable_tracing) trace.print("ADVAPI32: RegSetValueExW\n", .{});
-    if (hKey == CPU_REG_HANDLE or cbData == 0 or lpData == 0) return 87; // ERROR_INVALID_PARAMETER
-    var key_buf: [512]u8 = undefined;
-    const key_path = lookupHandlePathInto(@truncate(hKey), &key_buf) orelse return 2; // ERROR_FILE_NOT_FOUND
     var narrow_buf: [MAX_GUEST_REG_NAME_LEN]u8 = undefined;
-    const narrow = narrowWideName(trace.c_span_w(lpValueName), &narrow_buf) orelse return 234; // ERROR_MORE_DATA
-    const data = @as([*]const u8, @ptrFromInt(trace.addr(lpData)))[0..cbData];
-    return storeGuestRegValue(key_path, narrow, dwType, data);
+    return setValue(hKey, narrowWideName(trace.c_span_w(lpValueName), &narrow_buf), dwType, lpData, cbData);
 }
 
 /// Implementation status: Stub
@@ -923,42 +786,28 @@ pub fn RegOpenKeyExW(hKey: usize, lpSubKey: usize, ulOptions: u32, samDesired: u
     _ = ulOptions;
     _ = samDesired;
     const key = trace.c_span_w(lpSubKey);
-    const matches_cpu = isCpuRegKeyWide(hKey, key);
-
-    if (matches_cpu) {
-        if (trace.enable_tracing) trace.print("ADVAPI32: RegOpenKeyExW(0x{X}, {any}) -> OK (CPU)\n", .{ hKey, key });
-        if (phkResult != 0) @as(*u32, @ptrFromInt(trace.addr(phkResult))).* = CPU_REG_HANDLE;
-        return 0;
-    }
-
-    // Wide twins of the A paths also see keys created through the
-    // narrow create (and vice versa): the created-key record is keyed
-    // by the narrowed full path.
     var narrow_buf: [768]u8 = undefined;
     if (narrowWideName(key, &narrow_buf)) |narrow| {
+        if (isCpuRegKey(hKey, narrow)) {
+            if (trace.enable_tracing) trace.print("ADVAPI32: RegOpenKeyExW(0x{X}, {any}) -> OK (CPU)\n", .{ hKey, key });
+            writeOut(phkResult, CPU_REG_HANDLE);
+            return 0;
+        }
+
+        // Wide twins of the A paths also see keys created through the
+        // narrow create (and vice versa): the created-key record is keyed
+        // by the narrowed full path.
         var path_buf: [1024]u8 = undefined;
         const full_path = buildFullPath(hKey, narrow, &path_buf);
-        var upper_buf: [768]u8 = undefined;
-        if (full_path.len < upper_buf.len and
-            (isCreatedRegKey(upperAnsiString(&upper_buf, full_path)) or reg_config.keyExists(full_path)))
-        {
-            const handle = allocRegHandle();
-            if (phkResult != 0) @as(*u32, @ptrFromInt(trace.addr(phkResult))).* = handle;
-            storeHandlePath(handle, full_path);
+        if (openStoredKey(full_path, phkResult)) {
             if (trace.enable_tracing) trace.print("ADVAPI32: RegOpenKeyExW('{s}') -> OK (guest-created)\n", .{full_path});
             return 0;
         }
     }
 
     if (trace.enable_tracing) trace.print("ADVAPI32: RegOpenKeyExW(0x{X}, {any}) -> ERROR_FILE_NOT_FOUND\n", .{ hKey, key });
-    if (phkResult != 0) @as(*u32, @ptrFromInt(trace.addr(phkResult))).* = 0;
+    writeOut(phkResult, 0);
     return 2; // ERROR_FILE_NOT_FOUND
-}
-
-fn isCpuRegKeyWide(hKey: usize, key: []const u16) bool {
-    if (hKey != 0x80000002) return false;
-    return wideEqualsAsciiIgnoreCase(key, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0") or
-        wideEqualsAsciiIgnoreCase(key, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor");
 }
 
 /// Implementation status: Partially implemented
@@ -973,20 +822,7 @@ pub fn RegCreateKeyExW(hKey: usize, lpSubKey: usize, reserved: u32, lpClass: usi
     // compare against, then take the same disposition path as the A twin.
     var narrow_buf: [512]u8 = undefined;
     const narrow = narrowWideName(trace.c_span_w(lpSubKey), &narrow_buf) orelse return 234; // ERROR_MORE_DATA
-    var path_buf: [1024]u8 = undefined;
-    const full_path = buildFullPath(hKey, narrow, &path_buf);
-    var upper_buf: [768]u8 = undefined;
-    const upper_path = if (full_path.len < upper_buf.len) upperAnsiString(&upper_buf, full_path) else full_path;
-    const disposition = regCreateDisposition(upper_path);
-    if (phkResult != 0) {
-        const handle = allocRegHandle();
-        @as(*u32, @ptrFromInt(trace.addr(phkResult))).* = handle;
-        storeHandlePath(handle, full_path);
-    }
-    if (lpdwDisposition != 0) {
-        @as(*u32, @ptrFromInt(trace.addr(lpdwDisposition))).* = disposition;
-    }
-    return 0;
+    return createKey(hKey, narrow, phkResult, lpdwDisposition);
 }
 
 /// Implementation status: No-op fallback
@@ -994,7 +830,7 @@ pub fn stub_RegOpenKeyW(hKey: usize, lpSubKey: usize, phkResult: usize) callconv
     _ = hKey;
     _ = lpSubKey;
     if (trace.enable_tracing) trace.print("ADVAPI32: RegOpenKeyW -> ERROR_FILE_NOT_FOUND\n", .{});
-    if (phkResult != 0) @as(*u32, @ptrFromInt(trace.addr(phkResult))).* = 0;
+    writeOut(phkResult, 0);
     return 2;
 }
 
@@ -1002,29 +838,14 @@ pub fn stub_RegOpenKeyW(hKey: usize, lpSubKey: usize, phkResult: usize) callconv
 pub fn RegDeleteKeyW(hKey: usize, lpSubKey: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("ADVAPI32: RegDeleteKeyW\n", .{});
     var narrow_buf: [512]u8 = undefined;
-    const narrow = narrowWideName(trace.c_span_w(lpSubKey), &narrow_buf) orelse return 2; // ERROR_FILE_NOT_FOUND
-    var upper_buf: [768]u8 = undefined;
-    var path_buf: [1024]u8 = undefined;
-    const full_path = buildFullPath(hKey, narrow, &path_buf);
-    if (full_path.len < upper_buf.len) {
-        const upper = upperAnsiString(&upper_buf, full_path);
-        deleteGuestRegValuesForKey(upper);
-        forgetCreatedRegKey(upper);
-    }
-    return 0;
+    return deleteKey(hKey, narrowWideName(trace.c_span_w(lpSubKey), &narrow_buf) orelse return 2); // ERROR_FILE_NOT_FOUND
 }
 
 /// Implementation status: Partially implemented
 pub fn stub_RegDeleteValueW(hKey: usize, lpValueName: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("ADVAPI32: RegDeleteValueW\n", .{});
     var narrow_buf: [MAX_GUEST_REG_NAME_LEN]u8 = undefined;
-    if (narrowWideName(trace.c_span_w(lpValueName), &narrow_buf)) |narrow| {
-        var key_buf: [512]u8 = undefined;
-        if (lookupHandlePathInto(@truncate(hKey), &key_buf)) |key_path| {
-            _ = deleteGuestRegValue(key_path, narrow);
-        }
-    }
-    return 0;
+    return deleteValue(hKey, narrowWideName(trace.c_span_w(lpValueName), &narrow_buf) orelse return 0);
 }
 
 /// RegSetValueW(hKey, lpSubKey, dwType, lpData, cbData): sets the
@@ -1032,25 +853,24 @@ pub fn stub_RegDeleteValueW(hKey: usize, lpValueName: usize) callconv(w32cc.WINA
 /// Implementation status: Partially implemented
 pub fn stub_RegSetValueW(hKey: usize, lpSubKey: usize, dwType: u32, lpData: usize, cbData: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("ADVAPI32: RegSetValueW\n", .{});
-    if (hKey == CPU_REG_HANDLE or cbData == 0 or lpData == 0) return 87; // ERROR_INVALID_PARAMETER
     var narrow_buf: [768]u8 = undefined;
-    const narrow = narrowWideName(trace.c_span_w(lpSubKey), &narrow_buf) orelse return 234; // ERROR_MORE_DATA
-    var path_buf: [1024]u8 = undefined;
-    const full_path = buildFullPath(hKey, narrow, &path_buf);
-    const data = @as([*]const u8, @ptrFromInt(trace.addr(lpData)))[0..cbData];
-    // Created keys open by name too, so RegSetValue on a created-then-
-    // reopened subkey lands under the same full path.
-    return storeGuestRegValue(full_path, "", dwType, data);
+    return setDefaultValue(hKey, narrowWideName(trace.c_span_w(lpSubKey), &narrow_buf), dwType, lpData, cbData);
 }
 
 /// RegSetValueA(hKey, lpSubKey, dwType, lpData, cbData): narrow twin.
 /// Implementation status: Partially implemented
 pub fn stub_RegSetValueA(hKey: usize, lpSubKey: usize, dwType: u32, lpData: usize, cbData: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("ADVAPI32: RegSetValueA\n", .{});
+    return setDefaultValue(hKey, trace.c_span(lpSubKey), dwType, lpData, cbData);
+}
+
+/// `subkey` is null when a wide name has no CP1252 form. Created keys open by
+/// name too, so RegSetValue on a created-then-reopened subkey lands under the
+/// same full path.
+fn setDefaultValue(hKey: usize, subkey: ?[]const u8, dwType: u32, lpData: usize, cbData: u32) u32 {
     if (hKey == CPU_REG_HANDLE or cbData == 0 or lpData == 0) return 87; // ERROR_INVALID_PARAMETER
-    const subkey = if (lpSubKey != 0) trace.c_span(lpSubKey) else "";
     var path_buf: [1024]u8 = undefined;
-    const full_path = buildFullPath(hKey, subkey, &path_buf);
+    const full_path = buildFullPath(hKey, subkey orelse return 234, &path_buf); // ERROR_MORE_DATA
     const data = @as([*]const u8, @ptrFromInt(trace.addr(lpData)))[0..cbData];
     return storeGuestRegValue(full_path, "", dwType, data);
 }
@@ -1060,19 +880,16 @@ pub fn stub_RegSetValueA(hKey: usize, lpSubKey: usize, dwType: u32, lpData: usiz
 /// is found before the embedded config.
 pub fn stub_RegQueryValueA(hKey: usize, lpSubKey: usize, lpData: usize, lpcbData: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("ADVAPI32: RegQueryValueA\n", .{});
-    const subkey = if (lpSubKey != 0) trace.c_span(lpSubKey) else "";
+    return queryDefaultValue(hKey, trace.c_span(lpSubKey), .{
+        .data = if (lpData != 0) @ptrFromInt(trace.addr(lpData)) else null,
+        .size = if (lpcbData != 0) @ptrFromInt(trace.addr(lpcbData)) else null,
+    });
+}
+
+fn queryDefaultValue(hKey: usize, subkey: []const u8, out: RegOut) u32 {
     var path_buf: [1024]u8 = undefined;
-    const full_path = buildFullPath(hKey, subkey, &path_buf);
-    var g_upper: [MAX_GUEST_REG_KEY_LEN]u8 = undefined;
-    if (upperGuestKey(full_path, &g_upper)) |key_upper| {
-        if (findGuestRegValue(key_upper, "")) |gv_copy| {
-            const lp_type: ?*u32 = null;
-            const lp_data: ?[*]u8 = if (lpData != 0) @ptrFromInt(trace.addr(lpData)) else null;
-            const lp_cb: ?*u32 = if (lpcbData != 0) @ptrFromInt(trace.addr(lpcbData)) else null;
-            return writeGuestRegValue(lp_type, lp_data, lp_cb, &gv_copy);
-        }
-    }
-    return 2; // ERROR_FILE_NOT_FOUND
+    const guest = queryGuestValue(buildFullPath(hKey, subkey, &path_buf), "") orelse return 2; // ERROR_FILE_NOT_FOUND
+    return out.write(guest.reg_type, guest.data[0..guest.data_len], 0);
 }
 
 /// Implementation status: Partially implemented
@@ -1089,16 +906,8 @@ pub fn RegEnumKeyW(hKey: usize, dwIndex: u32, lpName: usize, cchName: u32) callc
 pub fn stub_RegQueryValueW(hKey: usize, lpSubKey: usize, lpData: usize, lpcbData: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("ADVAPI32: RegQueryValueW\n", .{});
     var narrow_buf: [768]u8 = undefined;
-    const narrow = narrowWideName(trace.c_span_w(lpSubKey), &narrow_buf) orelse return 2; // ERROR_FILE_NOT_FOUND
-    var path_buf: [1024]u8 = undefined;
-    const full_path = buildFullPath(hKey, narrow, &path_buf);
-    var g_upper: [MAX_GUEST_REG_KEY_LEN]u8 = undefined;
-    if (upperGuestKey(full_path, &g_upper)) |key_upper| {
-        if (findGuestRegValue(key_upper, "")) |gv_copy| {
-            return writeGuestRegValueW(0, lpData, lpcbData, &gv_copy);
-        }
-    }
-    return 2; // ERROR_FILE_NOT_FOUND
+    const subkey = narrowWideName(trace.c_span_w(lpSubKey), &narrow_buf) orelse return 2; // ERROR_FILE_NOT_FOUND
+    return queryDefaultValue(hKey, subkey, .{ .data = @ptrFromInt(lpData), .size = @ptrFromInt(lpcbData) });
 }
 
 test "RegCreateKeyExA reports created once, opened on a repeat" {

@@ -44,10 +44,6 @@ pub fn stub_GetSubMenu(hMenu: usize, nPos: i32) callconv(w32cc.WINAPI) usize {
     return 0x00000AAA;
 }
 
-pub fn stub_TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32, hWnd: usize, prcRect: usize) callconv(w32cc.WINAPI) i32 {
-    return TrackPopupMenu(hMenu, uFlags, x, y, nReserved, hWnd, prcRect);
-}
-
 // --- Popup menu content tracking (CreatePopupMenu + AppendMenu* -> TrackPopupMenu) ---
 const PopupItem = struct {
     id: i32,
@@ -73,24 +69,14 @@ fn findPopupMenuLocked(hMenu: usize) ?*PopupMenu {
     return null;
 }
 
-fn findPopupMenu(hMenu: usize) ?*PopupMenu {
-    menu_mutex.lock();
-    defer menu_mutex.unlock();
-    return findPopupMenuLocked(hMenu);
-}
-
 /// Value copy of a popup menu (sanctioned copy-out, cf.
-/// snapshotWindowInfo / copyControlClass). `findPopupMenu`'s pointer
-/// escapes its lock: TrackPopupMenu built 4 KiB of JSON from it unlocked
-/// while a concurrent DestroyMenu swap-removed/reused the slot.
+/// snapshotWindowInfo / copyControlClass). TrackPopupMenu once built 4 KiB
+/// of JSON from the live entry unlocked while a concurrent DestroyMenu swap-removed/reused the slot.
 fn snapshotPopupMenu(hMenu: usize) ?PopupMenu {
     menu_mutex.lock();
     defer menu_mutex.unlock();
     const pm = findPopupMenuLocked(hMenu) orelse return null;
-    var out: PopupMenu = undefined;
-    @memcpy(@as([*]u8, @ptrCast(&out))[0..@sizeOf(PopupMenu)], @as([*]const u8, @ptrCast(pm))[0..@sizeOf(PopupMenu)]);
-    _ = &out;
-    return out;
+    return pm.*;
 }
 
 /// Null when the table holds its 16 menus already. Handing back the last one
@@ -128,89 +114,58 @@ fn releasePopupMenu(hMenu: usize) void {
     }
 }
 
-fn addPopupItem(hMenu: usize, id: i32, text: []const u8, flags: u32) bool {
-    menu_mutex.lock();
-    defer menu_mutex.unlock();
-    const pm = getOrCreatePopupMenuLocked(hMenu) orelse return false;
-    // A command id names its item: a retry/rerun of the same setup step
-    // (same menu, same id) replaces that item in place instead of
-    // stacking a second entry the user would see twice. Separators
-    // (id -1) have no key and always append.
-    if (id >= 0) for (pm.items[0..pm.count]) |*it| {
-        if (it.id == id) {
-            it.flags = flags;
-            it.len = @intCast(text_utils.copyCString(&it.text, text));
-            return true;
-        }
-    };
-    if (pm.count >= pm.items.len) return false;
-    const it = &pm.items[pm.count];
-    pm.count += 1;
-    it.* = .{ .id = id, .text = undefined, .len = 0, .flags = flags };
-    it.len = @intCast(text_utils.copyCString(&it.text, text));
-    return true;
-}
-
-/// InsertMenuA core: inserts `text` at `position`, or replaces in place.
-/// The natural key is the command id when by_id, else the position:
-/// a retry/rerun of the same setup step at an existing id/index replaces
-/// that item instead of stacking a second entry. An index at/past the
-/// end appends. Separators (id -1) have no id key and always insert.
+/// AppendMenu / InsertMenu core: puts an item at `position`, or replaces one
+/// in place. The natural key is the command id when !by_position, else the
+/// position: a retry/rerun of the same setup step at an existing id/index
+/// replaces that item instead of stacking a second entry the user would see
+/// twice. An unknown id or an index at/past the end appends. Separators (id
+/// -1) have no id key.
 fn insertPopupItem(hMenu: usize, position: u32, by_position: bool, id: i32, text: []const u8, flags: u32) bool {
     menu_mutex.lock();
     defer menu_mutex.unlock();
     const pm = getOrCreatePopupMenuLocked(hMenu) orelse return false;
-    if (!by_position and id >= 0) for (pm.items[0..pm.count]) |*entry| {
-        if (entry.id == id) {
-            entry.flags = flags;
-            entry.len = @intCast(text_utils.copyCString(&entry.text, text));
-            return true;
-        }
-    };
-    const at: usize = if (by_position) @min(@as(usize, position), pm.count) else pm.count;
-    if (at < pm.count and by_position) {
-        pm.items[at].flags = flags;
-        pm.items[at].len = @intCast(text_utils.copyCString(&pm.items[at].text, text));
-        if (id >= 0) pm.items[at].id = id;
-        return true;
+    const at = if (by_position) @min(position, pm.count) else for (pm.items[0..pm.count], 0..) |*it, i| {
+        if (id >= 0 and it.id == id) break i;
+    } else pm.count;
+    const appended = at == pm.count;
+    if (appended) {
+        if (pm.count >= pm.items.len) return false;
+        pm.count += 1;
     }
-    if (pm.count >= pm.items.len) return false;
-    var i: usize = pm.count;
-    while (i > at) : (i -= 1) pm.items[i] = pm.items[i - 1];
-    pm.count += 1;
-    const entry = &pm.items[at];
-    entry.* = .{ .id = id, .text = undefined, .len = 0, .flags = flags };
-    entry.len = @intCast(text_utils.copyCString(&entry.text, text));
+    const it = &pm.items[at];
+    if (appended or id >= 0) it.id = id;
+    it.flags = flags;
+    it.len = @intCast(text_utils.copyCString(&it.text, text));
     return true;
 }
 
-pub fn stub_AppendMenuA(hMenu: usize, uFlags: u32, uIDNewItem: usize, lpNewItem: usize) callconv(w32cc.WINAPI) i32 {
+/// A guest item string as UTF-8 in `buf`.
+fn menuText(lpNewItem: usize, wide: bool, buf: []u8) []const u8 {
+    return if (wide) text_utils.wideToUtf8(trace.c_span_w(lpNewItem), buf) else ansi.toUtf8(trace.c_span(lpNewItem), buf);
+}
+
+fn appendMenu(hMenu: usize, uFlags: u32, uIDNewItem: usize, lpNewItem: usize, wide: bool) i32 {
     const MF_SEPARATOR: u32 = 0x0800;
-    if (trace.enable_tracing) trace.print("USER32: AppendMenuA(menu={X}, id={d}, flags={x})\n", .{ hMenu, uIDNewItem, uFlags });
     if ((uFlags & MF_SEPARATOR) != 0) {
-        if (!addPopupItem(hMenu, -1, "", uFlags)) return 0;
+        if (!insertPopupItem(hMenu, 0, false, -1, "", uFlags)) return 0;
     } else if (lpNewItem != 0) {
+        const id: u32 = @intCast(uIDNewItem & 0xFFFF);
         var text_buf: [256]u8 = undefined;
-        if (!addPopupItem(hMenu, @intCast(uIDNewItem & 0xFFFF), ansi.toUtf8(trace.c_span(lpNewItem), &text_buf), uFlags)) return 0;
+        if (!insertPopupItem(hMenu, 0, false, @intCast(id), menuText(lpNewItem, wide, &text_buf), uFlags)) return 0;
         // Mirror CHECKED/GRAYED/DISABLED into the item-state table so
         // GetMenuState reports them (like real Win32 menu construction).
-        mirrorMenuSlotFlags(menuItemKey(hMenu, @as(u32, @intCast(uIDNewItem & 0xFFFF))), uFlags);
+        mirrorMenuSlotFlags(menuItemKey(hMenu, id), uFlags);
     }
     return 1;
 }
 
+pub fn stub_AppendMenuA(hMenu: usize, uFlags: u32, uIDNewItem: usize, lpNewItem: usize) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("USER32: AppendMenuA(menu={X}, id={d}, flags={x})\n", .{ hMenu, uIDNewItem, uFlags });
+    return appendMenu(hMenu, uFlags, uIDNewItem, lpNewItem, false);
+}
+
 pub fn AppendMenuW(hMenu: usize, uFlags: u32, uIDNewItem: usize, lpNewItem: usize) callconv(w32cc.WINAPI) i32 {
-    const MF_SEPARATOR: u32 = 0x0800;
-    if ((uFlags & MF_SEPARATOR) != 0) {
-        if (!addPopupItem(hMenu, -1, "", uFlags)) return 0;
-    } else if (lpNewItem != 0) {
-        const w = trace.c_span_w(lpNewItem);
-        var buf: [256]u8 = undefined;
-        const name = text_utils.wideToUtf8(w, &buf);
-        if (!addPopupItem(hMenu, @intCast(uIDNewItem & 0xFFFF), name, uFlags)) return 0;
-        mirrorMenuSlotFlags(menuItemKey(hMenu, @as(u32, @intCast(uIDNewItem & 0xFFFF))), uFlags);
-    }
-    return 1;
+    return appendMenu(hMenu, uFlags, uIDNewItem, lpNewItem, true);
 }
 
 /// TrackPopupMenu: show the popup menu in the web/FLTK UI and block modally
@@ -240,42 +195,9 @@ pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32,
         var item_json: [512]u8 = undefined;
         var item_len: usize = 0;
         if ((it.flags & MF_SEPARATOR) != 0) {
-            item_json[0] = '{';
-            item_json[1] = '"';
-            item_json[2] = 'i';
-            item_json[3] = 'd';
-            item_json[4] = '"';
-            item_json[5] = ':';
-            item_json[6] = '0';
-            item_json[7] = ',';
-            item_json[8] = '"';
-            item_json[9] = 't';
-            item_json[10] = 'e';
-            item_json[11] = 'x';
-            item_json[12] = 't';
-            item_json[13] = '"';
-            item_json[14] = ':';
-            item_json[15] = '"';
-            item_json[16] = '"';
-            item_json[17] = ',';
-            item_json[18] = '"';
-            item_json[19] = 's';
-            item_json[20] = 'e';
-            item_json[21] = 'p';
-            item_json[22] = 'a';
-            item_json[23] = 'r';
-            item_json[24] = 'a';
-            item_json[25] = 't';
-            item_json[26] = 'o';
-            item_json[27] = 'r';
-            item_json[28] = '"';
-            item_json[29] = ':';
-            item_json[30] = 't';
-            item_json[31] = 'r';
-            item_json[32] = 'u';
-            item_json[33] = 'e';
-            item_json[34] = '}';
-            item_len = 35;
+            const separator = "{\"id\":0,\"text\":\"\",\"separator\":true}";
+            @memcpy(item_json[0..separator.len], separator);
+            item_len = separator.len;
         } else {
             const disabled = (it.flags & (MF_GRAYED | MF_DISABLED)) != 0;
             const checked = (it.flags & MF_CHECKED) != 0;
@@ -336,20 +258,21 @@ fn menuItemKey(hMenu: usize, uId: u32) MenuItemKey {
     return .{ .hMenu = hMenu, .uId = uId };
 }
 
+fn findMenuSlotLocked(key: MenuItemKey) ?*MenuItemState {
+    for (&menu_item_states) |*s| {
+        if (s.used and s.key.hMenu == key.hMenu and s.key.uId == key.uId) return s;
+    }
+    return null;
+}
+
 /// Null when the table is full: the item then has no recorded state, which
 /// reads back as no flags set. Reusing a live slot instead would report one
 /// item's flags as another's.
 fn findOrAllocMenuSlotLocked(key: MenuItemKey) ?*MenuItemState {
-    // Find existing
-    for (&menu_item_states) |*s| {
-        if (s.used and s.key.hMenu == key.hMenu and s.key.uId == key.uId) return s;
-    }
-    // Allocate new
+    if (findMenuSlotLocked(key)) |s| return s;
     for (&menu_item_states) |*s| {
         if (!s.used) {
-            s.key = key;
-            s.flags = 0;
-            s.used = true;
+            s.* = .{ .key = key, .used = true };
             return s;
         }
     }
@@ -473,7 +396,6 @@ pub fn stub_InsertMenuW(hMenu: usize, uPosition: u32, uFlags: u32, uIDNewItem: u
 fn insertMenuCommon(hMenu: usize, uPosition: u32, uFlags: u32, uIDNewItem: usize, lpNewItem: usize, wide: bool) i32 {
     const MF_SEPARATOR: u32 = 0x0800;
     const MF_BYPOSITION: u32 = 0x0400;
-    const MF_STRING: u32 = 0x0000;
     if (trace.enable_tracing) trace.print("USER32: InsertMenu{s} (menu={X}, pos={d}, id={d}, flags={x})\n", .{ if (wide) "W" else "A", hMenu, uPosition, uIDNewItem, uFlags });
     if ((uFlags & MF_SEPARATOR) != 0) {
         if (!insertPopupItem(hMenu, uPosition, true, -1, "", uFlags)) return 0;
@@ -489,13 +411,7 @@ fn insertMenuCommon(hMenu: usize, uPosition: u32, uFlags: u32, uIDNewItem: usize
     // it. Otherwise key by position (the documented default), which also
     // keeps one item per index on rerun.
     var text_buf: [256]u8 = undefined;
-    var text: []const u8 = undefined;
-    if (wide) {
-        text = text_utils.wideToUtf8(trace.c_span_w(lpNewItem), &text_buf);
-    } else {
-        text = ansi.toUtf8(trace.c_span(lpNewItem), &text_buf);
-    }
-    _ = MF_STRING;
+    const text = menuText(lpNewItem, wide, &text_buf);
     const id: i32 = @intCast(uIDNewItem & 0xFFFF);
     const by_position = (uFlags & MF_BYPOSITION) != 0 or uPosition != uIDNewItem;
     if (!insertPopupItem(hMenu, uPosition, by_position, id, text, uFlags)) return 0;
@@ -575,9 +491,7 @@ pub fn stub_DeleteMenu(hMenu: usize, uPosition: u32, uFlags: u32) callconv(w32cc
         // Nothing tracked at that key: still drop any stale item state
         // for a by-command delete so the slot can be reused.
         if (!by_position) {
-            for (&menu_item_states) |*s| {
-                if (s.used and s.key.hMenu == hMenu and s.key.uId == uPosition) s.used = false;
-            }
+            if (findMenuSlotLocked(menuItemKey(hMenu, uPosition))) |s| s.used = false;
         }
         return 1;
     };
@@ -586,9 +500,7 @@ pub fn stub_DeleteMenu(hMenu: usize, uPosition: u32, uFlags: u32) callconv(w32cc
     while (i + 1 < pm.count) : (i += 1) pm.items[i] = pm.items[i + 1];
     pm.count -= 1;
     if (removed_id >= 0) {
-        for (&menu_item_states) |*s| {
-            if (s.used and s.key.hMenu == hMenu and s.key.uId == @as(u32, @intCast(removed_id))) s.used = false;
-        }
+        if (findMenuSlotLocked(menuItemKey(hMenu, @intCast(removed_id)))) |s| s.used = false;
     }
     return 1;
 }
@@ -606,10 +518,7 @@ pub fn GetMenuState(hMenu: usize, uId: u32, uFlags: u32) callconv(w32cc.WINAPI) 
     if (trace.enable_tracing) trace.print("USER32: GetMenuState(menu={X}, id={d})\n", .{ hMenu, uId });
     menu_mutex.lock();
     defer menu_mutex.unlock();
-    for (&menu_item_states) |*s| {
-        if (s.used and s.key.hMenu == key.hMenu and s.key.uId == key.uId) return s.flags;
-    }
-    return 0;
+    return if (findMenuSlotLocked(key)) |s| s.flags else 0;
 }
 
 pub fn stub_CheckMenuRadioItem(hMenu: usize, first: u32, last: u32, check: u32, flags: u32) callconv(w32cc.WINAPI) i32 {
@@ -696,12 +605,12 @@ test "retry: AppendMenuA same id twice keeps one popup item" {
     const mf_string: u32 = 0x0000;
     try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7771, mf_string, 901, @intFromPtr("Open\x00".ptr)));
     try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7771, mf_string, 901, @intFromPtr("Open\x00".ptr)));
-    const pm = findPopupMenu(0x7771).?;
+    const pm = findPopupMenuLocked(0x7771).?;
     try std.testing.expectEqual(@as(usize, 1), pm.count);
     try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7771, mf_string, 902, @intFromPtr("Save\x00".ptr)));
-    try std.testing.expectEqual(@as(usize, 2), findPopupMenu(0x7771).?.count);
+    try std.testing.expectEqual(@as(usize, 2), findPopupMenuLocked(0x7771).?.count);
     try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7771, mf_string, 902, @intFromPtr("Save As\x00".ptr)));
-    const pm2 = findPopupMenu(0x7771).?;
+    const pm2 = findPopupMenuLocked(0x7771).?;
     try std.testing.expectEqual(@as(usize, 2), pm2.count);
     try std.testing.expectEqualStrings("Save As", pm2.items[1].text[0..pm2.items[1].len]);
 }
@@ -714,22 +623,22 @@ test "retry: InsertMenuA by position and by command keeps one item" {
     // By position: same index twice replaces, does not stack.
     try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuA(0x7772, 0, mf_string | mf_byposition, 910, @intFromPtr("Open\x00".ptr)));
     try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuA(0x7772, 0, mf_string | mf_byposition, 910, @intFromPtr("Open\x00".ptr)));
-    const pm = findPopupMenu(0x7772).?;
+    const pm = findPopupMenuLocked(0x7772).?;
     try std.testing.expectEqual(@as(usize, 1), pm.count);
     try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuA(0x7772, 1, mf_string | mf_byposition, 911, @intFromPtr("Save\x00".ptr)));
-    try std.testing.expectEqual(@as(usize, 2), findPopupMenu(0x7772).?.count);
+    try std.testing.expectEqual(@as(usize, 2), findPopupMenuLocked(0x7772).?.count);
     // By position at an existing index with new text replaces that slot.
     try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuA(0x7772, 1, mf_string | mf_byposition, 911, @intFromPtr("Save As\x00".ptr)));
-    const pm2 = findPopupMenu(0x7772).?;
+    const pm2 = findPopupMenuLocked(0x7772).?;
     try std.testing.expectEqual(@as(usize, 2), pm2.count);
     try std.testing.expectEqualStrings("Save As", pm2.items[1].text[0..pm2.items[1].len]);
     // By command: same id twice replaces, a new id appends.
     try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuA(0x7772, 911, mf_string | mf_bycommand, 911, @intFromPtr("Save Now\x00".ptr)));
-    const pm3 = findPopupMenu(0x7772).?;
+    const pm3 = findPopupMenuLocked(0x7772).?;
     try std.testing.expectEqual(@as(usize, 2), pm3.count);
     try std.testing.expectEqualStrings("Save Now", pm3.items[1].text[0..pm3.items[1].len]);
     try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuA(0x7772, 912, mf_string | mf_bycommand, 912, @intFromPtr("Exit\x00".ptr)));
-    try std.testing.expectEqual(@as(usize, 3), findPopupMenu(0x7772).?.count);
+    try std.testing.expectEqual(@as(usize, 3), findPopupMenuLocked(0x7772).?.count);
 }
 
 test "retry: InsertMenuItemA by position twice keeps one item" {
@@ -744,14 +653,14 @@ test "retry: InsertMenuItemA by position twice keeps one item" {
     const lp = @intFromPtr(&mii);
     try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuItemA(0x7773, 0, 1, lp));
     try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuItemA(0x7773, 0, 1, lp));
-    const pm = findPopupMenu(0x7773).?;
+    const pm = findPopupMenuLocked(0x7773).?;
     try std.testing.expectEqual(@as(usize, 1), pm.count);
     try std.testing.expectEqualStrings("Print", pm.items[0].text[0..pm.items[0].len]);
     // By command at the same id replaces text, still one item.
     const label2 = "Print Preview\x00";
     std.mem.writeInt(u32, mii[32..36], @intCast(@intFromPtr(label2.ptr)), .little);
     try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuItemA(0x7773, 920, 0, lp));
-    const pm2 = findPopupMenu(0x7773).?;
+    const pm2 = findPopupMenuLocked(0x7773).?;
     try std.testing.expectEqual(@as(usize, 1), pm2.count);
     try std.testing.expectEqualStrings("Print Preview", pm2.items[0].text[0..pm2.items[0].len]);
 }

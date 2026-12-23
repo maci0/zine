@@ -8,26 +8,6 @@ const Module = @import("module.zig").Module;
 const pe_resources = @import("../pe_resources.zig");
 const json_utils = @import("json_utils.zig");
 
-/// Represents a single control within a dialog.
-pub const DialogItem = struct {
-    /// Control identifier (ID).
-    id: u16,
-    /// X coordinate in dialog units.
-    x: u16,
-    /// Y coordinate in dialog units.
-    y: u16,
-    /// Width in dialog units.
-    cx: u16,
-    /// Height in dialog units.
-    cy: u16,
-    /// Win32 window style flags.
-    style: u32,
-    /// Text content (e.g., button label).
-    text: []const u8,
-    /// Window class name (e.g., "Button", "Static").
-    class: []const u8,
-};
-
 /// Reads a NUL-terminated UTF-16 string from a PE resource into `list` as
 /// UTF-8 (clearing `list` first, retaining capacity). Surrogate pairs are
 /// combined, so characters outside the BMP survive the trip into the JSON the
@@ -56,24 +36,32 @@ fn readUtf16StringInto(allocator: std.mem.Allocator, list: *std.ArrayList(u8), r
                     // `next` is already consumed and is not part of the pair,
                     // so it must be emitted as a code point of its own or the
                     // character is lost from the string.
-                    try appendCodepoint(allocator, list, 0xFFFD);
+                    try json_utils.appendCodepoint(allocator, list, 0xFFFD);
                     if (!strip_cr or next != '\r') {
-                        try appendCodepoint(allocator, list, next);
+                        try json_utils.appendCodepoint(allocator, list, next);
                     }
                 }
             }
         } else if (unit >= 0xDC00 and unit < 0xE000) {
             cp = 0xFFFD;
         }
-        try appendCodepoint(allocator, list, cp);
+        try json_utils.appendCodepoint(allocator, list, cp);
         unit = try reader.takeInt(u16, .little);
     }
 }
 
-fn appendCodepoint(allocator: std.mem.Allocator, list: *std.ArrayList(u8), cp: u21) !void {
-    var buf: [4]u8 = undefined;
-    const n = std.unicode.utf8Encode(cp, &buf) catch return;
-    try list.appendSlice(allocator, buf[0..n]);
+/// Position and size as both template formats store them: x, y, cx, cy.
+fn takeRect(reader: *std.Io.Reader) ![4]u16 {
+    var rect: [4]u16 = undefined;
+    for (&rect) |*field| field.* = try reader.takeInt(u16, .little);
+    return rect;
+}
+
+/// Skips a menu or class field: 0xFFFF and an ordinal, or a NUL-terminated string.
+fn skipNameOrOrdinal(reader: *std.Io.Reader) !void {
+    var c = try reader.takeInt(u16, .little);
+    if (c == 0xFFFF) return reader.discardAll(2);
+    while (c != 0) c = try reader.takeInt(u16, .little);
 }
 
 /// Parses a binary dialog resource from a PE module and returns its JSON representation.
@@ -98,53 +86,19 @@ pub fn parseDialogData(allocator: std.mem.Allocator, data: []const u8) !?[]const
     const second_word = try reader.takeInt(u16, .little);
     const is_dialogex = (first_word == 1 and second_word == 0xFFFF);
 
-    var style: u32 = undefined;
-    var cdit: u16 = undefined;
-    var dlg_x: u16 = undefined;
-    var dlg_y: u16 = undefined;
-    var dlg_cx: u16 = undefined;
-    var dlg_cy: u16 = undefined;
+    // DIALOGEX: dlgVer(2) + signature(2) [already read], helpID(4), exStyle(4), style(4)
+    // DIALOG: style(4) [already read], exStyle(4)
+    // Both continue with cDlgItems(2), x(2), y(2), cx(2), cy(2)
+    try reader.discardAll(if (is_dialogex) 8 else 4);
+    const style = if (is_dialogex)
+        try reader.takeInt(u32, .little)
+    else
+        @as(u32, second_word) << 16 | first_word;
+    const cdit = try reader.takeInt(u16, .little);
+    const dlg = try takeRect(&reader);
 
-    if (is_dialogex) {
-        // DIALOGEX header:
-        //   dlgVer(2) + signature(2) [already read]
-        //   helpID(4), exStyle(4), style(4), cDlgItems(2), x(2), y(2), cx(2), cy(2)
-        _ = try reader.takeInt(u32, .little); // helpID
-        _ = try reader.takeInt(u32, .little); // exStyle
-        style = try reader.takeInt(u32, .little);
-        cdit = try reader.takeInt(u16, .little);
-        dlg_x = try reader.takeInt(u16, .little);
-        dlg_y = try reader.takeInt(u16, .little);
-        dlg_cx = try reader.takeInt(u16, .little);
-        dlg_cy = try reader.takeInt(u16, .little);
-    } else {
-        // DIALOG header — first 4 bytes we already read are the style
-        style = @as(u32, second_word) << 16 | @as(u32, first_word);
-        _ = try reader.takeInt(u32, .little); // exstyle
-        cdit = try reader.takeInt(u16, .little);
-        dlg_x = try reader.takeInt(u16, .little);
-        dlg_y = try reader.takeInt(u16, .little);
-        dlg_cx = try reader.takeInt(u16, .little);
-        dlg_cy = try reader.takeInt(u16, .little);
-    }
-
-    var c = try reader.takeInt(u16, .little);
-    if (c == 0xFFFF) {
-        _ = try reader.takeInt(u16, .little);
-    } else {
-        while (c != 0) {
-            c = try reader.takeInt(u16, .little);
-        }
-    }
-
-    c = try reader.takeInt(u16, .little);
-    if (c == 0xFFFF) {
-        _ = try reader.takeInt(u16, .little);
-    } else {
-        while (c != 0) {
-            c = try reader.takeInt(u16, .little);
-        }
-    }
+    try skipNameOrOrdinal(&reader); // menu
+    try skipNameOrOrdinal(&reader); // window class
 
     var scratch: std.ArrayList(u8) = .empty;
     defer scratch.deinit(allocator);
@@ -153,27 +107,18 @@ pub fn parseDialogData(allocator: std.mem.Allocator, data: []const u8) !?[]const
 
     // DS_SETFONT = 0x40
     if ((style & 0x40) != 0) {
-        _ = try reader.takeInt(u16, .little); // pointsize
-        if (is_dialogex) {
-            _ = try reader.takeInt(u16, .little); // weight
-            _ = try reader.takeInt(u16, .little); // italic + charset
-        }
-        // Read typeface name
-        while (true) {
-            c = try reader.takeInt(u16, .little);
-            if (c == 0) break;
-        }
+        // pointsize(2), and for DIALOGEX weight(2) + italic(1) + charset(1)
+        try reader.discardAll(if (is_dialogex) 6 else 2);
+        while (try reader.takeInt(u16, .little) != 0) {} // typeface name
     }
 
-    // Stream directly into the JSON writer instead of building an intermediate
-    // DialogItem AST (eliminates O(cdit) per-item heap allocations).
     var aw: std.Io.Writer.Allocating = .init(allocator);
     defer aw.deinit();
     const w = &aw.writer;
 
     try w.writeAll("{\"type\": \"custom_dialog\", \"title\": \"");
     try json_utils.writeJsonString(w, scratch.items);
-    try w.print("\", \"x\": {d}, \"y\": {d}, \"cx\": {d}, \"cy\": {d}, \"items\": [", .{ dlg_x, dlg_y, dlg_cx, dlg_cy });
+    try w.print("\", \"x\": {d}, \"y\": {d}, \"cx\": {d}, \"cy\": {d}, \"items\": [", .{ dlg[0], dlg[1], dlg[2], dlg[3] });
 
     var i: usize = 0;
     while (i < cdit) : (i += 1) {
@@ -183,38 +128,18 @@ pub fn parseDialogData(allocator: std.mem.Allocator, data: []const u8) !?[]const
             try reader.discardAll(4 - (pos % 4));
         }
 
-        var item_style: u32 = undefined;
-        var item_x: u16 = undefined;
-        var item_y: u16 = undefined;
-        var item_cx: u16 = undefined;
-        var item_cy: u16 = undefined;
-        var id: u16 = undefined;
-
-        if (is_dialogex) {
-            // DLGITEMTEMPLATEEX: helpID(4), exStyle(4), style(4), x(2), y(2), cx(2), cy(2), id(4)
-            _ = try reader.takeInt(u32, .little); // helpID
-            _ = try reader.takeInt(u32, .little); // exStyle
-            item_style = try reader.takeInt(u32, .little);
-            item_x = try reader.takeInt(u16, .little);
-            item_y = try reader.takeInt(u16, .little);
-            item_cx = try reader.takeInt(u16, .little);
-            item_cy = try reader.takeInt(u16, .little);
-            const id32 = try reader.takeInt(u32, .little);
-            id = @truncate(id32);
-        } else {
-            // DLGITEMTEMPLATE: style(4), exStyle(4), x(2), y(2), cx(2), cy(2), id(2)
-            item_style = try reader.takeInt(u32, .little);
-            _ = try reader.takeInt(u32, .little); // exStyle
-            item_x = try reader.takeInt(u16, .little);
-            item_y = try reader.takeInt(u16, .little);
-            item_cx = try reader.takeInt(u16, .little);
-            item_cy = try reader.takeInt(u16, .little);
-            id = try reader.takeInt(u16, .little);
-        }
+        // DLGITEMTEMPLATEEX: helpID(4), exStyle(4), style(4), x(2), y(2), cx(2), cy(2), id(4)
+        // DLGITEMTEMPLATE: style(4), exStyle(4), x(2), y(2), cx(2), cy(2), id(2)
+        if (is_dialogex) try reader.discardAll(8);
+        const item_style = try reader.takeInt(u32, .little);
+        if (!is_dialogex) try reader.discardAll(4);
+        const rect = try takeRect(&reader);
+        const id = try reader.takeInt(u16, .little);
+        if (is_dialogex) try reader.discardAll(2); // the id's high word
 
         // Window Class array - capture the class name
         var class_name: []const u8 = "Unknown";
-        c = try reader.takeInt(u16, .little);
+        var c = try reader.takeInt(u16, .little);
         if (c == 0xFFFF) {
             const class_atom = try reader.takeInt(u16, .little);
             class_name = switch (class_atom) {
@@ -237,7 +162,7 @@ pub fn parseDialogData(allocator: std.mem.Allocator, data: []const u8) !?[]const
         }
 
         if (i > 0) try w.writeAll(", ");
-        try w.print("{{\"id\": {d}, \"x\": {d}, \"y\": {d}, \"cx\": {d}, \"cy\": {d}, \"style\": {d}, \"class\": \"", .{ id, item_x, item_y, item_cx, item_cy, item_style });
+        try w.print("{{\"id\": {d}, \"x\": {d}, \"y\": {d}, \"cx\": {d}, \"cy\": {d}, \"style\": {d}, \"class\": \"", .{ id, rect[0], rect[1], rect[2], rect[3], item_style });
         try json_utils.writeJsonString(w, class_name);
         try w.writeAll("\", \"text\": \"");
 

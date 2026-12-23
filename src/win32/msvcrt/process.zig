@@ -9,6 +9,8 @@ const builtin = @import("builtin");
 
 const ansi = @import("../../ansi.zig");
 const io = @import("io.zig");
+const shared = @import("../shared.zig");
+const path_utils = @import("../../path_utils.zig");
 const platform = @import("../../platform.zig");
 
 // --- Guest-accessible MSVCRT globals (WASM) ---
@@ -65,24 +67,13 @@ pub fn ensureGuestGlobals() u32 {
         if (addr == 0) return 0;
         guest_globals_addr = addr;
 
-        // Initialize with current global values
-        gmem.write32(addr + g_argc, @bitCast(msvcrt.global_argc));
+        const block = gmem.base[addr - gmem.base_addr ..][0..guest_globals_size];
+        fillGuestGlobals(block.ptr, addr);
         // argv/envp will be filled by ensureGuestArgs → getmainargs
         gmem.write32(addr + g_argv, guest_argv_addr);
         gmem.write32(addr + g_envp, guest_envp_addr);
-        gmem.write32(addr + g_fmode, msvcrt.msvcrt_fmode);
-        gmem.write32(addr + g_commode, msvcrt.msvcrt_commode);
-        gmem.write32(addr + g_initenv, 0); // null
         gmem.write32(addr + g_pgmptr, 0); // null
         gmem.write32(addr + g_acmdln, @truncate(msvcrt.msvcrt_acmdln));
-        // Static return value slots
-        gmem.write32(addr + g_errno, 0); // errno = 0
-        gmem.write32(addr + g_doserrno, 0); // doserrno = 0
-        gmem.base[addr - gmem.base_addr + g_setlocale] = 'C';
-        gmem.base[addr - gmem.base_addr + g_setlocale + 1] = 0;
-
-        gmem.write32(addr + g_timezone, @bitCast(msvcrt.msvcrt_timezone));
-        gmem.write32(addr + g_daylight, @bitCast(msvcrt.msvcrt_daylight));
         // _tzname[0..1] point at copies of the host strings in the tail of
         // the block that holds _pctype/_mbctype (offsets 857..2048), the
         // same bytes initGuestIob's guestAlloc mirrors for the _iob buffers.
@@ -105,23 +96,10 @@ pub fn ensureGuestGlobals() u32 {
             }
         }
 
-        gmem.write32(addr + g_adjust_fdiv, @bitCast(msvcrt.msvcrt_adjust_fdiv));
-        gmem.write32(addr + g_mb_cur_max, @bitCast(msvcrt.msvcrt_mb_cur_max));
-        gmem.write32(addr + g_nhandle, @bitCast(io.nhandle));
-        gmem.write32(addr + g_pctype_ptr, addr + g_pctype_array + 2); // points to [1]
-        gmem.write32(addr + g_mbctype_ptr, addr + g_mbctype_array + 1); // points to [1]
-
         // _wcmdln: widened copy of _acmdln after the tzname copies, in the
         // same tail area (offsets 857..2048). Skipped when it does not fit.
-        const block = gmem.base[addr - gmem.base_addr ..][0..guest_globals_size];
         const w_slot = copyWideCommandLine(block, tzname_slot + 16, msvcrt.msvcrt_acmdln);
         gmem.write32(addr + g_wcmdln, if (w_slot != 0) addr + w_slot else 0);
-
-        // arrays
-        const pct = gmem.base[addr - gmem.base_addr + g_pctype_array .. addr - gmem.base_addr + g_pctype_array + 514];
-        @memcpy(pct, std.mem.sliceAsBytes(&msvcrt.msvcrt_pctype));
-        const mbc = gmem.base[addr - gmem.base_addr + g_mbctype_array .. addr - gmem.base_addr + g_mbctype_array + 257];
-        @memcpy(mbc, &msvcrt.msvcrt_mbctype);
 
         return addr;
     }
@@ -153,36 +131,18 @@ pub fn ensureGuestGlobals() u32 {
             }
         }.f;
 
-        // Copy _pgmptr string
-        const pgmptr_off = if (msvcrt.msvcrt_pgmptr) |pgm|
-            copyStr(ptr, &str_cursor, @intFromPtr(pgm), @intCast(block_size))
-        else
-            @as(u32, 0);
+        const limit: u32 = @intCast(block_size);
+        const pgmptr_off = copyStr(ptr, &str_cursor, @intFromPtr(msvcrt.msvcrt_pgmptr), limit);
+        const acmdln_off = copyStr(ptr, &str_cursor, msvcrt.msvcrt_acmdln, limit);
+        // Host defaults are "UTC\0" — see state.zig.
+        const tzname0_off = copyStr(ptr, &str_cursor, @intFromPtr(msvcrt.msvcrt_tzname[0]), limit);
+        const tzname1_off = copyStr(ptr, &str_cursor, @intFromPtr(msvcrt.msvcrt_tzname[1]), limit);
 
-        // Copy _acmdln string
-        const acmdln_off = if (msvcrt.msvcrt_acmdln != 0)
-            copyStr(ptr, &str_cursor, msvcrt.msvcrt_acmdln, @intCast(block_size))
-        else
-            @as(u32, 0);
-
-        // Copy _tzname strings (host defaults are "UTC\0" — see msvcrt.zig).
-        const tzname0_off = if (msvcrt.msvcrt_tzname[0]) |tz|
-            copyStr(ptr, &str_cursor, @intFromPtr(tz), @intCast(block_size))
-        else
-            @as(u32, 0);
-        const tzname1_off = if (msvcrt.msvcrt_tzname[1]) |tz|
-            copyStr(ptr, &str_cursor, @intFromPtr(tz), @intCast(block_size))
-        else
-            @as(u32, 0);
-
-        writeU32(ptr, g_argc, @bitCast(msvcrt.global_argc));
+        fillGuestGlobals(ptr, addr);
         // argv/envp: these are arrays of pointers. The pointers themselves
         // may be in low 4GB (from arena+mmap), just truncate for now.
         writeU32(ptr, g_argv, @truncate(@intFromPtr(msvcrt.global_argv)));
         writeU32(ptr, g_envp, @truncate(@intFromPtr(msvcrt.global_envp)));
-        writeU32(ptr, g_fmode, msvcrt.msvcrt_fmode);
-        writeU32(ptr, g_commode, msvcrt.msvcrt_commode);
-        writeU32(ptr, g_initenv, 0);
         // pgmptr: pointer TO the string, stored as addr + pgmptr_off
         writeU32(ptr, g_pgmptr, if (pgmptr_off != 0) addr + pgmptr_off else 0);
         writeU32(ptr, g_acmdln, if (acmdln_off != 0) addr + acmdln_off else 0);
@@ -190,31 +150,35 @@ pub fn ensureGuestGlobals() u32 {
         const wcmdln_off = copyWideCommandLine(mem, str_cursor, msvcrt.msvcrt_acmdln);
         writeU32(ptr, g_wcmdln, if (wcmdln_off != 0) addr + wcmdln_off else 0);
 
-        writeU32(ptr, g_errno, 0);
-        writeU32(ptr, g_doserrno, 0);
-        ptr[g_setlocale] = 'C';
-        ptr[g_setlocale + 1] = 0;
-
-        writeU32(ptr, g_timezone, @bitCast(msvcrt.msvcrt_timezone));
-        writeU32(ptr, g_daylight, @bitCast(msvcrt.msvcrt_daylight));
         writeU32(ptr, g_tzname, if (tzname0_off != 0) addr + tzname0_off else 0);
         writeU32(ptr, g_tzname + 4, if (tzname1_off != 0) addr + tzname1_off else 0);
-
-        writeU32(ptr, g_adjust_fdiv, @bitCast(msvcrt.msvcrt_adjust_fdiv));
-        writeU32(ptr, g_mb_cur_max, @bitCast(msvcrt.msvcrt_mb_cur_max));
-        writeU32(ptr, g_nhandle, @bitCast(io.nhandle));
-        writeU32(ptr, g_pctype_ptr, addr + g_pctype_array + 2); // pointer to index 1
-        writeU32(ptr, g_mbctype_ptr, addr + g_mbctype_array + 1); // pointer to index 1
-
-        const pct = ptr[g_pctype_array .. g_pctype_array + 514];
-        @memcpy(pct, std.mem.sliceAsBytes(&msvcrt.msvcrt_pctype));
-
-        const mbc = ptr[g_mbctype_array .. g_mbctype_array + 257];
-        @memcpy(mbc, &msvcrt.msvcrt_mbctype);
 
         return addr;
     }
     return 0;
+}
+
+/// Mirrors the globals both backends store alike into the block at host
+/// address `ptr`, which the guest sees at `addr`.
+fn fillGuestGlobals(ptr: [*]u8, addr: u32) void {
+    writeU32(ptr, g_argc, @bitCast(msvcrt.global_argc));
+    writeU32(ptr, g_fmode, msvcrt.msvcrt_fmode);
+    writeU32(ptr, g_commode, msvcrt.msvcrt_commode);
+    writeU32(ptr, g_initenv, 0);
+    // Static return value slots
+    writeU32(ptr, g_errno, 0);
+    writeU32(ptr, g_doserrno, 0);
+    ptr[g_setlocale] = 'C';
+    ptr[g_setlocale + 1] = 0;
+    writeU32(ptr, g_timezone, @bitCast(msvcrt.msvcrt_timezone));
+    writeU32(ptr, g_daylight, @bitCast(msvcrt.msvcrt_daylight));
+    writeU32(ptr, g_adjust_fdiv, @bitCast(msvcrt.msvcrt_adjust_fdiv));
+    writeU32(ptr, g_mb_cur_max, @bitCast(msvcrt.msvcrt_mb_cur_max));
+    writeU32(ptr, g_nhandle, @bitCast(io.nhandle));
+    writeU32(ptr, g_pctype_ptr, addr + g_pctype_array + 2); // points to [1]
+    writeU32(ptr, g_mbctype_ptr, addr + g_mbctype_array + 1); // points to [1]
+    @memcpy(ptr[g_pctype_array..][0..514], std.mem.sliceAsBytes(&msvcrt.msvcrt_pctype));
+    @memcpy(ptr[g_mbctype_array..][0..257], &msvcrt.msvcrt_mbctype);
 }
 
 fn writeU32(base: [*]u8, offset: u32, value: u32) void {
@@ -239,11 +203,16 @@ pub fn updateGuestGlobals() void {
     }
 }
 
+/// Guest address of one mirrored global, or null when the guest reads the
+/// host variable directly (native x86).
+pub fn guestGlobal(offset: u32) ?usize {
+    const g = ensureGuestGlobals();
+    return if (g != 0) g + offset else null;
+}
+
 /// Implementation status: Partially implemented
 pub fn p_argc() callconv(.c) usize {
-    const g = ensureGuestGlobals();
-    if (g != 0) return g + g_argc;
-    return @intFromPtr(&msvcrt.global_argc);
+    return guestGlobal(g_argc) orelse @intFromPtr(&msvcrt.global_argc);
 }
 
 /// Implementation status: Partially implemented
@@ -270,7 +239,7 @@ pub fn p_environ() callconv(.c) usize {
         var p: [*]const ?[*:0]const u8 = undefined;
     };
     static_p.p = msvcrt.global_envp;
-    return @intFromPtr(@as(*const anyopaque, @ptrCast(@constCast(&static_p.p))));
+    return @intFromPtr(&static_p.p);
 }
 
 // Guest-accessible buffer for interpreter mode argv/envp data.
@@ -301,8 +270,6 @@ const MAX_GUEST_ENVP: usize = 4096;
 pub fn ensureGuestArgs() void {
     if (guest_args_buf != null) return;
 
-    const plt = @import("../../platform.zig");
-
     var base_addr: u32 = guest_args_base;
     const buf_size: usize = 256 * 1024; // 256KB
 
@@ -314,7 +281,7 @@ pub fn ensureGuestArgs() void {
         const offset = alloc_addr - gmem.base_addr;
         guest_args_buf = gmem.base[offset .. offset + buf_size];
     } else {
-        const block = plt.mmap(
+        const block = platform.mmap(
             @ptrFromInt(guest_args_base),
             buf_size,
             false,
@@ -346,13 +313,18 @@ pub fn ensureGuestArgs() void {
         }
     }.f;
 
-    // Append one guest pointer to the block, if it still fits.
-    const putPtr = struct {
-        fn f(buf: []u8, pos: *usize, value: u32) bool {
-            if (pos.* + 4 > buf.len) return false;
-            @memcpy(buf[pos.* .. pos.* + 4], std.mem.asBytes(&value));
-            pos.* += 4;
-            return true;
+    // Append a null-terminated array of guest pointers, as much of it as
+    // fits, and return its guest address.
+    const putPtrs = struct {
+        fn f(buf: []u8, pos: *usize, values: []const u32, base: u32) u32 {
+            const guest_addr = base +% @as(u32, @intCast(pos.*));
+            for (0..values.len + 1) |i| {
+                if (pos.* + 4 > buf.len) break;
+                const value = if (i < values.len) values[i] else 0;
+                std.mem.writeInt(u32, buf[pos.*..][0..4], value, .little);
+                pos.* += 4;
+            }
+            return guest_addr;
         }
     }.f;
 
@@ -379,11 +351,7 @@ pub fn ensureGuestArgs() void {
     guest_pgmptr_addr = if (argv_str_count > 0) argv_str_addrs[0] else 0;
 
     // 2) Build argv array of u32 pointers, null-terminated
-    guest_argv_addr = base_addr +% @as(u32, @intCast(gpos));
-    for (argv_str_addrs[0..argv_str_count]) |ptr| {
-        if (!putPtr(block, &gpos, ptr)) break;
-    }
-    _ = putPtr(block, &gpos, 0);
+    guest_argv_addr = putPtrs(block, &gpos, argv_str_addrs[0..argv_str_count], base_addr);
 
     // 3) Copy envp strings and build envp array. Operator ZINE_* entries
     // configure the emulator, not the guest: getenv already refuses the
@@ -409,12 +377,7 @@ pub fn ensureGuestArgs() void {
             }
         }
     }
-    guest_envp_addr = base_addr +% @as(u32, @intCast(gpos));
-    for (envp_str_addrs[0..envp_str_count]) |ptr| {
-        if (!putPtr(block, &gpos, ptr)) break;
-    }
-    // null terminator
-    _ = putPtr(block, &gpos, 0);
+    guest_envp_addr = putPtrs(block, &gpos, envp_str_addrs[0..envp_str_count], base_addr);
 
     if (trace.enable_tracing) trace.print("MSVCRT: built guest args at 0x{X} ({d} bytes)\n", .{ base_addr, gpos });
 }
@@ -470,7 +433,6 @@ pub fn exit(status: i32) callconv(.c) void {
     // In child-process mode, store exit code and halt the child CPU.
     // exit() returns to the thunk handler → interpreter step() → run() loop
     // which checks cpu.halted and breaks.
-    const shared = @import("../shared.zig");
     if (shared.child_exit_code) |ptr| {
         ptr.* = status;
         if (shared.child_cpu) |cpu| {
@@ -498,7 +460,7 @@ pub fn beginthreadex(
 
     // CreateThread via the shared.zig slot kernel32.zig publishes at
     // registration, not by importing kernel32/process.zig from this stub.
-    const create_thread = @import("../shared.zig").create_thread_handler orelse return 0;
+    const create_thread = shared.create_thread_handler orelse return 0;
     return create_thread(stack_size, start_address, arglist, 0, thrdaddr);
 }
 
@@ -570,7 +532,6 @@ fn siblingJoin(alloc: std.mem.Allocator, exe_path: []const u8, cmdname: []const 
 pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 {
     if (comptime !platform.is_native) {
         // WASM mode: use the spawn handler to load and run the child PE in-process
-        const shared = @import("../shared.zig");
         if (shared.spawn_handler) |handler| {
             if (cmdname_ptr == 0) return -1;
             const cmdname = trace.c_span(cmdname_ptr);
@@ -604,26 +565,22 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
         const rl = std.os.linux.readlink("/proc/self/exe", &exe_buf, exe_buf.len);
         const rl_signed: isize = @bitCast(rl);
         if (rl_signed > 0) {
-            const loader_exe2 = alloc.print("{s}\x00", .{exe_buf[0..@intCast(rl_signed)]}) catch return -1;
-            args.append(alloc, loader_exe2[0 .. loader_exe2.len - 1]) catch return -1;
+            args.append(alloc, alloc.dupe(u8, exe_buf[0..rl]) catch return -1) catch return -1;
         } else {
             args.append(alloc, "zine") catch return -1;
         }
     } else {
-        const raw_loader_exe = std.process.executablePathAlloc(runtime.io(), alloc) catch "zine";
-        const loader_exe = alloc.print("{s}\x00", .{raw_loader_exe}) catch return -1;
-        args.append(alloc, loader_exe[0 .. loader_exe.len - 1]) catch return -1;
+        args.append(alloc, std.process.executablePathAlloc(runtime.io(), alloc) catch "zine") catch return -1;
     }
     if (trace.enable_tracing) {
         args.append(alloc, "--trace") catch return -1;
     }
 
-    if (argv_ptr != 0) {
-        // A 64-bit host (x86_64 or wasm64) holds guest argv entries as u32.
-        const ArgPtrType = if (comptime platform.wide_host) u32 else usize;
-        const argv = @as([*]const ArgPtrType, @ptrFromInt(argv_ptr));
+    // A 64-bit host (x86_64 or wasm64) holds guest argv entries as u32.
+    const guest_argv: ?[*]const u32 = @ptrFromInt(argv_ptr);
+    if (guest_argv) |argv| {
         if (argv[0] != 0) {
-            const arg0 = trace.c_span(@as(usize, argv[0]));
+            const arg0 = trace.c_span(argv[0]);
             var clean_arg0 = alloc.dupe(u8, arg0) catch return -1;
             std.mem.replaceScalar(u8, clean_arg0, '/', '\\');
             // Strip surrounding quotes (the CRT/tool may pass argv[0] quoted).
@@ -653,10 +610,7 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
     args.append(alloc, "--") catch return -1;
 
     var resolved = false;
-    var has_sep = false;
-    for (cmdname) |c| {
-        if (c == '/' or c == '\\') has_sep = true;
-    }
+    const has_sep = std.mem.findAny(u8, cmdname, "/\\") != null;
 
     if (!has_sep and msvcrt.global_argc > 0 and msvcrt.global_argv[0] != null) {
         const exe_path = trace.c_span(@intFromPtr(msvcrt.global_argv[0].?));
@@ -668,7 +622,6 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
             // other loader uses, so `C:\app\..\evil.exe` anchors
             // in drive_c/ the same way CreateProcessA does instead
             // of handing the host a raw relative path.
-            const path_utils = @import("../../path_utils.zig");
             var host_buf: [1024]u8 = undefined;
             const host_len = path_utils.toHostPath(fc, &host_buf);
             if (host_len > 0) {
@@ -687,7 +640,6 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
     // searched by the child under the virtual CWD, matching spawnvp's PATH
     // step without exposing host directories.
     if (!resolved) {
-        const path_utils = @import("../../path_utils.zig");
         var host_buf: [1024]u8 = undefined;
         const host_len = path_utils.toHostPath(cmdname, &host_buf);
         if (host_len == 0) return -1;
@@ -696,17 +648,15 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
         args.append(alloc, hosted) catch return -1;
     }
 
-    if (argv_ptr != 0) {
-        const ArgPtrType2 = if (comptime platform.wide_host) u32 else usize;
-        const argv2 = @as([*]const ArgPtrType2, @ptrFromInt(argv_ptr));
+    if (guest_argv) |argv| {
         // Rebuild the command line Windows would hand the child, then split it
         // into host-owned copies: the guest strings live in the parent's heap.
         var cmdline: std.ArrayList(u8) = .empty;
-        if (argv2[0] != 0) {
+        if (argv[0] != 0) {
             var i: usize = 1;
-            while (argv2[i] != 0) : (i += 1) {
+            while (argv[i] != 0) : (i += 1) {
                 if (i > 1) cmdline.append(alloc, ' ') catch return -1;
-                cmdline.appendSlice(alloc, trace.c_span(@as(usize, argv2[i]))) catch return -1;
+                cmdline.appendSlice(alloc, trace.c_span(argv[i])) catch return -1;
             }
         }
         appendCrtArgs(alloc, &args, cmdline.items) catch return -1;
@@ -726,34 +676,25 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
             // resolving verbatim against the host working directory, so
             // `@..\\..\\secret` cannot walk out unresolved. The bytes are
             // read only to be traced by size; nothing reaches the child.
-            const path_utils = @import("../../path_utils.zig");
             var rsp_host_buf: [1024]u8 = undefined;
             const rsp_host_len = path_utils.toHostPath(arg[1..], &rsp_host_buf);
             if (rsp_host_len == 0) continue;
             const rsp_file = rsp_host_buf[0..rsp_host_len];
             if (comptime builtin.target.os.tag == .linux) {
                 // Raw open/read/close (std.Io touches TLS in the signal context).
-                var nt: [1025]u8 = undefined;
                 rsp_host_buf[rsp_host_len] = 0;
-                if (rsp_host_len < nt.len) {
-                    @memcpy(nt[0..rsp_file.len], rsp_file);
-                    nt[rsp_file.len] = 0;
-                    const orc = std.os.linux.open(@ptrCast(&nt), .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
-                    const ofd: isize = @bitCast(orc);
-                    if (ofd >= 0) {
-                        var buf: [4096]u8 = undefined;
-                        const rr = std.os.linux.read(@intCast(ofd), &buf, buf.len);
-                        const rrs: isize = @bitCast(rr);
-                        if (rrs > 0) {
-                            if (trace.enable_tracing) trace.responseFile(rsp_file, @intCast(rrs));
-                        }
-                        _ = std.os.linux.close(@intCast(ofd));
-                    }
+                const orc = std.os.linux.open(@ptrCast(&rsp_host_buf), .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+                const ofd: isize = @bitCast(orc);
+                if (ofd >= 0) {
+                    var buf: [4096]u8 = undefined;
+                    const rr: isize = @bitCast(std.os.linux.read(@intCast(ofd), &buf, buf.len));
+                    if (rr > 0) trace.responseFile(rsp_file, @intCast(rr));
+                    _ = std.os.linux.close(@intCast(ofd));
                 }
             } else if (std.Io.Dir.cwd().openFile(runtime.io(), rsp_file, .{})) |file| {
                 var buf: [4096]u8 = undefined;
                 const rb = file.readPositionalAll(runtime.io(), &buf, 0) catch 0;
-                if (trace.enable_tracing) trace.responseFile(rsp_file, rb);
+                trace.responseFile(rsp_file, rb);
                 file.close(runtime.io());
             } else |_| {}
         }
@@ -769,7 +710,7 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
     // the guest/host boundary the ZINE_* filter below exists to keep. The
     // child of a CreateProcess is a new emit, so these names are its own
     // loader surface, not guest configuration.
-    const isHostLoaderVar = @import("../shared.zig").isHostLoaderVar;
+    const isHostLoaderVar = shared.isHostLoaderVar;
 
     // Snapshot the override table under its lock: another guest thread may
     // putenv (update in place / append) while this spawn reads it. The copy
@@ -940,19 +881,6 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
     }
 }
 
-/// The getenv result cache lives in `win32/shared.zig` (below both stub
-/// modules): KERNEL32's SetEnvironmentVariableA invalidates it, and keeping
-/// it here made kernel32/process.zig import this module for
-/// `invalidateEnvCache`, closing a cycle with `_beginthreadex` below.
-/// Delegating wrappers keep this module's call sites unchanged.
-fn cachedEnv(name: []const u8) ?[*:0]u8 {
-    return @import("../shared.zig").cachedEnv(name);
-}
-
-fn cacheEnv(name: []const u8, value: []const u8) ?[*:0]u8 {
-    return @import("../shared.zig").cacheEnv(name, value);
-}
-
 /// Implementation status: Partially implemented
 pub fn getenv(name_ptr: usize) callconv(.c) ?*anyopaque {
     if (name_ptr == 0) return null;
@@ -960,7 +888,7 @@ pub fn getenv(name_ptr: usize) callconv(.c) ?*anyopaque {
 
     if (trace.enable_tracing) trace.print("MSVCRT: getenv('{s}')\n", .{name});
 
-    if (cachedEnv(name)) |cached| return @ptrCast(cached);
+    if (shared.cachedEnv(name)) |cached| return @ptrCast(cached);
 
     var deleted_shadow = false;
     // Hold the lock across the cache insert: cacheEnv copies the value and
@@ -980,7 +908,7 @@ pub fn getenv(name_ptr: usize) callconv(.c) ?*anyopaque {
                 deleted_shadow = true;
             } else {
                 if (trace.enable_tracing) trace.print("MSVCRT: getenv '{s}' -> '{s}'\n", .{ name, log.redactEnvValue(name, v.val) });
-                const result = cacheEnv(v.key, v.val);
+                const result = shared.cacheEnv(v.key, v.val);
                 msvcrt.env_vars_mutex.unlock();
                 return @ptrCast(result);
             }
@@ -1012,7 +940,7 @@ pub fn getenv(name_ptr: usize) callconv(.c) ?*anyopaque {
                 if (trace.enable_tracing) trace.print("MSVCRT: getenv '{s}' -> '{s}' (inherited)\n", .{ name, log.redactEnvValue(name, val) });
                 // The inherited block is process-lifetime, so the name slice
                 // inside it is a stable cache key.
-                return @ptrCast(cacheEnv(env_str[0..eq], val));
+                return @ptrCast(shared.cacheEnv(env_str[0..eq], val));
             }
         }
     }
@@ -1022,7 +950,7 @@ pub fn getenv(name_ptr: usize) callconv(.c) ?*anyopaque {
     // Windows usually expects TMP or TEMP to exist, but if it's missing in the native
     // environment, we'll provide a generic fallback since CLI tools frequently require it.
     if (std.ascii.eqlIgnoreCase(name, "TMP") or std.ascii.eqlIgnoreCase(name, "TEMP")) {
-        return @ptrCast(cacheEnv(if (std.ascii.eqlIgnoreCase(name, "TMP")) "TMP" else "TEMP", "."));
+        return @ptrCast(shared.cacheEnv(if (std.ascii.eqlIgnoreCase(name, "TMP")) "TMP" else "TEMP", "."));
     }
 
     return null;
@@ -1033,25 +961,17 @@ pub fn putenv(envstring_ptr: usize) callconv(.c) i32 {
     if (envstring_ptr == 0) return -1;
     const envstring = trace.c_span(envstring_ptr);
 
-    var split_idx: ?usize = null;
-    for (0..envstring.len) |i| {
-        if (envstring[i] == '=') {
-            split_idx = i;
-            break;
-        }
-    }
-    if (split_idx == null) {
+    const idx = std.mem.findScalar(u8, envstring, '=') orelse {
         if (trace.enable_tracing) trace.print("MSVCRT: _putenv('{s}')\n", .{envstring});
         return -1;
-    }
-    const idx = split_idx.?;
+    };
     const key = envstring[0..idx];
     const val = envstring[idx + 1 ..];
     if (trace.enable_tracing) trace.print("MSVCRT: _putenv('{s}={s}')\n", .{ key, log.redactEnvValue(key, val) });
 
     // The name may live only in the inherited block, whose cached copy this
     // write must replace even though no override entry matches it yet.
-    @import("../shared.zig").invalidateEnvCache(key);
+    shared.invalidateEnvCache(key);
 
     // MSVC _putenv contract: "varname=" (empty value) removes varname from
     // the environment.
@@ -1103,18 +1023,7 @@ pub fn initterm(pfbegin: [*]const ?*const fn () callconv(.c) void, pfend: [*]con
         const begin_addr = @intFromPtr(pfbegin);
         const end_addr = @intFromPtr(pfend);
         if (trace.enable_tracing) trace.print("MSVCRT: _initterm({x}, {x}) [WASM collect]\n", .{ begin_addr, end_addr });
-
-        const x86_thunks = @import("../../x86/thunks.zig");
-
-        // Each entry is a 4-byte guest function pointer
-        var current = begin_addr;
-        while (current < end_addr) : (current += 4) {
-            const func_ptr = @as(*const u32, @ptrFromInt(current)).*;
-            if (func_ptr != 0) {
-                if (trace.enable_tracing) trace.print("  -> enqueuing init func at guest {x}\n", .{func_ptr});
-                x86_thunks.queueInittermCallback(func_ptr);
-            }
-        }
+        queueInitCallbacks(begin_addr, end_addr, true);
         return;
     }
     if (comptime platform.is_x86_64) {
@@ -1135,6 +1044,17 @@ pub fn initterm(pfbegin: [*]const ?*const fn () callconv(.c) void, pfend: [*]con
     }
 }
 
+/// Enqueues every non-null 4-byte guest function pointer in `begin..end`.
+fn queueInitCallbacks(begin: usize, end: usize, comptime trace_each: bool) void {
+    var current = begin;
+    while (current < end) : (current += 4) {
+        const func_ptr = @as(*const u32, @ptrFromInt(current)).*;
+        if (func_ptr == 0) continue;
+        if (trace_each and trace.enable_tracing) trace.print("  -> enqueuing init func at guest {x}\n", .{func_ptr});
+        @import("../../x86/thunks.zig").queueInittermCallback(func_ptr);
+    }
+}
+
 /// _initterm_e — like _initterm but callbacks return int (0 = success)
 /// Implementation status: Partially implemented
 pub fn initterm_e(pfbegin: [*]const ?*const fn () callconv(.c) i32, pfend: [*]const ?*const fn () callconv(.c) i32) callconv(.c) i32 {
@@ -1143,14 +1063,7 @@ pub fn initterm_e(pfbegin: [*]const ?*const fn () callconv(.c) i32, pfend: [*]co
         const begin_addr = @intFromPtr(pfbegin);
         const end_addr = @intFromPtr(pfend);
         if (trace.enable_tracing) trace.print("MSVCRT: _initterm_e({x}, {x}) [WASM collect]\n", .{ begin_addr, end_addr });
-        var current = begin_addr;
-        while (current < end_addr) : (current += 4) {
-            const func_ptr = @as(*const u32, @ptrFromInt(current)).*;
-            if (func_ptr != 0) {
-                const x86_thunks = @import("../../x86/thunks.zig");
-                x86_thunks.queueInittermCallback(func_ptr);
-            }
-        }
+        queueInitCallbacks(begin_addr, end_addr, false);
         return 0;
     }
     var p = pfbegin;
@@ -1165,48 +1078,37 @@ pub fn initterm_e(pfbegin: [*]const ?*const fn () callconv(.c) i32, pfend: [*]co
 
 /// Implementation status: Partially implemented
 pub fn p_fmode() callconv(.c) usize {
-    const g = ensureGuestGlobals();
-    if (g != 0) return g + g_fmode;
-    return @intFromPtr(&msvcrt.msvcrt_fmode);
+    return guestGlobal(g_fmode) orelse @intFromPtr(&msvcrt.msvcrt_fmode);
 }
 
 /// Implementation status: Partially implemented
 pub fn p_commode() callconv(.c) usize {
-    const g = ensureGuestGlobals();
-    if (g != 0) return g + g_commode;
-    return @intFromPtr(&msvcrt.msvcrt_commode);
+    return guestGlobal(g_commode) orelse @intFromPtr(&msvcrt.msvcrt_commode);
 }
 
 /// Implementation status: Partially implemented
 pub fn p_initenv() callconv(.c) usize {
-    const g = ensureGuestGlobals();
-    if (g != 0) return g + g_initenv;
+    if (guestGlobal(g_initenv)) |addr| return addr;
     const static_p = struct {
         var p: [*]const ?[*:0]const u8 = undefined;
     };
     static_p.p = msvcrt.global_envp;
-    return @intFromPtr(@as(*const anyopaque, @ptrCast(@constCast(&static_p.p))));
+    return @intFromPtr(&static_p.p);
 }
 
 /// Implementation status: Partially implemented
 pub fn p_timezone() callconv(.c) *i32 {
-    const g = ensureGuestGlobals();
-    if (g != 0) return @ptrFromInt(g + g_timezone);
-    return &msvcrt.msvcrt_timezone;
+    return if (guestGlobal(g_timezone)) |addr| @ptrFromInt(addr) else &msvcrt.msvcrt_timezone;
 }
 
 /// Implementation status: Partially implemented
 pub fn p_daylight() callconv(.c) *i32 {
-    const g = ensureGuestGlobals();
-    if (g != 0) return @ptrFromInt(g + g_daylight);
-    return &msvcrt.msvcrt_daylight;
+    return if (guestGlobal(g_daylight)) |addr| @ptrFromInt(addr) else &msvcrt.msvcrt_daylight;
 }
 
 /// Implementation status: Partially implemented
 pub fn p_tzname() callconv(.c) *[2]?*anyopaque {
-    const g = ensureGuestGlobals();
-    if (g != 0) return @ptrFromInt(g + g_tzname);
-    return &msvcrt.msvcrt_tzname;
+    return if (guestGlobal(g_tzname)) |addr| @ptrFromInt(addr) else &msvcrt.msvcrt_tzname;
 }
 
 /// Implementation status: Stub

@@ -7,6 +7,13 @@
 
 const std = @import("std");
 
+/// Appends `cp` to `list` as UTF-8; a code point with no encoding adds nothing.
+pub fn appendCodepoint(allocator: std.mem.Allocator, list: *std.ArrayList(u8), cp: u21) !void {
+    var buf: [4]u8 = undefined;
+    const n = std.unicode.utf8Encode(cp, &buf) catch return;
+    try list.appendSlice(allocator, buf[0..n]);
+}
+
 /// Writes `text` as the body of a JSON string, escaping quotes, backslashes
 /// and control characters. The caller writes the surrounding quotes.
 /// Valid UTF-8 sequences pass through untouched; a byte that forms no valid
@@ -29,11 +36,8 @@ pub fn writeJsonString(w: *std.Io.Writer, text: []const u8) !void {
             if (i == text.len) break;
         }
         const char = text[i];
-        if (char == '"') {
-            try w.writeAll("\\\"");
-            i += 1;
-        } else if (char == '\\') {
-            try w.writeAll("\\\\");
+        if (char == '"' or char == '\\') {
+            try w.writeAll(&.{ '\\', char });
             i += 1;
         } else if (char < 0x20) {
             const esc = [6]u8{ '\\', 'u', '0', '0', hex[char >> 4], hex[char & 0xF] };
@@ -42,12 +46,8 @@ pub fn writeJsonString(w: *std.Io.Writer, text: []const u8) !void {
         } else {
             // Validate one multi-byte sequence; only well-formed UTF-8
             // (no overlong forms, no surrogates, within range) passes.
-            const len = std.unicode.utf8ByteSequenceLength(char) catch {
-                try w.writeAll("\\uFFFD");
-                i += 1;
-                continue;
-            };
-            const valid = i + len <= text.len and
+            const len = std.unicode.utf8ByteSequenceLength(char) catch 0;
+            const valid = len > 0 and i + len <= text.len and
                 (std.unicode.utf8Decode(text[i .. i + len]) catch null) != null;
             if (valid) {
                 try w.writeAll(text[i .. i + len]);

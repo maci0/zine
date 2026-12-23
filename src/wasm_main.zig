@@ -70,6 +70,63 @@ fn parseJitMaxEip(val: []const u8) u32 {
     };
 }
 
+/// Where a guest process's image, stack, thunk table and heap sit, in that
+/// order, in its single linear-memory buffer.
+const GuestLayout = struct {
+    image_size: u32,
+    /// Offset of the thunk table, which is also the top of the stack.
+    thunk_start: u32,
+    heap_start: u32,
+    total: u32,
+
+    /// Null when the image does not fit the 32-bit guest address space.
+    fn init(module: *const Module) ?GuestLayout {
+        const optional_header = &module.parser.getNtHeaders().OptionalHeader;
+        // SizeOfImage is a field of the guest's header, and an anonymous mapping
+        // of a multi-gigabyte SizeOfImage succeeds, so the image really can be
+        // this large. The sum is therefore computed in u64 and checked: in u32 it
+        // wraps for a SizeOfImage above ~1.5GB, the wrapped allocation succeeds,
+        // and the memsets in `allocate` then write at the untruncated offsets.
+        const image_size: u64 = module.mapped_memory.len;
+        // The PE header's stack reserve, floored and capped: the fixed 64KB this
+        // used to lay out overflowed into the image below for every PE that
+        // reserved a normal 1MB, and the interpreter's bounds checks never saw it.
+        const thunk_start = image_size + pe.guestStackReserve(optional_header.SizeOfStackReserve);
+        // Sized from the thunk table (one 6-byte slot per entry, page-rounded)
+        // so enlarging MAX_THUNKS cannot silently shrink the headroom to zero.
+        const heap_start = thunk_start + x86_thunks.THUNK_RESERVE_BYTES;
+        // Heap reserve from the PE header (floored at the proved 128 MiB,
+        // capped at the old unconditional 512 MiB): MSVC c1.dll's CHeap
+        // requests multi-MB arenas (~50MB default) and LINK.EXE, spawned by
+        // CL.EXE, needs tens of MB for symbol tables and the output image (a
+        // 16MB heap produced LNK1102 "out of memory"), so a header-only size
+        // below the floor would regress; a forged 4 GiB reserve must not
+        // crowd the image out of the 2 GiB WASM max. See `guestHeapReserve`.
+        const total = heap_start + pe.guestHeapReserve(optional_header.SizeOfHeapReserve);
+        if (total > std.math.maxInt(u32)) return null;
+        return .{
+            .image_size = @intCast(image_size),
+            .thunk_start = @intCast(thunk_start),
+            .heap_start = @intCast(heap_start),
+            .total = @intCast(total),
+        };
+    }
+
+    /// Allocates the buffer with a zeroed stack and INT3 thunks. The caller
+    /// fills the image; free with `page_allocator.rawFree`.
+    fn allocate(self: GuestLayout) ?[]u8 {
+        // Use rawAlloc on page_allocator so ReleaseSafe does not poison-fill the
+        // entire 128-512 MiB heap with 0xAA (WASM memory.grow pages start zeroed,
+        // image/stack/thunks are initialized explicitly, and guestAlloc zeroes blocks).
+        const ptr = std.heap.page_allocator.rawAlloc(self.total, .@"1", @returnAddress()) orelse return null;
+        @memset(ptr[self.image_size..self.thunk_start], 0);
+        // Fill only the thunk reserve with INT3 (0xCC) for safety; do not touch
+        // the 128-512 MiB heap region beyond it (guestAlloc zeroes on allocation).
+        @memset(ptr[self.thunk_start..self.heap_start], 0xCC);
+        return ptr[0..self.total];
+    }
+};
+
 /// The entry point for the WASM build of Zine.
 /// It sets up guest memory, loads the PE, and starts the x86 interpreter.
 pub fn main(init: std.process.Init) !void {
@@ -127,18 +184,13 @@ pub fn main(init: std.process.Init) !void {
             if (!is_first_arg) end_of_options = true;
             continue;
         }
-        if (!end_of_options and (std.mem.eql(u8, arg, "--trace") or std.mem.eql(u8, arg, "-t"))) {
+        if (!end_of_options and (std.mem.eql(u8, arg, "--trace") or std.mem.eql(u8, arg, "-t") or std.mem.eql(u8, arg, "--trace-insn"))) {
             trace.enable_tracing = true;
             trace.enable_instructions = true;
             continue;
         }
         if (!end_of_options and std.mem.eql(u8, arg, "--trace-api")) {
             trace.enable_tracing = true;
-            continue;
-        }
-        if (!end_of_options and std.mem.eql(u8, arg, "--trace-insn")) {
-            trace.enable_tracing = true;
-            trace.enable_instructions = true;
             continue;
         }
         if (!end_of_options and (std.mem.eql(u8, arg, "--interpret") or std.mem.eql(u8, arg, "-i"))) {
@@ -393,45 +445,13 @@ pub fn main(init: std.process.Init) !void {
 
     const preferred_base: u32 = main_module.parser.getNtHeaders().OptionalHeader.ImageBase;
 
-    // The PE header's stack reserve, floored and capped: the fixed 64KB this
-    // used to lay out overflowed into the image below for every PE that
-    // reserved a normal 1MB, and the interpreter's bounds checks never saw it.
-    const STACK_SIZE: u32 = pe.guestStackReserve(main_module.parser.getNtHeaders().OptionalHeader.SizeOfStackReserve);
-    // Sized from the thunk table (one 6-byte slot per entry, page-rounded)
-    // so enlarging MAX_THUNKS cannot silently shrink the headroom to zero.
-    const THUNK_RESERVE: u32 = x86_thunks.THUNK_RESERVE_BYTES;
-    // Heap reserve from the PE header (floored at the proved 128 MiB,
-    // capped at the old unconditional 512 MiB): MSVC c1.dll's CHeap
-    // requests multi-MB arenas (~50MB default), so a header-only size
-    // below the floor would regress; a forged 4 GiB reserve must not
-    // crowd the image out of the 2 GiB WASM max. See `guestHeapReserve`.
-    const HEAP_RESERVE: u32 = pe.guestHeapReserve(main_module.parser.getNtHeaders().OptionalHeader.SizeOfHeapReserve);
-    // SizeOfImage is a field of the guest's header, and an anonymous mapping
-    // of a multi-gigabyte SizeOfImage succeeds, so the image really can be
-    // this large. The sum is therefore computed in u64 and checked: in u32 it
-    // wraps for a SizeOfImage above ~1.5GB, the wrapped allocation succeeds,
-    // and the memsets below then write at the untruncated offsets.
-    const mapped_len = main_module.mapped_memory.len;
-    const combined_size: u64 = @as(u64, mapped_len) + STACK_SIZE + THUNK_RESERVE + HEAP_RESERVE;
-    if (mapped_len > std.math.maxInt(u32) or combined_size > std.math.maxInt(u32)) {
-        log.warn("wasm: image of {d} bytes does not fit the 32-bit guest address space", .{mapped_len});
+    const layout = GuestLayout.init(main_module) orelse {
+        log.warn("wasm: image of {d} bytes does not fit the 32-bit guest address space", .{main_module.mapped_memory.len});
         return error.ImageTooLarge;
-    }
-    const image_size: u32 = @intCast(mapped_len);
-    // Use rawAlloc on page_allocator so ReleaseSafe does not poison-fill the
-    // entire 128-512 MiB heap with 0xAA (WASM memory.grow pages start zeroed,
-    // image/stack/thunks are initialized below, and guestAlloc zeroes blocks).
-    const combined_len: usize = @intCast(combined_size);
-    const combined_ptr = std.heap.page_allocator.rawAlloc(combined_len, .@"1", @returnAddress()) orelse return error.OutOfMemory;
-    const combined_buf: []u8 = combined_ptr[0..combined_len];
-
-    @memset(combined_buf[image_size .. image_size + STACK_SIZE], 0);
-
-    // Fill only the thunk reserve with INT3 (0xCC) for safety; do not touch
-    // the 128-512 MiB heap region beyond it (guestAlloc zeroes on allocation).
-    @memset(combined_buf[image_size + STACK_SIZE .. image_size + STACK_SIZE + THUNK_RESERVE], 0xCC);
-
-    const thunk_base_addr = preferred_base +% image_size +% STACK_SIZE;
+    };
+    const image_size = layout.image_size;
+    const combined_buf = layout.allocate() orelse return error.OutOfMemory;
+    const thunk_base_addr = preferred_base +% layout.thunk_start;
 
     var thunk_guest_mem = x86_memory.GuestMemory{
         .base = combined_buf,
@@ -445,7 +465,7 @@ pub fn main(init: std.process.Init) !void {
     // updates export addresses — driven entirely by registered exports.
     {
         // Set up guest heap early so we can guestAlloc
-        thunk_guest_mem.heap_start = image_size + STACK_SIZE + THUNK_RESERVE;
+        thunk_guest_mem.heap_start = layout.heap_start;
         thunk_guest_mem.heap_cursor = thunk_guest_mem.heap_start;
 
         // Relocate ALL data exports into guest memory in one call
@@ -616,54 +636,42 @@ pub fn main(init: std.process.Init) !void {
     // component-wise to Win32 style.
     {
         var env_list: std.ArrayList(?[*:0]u8) = .empty;
-        const env_map_ptr: ?*std.process.Environ.Map = init.environ_map;
-        if (env_map_ptr) |env_map| {
-            var it = env_map.iterator();
-            while (it.next()) |entry| {
-                const key = entry.key_ptr.*;
-                const val = entry.value_ptr.*;
+        var it = init.environ_map.iterator();
+        while (it.next()) |entry| {
+            const key = entry.key_ptr.*;
+            const val = entry.value_ptr.*;
 
-                const is_path_var = std.ascii.eqlIgnoreCase(key, "INCLUDE") or
-                    std.ascii.eqlIgnoreCase(key, "LIB") or
-                    std.ascii.eqlIgnoreCase(key, "PATH") or
-                    std.ascii.eqlIgnoreCase(key, "TMP") or
-                    std.ascii.eqlIgnoreCase(key, "TEMP");
+            const is_path_var = std.ascii.eqlIgnoreCase(key, "INCLUDE") or
+                std.ascii.eqlIgnoreCase(key, "LIB") or
+                std.ascii.eqlIgnoreCase(key, "PATH") or
+                std.ascii.eqlIgnoreCase(key, "TMP") or
+                std.ascii.eqlIgnoreCase(key, "TEMP");
 
-                if (is_path_var and val.len > 0) {
-                    var win_val_buf: [4096]u8 = undefined;
-                    var win_pos: usize = 0;
-                    var path_iter = std.mem.splitScalar(u8, val, ':');
-                    var first = true;
-                    while (path_iter.next()) |component| {
-                        if (component.len == 0) continue;
-                        if (!first and win_pos < win_val_buf.len) {
-                            win_val_buf[win_pos] = ';'; // Win32 path separator
-                            win_pos += 1;
-                        }
-                        first = false;
-                        var comp_buf: [1024]u8 = undefined;
-                        const comp_len = try path_utils.posixToWin32(component, &comp_buf);
-                        if (comp_len > 0 and win_pos + comp_len < win_val_buf.len) {
-                            @memcpy(win_val_buf[win_pos..][0..comp_len], comp_buf[0..comp_len]);
-                            win_pos += comp_len;
-                        }
+            var win_val_buf: [4096]u8 = undefined;
+            var win_val = val;
+            if (is_path_var and val.len > 0) {
+                var win_pos: usize = 0;
+                var path_iter = std.mem.splitScalar(u8, val, ':');
+                var first = true;
+                while (path_iter.next()) |component| {
+                    if (component.len == 0) continue;
+                    if (!first and win_pos < win_val_buf.len) {
+                        win_val_buf[win_pos] = ';'; // Win32 path separator
+                        win_pos += 1;
                     }
-
-                    const total_len = key.len + 1 + win_pos;
-                    const env_str = allocator.allocSentinel(u8, total_len, 0) catch continue;
-                    @memcpy(env_str[0..key.len], key);
-                    env_str[key.len] = '=';
-                    @memcpy(env_str[key.len + 1 ..][0..win_pos], win_val_buf[0..win_pos]);
-                    try env_list.append(allocator, env_str.ptr);
-                } else {
-                    const total_len = key.len + 1 + val.len;
-                    const env_str = allocator.allocSentinel(u8, total_len, 0) catch continue;
-                    @memcpy(env_str[0..key.len], key);
-                    env_str[key.len] = '=';
-                    @memcpy(env_str[key.len + 1 ..][0..val.len], val);
-                    try env_list.append(allocator, env_str.ptr);
+                    first = false;
+                    var comp_buf: [1024]u8 = undefined;
+                    const comp_len = try path_utils.posixToWin32(component, &comp_buf);
+                    if (comp_len > 0 and win_pos + comp_len < win_val_buf.len) {
+                        @memcpy(win_val_buf[win_pos..][0..comp_len], comp_buf[0..comp_len]);
+                        win_pos += comp_len;
+                    }
                 }
+
+                win_val = win_val_buf[0..win_pos];
             }
+            const env_str = allocator.printSentinel("{s}={s}", .{ key, win_val }, 0) catch continue;
+            try env_list.append(allocator, env_str.ptr);
         }
         // Sort like the native startup block (src/main.zig): env_map
         // iteration is hash order, so without this the guest-visible
@@ -704,7 +712,7 @@ pub fn main(init: std.process.Init) !void {
     cpu.memory = x86_memory.GuestMemory{
         .base = combined_buf,
         .base_addr = preferred_base,
-        .heap_start = image_size + STACK_SIZE + THUNK_RESERVE,
+        .heap_start = layout.heap_start,
         // Carry over heap_cursor from loading phase so runtime malloc
         // doesn't overwrite data exports allocated during PE loading.
         .heap_cursor = thunk_guest_mem.heap_cursor,
@@ -856,7 +864,6 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
     }
 
     // Save parent state
-    const shared = @import("win32/shared.zig");
     const msvcrt_process = @import("win32/msvcrt/process.zig");
     const kernel32_process = @import("win32/kernel32/process.zig");
     const saved_guest_memory = x86_memory.guest_memory;
@@ -920,25 +927,11 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
         return -1;
     };
 
-    // Same u64-checked sizing as the main image (above): `@truncate` plus a
-    // u32 sum wraps for a multi-GB child SizeOfImage, the wrapped allocation
-    // then succeeds, and the layout arithmetic/hot-buffer memsets run at
-    // untruncated offsets past its end.
-    const child_mapped_len = child_module.mapped_memory.len;
-    const CHILD_STACK: u32 = pe.guestStackReserve(child_module.parser.getNtHeaders().OptionalHeader.SizeOfStackReserve);
-    const CHILD_THUNK: u32 = x86_thunks.THUNK_RESERVE_BYTES;
-    // LINK.EXE (spawned by CL.EXE) needs tens of MB for symbol tables and the
-    // output image; a 16MB child heap produced LNK1102 "out of memory". The
-    // header-derived reserve floors at that proved 128 MiB, so a LINK.EXE
-    // header asking for less keeps it, and the cap keeps main+child within
-    // the 2GB module max. See `guestHeapReserve`.
-    const CHILD_HEAP: u32 = pe.guestHeapReserve(child_module.parser.getNtHeaders().OptionalHeader.SizeOfHeapReserve);
-    const child_combined_size: u64 = @as(u64, child_mapped_len) + CHILD_STACK + CHILD_THUNK + CHILD_HEAP;
-    if (child_mapped_len > std.math.maxInt(u32) or child_combined_size > std.math.maxInt(u32)) {
-        log.err("wasm: spawn handler: image of {d} bytes for '{s}' does not fit the 32-bit guest address space", .{ child_mapped_len, exe_path });
+    const child_layout = GuestLayout.init(child_module) orelse {
+        log.err("wasm: spawn handler: image of {d} bytes for '{s}' does not fit the 32-bit guest address space", .{ child_module.mapped_memory.len, exe_path });
         return -1;
-    }
-    const child_image_size: u32 = @intCast(child_mapped_len);
+    };
+    const child_image_size = child_layout.image_size;
 
     const pe_preferred: u32 = child_module.parser.getNtHeaders().OptionalHeader.ImageBase;
     const has_relocs = child_module.parser.getNtHeaders().OptionalHeader.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_BASERELOC].Size > 0;
@@ -948,11 +941,8 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
     // do this if the parent's combined_buf doesn't overlap. If both PEs have the
     // same preferred base, fall back to a separate buffer (child won't get correct
     // pointer dereferences in stubs, but at least won't crash the parent).
-    const child_len: usize = @intCast(child_combined_size);
-    child_buf = if (std.heap.page_allocator.rawAlloc(child_len, .@"1", @returnAddress())) |p|
-        p[0..child_len]
-    else {
-        log.err("wasm: spawn handler: allocating {d} bytes for '{s}' failed: OutOfMemory", .{ child_combined_size, exe_path });
+    child_buf = child_layout.allocate() orelse {
+        log.err("wasm: spawn handler: allocating {d} bytes for '{s}' failed: OutOfMemory", .{ child_layout.total, exe_path });
         return -1;
     };
     const child_mem = child_buf.?;
@@ -964,17 +954,14 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
     else
         pe_preferred;
 
-    @memset(child_mem[child_image_size .. child_image_size + CHILD_STACK], 0);
-    @memset(child_mem[child_image_size + CHILD_STACK .. child_image_size + CHILD_STACK + CHILD_THUNK], 0xCC);
-
-    const child_thunk_base = child_preferred +% child_image_size +% CHILD_STACK;
+    const child_thunk_base = child_preferred +% child_layout.thunk_start;
     var child_guest_mem = x86_memory.GuestMemory{
         .base = child_mem,
         .base_addr = child_preferred,
     };
     loader.setThunkMemory(&child_guest_mem, child_thunk_base);
 
-    child_guest_mem.heap_start = child_image_size + CHILD_STACK + CHILD_THUNK;
+    child_guest_mem.heap_start = child_layout.heap_start;
     child_guest_mem.heap_cursor = child_guest_mem.heap_start;
     child_env.relocateDataExports(&child_guest_mem, child_mem, child_preferred) catch |e| {
         log.err("wasm: spawn handler: relocating data exports for '{s}' failed: {}", .{ exe_path, e });
@@ -1012,8 +999,8 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
 
     stubs_msvcrt.global_argc = @intCast(arg_strings.items.len);
     stubs_msvcrt.global_argv = child_argv_ptrs.items.ptr;
-    @import("win32/kernel32/process.zig").resetCommandLine();
-    @import("win32/msvcrt/process.zig").resetGuestArgs();
+    kernel32_process.resetCommandLine();
+    msvcrt_process.resetGuestArgs();
 
     // Set up child CPU
     const ep_rva = child_module.parser.getNtHeaders().OptionalHeader.AddressOfEntryPoint;
@@ -1026,7 +1013,7 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
     child_cpu.memory = x86_memory.GuestMemory{
         .base = child_mem,
         .base_addr = child_preferred,
-        .heap_start = child_image_size + CHILD_STACK + CHILD_THUNK,
+        .heap_start = child_layout.heap_start,
         .heap_cursor = child_guest_mem.heap_cursor,
     };
     child_cpu.eip = child_preferred +% ep_rva;
@@ -1047,11 +1034,11 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
 
     // Set up child exit code capture + CPU pointer for halt
     var exit_code: i32 = 0;
-    shared.child_exit_code = &exit_code;
-    shared.child_cpu = &child_cpu;
+    stub_common.child_exit_code = &exit_code;
+    stub_common.child_cpu = &child_cpu;
     defer {
-        shared.child_exit_code = null;
-        shared.child_cpu = null;
+        stub_common.child_exit_code = null;
+        stub_common.child_cpu = null;
     }
 
     // Run child interpreter
@@ -1070,6 +1057,7 @@ const build_options = @import("build_options");
 
 var global_jit_ptr: ?*jit_compiler.JitCompiler = null;
 var global_block_index_ptr: ?*jit_compiler.BlockIndex = null;
+var global_refused_index_ptr: ?*jit_compiler.BlockIndex = null;
 
 fn flushJitCache() callconv(.c) void {
     // The host's fixed block table only frees ids on reset, so flushing the
@@ -1078,17 +1066,13 @@ fn flushJitCache() callconv(.c) void {
     if (global_block_index_ptr) |index| {
         index.invalidateAll();
     }
+    // A full host table refuses blocks that fit again after the reset.
+    if (global_refused_index_ptr) |index| {
+        index.invalidateAll();
+    }
     if (global_jit_ptr) |j| {
         @memset(&j.block_cache_keys, jit_compiler.EMPTY_KEY);
     }
-}
-
-/// Runs the guest to completion without the JIT. Used when the block cache
-/// cannot be allocated.
-fn runInterpretedOnly(cpu: *x86_cpu.Cpu) void {
-    var cache: x86_execute.DecodeCache = undefined;
-    cache.reset();
-    while (!cpu.halted) x86_execute.step(cpu, &cache);
 }
 
 /// JIT-integrated execution loop with host execution support.
@@ -1115,10 +1099,19 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
     // memory; a hit requires the guest bytes to be unchanged.
     var block_index = jit_compiler.BlockIndex.init(allocator) catch {
         log.err("JIT: block index allocation failed, running interpreted", .{});
-        runInterpretedOnly(cpu);
+        x86_execute.run(cpu);
         return;
     };
     defer block_index.deinit();
+    // Code windows the compiler or host refused, so a hot loop holding an
+    // unsupported opcode is not recompiled on every pass. Kept apart from
+    // block_index so a refusal never evicts a compiled block.
+    var refused_index = jit_compiler.BlockIndex.init(allocator) catch {
+        log.err("JIT: refused-block index allocation failed, running interpreted", .{});
+        x86_execute.run(cpu);
+        return;
+    };
+    defer refused_index.deinit();
     // Per-block execution counters (hot-block detection): how many times each
     // cached block ran. Mirrors the ring buffer layout.
     var block_counts = @as([jit_compiler.BLOCK_CACHE_SLOTS]u32, @splat(0));
@@ -1126,10 +1119,12 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
     // Register SMC invalidation hook globally
     global_jit_ptr = &jit;
     global_block_index_ptr = &block_index;
+    global_refused_index_ptr = &refused_index;
     stub_common.smc_invalidate_cache = flushJitCache;
     defer {
         global_jit_ptr = null;
         global_block_index_ptr = null;
+        global_refused_index_ptr = null;
         stub_common.smc_invalidate_cache = null;
     }
 
@@ -1155,15 +1150,19 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
                 // same address, misses and recompiles below.
                 if (block_index.lookup(eip, code)) |cached| {
                     block_id = cached;
-                } else {
+                } else if (refused_index.lookup(eip, code) == null) {
                     // The slot is empty, evicted, or holds stale bytes. Drop
                     // the compile mark too, or a mark left by an earlier visit
                     // would suppress the recompile.
                     block_index.invalidateEip(eip);
                     jit.invalidateEip(eip);
-                    const block_len = runner.scanBlock(code);
-                    if (block_len > 0) {
-                        if (jit.compile(eip, code[0..block_len])) |wasm_bin| {
+                    if (jit.compile(eip, code)) |wasm_bin| {
+                        defer allocator.free(wasm_bin);
+                        const block_len = jit.block_len;
+                        // The window may cut an instruction starting this close
+                        // to its end short, so such a block is not run. Nor is an
+                        // empty one, which control flow such as an API thunk starts.
+                        if (block_len > 0 and block_len <= code.len - x86_decoder.max_insn_len) {
                             // Send to host for compilation
                             if (host_wasm.compile(wasm_bin)) |new_block_id| {
                                 block_index.store(eip, code[0..block_len], new_block_id);
@@ -1177,9 +1176,9 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
                                 }
                                 block_id = new_block_id;
                             }
-                            allocator.free(wasm_bin);
-                        } else |_| {}
-                    }
+                        }
+                    } else |_| {}
+                    if (block_id == null) refused_index.store(eip, code, 0);
                 }
             }
 
@@ -1239,24 +1238,14 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
         const start_eip = cpu.eip;
         var insn_len: u8 = 1;
         if (cpu.memory.readSlice(start_eip, 16)) |code| {
-            if (code.len == 16) {
-                const code_ptr: *const [16]u8 = code[0..16];
-                if (decode_cache.lookupInsn(start_eip, code_ptr)) |insn| {
-                    insn_len = insn.length;
-                } else {
-                    const decoded = x86_decoder.decode(code);
-                    if (decoded.length > 0) {
-                        insn_len = decoded.length;
-                        _ = decode_cache.storeInsn(start_eip, code_ptr, decoded);
-                    }
-                }
-            } else if (decode_cache.lookup(start_eip, code)) |insn| {
+            const code_ptr = code[0..16];
+            if (decode_cache.lookupInsn(start_eip, code_ptr)) |insn| {
                 insn_len = insn.length;
             } else {
                 const decoded = x86_decoder.decode(code);
                 if (decoded.length > 0) {
                     insn_len = decoded.length;
-                    decode_cache.store(start_eip, code, decoded);
+                    _ = decode_cache.storeInsn(start_eip, code_ptr, decoded);
                 }
             }
         }
@@ -1269,7 +1258,7 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
     // Hot-block report: find the most-executed cached blocks (top 8).
     // These are the blocks worth pinning/pre-warming for future runs.
     var hot_idx: [8]u32 = @splat(0);
-    for (0..4096) |i| {
+    for (0..jit_compiler.BLOCK_CACHE_SLOTS) |i| {
         const cnt = block_counts[i];
         if (cnt == 0) continue;
         for (0..8) |j| {

@@ -11,27 +11,11 @@ const MF_POPUP: u16 = 0x0010;
 /// The item is the last of its list.
 const MF_END: u16 = 0x0080;
 
-/// Represents a single item in a menu, which may be a command or a popup submenu.
-pub const MenuItem = struct {
-    /// Command identifier (0 for popups).
-    id: u16,
-    /// Display name of the menu item.
-    name: []const u8,
-    /// Menu item flags (e.g., MF_POPUP, MF_END).
-    flags: u16,
-    /// Optional list of children if this item is a popup submenu.
-    popup: ?[]MenuItem,
-};
-
 /// Parses a binary menu resource and returns a JSON string representing the menu.
 pub fn parseMenuResource(allocator: std.mem.Allocator, data: []const u8) ![]const u8 {
-    var offset: usize = 0;
-
-    // MENUITEMTEMPLATEHEADER
-    if (offset + 4 > data.len) return error.InvalidMenuResource;
-    _ = std.mem.readInt(u16, data[offset..][0..2], .little); // version
-    _ = std.mem.readInt(u16, data[offset + 2 ..][0..2], .little); // cbHeader
-    offset += 4;
+    // MENUITEMTEMPLATEHEADER: version(2), cbHeader(2)
+    if (data.len < 4) return error.InvalidMenuResource;
+    var offset: usize = 4;
 
     // Stream directly into the JSON writer using one reusable scratch buffer
     // for UTF-16LE -> UTF-8 name decoding (eliminates O(items) AST allocations).
@@ -43,15 +27,7 @@ pub fn parseMenuResource(allocator: std.mem.Allocator, data: []const u8) ![]cons
     const writer = &aw.writer;
     try writer.writeAll("{\"type\":\"menu\",\"menu\":[");
 
-    var count: usize = 0;
-    while (offset < data.len) {
-        if (count > 0) try writer.writeAll(",");
-        const flags = try parseItemInto(allocator, writer, &name_utf8, data, &offset, 0);
-        count += 1;
-        if ((flags & MF_END) != 0) {
-            break;
-        }
-    }
+    try parseItems(allocator, writer, &name_utf8, data, &offset, 0);
     try writer.writeAll("]}");
 
     var list = aw.toArrayList();
@@ -64,80 +40,63 @@ pub fn parseMenuResource(allocator: std.mem.Allocator, data: []const u8) ![]cons
 /// unbounded walk overflows the stack well before the input is exhausted.
 pub const max_popup_depth = 32;
 
-fn parseItemInto(
+/// Parses one item list, up to and including its MF_END item, into the
+/// elements of a JSON array.
+fn parseItems(
     allocator: std.mem.Allocator,
     writer: *std.Io.Writer,
     name_utf8: *std.ArrayList(u8),
     data: []const u8,
     offset: *usize,
     depth: u32,
-) !u16 {
-    if (depth > max_popup_depth) return error.MenuNestingTooDeep;
-    if (offset.* + 2 > data.len) return error.InvalidMenuResource;
-    const flags = std.mem.readInt(u16, data[offset.*..][0..2], .little);
-    offset.* += 2;
+) !void {
+    var first = true;
+    while (offset.* < data.len) {
+        if (!first) try writer.writeAll(",");
+        first = false;
+        if (depth > max_popup_depth) return error.MenuNestingTooDeep;
+        const flags = try takeU16(data, offset);
+        const is_popup = (flags & MF_POPUP) != 0;
+        const id = if (is_popup) 0 else try takeU16(data, offset);
 
-    const is_popup = (flags & MF_POPUP) != 0;
-
-    var id: u16 = 0;
-    if (!is_popup) {
-        if (offset.* + 2 > data.len) return error.InvalidMenuResource;
-        id = std.mem.readInt(u16, data[offset.*..][0..2], .little);
-        offset.* += 2;
-    }
-
-    // Decode UTF-16LE name straight into the reusable UTF-8 buffer, preserving
-    // the exact surrogate validation errors of std.unicode.utf16LeToUtf8Alloc.
-    name_utf8.clearRetainingCapacity();
-    while (true) {
-        if (data.len - offset.* < 2) return error.InvalidMenuResource;
-        const c = std.mem.readInt(u16, data[offset.*..][0..2], .little);
-        offset.* += 2;
-        if (c == 0) break;
-        if (c == '\t') {
-            try name_utf8.appendSlice(allocator, "   ");
-        } else if (c < 0x80) {
-            try name_utf8.append(allocator, @intCast(c));
-        } else if (c >= 0xD800 and c < 0xDC00) {
-            // High surrogate: must be followed by a low surrogate before NUL.
-            if (data.len - offset.* < 2) return error.InvalidMenuResource;
-            const low = std.mem.readInt(u16, data[offset.*..][0..2], .little);
-            if (low == 0) return error.DanglingSurrogateHalf;
-            offset.* += 2;
-            if (low < 0xDC00 or low >= 0xE000) return error.ExpectedSecondSurrogateHalf;
-            const cp: u21 = 0x10000 + ((@as(u21, c) - 0xD800) << 10) + (@as(u21, low) - 0xDC00);
-            var u8_buf: [4]u8 = undefined;
-            const n = std.unicode.utf8Encode(cp, &u8_buf) catch unreachable;
-            try name_utf8.appendSlice(allocator, u8_buf[0..n]);
-        } else if (c >= 0xDC00 and c < 0xE000) {
-            return error.UnexpectedSecondSurrogateHalf;
-        } else {
-            var u8_buf: [4]u8 = undefined;
-            const n = std.unicode.utf8Encode(c, &u8_buf) catch unreachable;
-            try name_utf8.appendSlice(allocator, u8_buf[0..n]);
-        }
-    }
-
-    try writer.print("{{\"id\":{d},\"name\":\"", .{id});
-    try json_utils.writeJsonString(writer, name_utf8.items);
-    try writer.print("\",\"flags\":{d}", .{flags});
-
-    if (is_popup) {
-        try writer.writeAll(",\"popup\":[");
-        var child_count: usize = 0;
-        while (offset.* < data.len) {
-            if (child_count > 0) try writer.writeAll(",");
-            const child_flags = try parseItemInto(allocator, writer, name_utf8, data, offset, depth + 1);
-            child_count += 1;
-            if ((child_flags & MF_END) != 0) {
-                break;
+        // Decode UTF-16LE name straight into the reusable UTF-8 buffer, preserving
+        // the exact surrogate validation errors of std.unicode.utf16LeToUtf8Alloc.
+        name_utf8.clearRetainingCapacity();
+        while (true) {
+            const c = try takeU16(data, offset);
+            if (c == 0) break;
+            if (c == '\t') {
+                try name_utf8.appendSlice(allocator, "   ");
+            } else if (c >= 0xD800 and c < 0xDC00) {
+                // High surrogate: must be followed by a low surrogate before NUL.
+                const low = try takeU16(data, offset);
+                if (low == 0) return error.DanglingSurrogateHalf;
+                if (low < 0xDC00 or low >= 0xE000) return error.ExpectedSecondSurrogateHalf;
+                try json_utils.appendCodepoint(allocator, name_utf8, 0x10000 + ((@as(u21, c) - 0xD800) << 10) + (low - 0xDC00));
+            } else if (c >= 0xDC00 and c < 0xE000) {
+                return error.UnexpectedSecondSurrogateHalf;
+            } else {
+                try json_utils.appendCodepoint(allocator, name_utf8, c);
             }
         }
-        try writer.writeAll("]");
-    }
 
-    try writer.writeAll("}");
-    return flags;
+        try writer.print("{{\"id\":{d},\"name\":\"", .{id});
+        try json_utils.writeJsonString(writer, name_utf8.items);
+        try writer.print("\",\"flags\":{d}", .{flags});
+        if (is_popup) {
+            try writer.writeAll(",\"popup\":[");
+            try parseItems(allocator, writer, name_utf8, data, offset, depth + 1);
+            try writer.writeAll("]");
+        }
+        try writer.writeAll("}");
+        if ((flags & MF_END) != 0) return;
+    }
+}
+
+fn takeU16(data: []const u8, offset: *usize) error{InvalidMenuResource}!u16 {
+    if (data.len - offset.* < 2) return error.InvalidMenuResource;
+    defer offset.* += 2;
+    return std.mem.readInt(u16, data[offset.*..][0..2], .little);
 }
 
 // Tests

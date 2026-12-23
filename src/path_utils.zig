@@ -95,14 +95,10 @@ fn copyCurrentDirectoryPosix(out: *[1024]u8) usize {
 /// byte reserved for the callers' terminator) and stops whole at its
 /// end. Invalid UTF-8 folds its ASCII bytes, matching foldKeyUtf8.
 pub fn foldFilenameInPlace(buf: []u8, len: usize) usize {
-    var last_slash: usize = 0;
-    for (0..len) |i| {
-        if (buf[i] == '/') last_slash = i + 1;
-    }
-    if (buf.len <= last_slash + 1) return len;
-    const room = buf[last_slash .. buf.len - 1];
-    const folded = text_utils.foldKeyUtf8(buf[last_slash..len], room);
-    return last_slash + folded.len;
+    const start = if (std.mem.findScalarLast(u8, buf[0..len], '/')) |slash| slash + 1 else 0;
+    if (buf.len <= start + 1) return len;
+    const folded = text_utils.foldKeyUtf8(buf[start..len], buf[start .. buf.len - 1]);
+    return start + folded.len;
 }
 
 /// Copies the virtual current directory out. The caller gets its own storage,
@@ -467,7 +463,6 @@ pub fn virtualPathToDriveC(virtual_path: []const u8, out: []u8) usize {
     if (std.mem.findScalar(u8, virtual_path, '\\') != null) return 0;
     if (virtual_path[0] == '/') return 0;
     if (hasDriveLetter(virtual_path)) return 0;
-    if (drive_root_len + virtual_path.len >= out.len) return 0;
     // normalizePath drops components past its stack capacity, which would
     // silently retarget the request at a different path. Refuse instead.
     if (countComponents(virtual_path) > MAX_PATH_COMPONENTS) return 0;
@@ -478,11 +473,18 @@ pub fn virtualPathToDriveC(virtual_path: []const u8, out: []u8) usize {
         if (std.mem.eql(u8, comp, ".") or std.mem.eql(u8, comp, "..")) return 0;
     }
 
-    @memcpy(out[0..drive_root_len], DRIVE_ROOT);
-    @memcpy(out[drive_root_len..][0..virtual_path.len], virtual_path);
-    const pos = drive_root_len + virtual_path.len;
-    out[pos] = 0;
-    return normalizePath(out, pos, drive_root_len);
+    return joinNormalized(out, DRIVE_ROOT, virtual_path, drive_root_len);
+}
+
+/// Write `prefix ++ rest` to `out` (NUL-terminated) and normalize what
+/// follows `anchor`. Returns the length, or 0 when it does not fit.
+fn joinNormalized(out: []u8, prefix: []const u8, rest: []const u8, anchor: usize) usize {
+    const total = prefix.len + rest.len;
+    if (total >= out.len) return 0;
+    @memcpy(out[0..prefix.len], prefix);
+    @memcpy(out[prefix.len..total], rest);
+    out[total] = 0;
+    return normalizePath(out, total, anchor);
 }
 
 /// Normalize a path in-place by resolving `.` and `..` components.
@@ -565,32 +567,13 @@ pub fn toHostPath(win_path: []const u8, out: []u8) usize {
         src = src[2..];
     }
 
-    // Step 3: Handle drive letters
-    if (src.len >= 2 and src[1] == ':' and std.ascii.isAlphabetic(src[0])) {
-        const letter = std.ascii.toUpper(src[0]);
-        var rest = src[2..];
-        // Strip leading slashes after drive letter
-        while (rest.len > 0 and rest[0] == '/') rest = rest[1..];
-
-        if (letter == 'Z') {
-            // Z: → host filesystem root
-            if (1 + rest.len >= out.len) return 0;
-            out[0] = '/';
-            @memcpy(out[1 .. 1 + rest.len], rest);
-            const total = 1 + rest.len;
-            out[total] = 0;
-            // Normalize but anchor at "/" so .. can't escape root
-            return normalizePath(out, total, 1);
-        } else {
-            // C: (or other) → drive_c/
-            if (drive_root_len + rest.len >= out.len) return 0;
-            @memcpy(out[0..drive_root_len], DRIVE_ROOT);
-            @memcpy(out[drive_root_len .. drive_root_len + rest.len], rest);
-            const pos = drive_root_len + rest.len;
-            out[pos] = 0;
-            // Normalize with anchor at drive_c/ so .. can't escape sandbox
-            return normalizePath(out, pos, drive_root_len);
-        }
+    // Step 3: Handle drive letters. Z: is the host filesystem root, any
+    // other drive is drive_c/. Each branch from here on anchors the
+    // normalization at its root, so `..` cannot escape it.
+    if (hasDriveLetter(src)) {
+        const rest = std.mem.trimStart(u8, src[2..], "/");
+        if (std.ascii.toUpper(src[0]) == 'Z') return joinNormalized(out, "/", rest, 1);
+        return joinNormalized(out, DRIVE_ROOT, rest, drive_root_len);
     }
 
     // Step 4: Absolute POSIX path — normalize, anchored at the host root
@@ -598,53 +581,29 @@ pub fn toHostPath(win_path: []const u8, out: []u8) usize {
     // passing `.`/`..`/`//` through verbatim let a guest-supplied absolute
     // path escape the drive it names, e.g. `/drive_c/x/../../etc/passwd`
     // survived to host open() and resolved outside drive_c/).
-    if (src.len > 0 and src[0] == '/') {
-        if (src.len >= out.len) return 0;
-        const abs_len = src.len;
-        @memcpy(out[0..abs_len], src[0..abs_len]);
-        out[abs_len] = 0;
-        return normalizePath(out, abs_len, 1);
-    }
+    if (src.len > 0 and src[0] == '/') return joinNormalized(out, "", src, 1);
 
     // Step 5: already inside drive_c/
-    if (isInsideDriveC(src)) {
-        if (src.len >= out.len) return 0;
-        const dc_len = src.len;
-        @memcpy(out[0..dc_len], src[0..dc_len]);
-        out[dc_len] = 0;
-        // Normalize with anchor at drive_c/ so .. can't escape sandbox
-        return normalizePath(out, dc_len, drive_root_len);
-    }
+    if (isInsideDriveC(src)) return joinNormalized(out, "", src, drive_root_len);
 
-    // Step 6: Relative path — resolve against virtual CWD
-    var cwd_posix: [1024]u8 = undefined;
-    const cwd_end = copyCurrentDirectoryPosix(&cwd_posix);
+    // Step 6: Relative path — resolve against virtual CWD. Its cached form
+    // has no trailing slash; the last byte of the buffer keeps room for one.
+    var cwd_posix: [1025]u8 = undefined;
+    const cwd_end = copyCurrentDirectoryPosix(cwd_posix[0..1024]);
     if (cwd_end > 0) {
-        if (cwd_end + 1 + src.len < out.len) {
-            @memcpy(out[0..cwd_end], cwd_posix[0..cwd_end]);
-            out[cwd_end] = '/';
-            @memcpy(out[cwd_end + 1 .. cwd_end + 1 + src.len], src[0..src.len]);
-            const total = cwd_end + 1 + src.len;
-            out[total] = 0;
-            // Normalize: if CWD is inside drive_c, anchor there;
-            // if absolute (starts with /), anchor at position 1 to preserve the root slash
-            const anchor = if (isInsideDriveC(out[0..total]))
-                drive_root_len
-            else if (total > 0 and out[0] == '/')
-                @as(usize, 1)
-            else
-                @as(usize, 0);
-            return normalizePath(out, total, anchor);
-        }
-        return 0;
+        cwd_posix[cwd_end] = '/';
+        const prefix = cwd_posix[0 .. cwd_end + 1];
+        // Anchor at drive_c/ when the CWD is inside it, after the root slash
+        // when it is absolute.
+        const anchor = if (isInsideDriveC(prefix)) drive_root_len else @intFromBool(prefix[0] == '/');
+        return joinNormalized(out, prefix, src, anchor);
     }
 
     // Final fallback: just return the relative path with slashes fixed
     if (src.len >= out.len) return 0;
-    const fb_len = src.len;
-    @memcpy(out[0..fb_len], src[0..fb_len]);
-    out[fb_len] = 0;
-    return fb_len;
+    @memcpy(out[0..src.len], src);
+    out[src.len] = 0;
+    return src.len;
 }
 
 // Tests
@@ -1088,79 +1047,25 @@ pub fn tryCaseInsensitiveResolve(path: []const u8, buf: []u8) ?[]const u8 {
     if (comptime builtin.target.os.tag == .linux) return tryCaseInsensitiveResolveLinux(path, buf);
     if (path.len > buf.len) return null;
 
-    var last_slash: usize = 0;
-    var found_slash = false;
-    for (0..path.len) |i| {
-        if (path[i] == '/') {
-            last_slash = i;
-            found_slash = true;
-        }
-    }
-
-    const filename = if (found_slash) path[last_slash + 1 ..] else path;
+    const last_slash = std.mem.findScalarLast(u8, path, '/');
+    const filename = if (last_slash) |slash| path[slash + 1 ..] else path;
     if (filename.len == 0) return null;
 
     var resolved_dir: [1024]u8 = undefined;
     var resolved_dir_len: usize = 0;
 
     const dir: std.Io.Dir = open_dir: {
-        if (found_slash) {
-            const dir_path = path[0..last_slash];
-            if (dir_path.len == 0 or (dir_path.len == 1 and dir_path[0] == '/')) {
-                resolved_dir[0] = '/';
-                resolved_dir_len = 1;
-                if (comptime !is_wasi) {
-                    break :open_dir std.Io.Dir.openDirAbsolute(runtime.io(), "/", .{ .iterate = true }) catch return null;
-                } else {
-                    if (resolveWasiPath("/")) |resolved| {
-                        break :open_dir resolved.dir.openDir(runtime.io(), resolved.rel_path, .{ .iterate = true }) catch return null;
-                    }
-                    return null;
-                }
-            }
-            if (std.fs.path.isAbsolute(dir_path)) {
-                if (comptime !is_wasi) {
-                    if (std.Io.Dir.openDirAbsolute(runtime.io(), dir_path, .{ .iterate = true })) |d| {
-                        @memcpy(resolved_dir[0..dir_path.len], dir_path);
-                        resolved_dir_len = dir_path.len;
-                        break :open_dir d;
-                    } else |_| {}
-                } else {
-                    if (resolveWasiPath(dir_path)) |resolved| {
-                        if (resolved.dir.openDir(runtime.io(), resolved.rel_path, .{ .iterate = true })) |d| {
-                            @memcpy(resolved_dir[0..dir_path.len], dir_path);
-                            resolved_dir_len = dir_path.len;
-                            break :open_dir d;
-                        } else |_| {}
-                    }
-                }
-            } else {
-                if (std.Io.Dir.cwd().openDir(runtime.io(), dir_path, .{ .iterate = true })) |d| {
-                    @memcpy(resolved_dir[0..dir_path.len], dir_path);
-                    resolved_dir_len = dir_path.len;
-                    break :open_dir d;
-                } else |_| {}
-            }
-            // Recurse on parent directory
-            var dir_buf: [1024]u8 = undefined;
-            const resolved = tryCaseInsensitiveResolve(dir_path, &dir_buf) orelse return null;
-            @memcpy(resolved_dir[0..resolved.len], resolved);
-            resolved_dir_len = resolved.len;
-            if (std.fs.path.isAbsolute(resolved)) {
-                if (comptime !is_wasi) {
-                    break :open_dir std.Io.Dir.openDirAbsolute(runtime.io(), resolved, .{ .iterate = true }) catch return null;
-                } else {
-                    if (resolveWasiPath(resolved)) |r| {
-                        break :open_dir r.dir.openDir(runtime.io(), r.rel_path, .{ .iterate = true }) catch return null;
-                    }
-                    return null;
-                }
-            } else {
-                break :open_dir std.Io.Dir.cwd().openDir(runtime.io(), resolved, .{ .iterate = true }) catch return null;
-            }
-        } else {
-            break :open_dir std.Io.Dir.cwd().openDir(runtime.io(), ".", .{ .iterate = true }) catch return null;
+        const slash = last_slash orelse break :open_dir openIterableDir(".") orelse return null;
+        const dir_path = if (slash == 0) "/" else path[0..slash];
+        if (openIterableDir(dir_path)) |d| {
+            @memcpy(resolved_dir[0..dir_path.len], dir_path);
+            resolved_dir_len = dir_path.len;
+            break :open_dir d;
         }
+        // Recurse on parent directory
+        const resolved = tryCaseInsensitiveResolve(dir_path, &resolved_dir) orelse return null;
+        resolved_dir_len = resolved.len;
+        break :open_dir openIterableDir(resolved) orelse return null;
     };
     defer @constCast(&dir).close(runtime.io());
 
@@ -1173,7 +1078,7 @@ pub fn tryCaseInsensitiveResolve(path: []const u8, buf: []u8) ?[]const u8 {
         // No byte-length pre-check: an NFC name and its NFD spelling differ
         // in byte length, and filenameEqlIgnoreCase already handles it.
         if (filenameEqlIgnoreCase(entry.name, filename)) {
-            if (found_slash) {
+            if (last_slash != null) {
                 const total = resolved_dir_len + 1 + entry.name.len;
                 if (total > buf.len) return null;
                 @memcpy(buf[0..resolved_dir_len], resolved_dir[0..resolved_dir_len]);
@@ -1187,6 +1092,17 @@ pub fn tryCaseInsensitiveResolve(path: []const u8, buf: []u8) ?[]const u8 {
         }
     }
     return null;
+}
+
+fn openIterableDir(dir_path: []const u8) ?std.Io.Dir {
+    const io = runtime.io();
+    const options: std.Io.Dir.OpenOptions = .{ .iterate = true };
+    if (!std.fs.path.isAbsolute(dir_path)) return std.Io.Dir.cwd().openDir(io, dir_path, options) catch null;
+    if (comptime is_wasi) {
+        const resolved = resolveWasiPath(dir_path) orelse return null;
+        return resolved.dir.openDir(io, resolved.rel_path, options) catch null;
+    }
+    return std.Io.Dir.openDirAbsolute(io, dir_path, options) catch null;
 }
 
 /// Linux native version of `tryCaseInsensitiveResolve` using only raw
@@ -1236,35 +1152,16 @@ fn tryCaseInsensitiveResolveLinux(path: []const u8, buf: []u8) ?[]const u8 {
 fn resolveCaseInsensitiveComponentLinux(path: []const u8, buf: []u8) ?[]const u8 {
     const linux = std.os.linux;
 
-    var last_slash: usize = 0;
-    var found_slash = false;
-    for (0..path.len) |i| {
-        if (path[i] == '/') {
-            last_slash = i;
-            found_slash = true;
-        }
-    }
-    const filename = if (found_slash) path[last_slash + 1 ..] else path;
+    const last_slash = std.mem.findScalarLast(u8, path, '/');
+    const filename = if (last_slash) |slash| path[slash + 1 ..] else path;
     if (filename.len == 0 or filename.len > 255) return null;
 
     // Build the directory path (NUL-terminated).
+    const dir_path = if (last_slash) |slash| (if (slash == 0) "/" else path[0..slash]) else ".";
     var dir_buf: [std.posix.PATH_MAX]u8 = undefined;
-    var dir_len: usize = 0;
-    if (found_slash) {
-        const dir_path = path[0..last_slash];
-        if (dir_path.len == 0 or (dir_path.len == 1 and dir_path[0] == '/')) {
-            dir_buf[0] = '/';
-            dir_len = 1;
-        } else {
-            if (dir_path.len >= dir_buf.len) return null;
-            @memcpy(dir_buf[0..dir_path.len], dir_path);
-            dir_len = dir_path.len;
-        }
-    } else {
-        dir_buf[0] = '.';
-        dir_len = 1;
-    }
-    dir_buf[dir_len] = 0;
+    if (dir_path.len >= dir_buf.len) return null;
+    @memcpy(dir_buf[0..dir_path.len], dir_path);
+    dir_buf[dir_path.len] = 0;
 
     const oflags: linux.O = .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true };
     const open_rc = linux.open(@ptrCast(&dir_buf), oflags, 0);
@@ -1278,19 +1175,18 @@ fn resolveCaseInsensitiveComponentLinux(path: []const u8, buf: []u8) ?[]const u8
     // intermediate fixed-size name buffer would overflow on a fold-equal
     // name longer than it.
     const Matcher = struct {
-        found_slash: bool,
-        dir_len: usize,
-        dir_buf: []const u8,
+        /// Directory to put before the name, or null for a bare name.
+        dir_path: ?[]const u8,
         filename: []const u8,
         buf: []u8,
         fn matches(self: @This(), name: []const u8) error{Stop}!?[]const u8 {
             if (!filenameEqlIgnoreCase(name, self.filename)) return null;
-            if (self.found_slash) {
-                const total = self.dir_len + 1 + name.len;
+            if (self.dir_path) |dir| {
+                const total = dir.len + 1 + name.len;
                 if (total > self.buf.len) return error.Stop;
-                @memcpy(self.buf[0..self.dir_len], self.dir_buf[0..self.dir_len]);
-                self.buf[self.dir_len] = '/';
-                @memcpy(self.buf[self.dir_len + 1 .. total], name);
+                @memcpy(self.buf[0..dir.len], dir);
+                self.buf[dir.len] = '/';
+                @memcpy(self.buf[dir.len + 1 .. total], name);
                 return self.buf[0..total];
             }
             if (name.len > self.buf.len) return error.Stop;
@@ -1298,7 +1194,7 @@ fn resolveCaseInsensitiveComponentLinux(path: []const u8, buf: []u8) ?[]const u8
             return self.buf[0..name.len];
         }
     };
-    const matcher = Matcher{ .found_slash = found_slash, .dir_len = dir_len, .dir_buf = dir_buf[0..dir_len], .filename = filename, .buf = buf };
+    const matcher = Matcher{ .dir_path = if (last_slash == null) null else dir_buf[0..dir_path.len], .filename = filename, .buf = buf };
     return scanDirFdCi(@intCast(fd), matcher, Matcher.matches);
 }
 

@@ -50,73 +50,48 @@ pub fn OemToCharA(lpszSrc: usize, lpszDst: usize) callconv(w32cc.WINAPI) i32 {
     return CharToOemA(lpszSrc, lpszDst);
 }
 
-pub fn CharLowerA(lpsz: usize) callconv(w32cc.WINAPI) usize {
+/// CharLowerA/CharUpperA: a value in the byte range is one character, anything
+/// else a string mapped in place.
+fn mapAnsi(lpsz: usize, upper: bool) usize {
     if (lpsz <= 0xFF) {
-        return unicase.toLowerAnsiByte(@truncate(lpsz));
+        const ch: u8 = @truncate(lpsz);
+        return if (upper) unicase.toUpperAnsiByte(ch) else unicase.toLowerAnsiByte(ch);
     }
-    const span = trace.c_span(lpsz);
-    const buf = @as([*]u8, @ptrFromInt(trace.addr(lpsz)));
-    for (0..span.len) |i| buf[i] = unicase.toLowerAnsiByte(buf[i]);
+    mapAnsiBuffer(@as([*]u8, @ptrFromInt(trace.addr(lpsz))), trace.c_span(lpsz).len, upper);
     return lpsz;
 }
 
+pub fn CharLowerA(lpsz: usize) callconv(w32cc.WINAPI) usize {
+    return mapAnsi(lpsz, false);
+}
+
 pub fn CharUpperA(lpsz: usize) callconv(w32cc.WINAPI) usize {
-    if (lpsz <= 0xFF) {
-        return unicase.toUpperAnsiByte(@truncate(lpsz));
+    return mapAnsi(lpsz, true);
+}
+
+/// Wide twin of `mapAnsi`, one BMP character or a string. A lone surrogate maps
+/// to itself: an astral character is a pair in memory and cannot be passed by
+/// value.
+fn mapWide(lpsz: usize, upper: bool) usize {
+    if (lpsz <= 0xFFFF) {
+        const ch: u16 = @truncate(lpsz);
+        if (ch >= 0xD800 and ch < 0xE000) return lpsz;
+        return if (upper) unicase.toUpper(ch) else unicase.toLower(ch);
     }
-    const buf = @as([*]u8, @ptrFromInt(trace.addr(lpsz)));
-    const span = trace.c_span(lpsz);
-    for (0..span.len) |i| buf[i] = unicase.toUpperAnsiByte(buf[i]);
+    const str = @as([*]u16, @ptrFromInt(trace.addr(lpsz)));
+    // Capped at the trace.c_span_w window (32768 units) instead of scanning
+    // past an unterminated buffer.
+    const len = std.mem.findScalarPos(u16, str[0..32768], 0, 0) orelse 32768;
+    mapWideCaseBounded(str, len, upper);
     return lpsz;
 }
 
 pub fn CharUpperW(lpsz: usize) callconv(w32cc.WINAPI) usize {
-    if (lpsz <= 0xFFFF) {
-        // Single BMP character as MAKEINTRESOURCE; an astral character
-        // cannot be passed this way (it is a surrogate pair in memory).
-        const ch: u16 = @truncate(lpsz);
-        if (ch >= 0xD800 and ch < 0xE000) return lpsz;
-        return unicase.toUpper(ch);
-    }
-    const ptr = @as([*]u16, @ptrFromInt(trace.addr(lpsz)));
-    mapWideCase(ptr, true);
-    return lpsz;
+    return mapWide(lpsz, true);
 }
 
 pub fn CharLowerW(lpsz: usize) callconv(w32cc.WINAPI) usize {
-    if (lpsz <= 0xFFFF) {
-        const ch: u16 = @truncate(lpsz);
-        if (ch >= 0xD800 and ch < 0xE000) return lpsz;
-        return unicase.toLower(ch);
-    }
-    const ptr = @as([*]u16, @ptrFromInt(trace.addr(lpsz)));
-    mapWideCase(ptr, false);
-    return lpsz;
-}
-
-fn mapWideCase(str: [*]u16, upper: bool) void {
-    // Bounded like trace.c_span_w (32768 units): the bounded twin
-    // mapWideCaseBounded already caps at the caller's count; this
-    // unbounded form caps at the c_span_w window instead of scanning
-    // past an unterminated buffer (and past its end for a surrogate
-    // pair starting at the last unit).
-    const len = std.mem.findScalarPos(u16, str[0..32768], 0, 0) orelse 32768;
-    var i: usize = 0;
-    while (i < len) : (i += 1) {
-        const unit = str[i];
-        if (unit >= 0xD800 and unit < 0xDC00 and i + 1 < len and str[i + 1] >= 0xDC00 and str[i + 1] < 0xE000) {
-            const cp: u21 = 0x10000 + ((@as(u21, unit) - 0xD800) << 10) + (@as(u21, str[i + 1]) - 0xDC00);
-            const mapped = if (upper) text_utils.upperCodepoint(cp) else text_utils.lowerCodepoint(cp);
-            if (mapped != cp) {
-                const v = mapped - 0x10000;
-                str[i] = @intCast(0xD800 + (v >> 10));
-                str[i + 1] = @intCast(0xDC00 + (v & 0x3FF));
-            }
-            i += 1;
-            continue;
-        }
-        if (unit < 0xD800 or unit >= 0xE000) str[i] = if (upper) unicase.toUpper(unit) else unicase.toLower(unit);
-    }
+    return mapWide(lpsz, false);
 }
 
 pub fn CharNextW(lpsz: usize) callconv(w32cc.WINAPI) usize {

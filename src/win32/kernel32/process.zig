@@ -1732,7 +1732,7 @@ fn threadWrapper(ctx: ThreadWrapperCtx) void {
         const teb_size = @sizeOf(teb_mod.TEB);
         const thread_teb_mem = blk: {
             if (thread_info.teb_mem) |m| break :blk m;
-            const m = std.heap.page_allocator.alloc(u8, teb_size) catch |err| {
+            const m = teb_setup.allocNativeTeb() catch |err| {
                 log.err("CreateThread: TEB allocation failed ({d} bytes): {}, sharing main TEB", .{ teb_size, err });
                 // Fallback: share main thread's TEB
                 teb_setup.setupFS(@ptrFromInt(teb_mod.tebBaseAddr())) catch |fs_err| {

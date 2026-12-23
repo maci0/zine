@@ -22,13 +22,13 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetPrinterDriverW", kernel32.stub_args6);
 }
 
-fn stub_WritePrinter(hPrinter: usize, pBuf: usize, cbBuf: u32, pcWritten: usize) callconv(w32cc.WINAPI) i32 {
+pub fn stub_WritePrinter(hPrinter: usize, pBuf: usize, cbBuf: u32, pcWritten: usize) callconv(w32cc.WINAPI) i32 {
     _ = hPrinter;
     _ = pBuf;
     if (pcWritten != 0) @as(*u32, @ptrFromInt(pcWritten)).* = cbBuf;
     return 1;
 }
-fn stub_EnumPrintersA(_: u32, _: usize, _: u32, _: usize, _: u32, pcbNeeded: usize, pcReturned: usize) callconv(w32cc.WINAPI) i32 {
+pub fn stub_EnumPrintersA(_: u32, _: usize, _: u32, _: usize, _: u32, pcbNeeded: usize, pcReturned: usize) callconv(w32cc.WINAPI) i32 {
     if (pcbNeeded != 0) @as(*u32, @ptrFromInt(pcbNeeded)).* = 0;
     if (pcReturned != 0) @as(*u32, @ptrFromInt(pcReturned)).* = 0;
     return 1; // success with 0 printers

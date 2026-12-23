@@ -9,7 +9,7 @@
  */
 
 /* ===================================================================
- * Form Controls (Checkbox, Radio, Select, File)
+ * Form Controls (Checkbox, Radio, Select)
  * =================================================================== */
 
 input[type="checkbox"],
@@ -75,36 +75,9 @@ input[type="radio"]:checked::after {
     border-radius: 50%;
 }
 
-/* Guest combo boxes reuse the select face; without it the native arrow
-   sat at the 20px classic height and the control fell under the 24px
-   target floor the file dialog selector already meets. */
-select.win2k-combo {
-    -webkit-appearance: none;
-    appearance: none;
-    min-height: 24px;
-    font-family: inherit;
-    font-size: 11px;
-    background-color: var(--sys-window);
-    color: var(--sys-text);
-    border: 1px solid;
-    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
-    box-shadow: inset 1px 1px var(--sys-dk-shadow), inset -1px -1px var(--sys-light);
-    /* Room for the era arrow well below, and a square corner: without
-       appearance:none the well cannot paint and the native arrow plus
-       the browser's rounded corner stay (see select.win2k-edit). */
-    padding-right: 18px;
-    border-radius: 0;
-    background-image: url('data:image/svg+xml;utf8,<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="16" height="16" fill="%23D4D0C8"/><rect x="0" y="0" width="15" height="15" fill="none" stroke="%23FFFFFF" stroke-width="1"/><rect x="0" y="0" width="16" height="16" fill="none" stroke="%23404040" stroke-width="1"/><path d="M4 6 L12 6 L8 11 Z" fill="black"/></svg>');
-    background-position: right 1px center;
-    background-repeat: no-repeat;
-}
-
-input[type="date"].win2k-edit:focus-visible,
-select.win2k-combo:focus-visible {
-    outline: 1px dotted var(--sys-text);
-    outline-offset: -2px;
-}
-
+/* The era arrow well. Without appearance:none the well cannot paint and the
+   native arrow plus the browser's rounded corner stay. */
+select.win2k-combo,
 select.win2k-edit {
     -webkit-appearance: none;
     appearance: none;
@@ -114,27 +87,26 @@ select.win2k-edit {
     background-repeat: no-repeat;
 }
 
-input[type="file"]::file-selector-button {
-    /* Square like the -moz thumb and the volume slider's WebKit thumb:
-       the stock selector button rounds its corner. */
-    border-radius: 0;
-    background-color: var(--sys-face);
-    border: 1px solid;
-    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
-    box-shadow: inset -1px -1px var(--sys-shadow), inset 1px 1px var(--sys-light);
-    padding: 2px 6px;
+/* Guest combo boxes reuse the select face; without it the native arrow
+   sat at the 20px classic height and the control fell under the 24px
+   target floor the file dialog selector already meets. */
+select.win2k-combo {
+    min-height: 24px;
     font-family: inherit;
     font-size: 11px;
+    background-color: var(--sys-window);
     color: var(--sys-text);
-    margin-right: 6px;
+    border: 1px solid;
+    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+    box-shadow: inset 1px 1px var(--sys-dk-shadow), inset -1px -1px var(--sys-light);
+    border-radius: 0;
 }
 
-input[type="file"]::file-selector-button:active {
-    border-color: var(--sys-dk-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-dk-shadow);
-    box-shadow: inset 1px 1px var(--sys-shadow);
-    padding: 3px 5px 1px 7px;
+input[type="date"].win2k-edit:focus-visible,
+select.win2k-combo:focus-visible {
+    outline: 1px dotted var(--sys-text);
+    outline-offset: -2px;
 }
-
 
 /* ===================================================================
  * Taskbar Context Menu  (right-click on taskbar app button)
@@ -156,19 +128,11 @@ input[type="file"]::file-selector-button:active {
 .taskbar-context-menu .popup-item {
     padding: 2px 20px;
     color: var(--sys-menu-text);
-    white-space: nowrap;
 }
 
 .taskbar-context-menu .popup-item:hover {
     background-color: var(--sys-sel);
     color: var(--sys-sel-text);
-}
-
-.taskbar-context-menu .popup-separator {
-    height: 0;
-    border-top: 1px solid var(--sys-shadow);
-    border-bottom: 1px solid var(--sys-hilight);
-    margin: 3px 2px;
 }
 
 .taskbar-context-menu .popup-header {
@@ -193,9 +157,7 @@ input[type="file"]::file-selector-button:active {
  * Disabled States
  * =================================================================== */
 
-:disabled,
-.win2k-button:disabled,
-.win2k-edit:disabled {
+:disabled {
     color: var(--sys-gray-text);
     text-shadow: 1px 1px 0 var(--sys-hilight);
 }
@@ -204,15 +166,6 @@ input[type="checkbox"]:disabled,
 input[type="radio"]:disabled,
 select.win2k-edit:disabled {
     background-color: var(--sys-face);
-}
-
-/* ===================================================================
- * Default Button (focused/default push button has extra black outline)
- * =================================================================== */
-
-.win2k-button.default {
-    outline: 1px solid var(--sys-frame);
-    outline-offset: -1px;
 }
 
 /* ===================================================================
@@ -256,11 +209,8 @@ select.win2k-edit:disabled {
 }
 
 .win2k-tab.active {
-    min-height: 24px;
     padding-bottom: 4px;
     margin-top: -2px;
-    border-color: var(--sys-hilight) var(--sys-dk-shadow) transparent var(--sys-hilight);
-    background-color: var(--sys-face);
     z-index: 1;
 }
 
@@ -271,10 +221,12 @@ select.win2k-edit:disabled {
 }
 
 /* ===================================================================
- * ListView  (SysListView32)
+ * ListBox, ListView (SysListView32) and TreeView (SysTreeView32)
  * =================================================================== */
 
-.win2k-listview {
+.win2k-listbox,
+.win2k-listview,
+.win2k-treeview {
     background-color: var(--sys-window);
     color: var(--sys-window-text);
     border: 1px solid;
@@ -284,8 +236,12 @@ select.win2k-edit:disabled {
     font-size: 11px;
 }
 
-/* Report rows, filled in from a set_listbox_items message. Same metrics as
-   the icon items above, so a list keeps one row rhythm in both fill paths. */
+.win2k-treeview {
+    padding: 2px;
+}
+
+/* Rows, filled in from a set_listbox_items message. */
+.win2k-listbox-item,
 .win2k-listview-row,
 .win2k-treeview-row {
     padding: 1px 4px;
@@ -295,27 +251,14 @@ select.win2k-edit:disabled {
     overflow: hidden;
 }
 
+.win2k-listbox-item:hover,
 .win2k-listview-row:hover,
 .win2k-treeview-row:hover,
+.win2k-listbox-item.selected,
 .win2k-listview-row.selected,
 .win2k-treeview-row.selected {
     background-color: var(--sys-sel);
     color: var(--sys-sel-text);
-}
-
-/* ===================================================================
- * TreeView  (SysTreeView32)
- * =================================================================== */
-
-.win2k-treeview {
-    background-color: var(--sys-window);
-    color: var(--sys-window-text);
-    border: 1px solid;
-    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
-    box-shadow: inset 1px 1px var(--sys-dk-shadow), inset -1px -1px var(--sys-light);
-    overflow: auto;
-    font-size: 11px;
-    padding: 2px;
 }
 
 /* ===================================================================
@@ -379,16 +322,6 @@ select.win2k-edit:disabled {
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-}
-
-.win2k-statusbar-grip {
-    position: absolute;
-    right: 0;
-    bottom: 0;
-    width: 16px;
-    height: 16px;
-    background-image: url('data:image/svg+xml;utf8,<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><line x1="12" y1="16" x2="16" y2="12" stroke="%23808080" stroke-width="1"/><line x1="13" y1="16" x2="16" y2="13" stroke="%23FFFFFF" stroke-width="1"/><line x1="8" y1="16" x2="16" y2="8" stroke="%23808080" stroke-width="1"/><line x1="9" y1="16" x2="16" y2="9" stroke="%23FFFFFF" stroke-width="1"/><line x1="4" y1="16" x2="16" y2="4" stroke="%23808080" stroke-width="1"/><line x1="5" y1="16" x2="16" y2="5" stroke="%23FFFFFF" stroke-width="1"/></svg>');
-    cursor: se-resize;
 }
 
 /* ===================================================================
@@ -478,34 +411,3 @@ select.win2k-edit:disabled {
     appearance: none;
     margin-top: -10px;
 }
-
-/* ===================================================================
- * ListBox  (standalone, distinct from win2k-edit)
- * =================================================================== */
-
-.win2k-listbox {
-    background-color: var(--sys-window);
-    color: var(--sys-window-text);
-    border: 1px solid;
-    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
-    box-shadow: inset 1px 1px var(--sys-dk-shadow), inset -1px -1px var(--sys-light);
-    overflow-y: auto;
-    font-size: 11px;
-    padding: 0;
-}
-
-.win2k-listbox-item {
-    padding: 1px 4px;
-    white-space: nowrap;
-}
-
-.win2k-listbox-item:hover {
-    background-color: var(--sys-sel);
-    color: var(--sys-sel-text);
-}
-
-.win2k-listbox-item.selected {
-    background-color: var(--sys-sel);
-    color: var(--sys-sel-text);
-}
-

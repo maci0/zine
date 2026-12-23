@@ -1,6 +1,5 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
-const io = @import("io.zig");
 
 const stub_common = @import("../shared.zig");
 const unicase = @import("../../unicase.zig");
@@ -65,6 +64,11 @@ pub fn memmove(dest: [*]u8, src: [*]const u8, count: usize) callconv(.c) [*]u8 {
 /// memcmp — byte-wise comparison, no NUL termination semantics
 pub fn memcmp(s1: [*]const u8, s2: [*]const u8, count: usize) callconv(.c) i32 {
     var i: usize = 0;
+    // Skip equal words, then find the deciding byte. No read passes `count`.
+    const word = @sizeOf(usize);
+    while (count - i >= word) : (i += word) {
+        if (std.mem.readInt(usize, s1[i..][0..word], .little) != std.mem.readInt(usize, s2[i..][0..word], .little)) break;
+    }
     while (i < count) : (i += 1) {
         if (s1[i] != s2[i]) return @as(i32, s1[i]) - @as(i32, s2[i]);
     }
@@ -80,6 +84,20 @@ pub fn memicmp(s1: [*]const u8, s2: [*]const u8, count: usize) callconv(.c) i32 
         if (c1 != c2) return @as(i32, c1) - @as(i32, c2);
     }
     return 0;
+}
+
+test "memcmp finds the first difference at every offset and length" {
+    var a: [40]u8 = @splat(0x7F);
+    var b: [40]u8 = @splat(0x7F);
+    for (0..a.len) |at| {
+        b[at] = 0x80;
+        defer b[at] = 0x7F;
+        for (0..a.len + 1) |count| {
+            // Unsigned byte order decides, and only inside `count`.
+            try std.testing.expectEqual(@as(i32, if (at < count) -1 else 0), memcmp(&a, &b, count));
+            try std.testing.expectEqual(@as(i32, if (at < count) 1 else 0), memcmp(&b, &a, count));
+        }
+    }
 }
 
 test "memicmp folds CP1252 letters, not only ASCII" {
