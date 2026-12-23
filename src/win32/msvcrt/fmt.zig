@@ -727,10 +727,8 @@ fn stub_sscanf_native(buf_ptr: usize, fmt_ptr: usize, ...) callconv(.c) i32 {
 /// Reads formatted data from a wide-character string.
 /// Implementation status: Partially implemented
 ///
-/// The input and the format are narrowed before reaching `sscanf_impl`, which
-/// only speaks narrow characters. The va_list is shared with the narrow form,
-/// so `%s` and `%c` still write narrow bytes into what the guest sized as
-/// `wchar_t` buffers; the guest must not read those back as wide strings.
+/// The input and the format are narrowed before the shared scan, so a
+/// character outside CP1252 scans as '?'; `%s` stores wide text.
 pub const swscanf = if (!platform.is_x86) stub_swscanf_wasm else stub_swscanf_native;
 
 fn stub_swscanf_wasm(input: [*:0]const u16, fmt: [*:0]const u16, ap: usize) callconv(.c) i32 {
@@ -746,7 +744,7 @@ fn stub_swscanf_native(buf_ptr: usize, fmt_ptr: usize, ...) callconv(.c) i32 {
 fn swscanf_impl(input: [*:0]const u16, fmt: [*:0]const u16, ap: usize) i32 {
     var input_buf: [4096]u8 = undefined;
     var fmt_buf: [4096]u8 = undefined;
-    return sscanf_impl(narrowWide(input, &input_buf), narrowWide(fmt, &fmt_buf), ap);
+    return scanText(narrowWide(input, &input_buf), narrowWide(fmt, &fmt_buf), ap, true);
 }
 
 /// Copies a wide string into `buf` as narrow characters, truncating and always
@@ -755,7 +753,6 @@ fn swscanf_impl(input: [*:0]const u16, fmt: [*:0]const u16, ap: usize) i32 {
 fn narrowWide(w: [*]const u16, buf: *[4096]u8) [*:0]const u8 {
     // CP1252 narrowing (surrogate pairs combined), not low-byte truncation:
     // @truncate(w[i]) turned U+20AC into 0xAC and U+4F60 into '`'.
-    const ansi = @import("../../ansi.zig");
     const w_len = std.mem.findScalar(u16, w[0..4096], 0) orelse 4096;
     const converted = ansi.wideToAnsi(w[0..w_len], buf[0..4095]);
     buf[converted.len] = 0;
@@ -825,6 +822,11 @@ fn scanInteger(buf: []const u8, idx: *usize, specifier: u8, size: u8) ?u64 {
 }
 
 pub fn sscanf_impl(input: [*:0]const u8, fmt_str: [*:0]const u8, ap: usize) i32 {
+    return scanText(input, fmt_str, ap, false);
+}
+
+/// `wide_text` is whether `%s` without a length modifier stores wide text.
+fn scanText(input: [*:0]const u8, fmt_str: [*:0]const u8, ap: usize, wide_text: bool) i32 {
     const buf = std.mem.span(input);
     const fmt = std.mem.span(fmt_str);
     if (trace.enable_tracing) trace.print("MSVCRT: sscanf('{s}', '{s}')\n", .{ buf, fmt });
@@ -902,21 +904,23 @@ pub fn sscanf_impl(input: [*:0]const u8, fmt_str: [*:0]const u8, ap: usize) i32 
                     match_count += 1;
                 }
                 buf_idx = scanned.end;
-            } else if (specifier == 's') {
+            } else if (specifier == 's' or specifier == 'S') {
                 if (out_addr != 0) {
-                    var out_ptr = @as([*]u8, @ptrFromInt(out_addr));
-                    var copied: usize = 0;
-                    while (buf_idx < buf.len and !std.ascii.isWhitespace(buf[buf_idx])) {
-                        out_ptr[copied] = buf[buf_idx];
-                        copied += 1;
-                        buf_idx += 1;
-                    }
-                    if (copied > 0) {
-                        out_ptr[copied] = 0;
-                        match_count += 1;
+                    const start = buf_idx;
+                    while (buf_idx < buf.len and !std.ascii.isWhitespace(buf[buf_idx])) buf_idx += 1;
+                    const word = buf[start..buf_idx];
+                    if (word.len == 0) break;
+                    const wide = rest[0] == 'l' or (rest[0] != 'h' and wide_text == (specifier == 's'));
+                    if (wide) {
+                        const out: [*]align(1) u16 = @ptrFromInt(out_addr);
+                        for (word, 0..) |byte, i| out[i] = @intCast(ansi.byteToCodepoint(byte));
+                        out[word.len] = 0;
                     } else {
-                        break;
+                        const out: [*]u8 = @ptrFromInt(out_addr);
+                        @memcpy(out[0..word.len], word);
+                        out[word.len] = 0;
                     }
+                    match_count += 1;
                 }
             } else {
                 if (trace.enable_tracing) trace.print("  -> unhandled sscanf format '{c}'!\n", .{specifier});
@@ -1355,4 +1359,18 @@ test "vsnprintf %f rounds up when every kept digit is zero" {
         const bits: [2]u32 = @bitCast(case[1]);
         try testing.expectEqualStrings(case[2], buf[0..x86_vsnprintf(&buf, 64, case[0], @intFromPtr(&bits))]);
     }
+}
+
+test "swscanf stores wide text for %s and narrow text for %S" {
+    if (comptime !platform.host_pointers_fit_u32) return error.SkipZigTest;
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const page = try platform.mmap(null, 4096, false, -1, 0, false, false);
+    defer platform.munmap(page);
+    @memset(page, 0xEE);
+    const base: u32 = @intCast(@intFromPtr(page.ptr));
+    var args = [_]u32{ base, base + 64 };
+    const input = std.unicode.utf8ToUtf16LeStringLiteral("\u{20ac}5 ok");
+    try testing.expectEqual(@as(i32, 2), swscanf_impl(input, std.unicode.utf8ToUtf16LeStringLiteral("%s %S"), @intFromPtr(&args)));
+    try testing.expectEqualSlices(u8, &.{ 0xAC, 0x20, '5', 0, 0, 0, 0xEE }, page[0..7]);
+    try testing.expectEqualSlices(u8, &.{ 'o', 'k', 0, 0xEE }, page[64..68]);
 }
