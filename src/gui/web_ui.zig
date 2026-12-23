@@ -600,8 +600,7 @@ fn parseFontRequest(object: std.json.ObjectMap, reason: []u8) error{Malformed}!F
     };
 }
 
-/// A page-setup dialog's answer. The units are the guest's, tenths of a
-/// millimetre for the paper and whatever margin unit the dialog announced.
+/// A page-setup dialog's answer, in the unit the dialog announced.
 const PageSetupRequest = struct {
     left: i32,
     top: i32,
@@ -612,8 +611,8 @@ const PageSetupRequest = struct {
     orientation: i32,
 };
 
-/// Paper size the guest gets when the client names none, in tenths of a
-/// millimetre: US Letter at the dialog's fixed point.
+/// Paper size the guest gets when the client names none: US Letter in
+/// thousandths of an inch, the dialog's default unit.
 const default_paper_width = 8500;
 const default_paper_height = 11000;
 
