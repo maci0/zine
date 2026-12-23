@@ -6,6 +6,7 @@ comptime {
     _ = @import("win32/ole32/com.zig");
     _ = @import("win32/ole32/wmi.zig");
     _ = @import("win32/d3d8.zig");
+    _ = @import("win32/dinput.zig");
     _ = @import("win32/shared.zig");
     _ = @import("win32/user32/message.zig");
     _ = @import("win32/user32/window.zig");
