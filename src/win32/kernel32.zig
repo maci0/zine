@@ -142,12 +142,12 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "FreeLibrary", kernel32_process.stub_FreeLibrary);
     try environment.addBuiltinExportComptime(m, "GetModuleHandleA", kernel32_process.GetModuleHandleA);
     try environment.addBuiltinExportComptime(m, "GetProcAddress", kernel32_process.GetProcAddress);
-    try environment.addBuiltinExportComptime(m, "GetModuleFileNameA", kernel32_process.GetModuleFileNameA_Full);
+    try environment.addBuiltinExportComptime(m, "GetModuleFileNameA", kernel32_process.GetModuleFileNameA);
     try environment.addBuiltinExportComptime(m, "GetModuleFileNameW", kernel32_process.GetModuleFileNameW);
     try environment.addBuiltinExportComptime(m, "SetConsoleCtrlHandler", kernel32_process.stub_SetConsoleCtrlHandler);
     try environment.addBuiltinExportComptime(m, "DisableThreadLibraryCalls", kernel32_process.stub_DisableThreadLibraryCalls);
     try environment.addBuiltinExportComptime(m, "OpenProcess", kernel32_process.stub_OpenProcess);
-    try environment.addBuiltinExportComptime(m, "TerminateProcess", kernel32_process.stub_TerminateProcess);
+    try environment.addBuiltinExportComptime(m, "TerminateProcess", kernel32_process.TerminateProcess);
     try environment.addBuiltinExportComptime(m, "SetPriorityClass", kernel32_process.stub_SetPriorityClass);
     try environment.addBuiltinExportComptime(m, "SetThreadPriority", kernel32_process.stub_SetThreadPriority);
     try environment.addBuiltinExportComptime(m, "ResumeThread", kernel32_process.ResumeThread);
