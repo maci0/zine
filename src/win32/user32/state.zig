@@ -140,6 +140,25 @@ pub fn copyWideToGuest(text: []const u8, lpString: usize, nMaxCount: i32) i32 {
     return @intCast(len);
 }
 
+/// A guest string as UTF-8 in `buf`: CP1252 from an `*A` API, UTF-16 from its
+/// `*W` twin. Cut on a character boundary when `buf` is too small.
+pub fn guestText(ptr: usize, wide: bool, buf: []u8) []const u8 {
+    return if (wide) text_utils.wideToUtf8(trace.c_span_w(ptr), buf) else ansi.toUtf8(trace.c_span(ptr), buf);
+}
+
+/// `guestText` without the length limit, for text an edit control keeps
+/// whole. The caller frees it. Null when the host is out of memory.
+pub fn dupGuestText(allocator: std.mem.Allocator, ptr: usize, wide: bool) ?[]u8 {
+    // No CP1252 byte or UTF-16 unit takes more than three UTF-8 bytes.
+    const units = if (wide) trace.c_span_w(ptr).len else trace.c_span(ptr).len;
+    const buf = allocator.alloc(u8, units * 3) catch return null;
+    const len = guestText(ptr, wide, buf).len;
+    return allocator.realloc(buf, len) catch {
+        allocator.free(buf);
+        return null;
+    };
+}
+
 /// Byte length a UTF-8 host string occupies once encoded as CP1252, the unit
 /// the `*A` length getters report.
 pub fn ansiLen(text: []const u8) i32 {

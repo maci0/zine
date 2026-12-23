@@ -468,7 +468,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "LoadKeyboardLayoutA", stub_ret0_2);
     try environment.addBuiltinExportComptime(m, "IsCharAlphaA", stub_IsCharAlphaA);
     try environment.addBuiltinExportComptime(m, "IsCharAlphaW", stub_IsCharAlphaW);
-    try environment.addBuiltinExportComptime(m, "InsertMenuItemW", stub_ret0_4);
+    try environment.addBuiltinExportComptime(m, "InsertMenuItemW", menu.InsertMenuItemW);
     try environment.addBuiltinExportComptime(m, "GetTabbedTextExtentW", stub_ret0_5);
     try environment.addBuiltinExportComptime(m, "GetTabbedTextExtentA", stub_ret0_5);
     try environment.addBuiltinExportComptime(m, "GetMenuItemInfoA", menu.GetMenuItemInfoA);
