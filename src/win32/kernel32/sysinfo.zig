@@ -189,23 +189,8 @@ pub fn HeapSetInformation(hHeap: usize, HeapInformationClass: u32, HeapInformati
 /// Implementation status: Partially implemented
 pub fn SleepEx(dwMilliseconds: u32, bAlertable: i32) callconv(w32cc.WINAPI) u32 {
     _ = bAlertable;
-    // WAIT_OBJECT_0 (0): the full interval elapses. Capping at 100ms made a
-    // guest SleepEx(5000) return after 100ms -- a wall-clock-style early
-    // wake that compresses every timeout built on it (retry backoff,
-    // poll-until-deadline loops) by 50x. Sleep() itself is not capped.
-    if (dwMilliseconds > 0) {
-        // INFINITE (0xFFFFFFFF) is a wait with no alertable completion, not a
-        // 49.7-day duration: sleeping it out would park the guest thread for
-        // weeks on the host clock (and pin a virtual replay's cursor ~50
-        // days past its start). Block like an infinite wait whose condition
-        // never signals -- pause in chunks so a virtual clock still
-        // advances and a future alert has somewhere to land.
-        if (dwMilliseconds == 0xFFFFFFFF) {
-            while (true) runtime.pauseOrAdvance(10 * std.time.ns_per_ms);
-        }
-        const sleep_ns: u64 = @as(u64, dwMilliseconds) *| 1_000_000;
-        @import("../../runtime.zig").pauseOrAdvance(sleep_ns);
-    }
+    // Nothing completes an alertable wait here, so this is Sleep.
+    @import("time.zig").sleepFor(dwMilliseconds);
     return 0;
 }
 
