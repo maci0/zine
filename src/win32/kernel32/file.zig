@@ -1265,8 +1265,10 @@ const FindHandleState = struct {
     // Linux raw-syscall directory scan state (getdents64). std.Io.Dir
     // iteration goes through Io.Threaded (TLS), which faults inside the
     // compat-mode SIGSEGV dispatch handler (FS points at the guest TEB).
-    raw_dir_fd: i32 = -1,
-    raw_buf: [4096]u8 align(8) = undefined,
+    // Every default is zero so the pool, megabytes of it, stays in .bss
+    // instead of being stored in the executable.
+    raw_dir_fd: ?i32 = null,
+    raw_buf: [4096]u8 align(8) = @splat(0),
     raw_buf_len: usize = 0,
     raw_pos: usize = 0,
     raw_done: bool = false,
@@ -1279,15 +1281,15 @@ const FindHandleState = struct {
     entry_is_dir: [MAX_FIND_ENTRIES]bool = @splat(false),
     entry_count: usize = 0,
     entry_index: usize = 0,
-    pattern: [256]u8 = undefined,
+    pattern: [256]u8 = @splat(0),
     pattern_len: usize = 0,
-    dir_path: [1024]u8 = undefined,
+    dir_path: [1024]u8 = @splat(0),
     dir_path_len: usize = 0,
 
     fn close(self: *FindHandleState) void {
-        if (self.raw_dir_fd >= 0) {
-            if (comptime builtin.target.os.tag == .linux) _ = std.os.linux.close(self.raw_dir_fd);
-            self.raw_dir_fd = -1;
+        if (self.raw_dir_fd) |fd| {
+            if (comptime builtin.target.os.tag == .linux) _ = std.os.linux.close(fd);
+            self.raw_dir_fd = null;
         }
         if (self.dir) |d| {
             host_io.closeDir(d);
@@ -1322,9 +1324,8 @@ fn allocFindHandle() ?usize {
 fn getFindHandle(handle: usize) ?*FindHandleState {
     // Borrowed pointer: valid only while the slot stays claimed by this
     // caller. `in_use` is the claim bit — allocFindHandle sets it under
-    // find_handles_mutex, FindClose/closeFindHandle clear it the same way
-    // (detaching first), so a fill/close race on one slot resolves to
-    // exactly one owner.
+    // find_handles_mutex and closeFindHandle clears it the same way, so a
+    // fill/close race on one slot resolves to exactly one owner.
     if (handle >= FIND_HANDLE_BASE and handle < FIND_HANDLE_BASE + MAX_FIND_HANDLES) {
         const idx = handle - FIND_HANDLE_BASE;
         if (find_handles[idx].in_use) return &find_handles[idx];
@@ -1332,10 +1333,12 @@ fn getFindHandle(handle: usize) ?*FindHandleState {
     return null;
 }
 
-/// Releases a find-search handle via CloseHandle. Guests close search
-/// handles through either FindClose or CloseHandle; without this path a
-/// CloseHandle-closed search keeps its pool slot and host dir fd forever,
-/// and 16 such closes exhaust every later FindFirstFile.
+/// Releases a find-search handle. Guests close search handles through
+/// either FindClose or CloseHandle; without this path a CloseHandle-closed
+/// search keeps its pool slot and host dir fd forever, and 16 such closes
+/// exhaust every later FindFirstFile. The whole close runs under the lock,
+/// so a second closer finds the slot free instead of closing the same fd
+/// twice, which would land on a recycled fd.
 fn closeFindHandle(handle: usize) bool {
     find_handles_mutex.lock();
     defer find_handles_mutex.unlock();
@@ -1422,10 +1425,11 @@ fn collectFindEntries(state: *FindHandleState) void {
 
     if (comptime builtin.target.os.tag == .linux) {
         const linux = std.os.linux;
+        const dir_fd = state.raw_dir_fd.?;
         while (true) {
             if (state.raw_pos >= state.raw_buf_len) {
                 if (state.raw_done) break;
-                const n_rc = linux.getdents64(state.raw_dir_fd, &state.raw_buf, state.raw_buf.len);
+                const n_rc = linux.getdents64(dir_fd, &state.raw_buf, state.raw_buf.len);
                 const n: isize = @bitCast(n_rc);
                 if (n < 0) {
                     // An interrupted or failed getdents is not EOF: treating
@@ -1833,7 +1837,7 @@ pub fn FindNextFileA(hFindFile: usize, lpFindFileData_ptr: *align(1) w32.WIN32_F
     // pure function of that list, independent of host directory order.
     if (state.entry_count == 0) {
         // A literal-match handle holds no list; it enumerates nothing more.
-        if (state.raw_dir_fd < 0 and state.dir == null) return 0;
+        if (state.raw_dir_fd == null and state.dir == null) return 0;
         collectFindEntries(state);
     }
     if (state.entry_index >= state.entry_count) return 0;
@@ -1845,8 +1849,8 @@ pub fn FindNextFileA(hFindFile: usize, lpFindFileData_ptr: *align(1) w32.WIN32_F
     find_data.dwFileAttributes = if (state.entry_is_dir[i]) w32.FILE_ATTRIBUTE_DIRECTORY else w32.FILE_ATTRIBUTE_NORMAL;
     // stat by name relative to the search dir: the collected list carries
     // names only, and a 1601 write time breaks guest age sorts.
-    if (state.raw_dir_fd >= 0) {
-        if (statFindEntry(state.raw_dir_fd, name)) |entry_st| {
+    if (state.raw_dir_fd) |dir_fd| {
+        if (statFindEntry(dir_fd, name)) |entry_st| {
             const guest_st = host_io.guestStat(entry_st);
             find_data.nFileSizeLow = @intCast(guest_st.size & 0xFFFFFFFF);
             find_data.nFileSizeHigh = @intCast(guest_st.size >> 32);
@@ -1871,23 +1875,7 @@ pub fn FindNextFileA(hFindFile: usize, lpFindFileData_ptr: *align(1) w32.WIN32_F
 /// Implementation status: Fully implemented
 pub fn FindClose(hFindFile: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: FindClose({x})\n", .{hFindFile});
-    // Claim-then-close: detach the slot under the lock so a second closer
-    // (or FindNext) finds it free instead of closing the same fd twice —
-    // the second close would land on a recycled fd. The detached copy's
-    // fd closes after the claim, outside the lock.
-    var detached: ?FindHandleState = null;
-    {
-        find_handles_mutex.lock();
-        defer find_handles_mutex.unlock();
-        if (getFindHandle(hFindFile)) |slot| {
-            detached = slot.*;
-            slot.* = .{};
-        }
-    }
-    if (detached) |*state| {
-        state.close();
-        return 1; // TRUE
-    }
+    if (closeFindHandle(hFindFile)) return 1; // TRUE
     // A handle that names no search is an error, as it is for CloseHandle in
     // this file. Reporting TRUE hid a double close and a stale handle behind
     // a success the guest could not check.
@@ -3232,6 +3220,54 @@ test "FindFirstFile enumerates matching names in sorted order twice" {
         }
         try std.testing.expectEqual(expected.len, idx);
     }
+}
+
+test "FindFirstFile keeps the smallest names of an overfull directory" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const path_utils_test = @import("../../path_utils.zig");
+    const saved_dir = path_utils_test.current_directory;
+    const saved_len = path_utils_test.current_directory_len;
+    defer {
+        path_utils_test.current_directory = saved_dir;
+        path_utils_test.current_directory_len = saved_len;
+    }
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // Created largest first, so nearly every later name evicts one, with the
+    // case alternating so a raw byte order would keep a different set.
+    const total = MAX_FIND_ENTRIES + 40;
+    var name_buf: [32]u8 = undefined;
+    for (0..total) |i| {
+        const n = total - 1 - i;
+        const name = try std.mem.print(&name_buf, "{c}{d:0>4}.dat", .{ @as(u8, if (n % 2 == 0) 'N' else 'n'), n });
+        try tmp.dir.createDir(runtime.io(), name, .default_dir);
+    }
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(runtime.io(), &dir_buf);
+    path_utils_test.setCurrentDirectory(dir_buf[0..dir_len]);
+
+    var find_data: w32.WIN32_FIND_DATAA = undefined;
+    const handle = FindFirstFileA(@intFromPtr("*.dat"), &find_data);
+    try std.testing.expect(handle != w32.INVALID_HANDLE_VALUE);
+    defer _ = FindClose(handle);
+    for (0..MAX_FIND_ENTRIES) |n| {
+        const want = try std.mem.print(&name_buf, "{c}{d:0>4}.dat", .{ @as(u8, if (n % 2 == 0) 'N' else 'n'), n });
+        try std.testing.expectEqualStrings(want, std.mem.sliceTo(&find_data.cFileName, 0));
+        try std.testing.expectEqual(w32.FILE_ATTRIBUTE_DIRECTORY, find_data.dwFileAttributes);
+        const more = FindNextFileA(handle, &find_data);
+        try std.testing.expectEqual(@as(i32, @intFromBool(n + 1 < MAX_FIND_ENTRIES)), more);
+    }
+}
+
+test "FindClose frees the slot once and rejects a second close" {
+    const saved_error = kernel32_error.GetLastError();
+    defer kernel32_error.SetLastError(saved_error);
+    const handle = allocFindHandle() orelse return error.NoSlots;
+    try std.testing.expectEqual(@as(i32, 1), FindClose(handle));
+    try std.testing.expect(!find_handles[handle - FIND_HANDLE_BASE].in_use);
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(i32, 0), FindClose(handle));
+    try std.testing.expectEqual(@as(u32, ERROR_INVALID_HANDLE), kernel32_error.GetLastError());
 }
 
 test "named CreateFileMapping repeat opens the same mapping" {
