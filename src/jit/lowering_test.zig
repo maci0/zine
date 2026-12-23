@@ -339,6 +339,8 @@ test "encodings without a lowering are refused, not mistranslated" {
         &.{ 0x66, 0x61 }, // POPA
         &.{ 0x66, 0xC9 }, // LEAVE with a 16-bit pop
         &.{ 0x64, 0xA4 }, // MOVSB from FS
+        &.{ 0x67, 0x8D, 0x00 }, // LEA EAX, [BX+SI]
+        &.{ 0x67, 0xAA }, // STOSB to [DI]
     }) |code| {
         var jit = JitCompiler.init(testing.allocator, state_addr);
         defer jit.deinit();

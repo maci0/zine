@@ -397,10 +397,15 @@ fn executeFpu(cpu: *Cpu, insn: *const Instruction) void {
             0xD9 => switch (reg) {
                 0 => cpu.fpu.push(@as(f32, @bitCast(cpu.memory.read32(addr)))), // FLD m32
                 2, 3 => { // FST/FSTP m32
-                    cpu.memory.write32(addr, @bitCast(@as(f32, @floatCast(cpu.fpu.st(0)))));
+                    cpu.memory.write32(addr, @bitCast(fpu.toSingle(cpu.fpu.rounding(), cpu.fpu.st(0))));
                     if (reg == 3) _ = cpu.fpu.pop();
                 },
+                4 => loadFpuEnv(cpu, addr), // FLDENV
                 5 => cpu.fpu.control_word = cpu.memory.read16(addr), // FLDCW
+                6 => { // FNSTENV
+                    storeFpuEnv(cpu, addr);
+                    cpu.fpu.control_word |= 0x3F;
+                },
                 7 => cpu.memory.write16(addr, cpu.fpu.control_word), // FNSTCW
                 else => {},
             },
@@ -411,22 +416,8 @@ fn executeFpu(cpu: *Cpu, insn: *const Instruction) void {
                     cpu.memory.write32(addr, @bitCast(fistToInt(i32, cpu.fpu.control_word, cpu.fpu.st(0))));
                     if (reg == 3) _ = cpu.fpu.pop();
                 },
-                5 => { // FLD m80 (80-bit extended -> f64 stack)
-                    const lo = cpu.memory.read32(addr);
-                    const hi = cpu.memory.read32(addr +% 4);
-                    const se = cpu.memory.read16(addr +% 8);
-                    cpu.fpu.push(fpu.decodeExtended(lo, hi, se));
-                },
-                7 => { // FSTP m80
-                    var lo: u32 = undefined;
-                    var hi: u32 = undefined;
-                    var se: u16 = undefined;
-                    fpu.encodeExtended(cpu.fpu.st(0), &lo, &hi, &se);
-                    cpu.memory.write32(addr, lo);
-                    cpu.memory.write32(addr +% 4, hi);
-                    cpu.memory.write16(addr +% 8, se);
-                    _ = cpu.fpu.pop();
-                },
+                5 => cpu.fpu.push(readExtended(cpu, addr)), // FLD m80
+                7 => writeExtended(cpu, addr, cpu.fpu.pop()), // FSTP m80
                 else => {},
             },
             0xDC => fpuArithSt0(cpu, reg, @bitCast(readDwordPair(cpu, addr))),
@@ -436,21 +427,31 @@ fn executeFpu(cpu: *Cpu, insn: *const Instruction) void {
                     writeDwordPair(cpu, addr, @bitCast(cpu.fpu.st(0)));
                     if (reg == 3) _ = cpu.fpu.pop();
                 },
+                4 => { // FRSTOR
+                    loadFpuEnv(cpu, addr);
+                    for (0..8) |i| cpu.fpu.stack[cpu.fpu.top +% @as(u3, @intCast(i))] = readExtended(cpu, addr +% 28 +% @as(u32, @intCast(i * 10)));
+                },
+                6 => { // FNSAVE
+                    storeFpuEnv(cpu, addr);
+                    for (0..8) |i| writeExtended(cpu, addr +% 28 +% @as(u32, @intCast(i * 10)), cpu.fpu.st(@intCast(i)));
+                    cpu.fpu.init();
+                },
                 7 => cpu.memory.write16(addr, cpu.fpu.getStatusWord()), // FNSTSW [mem]
                 else => {},
             },
-            0xDE => if (reg != 2 and reg != 3) { // FICOM/FICOMP m16 are not implemented
-                fpuArithSt0(cpu, reg, @floatFromInt(@as(i16, @bitCast(cpu.memory.read16(addr)))));
-            },
+            0xDE => fpuArithSt0(cpu, reg, @floatFromInt(@as(i16, @bitCast(cpu.memory.read16(addr))))),
             0xDF => switch (reg) {
                 0 => cpu.fpu.push(@floatFromInt(@as(i16, @bitCast(cpu.memory.read16(addr))))), // FILD m16
                 2, 3 => { // FIST/FISTP m16
                     cpu.memory.write16(addr, @bitCast(fistToInt(i16, cpu.fpu.control_word, cpu.fpu.st(0))));
                     if (reg == 3) _ = cpu.fpu.pop();
                 },
-                5 => cpu.fpu.push(@floatFromInt(@as(i64, @bitCast(readDwordPair(cpu, addr))))), // FILD m64
+                4 => cpu.fpu.push(readPackedDecimal(cpu, addr)), // FBLD
+                5 => cpu.fpu.pushInt(@bitCast(readDwordPair(cpu, addr))), // FILD m64
+                6 => writePackedDecimal(cpu, addr, fistToInt(i64, cpu.fpu.control_word, cpu.fpu.pop())), // FBSTP
                 7 => { // FISTP m64
-                    writeDwordPair(cpu, addr, @bitCast(fistToInt(i64, cpu.fpu.control_word, cpu.fpu.st(0))));
+                    const val = cpu.fpu.topInt() orelse fistToInt(i64, cpu.fpu.control_word, cpu.fpu.st(0));
+                    writeDwordPair(cpu, addr, @bitCast(val));
                     _ = cpu.fpu.pop();
                 },
                 else => {},
@@ -470,39 +471,128 @@ fn executeFpu(cpu: *Cpu, insn: *const Instruction) void {
                 cpu.fpu.setSt(0, cpu.fpu.st(i));
                 cpu.fpu.setSt(i, t);
             },
-            4 => switch (i) { // FCHS/FABS
-                0 => cpu.fpu.setSt(0, -cpu.fpu.st(0)),
-                1 => cpu.fpu.setSt(0, @abs(cpu.fpu.st(0))),
+            4 => switch (i) {
+                0 => cpu.fpu.setSt(0, -cpu.fpu.st(0)), // FCHS
+                1 => cpu.fpu.setSt(0, @abs(cpu.fpu.st(0))), // FABS
+                4 => fpuCompare(cpu, cpu.fpu.st(0), 0), // FTST
+                5 => cpu.fpu.examine(), // FXAM
                 else => {},
             },
-            5 => switch (i) { // FLDZ/FLD1
-                6 => cpu.fpu.push(0.0),
-                0 => cpu.fpu.push(1.0),
+            5 => if (i < 7) cpu.fpu.push(fpu.constants[i]), // FLD1 to FLDZ
+            6, 7 => cpu.fpu.transcendental(reg == 7, i),
+            else => {}, // FNOP (D9 D0)
+        },
+        // FCMOVcc on B, E, BE, U (DA) and their negations (DB)
+        0xDA => if (reg < 4) fpuMoveIf(cpu, i, @as(u4, reg) * 2 + 2, true) else if (reg == 5 and i == 1) { // FUCOMPP
+            fpuCompare(cpu, cpu.fpu.st(0), cpu.fpu.st(1));
+            _ = cpu.fpu.pop();
+            _ = cpu.fpu.pop();
+        },
+        0xDB => switch (reg) {
+            0...3 => fpuMoveIf(cpu, i, @as(u4, reg) * 2 + 2, false),
+            4 => switch (i) {
+                2 => cpu.fpu.status_word &= 0x7F00, // FNCLEX
+                3 => cpu.fpu.init(), // FNINIT
                 else => {},
             },
+            5, 6 => sse.compareToFlags(cpu, f64, cpu.fpu.st(0), cpu.fpu.st(i)), // FUCOMI, FCOMI
             else => {},
         },
-        0xDB => if (reg == 4 and i == 3) cpu.fpu.init(), // FNINIT (DB E3)
-        0xDC => if (fpuArith(reg, cpu.fpu.st(i), cpu.fpu.st(0))) |r| cpu.fpu.setSt(i, r),
+        // As in DE below, /4 is FSUBR and /5 FSUB.
+        0xDC => if (fpuArith(cpu, reg, cpu.fpu.st(0), cpu.fpu.st(i))) |r| cpu.fpu.setSt(i, r),
         0xDD => switch (reg) {
-            0 => cpu.fpu.setSt(i, 0), // FFREE
+            0 => cpu.fpu.free(i), // FFREE
             2, 3 => { // FST/FSTP ST(i)
                 cpu.fpu.setSt(i, cpu.fpu.st(0));
                 if (reg == 3) _ = cpu.fpu.pop();
             },
+            4, 5 => fpuArithSt0(cpu, reg - 2, cpu.fpu.st(i)), // FUCOM/FUCOMP
             else => {},
         },
         // The popping forms store ST(0) op ST(i): DE /4 is FSUBRP and /5
         // FSUBP, /6 FDIVRP and /7 FDIVP.
-        0xDE => if (fpuArith(reg, cpu.fpu.st(0), cpu.fpu.st(i))) |r| {
+        0xDE => if (fpuArith(cpu, reg, cpu.fpu.st(0), cpu.fpu.st(i))) |r| {
             cpu.fpu.setSt(i, r);
             _ = cpu.fpu.pop();
+        } else if (reg == 3 and i == 1) { // FCOMPP
+            fpuArithSt0(cpu, reg, cpu.fpu.st(1));
+            _ = cpu.fpu.pop();
         },
-        0xDF => if (reg == 4 and i == 0) { // FNSTSW AX (DF E0)
-            cpu.setReg16(0, cpu.fpu.getStatusWord());
+        0xDF => switch (reg) {
+            4 => if (i == 0) cpu.setReg16(0, cpu.fpu.getStatusWord()), // FNSTSW AX
+            5, 6 => { // FUCOMIP, FCOMIP
+                sse.compareToFlags(cpu, f64, cpu.fpu.st(0), cpu.fpu.st(i));
+                _ = cpu.fpu.pop();
+            },
+            0 => { // FFREEP
+                cpu.fpu.free(i);
+                _ = cpu.fpu.pop();
+            },
+            else => {},
         },
         else => {},
     }
+}
+
+/// FCMOVcc: copies ST(i) to ST(0) when condition `cc` reads as `wanted`.
+/// The fourth condition is unordered (parity), not sign.
+fn fpuMoveIf(cpu: *Cpu, i: u3, cc: u4, wanted: bool) void {
+    if (cpu.flags.evaluateCC(if (cc == 8) 0xA else cc) == wanted) cpu.fpu.setSt(0, cpu.fpu.st(i));
+}
+
+fn readExtended(cpu: *const Cpu, addr: u32) f64 {
+    return fpu.decodeExtended(cpu.memory.read32(addr), cpu.memory.read32(addr +% 4), cpu.memory.read16(addr +% 8));
+}
+
+fn writeExtended(cpu: *Cpu, addr: u32, val: f64) void {
+    var lo: u32 = undefined;
+    var hi: u32 = undefined;
+    var se: u16 = undefined;
+    fpu.encodeExtended(val, &lo, &hi, &se);
+    cpu.memory.write32(addr, lo);
+    cpu.memory.write32(addr +% 4, hi);
+    cpu.memory.write16(addr +% 8, se);
+}
+
+/// The 28-byte protected-mode environment: control, status and tag words,
+/// then the last instruction and operand pointers, which are not tracked.
+fn storeFpuEnv(cpu: *Cpu, addr: u32) void {
+    const words = [_]u16{ cpu.fpu.control_word, cpu.fpu.getStatusWord(), cpu.fpu.fullTagWord() };
+    for (0..7) |i| {
+        cpu.memory.write32(addr +% @as(u32, @intCast(i * 4)), if (i < words.len) 0xFFFF0000 | @as(u32, words[i]) else 0);
+    }
+}
+
+fn loadFpuEnv(cpu: *Cpu, addr: u32) void {
+    cpu.fpu.control_word = cpu.memory.read16(addr);
+    cpu.fpu.status_word = cpu.memory.read16(addr +% 4);
+    cpu.fpu.top = @truncate(cpu.fpu.status_word >> 11);
+    cpu.fpu.tag_word = cpu.memory.read16(addr +% 8);
+    cpu.fpu.exact = 0;
+}
+
+/// FBLD operand: 18 decimal digits, two to a byte, with the sign in the top
+/// bit of the tenth.
+fn readPackedDecimal(cpu: *const Cpu, addr: u32) f64 {
+    var val: i64 = 0;
+    for (0..9) |i| {
+        const pair = cpu.memory.read8(addr +% 8 -% @as(u32, @intCast(i)));
+        val = val * 100 + @as(i64, pair >> 4) * 10 + (pair & 0xF);
+    }
+    const f: f64 = @floatFromInt(val);
+    return if (cpu.memory.read8(addr +% 9) & 0x80 != 0) -f else f;
+}
+
+/// FBSTP operand; a value past 18 digits stores the packed indefinite.
+fn writePackedDecimal(cpu: *Cpu, addr: u32, val: i64) void {
+    const indefinite = @abs(val) >= 1_000_000_000_000_000_000;
+    var rest = @abs(val);
+    for (0..9) |i| {
+        const pair: u8 = @intCast(rest % 100);
+        rest /= 100;
+        cpu.memory.write8(addr +% @as(u32, @intCast(i)), if (indefinite) (if (i == 7) 0xC0 else if (i == 8) 0xFF else 0) else pair / 10 << 4 | pair % 10);
+    }
+    cpu.memory.write8(addr +% 9, if (indefinite) 0xFF else if (val < 0) 0x80 else 0);
 }
 
 /// Reads an m64 operand as two dwords, each bounds-checked on its own.
@@ -540,23 +630,24 @@ fn fpuCompare(cpu: *Cpu, a: f64, b: f64) void {
 
 /// The x87 arithmetic a ModR/M `reg` field selects: FADD, FMUL, FSUB, FSUBR,
 /// FDIV and FDIVR. Null for the comparisons (/2, /3).
-fn fpuArith(reg: u3, a: f64, b: f64) ?f64 {
+fn fpuArith(cpu: *const Cpu, reg: u3, a: f64, b: f64) ?f64 {
+    const rc = cpu.fpu.rounding();
     return switch (reg) {
-        0 => a + b,
-        1 => a * b,
+        0 => fpu.arith(f64, rc, .add, a, b),
+        1 => fpu.arith(f64, rc, .mul, a, b),
         2, 3 => null,
-        4 => a - b,
-        5 => b - a,
+        4 => fpu.arith(f64, rc, .sub, a, b),
+        5 => fpu.arith(f64, rc, .sub, b, a),
         // Masked x87: division by zero yields +/-inf (ZE flag), not a skipped op.
-        6 => a / b,
-        7 => b / a,
+        6 => fpu.arith(f64, rc, .div, a, b),
+        7 => fpu.arith(f64, rc, .div, b, a),
     };
 }
 
 /// The forms whose destination is ST(0) (D8, and the memory forms of DA, DC
 /// and DE): arithmetic, or FCOM (/2) and FCOMP (/3).
 fn fpuArithSt0(cpu: *Cpu, reg: u3, op: f64) void {
-    if (fpuArith(reg, cpu.fpu.st(0), op)) |r| return cpu.fpu.setSt(0, r);
+    if (fpuArith(cpu, reg, cpu.fpu.st(0), op)) |r| return cpu.fpu.setSt(0, r);
     fpuCompare(cpu, cpu.fpu.st(0), op);
     if (reg == 3) _ = cpu.fpu.pop();
 }
@@ -587,13 +678,14 @@ fn specialized(comptime shape: Instruction) Handler {
             known.op1_kind = shape.op1_kind;
             known.has_modrm = shape.has_modrm;
             known.operand_size_override = shape.operand_size_override;
+            known.address16 = shape.address16;
             executeInsn(cpu, &known, shape.opcode, eip);
         }
     }.handler;
 }
 
 /// Picks the handler for a freshly decoded instruction. The opcodes compilers
-/// emit most have one per operand shape; the rest, and a 66-prefixed or
+/// emit most have one per operand shape; the rest, and a 66- or 67-prefixed or
 /// truncated encoding of these, share `executeAny`.
 fn selectHandler(insn: *const Instruction) Handler {
     @setEvalBranchQuota(100_000);
@@ -650,7 +742,8 @@ fn selectHandler(insn: *const Instruction) Handler {
                     .{ @as(u8, opcode), modrm } ++ @as([8]u8, @splat(0)));
                 if (insn.op0_kind == shape.op0_kind and insn.op1_kind == shape.op1_kind and
                     insn.op_size == shape.op_size and insn.has_modrm == shape.has_modrm and
-                    insn.operand_size_override == shape.operand_size_override) return specialized(shape);
+                    insn.operand_size_override == shape.operand_size_override and
+                    insn.address16 == shape.address16) return specialized(shape);
             }
         },
         else => {},
@@ -683,7 +776,7 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
         0x50...0x57 => pushSized(cpu, insn.op_size, readOperand(cpu, insn, 0)),
         0x68 => pushSized(cpu, insn.op_size, insn.imm),
         // PUSH imm8 sign-extended (6A)
-        0x6A => cpu.push32(insn.imm),
+        0x6A => pushSized(cpu, insn.op_size, insn.imm),
         // POP reg (58-5F), POP r/m (8F /0) — e.g. POP DWORD PTR FS:[0] for
         // SEH epilogue.
         0x58...0x5F, 0x8F => writeOperand(cpu, insn, 0, popSized(cpu, insn.op_size)),
@@ -800,7 +893,7 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
         // LEAVE (C9)
         0xC9 => {
             cpu.esp = cpu.ebp;
-            cpu.ebp = cpu.pop32();
+            writeRegSized(cpu, 5, popSized(cpu, insn.op_size), insn.op_size);
         },
 
         // Shift/Rotate Group 2 (C0,C1,D0-D3)
@@ -821,22 +914,15 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
             if (cpu.flags.evaluateCC(cc)) applyRel(cpu, insn);
         },
 
-        // LOOP/LOOPcc/JECXZ (E0-E3)
-        0xE0 => { // LOOPNE
-            cpu.ecx -%= 1;
-            if (cpu.ecx != 0 and !cpu.flags.getZF()) applyRel(cpu, insn);
+        // LOOPNE, LOOPE, LOOP (E0-E2): a 67 prefix counts in CX.
+        0xE0...0xE2 => {
+            const size: OpSize = if (insn.address16) .word else .dword;
+            const count = (readRegSized(cpu, 1, size) -% 1) & size.mask();
+            writeRegSized(cpu, 1, count, size);
+            if (count != 0 and (opcode == 0xE2 or cpu.flags.getZF() == (opcode == 0xE1))) applyRel(cpu, insn);
         },
-        0xE1 => { // LOOPE
-            cpu.ecx -%= 1;
-            if (cpu.ecx != 0 and cpu.flags.getZF()) applyRel(cpu, insn);
-        },
-        0xE2 => { // LOOP
-            cpu.ecx -%= 1;
-            if (cpu.ecx != 0) applyRel(cpu, insn);
-        },
-        0xE3 => { // JECXZ
-            if (cpu.ecx == 0) applyRel(cpu, insn);
-        },
+        // JECXZ, or JCXZ under a 67 prefix (E3)
+        0xE3 => if (readRegSized(cpu, 1, if (insn.address16) .word else .dword) == 0) applyRel(cpu, insn),
 
         // Group 3: F6 (8-bit), F7 (32-bit)
         0xF6, 0xF7 => execGroup3(cpu, insn),
@@ -959,34 +1045,24 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
         0x1E => cpu.push32(cpu.ds), // PUSH DS
         0x1F => cpu.ds = @truncate(cpu.pop32()), // POP DS
 
-        // BCD adjust (stub: update flags minimally).
-        0x27, 0x2F, 0x37, 0x3F => {
-            // DAA/DAS/AAA/AAS — rarely used, stub as no-op
-            log.warn("x86: BCD adjust 0x{X:0>2} stubbed at 0x{X}", .{ opcode, eip });
-        },
+        // DAA, DAS, AAA, AAS (27, 2F, 37, 3F), AAM, AAD (D4, D5)
+        0x27, 0x2F => execDecimalAdjust(cpu, opcode == 0x2F),
+        0x37, 0x3F => execAsciiAdjust(cpu, opcode == 0x3F),
+        0xD4, 0xD5 => execAsciiScale(cpu, opcode == 0xD5, @truncate(insn.imm)),
 
-        // PUSHAD (0x60)
+        // PUSHAD, PUSHAW (60): EAX to EDI, with ESP as it was before
         0x60 => {
-            const tmp = cpu.esp;
-            cpu.push32(cpu.eax);
-            cpu.push32(cpu.ecx);
-            cpu.push32(cpu.edx);
-            cpu.push32(cpu.ebx);
-            cpu.push32(tmp);
-            cpu.push32(cpu.ebp);
-            cpu.push32(cpu.esi);
-            cpu.push32(cpu.edi);
+            const regs = cpu.gprs().*;
+            for (regs) |val| pushSized(cpu, insn.op_size, val);
         },
-        // POPAD (0x61)
+        // POPAD, POPAW (61): the ESP slot is skipped
         0x61 => {
-            cpu.edi = cpu.pop32();
-            cpu.esi = cpu.pop32();
-            cpu.ebp = cpu.pop32();
-            _ = cpu.pop32();
-            cpu.ebx = cpu.pop32();
-            cpu.edx = cpu.pop32();
-            cpu.ecx = cpu.pop32();
-            cpu.eax = cpu.pop32();
+            var i: u3 = 7;
+            while (true) : (i -= 1) {
+                const val = popSized(cpu, insn.op_size);
+                if (i != 4) writeRegSized(cpu, i, val, insn.op_size);
+                if (i == 0) break;
+            }
         },
 
         // BOUND (0x62): no-op in user mode.
@@ -1004,11 +1080,20 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
 
         // ENTER imm16, imm8 (C8)
         0xC8 => {
-            const frame_size: u16 = @truncate(insn.imm);
-            // nesting level is the 3rd byte, but we only handle level 0
-            cpu.push32(cpu.ebp);
-            cpu.ebp = cpu.esp;
-            cpu.esp -%= frame_size;
+            pushSized(cpu, insn.op_size, cpu.ebp);
+            const frame = cpu.esp;
+            // Each nested level copies one of the caller's frame pointers.
+            const level: u5 = @truncate(insn.imm >> 16);
+            for (0..level) |i| {
+                if (i + 1 == level) {
+                    pushSized(cpu, insn.op_size, frame);
+                } else {
+                    cpu.ebp -%= if (insn.op_size == .word) 2 else 4;
+                    pushSized(cpu, insn.op_size, readMem(cpu, cpu.ebp, insn.op_size));
+                }
+            }
+            writeRegSized(cpu, 5, frame, insn.op_size);
+            cpu.esp -%= @as(u16, @truncate(insn.imm));
         },
 
         // LES/LDS (C4/C5) — rarely used, stub
@@ -1030,13 +1115,8 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
 
         // XLAT (D7)
         0xD7 => {
-            const addr = cpu.ebx +% @as(u32, cpu.getReg8(0));
+            const addr = cpu.resolveSegmentAddress(insn.seg_override orelse .ds, (cpu.ebx +% cpu.getReg8(0)) & if (insn.address16) @as(u32, 0xFFFF) else 0xFFFFFFFF);
             cpu.setReg8(0, cpu.memory.read8(addr));
-        },
-
-        // AAM/AAD (D4/D5) — stub
-        0xD4, 0xD5 => {
-            log.warn("x86: AAM/AAD stubbed at 0x{X}", .{eip});
         },
 
         // Multi-byte NOP (0F 1F and 0F 18-1E)
@@ -1047,8 +1127,11 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
             const a = readOperand(cpu, insn, 0);
             const b = readOperand(cpu, insn, 1);
             const result = a +% b;
+            // A memory operand is addressed with the register as it was, and
+            // the sum wins when both operands are the same register.
+            if (insn.op0_kind == .mem) writeOperand(cpu, insn, 0, result);
             writeOperand(cpu, insn, 1, a);
-            writeOperand(cpu, insn, 0, result);
+            if (insn.op0_kind == .reg) writeOperand(cpu, insn, 0, result);
             cpu.flags.update(.add, insn.op_size, result, a, b);
         },
 
@@ -1065,6 +1148,19 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
             // mismatch path overwrote it.
             cpu.flags.update(.sub, insn.op_size, acc -% dst, acc, dst);
         },
+
+        // CMPXCHG8B (0F C7 /1): changes ZF alone.
+        0x0FC7 => if (insn.modrm_reg == 1 and insn.op0_kind == .mem) {
+            const addr = cpu.effectiveAddress(insn);
+            const old = cpu.memory.load(u64, addr);
+            const equal = old == readWideAccumulator(cpu, .dword);
+            if (equal) {
+                cpu.memory.store(u64, addr, @as(u64, cpu.ecx) << 32 | cpu.ebx);
+            } else {
+                writeWideAccumulator(cpu, .dword, old);
+            }
+            cpu.flags.assignFlags(flags_mod.FLAG_ZF, equal);
+        } else handleUnimplementedOpcode(cpu, insn, eip),
 
         // LSL/LAR (0F 02/03) — stub
         0x0F02, 0x0F03 => {
@@ -1291,13 +1387,12 @@ inline fn execAlu(cpu: *Cpu, insn: *const Instruction, group: u3, b: u32) void {
     if (group != 7) writeOperand(cpu, insn, 0, result);
 }
 
-/// INC and DEC, which record their own flag operation because they leave CF
-/// out of the result.
+/// INC and DEC, which leave CF alone.
 inline fn execIncDec(cpu: *Cpu, insn: *const Instruction, comptime op: FlagOp) void {
     const val = readOperand(cpu, insn, 0);
     const result = if (op == .inc) val +% 1 else val -% 1;
     writeOperand(cpu, insn, 0, result);
-    cpu.flags.update(op, insn.op_size, result, val, 1);
+    cpu.flags.updateIncDec(op, insn.op_size, result, val);
 }
 
 /// Signed multiply of the r/m operand by `factor` into the `reg` operand.
@@ -1332,24 +1427,25 @@ fn execBitTestOperand(cpu: *Cpu, insn: *const Instruction, op: u2, index: u32) v
 fn execDoubleShift(cpu: *Cpu, insn: *const Instruction, left: bool, count: u32) void {
     const size = insn.op_size;
     const width = size.bits();
-    // A 16-bit form counts in 0 to 15.
-    const n: u5 = @truncate(count & (width - 1));
+    // Counts of 17 to 31 are undefined for a 16-bit form and wrap to 1 to 15.
+    const masked: u5 = @truncate(count);
+    const n = if (size == .word and masked > 16) masked - 16 else masked;
     if (n == 0) return;
     const dst = readOperand(cpu, insn, 0);
     const src = readOperand(cpu, insn, 1);
+    // CF is the last bit to leave the destination.
     if (left) {
         const pair = (@as(u64, dst) << width) | src;
         const result: u32 = @as(u32, @truncate((pair << n) >> width)) & size.mask();
         writeOperand(cpu, insn, 0, result);
-        // The word form takes CF from the last bit to leave the destination,
-        // the dword form from the last bit to leave the source.
-        const cf = ((if (size == .word) dst else src) >> @intCast(width - n)) & 1 != 0;
-        cpu.flags.updateWithCF(.shl, size, result, dst, n, cf);
+        cpu.flags.updateWithCF(.shl, size, result, dst, n, dst >> @intCast(width - n) & 1 != 0);
     } else {
         const pair = (@as(u64, src) << width) | dst;
         const result: u32 = @as(u32, @truncate(pair >> n)) & size.mask();
         writeOperand(cpu, insn, 0, result);
-        cpu.flags.update(.shr, size, result, dst, n);
+        cpu.flags.updateWithCF(.shr, size, result, dst, n, dst >> (n - 1) & 1 != 0);
+        // A count of 1 sets OF when the bit shifted in changed the sign.
+        if (n == 1) cpu.flags.forceCarryOverflow(dst & 1 != 0, (dst ^ result) & size.signBit() != 0);
     }
 }
 
@@ -1392,7 +1488,7 @@ fn execGroup3(cpu: *Cpu, insn: *const Instruction) void {
         3 => { // NEG
             const result = 0 -% val;
             writeOperand(cpu, insn, 0, result);
-            cpu.flags.update(.neg, size, result, 0, val);
+            cpu.flags.update(.neg, size, result, val, 0);
         },
         4 => { // MUL
             const product = @as(u64, readAccumulator(cpu, size)) * val;
@@ -1418,9 +1514,10 @@ fn execGroup3(cpu: *Cpu, insn: *const Instruction) void {
             const unused: u6 = @intCast(64 - 2 * @as(u7, size.bits()));
             const dividend = @as(i64, @bitCast(readWideAccumulator(cpu, size) << unused)) >> unused;
             const divisor: i64 = signExtend(val, size);
-            const quot = if (divisor == 0) null else @divTrunc(dividend, divisor);
-            const low: u32 = @truncate(@as(u64, @bitCast(quot orelse 0)));
-            if (quot == null or quot.? != signExtend(low, size)) {
+            // Fails for a zero divisor and for INT64_MIN / -1.
+            const quot = std.math.divTrunc(i64, dividend, divisor) catch std.math.maxInt(i64);
+            const low: u32 = @truncate(@as(u64, @bitCast(quot)));
+            if (quot != signExtend(low, size)) {
                 cpu.halted = true;
                 return;
             }
@@ -1445,6 +1542,46 @@ fn writeWideAccumulator(cpu: *Cpu, size: OpSize, val: u64) void {
     writeRegSized(cpu, 2, @truncate(val >> size.bits()), size);
 }
 
+/// DAA and DAS: packs AL back to two decimal digits after an addition or a
+/// subtraction (`negate`) of packed values.
+fn execDecimalAdjust(cpu: *Cpu, negate: bool) void {
+    const al = cpu.getReg8(0);
+    const low = al & 0xF > 9 or cpu.flags.getAF();
+    const high = al > 0x99 or cpu.flags.getCF();
+    const adjust = (if (low) @as(u8, 0x06) else 0) + (if (high) @as(u8, 0x60) else 0);
+    const result = if (negate) al -% adjust else al +% adjust;
+    cpu.setReg8(0, result);
+    // The low digit's own carry counts even when the high one is in range.
+    const cf = high or (low and if (negate) al < 0x06 else al > 0xF9);
+    cpu.flags.update(.logic, .byte, result, 0, 0);
+    cpu.flags.assignFlags(flags_mod.FLAG_AF, low);
+    cpu.flags.assignFlags(flags_mod.FLAG_CF, cf);
+}
+
+/// AAA and AAS: leaves one decimal digit in AL and carries into AH after an
+/// addition or a subtraction (`negate`).
+fn execAsciiAdjust(cpu: *Cpu, negate: bool) void {
+    const ax = cpu.getReg16(0);
+    const carry = ax & 0xF > 9 or cpu.flags.getAF();
+    const adjusted = if (!carry) ax else if (negate) ax -% 0x106 else ax +% 0x106;
+    cpu.setReg16(0, adjusted & 0xFF0F);
+    cpu.flags.assignFlags(flags_mod.FLAG_AF | flags_mod.FLAG_CF, carry);
+}
+
+/// AAM splits AL into digits of `base` in AH and AL, AAD (`join`) puts them
+/// back together. AAM with a zero base raises #DE.
+fn execAsciiScale(cpu: *Cpu, join: bool, base: u8) void {
+    if (!join and base == 0) {
+        cpu.halted = true;
+        return;
+    }
+    const al = cpu.getReg8(0);
+    const result: u8 = if (join) al +% cpu.getReg8(4) *% base else al % base;
+    cpu.setReg8(4, if (join) 0 else al / base);
+    cpu.setReg8(0, result);
+    cpu.flags.update(.logic, .byte, result, 0, 0);
+}
+
 /// Executes Group 5 indirect control flow and arithmetic (FF).
 /// Handles INC, DEC, CALL, JMP, PUSH.
 fn execGroup5(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
@@ -1461,8 +1598,8 @@ fn execGroup5(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
         4 => { // JMP r/m32 (indirect)
             cpu.eip = readOperand(cpu, insn, 0);
         },
-        6 => { // PUSH r/m32
-            cpu.push32(readOperand(cpu, insn, 0));
+        6 => { // PUSH r/m32, r/m16
+            pushSized(cpu, insn.op_size, readOperand(cpu, insn, 0));
         },
         else => {
             // `eip` is the instruction address (cpu.eip already advanced past
@@ -1492,10 +1629,12 @@ fn execShift(cpu: *Cpu, insn: *const Instruction) void {
 
     const op: FlagOp, const result: u32 = switch (sub_op) {
         5 => .{ .shr, val >> count },
-        // Known bug: a byte or word operand moves to the top of the register
-        // but not back, so those forms keep the wrong bits.
-        // `signExtend(val, insn.op_size) >> count` is the correct shift.
-        7 => .{ .sar, @as(u32, @bitCast(@as(i32, @bitCast(val << @intCast(32 - insn.op_size.bits()))) >> count)) & insn.op_size.mask() },
+        7 => {
+            const wide = signExtend(val, insn.op_size);
+            const result: u32 = @as(u32, @bitCast(wide >> count));
+            writeOperand(cpu, insn, 0, result);
+            return cpu.flags.update(.sar, insn.op_size, result, @bitCast(wide), count);
+        },
         else => .{ .shl, val << count }, // /6 is the undocumented SAL alias of /4.
     };
     writeOperand(cpu, insn, 0, result);
@@ -1546,39 +1685,75 @@ fn execRotate(cpu: *Cpu, insn: *const Instruction, sub_op: u3, val: u32, count: 
 
     // CF is the last bit rotated out: bit width-n of the source for a left
     // rotate, bit n-1 for a right one. A count that is a whole number of
-    // rotations moves nothing and leaves CF alone.
-    const cf: bool = if (n == 0)
-        carry_in
-    else if (sub_op == 0 or sub_op == 2)
+    // rotations moves nothing: ROL and ROR still copy the bit that would have
+    // wrapped last, and the carry is back in place for RCL and RCR.
+    const cf: bool = if (n == 0) switch (sub_op) {
+        0 => src & 1 != 0,
+        1 => src & size.signBit() != 0,
+        else => carry_in,
+    } else if (sub_op == 0 or sub_op == 2)
         ((@as(u64, src) << n) >> width) & 1 != 0
     else
         ((@as(u64, src) >> (n - 1)) & 1) != 0;
     // OF is only architecturally defined for a count of one: the new MSB xor
-    // the carry the rotation took in (RCL) or the bit rotated out (ROL), and
-    // the original MSB for the right rotates.
+    // the bit rotated out for a left rotate, and xor the original MSB for a
+    // right one.
     const of: ?bool = if (n == 1) switch (sub_op) {
-        0 => ((result & size.signBit()) != 0) != cf,
-        2 => ((result & size.signBit()) != 0) != carry_in,
+        0, 2 => ((result & size.signBit()) != 0) != cf,
         else => ((result & size.signBit()) != 0) != ((src & size.signBit()) != 0),
     } else null;
 
-    cpu.flags.update(.logic, size, result, src, 0);
     cpu.flags.forceCarryOverflow(cf, of orelse prev_of);
 }
 
 /// Executes the string instructions (MOVS, CMPS, STOS, LODS, SCAS), one
 /// element or, under a repeat prefix, ECX of them.
 fn execString(cpu: *Cpu, insn: *const Instruction, size: OpSize) void {
+    if (insn.address16) return execString16(cpu, insn, size);
     const elem: u32 = size.bits() / 8;
     const delta: u32 = if (cpu.flags.getDF()) 0 -% elem else elem;
+    // MOVS, STOS and LODS repeat under either prefix.
+    const repeated = insn.rep or insn.repne;
+    // An override moves the source segment; only FS and GS have a base.
+    const base = if (insn.seg_override) |seg| cpu.resolveSegmentAddress(seg, 0) else 0;
+    cpu.esi +%= base;
+    defer cpu.esi -%= base;
     switch (insn.opcode) {
-        0xA4, 0xA5 => execMovs(cpu, insn.rep, size, delta),
-        0xAA, 0xAB => execStos(cpu, insn.rep, size, delta),
+        0xA4, 0xA5 => execMovs(cpu, repeated, size, delta),
+        0xAA, 0xAB => execStos(cpu, repeated, size, delta),
         0xAC, 0xAD => {
-            writeAccumulator(cpu, size, readMem(cpu, cpu.esi, size));
-            cpu.esi +%= delta;
+            const count = if (repeated) cpu.ecx else 1;
+            // Only the last element of a repeat stays in the accumulator.
+            cpu.esi +%= count *% delta;
+            if (repeated) cpu.ecx = 0;
+            if (count != 0) writeAccumulator(cpu, size, readMem(cpu, cpu.esi -% delta, size));
         },
         else => execCmpsScas(cpu, insn, size, delta),
+    }
+}
+
+/// `execString` under a 67 prefix, where SI, DI and CX serve and wrap on
+/// their own: one element at a time, with the upper halves put back after it.
+fn execString16(cpu: *Cpu, insn: *const Instruction, size: OpSize) void {
+    var single = insn.*;
+    single.address16 = false;
+    single.rep = false;
+    single.repne = false;
+    const repeated = insn.rep or insn.repne;
+    while (!repeated or cpu.getReg16(1) != 0) {
+        const upper = [2]u32{ cpu.esi & 0xFFFF0000, cpu.edi & 0xFFFF0000 };
+        cpu.esi &= 0xFFFF;
+        cpu.edi &= 0xFFFF;
+        execString(cpu, &single, size);
+        cpu.esi = upper[0] | (cpu.esi & 0xFFFF);
+        cpu.edi = upper[1] | (cpu.edi & 0xFFFF);
+        if (!repeated) return;
+        cpu.setReg16(1, cpu.getReg16(1) - 1);
+        const compares = switch (insn.opcode) {
+            0xA6, 0xA7, 0xAE, 0xAF => true,
+            else => false,
+        };
+        if (compares and cpu.flags.getZF() == insn.repne) return;
     }
 }
 
@@ -1626,7 +1801,7 @@ fn execMovs(cpu: *Cpu, repeated: bool, size: OpSize, delta: u32) void {
     // Bulk path for the common forward case: one copy replaces ECX
     // checked elements. Disjoint ranges use @memcpy and backward-shift
     // overlaps (edi <= esi) use @memmove; only true forward overlaps
-    // (esi < edi < esi + total) need the ascending byte loop to preserve
+    // (esi < edi < esi + total) need the ascending element loop to preserve
     // REP MOVS prefix-replication semantics.
     if (repeated and !cpu.flags.getDF()) {
         const total: u64 = @as(u64, cpu.ecx) * delta;
@@ -1642,7 +1817,11 @@ fn execMovs(cpu: *Cpu, repeated: bool, size: OpSize, delta: u32) void {
             } else if (edi64 <= esi64) {
                 @memmove(dst, src);
             } else {
-                for (dst, src) |*d, s| d.* = s;
+                // Whole elements: one that overlaps its own source is read
+                // before it is written.
+                const elem: usize = delta;
+                var off: usize = 0;
+                while (off < dst.len) : (off += elem) @memmove(dst[off..][0..elem], src[off..][0..elem]);
             }
             cpu.esi +%= @as(u32, @truncate(total));
             cpu.edi +%= @as(u32, @truncate(total));
@@ -1862,11 +2041,11 @@ test "execute: SHL alias /6 and SHLD carry" {
         try testing.expectEqual(@as(u32, 0x06), cpu.eax & 0xFF);
     }
 
-    // 0F A4 C8 02 = SHL EAX, ECX, 2. CF is bit 30 of the source.
+    // 0F A4 C8 02 = SHLD EAX, ECX, 2. CF is bit 30 of the destination.
     @memcpy(mem[0..5], &[_]u8{ 0x0F, 0xA4, 0xC8, 0x02, 0xF4 });
     {
         var cpu = makeCpu(&mem);
-        cpu.eax = 0x00000001;
+        cpu.eax = 0x40000001;
         cpu.ecx = 0x40000000;
         run(&cpu);
         try testing.expectEqual(@as(u32, 0x00000005), cpu.eax);
@@ -1874,10 +2053,10 @@ test "execute: SHL alias /6 and SHLD carry" {
     }
     {
         var cpu = makeCpu(&mem);
-        cpu.eax = 0x00000001;
-        cpu.ecx = 0x00000003; // bit 30 clear: CF comes out of the source
+        cpu.eax = 0x00000001; // bit 30 clear
+        cpu.ecx = 0x40000003;
         run(&cpu);
-        try testing.expectEqual(@as(u32, 0x00000004), cpu.eax);
+        try testing.expectEqual(@as(u32, 0x00000005), cpu.eax);
         try testing.expect(!cpu.flags.getCF());
     }
 }
@@ -2078,8 +2257,9 @@ test "execute: BT r/m16, imm8 masks the bit index to 16" {
     try testing.expectEqual(@as(u32, 0x0000FFFD), cpu.eax);
 }
 
-test "execute: SHLD word form counts in 0 to 15" {
-    // 66 0F A4 C8 14 = SHLD AX, CX, 20. A 16-bit form masks the count to 4.
+test "execute: SHLD word form wraps an undefined count" {
+    // 66 0F A4 C8 14 = SHLD AX, CX, 20. Counts past 16 are undefined for a
+    // 16-bit form; they act as the count less 16.
     var mem: [256]u8 = @splat(0);
     @memcpy(mem[0..6], &[_]u8{ 0x66, 0x0F, 0xA4, 0xC8, 0x14, 0xF4 });
     var cpu = makeCpu(&mem);
@@ -2418,4 +2598,484 @@ test "execute: REPNZ SCASB and REPZ CMPSB bulk paths match exact flags and point
         try testing.expect(!cpu.flags.getZF());
         try testing.expect(cpu.flags.getCF()); // 'X' < 'Y'
     }
+}
+
+const status_flags = flags_mod.FLAG_CF | flags_mod.FLAG_PF | flags_mod.FLAG_AF | flags_mod.FLAG_ZF |
+    flags_mod.FLAG_SF | flags_mod.FLAG_OF;
+
+/// One instruction with EAX, ECX and EDX before and after it, and the status
+/// flags in `mask`. The expected values are what an x86 CPU gave for the same
+/// bytes and inputs.
+const HardwareCase = struct {
+    code: []const u8,
+    eax: u32 = 0,
+    ecx: u32 = 0,
+    edx: u32 = 0,
+    ef: u32 = 0,
+    out: [3]u32,
+    ef_out: u32 = 0,
+    mask: u32 = 0,
+};
+
+fn expectHardware(cases: []const HardwareCase) !void {
+    for (cases) |case| {
+        errdefer std.debug.print("instruction {x}\n", .{case.code});
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..case.code.len], case.code);
+        mem[case.code.len] = 0xF4;
+        var cpu = makeCpu(&mem);
+        cpu.eax = case.eax;
+        cpu.ecx = case.ecx;
+        cpu.edx = case.edx;
+        cpu.flags.fromEflags(case.ef);
+        run(&cpu);
+        try testing.expectEqual(case.out, [3]u32{ cpu.eax, cpu.ecx, cpu.edx });
+        try testing.expectEqual(case.ef_out, cpu.flags.toEflags() & case.mask);
+    }
+}
+
+test "execute: INC and DEC leave CF as it was" {
+    try expectHardware(&.{
+        .{ .code = &.{0x40}, .eax = 1, .ef = 1, .out = .{ 2, 0, 0 }, .ef_out = 0x01, .mask = status_flags },
+        .{ .code = &.{0x40}, .eax = 0xFFFFFFFF, .out = .{ 0, 0, 0 }, .ef_out = 0x54, .mask = status_flags },
+        .{ .code = &.{0x48}, .eax = 1, .ef = 1, .out = .{ 0, 0, 0 }, .ef_out = 0x45, .mask = status_flags },
+        .{ .code = &.{ 0xFE, 0xC0 }, .eax = 0x7F, .ef = 1, .out = .{ 0x80, 0, 0 }, .ef_out = 0x891, .mask = status_flags },
+        .{ .code = &.{ 0x66, 0xFF, 0xC8 }, .eax = 0x8000, .ef = 1, .out = .{ 0x7FFF, 0, 0 }, .ef_out = 0x815, .mask = status_flags },
+        // A borrow left by SUB reaches the SBB past a DEC: the loop of a
+        // multi-word subtraction. SUB EAX, 1; DEC ECX; SBB EDX, 0.
+        .{ .code = &.{ 0x83, 0xE8, 0x01, 0x49, 0x83, 0xDA, 0x00 }, .ecx = 5, .edx = 9, .out = .{ 0xFFFFFFFF, 4, 8 } },
+    });
+}
+
+test "execute: byte and word shifts, SAR above all, shift within the operand" {
+    try expectHardware(&.{
+        // SAR AL, 1; SAR AL, 3; SAR AX, 1; SAR AX, CL
+        .{ .code = &.{ 0xD0, 0xF8 }, .eax = 0x81, .out = .{ 0xC0, 0, 0 }, .ef_out = 0x085, .mask = status_flags },
+        .{ .code = &.{ 0xC0, 0xF8, 3 }, .eax = 0x80, .out = .{ 0xF0, 0, 0 }, .ef_out = 0x84, .mask = 0xC5 },
+        .{ .code = &.{ 0x66, 0xD1, 0xF8 }, .eax = 0x12348002, .out = .{ 0x1234C001, 0, 0 }, .ef_out = 0x080, .mask = status_flags },
+        .{ .code = &.{ 0x66, 0xD3, 0xF8 }, .eax = 0x4000, .ecx = 4, .out = .{ 0x0400, 4, 0 }, .ef_out = 0x04, .mask = 0xC5 },
+        // A count past the width leaves the sign everywhere, CF included.
+        .{ .code = &.{ 0xC0, 0xF8, 9 }, .eax = 0x80, .out = .{ 0xFF, 0, 0 }, .ef_out = 0x85, .mask = 0xC5 },
+        .{ .code = &.{ 0x66, 0xC1, 0xF8, 20 }, .eax = 0x7FFF, .out = .{ 0, 0, 0 }, .ef_out = 0x44, .mask = 0xC5 },
+    });
+}
+
+test "execute: rotates change CF and OF alone" {
+    const kept = 0xD4; // SF, ZF, AF, PF
+    try expectHardware(&.{
+        .{ .code = &.{ 0xD1, 0xC0 }, .eax = 0x40000000, .ef = kept, .out = .{ 0x80000000, 0, 0 }, .ef_out = 0x800 | kept, .mask = status_flags },
+        .{ .code = &.{ 0xD1, 0xC8 }, .eax = 2, .ef = kept, .out = .{ 1, 0, 0 }, .ef_out = kept, .mask = status_flags },
+        // RCL takes OF from the carry it leaves, not the one it consumed.
+        .{ .code = &.{ 0xD1, 0xD0 }, .eax = 0x80000000, .ef = 1, .out = .{ 1, 0, 0 }, .ef_out = 0x801, .mask = status_flags },
+        .{ .code = &.{ 0xD1, 0xD0 }, .eax = 0x20, .ef = 1, .out = .{ 0x41, 0, 0 }, .ef_out = 0, .mask = status_flags },
+        // A whole turn still sets CF from the bit at the end.
+        .{ .code = &.{ 0xC0, 0xC0, 8 }, .eax = 0x01, .out = .{ 0x01, 0, 0 }, .ef_out = 1, .mask = 1 },
+        .{ .code = &.{ 0xC0, 0xC8, 8 }, .eax = 0x7F, .ef = 1, .out = .{ 0x7F, 0, 0 }, .ef_out = 0, .mask = 1 },
+    });
+}
+
+test "execute: SHLD and SHRD take CF from the destination and count to 16" {
+    try expectHardware(&.{
+        // SHLD EAX, ECX, 1; SHRD EAX, ECX, 1
+        .{ .code = &.{ 0x0F, 0xA4, 0xC8, 1 }, .eax = 0x80000000, .out = .{ 0, 0, 0 }, .ef_out = 0x845, .mask = 0x8C5 },
+        .{ .code = &.{ 0x0F, 0xAC, 0xC8, 1 }, .eax = 0x80000000, .ecx = 1, .out = .{ 0xC0000000, 1, 0 }, .ef_out = 0x084, .mask = 0x8C5 },
+        .{ .code = &.{ 0x0F, 0xAC, 0xC8, 1 }, .eax = 1, .ecx = 1, .out = .{ 0x80000000, 1, 0 }, .ef_out = 0x885, .mask = 0x8C5 },
+        // SHLD AX, CX, 16; SHRD AX, CX, 16
+        .{ .code = &.{ 0x66, 0x0F, 0xA4, 0xC8, 16 }, .eax = 0x1235, .ecx = 0xABCD, .out = .{ 0xABCD, 0xABCD, 0 }, .ef_out = 0x81, .mask = 0xC5 },
+        .{ .code = &.{ 0x66, 0x0F, 0xAC, 0xC8, 16 }, .eax = 0x8235, .ecx = 0x2BCD, .out = .{ 0x2BCD, 0x2BCD, 0 }, .ef_out = 0x01, .mask = 0xC5 },
+    });
+}
+
+test "execute: NEG overflows on the most negative value" {
+    try expectHardware(&.{
+        .{ .code = &.{ 0xF7, 0xD8 }, .eax = 0x80000000, .out = .{ 0x80000000, 0, 0 }, .ef_out = 0x885, .mask = status_flags },
+        .{ .code = &.{ 0xF6, 0xD8 }, .eax = 0x80, .out = .{ 0x80, 0, 0 }, .ef_out = 0x881, .mask = status_flags },
+        .{ .code = &.{ 0xF7, 0xD8 }, .eax = 5, .out = .{ 0xFFFFFFFB, 0, 0 }, .ef_out = 0x91, .mask = status_flags },
+    });
+}
+
+test "execute: IDIV raises #DE when the quotient does not fit, at every width" {
+    const cases = [_]struct { code: []const u8, eax: u32, ecx: u32, edx: u32 = 0 }{
+        .{ .code = &.{ 0xF7, 0xF9 }, .eax = 0, .edx = 0x80000000, .ecx = 0xFFFFFFFF }, // INT64_MIN / -1
+        .{ .code = &.{ 0x66, 0xF7, 0xF9 }, .eax = 0, .edx = 0x8000, .ecx = 0xFFFF }, // INT32_MIN / -1
+        .{ .code = &.{ 0x66, 0xF7, 0xF9 }, .eax = 0x8000, .edx = 0xFFFF, .ecx = 0xFFFF }, // INT16_MIN / -1
+        .{ .code = &.{ 0xF6, 0xF9 }, .eax = 0x8000, .ecx = 0xFF }, // INT16_MIN / -1
+        .{ .code = &.{ 0xF7, 0xF9 }, .eax = 1, .ecx = 0 },
+    };
+    for (cases) |case| {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..case.code.len], case.code);
+        // Reached only when IDIV does not stop: MOV AL, 0x55; HLT.
+        @memcpy(mem[case.code.len..][0..3], &[_]u8{ 0xB0, 0x55, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.eax = case.eax;
+        cpu.ecx = case.ecx;
+        cpu.edx = case.edx;
+        run(&cpu);
+        try testing.expect(cpu.halted);
+        try testing.expectEqual(case.eax, cpu.eax);
+        try testing.expectEqual(case.edx, cpu.edx);
+    }
+    // The word form divides DX:AX: -7 / 2 = -3 remainder -1.
+    try expectHardware(&.{
+        .{ .code = &.{ 0x66, 0xF7, 0xF9 }, .eax = 0x1234FFF9, .ecx = 2, .edx = 0x5678FFFF, .out = .{ 0x1234FFFD, 2, 0x5678FFFF } },
+    });
+}
+
+test "execute: decimal and ASCII adjusts" {
+    try expectHardware(&.{
+        .{ .code = &.{0x27}, .eax = 0xAE, .out = .{ 0x14, 0, 0 }, .ef_out = 0x15, .mask = 0xD5 }, // DAA
+        .{ .code = &.{0x27}, .eax = 0x35, .ef = 1, .out = .{ 0x95, 0, 0 }, .ef_out = 0x85, .mask = 0xD5 },
+        .{ .code = &.{0x2F}, .eax = 0xEE, .ef = 0x11, .out = .{ 0x88, 0, 0 }, .ef_out = 0x95, .mask = 0xD5 }, // DAS
+        .{ .code = &.{0x37}, .eax = 0x020C, .out = .{ 0x0302, 0, 0 }, .ef_out = 0x11, .mask = 0x11 }, // AAA
+        .{ .code = &.{0x3F}, .eax = 0x02FE, .ef = 0x10, .out = .{ 0x0108, 0, 0 }, .ef_out = 0x11, .mask = 0x11 }, // AAS
+        .{ .code = &.{ 0xD4, 0x0A }, .eax = 0x3F, .out = .{ 0x0603, 0, 0 }, .ef_out = 0x04, .mask = 0xC4 }, // AAM
+        .{ .code = &.{ 0xD5, 0x0A }, .eax = 0x0603, .out = .{ 0x003F, 0, 0 }, .ef_out = 0x04, .mask = 0xC4 }, // AAD
+    });
+}
+
+test "execute: memory XADD addresses with the register before it is loaded" {
+    // 0F C1 48 40 = XADD [EAX+0x40], ECX and 0F C1 00 = XADD [EAX], EAX
+    var mem: [256]u8 = @splat(0);
+    @memcpy(mem[0..5], &[_]u8{ 0x0F, 0xC1, 0x40, 0x40, 0xF4 });
+    mem[0x50] = 5;
+    var cpu = makeCpu(&mem);
+    cpu.eax = 0x10;
+    run(&cpu);
+    try testing.expectEqual(@as(u32, 5), cpu.eax);
+    try testing.expectEqual(@as(u32, 0x15), cpu.memory.read32(0x50));
+}
+
+test "execute: 66-prefixed PUSH imm8, PUSH m16, PUSHA, POPA and LEAVE move words" {
+    // PUSH -2; PUSHA; POPA; PUSH word [0x40]; LEAVE
+    var mem: [256]u8 = @splat(0);
+    const code = [_]u8{ 0x66, 0x6A, 0xFE, 0x66, 0x60, 0x66, 0x61, 0x66, 0xFF, 0x35, 0x40, 0, 0, 0, 0xF4 };
+    @memcpy(mem[0..code.len], &code);
+    mem[0x40] = 0x34;
+    mem[0x41] = 0x12;
+    var cpu = makeCpu(&mem);
+    cpu.gprs().* = .{ 0xAAAA0001, 0xBBBB0002, 0xCCCC0003, 0xDDDD0004, 0xF0, 0xEEEE0006, 0x11110007, 0x22220008 };
+    run(&cpu);
+    try testing.expectEqual([8]u32{ 0xAAAA0001, 0xBBBB0002, 0xCCCC0003, 0xDDDD0004, 0xEC, 0xEEEE0006, 0x11110007, 0x22220008 }, cpu.gprs().*);
+    try testing.expectEqual(@as(u32, 0xFFFE1234), cpu.memory.read32(0xEC));
+
+    @memcpy(mem[0..3], &[_]u8{ 0x66, 0xC9, 0xF4 });
+    cpu = makeCpu(&mem);
+    cpu.ebp = 0xEC;
+    run(&cpu);
+    try testing.expectEqual(@as(u32, 0x1234), cpu.ebp);
+    try testing.expectEqual(@as(u32, 0xEE), cpu.esp);
+}
+
+test "execute: ENTER with a nesting level copies the enclosing frame pointers" {
+    // ENTER 8, 2
+    var mem: [256]u8 = @splat(0);
+    @memcpy(mem[0..5], &[_]u8{ 0xC8, 8, 0, 2, 0xF4 });
+    var cpu = makeCpu(&mem);
+    cpu.esp = 0xF0;
+    cpu.ebp = 0x80;
+    cpu.memory.write32(0x7C, 0x1234);
+    run(&cpu);
+    try testing.expectEqual(@as(u32, 0xEC), cpu.ebp);
+    try testing.expectEqual(@as(u32, 0xEC - 8 - 8), cpu.esp);
+    try testing.expectEqual(@as(u32, 0x80), cpu.memory.read32(0xEC));
+    try testing.expectEqual(@as(u32, 0x1234), cpu.memory.read32(0xE8));
+    try testing.expectEqual(@as(u32, 0xEC), cpu.memory.read32(0xE4));
+}
+
+test "execute: CMPXCHG8B exchanges on a match and loads otherwise" {
+    // 0F C7 0D 40 00 00 00 = CMPXCHG8B [0x40]
+    var mem: [256]u8 = @splat(0);
+    @memcpy(mem[0..8], &[_]u8{ 0x0F, 0xC7, 0x0D, 0x40, 0, 0, 0, 0xF4 });
+    var cpu = makeCpu(&mem);
+    cpu.memory.write32(0x40, 1);
+    cpu.memory.write32(0x44, 2);
+    cpu.ebx = 3;
+    cpu.ecx = 4;
+    run(&cpu);
+    try testing.expect(!cpu.flags.getZF());
+    try testing.expectEqual([2]u32{ 1, 2 }, [2]u32{ cpu.eax, cpu.edx });
+    cpu.halted = false;
+    cpu.eip = 0;
+    run(&cpu);
+    try testing.expect(cpu.flags.getZF());
+    try testing.expectEqual(@as(u32, 3), cpu.memory.read32(0x40));
+    try testing.expectEqual(@as(u32, 4), cpu.memory.read32(0x44));
+}
+
+test "execute: MOVS, STOS and LODS repeat under either prefix" {
+    var mem: [256]u8 = @splat(0);
+    for ([_]u8{ 0xF2, 0xF3 }) |prefix| {
+        // MOVSD, STOSB and LODSW, each with ECX = 3
+        for ([_][3]u8{ .{ prefix, 0xA5, 0xF4 }, .{ prefix, 0xAA, 0xF4 } }) |code| {
+            @memset(mem[0x60..0x80], 0);
+            @memcpy(mem[0..3], &code);
+            for (mem[0x40..0x4C], 1..) |*b, i| b.* = @intCast(i);
+            var cpu = makeCpu(&mem);
+            cpu.eax = 0x77;
+            cpu.esi = 0x40;
+            cpu.edi = 0x60;
+            cpu.ecx = 3;
+            run(&cpu);
+            try testing.expectEqual(@as(u32, 0), cpu.ecx);
+            if (code[1] == 0xA5) {
+                try testing.expectEqualSlices(u8, mem[0x40..0x4C], mem[0x60..0x6C]);
+            } else {
+                try testing.expectEqualSlices(u8, &.{ 0x77, 0x77, 0x77, 0 }, mem[0x60..0x64]);
+            }
+        }
+        @memcpy(mem[0..4], &[_]u8{ prefix, 0x66, 0xAD, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.esi = 0x40;
+        cpu.ecx = 3;
+        run(&cpu);
+        try testing.expectEqual([3]u32{ 0x0605, 0, 0x46 }, [3]u32{ cpu.eax, cpu.ecx, cpu.esi });
+    }
+}
+
+test "execute: REP MOVSD over an overlap shorter than an element" {
+    // The first dword is read whole before EDI = ESI + 2 is written.
+    var mem: [256]u8 = @splat(0);
+    @memcpy(mem[0..3], &[_]u8{ 0xF3, 0xA5, 0xF4 });
+    for (mem[0x40..0x4A], 1..) |*b, i| b.* = @intCast(i);
+    var cpu = makeCpu(&mem);
+    cpu.esi = 0x40;
+    cpu.edi = 0x42;
+    cpu.ecx = 2;
+    run(&cpu);
+    try testing.expectEqualSlices(u8, &.{ 1, 2, 1, 2, 3, 4, 3, 4, 7, 8 }, mem[0x40..0x4A]);
+}
+
+test "execute: a segment override reaches the source of string ops and XLAT" {
+    // LODS DWORD PTR FS:[ESI]; XLAT FS:[EBX+AL]
+    var mem: [256]u8 = @splat(0);
+    @memcpy(mem[0..5], &[_]u8{ 0x64, 0xAD, 0x64, 0xD7, 0xF4 });
+    mem[0x80] = 3;
+    mem[0x83] = 0x99;
+    var cpu = makeCpu(&mem);
+    cpu.fs_base = 0x80;
+    run(&cpu);
+    try testing.expectEqual(@as(u32, 0x99000099), cpu.eax);
+    try testing.expectEqual(@as(u32, 4), cpu.esi);
+}
+
+/// Runs `code` with `stack` in ST(0) up and checks ST(0) up afterwards. TOP
+/// must have moved by the difference in depth.
+fn expectX87(code: []const u8, stack: []const f64, out: []const f64, conditions: u16) !Cpu {
+    errdefer std.debug.print("instruction {x}\n", .{code});
+    const S = struct {
+        var mem: [256]u8 = undefined;
+    };
+    @memset(&S.mem, 0);
+    @memcpy(S.mem[0..code.len], code);
+    S.mem[code.len] = 0xF4;
+    var cpu = makeCpu(&S.mem);
+    for (0..stack.len) |i| cpu.fpu.push(stack[stack.len - 1 - i]);
+    run(&cpu);
+    for (out, 0..) |want, i| {
+        const got = cpu.fpu.st(@intCast(i));
+        // Transcendentals are good to the last few bits of an f64.
+        if (!(std.math.isNan(want) and std.math.isNan(got)))
+            try testing.expectApproxEqRel(want, got, 0x1p-50);
+    }
+    try testing.expectEqual(0 -% @as(u3, @truncate(out.len)), cpu.fpu.top);
+    try testing.expectEqual(conditions, cpu.fpu.status_word & 0x4700);
+    return cpu;
+}
+
+test "x87: FSUB ST(i), ST(0) and FDIV ST(i), ST(0) keep their operand order" {
+    _ = try expectX87(&.{ 0xDC, 0xE1 }, &.{ 2, 10 }, &.{ 2, -8 }, 0); // FSUBR ST(1), ST(0)
+    _ = try expectX87(&.{ 0xDC, 0xE9 }, &.{ 2, 10 }, &.{ 2, 8 }, 0); // FSUB ST(1), ST(0)
+    _ = try expectX87(&.{ 0xDC, 0xF1 }, &.{ 2, 10 }, &.{ 2, 0.2 }, 0); // FDIVR ST(1), ST(0)
+    _ = try expectX87(&.{ 0xDC, 0xF9 }, &.{ 2, 10 }, &.{ 2, 5 }, 0); // FDIV ST(1), ST(0)
+}
+
+test "x87: every comparison form" {
+    const nan = std.math.nan(f64);
+    _ = try expectX87(&.{ 0xD9, 0xE4 }, &.{-1}, &.{-1}, 0x0100); // FTST
+    _ = try expectX87(&.{ 0xDD, 0xE1 }, &.{ 1, 1 }, &.{ 1, 1 }, 0x4000); // FUCOM
+    _ = try expectX87(&.{ 0xDD, 0xE9 }, &.{ 1, nan }, &.{nan}, 0x4500); // FUCOMP
+    _ = try expectX87(&.{ 0xDE, 0xD9 }, &.{ 1, 2, 3 }, &.{3}, 0x0100); // FCOMPP
+    _ = try expectX87(&.{ 0xDA, 0xE9 }, &.{ 2, 1, 3 }, &.{3}, 0); // FUCOMPP
+    // FICOM word [0]: the instruction's own bytes DE 15 as an i16
+    _ = try expectX87(&.{ 0xDE, 0x15, 0, 0, 0, 0 }, &.{0x15DE}, &.{0x15DE}, 0x4000);
+    _ = try expectX87(&.{ 0xDE, 0x1D, 0, 0, 0, 0 }, &.{ 0, 7 }, &.{7}, 0x0100); // FICOMP
+    // FCOMI, FUCOMIP: EFLAGS as COMISS sets them
+    const flags = flags_mod.FLAG_CF | flags_mod.FLAG_PF | flags_mod.FLAG_ZF;
+    var cpu = try expectX87(&.{ 0xDB, 0xF1 }, &.{ 1, 2 }, &.{ 1, 2 }, 0);
+    try testing.expectEqual(flags_mod.FLAG_CF, cpu.flags.toEflags() & flags);
+    cpu = try expectX87(&.{ 0xDF, 0xE9 }, &.{ 1, nan }, &.{nan}, 0);
+    try testing.expectEqual(flags, cpu.flags.toEflags() & flags);
+}
+
+test "x87: FCMOVcc follows EFLAGS" {
+    // STC; FCMOVB ST(0), ST(1) then FCMOVNB
+    _ = try expectX87(&.{ 0xF9, 0xDA, 0xC1 }, &.{ 1, 2 }, &.{ 2, 2 }, 0);
+    _ = try expectX87(&.{ 0xF9, 0xDB, 0xC1 }, &.{ 1, 2 }, &.{ 1, 2 }, 0);
+    // XOR EAX, EAX leaves ZF and PF: FCMOVE, FCMOVU and FCMOVNU
+    _ = try expectX87(&.{ 0x31, 0xC0, 0xDA, 0xC9 }, &.{ 1, 2 }, &.{ 2, 2 }, 0);
+    _ = try expectX87(&.{ 0x31, 0xC0, 0xDA, 0xD9 }, &.{ 1, 2 }, &.{ 2, 2 }, 0);
+    _ = try expectX87(&.{ 0x31, 0xC0, 0xDB, 0xD9 }, &.{ 1, 2 }, &.{ 1, 2 }, 0);
+}
+
+test "x87: FXAM classifies ST(0)" {
+    const inf = std.math.inf(f64);
+    _ = try expectX87(&.{ 0xD9, 0xE5 }, &.{1.5}, &.{1.5}, 0x0400);
+    _ = try expectX87(&.{ 0xD9, 0xE5 }, &.{-0.0}, &.{-0.0}, 0x4200);
+    _ = try expectX87(&.{ 0xD9, 0xE5 }, &.{-inf}, &.{-inf}, 0x0700);
+    _ = try expectX87(&.{ 0xD9, 0xE5 }, &.{std.math.nan(f64)}, &.{std.math.nan(f64)}, 0x0100);
+    _ = try expectX87(&.{ 0xD9, 0xE5 }, &.{}, &.{}, 0x4100);
+}
+
+test "x87: constants, roots, remainders and transcendentals" {
+    for (fpu.constants, 0..) |want, i| _ = try expectX87(&.{ 0xD9, 0xE8 + @as(u8, @intCast(i)) }, &.{}, &.{want}, 0);
+    _ = try expectX87(&.{ 0xD9, 0xFA }, &.{ 9, 5 }, &.{ 3, 5 }, 0); // FSQRT
+    _ = try expectX87(&.{ 0xD9, 0xFC }, &.{ 2.5, 5 }, &.{ 2, 5 }, 0); // FRNDINT
+    _ = try expectX87(&.{ 0xD9, 0xF8 }, &.{ -7, 2 }, &.{ -1, 2 }, 0x4200); // FPREM: quotient 3
+    _ = try expectX87(&.{ 0xD9, 0xF5 }, &.{ -7, 2 }, &.{ 1, 2 }, 0x0100); // FPREM1: quotient 4
+    _ = try expectX87(&.{ 0xD9, 0xFD }, &.{ 1.5, 3.9 }, &.{ 12, 3.9 }, 0); // FSCALE
+    _ = try expectX87(&.{ 0xD9, 0xF4 }, &.{12}, &.{ 1.5, 3 }, 0); // FXTRACT
+    _ = try expectX87(&.{ 0xD9, 0xF0 }, &.{0.5}, &.{std.math.sqrt2 - 1.0}, 0); // F2XM1
+    _ = try expectX87(&.{ 0xD9, 0xF1 }, &.{ 8, 2 }, &.{6}, 0); // FYL2X
+    _ = try expectX87(&.{ 0xD9, 0xF9 }, &.{ 0.25, 3 }, &.{3.0 * @log2(1.25)}, 0); // FYL2XP1
+    _ = try expectX87(&.{ 0xD9, 0xF3 }, &.{ -1, 1 }, &.{0.75 * std.math.pi}, 0); // FPATAN
+    _ = try expectX87(&.{ 0xD9, 0xF2 }, &.{0.5}, &.{ 1, @tan(0.5) }, 0); // FPTAN
+    _ = try expectX87(&.{ 0xD9, 0xFB }, &.{0.5}, &.{ @cos(0.5), @sin(0.5) }, 0); // FSINCOS
+    _ = try expectX87(&.{ 0xD9, 0xFE }, &.{0x1p64}, &.{0x1p64}, 0x0400); // FSIN out of range
+}
+
+test "x87: FILD and FISTP carry a qword that no f64 holds" {
+    // FILD qword [0x40]; FILD qword [0x48]; FISTP [0x58]; FISTP [0x50]
+    var mem: [256]u8 = @splat(0);
+    const code = [_]u8{ 0xDF, 0x2D, 0x40, 0, 0, 0, 0xDF, 0x2D, 0x48, 0, 0, 0, 0xDF, 0x3D, 0x58, 0, 0, 0, 0xDF, 0x3D, 0x50, 0, 0, 0, 0xF4 };
+    @memcpy(mem[0..code.len], &code);
+    for (mem[0x40..0x50], 0x31..) |*b, i| b.* = @intCast(i);
+    var cpu = makeCpu(&mem);
+    run(&cpu);
+    try testing.expectEqualSlices(u8, mem[0x40..0x50], mem[0x50..0x60]);
+
+    // Arithmetic on the value drops the saved integer: FILD; FCHS; FISTP.
+    @memcpy(mem[0..15], &[_]u8{ 0xDF, 0x2D, 0x40, 0, 0, 0, 0xD9, 0xE0, 0xDF, 0x3D, 0x50, 0, 0, 0, 0xF4 });
+    @memset(mem[0x40..0x48], 0);
+    mem[0x40] = 5;
+    cpu = makeCpu(&mem);
+    run(&cpu);
+    try testing.expectEqual(@as(u64, 0) -% 5, cpu.memory.load(u64, 0x50));
+}
+
+test "x87: FNSAVE and FRSTOR round trip, FBSTP and FBLD pack decimals" {
+    var mem: [512]u8 = @splat(0);
+    // FNSAVE [0x80]; FRSTOR [0x80]
+    @memcpy(mem[0..13], &[_]u8{ 0xDD, 0x35, 0x80, 0, 0, 0, 0xDD, 0x25, 0x80, 0, 0, 0, 0xF4 });
+    var cpu = makeCpu(&mem);
+    cpu.fpu.control_word = 0x0C7F;
+    cpu.fpu.push(-1.5);
+    cpu.fpu.push(42);
+    run(&cpu);
+    try testing.expectEqual(@as(u16, 0x0C7F), cpu.fpu.control_word);
+    try testing.expectEqual(@as(u3, 6), cpu.fpu.top);
+    try testing.expectEqual(@as(u16, 0x0FFF), cpu.fpu.tag_word);
+    try testing.expectEqual(@as(f64, 42), cpu.fpu.st(0));
+    try testing.expectEqual(@as(f64, -1.5), cpu.fpu.st(1));
+
+    // FBSTP [0x40]; FBLD [0x40]
+    @memcpy(mem[0..13], &[_]u8{ 0xDF, 0x35, 0x40, 0, 0, 0, 0xDF, 0x25, 0x40, 0, 0, 0, 0xF4 });
+    cpu = makeCpu(&mem);
+    cpu.fpu.push(-1234567);
+    run(&cpu);
+    try testing.expectEqualSlices(u8, &.{ 0x67, 0x45, 0x23, 0x01, 0, 0, 0, 0, 0, 0x80 }, mem[0x40..0x4A]);
+    try testing.expectEqual(@as(f64, -1234567), cpu.fpu.st(0));
+}
+
+test "x87: rounding control governs arithmetic and FST m32" {
+    // FLDCW [0x40]; FDIVP ST(1), ST(0); FST dword [0x44]
+    var mem: [256]u8 = @splat(0);
+    @memcpy(mem[0..15], &[_]u8{ 0xD9, 0x2D, 0x40, 0, 0, 0, 0xDE, 0xF9, 0xD9, 0x15, 0x44, 0, 0, 0, 0xF4 });
+    const third: u64 = @bitCast(@as(f64, 1.0 / 3.0)); // nearest is below 1/3
+    for ([_]struct { u16, u64, u32 }{
+        .{ 0x027F, third, 0x3EAAAAAB },
+        .{ 0x067F, third, 0x3EAAAAAA }, // down
+        .{ 0x0A7F, third + 1, 0x3EAAAAAB }, // up
+        .{ 0x0E7F, third, 0x3EAAAAAA }, // toward zero
+    }) |case| {
+        var cpu = makeCpu(&mem);
+        cpu.memory.write16(0x40, case[0]);
+        cpu.fpu.push(1);
+        cpu.fpu.push(3);
+        run(&cpu);
+        try testing.expectEqual(case[1], @as(u64, @bitCast(cpu.fpu.st(0))));
+        try testing.expectEqual(case[2], cpu.memory.read32(0x44));
+    }
+}
+
+test "execute: a 67 prefix addresses with 16-bit registers and offsets" {
+    const cases = [_]struct { []const u8, u32 }{
+        .{ &.{ 0x67, 0x8D, 0x00 }, 0x0101 }, // LEA EAX, [BX+SI], wrapping at 16 bits
+        .{ &.{ 0x67, 0x8D, 0x01 }, 0x0201 }, // [BX+DI]
+        .{ &.{ 0x67, 0x8D, 0x02 }, 0x0200 }, // [BP+SI]
+        .{ &.{ 0x67, 0x8D, 0x03 }, 0x0300 }, // [BP+DI]
+        .{ &.{ 0x67, 0x8D, 0x04 }, 0x0102 }, // [SI]
+        .{ &.{ 0x67, 0x8D, 0x45, 0xFF }, 0x0201 }, // [DI-1]
+        .{ &.{ 0x67, 0x8D, 0x06, 0x34, 0x92 }, 0x9234 }, // [disp16]
+        .{ &.{ 0x67, 0x8D, 0x46, 0x02 }, 0x0100 }, // [BP+2]
+        .{ &.{ 0x67, 0x8D, 0x87, 0x03, 0x00 }, 0x0002 }, // [BX+disp16]
+        .{ &.{ 0x67, 0xA0, 0x40, 0x00 }, 0xABCD00C3 }, // MOV AL, [0x40]
+        .{ &.{ 0x67, 0xD7 }, 0xABCD0077 }, // XLAT [BX+AL] reads 0x00FF
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("instruction {x}\n", .{case[0]});
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..case[0].len], case[0]);
+        mem[case[0].len] = 0xF4;
+        mem[0x40] = 0xC3;
+        mem[0xFF] = 0x77;
+        var cpu = makeCpu(&mem);
+        cpu.eax = 0xABCD0000;
+        cpu.ebx = 0x1111FFFF;
+        cpu.ebp = 0x222200FE;
+        cpu.esi = 0x33330102;
+        cpu.edi = 0x44440202;
+        if (case[0][1] == 0xD7) cpu.ebx = 0x111100FF;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, @intCast(case[0].len + 1)), cpu.eip);
+        try testing.expectEqual(case[1], cpu.eax);
+    }
+}
+
+test "execute: a 67 prefix counts LOOP, JCXZ and string ops in CX" {
+    var mem: [256]u8 = @splat(0);
+    // JCXZ +1; HLT
+    @memcpy(mem[0..5], &[_]u8{ 0x67, 0xE3, 0x01, 0xF4, 0xF4 });
+    var cpu = makeCpu(&mem);
+    cpu.ecx = 0x10000;
+    run(&cpu);
+    try testing.expectEqual(@as(u32, 5), cpu.eip);
+    // LOOP +1 falls through as CX reaches 0
+    mem[1] = 0xE2;
+    cpu = makeCpu(&mem);
+    cpu.ecx = 0x10001;
+    run(&cpu);
+    try testing.expectEqual(@as(u32, 4), cpu.eip);
+    try testing.expectEqual(@as(u32, 0x10000), cpu.ecx);
+
+    // REP MOVSW with CX = 2
+    @memcpy(mem[0..5], &[_]u8{ 0xF3, 0x67, 0x66, 0xA5, 0xF4 });
+    for (mem[0x40..0x48], 1..) |*b, i| b.* = @intCast(i);
+    cpu = makeCpu(&mem);
+    cpu.esi = 0x00110040;
+    cpu.edi = 0x00220060;
+    cpu.ecx = 0x00330002;
+    run(&cpu);
+    try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4, 0, 0 }, mem[0x60..0x66]);
+    try testing.expectEqual([3]u32{ 0x00110044, 0x00220064, 0x00330000 }, [3]u32{ cpu.esi, cpu.edi, cpu.ecx });
+
+    // REPNE SCASB stops past the match with CX counted down
+    @memcpy(mem[0..4], &[_]u8{ 0xF2, 0x67, 0xAE, 0xF4 });
+    cpu = makeCpu(&mem);
+    cpu.eax = 3;
+    cpu.edi = 0x00220040;
+    cpu.ecx = 0x00330008;
+    run(&cpu);
+    try testing.expect(cpu.flags.getZF());
+    try testing.expectEqual([2]u32{ 0x00220043, 0x00330005 }, [2]u32{ cpu.edi, cpu.ecx });
 }

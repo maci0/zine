@@ -24,6 +24,12 @@ pub const FpuState = struct {
     /// FPU tag word.  All entries initially empty (0xFFFF).
     tag_word: u16 = 0xFFFF,
 
+    /// FILD m64 operands, by physical register, for those whose bit in
+    /// `exact` is set. An f64 cannot hold every i64, and guests copy memory
+    /// with FILD/FISTP pairs.
+    ints: [8]i64 = @splat(0),
+    exact: u8 = 0,
+
     /// Reset FPU to initial state (FNINIT).
     pub fn init(self: *FpuState) void {
         self.top = 0;
@@ -31,18 +37,31 @@ pub const FpuState = struct {
         self.control_word = 0x037F;
         self.tag_word = 0xFFFF;
         self.stack = @splat(0);
+        self.exact = 0;
     }
 
     /// Push a value onto the FPU stack.
     pub fn push(self: *FpuState, val: f64) void {
         self.top -%= 1;
-        self.stack[self.top] = val;
+        self.setSt(0, val);
+    }
+
+    /// Push an integer that `topInt` can give back exactly.
+    pub fn pushInt(self: *FpuState, val: i64) void {
+        self.push(@floatFromInt(val));
+        self.ints[self.top] = val;
+        self.exact |= @as(u8, 1) << self.top;
+    }
+
+    /// ST(0) as FILD loaded it; null once it holds anything else.
+    pub fn topInt(self: *const FpuState) ?i64 {
+        return if (self.exact >> self.top & 1 != 0) self.ints[self.top] else null;
     }
 
     /// Pop the top of the FPU stack.
     pub fn pop(self: *FpuState) f64 {
         const val = self.stack[self.top];
-        self.stack[self.top] = 0;
+        self.free(0);
         self.top +%= 1;
         return val;
     }
@@ -52,7 +71,127 @@ pub const FpuState = struct {
     }
 
     pub fn setSt(self: *FpuState, i: u3, val: f64) void {
-        self.stack[self.top +% i] = val;
+        self.set(self.top +% i, val, 0b00);
+    }
+
+    /// Marks ST(i) empty (FFREE).
+    pub fn free(self: *FpuState, i: u3) void {
+        self.set(self.top +% i, 0, 0b11);
+    }
+
+    inline fn set(self: *FpuState, slot: u3, val: f64, tag: u16) void {
+        self.stack[slot] = val;
+        self.exact &= ~(@as(u8, 1) << slot);
+        const shift = @as(u4, slot) * 2;
+        self.tag_word = (self.tag_word & ~(@as(u16, 0b11) << shift)) | tag << shift;
+    }
+
+    /// The tag word as FNSTENV writes it: registers in use are told apart as
+    /// valid (0), zero (1) and special (2).
+    pub fn fullTagWord(self: *const FpuState) u16 {
+        var tags = self.tag_word;
+        for (self.stack, 0..) |val, slot| {
+            const shift: u4 = @intCast(slot * 2);
+            if (tags >> shift & 0b11 == 0b11) continue;
+            const kind: u16 = if (val == 0) 1 else if (std.math.isNormal(val)) 0 else 2;
+            tags = (tags & ~(@as(u16, 0b11) << shift)) | kind << shift;
+        }
+        return tags;
+    }
+
+    /// Replaces the condition codes C3, C2, C1 and C0 (status bits 14, 10, 9
+    /// and 8).
+    fn setConditions(self: *FpuState, c3: bool, c2: bool, c1: bool, c0: bool) void {
+        self.status_word = (self.status_word & 0xB8FF) | @as(u16, @intFromBool(c3)) << 14 |
+            @as(u16, @intFromBool(c2)) << 10 | @as(u16, @intFromBool(c1)) << 9 | @as(u16, @intFromBool(c0)) << 8;
+    }
+
+    /// FXAM: classifies ST(0), with its sign in C1.
+    pub fn examine(self: *FpuState) void {
+        const val = self.st(0);
+        const empty = self.tag_word >> (@as(u4, self.top) * 2) & 0b11 == 0b11;
+        const subnormal = val != 0 and @abs(val) < std.math.floatMin(f64);
+        self.setConditions(
+            empty or val == 0 or subnormal,
+            !empty and val == val and val != 0,
+            std.math.signbit(val),
+            empty or !std.math.isFinite(val),
+        );
+    }
+
+    /// D9 F0 to D9 FF: F2XM1 to FINCSTP, then (`high`) FPREM to FCOS.
+    pub fn transcendental(self: *FpuState, high: bool, i: u3) void {
+        const x = self.st(0);
+        const y = self.st(1);
+        if (high) switch (i) {
+            0 => self.remainder(false), // FPREM
+            1 => self.replaceTwo(y * (std.math.log1p(x) / std.math.ln2)), // FYL2XP1
+            2 => self.setSt(0, sqrt(f64, self.rounding(), x)), // FSQRT
+            3 => if (self.trigInRange(x)) { // FSINCOS
+                self.setSt(0, @sin(x));
+                self.push(@cos(x));
+            },
+            4 => self.setSt(0, roundPerRc(self.rounding(), x)), // FRNDINT
+            5 => { // FSCALE: a power beyond +/-32767 saturates any f64
+                const power: i32 = @intFromFloat(std.math.clamp(@trunc(y), -32768, 32768));
+                self.setSt(0, if (y != y) y else if (x == 0) x else std.math.scalbn(x, power));
+            },
+            6 => if (self.trigInRange(x)) self.setSt(0, @sin(x)), // FSIN
+            7 => if (self.trigInRange(x)) self.setSt(0, @cos(x)), // FCOS
+        } else switch (i) {
+            0 => self.setSt(0, std.math.expm1(x * std.math.ln2)), // F2XM1
+            1 => self.replaceTwo(y * @log2(x)), // FYL2X
+            2 => if (self.trigInRange(x)) { // FPTAN
+                self.setSt(0, @tan(x));
+                self.push(1);
+            },
+            3 => self.replaceTwo(std.math.atan2(y, x)), // FPATAN
+            4 => { // FXTRACT
+                const finite = std.math.isFinite(x) and x != 0;
+                const exponent: f64 = if (finite) @floatFromInt(std.math.ilogb(x)) else if (x == 0) -std.math.inf(f64) else @abs(x);
+                self.setSt(0, exponent);
+                self.push(if (finite) std.math.scalbn(x, -std.math.ilogb(x)) else x);
+            },
+            5 => self.remainder(true), // FPREM1
+            6 => self.top -%= 1, // FDECSTP
+            7 => self.top +%= 1, // FINCSTP
+        }
+    }
+
+    /// Rounding-control field of the control word.
+    pub fn rounding(self: *const FpuState) u2 {
+        return @truncate(self.control_word >> 10);
+    }
+
+    /// Pops ST(0) and overwrites the ST(1) below it.
+    fn replaceTwo(self: *FpuState, val: f64) void {
+        _ = self.pop();
+        self.setSt(0, val);
+    }
+
+    /// The trigonometric operand range: outside it C2 is set and the stack is
+    /// left alone.
+    fn trigInRange(self: *FpuState, x: f64) bool {
+        const out = @abs(x) >= 0x1p63 and !std.math.isInf(x);
+        self.setConditions(false, out, false, false);
+        return !out;
+    }
+
+    /// FPREM, whose quotient truncates, and FPREM1 (`nearest`), whose
+    /// quotient rounds to nearest even. The reduction is always complete
+    /// (C2 clear); C0, C3 and C1 are quotient bits 2, 1 and 0.
+    fn remainder(self: *FpuState, nearest: bool) void {
+        const a = @abs(self.st(0));
+        const b = @abs(self.st(1));
+        var rem = @rem(a, b);
+        // The quotient modulo 8; the division is exact but for rounding.
+        var quotient: u8 = if (rem != rem or std.math.isInf(b)) 0 else @intFromFloat(@round((@rem(a, 8 * b) - rem) / b));
+        if (nearest and (rem > b - rem or rem == b - rem and quotient & 1 != 0)) {
+            rem -= b;
+            quotient += 1;
+        }
+        self.setSt(0, if (std.math.signbit(self.st(0))) -rem else rem);
+        self.setConditions(quotient & 2 != 0, false, quotient & 1 != 0, quotient & 4 != 0);
     }
 
     /// Get the status word with TOP field embedded.
@@ -60,6 +199,9 @@ pub const FpuState = struct {
         return (self.status_word & 0xC7FF) | (@as(u16, self.top) << 11);
     }
 };
+
+/// FLD1, FLDL2T, FLDL2E, FLDPI, FLDLG2, FLDLN2 and FLDZ (D9 E8 to D9 EE).
+pub const constants = [_]f64{ 1, 3.321928094887362347870319429489390176, std.math.log2e, std.math.pi, 0.301029995663981195213738894724493027, std.math.ln2, 0 };
 
 /// Round to integer per an x87/SSE rounding-control field: 00 nearest-even
 /// (the default), 01 down, 10 up, 11 toward zero.
@@ -110,7 +252,8 @@ pub fn decodeExtended(lo: u32, hi: u32, se: u16) f64 {
     if (mant == 0) return if ((se & 0x8000) != 0) -@as(f64, 0.0) else 0.0;
     const exp_field: i32 = se & 0x7FFF;
     if (exp_field == 0x7FFF) {
-        if ((mant & 0x7FFF_FFFF_FFFF_FFFF) != 0) return std.math.nan(f64);
+        // A NaN keeps its sign and the top of its payload, made quiet.
+        if ((mant & 0x7FFF_FFFF_FFFF_FFFF) != 0) return @bitCast(@as(u64, se & 0x8000) << 48 | 0x7FF8 << 48 | (mant & 0x7FFF_FFFF_FFFF_FFFF) >> 11);
         return if ((se & 0x8000) != 0) -std.math.inf(f64) else std.math.inf(f64);
     }
     // mant / 2^63 in [1, 2) for normals, built from exact chunks so no
@@ -125,9 +268,10 @@ pub fn decodeExtended(lo: u32, hi: u32, se: u16) f64 {
 /// bits plus a zero exponent field, turning 1.0 into +0.0L on read-back.
 pub fn encodeExtended(val: f64, lo_out: *u32, hi_out: *u32, se_out: *u16) void {
     if (std.math.isNan(val)) {
-        lo_out.* = 0;
-        hi_out.* = 0xC000_0000;
-        se_out.* = 0x7FFF;
+        const payload = @as(u64, @bitCast(val)) << 11 | 0xC000 << 48;
+        lo_out.* = @truncate(payload);
+        hi_out.* = @truncate(payload >> 32);
+        se_out.* = if (std.math.signbit(val)) 0xFFFF else 0x7FFF;
         return;
     }
     if (std.math.isInf(val)) {
@@ -162,6 +306,76 @@ pub fn encodeExtended(val: f64, lo_out: *u32, hi_out: *u32, se_out: *u16) void {
     hi_out.* = @truncate(mant >> 32);
     const biased: u16 = @intCast(exp + 16383);
     se_out.* = if (std.math.signbit(val)) biased | 0x8000 else biased;
+}
+
+/// The host rounds to nearest. `redirect` turns such a result into the one
+/// rounding control `rc` asks for, given how the exact value compares to it.
+/// An overflow to infinity steps back to the largest finite value.
+fn redirect(comptime T: type, rc: u2, nearest: T, exact: std.math.Order) T {
+    const inf = std.math.inf(T);
+    const wanted: std.math.Order = switch (rc) {
+        0b00 => return nearest,
+        0b01 => .lt,
+        0b10 => .gt,
+        // Toward zero: down from a positive value, up from a negative one.
+        0b11 => if (std.math.signbit(nearest)) .gt else .lt,
+    };
+    if (exact != wanted) return nearest;
+    return std.math.nextAfter(T, nearest, if (wanted == .gt) inf else -inf);
+}
+
+/// Holds a product of two `T`s exactly.
+fn Wide(comptime T: type) type {
+    return if (T == f32) f64 else f128;
+}
+
+pub const ArithOp = enum { add, sub, mul, div };
+
+/// One arithmetic operation under rounding control `rc`.
+pub inline fn arith(comptime T: type, rc: u2, op: ArithOp, a: T, b: T) T {
+    const r = switch (op) {
+        .add => a + b,
+        .sub => a - b,
+        .mul => a * b,
+        .div => a / b,
+    };
+    return if (rc == 0) r else arithDirected(T, rc, op, a, b, r);
+}
+
+noinline fn arithDirected(comptime T: type, rc: u2, op: ArithOp, a: T, b: T, r: T) T {
+    if (!std.math.isFinite(a) or !std.math.isFinite(b)) return r;
+    const exact: std.math.Order = switch (op) {
+        .add, .sub => blk: {
+            const addend = if (op == .add) b else -b;
+            if (std.math.isInf(r)) break :blk std.math.order(0, r);
+            // An exact zero from operands of opposite sign is -0 only when
+            // rounding down.
+            if (r == 0 and rc == 0b01 and std.math.signbit(a) != std.math.signbit(addend)) return -0.0;
+            const taken = r - a;
+            break :blk std.math.order((a - (r - taken)) + (addend - taken), 0);
+        },
+        .mul => std.math.order(@as(Wide(T), a) * b, r),
+        .div => blk: {
+            if (b == 0) return r;
+            const order = std.math.order(a, @as(Wide(T), r) * b);
+            break :blk if (b < 0) order.invert() else order;
+        },
+    };
+    return redirect(T, rc, r, exact);
+}
+
+/// Square root under rounding control `rc`.
+pub fn sqrt(comptime T: type, rc: u2, x: T) T {
+    const r = @sqrt(x);
+    if (rc == 0 or !std.math.isFinite(r)) return r;
+    return redirect(T, rc, r, std.math.order(x, @as(Wide(T), r) * r));
+}
+
+/// Narrows to single precision under rounding control `rc`.
+pub fn toSingle(rc: u2, x: f64) f32 {
+    const r: f32 = @floatCast(x);
+    if (rc == 0 or !std.math.isFinite(x)) return r;
+    return redirect(f32, rc, r, std.math.order(x, r));
 }
 
 fn roundHalfEven(x: f64) f64 {

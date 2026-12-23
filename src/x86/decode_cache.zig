@@ -34,41 +34,6 @@ pub fn DecodeCache(comptime Handler: type, comptime select: fn (*const Instructi
 
         entries: [CACHE_SIZE]Entry = @as([CACHE_SIZE]Entry, @splat(.{})),
 
-        /// Hit counter for diagnostics.
-        hits: u64 = 0,
-        /// Miss counter for diagnostics.
-        misses: u64 = 0,
-
-        /// Look up a cached decode result for the given EIP.
-        /// Returns the cached Instruction if EIP and content match, null otherwise.
-        pub inline fn lookup(self: *Self, eip: u32, code: []const u8) ?Instruction {
-            const idx = index(eip);
-            const entry = &self.entries[idx];
-            if (entry.code_len != 0 and entry.eip == eip and entry.code_len == code.len and
-                std.mem.eql(u8, entry.code[0..entry.code_len], code))
-            {
-                self.hits +%= 1;
-                return entry.insn;
-            }
-            self.misses +%= 1;
-            return null;
-        }
-
-        /// Store a decoded instruction in the cache.
-        pub inline fn store(self: *Self, eip: u32, code: []const u8, insn: Instruction) void {
-            const idx = index(eip);
-            const entry = &self.entries[idx];
-            if (code.len == 0 or code.len > MAX_CODE_BYTES or insn.length == 0) {
-                entry.code_len = 0;
-                return;
-            }
-            entry.eip = eip;
-            entry.code_len = @intCast(code.len);
-            @memcpy(entry.code[0..code.len], code);
-            entry.insn = insn;
-            entry.handler = select(&entry.insn);
-        }
-
         /// Fast hot-path lookup for full 16-byte instruction fetches in `execute.step`.
         /// Validates only the stored instruction bytes (`entry.code_len`, typically 1..6 B)
         /// via unaligned little-endian u64 word compare instead of a 16-byte `mem.eqlBytes`
@@ -106,23 +71,10 @@ pub fn DecodeCache(comptime Handler: type, comptime select: fn (*const Instructi
             return entry;
         }
 
-        /// Initialize or clear all cache entries by resetting `code_len = 0` and
-        /// diagnostic counters without copying 52 KiB of default Instruction templates.
+        /// Initialize or clear all cache entries by resetting `code_len = 0`
+        /// without copying 52 KiB of default Instruction templates.
         pub fn reset(self: *Self) void {
             for (&self.entries) |*entry| entry.code_len = 0;
-            self.hits = 0;
-            self.misses = 0;
-        }
-
-        /// Invalidate the entire cache (e.g. after detecting self-modifying code).
-        pub fn invalidate(self: *Self) void {
-            for (&self.entries) |*entry| entry.code_len = 0;
-        }
-
-        /// Invalidate a single entry by EIP.
-        pub fn invalidateAddr(self: *Self, eip: u32) void {
-            const idx = index(eip);
-            self.entries[idx].code_len = 0;
         }
 
         /// Hash function: multiplicative hash with Knuth's golden ratio constant
@@ -141,151 +93,77 @@ const testing = std.testing;
 fn testSelect(_: *const Instruction) void {}
 const TestCache = DecodeCache(void, testSelect);
 
+/// `bytes` as a 16-byte fetch, zero-filled.
+fn fetch(bytes: []const u8) [MAX_CODE_BYTES]u8 {
+    var code: [MAX_CODE_BYTES]u8 = @splat(0);
+    @memcpy(code[0..bytes.len], bytes);
+    return code;
+}
+
 test "decode_cache: miss on empty cache" {
     var cache = TestCache{};
-    const code = [_]u8{ 0x90, 0x00, 0x00, 0x00 };
-    try testing.expect(cache.lookup(0x401000, &code) == null);
-    try testing.expectEqual(@as(u64, 0), cache.hits);
-    try testing.expectEqual(@as(u64, 1), cache.misses);
+    try testing.expect(cache.lookupEntry(0x401000, &fetch(&.{0x90})) == null);
+    // The highest EIP and address zero with zero bytes are not taken for an
+    // empty entry.
+    try testing.expect(cache.lookupEntry(0xFFFFFFFF, &fetch(&.{})) == null);
+    try testing.expect(cache.lookupEntry(0, &fetch(&.{})) == null);
 }
 
 test "decode_cache: hit after store" {
     var cache = TestCache{};
-    const code = [_]u8{ 0xB8, 0x78, 0x56, 0x34, 0x12 };
-    const insn = decoder.decode(&code);
-    cache.store(0x401000, &code, insn);
-
-    const result = cache.lookup(0x401000, &code);
-    try testing.expect(result != null);
-    try testing.expectEqual(insn.opcode, result.?.opcode);
-    try testing.expectEqual(insn.length, result.?.length);
-    // The decoded MOV EAX immediate, pinned so the entry cannot pass by
-    // echoing back whatever store was handed.
-    try testing.expectEqual(@as(u32, 0x1234_5678), result.?.imm);
-    try testing.expectEqual(@as(u8, 5), result.?.length);
-    try testing.expectEqual(@as(u64, 1), cache.hits);
-}
-
-test "decode_cache: miss on different code at same EIP" {
-    var cache = TestCache{};
-    const code1 = [_]u8{ 0xB8, 0x01, 0x00, 0x00, 0x00 };
-    const code2 = [_]u8{ 0xB8, 0x02, 0x00, 0x00, 0x00 };
-
-    const insn = decoder.decode(&code1);
-    cache.store(0x401000, &code1, insn);
-
-    // Same EIP but different code bytes → miss (detects SMC)
-    try testing.expect(cache.lookup(0x401000, &code2) == null);
-}
-
-test "decode_cache: invalidate clears entries" {
-    var cache = TestCache{};
-    const code = [_]u8{ 0x90, 0x00, 0x00, 0x00 };
-    const insn = decoder.decode(&code);
-    cache.store(0x401000, &code, insn);
-
-    cache.invalidate();
-    try testing.expect(cache.lookup(0x401000, &code) == null);
-}
-
-test "decode_cache: invalidateAddr clears single entry" {
-    var cache = TestCache{};
-    const eip_a = 0x401000;
-    const eip_b = 0x402000;
-    // Different buckets is what lets the second lookup below prove that
-    // invalidateAddr touched only its own slot.
-    comptime std.debug.assert(TestCache.index(eip_a) != TestCache.index(eip_b));
-
-    const code1 = [_]u8{ 0x90, 0x00, 0x00, 0x00 };
-    const code2 = [_]u8{ 0xF4, 0x00, 0x00, 0x00 };
-    cache.store(eip_a, &code1, decoder.decode(&code1));
-    cache.store(eip_b, &code2, decoder.decode(&code2));
-
-    cache.invalidateAddr(eip_a);
-    try testing.expect(cache.lookup(eip_a, &code1) == null);
-    try testing.expect(cache.lookup(eip_b, &code2) != null);
-}
-
-test "decode_cache: hit/miss counters" {
-    var cache = TestCache{};
-    const code = [_]u8{ 0xB8, 0x01, 0x00, 0x00, 0x00 };
-    try testing.expectEqual(@as(u64, 0), cache.hits);
-    try testing.expectEqual(@as(u64, 0), cache.misses);
-
-    _ = cache.lookup(0x401000, &code); // miss
-    try testing.expectEqual(@as(u64, 1), cache.misses);
-
-    cache.store(0x401000, &code, decoder.decode(&code));
-    _ = cache.lookup(0x401000, &code); // hit
-    _ = cache.lookup(0x401000, &code); // hit
-    try testing.expectEqual(@as(u64, 2), cache.hits);
-    try testing.expectEqual(@as(u64, 1), cache.misses);
-}
-
-test "decode_cache: validates every fetched byte" {
-    var cache = TestCache{};
-    var code: [MAX_CODE_BYTES]u8 = @splat(0x90);
-    const insn = decoder.decode(&code);
-    cache.store(0x401000, &code, insn);
-
-    for (&code) |*byte| {
-        byte.* = 0xCC;
-        try testing.expect(cache.lookup(0x401000, &code) == null);
-        byte.* = 0x90;
+    const code = fetch(&.{ 0xB8, 0x78, 0x56, 0x34, 0x12 });
+    for ([_]u32{ 0x401000, 0xFFFFFFFF }) |eip| {
+        _ = cache.storeInsn(eip, &code, decoder.decode(&code));
+        const result = cache.lookupInsn(eip, &code).?;
+        // The decoded MOV EAX immediate, pinned so the entry cannot pass by
+        // echoing back whatever store was handed.
+        try testing.expectEqual(@as(u16, 0xB8), result.opcode);
+        try testing.expectEqual(@as(u32, 0x1234_5678), result.imm);
+        try testing.expectEqual(@as(u8, 5), result.length);
     }
-    try testing.expectEqualDeep(insn, cache.lookup(0x401000, &code).?);
 }
 
-test "decode_cache: changed fetch length misses even with zero bytes" {
+test "decode_cache: a replaced instruction at the same EIP answers with the new one" {
     var cache = TestCache{};
-    const code = [_]u8{ 0xB8, 0, 0, 0, 0 };
-    cache.store(0x401000, &code, decoder.decode(&code));
-    try testing.expect(cache.lookup(0x401000, code[0..4]) == null);
-    cache.store(0x401000, code[0..4], decoder.decode(code[0..4]));
-    try testing.expect(cache.lookup(0x401000, &code) == null);
+    const nop = fetch(&.{0x90});
+    const int3 = fetch(&.{0xCC});
+    _ = cache.storeInsn(0x500000, &nop, decoder.decode(&nop));
+    try testing.expect(cache.lookupEntry(0x500000, &int3) == null);
+    _ = cache.storeInsn(0x500000, &int3, decoder.decode(&int3));
+    try testing.expectEqual(@as(u16, 0xCC), cache.lookupInsn(0x500000, &int3).?.opcode);
+    try testing.expect(cache.lookupEntry(0x500000, &nop) == null);
 }
 
-test "decode_cache: maximum EIP is distinct from an empty entry" {
+test "decode_cache: reset clears every entry" {
     var cache = TestCache{};
-    const code = [_]u8{0};
-    try testing.expect(cache.lookup(0xFFFFFFFF, &code) == null);
-    const insn = decoder.decode(&code);
-    cache.store(0xFFFFFFFF, &code, insn);
-    try testing.expectEqualDeep(insn, cache.lookup(0xFFFFFFFF, &code).?);
-    cache.invalidateAddr(0xFFFFFFFF);
-    try testing.expect(cache.lookup(0xFFFFFFFF, &code) == null);
-    cache.store(0xFFFFFFFF, &code, insn);
-    cache.invalidate();
-    try testing.expect(cache.lookup(0xFFFFFFFF, &code) == null);
+    const eips = [_]u32{ 0x401000, 0x402000, 0xFFFFFFFF };
+    const code = fetch(&.{0x90});
+    for (eips) |eip| _ = cache.storeInsn(eip, &code, decoder.decode(&code));
+    for (eips) |eip| try testing.expect(cache.lookupEntry(eip, &code) != null);
+    cache.reset();
+    for (eips) |eip| try testing.expect(cache.lookupEntry(eip, &code) == null);
 }
 
-test "decode_cache: unsupported fetch sizes are not cached" {
-    var cache = TestCache{};
-    const code: [MAX_CODE_BYTES + 1]u8 = @splat(0x90);
-    cache.store(0x401000, &code, decoder.decode(&code));
-    try testing.expect(cache.lookup(0x401000, &code) == null);
-    cache.store(0x401000, &.{}, decoder.decode(&.{}));
-    try testing.expect(cache.lookup(0x401000, &.{}) == null);
-}
-
-test "decode_cache: short code slice handled" {
-    var cache = TestCache{};
-    const short_code = [_]u8{0x90};
-    const insn = decoder.decode(&short_code);
-    cache.store(0x500000, &short_code, insn);
-    const result = cache.lookup(0x500000, &short_code);
-    try testing.expect(result != null);
-    // Assert the NOP the one-byte slice decodes to, not the Instruction just
-    // handed to store: an entry that came back with a stale or zeroed opcode
-    // of the right length would pass a comparison against `insn`.
-    try testing.expectEqual(@as(u16, 0x90), result.?.opcode);
-    try testing.expectEqual(@as(u8, 1), result.?.length);
-
-    // A different instruction at the same EIP must not answer with the
-    // cached one, so the entry above came from this EIP's bytes.
-    const other = [_]u8{0xCC};
-    cache.store(0x500000, &other, decoder.decode(&other));
-    const replaced = cache.lookup(0x500000, &other);
-    try testing.expect(replaced != null);
-    try testing.expectEqual(@as(u16, 0xCC), replaced.?.opcode);
+test "decode_cache: validates every byte of the instruction and none after it" {
+    const encodings = [_][]const u8{
+        &.{0x90},
+        &.{ 0xB8, 1, 0, 0, 0 },
+        &.{ 0x81, 0x05, 1, 2, 3, 4, 5, 6, 7, 8 }, // ADD [disp32], imm32
+        &.{ 0x26, 0x26, 0x26, 0x26, 0x81, 0x05, 1, 2, 3, 4, 5, 6, 7, 8 },
+    };
+    for (encodings) |bytes| {
+        var cache = TestCache{};
+        var code = fetch(bytes);
+        const insn = decoder.decode(&code);
+        try testing.expectEqual(bytes.len, insn.length);
+        _ = cache.storeInsn(0x401000, &code, insn);
+        for (&code, 0..) |*byte, i| {
+            byte.* ^= 0xFF;
+            // 12 bytes and up compare the whole fetch.
+            const checked = i < bytes.len or bytes.len >= 12;
+            try testing.expectEqual(!checked, cache.lookupEntry(0x401000, &code) != null);
+            byte.* ^= 0xFF;
+        }
+        try testing.expectEqualDeep(insn, cache.lookupInsn(0x401000, &code).?.*);
+    }
 }
