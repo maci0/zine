@@ -432,7 +432,8 @@ pub fn select(nfds: i32, readfds: usize, writefds: usize, exceptfds: usize, time
         // A simulated run charges its waits to the virtual clock instead of
         // spending real time in poll: poll only to snapshot readiness, then
         // advance by the requested timeout when nothing was ready.
-        if (n_ready == 0 and timeout_ns > 0) runtime.pauseOrAdvance(timeout_ns);
+        // On the host clock poll itself already waited the timeout out.
+        if (n_ready == 0) _ = runtime.advanceVirtualClock(timeout_ns);
 
         // Write results back into Win32 fd_sets — keep only ready fds
         var poll_idx: usize = 0;
@@ -877,6 +878,22 @@ test "select under a virtual clock charges its timeout without blocking" {
     const tv = TimeVal{ .tv_sec = 0, .tv_usec = 25_000 };
     try std.testing.expectEqual(@as(i32, 0), select(0, @intFromPtr(&read_set), 0, 0, @intFromPtr(&tv)));
     try std.testing.expectEqual(@as(i128, 25 * std.time.ns_per_ms), clock.now_ns - 1_700_000_000_000_000_000);
+}
+
+test "select on the host clock waits its timeout once" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const fd: linux.fd_t = @intCast(linux.eventfd(0, 0));
+    defer _ = linux.close(fd);
+    var set = extern struct { count: u32, sockets: [fd_setsize]u32 }{ .count = 1, .sockets = @splat(0) };
+    set.sockets[0] = @intCast(fdToSocket(fd));
+    const tv = TimeVal{ .tv_sec = 0, .tv_usec = 300_000 };
+
+    const before = runtime.hostMonoNanoTimestamp();
+    try std.testing.expectEqual(@as(i32, 0), select(0, @intFromPtr(&set), 0, 0, @intFromPtr(&tv)));
+    const waited = runtime.hostMonoNanoTimestamp() - before;
+    try std.testing.expectEqual(@as(u32, 0), set.count);
+    try std.testing.expect(waited >= 300 * std.time.ns_per_ms);
+    try std.testing.expect(waited < 600 * std.time.ns_per_ms);
 }
 
 test "select timeout rounds microseconds up to whole milliseconds" {
