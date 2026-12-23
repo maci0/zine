@@ -1347,76 +1347,68 @@ fn closeFindHandle(handle: usize) bool {
     return true;
 }
 
-const FindEntry = struct { name: [256]u8, is_dir: bool };
-
 // Fold buffer holds a 255-byte name decomposed (up to 3x), matching the
 // name length the pool stores.
 const FIND_KEY_LEN = 768;
 
-/// Sort key for one find entry, folded once when the entry is admitted
-/// instead of on every comparison: a sort over n entries compares each
-/// name O(log n) times, and the eviction rescan compares the worst entry
-/// against every kept name, each time re-folding both sides.
-const FindKey = struct {
-    key: [FIND_KEY_LEN]u8 = @splat(0),
-    key_len: u16 = 0,
-    // False when the name is not valid UTF-8 (or its fold overflowed the
-    // key buffer): ordering falls back to ASCII-insensitive byte order,
-    // as before.
-    valid: bool = false,
+/// One candidate of a directory scan. The sort key is folded once when the
+/// entry is built instead of on every comparison: a sort over n entries
+/// compares each name O(log n) times, and the eviction rescan compares the
+/// worst entry against every kept name.
+const FindEntry = struct {
+    name: [256]u8 = @splat(0),
+    is_dir: bool,
+    key_buf: [FIND_KEY_LEN]u8 = undefined,
+    /// Null when the name is not valid UTF-8: ordering then falls back to
+    /// ASCII-insensitive byte order.
+    key_len: ?usize = null,
+
+    fn init(name: []const u8, is_dir: bool) FindEntry {
+        var entry: FindEntry = .{ .is_dir = is_dir };
+        const stored = text_utils.truncateUtf8(name, entry.name.len - 1);
+        @memcpy(entry.name[0..stored.len], stored);
+        if (std.unicode.utf8ValidateSlice(stored)) entry.key_len = text_utils.foldKeyUtf8(stored, &entry.key_buf).len;
+        return entry;
+    }
+
+    /// Compare by folded code points so "CAFÉ" sorts with "café" (and an
+    /// NFD twin beside its NFC form) instead of by raw bytes. Equal folds
+    /// (equal under eqlIgnoreCase) order by the raw bytes.
+    fn lessThan(a: *const FindEntry, b: *const FindEntry) bool {
+        const an = std.mem.sliceTo(&a.name, 0);
+        const bn = std.mem.sliceTo(&b.name, 0);
+        const ord = if (a.key_len != null and b.key_len != null)
+            std.mem.order(u8, a.key_buf[0..a.key_len.?], b.key_buf[0..b.key_len.?])
+        else
+            std.ascii.orderIgnoreCase(an, bn);
+        if (ord != .eq) return ord == .lt;
+        return std.mem.order(u8, an, bn) == .lt;
+    }
+
+    fn lessByIndex(_: void, a: u16, b: u16) bool {
+        return find_scan[a].lessThan(&find_scan[b]);
+    }
 };
 
-fn findKeyFor(name: []const u8) FindKey {
-    var k: FindKey = .{};
-    if (std.unicode.Utf8View.init(name) catch null == null) return k;
-    const folded = text_utils.foldKeyUtf8(name, &k.key);
-    // foldKeyUtf8 stops at the buffer limit; a truncated fold compares
-    // unequal names by a shared prefix, so treat overflow as invalid.
-    if (folded.len == k.key.len and name.len * 3 > k.key.len) return k;
-    k.key_len = @intCast(folded.len);
-    k.valid = true;
-    return k;
-}
-
-fn lessFindKey(a: FindEntry, ka: FindKey, b: FindEntry, kb: FindKey) bool {
-    // Compare by folded code points so "CAFÉ" sorts with "café" (and an
-    // NFD twin beside its NFC form) instead of by raw bytes; fall back to
-    // byte order for names that are not valid UTF-8. Equal folds (equal
-    // under eqlIgnoreCase) order by the raw bytes, as before.
-    if (ka.valid and kb.valid) {
-        const fa = ka.key[0..ka.key_len];
-        const fb = kb.key[0..kb.key_len];
-        if (!std.mem.eql(u8, fa, fb)) return std.mem.order(u8, fa, fb) == .lt;
-        return std.mem.order(u8, std.mem.sliceTo(&a.name, 0), std.mem.sliceTo(&b.name, 0)) == .lt;
-    }
-    const an = std.mem.sliceTo(&a.name, 0);
-    const bn = std.mem.sliceTo(&b.name, 0);
-    const ord = std.ascii.orderIgnoreCase(an, bn);
-    if (ord != .eq) return ord == .lt;
-    return std.mem.order(u8, an, bn) == .lt;
-}
-
-fn lessFindEntry(_: void, a: FindEntry, b: FindEntry) bool {
-    return lessFindKey(a, findKeyFor(std.mem.sliceTo(&a.name, 0)), b, findKeyFor(std.mem.sliceTo(&b.name, 0)));
-}
+/// Scratch for the one directory scan running at a time; `find_scan_mutex`
+/// is held from the first admitted entry until the sorted names are copied
+/// into the search's own pool slot.
+var find_scan: [MAX_FIND_ENTRIES]FindEntry = undefined;
+var find_scan_mutex: runtime.Mutex = .{};
 
 /// Drains the host directory behind `state` into its sorted entry list.
 /// Called once from `FindFirstFileA` before the first `FindNextFileA`, so
 /// enumeration order below is a pure function of directory contents.
 fn collectFindEntries(state: *FindHandleState) void {
-    // Bounded selection directly into the handle's fixed pool: a host
+    find_scan_mutex.lock();
+    defer find_scan_mutex.unlock();
+    // Bounded selection into the fixed scan scratch: a host
     // directory can hold far more matches than MAX_FIND_ENTRIES, so an
     // unbounded staging list would grow without limit, and keeping the
     // first arrivals would sort the wrong subset. Keep the smallest
     // MAX_FIND_ENTRIES names (case-insensitive), then sort that set.
     var count: usize = 0;
     var worst_idx: usize = 0;
-    // Fold keys for the kept set, allocated once for the scan (the pool is
-    // capped at MAX_FIND_ENTRIES) and carried with each entry through
-    // eviction and the final sort, so no name folds twice. Null when the
-    // allocation failed: `collectFindEntry` then folds on comparison.
-    const scan_keys: ?[]FindKey = std.heap.page_allocator.alloc(FindKey, MAX_FIND_ENTRIES) catch null;
-    defer if (scan_keys) |ks| std.heap.page_allocator.free(ks);
     const pattern = state.pattern[0..state.pattern_len];
     // Fold the pattern once for the whole scan: matchWildcard used to fold
     // its extension again for every directory entry.
@@ -1463,10 +1455,7 @@ fn collectFindEntries(state: *FindHandleState) void {
             const name = std.mem.sliceTo(state.raw_buf[state.raw_pos + @offsetOf(linux.dirent64, "name") .. rec_end], 0);
             state.raw_pos = rec_end;
             if (matchWildcard(name, wildcard)) {
-                var entry: FindEntry = .{ .name = @splat(0), .is_dir = d.type == linux.DT.DIR };
-                const cut = text_utils.truncateUtf8(name, entry.name.len - 1);
-                @memcpy(entry.name[0..cut.len], cut);
-                count = collectFindEntry(state, count, entry, &worst_idx, scan_keys);
+                count = collectFindEntry(count, &.init(name, d.type == linux.DT.DIR), &worst_idx);
             }
         }
     } else if (state.iter) |*iter| {
@@ -1476,103 +1465,40 @@ fn collectFindEntries(state: *FindHandleState) void {
             break :blk @as(?std.Io.Dir.Entry, null);
         }) |entry| {
             if (matchWildcard(entry.name, wildcard)) {
-                var e: FindEntry = .{ .name = @splat(0), .is_dir = entry.kind == .directory };
-                const cut = text_utils.truncateUtf8(entry.name, e.name.len - 1);
-                @memcpy(e.name[0..cut.len], cut);
-                count = collectFindEntry(state, count, e, &worst_idx, scan_keys);
+                count = collectFindEntry(count, &.init(entry.name, entry.kind == .directory), &worst_idx);
             }
         }
     }
 
-    // Sort (name, is_dir, key) triples together, then split them back out:
-    // the pool stores the fields in parallel arrays, and sorting names
-    // alone would leave each is_dir flag attached to another entry. Keys
-    // ride along so each name folds once for the whole sort.
-    const Keyed = struct {
-        entry: FindEntry,
-        key: FindKey,
-    };
-    const lessKeyed = struct {
-        fn lessThan(_: void, a: Keyed, b: Keyed) bool {
-            return lessFindKey(a.entry, a.key, b.entry, b.key);
-        }
-    }.lessThan;
-    if (std.heap.page_allocator.alloc(Keyed, count)) |keyed| {
-        defer std.heap.page_allocator.free(keyed);
-        if (scan_keys) |ks| {
-            for (state.entries[0..count], state.entry_is_dir[0..count], ks[0..count], 0..) |name, is_dir, key, i| {
-                keyed[i] = .{ .entry = .{ .name = name, .is_dir = is_dir }, .key = key };
-            }
-        } else {
-            // No scan keys (allocation failed above): still fold each kept
-            // name once for the sort instead of per comparison.
-            for (state.entries[0..count], state.entry_is_dir[0..count], 0..) |name, is_dir, i| {
-                keyed[i] = .{ .entry = .{ .name = name, .is_dir = is_dir }, .key = findKeyFor(std.mem.sliceTo(&name, 0)) };
-            }
-        }
-        std.mem.sort(Keyed, keyed, {}, lessKeyed);
-        for (keyed, 0..) |k, i| {
-            state.entries[i] = k.entry.name;
-            state.entry_is_dir[i] = k.entry.is_dir;
-        }
-    } else |_| {
-        // Out of memory for scratch: sort with the folding comparator.
-        // Eviction above already applied the same order, so the result is
-        // unchanged, only slower.
-        var paired: [MAX_FIND_ENTRIES]FindEntry = undefined;
-        for (state.entries[0..count], state.entry_is_dir[0..count], 0..) |name, is_dir, i| {
-            paired[i] = .{ .name = name, .is_dir = is_dir };
-        }
-        std.mem.sort(FindEntry, paired[0..count], {}, lessFindEntry);
-        for (paired[0..count], 0..) |entry, i| {
-            state.entries[i] = entry.name;
-            state.entry_is_dir[i] = entry.is_dir;
-        }
+    // Sort indices, not the entries: one is over a kilobyte.
+    var order: [MAX_FIND_ENTRIES]u16 = undefined;
+    for (order[0..count], 0..) |*slot, i| slot.* = @intCast(i);
+    std.mem.sort(u16, order[0..count], {}, FindEntry.lessByIndex);
+    for (order[0..count], state.entries[0..count], state.entry_is_dir[0..count]) |from, *name, *is_dir| {
+        name.* = find_scan[from].name;
+        is_dir.* = find_scan[from].is_dir;
     }
     state.entry_count = count;
     state.entry_index = 0;
 }
 
-fn keptFindEntry(state: *FindHandleState, i: usize) FindEntry {
-    return .{ .name = state.entries[i], .is_dir = state.entry_is_dir[i] };
-}
-
-/// Admits `entry` to the pool's kept set (the `count` smallest names seen
-/// so far), evicting the largest kept name when the pool is full and the
+/// Admits `entry` to the scan's kept set (the `count` smallest names seen
+/// so far), evicting the largest kept name when the scratch is full and the
 /// new name sorts before it. Returns the new kept count. `worst_idx` tracks
 /// the largest kept name so a non-evicting entry costs one comparison
-/// instead of a scan of the whole pool; the rescan runs only on eviction.
-fn collectFindEntry(state: *FindHandleState, count: usize, entry: FindEntry, worst_idx: *usize, scan_keys: ?[]FindKey) usize {
-    const entry_name = std.mem.sliceTo(&entry.name, 0);
-    const entry_key = if (scan_keys != null) findKeyFor(entry_name) else FindKey{};
-    if (count < state.entries.len) {
-        state.entries[count] = entry.name;
-        state.entry_is_dir[count] = entry.is_dir;
-        if (scan_keys) |ks| ks[count] = entry_key;
-        const worse = count == 0 or (if (scan_keys) |ks|
-            lessFindKey(keptFindEntry(state, worst_idx.*), ks[worst_idx.*], entry, entry_key)
-        else
-            lessFindEntry({}, keptFindEntry(state, worst_idx.*), entry));
-        if (worse) worst_idx.* = count;
+/// instead of a scan of the whole set; the rescan runs only on eviction.
+fn collectFindEntry(count: usize, entry: *const FindEntry, worst_idx: *usize) usize {
+    if (count < find_scan.len) {
+        find_scan[count] = entry.*;
+        if (count == 0 or find_scan[worst_idx.*].lessThan(entry)) worst_idx.* = count;
         return count + 1;
     }
-    const admitted = if (scan_keys) |ks|
-        lessFindKey(entry, entry_key, keptFindEntry(state, worst_idx.*), ks[worst_idx.*])
-    else
-        lessFindEntry({}, entry, keptFindEntry(state, worst_idx.*));
-    if (!admitted) return count;
-    state.entries[worst_idx.*] = entry.name;
-    state.entry_is_dir[worst_idx.*] = entry.is_dir;
-    if (scan_keys) |ks| ks[worst_idx.*] = entry_key;
-    var worst: usize = 0;
+    if (!entry.lessThan(&find_scan[worst_idx.*])) return count;
+    find_scan[worst_idx.*] = entry.*;
+    worst_idx.* = 0;
     for (1..count) |i| {
-        const is_worse = if (scan_keys) |ks|
-            lessFindKey(keptFindEntry(state, worst), ks[worst], keptFindEntry(state, i), ks[i])
-        else
-            lessFindEntry({}, keptFindEntry(state, worst), keptFindEntry(state, i));
-        if (is_worse) worst = i;
+        if (find_scan[worst_idx.*].lessThan(&find_scan[i])) worst_idx.* = i;
     }
-    worst_idx.* = worst;
     return count;
 }
 
@@ -3136,31 +3062,19 @@ test "narrow find names are cut on a UTF-8 boundary, not mid-character" {
     _ = try std.unicode.Utf8View.init(cut);
     try std.testing.expect(std.mem.endsWith(u8, cut, "aaa"));
 }
-test "lessFindKey folds once and keeps the raw-byte tiebreak" {
-    const mk = struct {
-        fn entry(name: []const u8) FindEntry {
-            var e: FindEntry = .{ .name = @splat(0), .is_dir = false };
-            @memcpy(e.name[0..name.len], name);
-            return e;
-        }
-    }.entry;
-    const upper = mk("CAF\xc3\x89.dat");
-    const lower = mk("caf\xc3\xa9.dat");
-    const decomposed = mk("cafe\xcc\x81.dat");
-    const k_upper = findKeyFor(std.mem.sliceTo(&upper.name, 0));
-    const k_lower = findKeyFor(std.mem.sliceTo(&lower.name, 0));
-    const k_decomp = findKeyFor(std.mem.sliceTo(&decomposed.name, 0));
-    try std.testing.expect(k_upper.valid and k_lower.valid and k_decomp.valid);
-    try std.testing.expectEqualSlices(u8, k_lower.key[0..k_lower.key_len], k_decomp.key[0..k_decomp.key_len]);
-    try std.testing.expect(lessFindKey(upper, k_upper, lower, k_lower));
-    try std.testing.expect(!lessFindKey(lower, k_lower, upper, k_upper));
-    const bad = mk("\xffB.dat");
-    const k_bad = findKeyFor(std.mem.sliceTo(&bad.name, 0));
-    try std.testing.expect(!k_bad.valid);
-    const a_entry = mk("a.dat");
-    const k_a = findKeyFor(std.mem.sliceTo(&a_entry.name, 0));
-    try std.testing.expect(lessFindKey(a_entry, k_a, bad, k_bad));
-    try std.testing.expect(!lessFindKey(bad, k_bad, a_entry, k_a));
+test "find entries order by folded key and keep the raw-byte tiebreak" {
+    const upper: FindEntry = .init("CAF\xc3\x89.dat", false);
+    const lower: FindEntry = .init("caf\xc3\xa9.dat", false);
+    const decomposed: FindEntry = .init("cafe\xcc\x81.dat", false);
+    try std.testing.expect(upper.key_len != null);
+    try std.testing.expectEqualSlices(u8, lower.key_buf[0..lower.key_len.?], decomposed.key_buf[0..decomposed.key_len.?]);
+    try std.testing.expect(upper.lessThan(&lower));
+    try std.testing.expect(!lower.lessThan(&upper));
+    const bad: FindEntry = .init("\xffB.dat", false);
+    try std.testing.expect(bad.key_len == null);
+    const a_entry: FindEntry = .init("a.dat", false);
+    try std.testing.expect(a_entry.lessThan(&bad));
+    try std.testing.expect(!bad.lessThan(&a_entry));
 }
 
 test "matchWildcard extension does not alias long names on a truncated fold" {
