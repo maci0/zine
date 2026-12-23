@@ -96,6 +96,7 @@ comptime {
     _ = @import("win32/msvcrt/except.zig");
     _ = @import("win32/msvcrt/time.zig");
     _ = @import("win32/msvcp60/strstream.zig");
+    _ = @import("win32/imagehlp.zig");
     _ = @import("win32/ntdll/ntapi.zig");
     _ = @import("win32/advapi32/registry.zig");
     _ = @import("win32/advapi32/registry_config.zig");

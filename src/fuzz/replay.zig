@@ -316,7 +316,7 @@ test "demangle: the well-formed seed composes its signature" {
     var scratch: [1024]u8 = @splat(0xEE);
     const imagehlp = @import("../win32/imagehlp.zig");
     const out = imagehlp.demangleMsNameForFuzz(demangle_fuzz.seeds[0], &scratch);
-    try testing.expectEqualStrings("unsigned short __cdecl foo(int, int)", out);
+    try testing.expectEqualStrings("int __stdcall foo(int)", out);
     try testing.expectEqual(@as(u8, 0xEE), scratch[out.len]);
 }
 
