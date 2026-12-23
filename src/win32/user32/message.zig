@@ -706,6 +706,13 @@ pub fn setControlClass(hwnd: usize, class: []const u8) void {
     entry.len = @intCast(text_utils.copyCString(&entry.class, class));
 }
 
+/// Whether CreateWindowEx made this window from a system control class.
+pub fn hasControlClass(hwnd: usize) bool {
+    control_class_mutex.lock();
+    defer control_class_mutex.unlock();
+    return control_classes.find(hwnd) != null;
+}
+
 /// Copies the class name out under `control_class_mutex` into `buf`:
 /// no live slice escapes the lock (entries swap-remove on destroy).
 pub fn copyControlClass(hwnd: usize, buf: []u8) ?[]const u8 {

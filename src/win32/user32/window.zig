@@ -863,11 +863,19 @@ pub fn stub_ShowWindow(hWnd: usize, nCmdShow: i32) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
+/// Where WM_DESTROY goes: the window's own procedure, else the class-wide one. A
+/// system control that is not subclassed handles it itself: the main window's
+/// procedure would take it for its own end and post WM_QUIT.
+fn destroyProcOf(hwnd: usize) usize {
+    if (user32.getWndProc(hwnd)) |proc| return proc;
+    return if (isEditHwnd(hwnd) or @import("message.zig").hasControlClass(hwnd)) 0 else user32.getGlobalWndproc();
+}
+
 pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("USER32: DestroyWindow(0x{X})\n", .{hWnd});
     if (!hook.allows(hook.HCBT_DESTROYWND, hWnd, 0)) return 0;
     // Send WM_DESTROY to WndProc so the app calls PostQuitMessage
-    const wndproc = user32.getGlobalWndproc();
+    const wndproc = destroyProcOf(hWnd);
     if (wndproc != 0) {
         var err: u32 = 0;
         _ = user32.callWndProcSafe(wndproc, hWnd, w32.WM_DESTROY, 0, 0, &err);
@@ -1744,6 +1752,21 @@ pub fn GetWindowTextLengthW(hWnd: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 const testing = std.testing;
+
+test "destroying a system control does not reach the main window's procedure" {
+    const message = @import("message.zig");
+    const hwnd: usize = 0x1001D;
+    const saved_proc = user32.getGlobalWndproc();
+    defer user32.setGlobalWndproc(saved_proc);
+    user32.setGlobalWndproc(0x401000);
+    try std.testing.expectEqual(@as(usize, 0x401000), destroyProcOf(hwnd));
+    message.setControlClass(hwnd, "Button");
+    defer message.releaseControlState(hwnd);
+    try std.testing.expectEqual(@as(usize, 0), destroyProcOf(hwnd));
+    user32.setWndProc(hwnd, 0x402000);
+    defer user32.removeWindowInfo(hwnd);
+    try std.testing.expectEqual(@as(usize, 0x402000), destroyProcOf(hwnd));
+}
 
 test "window lists hold each window once, children below their parent" {
     const saved_table = user32.window_info_table;
