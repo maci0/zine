@@ -96,45 +96,28 @@ fn parseResourceDirForIcon(allocator: std.mem.Allocator, data: []const u8, rsrc_
     const id_type = std.mem.readInt(u16, group_data[2..4], .little);
     if (id_type != 1) return null;
 
-    const bWidth = group_data[6];
-    const bHeight = group_data[7];
-    const bColorCount = group_data[8];
-    const bReserved = group_data[9];
-    const wPlanes = std.mem.readInt(u16, group_data[10..12], .little);
-    const wBitCount = std.mem.readInt(u16, group_data[12..14], .little);
-    const dwBytesInRes = std.mem.readInt(u32, group_data[14..18], .little);
     const nId = std.mem.readInt(u16, group_data[18..20], .little);
 
     if (icon_dir_offset == 0) return null;
     const icon_data = getResourceDataById(data, icon_dir_offset, rsrc_offset, rsrc_rva, nId) orelse return null;
-    _ = dwBytesInRes;
 
     // Refuse before any re-encode allocation: a desktop `.exe` is outside
     // the build, and its RT_ICON size is a file field. The re-encoded
     // .ICO is 22 header bytes plus this payload, so charge both here.
     if (@as(u64, icon_data.len) + 22 > max_desktop_icon_bytes) return null;
 
-    var aw: std.Io.Writer.Allocating = .init(allocator);
-    defer aw.deinit();
-    const writer = &aw.writer;
-    writer.writeInt(u16, 0, .little) catch return null;
-    writer.writeInt(u16, 1, .little) catch return null;
-    writer.writeInt(u16, 1, .little) catch return null;
-    writer.writeByte(bWidth) catch return null;
-    writer.writeByte(bHeight) catch return null;
-    writer.writeByte(bColorCount) catch return null;
-    writer.writeByte(bReserved) catch return null;
-    writer.writeInt(u16, wPlanes, .little) catch return null;
-    writer.writeInt(u16, wBitCount, .little) catch return null;
-    writer.writeInt(u32, @intCast(icon_data.len), .little) catch return null;
-    writer.writeInt(u32, 22, .little) catch return null; // data offset
-    writer.writeAll(icon_data) catch return null;
-
-    const ico_bytes = writer.buffer[0..writer.end];
+    // One-image .ICO: ICONDIR, then the ICONDIRENTRY, whose first 8 bytes
+    // (width through bit count) are the group entry's.
+    const ico_bytes = allocator.alloc(u8, 22 + icon_data.len) catch return null;
+    defer allocator.free(ico_bytes);
+    ico_bytes[0..6].* = .{ 0, 0, 1, 0, 1, 0 };
+    ico_bytes[6..14].* = group_data[6..14].*;
+    std.mem.writeInt(u32, ico_bytes[14..18], @intCast(icon_data.len), .little);
+    std.mem.writeInt(u32, ico_bytes[18..22], 22, .little); // data offset
+    @memcpy(ico_bytes[22..], icon_data);
 
     const b64_encoder = std.base64.standard.Encoder;
-    const b64_len = b64_encoder.calcSize(ico_bytes.len);
-    const b64_buf = allocator.alloc(u8, b64_len) catch return null;
+    const b64_buf = allocator.alloc(u8, b64_encoder.calcSize(ico_bytes.len)) catch return null;
     _ = b64_encoder.encode(b64_buf, ico_bytes);
     return b64_buf;
 }
