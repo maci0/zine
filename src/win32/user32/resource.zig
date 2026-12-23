@@ -347,9 +347,8 @@ pub fn stub_LoadImageW(hInstance: usize, name: usize, img_type: u32, cx: i32, cy
 /// The resource an instance, 0 for the program itself, has under an id or a name.
 pub fn find(resource_type: u32, hInstance: usize, name: usize, wide: bool) ?[]const u8 {
     const module = state.moduleForInstance(if (hInstance != 0) hInstance else state.main_module_handle) orelse return null;
-    if (name < 0x10000) return module.getResource(resource_type, @intCast(name));
-    var buf: [256]u8 = undefined;
-    return module.getResourceByName(resource_type, user32.guestText(name, wide, &buf));
+    const resourceKey = @import("../kernel32/resource.zig").resourceKey;
+    return module.getResourceByKeys(.{ .id = resource_type }, if (wide) resourceKey(u16, name) else resourceKey(u8, name));
 }
 
 fn loadBitmapFromPE(hInst: usize, lpBitmapName: usize) usize {
