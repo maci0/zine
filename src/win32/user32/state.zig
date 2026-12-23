@@ -375,7 +375,7 @@ pub var hwnd_texts: TextStore(usize) = .{};
 pub fn TextStore(comptime Key: type) type {
     return struct {
         mutex: runtime_mod.Mutex = .{},
-        entries: [64]struct { key: Key, text: [512]u8, len: u16 } = undefined,
+        entries: [MAX_WINDOWS]struct { key: Key, text: [512]u8, len: u16 } = undefined,
         count: usize = 0,
 
         fn indexLocked(self: *@This(), key: Key) ?usize {
