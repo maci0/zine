@@ -1177,17 +1177,53 @@ function PopupItem(sub, onAfterClick) {
     }
     const isChecked = (sub.flags & 0x0008) !== 0; // MF_CHECKED
     const isDisabled = (sub.flags & 0x0003) !== 0; // MF_GRAYED | MF_DISABLED
-    return div({class: 'popup-item' + (isChecked ? ' checked' : '') + (isDisabled ? ' disabled' : ''), role: 'menuitemcheckbox', dir: 'auto', tabindex: '-1', 'aria-checked': isChecked ? 'true' : 'false', 'aria-disabled': isDisabled ? 'true' : 'false', 'data-cmd-id': sub.id, onclick: (e) => {
+    const attrs = {class: 'popup-item' + (isChecked ? ' checked' : '') + (isDisabled ? ' disabled' : ''), dir: 'auto', tabindex: '-1', 'aria-disabled': isDisabled ? 'true' : 'false', 'data-cmd-id': sub.id};
+    if (sub.popup) {
+        const row = div({...attrs, role: 'menuitem', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (e) => {
+            e.stopPropagation();
+            if (!isDisabledRow(row)) openSubmenu(row);
+        }, onmouseenter: () => openSubmenu(row)}, menuLabel(sub.name),
+            div({class: 'popup-menu', role: 'menu', onclick: (e) => e.stopPropagation()},
+                ...sub.popup.map(item => PopupItem(item, onAfterClick))));
+        return row;
+    }
+    return div({...attrs, role: 'menuitemcheckbox', 'aria-checked': isChecked ? 'true' : 'false', onclick: (e) => {
         e.stopPropagation();
-        if (sub.popup || isDisabledRow(e.currentTarget)) return;
+        if (isDisabledRow(e.currentTarget)) return;
         sendCommand(sub.id);
         if (onAfterClick) onAfterClick();
-    }}, menuLabel(sub.name));
+    }, onmouseenter: (e) => closeSubmenus(e.currentTarget.parentElement)}, menuLabel(sub.name));
+}
+/** Close the submenus open under `menu`, but not `except`. */
+function closeSubmenus(menu, except = null) {
+    menu.querySelectorAll('.popup-item.open').forEach(row => {
+        if (row === except) return;
+        row.classList.remove('open');
+        row.setAttribute('aria-expanded', 'false');
+    });
+}
+/** Open the submenu of `row` beside it, on the side with room for it. */
+function openSubmenu(row) {
+    closeSubmenus(row.parentElement, row);
+    row.classList.add('open');
+    row.setAttribute('aria-expanded', 'true');
+    const popup = row.lastElementChild;
+    popup.classList.remove('flipped');
+    popup.classList.toggle('flipped', popup.getBoundingClientRect().right > window.innerWidth);
+}
+/** Close the submenu focus is in and land on the row that opened it. */
+function leaveSubmenu() {
+    const row = document.activeElement.parentElement?.closest('.popup-item.open');
+    if (!row) return false;
+    closeSubmenus(row.parentElement);
+    row.focus();
+    return true;
 }
 // A dropdown opens on :hover, which a finger never produces, so a tap opens
 // it too and keeps it open once the finger lifts.
 function closeOtherMenus(except) {
     let closed = 0;
+    closeSubmenus(menuBar);
     menuBar.querySelectorAll('.menu-item.open').forEach(el => {
         if (el === except) return;
         el.classList.remove('open');
@@ -1222,10 +1258,18 @@ function focusFirstItem(menu) {
     const row = menuKeyTarget('Home', menu);
     if (row) row.focus();
 }
-/** Move focus along an open menu, or activate the row under focus. */
+/** Move focus along an open menu, enter or leave a submenu, or activate the
+ * row under focus. */
 function walkMenu(e, menu) {
+    menu = e.target.closest('.popup-menu') || menu;
     const next = menuKeyTarget(e.key, menu);
-    if (next) {
+    if (['Enter', ' ', 'ArrowRight'].includes(e.key) && e.target.matches('.popup-item[aria-haspopup]')) {
+        e.preventDefault();
+        openSubmenu(e.target);
+        focusFirstItem(e.target.lastElementChild);
+    } else if (e.key === 'ArrowLeft' && leaveSubmenu()) {
+        e.preventDefault();
+    } else if (next) {
         e.preventDefault();
         next.focus();
     } else if ((e.key === 'Enter' || e.key === ' ') && menu.contains(e.target)) {
@@ -1275,7 +1319,8 @@ function onMenuKey(e) {
         } else if (e.key !== 'ArrowDown') {
             top.click();
         }
-    } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+    } else if ((e.key === 'ArrowRight' && !e.target.matches('.popup-item[aria-haspopup]')) ||
+        (e.key === 'ArrowLeft' && !e.target.closest('.popup-item.open .popup-menu'))) {
         e.preventDefault();
         if (tops.length === 0 || !top) return;
         const at = Math.max(0, tops.indexOf(top));
@@ -1283,7 +1328,7 @@ function onMenuKey(e) {
         closeAllMenus();
         next.focus();
         if (open && next.querySelector(':scope > .popup-menu')) next.click();
-    } else if (popup && (open || e.key === 'Enter' || e.key === ' ')) {
+    } else if (popup && (open || popup.contains(e.target))) {
         walkMenu(e, popup);
     }
 }
@@ -1303,7 +1348,7 @@ function renderMenu(menuData) {
         const isDisabled = (item.flags & 0x0003) !== 0; // MF_GRAYED | MF_DISABLED
         const state = {class: 'menu-item' + (isDisabled ? ' disabled' : ''), 'aria-disabled': isDisabled ? 'true' : 'false', 'data-cmd-id': item.id};
         if (item.popup) {
-            const popup = div({class: 'popup-menu', role: 'menu'},
+            const popup = div({class: 'popup-menu', role: 'menu', onclick: (e) => e.stopPropagation()},
                 ...item.popup.map(sub => PopupItem(sub, () => {
                     closeAllMenus();
                     popup.style.display = 'none';
@@ -1416,6 +1461,7 @@ document.addEventListener('keydown', (e) => {
         gid('tray-volume').focus();
         return;
     }
+    if (leaveSubmenu()) return;
     const ctxMenu = gid('taskbar-context-menu');
     if (ctxMenu && ctxMenu.style.display === 'block') {
         ctxMenu.style.display = 'none';

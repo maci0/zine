@@ -176,6 +176,8 @@
             block49();
             await settleControls();
             block50();
+            await settleControls();
+            block51();
             document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name, nested menu keyboard, hover expanded, disabled row inert, accelerator-marker drop, queued fills, canvas label halves, desktop icon selected state, message box default, up-down steps, trackbar range, offline retry, control window text, control captions, deferred stylesheets, trackbar face, forced colors, error descriptions';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
@@ -1834,6 +1836,48 @@
             assert(shown() === 'Last', 'Closing the find dialog must leave the message box, got "' + shown() + '"');
             click('OK');
             assert(shown() === '', 'The closed find dialog must not come back, got "' + shown() + '"');
+        }
+
+        // block51: a submenu inside a dropdown opens beside its row, for a
+        // mouse and for the keyboard, and its commands run.
+        function block51() {
+            receive({type: 'menu', menu: [{name: '&File', id: 0, popup: [
+                {name: 'Open', id: 511, flags: 0},
+                {name: '&Recent', id: 0, flags: 0x10, popup: [
+                    {name: 'one.txt', id: 512, flags: 0}, {name: 'two.txt', id: 513, flags: 1}, {name: 'More', id: 0, flags: 0x10, popup: [{name: 'deep.txt', id: 514, flags: 0}]}]},
+                {name: 'Off', id: 0, flags: 0x11, popup: [{name: 'never', id: 515, flags: 0}]}]}]});
+            const row = name => [...document.querySelectorAll('#menu-bar .popup-item')].find(el => el.textContent.startsWith(name));
+            const shown = name => row(name).getClientRects().length > 0;
+            const top = document.querySelector('#menu-bar .menu-item');
+            top.click();
+            assert(shown('Recent') && !shown('one.txt'), 'A dropdown must open with its submenus closed');
+            row('Recent').click();
+            assert(shown('one.txt') && !shown('deep.txt'), 'A click must open the submenu, and only that one');
+            assert(row('Recent').getAttribute('aria-expanded') === 'true', 'An open submenu must be announced as expanded');
+            assert(row('one.txt').getBoundingClientRect().left >= row('Recent').getBoundingClientRect().right - 2, 'A submenu must open beside its row');
+            sent.length = 0;
+            row('one.txt').click();
+            assert(sent.length === 1 && sent[0].id === 512, 'A submenu command must run, got ' + JSON.stringify(sent));
+            assert(!top.classList.contains('open') && !row('Recent').classList.contains('open'), 'A command must close the whole menu');
+
+            document.querySelector('#menu-bar .popup-menu').style.display = '';
+            const key = name => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: name, bubbles: true, cancelable: true}));
+            const on = (name, when) => assert(document.activeElement === row(name), when + ' must land on ' + name + ', got ' + document.activeElement.textContent);
+            top.focus();
+            key('ArrowDown'); key('ArrowDown'); on('Recent', 'ArrowDown');
+            key('ArrowRight'); on('one.txt', 'ArrowRight');
+            key('ArrowDown'); on('More', 'ArrowDown past a disabled row');
+            key('Enter'); on('deep.txt', 'Enter');
+            key('ArrowLeft'); on('More', 'ArrowLeft');
+            key('Escape'); on('Recent', 'Escape');
+            assert(top.classList.contains('open') && !shown('one.txt'), 'Escape must close one level');
+            key('ArrowRight'); key('End'); key('ArrowRight');
+            sent.length = 0;
+            key('Enter');
+            assert(sent.length === 1 && sent[0].id === 514, 'Enter must run the nested command, got ' + JSON.stringify(sent));
+            row('Off').click();
+            assert(!row('Off').classList.contains('open'), 'A disabled submenu must stay closed');
+            receive({type: 'menu', menu: []});
         }
     </script>
 </body>

@@ -447,9 +447,21 @@ body {
 
 /* A hover opens a dropdown for a mouse; a tap opens it for a finger, and the
    class the tap sets keeps it open after the finger leaves. */
-.menu-item:hover .popup-menu,
-.menu-item.open .popup-menu {
+.menu-item:hover > .popup-menu,
+.menu-item.open > .popup-menu,
+.popup-item.open > .popup-menu {
     display: block;
+}
+
+/* A submenu opens beside its row, on the left when the right has no room. */
+.popup-item > .popup-menu { top: -3px; left: 100%; }
+.popup-item > .popup-menu.flipped { left: auto; right: 100%; }
+.taskbar-context-menu .popup-item > .popup-menu { top: auto; bottom: -3px; }
+
+.popup-item[aria-haspopup]::after {
+    content: '▸';
+    position: absolute;
+    right: 6px;
 }
 
 .popup-item {
