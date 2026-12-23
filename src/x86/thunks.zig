@@ -14,6 +14,7 @@ const profiler = @import("../profiler.zig");
 const log = @import("../log.zig");
 const trace = @import("../trace.zig");
 const runtime = @import("../runtime.zig");
+const platform = @import("../platform.zig");
 const math = @import("../win32/msvcrt/math.zig");
 const Convention = @import("../calling_convention.zig").Convention;
 const Cpu = cpu_mod.Cpu;
@@ -96,7 +97,6 @@ pub fn queueInittermCallback(addr: u32) void {
     }
 }
 
-/// Look up a thunk entry by ID (used by compat_thunks signal dispatcher).
 /// Build an x86 trampoline in guest memory to execute pending _initterm callbacks.
 /// Lives here, beside the callback queue it consumes, so thunks need not
 /// import execute.zig (which imports thunks) to run the queue.
@@ -107,32 +107,17 @@ pub fn buildInittermTrampoline(cpu: *Cpu) void {
     const count = pending_initterm_count;
     if (count == 0) return;
 
-    // Find a location in guest memory for the trampoline.
-    // Use guestAlloc from the heap to get guest-addressable memory.
-    const trampoline_size: u32 = @intCast(count * 5 + 1);
-    const trampoline_va = cpu.memory.guestAlloc(trampoline_size);
+    const trampoline_va = cpu.memory.guestAlloc(@intCast(count * 5 + 1));
     if (trampoline_va == 0) return;
 
-    // Write the trampoline x86 code
-    var offset: u32 = 0;
-    for (0..count) |i| {
-        const func_va = pending_initterm_callbacks[i];
-        // CALL rel32 (E8 xx xx xx xx)
-        // rel32 = target - (trampoline_va + offset + 5)
-        const call_end: u32 = trampoline_va + offset + 5;
-        const rel32: i32 = @as(i32, @bitCast(func_va)) -% @as(i32, @bitCast(call_end));
-        cpu.memory.write8(trampoline_va + offset, 0xE8);
-        cpu.memory.write32(trampoline_va + offset + 1, @bitCast(rel32));
-        offset += 5;
-
-        if (trace.enable_tracing) {
-            trace.print("_initterm trampoline: CALL {x} (rel32={x}) at {x}\n", .{ func_va, @as(u32, @bitCast(rel32)), trampoline_va + offset - 5 });
-        }
+    var at = trampoline_va;
+    for (pending_initterm_callbacks[0..count]) |func_va| {
+        cpu.memory.write8(at, 0xE8); // CALL rel32, relative to its end
+        cpu.memory.write32(at + 1, func_va -% (at + 5));
+        if (trace.enable_tracing) trace.print("_initterm trampoline: CALL {x} at {x}\n", .{ func_va, at });
+        at += 5;
     }
-    // Final RET (C3)
-    cpu.memory.write8(trampoline_va + offset, 0xC3);
-
-    // Clear pending callbacks
+    cpu.memory.write8(at, 0xC3); // RET
     pending_initterm_count = 0;
 
     // Push the current return address (where CRT code resumes)
@@ -203,7 +188,7 @@ pub fn dispatch(cpu: *Cpu) void {
 
         // Stash the guest ESP/EBP so RaiseException can run WASM SEH handlers
         // on the app's own stack (this thunk path is how WASM imports dispatch).
-        if (comptime @import("../platform.zig").uses_guest_memory) {
+        if (comptime platform.uses_guest_memory) {
             const seh_state = @import("../platform/seh_state.zig");
             seh_state.seh_current_guest_esp = cpu.esp;
             seh_state.seh_current_guest_ebp = cpu.ebp;
@@ -214,7 +199,7 @@ pub fn dispatch(cpu: *Cpu) void {
         // On WASM, a host-side _except_handler3 that accepted sets a redirect —
         // apply it to this CPU instead of resuming at the import's return
         // address (the catch block continues the app from there).
-        if (comptime @import("../platform.zig").uses_guest_memory) {
+        if (comptime platform.uses_guest_memory) {
             const seh_state = @import("../platform/seh_state.zig");
             if (seh_state.wasm_seh_redirect) |rd| {
                 seh_state.wasm_seh_redirect = null;
@@ -233,7 +218,7 @@ pub fn dispatch(cpu: *Cpu) void {
         // On WASM, _initterm collects guest init function addresses.
         // Build an x86 trampoline to execute them before returning
         // to the guest CRT startup code.
-        if (comptime @import("../platform.zig").uses_guest_memory) {
+        if (comptime platform.uses_guest_memory) {
             if (pending_initterm_count > 0) {
                 buildInittermTrampoline(cpu);
             }
@@ -325,12 +310,13 @@ pub const StubResult = struct {
 };
 
 /// Calls the native stub at `addr`, through `typed_call` when it has one, the
-/// way `conv` passes guest arguments: `stack` holds the dwords above the guest's return address and `ecx` is
-/// the guest's ECX, which a thiscall stub takes as its first parameter.
+/// way `conv` passes guest arguments: `stack` holds the dwords above the
+/// guest's return address and `ecx` is the guest's ECX, which a thiscall stub
+/// takes as its first parameter.
 /// `param_bytes` counts every stub parameter, `this` included.
 pub fn callStub(addr: usize, typed_call: ?TypedCall, conv: Convention, param_bytes: u32, stack: [16]u32, ecx: u32) StubResult {
     return switch (conv) {
-        .cdecl => .{ .value = if (typed_call) |call| call(&stack) else .{ .eax = callNativeCdecl(addr, stack) }, .pop = 0 },
+        .cdecl => .{ .value = if (typed_call) |call| call(&stack) else .{ .eax = callNative(16, .c, addr, stack) }, .pop = 0 },
         .stdcall => .{ .value = if (typed_call) |call| call(&stack) else .{ .eax = callNativeByArity(addr, param_bytes, stack) }, .pop = param_bytes },
         .thiscall => blk: {
             var args: [16]u32 = undefined;
@@ -382,7 +368,7 @@ pub const RegisterHelper = enum {
         switch (helper) {
             // A C cast: drops the fraction whatever the control word says.
             ._ftol => {
-                const value: u64 = @bitCast(fpu.ftolFromControlWord(0x0C00, cpu.fpu.pop()));
+                const value: u64 = @bitCast(fpu.toInt(i64, 0b11, cpu.fpu.pop()));
                 cpu.eax = @truncate(value);
                 cpu.edx = @truncate(value >> 32);
             },
@@ -455,8 +441,6 @@ fn dispatchNativeThunk(cpu: *Cpu) void {
         return;
     }
 
-    const platform = @import("../platform.zig");
-
     if (entry.helper) |helper| return helper.run(cpu, ret_addr);
 
     if (comptime platform.is_native) {
@@ -494,66 +478,28 @@ fn dispatchNativeThunk(cpu: *Cpu) void {
 
 // Comptime native call dispatch — eliminates hand-written N-arg switches
 
-/// Call a cdecl function at `addr` with 16 u32 args (extras are harmless).
-/// On x86_64, args are zero-extended to usize so native stubs (which take
-/// usize params like malloc(size: usize)) get correct 64-bit values.
-pub fn callNativeCdecl(addr: usize, args: [16]u32) u32 {
-    if (comptime @import("../platform.zig").is_x86_64) {
-        const GenericFnC = *const fn (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize) callconv(.c) usize;
-        const func: GenericFnC = @ptrFromInt(addr);
-        return @truncate(func(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9], args[10], args[11], args[12], args[13], args[14], args[15]));
-    } else {
-        const GenericFnC = *const fn (u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32) callconv(.c) u32;
-        const func: GenericFnC = @ptrFromInt(addr);
-        return func(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9], args[10], args[11], args[12], args[13], args[14], args[15]);
-    }
-}
+/// The integer a native stub takes for each guest dword, zero-extended on
+/// x86_64, where the stubs declare usize.
+const NativeWord = if (platform.is_x86_64) usize else u32;
 
-/// Call a stdcall/WINAPI function at `addr` with the correct arity
-/// determined by `param_bytes` (0, 4, 8, …, 64). Uses comptime
-/// `inline for` to generate all 17 arity variants.
+/// Calls the WINAPI function at `addr` with `param_bytes` (0, 4, 8, ... 64) of
+/// arguments.
 pub fn callNativeByArity(addr: usize, param_bytes: u32, args: [16]u32) u32 {
     inline for (0..17) |n| {
-        if (param_bytes == n * 4) {
-            return callNativeN(n, addr, args);
-        }
+        if (param_bytes == n * 4) return callNative(n, @import("../calling_convention.zig").WINAPI, addr, args);
     }
-    // Fallback for unexpected param_bytes — call as cdecl with 16 args
+    // Unexpected param_bytes: call as cdecl with 16 args
     log.warn("x86: native call unsupported param_bytes={d}", .{param_bytes});
-    return callNativeCdecl(addr, args);
+    return callNative(16, .c, addr, args);
 }
 
-/// Comptime-generated call with exactly N arguments using WINAPI convention.
-/// On x86_64, uses usize params to match native stub signatures.
-fn callNativeN(comptime n: usize, addr: usize, args: [16]u32) u32 {
-    const FnType = FnTypeForArity(n);
-    const func: *const FnType = @ptrFromInt(addr);
-    var call_args: std.meta.ArgsTuple(FnType) = undefined;
-    inline for (0..n) |i| {
-        call_args[i] = args[i]; // u32 -> u32 on x86, u32 -> usize on x86_64 (auto zero-extend)
-    }
-    if (comptime @import("../platform.zig").is_x86_64) {
-        return @truncate(@call(.auto, func, call_args));
-    } else {
-        return @call(.auto, func, call_args);
-    }
-}
-
-/// Generate a function type with N params. On x86, uses u32 params with
-/// WINAPI (stdcall). On x86_64, uses usize params with WINAPI (Win64:
-/// RCX, RDX, R8, R9) to match the calling convention of the Zig stubs.
-fn FnTypeForArity(comptime n: usize) type {
-    const is_64 = comptime @import("../platform.zig").is_x86_64;
-    const param_type = if (is_64) usize else u32;
-    const ret_type = if (is_64) usize else u32;
-    const cc = @import("../calling_convention.zig").WINAPI;
-    comptime var param_types: [n]type = undefined;
-    comptime var param_attrs: [n]std.lang.Type.Fn.ParamAttributes = undefined;
-    inline for (0..n) |i| {
-        param_types[i] = param_type;
-        param_attrs[i] = .{};
-    }
-    return @Fn(&param_types, &param_attrs, ret_type, .{ .@"callconv" = cc });
+/// Calls the function at `addr` with the first `n` arguments. A cdecl function
+/// may be given more than it takes.
+fn callNative(comptime n: usize, comptime cc: std.lang.CallingConvention, addr: usize, args: [16]u32) u32 {
+    const Fn = @Fn(&@as([n]type, @splat(NativeWord)), &@as([n]std.lang.Type.Fn.ParamAttributes, @splat(.{})), NativeWord, .{ .@"callconv" = cc });
+    var call_args: std.meta.ArgsTuple(Fn) = undefined;
+    inline for (0..n) |i| call_args[i] = args[i];
+    return @truncate(@call(.auto, @as(*const Fn, @ptrFromInt(addr)), call_args));
 }
 
 // Native import registry — maps resolved native addresses to stdcall
@@ -610,7 +556,7 @@ inline fn filterSlot(addr: usize) FilterSlot {
 pub fn comPtr(comptime func: anytype, comptime name: []const u8) u32 {
     const full_addr: usize = @intFromPtr(&func);
     const addr: u32 = @truncate(full_addr);
-    if (comptime !@import("../platform.zig").uses_guest_memory) {
+    if (comptime !platform.uses_guest_memory) {
         const param_count: u32 = comptime blk: {
             const info = @typeInfo(@TypeOf(func));
             break :blk if (info == .@"fn") @intCast(info.@"fn".param_types.len) else 4;
@@ -743,7 +689,6 @@ pub fn getImportInfo(addr: u32) ImportEntry {
 // Unresolved Import Name Table
 // Maps IAT slot addresses to "DLL::FuncName" strings for diagnostics.
 // Populated by loader.zig when patching unresolved imports to not_implemented.
-// Sorted by iat_slot_addr on first lookup for O(log n) binary search.
 
 const MAX_UNRESOLVED = 512;
 
@@ -755,38 +700,17 @@ const UnresolvedEntry = struct {
 
 var unresolved_registry: [MAX_UNRESOLVED]UnresolvedEntry = undefined;
 var unresolved_count: u32 = 0;
-var unresolved_sorted: bool = false;
 
 /// Registers an unresolved import for diagnostic purposes.
 pub fn registerUnresolvedImport(iat_slot_addr: u32, dll_name: []const u8, func_name: []const u8) void {
     if (unresolved_count >= MAX_UNRESOLVED) return;
-    var entry = &unresolved_registry[unresolved_count];
+    const entry = &unresolved_registry[unresolved_count];
     entry.iat_slot_addr = iat_slot_addr;
-    // Format as "DLL::FuncName", cut to 127 bytes.
-    const dll = dll_name[0..@min(dll_name.len, 127)];
-    @memcpy(entry.name[0..dll.len], dll);
-    var pos = dll.len;
-    if (pos + 2 < 127) {
-        entry.name[pos..][0..2].* = "::".*;
-        pos += 2;
-    }
-    const func = func_name[0..@min(func_name.len, 127 - pos)];
-    @memcpy(entry.name[pos..][0..func.len], func);
-    pos += func.len;
-    entry.name_len = @intCast(pos);
+    // "DLL::FuncName", cut to what fits.
+    var name: std.Io.Writer = .fixed(&entry.name);
+    name.print("{s}::{s}", .{ dll_name, func_name }) catch {};
+    entry.name_len = @intCast(name.end);
     unresolved_count += 1;
-    unresolved_sorted = false;
-}
-
-fn ensureUnresolvedSorted() void {
-    if (unresolved_sorted) return;
-    const slice = unresolved_registry[0..unresolved_count];
-    std.mem.sortUnstable(UnresolvedEntry, slice, {}, struct {
-        fn cmp(_: void, a: UnresolvedEntry, b: UnresolvedEntry) bool {
-            return a.iat_slot_addr < b.iat_slot_addr;
-        }
-    }.cmp);
-    unresolved_sorted = true;
 }
 
 /// Look up an unresolved import name by examining the caller's CALL instruction.
@@ -804,17 +728,9 @@ pub fn lookupUnresolvedName(ret_addr: usize) ?[]const u8 {
 }
 
 /// Look up an unresolved import name by IAT slot address directly.
-/// Uses binary search on the sorted registry.
 pub fn lookupUnresolvedName_bySlot(iat_slot: u32) ?[]const u8 {
-    ensureUnresolvedSorted();
-    const slice = unresolved_registry[0..unresolved_count];
-    const idx = std.sort.binarySearch(UnresolvedEntry, slice, iat_slot, struct {
-        fn cmp(key: u32, entry: UnresolvedEntry) std.math.Order {
-            return std.math.order(key, entry.iat_slot_addr);
-        }
-    }.cmp);
-    if (idx) |i| {
-        return slice[i].name[0..slice[i].name_len];
+    for (unresolved_registry[0..unresolved_count]) |*entry| {
+        if (entry.iat_slot_addr == iat_slot) return entry.name[0..entry.name_len];
     }
     return null;
 }
@@ -988,7 +904,7 @@ test "thunks: duplicate native import registration keeps first entry" {
 }
 
 test "thunks: import address filter never hides a registered address" {
-    if (comptime !@import("../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
+    if (comptime !platform.host_pointers_fit_u32) return error.SkipZigTest;
     reset();
     defer reset();
     // Addresses chosen to differ only in the bits the filter hashes, plus one

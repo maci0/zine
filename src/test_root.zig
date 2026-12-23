@@ -15,6 +15,7 @@ comptime {
     _ = @import("win32/user32/format.zig");
     _ = @import("win32/user32/input.zig");
     _ = @import("x86/compat_abi.zig");
+    _ = @import("x86/compat_thunks.zig");
     // x86 interpreter tests
     _ = @import("x86/flags.zig");
     _ = @import("x86/memory.zig");
@@ -23,6 +24,7 @@ comptime {
     _ = @import("x86/cpu.zig");
     _ = @import("x86/decoder.zig");
     _ = @import("x86/decode_cache.zig");
+    _ = @import("x86/exception.zig");
     _ = @import("x86/execute.zig");
     _ = @import("x86/sse.zig");
     _ = @import("x86/thunks.zig");

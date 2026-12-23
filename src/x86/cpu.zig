@@ -71,8 +71,9 @@ pub const Cpu = struct {
     /// Lazy EFLAGS state (computation deferred until needed).
     flags: LazyFlags = .{},
 
-    /// x87 FPU state (registers and control words).
-    fpu: FpuState = .{},
+    /// x87 FPU state. A Windows thread starts with 53-bit precision, unlike
+    /// after FNINIT.
+    fpu: FpuState = .{ .control_word = 0x027F },
 
     /// SSE/SSE2 XMM registers (XMM0-XMM7), 128 bits each.
     xmm: [8]u128 = @splat(0),
@@ -179,7 +180,7 @@ pub const Cpu = struct {
         // register in use with ST(0) at the bottom.
         self.fpu.stack[idx] = @as(u80, 0xFFFF) << 64 | val;
         self.fpu.top = 0;
-        self.fpu.tag_word = 0;
+        self.fpu.used = 0xFF;
     }
 
     // --- Segment address resolution ---

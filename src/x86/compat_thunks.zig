@@ -20,12 +20,15 @@ const thunks = @import("thunks.zig");
 const log = @import("../log.zig");
 const compat_handoff = @import("../platform/compat_handoff.zig");
 const trace = @import("../trace.zig");
+const profiler = @import("../profiler.zig");
+const signal_context = @import("../platform/signal_context.zig");
+const Cpu = @import("cpu.zig").Cpu;
+const REG = signal_context.REG;
 
 const POOL_SIZE = 256 * 1024; // 256KB
 
 var pool_base: ?[*]align(4096) u8 = null;
 var pool_cursor: u32 = 0;
-var pool_base_addr: u32 = 0; // virtual address of pool start
 
 /// Exit thunk ID — registered during init().
 var exit_thunk_id: u32 = 0;
@@ -48,7 +51,6 @@ pub fn getPoolRange() ?[2]usize {
 pub fn init() !void {
     const mem = try platform.mmap(null, POOL_SIZE, true, -1, 0, false, false);
     pool_base = mem.ptr;
-    pool_base_addr = @intCast(@intFromPtr(mem.ptr));
     pool_cursor = 0;
     // Publish for the signal handler through the leaf, so
     // platform/native.zig never imports this module (cycle).
@@ -68,9 +70,7 @@ pub fn init() !void {
         .name = "__compat_return",
         .param_count = null,
         .handler = &struct {
-            fn handler(cpu: *@import("cpu.zig").Cpu) void {
-                _ = cpu;
-            }
+            fn handler(_: *Cpu) void {}
         }.handler,
     });
     return_stub = allocThunk(return_thunk_id) orelse return error.OutOfMemory;
@@ -81,60 +81,38 @@ pub fn init() !void {
     call_stacks = try platform.mmap(null, MAX_COMPAT_CALLS * CALL_STACK_SIZE, true, -1, 0, false, false);
 }
 
-fn exitHandler(cpu: *@import("cpu.zig").Cpu) void {
-    // Outcome record, as in ExitProcess: the compat entry point returned
-    // to this stub, so name the ending at info instead of leaving a
-    // trace-only (or, on the signal path below, a null-address) record.
-    log.info("guest exited: entry point returned (EAX={d})", .{cpu.eax});
-    @import("../profiler.zig").dump();
+fn exitHandler(cpu: *Cpu) void {
+    exitWith(cpu.eax);
+}
+
+/// The guest's entry point returned `eax` to the exit stub.
+fn exitWith(eax: u32) noreturn {
+    log.info("guest exited: entry point returned (EAX={d})", .{eax});
+    profiler.dump();
     std.process.exit(0);
 }
 
 /// Allocate a thunk stub (INT 0xFE + thunk_id) in the pool.
 /// Returns the 32-bit address of the stub, suitable for writing into an IAT slot.
 pub fn allocThunk(thunk_id: u32) ?u32 {
-    if (pool_base == null) return null;
-    if (pool_cursor + 6 > POOL_SIZE) return null;
-
-    const base = pool_base.?;
-    const offset = pool_cursor;
-
-    // Write: CD FE (INT 0xFE) followed by 4-byte thunk_id
-    base[offset + 0] = 0xCD;
-    base[offset + 1] = 0xFE;
-    std.mem.writeInt(u32, base[offset + 2 ..][0..4], thunk_id, .little);
-
-    pool_cursor += 6;
-    // Align to 2 bytes for next stub
-    pool_cursor = (pool_cursor + 1) & ~@as(u32, 1);
-
-    return pool_base_addr + offset;
-}
-
-/// Allocate raw bytes from the pool. Returns the 32-bit address.
-pub fn allocThunkRaw(size: u32) ?u32 {
-    if (pool_base == null) return null;
-    pool_cursor = (pool_cursor + 1) & ~@as(u32, 1);
-    if (pool_cursor + size > POOL_SIZE) return null;
-    const addr = pool_base_addr + pool_cursor;
-    pool_cursor += size;
-    return addr;
+    var code = [_]u8{ 0xCD, 0xFE, 0, 0, 0, 0 };
+    std.mem.writeInt(u32, code[2..], thunk_id, .little);
+    return allocCopy(&code, 2);
 }
 
 /// Copy data into the pool so it has a 32-bit address accessible to the guest.
 /// Returns the 32-bit address of the copied data.
 pub fn allocData(src: [*]const u8, size: u32) ?u32 {
-    if (pool_base == null) return null;
-    // Align to 8 bytes for data
-    pool_cursor = (pool_cursor + 7) & ~@as(u32, 7);
-    if (pool_cursor + size > POOL_SIZE) return null;
+    return allocCopy(src[0..size], 8);
+}
 
-    const base = pool_base.?;
-    const offset = pool_cursor;
-    @memcpy(base[offset .. offset + size], src[0..size]);
-    pool_cursor += size;
-
-    return pool_base_addr + offset;
+fn allocCopy(src: []const u8, alignment: u32) ?u32 {
+    const base = pool_base orelse return null;
+    const offset = std.mem.alignForward(u32, pool_cursor, alignment);
+    if (offset + src.len > POOL_SIZE) return null;
+    @memcpy(base[offset..][0..src.len], src);
+    pool_cursor = @intCast(offset + src.len);
+    return @intCast(@intFromPtr(base) + offset);
 }
 
 /// Returns the 32-bit address of an exit stub. When the PE's entry point
@@ -149,9 +127,7 @@ pub fn makeExitStub() u32 {
 /// Reads the guest stack (32-bit ESP from ucontext), calls the 64-bit
 /// Zig stub, writes the return value to EAX, adjusts ESP for stdcall,
 /// and sets RIP to the return address so the guest resumes after the CALL.
-pub fn dispatchFromSignal(uctx: *@import("../platform/signal_context.zig").ucontext_t, thunk_id: u32) void {
-    const REG = @import("../platform/signal_context.zig").REG;
-
+pub fn dispatchFromSignal(uctx: *signal_context.ucontext_t, thunk_id: u32) void {
     if (thunk_id >= thunks.MAX_THUNKS) {
         log.err("compat_thunks: invalid thunk ID {d}", .{thunk_id});
         std.process.exit(1);
@@ -183,17 +159,9 @@ pub fn dispatchFromSignal(uctx: *@import("../platform/signal_context.zig").ucont
 
     const target_addr = entry.native_addr;
 
-    if (thunk_id == exit_thunk_id) {
-        // The guest entry point returned to the exit stub (see
-        // makeExitStub): this thunk has no native address, so it is
-        // serviced here instead of through entry.handler — the handler
-        // only runs on the interpreter path. EAX is the guest's return
-        // value, the outcome record ExitProcess logs for its path.
-        const eax: u32 = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[REG.RAX])));
-        log.info("guest exited: entry point returned (EAX={d})", .{eax});
-        @import("../profiler.zig").dump();
-        std.process.exit(0);
-    }
+    // This thunk has no native address, and entry.handler only runs on the
+    // interpreter path.
+    if (thunk_id == exit_thunk_id) exitWith(@truncate(@as(usize, @bitCast(uctx.mcontext.gregs[REG.RAX]))));
 
     if (target_addr == 0) {
         log.warn("compat_thunks: null native address for thunk {d} ({s})", .{ thunk_id, entry.name });
@@ -226,18 +194,6 @@ pub fn dispatchFromSignal(uctx: *@import("../platform/signal_context.zig").ucont
         trace.print("compat: thunk {d} ({s}) ret=0x{X} esp=0x{X} args=[{X},{X},{X},{X}] va={d}\n", .{ thunk_id, entry.name, ret_addr, guest_esp, args[0], args[1], args[2], args[3], entry.native_va_fixed });
     }
 
-    if (std.mem.eql(u8, entry.name, "RaiseException")) {
-        const code = args[0];
-        if (code == 0xE0005031) {
-            const num_args = args[2];
-            const args_ptr = args[3];
-            if (num_args > 0 and args_ptr != 0) {
-                const first_arg = @as(*const u32, @ptrFromInt(args_ptr)).*;
-                if (trace.enable_tracing) trace.print("\n\n>>> C1063 RAISE EXCEPTION PARAMETER: 0x{X} <<<\n\n", .{first_arg});
-            }
-        }
-    }
-
     // Call the 64-bit stub
     const guest_ecx: u32 = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[REG.RCX])));
     const result = thunks.callStub(target_addr, entry.typed_call, entry.native_conv, entry.native_param_bytes, args, guest_ecx);
@@ -253,12 +209,11 @@ pub fn dispatchFromSignal(uctx: *@import("../platform/signal_context.zig").ucont
 
 /// Runs a register helper on the guest state that sigreturn restores.
 /// `guest_esp` is the stack pointer above `ret_addr`.
-fn runHelper(uctx: *@import("../platform/signal_context.zig").ucontext_t, helper: thunks.RegisterHelper, guest_esp: u32, ret_addr: u32) void {
-    const REG = @import("../platform/signal_context.zig").REG;
+fn runHelper(uctx: *signal_context.ucontext_t, helper: thunks.RegisterHelper, guest_esp: u32, ret_addr: u32) void {
     const gregs = &uctx.mcontext.gregs;
     // In the order of `Cpu.gprs`.
     const registers = [_]usize{ REG.RAX, REG.RCX, REG.RDX, REG.RBX, REG.RSP, REG.RBP, REG.RSI, REG.RDI };
-    var cpu: @import("cpu.zig").Cpu = .{ .memory = .{ .base = &.{}, .native_linear = true } };
+    var cpu: Cpu = .{ .memory = .{ .base = &.{}, .native_linear = true } };
     for (cpu.gprs(), registers) |*value, register| value.* = @truncate(gregs[register]);
     cpu.esp = guest_esp;
     if (helper == ._EH_prolog) {
@@ -275,7 +230,7 @@ fn runHelper(uctx: *@import("../platform/signal_context.zig").ucontext_t, helper
     gregs[REG.RIP] = cpu.eip;
 }
 
-const FpRegs = @typeInfo(@FieldType(@import("../platform/signal_context.zig").mcontext_t, "fpregs")).pointer.child;
+const FpRegs = @typeInfo(@FieldType(signal_context.mcontext_t, "fpregs")).pointer.child;
 
 /// Pushes `value` on the x87 stack that sigreturn restores. FXSAVE keeps the
 /// registers in stack order, so the other seven move, and one tag bit per
@@ -313,6 +268,9 @@ const SavedState = extern struct {
     /// FS selector for the guest code; the asm reads it at offset 16.
     guest_fs: u32,
     result: u32,
+    /// The control word Windows starts a thread with, which the asm loads
+    /// from offset 24: 53-bit precision, exceptions masked.
+    control_word: u16 = 0x027F,
 };
 
 const MAX_COMPAT_CALLS = 32;
@@ -405,8 +363,7 @@ fn releaseStaleSlotsOf(tid: i32) void {
 }
 
 /// The slot whose stack holds the guest ESP, or null when it is on none.
-fn callSlotOf(uctx: *@import("../platform/signal_context.zig").ucontext_t) ?usize {
-    const REG = @import("../platform/signal_context.zig").REG;
+fn callSlotOf(uctx: *signal_context.ucontext_t) ?usize {
     return stackSlot(@as(u32, @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[REG.RSP])))));
 }
 
@@ -417,8 +374,7 @@ fn stackSlot(address: usize) ?usize {
 
 /// Signal-level return handler. Called by dispatchFromSignal for the return thunk.
 /// Restores 64-bit mode by modifying the ucontext.
-fn returnFromCompat(uctx: *@import("../platform/signal_context.zig").ucontext_t) void {
-    const REG = @import("../platform/signal_context.zig").REG;
+fn returnFromCompat(uctx: *signal_context.ucontext_t) void {
     const slot = callSlotOf(uctx) orelse {
         log.err("compat_thunks: return with ESP outside the compat call stacks", .{});
         std.process.exit(1);
@@ -438,7 +394,6 @@ fn returnFromCompat(uctx: *@import("../platform/signal_context.zig").ucontext_t)
 /// Uses iretq to enter 32-bit mode. The function's RET hits a return thunk
 /// (INT 0xFE) which modifies the ucontext to resume at a landing label here.
 pub noinline fn callCompat32(target: u32, arg0: u32, arg1: u32, arg2: u32) u32 {
-    if (comptime !platform.is_x86_64) return 0;
     return callCompat32_4(target, arg0, arg1, arg2, 0);
 }
 
@@ -471,8 +426,7 @@ pub noinline fn callCompat32Args(target: u32, args: []const u32) u32 {
     @memcpy(stack_ptr[1..][0..args.len], args);
 
     const save_entry = &saved_states[slot];
-    save_entry.result = 0;
-    save_entry.guest_fs = platform.guestFs();
+    save_entry.* = .{ .rsp = 0, .rip = 0, .guest_fs = platform.guestFs(), .result = 0 };
 
     // Use inline asm to: save callee-saved regs, do iretq into compat mode,
     // and provide a landing label for returnFromCompat to jump to.
@@ -507,6 +461,7 @@ pub noinline fn callCompat32Args(target: u32, args: []const u32) u32 {
         \\ movq $0x23, %%rax
         \\ movq %%rax, 8(%%rsp)
         \\ movq %%rdx, (%%rsp)
+        \\ fldcw 24(%%rsi)
         // Last, as host thread-locals are out of reach from here on. The
         // return thunk's signal handler puts FS back.
         \\ movl 16(%%rsi), %%eax
@@ -516,7 +471,9 @@ pub noinline fn callCompat32Args(target: u32, args: []const u32) u32 {
         \\ 2:
         \\ iretq
         // Landing: returnFromCompat restored RSP here and set RIP to 1:
+        // The host computes with the ABI's 64-bit precision.
         \\ 1:
+        \\ fninit
         \\ popq %%rdi
         \\ popq %%rsi
         \\ popq %%rdx
@@ -555,10 +512,6 @@ pub fn enterCompatMode(entry_point: u32, guest_esp: u32) noreturn {
     //
     // Build the iretq frame in memory rather than using push instructions,
     // to avoid Zig's x86_64 encoder issues with push operand sizing.
-    enterCompatModeImpl(@as(u64, entry_point), @as(u64, guest_esp));
-}
-
-fn enterCompatModeImpl(entry_point: u64, guest_esp: u64) noreturn {
     if (comptime !platform.is_x86_64) unreachable;
     asm volatile (
         \\ movq $0x2B, %%rax
@@ -573,7 +526,7 @@ fn enterCompatModeImpl(entry_point: u64, guest_esp: u64) noreturn {
         \\ movq %%rax, 8(%%rsp)
         \\ movq %%rdx, (%%rsp)
         \\ pushq %%rax
-        \\ movw $0x037F, %%ax
+        \\ movw $0x027F, %%ax
         \\ pushw %%ax
         \\ fldcw (%%rsp)
         \\ popw %%ax
@@ -586,8 +539,27 @@ fn enterCompatModeImpl(entry_point: u64, guest_esp: u64) noreturn {
         \\ iretq
         :
         : [guest_fs] "{esi}" (@as(u32, platform.guestFs())),
-          [esp_val] "{rcx}" (guest_esp),
-          [eip] "{rdx}" (entry_point),
+          [esp_val] "{rcx}" (@as(u64, guest_esp)),
+          [eip] "{rdx}" (@as(u64, entry_point)),
         : .{ .rax = true, .rbp = true, .memory = true });
     unreachable;
+}
+
+test "a 32-bit call starts with the control word of Windows and gives the host's back" {
+    if (comptime !platform.is_x86_64) return error.SkipZigTest;
+    var saved: [3]std.posix.Sigaction = undefined;
+    const signals = [_]std.posix.SIG{ .SEGV, .FPE, .ILL };
+    for (signals, &saved) |sig, *action| std.posix.sigaction(sig, null, action);
+    platform.installSegfaultHandler();
+    defer for (signals, &saved) |sig, *action| std.posix.sigaction(sig, action, null);
+    try init();
+
+    // push 0; fnstcw [esp]; pop eax; ret 16
+    const code = allocData("\x6A\x00\xD9\x3C\x24\x58\xC2\x10\x00", 9).?;
+    try std.testing.expectEqual(@as(u32, 0x027F), callCompat32(code, 0, 0, 0));
+    var control_word: u16 = 0;
+    asm volatile ("fnstcw %[word]"
+        : [word] "=m" (control_word),
+    );
+    try std.testing.expectEqual(@as(u16, 0x037F), control_word);
 }

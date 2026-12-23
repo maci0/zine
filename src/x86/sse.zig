@@ -12,7 +12,7 @@ const cpu_mod = @import("cpu.zig");
 const decoder = @import("decoder.zig");
 const flags_mod = @import("flags.zig");
 const fpu = @import("fpu.zig");
-const log = @import("../log.zig");
+const exception = @import("exception.zig");
 
 const Cpu = cpu_mod.Cpu;
 const Instruction = decoder.Instruction;
@@ -97,17 +97,14 @@ fn cmpFloat(comptime T: type, a: T, b: T, pred: u3) bool {
 /// COMISS, FCOMI and their kin: ZF, PF and CF tell the relation and the other
 /// status flags are cleared.
 pub fn compareToFlags(cpu: *Cpu, comptime T: type, a: T, b: T) void {
-    var ef: u32 = 0;
-    if (std.math.isNan(a) or std.math.isNan(b)) {
-        ef |= flags_mod.FLAG_ZF | flags_mod.FLAG_PF | flags_mod.FLAG_CF;
-    } else if (a == b) {
-        ef |= flags_mod.FLAG_ZF;
-    } else if (a < b) {
-        ef |= flags_mod.FLAG_CF;
-    }
-    // else a > b: all clear
-    cpu.flags.assignFlags(flags_mod.FLAG_ZF | flags_mod.FLAG_PF | flags_mod.FLAG_CF | flags_mod.FLAG_OF | flags_mod.FLAG_SF | flags_mod.FLAG_AF, false);
-    cpu.flags.assignFlags(ef, true);
+    cpu.flags.setStatus(if (a > b)
+        0
+    else if (a < b)
+        flags_mod.FLAG_CF
+    else if (a == b)
+        flags_mod.FLAG_ZF
+    else
+        flags_mod.FLAG_ZF | flags_mod.FLAG_PF | flags_mod.FLAG_CF);
 }
 
 // Main dispatch
@@ -142,14 +139,10 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
         // MOVLPS/MOVLPD store (m64, xmm)
         0x0F13 => writeXmm(u64, cpu, insn, @truncate(cpu.xmm[src])),
         // UNPCKLPS/UNPCKLPD, UNPCKHPS/UNPCKHPD: XMM in both forms
-        0x0F14 => if (pfx == .p66)
-            execPacked(cpu, insn, .p66, interleave, .{ 8, false })
+        0x0F14, 0x0F15 => if (pfx == .p66)
+            execPacked(cpu, insn, .p66, interleave, .{ 8, insn.opcode == 0x0F15 })
         else
-            execPacked(cpu, insn, .p66, interleave, .{ 4, false }),
-        0x0F15 => if (pfx == .p66)
-            execPacked(cpu, insn, .p66, interleave, .{ 8, true })
-        else
-            execPacked(cpu, insn, .p66, interleave, .{ 4, true }),
+            execPacked(cpu, insn, .p66, interleave, .{ 4, insn.opcode == 0x0F15 }),
         0x0F16 => switch (pfx) {
             .none, .p66 => { // MOVHPS/MOVHPD xmm, m64; MOVLHPS xmm, xmm
                 const val: u64 = if (insn.op1_kind == .mem) readXmm(u64, cpu, insn, 1) else @truncate(cpu.xmm[src]);
@@ -234,20 +227,16 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
 
         // Integer SIMD (0F 60-6F, 70-7F, D0-FF)
 
-        0x0F60 => execPacked(cpu, insn, pfx, interleave, .{ 1, false }), // PUNPCKLBW
-        0x0F61 => execPacked(cpu, insn, pfx, interleave, .{ 2, false }), // PUNPCKLWD
-        0x0F62 => execPacked(cpu, insn, pfx, interleave, .{ 4, false }), // PUNPCKLDQ
+        0x0F60, 0x0F68 => execPacked(cpu, insn, pfx, interleave, .{ 1, insn.opcode == 0x0F68 }), // PUNPCKLBW, PUNPCKHBW
+        0x0F61, 0x0F69 => execPacked(cpu, insn, pfx, interleave, .{ 2, insn.opcode == 0x0F69 }), // PUNPCKLWD, PUNPCKHWD
+        0x0F62, 0x0F6A => execPacked(cpu, insn, pfx, interleave, .{ 4, insn.opcode == 0x0F6A }), // PUNPCKLDQ, PUNPCKHDQ
+        0x0F6C, 0x0F6D => execPacked(cpu, insn, pfx, interleave, .{ 8, insn.opcode == 0x0F6D }), // PUNPCKLQDQ, PUNPCKHQDQ
         0x0F63 => execPacked(cpu, insn, pfx, narrow, .{ i16, i8 }), // PACKSSWB
         0x0F64 => execPacked(cpu, insn, pfx, intBinOp, .{ 1, .gt }), // PCMPGTB
         0x0F65 => execPacked(cpu, insn, pfx, intBinOp, .{ 2, .gt }), // PCMPGTW
         0x0F66 => execPacked(cpu, insn, pfx, intBinOp, .{ 4, .gt }), // PCMPGTD
         0x0F67 => execPacked(cpu, insn, pfx, narrow, .{ i16, u8 }), // PACKUSWB
-        0x0F68 => execPacked(cpu, insn, pfx, interleave, .{ 1, true }), // PUNPCKHBW
-        0x0F69 => execPacked(cpu, insn, pfx, interleave, .{ 2, true }), // PUNPCKHWD
-        0x0F6A => execPacked(cpu, insn, pfx, interleave, .{ 4, true }), // PUNPCKHDQ
         0x0F6B => execPacked(cpu, insn, pfx, narrow, .{ i32, i16 }), // PACKSSDW
-        0x0F6C => execPacked(cpu, insn, pfx, interleave, .{ 8, false }), // PUNPCKLQDQ
-        0x0F6D => execPacked(cpu, insn, pfx, interleave, .{ 8, true }), // PUNPCKHQDQ
 
         0x0F6E => { // MOVD xmm/mm, r/m32
             const val = readGpr(u32, cpu, insn);
@@ -280,7 +269,7 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
         0x0F75 => execPacked(cpu, insn, pfx, intBinOp, .{ 2, .eq }), // PCMPEQW
         0x0F76 => execPacked(cpu, insn, pfx, intBinOp, .{ 4, .eq }), // PCMPEQD
 
-        0x0F77 => cpu.fpu.tag_word = 0xFFFF, // EMMS
+        0x0F77 => cpu.fpu.used = 0, // EMMS
 
         0x0F7E => switch (pfx) {
             .pF3 => cpu.xmm[dst] = readXmm(u64, cpu, insn, 1), // MOVQ xmm, xmm/m64
@@ -401,9 +390,7 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
 
         0x0FD0 => execAddsub(cpu, insn, pfx), // ADDSUBPD/ADDSUBPS
 
-        else => {
-            log.warn("sse: unhandled opcode 0x{X:0>4} (pfx={s})", .{ insn.opcode, @tagName(pfx) });
-        },
+        else => exception.raise(cpu, insn, exception.illegal_instruction),
     }
 }
 
@@ -412,7 +399,7 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
 fn saveState(cpu: *Cpu, addr: u32) void {
     cpu.memory.store(u16, addr, cpu.fpu.control_word);
     cpu.memory.store(u16, addr +% 2, cpu.fpu.getStatusWord());
-    cpu.memory.store(u32, addr +% 4, cpu.fpu.abridgedTagWord());
+    cpu.memory.store(u32, addr +% 4, cpu.fpu.used);
     for ([_]u32{ 0, 0, 0, 0, cpu.mxcsr, 0xFFFF }, 2..) |val, i| cpu.memory.write32(addr +% @as(u32, @intCast(i * 4)), val);
     for (0..8) |i| {
         const slot = addr +% 32 +% @as(u32, @intCast(i * 16));
@@ -422,9 +409,9 @@ fn saveState(cpu: *Cpu, addr: u32) void {
 }
 
 fn restoreState(cpu: *Cpu, addr: u32) void {
-    cpu.fpu.control_word = cpu.memory.read16(addr);
     cpu.fpu.setStatusWord(cpu.memory.read16(addr +% 2));
-    cpu.fpu.setAbridgedTagWord(cpu.memory.read8(addr +% 4));
+    cpu.fpu.setControlWord(cpu.memory.read16(addr));
+    cpu.fpu.used = cpu.memory.read8(addr +% 4);
     cpu.mxcsr = cpu.memory.read32(addr +% 24);
     for (0..8) |i| {
         const slot = addr +% 32 +% @as(u32, @intCast(i * 16));
@@ -440,13 +427,9 @@ fn restoreState(cpu: *Cpu, addr: u32) void {
 /// out-of-range results produce the integer indefinite value (0x80000000)
 /// instead of saturating.
 fn floatToI32(comptime T: type, rc: u2, f: T) u32 {
-    const t = fpu.roundPerRc(rc, @as(f64, @floatCast(f)));
-    const min_f: f64 = @floatFromInt(@as(i64, std.math.minInt(i32)));
-    // Exact power-of-two bound above maxInt avoids f64 rounding ambiguity
-    // near maxInt.
-    const max_excl: f64 = 2147483648.0;
-    if (!std.math.isFinite(t) or t < min_f or t >= max_excl) return 0x8000_0000;
-    return @bitCast(@as(i32, @intFromFloat(t)));
+    // Truncation, the usual one, needs no look at the direction.
+    if (rc == 0b11 and @abs(f) < 0x1p31) return @bitCast(@as(i32, @intFromFloat(f)));
+    return @bitCast(fpu.toInt(i32, rc, f));
 }
 
 /// Rounding-control field from MXCSR (bits 13-14), matching the x87 encoding.
@@ -594,7 +577,7 @@ fn execConvertDqPs(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
         },
         .p66 => floatsToI32(f32, mxcsrRc(cpu), &fs), // CVTPS2DQ (round per MXCSR)
         .pF3 => floatsToI32(f32, 0b11, &fs), // CVTTPS2DQ (truncate)
-        .pF2 => return,
+        .pF2 => return exception.raise(cpu, insn, exception.illegal_instruction),
     };
 }
 
@@ -608,7 +591,7 @@ fn execConvertE6(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
             const ints: [4]i32 = @bitCast(@as(u128, src));
             break :blk @bitCast([2]f64{ @floatFromInt(ints[0]), @floatFromInt(ints[1]) });
         },
-        .none => return,
+        .none => return exception.raise(cpu, insn, exception.illegal_instruction),
     };
 }
 
@@ -705,9 +688,9 @@ fn narrow(comptime total: comptime_int, a: [total]u8, b: [total]u8, comptime Fro
 }
 
 /// PUNPCKL/PUNPCKH: alternates `elem`-byte lanes from the low or high halves.
-fn interleave(comptime total: comptime_int, a: [total]u8, b: [total]u8, comptime elem: comptime_int, comptime high: bool) [total]u8 {
+fn interleave(comptime total: comptime_int, a: [total]u8, b: [total]u8, comptime elem: comptime_int, high: bool) [total]u8 {
     const pairs = total / (elem * 2);
-    const offset = if (high) pairs * elem else 0;
+    const offset: usize = if (high) pairs * elem else 0;
     var result: [total]u8 = undefined;
     for (0..pairs) |i| {
         const dst_off = i * elem * 2;
@@ -773,20 +756,19 @@ fn shiftRegister(cpu: *Cpu, pfx: SsePrefix, dst: u3, count: u64, comptime elem: 
 }
 
 fn execGroupShift(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix, comptime elem: comptime_int) void {
-    if (!insn.has_modrm or insn.op0_kind != .reg) return;
-    const kind: ShiftKind = switch (insn.modrm_reg) {
+    const kind: ?ShiftKind = if (insn.op0_kind == .reg) switch (insn.modrm_reg) {
         2 => .srl,
-        4 => .sra,
+        4 => if (elem == 8) null else .sra,
         6 => .sll,
         3, 7 => if (elem == 8 and pfx == .p66) { // PSRLDQ, PSLLDQ
             const val = &cpu.xmm[insn.op0_reg];
             const bits = @as(u7, @min(insn.imm, 15)) * 8;
             val.* = if (insn.imm > 15) 0 else if (insn.modrm_reg == 3) val.* >> bits else val.* << bits;
             return;
-        } else return,
-        else => return,
-    };
-    shiftRegister(cpu, pfx, insn.op0_reg, insn.imm, elem, kind);
+        } else null,
+        else => null,
+    } else null;
+    shiftRegister(cpu, pfx, insn.op0_reg, insn.imm, elem, kind orelse return exception.raise(cpu, insn, exception.illegal_instruction));
 }
 
 fn shiftImpl(comptime total: comptime_int, comptime elem: comptime_int, data: [total]u8, count: u64, kind: ShiftKind) [total]u8 {
@@ -813,7 +795,7 @@ fn execAddsub(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
             for (&r, src, 0..) |*d, b, i| d.* = applyBinOp(form.Lane, mxcsrRc(cpu), d.*, b, if (i % 2 == 0) .sub else .add);
             cpu.xmm[insn.op0_reg] = @bitCast(r);
         },
-        .none, .pF3 => {},
+        .none, .pF3 => exception.raise(cpu, insn, exception.illegal_instruction),
     }
 }
 
@@ -1432,7 +1414,7 @@ test "FXSAVE and FXRSTOR round trip the x87 and SSE state" {
     try testing.expectEqual(before.mxcsr, cpu.mxcsr);
     try testing.expectEqual(before.fpu.stack, cpu.fpu.stack);
     try testing.expectEqual(before.fpu.top, cpu.fpu.top);
-    try testing.expectEqual(before.fpu.tag_word, cpu.fpu.tag_word);
+    try testing.expectEqual(before.fpu.used, cpu.fpu.used);
     try testing.expectEqual(@as(u16, 0x027F), cpu.fpu.control_word);
 }
 
