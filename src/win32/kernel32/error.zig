@@ -39,27 +39,10 @@ pub fn writeGuestU32(va: u32, value: u32) void {
     @as(*align(1) u32, @ptrFromInt(va)).* = value;
 }
 
-/// TEB of the guest thread running on this host thread, 0 for the main one.
-threadlocal var thread_teb: usize = 0;
-
-/// Gives a starting guest thread its own SEH chain and dispatch state. On
-/// x86_64 thread-locals live below the TEB, which the next thread reuses with
-/// whatever the last one left there.
-pub fn startThreadExceptions(teb_addr: usize) void {
-    thread_teb = teb_addr;
-    seh_state.raise_exception_depth = 0;
-    seh_state.handler_faulted = false;
-    seh_state.saved_hw_context = null;
-}
-
-fn currentTebAddr() usize {
-    return if (thread_teb != 0) thread_teb else teb_layout.tebBaseAddr();
-}
-
 /// Head of the calling thread's SEH chain (FS:[0]), read from the TEB itself:
 /// interpreted code reaches it without going through the FS register.
 fn exceptionList() u32 {
-    const teb = currentTebAddr();
+    const teb = teb_layout.currentTebAddr();
     return if (teb != 0) readGuestU32(@truncate(teb)) else 0xFFFFFFFF;
 }
 
@@ -294,7 +277,7 @@ pub fn RtlUnwind(targetFrame: u32, targetIp: u32, pExceptionRecord: usize, retur
         rec.* = local_rec;
         record = guestAddress(rec);
     }
-    const teb: u32 = @truncate(currentTebAddr());
+    const teb: u32 = @truncate(teb_layout.currentTebAddr());
     var node = exceptionList();
     while (node != 0 and node != 0xFFFFFFFF and node != targetFrame) {
         const handler = readGuestU32(node + 4);
@@ -355,7 +338,7 @@ noinline fn callHandler(handler: u32, record: u32, frame: u32, context: u32) ?u3
     }
     if (comptime platform.is_x86_64) {
         // The handler runs on a stack outside the TEB's bounds.
-        const tib = &@as(*teb_layout.TEB, @ptrFromInt(currentTebAddr())).NtTib;
+        const tib = &@as(*teb_layout.TEB, @ptrFromInt(teb_layout.currentTebAddr())).NtTib;
         const limit, const base = .{ tib.StackLimit, tib.StackBase };
         tib.StackLimit = 0;
         tib.StackBase = 0xFFFFFFFF;
@@ -418,7 +401,7 @@ fn interpret(target: u32, ebp: u32, ecx: u32, args: []const u32) ?u32 {
     }
     var cpu = @import("../../x86/cpu.zig").Cpu{};
     cpu.memory = (x86_memory.guest_memory orelse return 0).*;
-    cpu.fs_base = @intCast(currentTebAddr());
+    cpu.fs_base = @intCast(teb_layout.currentTebAddr());
     cpu.esp = esp;
     cpu.ebp = ebp;
     cpu.ecx = ecx;

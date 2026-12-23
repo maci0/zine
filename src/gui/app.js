@@ -1179,7 +1179,7 @@ function PopupItem(sub, onAfterClick) {
     const isDisabled = (sub.flags & 0x0003) !== 0; // MF_GRAYED | MF_DISABLED
     return div({class: 'popup-item' + (isChecked ? ' checked' : '') + (isDisabled ? ' disabled' : ''), role: 'menuitemcheckbox', dir: 'auto', tabindex: '-1', 'aria-checked': isChecked ? 'true' : 'false', 'aria-disabled': isDisabled ? 'true' : 'false', 'data-cmd-id': sub.id, onclick: (e) => {
         e.stopPropagation();
-        if (isDisabledRow(e.currentTarget)) return;
+        if (sub.popup || isDisabledRow(e.currentTarget)) return;
         sendCommand(sub.id);
         if (onAfterClick) onAfterClick();
     }}, menuLabel(sub.name));
@@ -1290,8 +1290,18 @@ function onMenuKey(e) {
 function renderMenu(menuData) {
     currentMenuData = menuData;
     menuBar.innerHTML = '';
+    // A submenu has no command id: the guest's side names it by its number.
+    let submenus = 0;
+    const number = (items) => items.forEach(item => {
+        if (!item.popup) return;
+        item.id = 0x10000 + ++submenus;
+        number(item.popup);
+    });
+    number(menuData);
     menuData.forEach(item => {
         let menuItem;
+        const isDisabled = (item.flags & 0x0003) !== 0; // MF_GRAYED | MF_DISABLED
+        const state = {class: 'menu-item' + (isDisabled ? ' disabled' : ''), 'aria-disabled': isDisabled ? 'true' : 'false', 'data-cmd-id': item.id};
         if (item.popup) {
             const popup = div({class: 'popup-menu', role: 'menu'},
                 ...item.popup.map(sub => PopupItem(sub, () => {
@@ -1300,9 +1310,10 @@ function renderMenu(menuData) {
                     setTimeout(() => popup.style.display = '', 100);
                 }))
             );
-            menuItem = div({class: 'menu-item', role: 'menuitem', tabindex: '0', dir: 'auto',
+            menuItem = div({...state, role: 'menuitem', tabindex: '0', dir: 'auto',
                 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (e) => {
                 e.stopPropagation();
+                if (isDisabledRow(menuItem)) return;
                 const showing = window.getComputedStyle(popup).display !== 'none';
                 closeOtherMenus(showing ? null : menuItem);
                 menuItem.classList.toggle('open', !showing);
@@ -1323,11 +1334,10 @@ function renderMenu(menuData) {
                 }
             });
         } else {
-            const isDisabled = (item.flags & 0x0003) !== 0;
-            menuItem = div({class: 'menu-item' + (isDisabled ? ' disabled' : ''), role: 'menuitem', tabindex: '0', dir: 'auto',
-                'aria-disabled': isDisabled ? 'true' : 'false', 'data-cmd-id': item.id, onclick: (e) => {
+            menuItem = div({...state, role: 'menuitem', tabindex: '0', dir: 'auto', onclick: (e) => {
                 e.stopPropagation();
-                if (!isDisabledRow(menuItem)) sendCommand(item.id);
+                if (isDisabledRow(menuItem)) return;
+                sendCommand(item.id);
             }}, menuLabel(item.name));
         }
         van.add(menuBar, menuItem);

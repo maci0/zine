@@ -13,24 +13,28 @@ const TEB = teb_layout.TEB;
 const PEB = teb_layout.PEB;
 const RTL_USER_PROCESS_PARAMETERS = teb_layout.RTL_USER_PROCESS_PARAMETERS;
 
-/// Zeroed bytes kept below every x86_64 TEB. The TEB doubles as the host FS
-/// base while the guest runs, and thread-locals sit at negative offsets from
-/// that base, so a stub reaching one (std.Io reads `Threaded.Thread.current`
-/// on every call) lands here and sees its zero default instead of whatever is
-/// mapped, or not, below the TEB. Zig's TLS block is about 257 KiB; pages never
-/// touched cost only address space.
-const host_tls_reserve = 1 << 20;
-
 /// Zeroed TEB memory for a target whose guest reads the TEB through FS
 /// natively. x86_64 needs it below 4 GiB, where `platform.mmap` places it.
-pub fn allocNativeTeb() ![]u8 {
+pub fn allocNativeTeb() ![]align(4096) u8 {
+    return platform.mmap(null, @sizeOf(TEB), false, -1, 0, false, false);
+}
+
+/// Gives the calling host thread a TEB of its own in `mem`: a copy of the main
+/// thread's with an empty SEH chain.
+pub fn startThread(mem: []align(4096) u8, thread_id: u32, stack_top: usize) !void {
+    const teb: *TEB = @ptrCast(mem.ptr);
+    teb.* = @as(*const TEB, @ptrFromInt(teb_layout.tebBaseAddr())).*;
+    teb.NtTib.ExceptionList = 0xFFFFFFFF;
+    teb.NtTib.Self = @truncate(@intFromPtr(teb));
+    teb.ClientId.UniqueThread = thread_id;
     if (comptime platform.is_x86_64) {
-        const block = try platform.mmap(null, host_tls_reserve + @sizeOf(TEB), false, -1, 0, false, false);
-        return block[host_tls_reserve..];
+        // Compat call stacks can lie at the very end of the MAP_32BIT range.
+        teb.NtTib.StackBase = 0x8000_0000;
+    } else {
+        teb.NtTib.StackBase = @truncate(stack_top);
+        teb.NtTib.StackLimit = @truncate(stack_top - std.Thread.SpawnConfig.default_stack_size / 2);
     }
-    const block = try std.heap.page_allocator.alloc(u8, @sizeOf(TEB));
-    @memset(block, 0);
-    return block;
+    try setupFS(teb);
 }
 
 /// Implementation status: Partially implemented
@@ -106,6 +110,6 @@ pub fn initTEB() !*TEB {
 
 /// Implementation status: Partially implemented
 pub fn setupFS(teb_ptr: *TEB) !void {
-    teb_layout.setTebAddress(@intFromPtr(teb_ptr));
+    teb_layout.thread_teb = @intFromPtr(teb_ptr);
     try platform.setupFS(teb_ptr);
 }

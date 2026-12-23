@@ -1,6 +1,7 @@
 //! Windows hooks: WH_KEYBOARD, WH_GETMESSAGE and WH_CBT procedures of the guest.
 //! Implementation status: Partially implemented. A WH_CBT procedure hears of
-//! windows CreateWindowEx makes, DestroyWindow and SetFocus. The other hook
+//! windows CreateWindowEx makes, of dialogs (not of the controls of their
+//! templates) and their activation, DestroyWindow and SetFocus. The other hook
 //! types are refused, so that a guest does not wait for calls that never come.
 
 const std = @import("std");
@@ -19,6 +20,7 @@ const WH_GETMESSAGE: i32 = 3;
 const WH_CBT: i32 = 5;
 
 pub const HCBT_CREATEWND: i32 = 3;
+pub const HCBT_ACTIVATE: i32 = 5;
 pub const HCBT_DESTROYWND: i32 = 4;
 pub const HCBT_SETFOCUS: i32 = 9;
 
@@ -139,4 +141,10 @@ pub fn allows(code: i32, wParam: usize, lParam: usize) bool {
 pub fn allowsCreate(hwnd: usize, create_struct: usize) bool {
     const cbt = [2]u32{ @intCast(create_struct), 0 }; // CBT_CREATEWND: lpcs, hwndInsertAfter
     return run(WH_CBT, HCBT_CREATEWND, hwnd, &cbt) == 0;
+}
+
+/// `allows` for HCBT_ACTIVATE. `active` is the window that was active.
+pub fn allowsActivate(hwnd: usize, active: usize) bool {
+    const activate = [2]u32{ 0, @intCast(active) }; // CBTACTIVATESTRUCT: fMouse, hWndActive
+    return run(WH_CBT, HCBT_ACTIVATE, hwnd, &activate) == 0;
 }
