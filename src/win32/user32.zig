@@ -524,7 +524,7 @@ fn handleCommand(id: u32) void {
 }
 
 fn handleContextMenuChosen() void {
-    state.queue_event.wake();
+    state.wakeQueue();
 }
 
 fn handleListboxSelect(id: u32, index: i32) void {

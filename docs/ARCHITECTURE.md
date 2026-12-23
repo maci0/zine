@@ -171,7 +171,7 @@ The same file names the three guest conventions a built-in import can have (`Con
 
 ### 6. TEB (Thread Environment Block) / PEB (Process Environment Block) and the FS Segment Register
 
-[`src/teb_layout.zig`](../src/teb_layout.zig) holds the structure layouts (`TEB`, `PEB`, `NT_TIB`, `CONTEXT`, `EXCEPTION_RECORD`, ...) and the host-visible TEB globals (`teb_address`, `teb_fs_selector`, `teb_base_addr`). It imports nothing but `std`, because the host signal handler in `src/platform/native.zig` reads and writes those globals: a layout module that reached back into `src/platform.zig` would close an import cycle. [`src/win32/teb.zig`](../src/win32/teb.zig) owns the allocation and FS-segment setup that do need the platform layer.
+[`src/teb_layout.zig`](../src/teb_layout.zig) holds the structure layouts (`TEB`, `PEB`, `NT_TIB`, `CONTEXT`, `EXCEPTION_RECORD`, ...) and the host-visible TEB state (`teb_fs_selector`, `teb_base_addr`, the thread-local `thread_teb`). It imports nothing but `std`, because the host signal handler in `src/platform/native.zig` reads and writes that state: a layout module that reached back into `src/platform.zig` would close an import cycle. [`src/win32/teb.zig`](../src/win32/teb.zig) owns the allocation and FS-segment setup that do need the platform layer.
 
 #### What is the FS segment register?
 
@@ -201,7 +201,7 @@ Zine allocates a page-aligned TEB struct, populates the critical fields, and cre
 | Platform | Mechanism | Details |
 |----------|-----------|---------|
 | **Native x86 (32-bit)** | `set_thread_area` syscall | Allocates a GDT (Global Descriptor Table) entry via syscall 243 (`__NR_set_thread_area`), sets its base address to the TEB, and loads the resulting selector into the FS register. |
-| **Native x86_64 (64-bit)** | `arch_prctl(ARCH_SET_FS, ...)` and `modify_ldt` | On 64-bit Linux, `arch_prctl` with `ARCH_SET_FS` (0x1002) sets the FS base directly. Since 32-bit code running under a 64-bit kernel still uses FS for TEB access, this configures the base address the CPU uses when resolving FS-relative addresses. `setupFS` also writes a GDT-style entry for FS through the `modify_ldt` syscall (154) and loads selector `0x07`, so a guest that re-reads the FS selector sees a real descriptor. |
+| **Native x86_64 (64-bit)** | `modify_ldt` | `setupFS` writes an LDT (Local Descriptor Table) entry based at the thread's TEB through the `modify_ldt` syscall (154); every thread has its own. The selector is loaded only while 32-bit code runs. Host code finds its thread-locals through FS too, so the signal handler puts the host base back first (`wrfsbase`, or `arch_prctl(ARCH_SET_FS)` on hosts without it), and `callCompat32`, `enterCompatMode` and the handler's return load the selector again. |
 | **WASM & macOS (interpreter)** | `cpu.fs_base` field | No hardware segment register is configured. The interpreter's `resolveSegmentAddress(.fs, offset)` adds `cpu.fs_base + offset` to compute the effective address. The FS base is set to the TEB guest address during CPU initialization. |
 
 ---
@@ -217,7 +217,7 @@ A comptime-selected backend (`src/platform.zig`) that abstracts OS-specific func
 | `mmap`/`munmap` | Linux `mmap`/`munmap` syscalls (`MAP_32BIT` on x64) | Darwin `mmap`/`munmap` (16 KB aligned, W^X-safe RW) | Zig allocator (page-aligned) |
 | `fileId` | `statx` device + inode | `fstatat` device + inode | Returns `null` (path fallback) |
 | `fsync` | Raw `linux.fsync` | `std.c.fsync` | No-op |
-| `setupFS` | `arch_prctl(ARCH_SET_FS)` or `set_thread_area` | No-op (interpreter uses `cpu.fs_base`) | No-op (interpreter uses `cpu.fs_base`) |
+| `setupFS` | `modify_ldt` or `set_thread_area` | No-op (interpreter uses `cpu.fs_base`) | No-op (interpreter uses `cpu.fs_base`) |
 | `spawnThread` | `std.Thread.spawn` (detached) | `std.Thread.spawn` (detached) | Always returns `false` |
 | `yield`/`sleep`/`Mutex` | `std.Thread` + `linux.nanosleep` | `std.Thread` + `std.c.nanosleep` | No-ops / no-op mutex |
 | `readExceptionList` | Reads `FS:0` on x86 | Returns `0xFFFFFFFF` | Returns `0xFFFFFFFF` |

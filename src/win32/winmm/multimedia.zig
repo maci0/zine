@@ -148,8 +148,7 @@ fn liveTimer(idx: usize, generation: u32) ?MmTimer {
 fn waitPeriod(idx: usize, generation: u32, ns: u64) void {
     if (comptime builtin.target.os.tag == .linux) {
         if (runtime.advanceVirtualClock(ns)) return;
-        // Raw futex on the generation word: std.Io waits need TLS (see
-        // runtime.pauseOrAdvance). An absolute deadline survives EINTR.
+        // Raw futex on the generation word. An absolute deadline survives EINTR.
         const linux = std.os.linux;
         const deadline = runtime.monoNanoTimestamp() + ns;
         const until: linux.timespec = .{

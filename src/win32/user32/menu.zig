@@ -358,9 +358,9 @@ pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32,
     // Atomic load: the flag is stored from FLTK/web backend threads; a plain
     // bool could be hoisted out of this loop by the optimizer.
     while (true) {
-        const epoch = user32.queue_event.epoch();
+        const epoch = user32.queue_event.current();
         if (renderer.context_menu_chosen.load(.acquire)) break;
-        _ = user32.queue_event.wait(epoch, null, 10 * std.time.ns_per_ms);
+        _ = user32.queue_event.idle(epoch, null, 10 * std.time.ns_per_ms);
     }
     const chosen = renderer.context_menu_result.load(.acquire);
     if (trace.enable_tracing) trace.print("USER32: TrackPopupMenu -> {d}\n", .{chosen});
@@ -1161,7 +1161,7 @@ test "TrackPopupMenu returns the command or posts it" {
     defer renderer.on_context_menu_chosen = saved_hook;
     renderer.on_context_menu_chosen = struct {
         fn wake() void {
-            user32.queue_event.wake();
+            user32.wakeQueue();
         }
     }.wake;
     const saved_backend = renderer.active_backend;

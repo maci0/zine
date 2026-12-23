@@ -338,13 +338,13 @@ fn dialogBox(hInstance: usize, data: ?[]const u8, owner: usize, proc: usize, ini
 fn modalMessageLoop(self: *const Modal) void {
     const hwnd = self.hwnd;
     while (true) {
-        const epoch = user32.queue_event.epoch();
+        const epoch = user32.queue_event.current();
         if (self.ended or user32.findWindowInfo(hwnd) == null) return;
         var msg = takeModalMessage() orelse {
             // Avoid busy-waiting; the wait is simulated time under a virtual
             // clock, so a modal dialog advances the guest's timeline the same
             // way on every replay.
-            _ = user32.queue_event.wait(epoch, null, 1 * std.time.ns_per_ms);
+            _ = user32.queue_event.idle(epoch, null, 1 * std.time.ns_per_ms);
             continue;
         };
         if (!hook.filterMessage(&msg, true)) continue;

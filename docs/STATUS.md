@@ -199,7 +199,7 @@ Python WebSocket clients the suite writes to its own workdir: `ws_cc.py` /
 Full-chain fixes so real x86_64 binaries run with the 32-bit guest ABI:
 posix_fs / host_io / loader / msvcrt / kernel32 bare syscalls, spawn
 fork/exec, 32-bit `MSG` layout, `pthread_create` FS-base switching
-(`saveHostFsBase`/`useHostFs`/`restoreFs`), and the `callWndProcSafe` EAX
+(host code always keeps its own FS base), and the `callWndProcSafe` EAX
 preservation fix. **Fully green as of 2026-08-08**: `--native64` passes the
 whole CLI suite (158/0), including LINK.EXE (ReadSymbolTable) and LIB.EXE
 (spawns link.exe). Two root causes fixed this slice:

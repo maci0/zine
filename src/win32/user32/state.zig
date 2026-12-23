@@ -547,7 +547,7 @@ pub fn getNeedsPaint() bool {
 }
 pub fn setNeedsPaint(v: bool) void {
     needs_paint.store(v, .release);
-    if (v) queue_event.wake();
+    if (v) wakeQueue();
 }
 pub fn getBgNeedsErase() bool {
     return bg_needs_erase.load(.acquire);
@@ -616,53 +616,15 @@ pub fn setCurrentClientHeight(v: i32) void {
     current_client_height.store(v, .release);
 }
 
-/// Counted wakeup for threads idling on host state that other threads change.
-/// A waiter reads `epoch` before it checks that state and passes the reading
-/// to `wait`, so a `wake` between the check and the sleep is never lost.
-pub const WakeEvent = struct {
-    seq: std.atomic.Value(u32) = .init(0),
-    waiters: std.atomic.Value(u32) = .init(0),
-
-    pub const has_futex = @import("builtin").target.os.tag == .linux;
-
-    pub fn epoch(self: *const WakeEvent) u32 {
-        return self.seq.load(.seq_cst);
-    }
-
-    /// Call after publishing the state change.
-    pub fn wake(self: *WakeEvent) void {
-        _ = self.seq.fetchAdd(1, .seq_cst);
-        if (self == &queue_event) runtime_mod.object_signaled.broadcast(); // MsgWaitForMultipleObjects
-        if (comptime !has_futex) return;
-        if (self.waiters.load(.seq_cst) == 0) return;
-        _ = std.os.linux.futex_3arg(&self.seq.raw, .{ .cmd = .WAKE, .private = true }, std.math.maxInt(i32));
-    }
-
-    /// Sleeps until a `wake` after `seen` or for `max_ns` (null: no limit),
-    /// and returns the nanoseconds waited. May return early. A virtual clock
-    /// is charged `poll_ns` instead, so simulated time depends on the number
-    /// of idle passes and never on the host; a host without futexes sleeps
-    /// `poll_ns`, and the caller polls. The raw syscall reads no TLS, which
-    /// the compat-mode dispatch handler requires (see `runtime.Mutex`).
-    pub fn wait(self: *WakeEvent, seen: u32, max_ns: ?u64, poll_ns: u64) u64 {
-        if ((comptime !has_futex) or runtime_mod.useVirtualClock()) {
-            runtime_mod.pauseOrAdvance(poll_ns);
-            return poll_ns;
-        }
-        const linux = std.os.linux;
-        var ts: linux.timespec = undefined;
-        if (max_ns) |ns| ts = .{ .sec = @intCast(ns / std.time.ns_per_s), .nsec = @intCast(ns % std.time.ns_per_s) };
-        const start = runtime_mod.hostMonoNanoTimestamp();
-        _ = self.waiters.fetchAdd(1, .seq_cst);
-        _ = linux.futex_4arg(&self.seq.raw, .{ .cmd = .WAIT, .private = true }, seen, if (max_ns != null) &ts else null);
-        _ = self.waiters.fetchSub(1, .seq_cst);
-        return @intCast(runtime_mod.hostMonoNanoTimestamp() - start);
-    }
-};
-
 /// Woken by everything the message pumps check: posted messages and commands,
 /// a requested repaint, and a dismissed modal dialog.
-pub var queue_event: WakeEvent = .{};
+pub var queue_event: runtime_mod.Condition = .{};
+
+/// Call after publishing the change, outside the lock a woken pump takes.
+pub fn wakeQueue() void {
+    queue_event.broadcast();
+    runtime_mod.object_signaled.broadcast(); // MsgWaitForMultipleObjects
+}
 
 pub var pending_command: ?u32 = null;
 pub var pending_command_mutex: platform_mod.Mutex = .{};
@@ -774,7 +736,7 @@ pub fn makeMsg(hwnd: usize, message: u32, wParam: usize, lParam: isize) MSG {
 }
 
 pub fn postCommand(id: u32) void {
-    defer queue_event.wake(); // After the unlock: the woken pump takes the lock.
+    defer wakeQueue(); // After the unlock: the woken pump takes the lock.
     pending_command_mutex.lock();
     defer pending_command_mutex.unlock();
     pending_command = id;
@@ -811,7 +773,7 @@ pub fn childWithId(parent: usize, id: i32) usize {
 
 /// Posts a message to the queue targeting a specific hwnd.
 pub fn postMessageTo(hwnd: usize, message: u32, wParam: usize, lParam: isize) void {
-    defer queue_event.wake(); // After the unlock: the woken pump takes the lock.
+    defer wakeQueue(); // After the unlock: the woken pump takes the lock.
     pending_command_mutex.lock();
     defer pending_command_mutex.unlock();
     _ = enqueuePendingMessage(makeMsg(hwnd, message, wParam, lParam));

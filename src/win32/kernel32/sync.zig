@@ -273,14 +273,19 @@ const MutexData = struct {
         self.owner.store(runtime.currentThreadId(), .release);
         self.recursion.store(1, .release);
     }
-    fn release(self: *MutexData) void {
+    /// Undoes one acquisition. Null while others remain, else whether a thread
+    /// is parked on `inner`: the caller passes that to `wake`.
+    fn release(self: *MutexData) ?bool {
         if (self.recursion.load(.acquire) > 1) {
             _ = self.recursion.fetchSub(1, .acq_rel);
-            return;
+            return null;
         }
         self.owner.store(0, .release);
         self.recursion.store(0, .release);
-        self.inner.unlock();
+        return self.inner.release();
+    }
+    fn wake(self: *MutexData, released: ?bool) void {
+        if (released orelse return) self.inner.wake();
         runtime.object_signaled.broadcast();
     }
 };
@@ -393,16 +398,20 @@ fn claimSlotLocked(params: KernelObjectInit) ?*KernelObject {
 /// valid until then even if a concurrent thread closes the handle.
 /// Used by WaitForSingleObject/WaitForMultipleObjects.
 pub fn getKernelObject(handle: usize) ?*KernelObject {
-    if (handle == 0) return null; // Free slots carry it.
     kernel_objects_mutex.lock();
     defer kernel_objects_mutex.unlock();
-    for (&kernel_objects) |*ko| {
-        if (ko.handle == handle) {
-            ko.users += 1;
-            return ko;
-        }
-    }
-    return null;
+    const ko = findObjectLocked(handle) orelse return null;
+    ko.users += 1;
+    return ko;
+}
+
+/// The caller holds `kernel_objects_mutex`, and pins the object to use it
+/// after unlocking.
+fn findObjectLocked(handle: usize) ?*KernelObject {
+    if (handle == 0) return null; // Free slots carry it.
+    return for (&kernel_objects) |*ko| {
+        if (ko.handle == handle) break ko;
+    } else null;
 }
 
 /// Pins the object of `obj_type` that `handle` names. For any other handle the
@@ -428,13 +437,9 @@ pub fn releaseKernelObject(ko: *KernelObject) void {
 /// Unpinned lookup for callers that only read the handle value itself and
 /// touch nothing else (tests); never safe for dereferencing the object.
 pub fn findKernelObject(handle: usize) ?*KernelObject {
-    if (handle == 0) return null;
     kernel_objects_mutex.lock();
     defer kernel_objects_mutex.unlock();
-    for (&kernel_objects) |*ko| {
-        if (ko.handle == handle) return ko;
-    }
-    return null;
+    return findObjectLocked(handle);
 }
 
 /// Release a kernel object handle via CloseHandle. Returns true when the
@@ -650,6 +655,13 @@ pub fn OpenEventW(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) call
 pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: WaitForSingleObject({x}, {d})\n", .{ hHandle, dwMilliseconds });
 
+    // First, as most waits name one: thread and process handles come from
+    // other ranges, and looking those up takes two more locks.
+    if (getKernelObject(hHandle)) |ko| {
+        defer releaseKernelObject(ko);
+        return waitOnKernelObject(ko, dwMilliseconds);
+    }
+
     const process = @import("process.zig");
     if (hHandle == 0) return waitFailed(ERROR_INVALID_HANDLE); // Free process and thread slots carry it.
     if (process.getChildProc(hHandle)) |cp| {
@@ -728,11 +740,6 @@ pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.W
             return WAIT_TIMEOUT;
         }
         return 0; // WAIT_OBJECT_0
-    }
-
-    if (getKernelObject(hHandle)) |ko| {
-        defer releaseKernelObject(ko);
-        return waitOnKernelObject(ko, dwMilliseconds);
     }
 
     // Not a child, thread, kernel object, or (above) a reaped child: the
@@ -867,8 +874,7 @@ fn hasExited(handle: usize) ?bool {
 
 /// Non-blocking attempt to acquire a sync object. Returns true if acquired.
 fn tryAcquire(handle: usize) bool {
-    if (hasExited(handle)) |exited| return exited;
-    const ko = getKernelObject(handle) orelse return false; // Unknown handle is not signaled
+    const ko = getKernelObject(handle) orelse return hasExited(handle) orelse false; // Unknown handle is not signaled
     defer releaseKernelObject(ko);
     // Not waitOnKernelObject for a mutex: a zero wait there reads the guest
     // clock, which steps a virtual one.
@@ -881,8 +887,7 @@ fn tryAcquire(handle: usize) bool {
 
 /// Check if a sync object is signaled without acquiring it.
 fn isSignaled(handle: usize) bool {
-    if (hasExited(handle)) |exited| return exited;
-    const ko = getKernelObject(handle) orelse return false;
+    const ko = getKernelObject(handle) orelse return hasExited(handle) orelse false;
     defer releaseKernelObject(ko);
     // Each flag is written under its own object lock by the setter, so the
     // poll has to read it under that lock too.
@@ -914,7 +919,7 @@ fn undoAcquire(handle: usize) void {
         // Signals again: a waiter that looked while the unit was taken is
         // parked and would otherwise sleep through its return.
         .event => if (!ko.event.manual_reset) signalEvent(&ko.event),
-        .mutex => ko.mutex_obj.release(),
+        .mutex => ko.mutex_obj.wake(ko.mutex_obj.release()),
         .semaphore => {
             ko.semaphore.mutex.lock();
             ko.semaphore.count += 1;
@@ -1081,7 +1086,7 @@ pub fn releaseTlsEntryForCurrentThread() void {
         if (ko.mutex_obj.owner.load(.acquire) != tid) continue;
         ko.mutex_obj.abandoned = true;
         ko.mutex_obj.recursion.store(1, .release);
-        ko.mutex_obj.release();
+        ko.mutex_obj.wake(ko.mutex_obj.release());
     }
     kernel_objects_mutex.unlock();
     tls_mutex.lock();
@@ -1204,14 +1209,24 @@ pub fn OpenMutexW(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) call
 /// Implementation status: Partially implemented
 pub fn ReleaseMutex(hMutex: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: ReleaseMutex({x})\n", .{hMutex});
-    const ko = pinObject(hMutex, .mutex) orelse return 0;
-    defer releaseKernelObject(ko);
-    if (ko.mutex_obj.owner.load(.acquire) != runtime.currentThreadId()) {
-        kernel32_error.SetLastError(ERROR_NOT_OWNER);
-        return 0;
-    }
-    ko.mutex_obj.release();
-    return 1; // TRUE = success
+    kernel_objects_mutex.lock();
+    const ko = findObjectLocked(hMutex);
+    const last_error = if (ko == null or ko.?.obj_type != .mutex)
+        ERROR_INVALID_HANDLE
+    else if (ko.?.mutex_obj.owner.load(.acquire) != runtime.currentThreadId())
+        ERROR_NOT_OWNER
+    else {
+        const mutex = &ko.?.mutex_obj;
+        const released = mutex.release();
+        kernel_objects_mutex.unlock();
+        // Last: the woken thread takes the table lock next. Slots are never
+        // freed, so a stale wake is harmless.
+        mutex.wake(released);
+        return 1; // TRUE = success
+    };
+    kernel_objects_mutex.unlock();
+    kernel32_error.SetLastError(last_error);
+    return 0;
 }
 
 // Semaphores
