@@ -9,8 +9,7 @@ const renderer = if (@import("builtin").target.os.tag != .windows) @import("../.
     pub fn openPrintDialog(_: i32, _: i32, _: i32, _: i32, _: i32) void {}
     pub fn openFindDialog(_: []const u8, _: []const u8, _: bool) void {}
     pub fn openPageSetupDialog(_: i32, _: i32, _: i32, _: i32, _: i32, _: i32, _: i32, _: []const u8) void {}
-    pub fn closeDialog() void {}
-    pub fn closeColorDialog() void {}
+    pub fn closeCommonDialog() void {}
     pub fn closeFindDialog() void {}
     pub var on_file_uploaded: ?*const fn ([]const u8) void = null;
     pub var on_cancel_dialog: ?*const fn () void = null;
@@ -116,6 +115,13 @@ fn clearPendingFilePathLocked() void {
     pending_file_path = null;
 }
 
+test "page setup opens with the margins given under PSD_MARGINS, else an inch" {
+    const given = [4]i32{ 0, 1, 2, 3 };
+    try std.testing.expectEqual(given, initialMargins(PSD_MARGINS, given));
+    try std.testing.expectEqual(@as([4]i32, @splat(1000)), initialMargins(0, given));
+    try std.testing.expectEqual(@as([4]i32, @splat(2540)), initialMargins(PSD_INHUNDREDTHSOFMILLIMETERS, given));
+}
+
 test "file dialog paths own borrowed input and release replaced results" {
     defer clearPendingFilePathLocked();
     var input = "drive_c/first.txt".*;
@@ -171,7 +177,7 @@ fn commonFileDialog(comptime C: type, lpofn_ptr: usize, is_save: bool) i32 {
     renderer.openFileDialog(filters_json, is_save);
 
     waitForDialog("on_file_uploaded", &handleFileUploaded, &pending_file_path);
-    renderer.closeDialog();
+    renderer.closeCommonDialog();
 
     const path = takeResult(&pending_file_path) orelse return 0;
     defer file_path_allocator.free(path);
@@ -261,8 +267,8 @@ pub fn ChooseColorA(lpcc_ptr: usize) callconv(w32cc.WINAPI) i32 {
 
     waitForDialog("on_color_selected", &handleColorSelected, &pending_color);
     // The color chooser's own cache, not the modal one: closeDialog would
-    // leave last_color_dialog_json to replay the answered chooser.
-    renderer.closeColorDialog();
+    // leave the cache to replay the answered chooser.
+    renderer.closeCommonDialog();
 
     if (takeResult(&pending_color)) |color| {
         @as(*align(1) u32, @ptrCast(cc + 12)).* = color & 0xFFFFFF; // rgbResult
@@ -373,7 +379,7 @@ fn commonChooseFont(lpcf_ptr: usize, wide: bool) i32 {
     renderer.openFontDialog(face_buf[0..face_len], pt, lf_weight >= 600, lf_italic != 0);
 
     waitForDialog("on_font_chosen", &handleFontChosen, &pending_font);
-    renderer.closeDialog();
+    renderer.closeCommonDialog();
 
     if (takeResult(&pending_font)) |fr| {
         // Write the chosen font back into the caller's LOGFONT.
@@ -453,7 +459,7 @@ fn commonPrintDlg(lppd_ptr: usize) i32 {
     renderer.openPrintDialog(from_page, to_page, min_page, max_page, copies);
 
     waitForDialog("on_print_chosen", &handlePrintChosen, &pending_print);
-    renderer.closeDialog();
+    renderer.closeCommonDialog();
 
     if (takeResult(&pending_print)) |pr| {
         @as(*align(1) u16, @ptrCast(pd + 24)).* = std.math.lossyCast(u16, pr.from); // nFromPage
@@ -661,8 +667,8 @@ pub fn ReplaceTextA(lpfr: usize) callconv(w32cc.WINAPI) usize {
 // PAGESETUPDLG layout (32-bit): +0 lStructSize, +4 hwndOwner, +8 hDevMode,
 // +12 hDevNames, +16 Flags, +20 ptPaperSize (POINT), +28 rtMinMargin (RECT),
 // +44 rtMargin (RECT), +60 hInstance, +64 lCustData, ...
-// Margins/paper are in thousandths of an inch (default), 1/100 mm
-// (PSD_INHUNDREDTHSOFMILLIMETERS) or 1/10 mm (PSD_INTENT? no — PSD_ units).
+// Margins/paper are in thousandths of an inch (default) or 1/100 mm
+// (PSD_INHUNDREDTHSOFMILLIMETERS).
 const PSD_MARGINS: u32 = 0x00000002;
 const PSD_INHUNDREDTHSOFMILLIMETERS: u32 = 0x00000008;
 const PSD_RETURNDEFAULT: u32 = 0x00000400;
@@ -671,6 +677,15 @@ const PSD_RETURNDEFAULT: u32 = 0x00000400;
 /// which we don't track.
 fn handlePageSetupChosen(left: i32, top: i32, right: i32, bottom: i32, paper_w: i32, paper_h: i32, _: i32) void {
     storeResult(&pending_page_setup, PageSetupResult{ .left = left, .top = top, .right = right, .bottom = bottom, .paper_w = paper_w, .paper_h = paper_h });
+}
+
+fn unitsPerInch(flags: u32) i32 {
+    return if ((flags & PSD_INHUNDREDTHSOFMILLIMETERS) != 0) 2540 else 1000;
+}
+
+/// rtMargin holds the first margins only with PSD_MARGINS: else they are an inch.
+fn initialMargins(flags: u32, given: [4]i32) [4]i32 {
+    return if ((flags & PSD_MARGINS) != 0) given else @splat(unitsPerInch(flags));
 }
 
 /// Shared PageSetupDlg core.
@@ -684,13 +699,11 @@ fn commonPageSetupDlg(lppsd_ptr: usize) i32 {
         return 1;
     }
 
-    // Initial margins (rtMargin at +44, 4×i32) + paper size (ptPaperSize +20).
-    const init_left = @as(*align(1) const i32, @ptrCast(psd + 44)).*;
-    const init_top = @as(*align(1) const i32, @ptrCast(psd + 48)).*;
-    const init_right = @as(*align(1) const i32, @ptrCast(psd + 52)).*;
-    const init_bottom = @as(*align(1) const i32, @ptrCast(psd + 56)).*;
-    const paper_w = @as(*align(1) const i32, @ptrCast(psd + 20)).*;
-    const paper_h = @as(*align(1) const i32, @ptrCast(psd + 24)).*;
+    const init_left, const init_top, const init_right, const init_bottom = initialMargins(flags, @as(*align(1) const [4]i32, @ptrCast(psd + 44)).*);
+    // The paper size is a result; without a printer it starts as Letter.
+    const inch = unitsPerInch(flags);
+    const paper_w = @divExact(inch * 17, 2);
+    const paper_h = inch * 11;
     // Orientation: from the DEVMODE dmOrientation, which we don't track — the
     // host dialog defaults to portrait (0); landscape = 1.
     const units_label: []const u8 = if ((flags & PSD_INHUNDREDTHSOFMILLIMETERS) != 0) "0.01 mm" else "0.001 in";
@@ -700,7 +713,7 @@ fn commonPageSetupDlg(lppsd_ptr: usize) i32 {
     renderer.openPageSetupDialog(init_left, init_top, init_right, init_bottom, paper_w, paper_h, 0, units_label);
 
     waitForDialog("on_page_setup_chosen", &handlePageSetupChosen, &pending_page_setup);
-    renderer.closeDialog();
+    renderer.closeCommonDialog();
 
     if (takeResult(&pending_page_setup)) |sr| {
         @as(*align(1) i32, @ptrCast(psd + 44)).* = sr.left;

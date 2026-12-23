@@ -133,6 +133,8 @@ pub var dynamic_menu_json: ?[]const u8 = null;
 pub var icon_json: ?[]const u8 = null;
 /// Cached JSON representation of the active dialog.
 pub var active_dialog: ?[]const u8 = null;
+/// Cached common dialog, which can be open over that one.
+pub var active_common_dialog: ?[]const u8 = null;
 /// Cached modeless find dialog, replayed like a modal one so a reconnecting
 /// client gets its find window back. Kept apart from active_dialog: closing
 /// the find dialog must not drop a modal prompt cached behind it.
@@ -150,9 +152,6 @@ pub var last_resolution_json: ?[]const u8 = null;
 pub var last_edit_control_json: ?[]const u8 = null;
 /// Cached JSON representation of the last audio format.
 pub var last_audio_format_json: ?[]const u8 = null;
-/// Pending color dialog, replayed to reconnecting clients until answered;
-/// closeColorDialog clears it like the sibling dialog caches.
-pub var last_color_dialog_json: ?[]const u8 = null;
 /// Cached JSON representation of the last controls state.
 pub var last_controls_json: ?[]const u8 = null;
 /// List of cached control text updates for replay.
@@ -1168,26 +1167,11 @@ pub fn updateControlColor(nIDDlgItem: i32, color: u32) void {
 }
 
 /// Opens the host color chooser dialog (ChooseColor). The request is cached
-/// for reconnect replay until answered; closeColorDialog drops that cache.
+/// for reconnect replay until answered; closeCommonDialog drops that cache.
 pub fn openColorDialog(initial: u32) void {
     switch (active_backend) {
-        .web_ui => pushReplayed(&last_color_dialog_json, 128, "{{\"type\":\"show_color_dialog\",\"initial\":{d}}}", .{initial}),
+        .web_ui => pushReplayed(&active_common_dialog, 128, "{{\"type\":\"show_color_dialog\",\"initial\":{d}}}", .{initial}),
         .fltk => fltk_ui.openColorDialog(initial),
-        .none, .browser_wasm => {},
-    }
-}
-
-/// Drops the color-dialog replay cache, so a reconnecting client is not
-/// handed a chooser the guest already answered. Every sibling dialog clears
-/// its cache on close (active_dialog, active_find_dialog, the typed message
-/// box); the color field was the one left behind, and replaying it after
-/// ChooseColor returned stranded the user behind a second, unanswered
-/// chooser whose OK/Cancel answers nobody is waiting for.
-pub fn closeColorDialog() void {
-    cacheClear(&last_color_dialog_json);
-    switch (active_backend) {
-        .web_ui => web_ui.pushMessage("{\"type\":\"close_dialog\"}"),
-        .fltk => fltk_ui.closeDialog(),
         .none, .browser_wasm => {},
     }
 }
@@ -1243,7 +1227,7 @@ pub fn openFileDialog(filters: ?[]const u8, is_save: bool) void {
                 log.err("open file dialog: JSON build failed ({t}); dialog not sent", .{e});
                 return;
             }
-            cacheReplace(&active_dialog, files_json.items);
+            cacheReplace(&active_common_dialog, files_json.items);
             web_ui.pushMessage(files_json.items);
         },
         .fltk => fltk_ui.openFileDialog(filters, is_save),
@@ -1393,7 +1377,7 @@ pub fn openFontDialog(face_name: []const u8, point_size: i32, bold: bool, italic
             var esc_face: [512]u8 = undefined;
             const esc_first = escapeInto(face_name, &esc_face);
             pushReplayed(
-                &active_dialog,
+                &active_common_dialog,
                 1024,
                 "{{\"type\":\"open_font_dialog\",\"face\":\"{s}\",\"size\":{d},\"bold\":{},\"italic\":{}}}",
                 .{ esc_first, point_size, bold, italic },
@@ -1409,7 +1393,7 @@ pub fn openPrintDialog(from_page: i32, to_page: i32, min_page: i32, max_page: i3
     switch (active_backend) {
         .web_ui => {
             pushReplayed(
-                &active_dialog,
+                &active_common_dialog,
                 256,
                 "{{\"type\":\"show_print_dialog\",\"from\":{d},\"to\":{d},\"min\":{d},\"max\":{d},\"copies\":{d}}}",
                 .{ from_page, to_page, min_page, max_page, copies },
@@ -1449,7 +1433,7 @@ pub fn openPageSetupDialog(left: i32, top: i32, right: i32, bottom: i32, paper_w
             var esc_label: [64]u8 = undefined;
             const esc_units = escapeInto(units_label, &esc_label);
             pushReplayed(
-                &active_dialog,
+                &active_common_dialog,
                 512,
                 "{{\"type\":\"show_page_setup_dialog\",\"left\":{d},\"top\":{d},\"right\":{d},\"bottom\":{d},\"paperW\":{d},\"paperH\":{d},\"orientation\":{d},\"units\":\"{s}\"}}",
                 .{ left, top, right, bottom, paper_w, paper_h, orientation, esc_units },
@@ -1472,14 +1456,24 @@ pub fn closeFindDialog() void {
     }
 }
 
-/// Closes the active dialog.
+/// Closes the active dialog of the guest.
 pub fn closeDialog() void {
+    closeCachedDialog(&active_dialog);
+}
+
+/// Closes the common dialog (file, color, font, print, page setup). A guest
+/// dialog under it stays cached, so a client that connects later gets it.
+pub fn closeCommonDialog() void {
+    closeCachedDialog(&active_common_dialog);
+}
+
+fn closeCachedDialog(cache: *?[]const u8) void {
     // Drop the cached dialog under the lock, then send outside it.
     // cache_mutex guards the cached_*_json fields and is a plain spinlock;
     // web_ui.pushMessage takes its own registry lock and then blocks on a
     // socket write, so sending while holding cache_mutex would stall every
     // other cache writer (the guest thread) behind one slow client.
-    cacheClear(&active_dialog);
+    cacheClear(cache);
     switch (active_backend) {
         .web_ui => web_ui.pushMessage("{\"type\":\"close_dialog\"}"),
         .fltk => fltk_ui.closeDialog(),
@@ -1607,6 +1601,27 @@ test "closeDialog frees the dialog it drops from the cache" {
         closeDialog();
         try std.testing.expect(active_dialog == null);
     }
+}
+
+test "a common dialog over a guest dialog leaves that one cached" {
+    const saved_allocator = swapAllocatorForTest(std.testing.allocator);
+    const saved = .{ active_backend, active_dialog, active_common_dialog };
+    defer {
+        active_backend, active_dialog, active_common_dialog = saved;
+        restoreAllocatorForTest(saved_allocator);
+    }
+    active_dialog = null;
+    active_common_dialog = null;
+    active_backend = .none;
+    showDialog("{\"type\":\"custom_dialog\"}");
+    active_backend = .web_ui;
+    openPrintDialog(1, 2, 1, 2, 1);
+    try std.testing.expect(active_common_dialog != null);
+    closeCommonDialog();
+    try std.testing.expectEqualStrings("{\"type\":\"custom_dialog\"}", active_dialog.?);
+    try std.testing.expectEqual(null, active_common_dialog);
+    closeDialog();
+    try std.testing.expectEqual(null, active_dialog);
 }
 
 test "closeFindDialog drops only the find cache, not a modal behind it" {
@@ -1889,24 +1904,24 @@ test "a client that connects later gets the last menu and status bar state" {
     for (want, got) |w, g| try std.testing.expectEqualStrings(w, g);
 }
 
-test "closeColorDialog drops the color replay cache" {
+test "closeCommonDialog drops the color replay cache" {
     const saved_allocator = swapAllocatorForTest(std.testing.allocator);
     const saved_backend = active_backend;
-    const saved_color = last_color_dialog_json;
+    const saved_color = active_common_dialog;
     defer {
         restoreAllocatorForTest(saved_allocator);
         active_backend = saved_backend;
-        last_color_dialog_json = saved_color;
+        active_common_dialog = saved_color;
     }
     active_backend = .none;
-    last_color_dialog_json = null;
+    active_common_dialog = null;
 
     // Reconnecting after ChooseColor returned used to replay the answered
     // chooser, stranding the user behind a dialog nobody waits on.
-    cacheReplace(&last_color_dialog_json, "{\"type\":\"show_color_dialog\"}");
-    try std.testing.expect(last_color_dialog_json != null);
-    closeColorDialog();
-    try std.testing.expect(last_color_dialog_json == null);
+    cacheReplace(&active_common_dialog, "{\"type\":\"show_color_dialog\"}");
+    try std.testing.expect(active_common_dialog != null);
+    closeCommonDialog();
+    try std.testing.expect(active_common_dialog == null);
 }
 
 test "a control reaches the UI under the class spelling it dispatches on" {

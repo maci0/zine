@@ -239,6 +239,7 @@ fn replayCachedState(ws: *std.http.Server.WebSocket, allocator: std.mem.Allocato
         &renderer.icon_json,
         &renderer.desktop_icons_json,
         &renderer.active_dialog,
+        &renderer.active_common_dialog,
         &renderer.active_find_dialog,
         &renderer.active_message_box,
         &renderer.last_window_pos_json,
@@ -246,7 +247,6 @@ fn replayCachedState(ws: *std.http.Server.WebSocket, allocator: std.mem.Allocato
         &renderer.last_edit_control_json,
         &renderer.last_audio_format_json,
         &renderer.last_controls_json,
-        &renderer.last_color_dialog_json,
     }) |field| {
         // copyCached dupes into the connection arena, which lives until
         // disconnect; free each copy after sending or every reconnect
