@@ -13,6 +13,10 @@ const text_utils = @import("text_utils.zig");
 /// Longest `%~dp0` string `scriptDir` builds, including the drive prefix.
 const max_script_dir_len = 1024;
 
+/// CALLs that may nest. A script that calls itself would otherwise end in a
+/// host stack overflow; cmd.exe stops such a script as well.
+const max_call_depth = 16;
+
 /// Whether `path` names a batch script, by suffix case-insensitively:
 /// ".Bat"/".cMd" are batch files too, and testing only the all-lower and
 /// all-upper spellings let a mixed-case name fall through to the PE loader.
@@ -60,6 +64,8 @@ pub const EnvMap = std.HashMap([]const u8, []const u8, CaseInsensitiveNameContex
 pub const BatEnv = struct {
     allocator: std.mem.Allocator,
     env: EnvMap,
+    /// How many CALLs led to the script that runs now.
+    call_depth: u8 = 0,
 
     /// Initializes a new batch environment.
     pub fn init(allocator: std.mem.Allocator) !BatEnv {
@@ -246,12 +252,9 @@ pub const BatEnv = struct {
             // with no arguments. `@` suppresses echoing the line, so `@rem`
             // and `@echo` are the same keywords with the prefix.
             const body = if (line[0] == '@') line[1..] else line;
-            if (isBareWord(body, "echo") or std.ascii.startsWithIgnoreCase(body, "echo ") or
-                std.ascii.startsWithIgnoreCase(body, "echo\t") or std.ascii.startsWithIgnoreCase(body, "echo."))
-                continue;
-            if (isBareWord(body, "rem") or std.ascii.startsWithIgnoreCase(body, "rem ") or
-                std.ascii.startsWithIgnoreCase(body, "rem\t"))
-                continue;
+            if (startsWithWord(body, "echo", " \t.") or startsWithWord(body, "rem", " \t")) continue;
+            // A label, or the "::" old scripts write comments with.
+            if (line[0] == ':') continue;
 
             const expanded = try self.expand(line, args, script_dir);
             defer self.allocator.free(expanded);
@@ -267,23 +270,12 @@ pub const BatEnv = struct {
                     cmd_line = std.mem.trimStart(u8, cmd_line[4..], " \t");
                 }
 
-                if (cmd_line.len > 0 and cmd_line[0] == '"') {
-                    if (std.mem.findScalarPos(u8, cmd_line, 1, '"')) |quote_end| {
-                        const lhs = cmd_line[1..quote_end];
-                        const rest1 = std.mem.trimStart(u8, cmd_line[quote_end + 1 ..], " \t");
-                        if (std.ascii.startsWithIgnoreCase(rest1, "==")) {
-                            const rest2 = std.mem.trimStart(u8, rest1[2..], " \t");
-                            if (rest2.len > 0 and rest2[0] == '"') {
-                                if (std.mem.findScalarPos(u8, rest2, 1, '"')) |quote2_end| {
-                                    const rhs = rest2[1..quote2_end];
-                                    const cond_met = text_utils.eqlIgnoreCaseName(lhs, rhs);
-                                    if (cond_met != is_not) {
-                                        cmd_line = std.mem.trimStart(u8, rest2[quote2_end + 1 ..], " \t");
-                                    } else {
-                                        continue; // skip this line
-                                    }
-                                }
-                            }
+                if (splitQuoted(cmd_line)) |lhs| {
+                    const operator = std.mem.trimStart(u8, lhs.rest, " \t");
+                    if (std.mem.startsWith(u8, operator, "==")) {
+                        if (splitQuoted(std.mem.trimStart(u8, operator[2..], " \t"))) |rhs| {
+                            if (text_utils.eqlIgnoreCaseName(lhs.text, rhs.text) == is_not) continue;
+                            cmd_line = std.mem.trimStart(u8, rhs.rest, " \t");
                         }
                     }
                 }
@@ -304,11 +296,10 @@ pub const BatEnv = struct {
             if (std.ascii.startsWithIgnoreCase(cmd_line, "call ")) {
                 var call_target = std.mem.trimStart(u8, cmd_line[5..], " \t");
                 if (call_target.len == 0) continue;
-                if (call_target[0] == '"') {
-                    if (std.mem.findScalarPos(u8, call_target, 1, '"')) |q| {
-                        call_target = call_target[1..q];
-                    }
-                }
+                if (self.call_depth == max_call_depth) return error.BatchRecursion;
+                self.call_depth += 1;
+                defer self.call_depth -= 1;
+                if (splitQuoted(call_target)) |quoted| call_target = quoted.text;
 
                 // The CALL target is script (guest) text, so it anchors in
                 // drive_c/ like every other guest path instead of resolving
@@ -374,14 +365,22 @@ pub const BatEnv = struct {
     }
 };
 
+/// Whether `line` is `word` in any case, alone or followed by one of `ends`.
+fn startsWithWord(line: []const u8, word: []const u8, ends: []const u8) bool {
+    return std.ascii.startsWithIgnoreCase(line, word) and
+        (line.len == word.len or std.mem.findScalar(u8, ends, line[word.len]) != null);
+}
+
+/// The quoted string `text` starts with and what follows it, or null.
+fn splitQuoted(text: []const u8) ?struct { text: []const u8, rest: []const u8 } {
+    if (text.len == 0 or text[0] != '"') return null;
+    const end = std.mem.findScalarPos(u8, text, 1, '"') orelse return null;
+    return .{ .text = text[1..end], .rest = text[end + 1 ..] };
+}
+
 // Tests
 
 const testing = std.testing;
-
-/// Whether `line` is exactly `word` (case-insensitive), nothing after it.
-fn isBareWord(line: []const u8, word: []const u8) bool {
-    return std.ascii.eqlIgnoreCase(line, word);
-}
 
 fn testBatEnv() BatEnv {
     return .{
@@ -637,4 +636,20 @@ test "runScript: remark.exe is a program, bare echo/rem are keywords" {
     };
     try testing.expectEqual(@as(usize, 1), bare.?.len);
     try testing.expectEqualStrings("final_target.exe", bare.?[0]);
+}
+
+test "runScript: labels and :: comments run nothing" {
+    var env = testBatEnv();
+    defer env.deinit();
+    const argv = (try env.runScript(":: build\n:start\nREM\tnote\nECHO.\nprog.exe", "C:\\", &.{})).?;
+    defer testing.allocator.free(argv);
+    defer for (argv) |arg| testing.allocator.free(arg);
+    try testing.expectEqualStrings("prog.exe", argv[0]);
+}
+
+test "runScript: a script that calls itself ends" {
+    var env = testBatEnv();
+    defer env.deinit();
+    env.call_depth = max_call_depth;
+    try testing.expectError(error.BatchRecursion, env.runScript("call self.bat", "C:\\", &.{}));
 }
