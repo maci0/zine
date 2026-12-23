@@ -623,11 +623,6 @@ pub fn main(init: std.process.Init) !void {
     const params = @as(*teb_layout.RTL_USER_PROCESS_PARAMETERS, @ptrFromInt(x86_memory.guestToHost(peb.ProcessParameters)));
     params.Environment = @truncate(x86_memory.hostToGuest(@intFromPtr(env_block.ptr)));
 
-    // Capture the host TLS base before FS is switched to the guest TEB, so
-    // stubs that must call libc (e.g. pthread_create for the WM_TIMER thread)
-    // can temporarily restore host TLS via platform.useHostFs().
-    platform.saveHostFsBase();
-
     try teb.setupFS(thread_env);
 
     if (profiler.enabled.load(.acquire)) profiler.start();

@@ -5,7 +5,7 @@ const testing = std.testing;
 const wasm = @import("wasm.zig");
 const JitCompiler = @import("compiler.zig").JitCompiler;
 const JitCpuState = @import("host.zig").JitCpuState;
-const decoder = @import("../x86/decoder.zig");
+const GuestMemory = @import("../x86/memory.zig").GuestMemory;
 
 /// Guest and Wasm addresses of the data window, and of the state struct.
 const guest_base: u32 = 0x500000;
@@ -105,7 +105,6 @@ const Evaluator = struct {
                 if (self.depth == 0) return;
                 self.depth -= 1;
             },
-            .return_ => return,
             .br => try self.branch(try self.leb(u32)),
             .br_if => {
                 const level = try self.leb(u32);
@@ -179,6 +178,7 @@ const Evaluator = struct {
                     .i32_lt_u => @intFromBool(a < b),
                     .i32_lt_s => @intFromBool(sa < sb),
                     .i32_gt_u => @intFromBool(a > b),
+                    .i32_ge_u => @intFromBool(a >= b),
                     else => return error.UnknownOpcode,
                 };
                 self.push(result);
@@ -187,10 +187,11 @@ const Evaluator = struct {
     }
 };
 
-/// Compiles `code` as one block and runs it.
-fn runBlock(code: []const u8, state: *JitCpuState, memory: *Memory) !void {
+/// Compiles `code` as one block and runs it, checking accesses against `guest`.
+fn runBlock(code: []const u8, state: *JitCpuState, memory: *Memory, guest: ?*const GuestMemory) !void {
     var jit = JitCompiler.init(testing.allocator, state_addr);
     defer jit.deinit();
+    jit.body.memory = guest;
     const module = try jit.compile(code_eip, code);
     defer testing.allocator.free(module);
     try testing.expectEqual(code.len, jit.block_len);
@@ -272,11 +273,13 @@ fn initialState(in: [4]u32, flags: u32) JitCpuState {
 
 test "each lowering does what the instruction does on a CPU" {
     var failed: usize = 0;
-    for (cases) |case| {
+    var unused: Memory = undefined;
+    const window_only: GuestMemory = .{ .base = unused[data_base..], .base_addr = guest_base };
+    for (cases) |case| for ([_]?*const GuestMemory{ null, &window_only }) |guest| {
         var memory: Memory = @splat(0);
         memory[data_base..].* = initialWindow();
         var state = initialState(case.in, case.flags_in);
-        runBlock(case.code, &state, &memory) catch |err| {
+        runBlock(case.code, &state, &memory, guest) catch |err| {
             std.debug.print("{s}: {}\n", .{ case.name, err });
             failed += 1;
             continue;
@@ -297,7 +300,7 @@ test "each lowering does what the instruction does on a CPU" {
             std.debug.print("{s}:\n  want {any}\n  got  {any}\n", .{ case.name, want, state });
             failed += 1;
         }
-    }
+    };
     try testing.expectEqual(@as(usize, 0), failed);
 }
 
@@ -317,12 +320,69 @@ test "DIV and IDIV leave the forms they do not handle to the interpreter" {
         var code: [8]u8 = undefined;
         code[0] = 0x43;
         @memcpy(code[1..][0..handed.code.len], handed.code);
-        try runBlock(code[0 .. handed.code.len + 1], &state, &memory);
+        try runBlock(code[0 .. handed.code.len + 1], &state, &memory, null);
         var want = initialState(handed.in, 0);
         want.ebx += 1;
         want.eip = code_eip + 1;
         try testing.expectEqual(want, state);
     }
+}
+
+test "an access the guest memory rules may refuse is left to the interpreter" {
+    var unused: Memory = undefined;
+    // Image 0x500000-0x500060, writable only at 0x500020-0x500030.
+    var guest: GuestMemory = .{ .base = unused[data_base..], .base_addr = guest_base, .pe_image_end = 0x500060 };
+    try testing.expect(guest.addWritableSection(0x500020, 0x500030));
+
+    const Access = struct { code: []const u8, ecx: u32, esp: u32 = 0x500080, runs: bool = false };
+    for ([_]Access{
+        .{ .code = &.{ 0x8B, 0x01 }, .ecx = 0 }, // MOV EAX, [ECX]: null
+        .{ .code = &.{ 0x8B, 0x01 }, .ecx = 0x4FFFFF },
+        .{ .code = &.{ 0x8B, 0x01 }, .ecx = 0x500000, .runs = true },
+        .{ .code = &.{ 0x8B, 0x01 }, .ecx = 0x5000FC, .runs = true },
+        .{ .code = &.{ 0x8B, 0x01 }, .ecx = 0x5000FD }, // last byte is outside
+        .{ .code = &.{ 0x8A, 0x01 }, .ecx = 0x5000FF, .runs = true },
+        .{ .code = &.{ 0x8A, 0x01 }, .ecx = 0xFFFFFFFF },
+        .{ .code = &.{ 0x89, 0x01 }, .ecx = 0x500010 }, // MOV [ECX], EAX: read-only
+        .{ .code = &.{ 0x89, 0x01 }, .ecx = 0x500020, .runs = true },
+        .{ .code = &.{ 0x89, 0x01 }, .ecx = 0x500030 },
+        .{ .code = &.{ 0x89, 0x01 }, .ecx = 0x500060, .runs = true },
+        .{ .code = &.{ 0x89, 0x01 }, .ecx = 0x5000FD },
+        .{ .code = &.{ 0x89, 0x01 }, .ecx = 0 },
+        .{ .code = &.{ 0x01, 0x01 }, .ecx = 0x500010 }, // ADD [ECX], EAX: readable only
+        .{ .code = &.{ 0xD3, 0x21 }, .ecx = 0x500011 }, // SHL [ECX], CL: inside an `if`
+        .{ .code = &.{ 0x87, 0x01 }, .ecx = 0x500010 }, // XCHG [ECX], EAX
+        .{ .code = &.{0x50}, .ecx = 0, .esp = 0x500060 }, // PUSH EAX
+        .{ .code = &.{0x50}, .ecx = 0, .esp = 0x500064, .runs = true },
+        .{ .code = &.{0x58}, .ecx = 0, .esp = 0x500100 }, // POP EAX
+        .{ .code = &.{0x60}, .ecx = 0, .esp = 0x50007C }, // PUSHAD
+        .{ .code = &.{0x60}, .ecx = 0, .esp = 0x500080, .runs = true },
+        .{ .code = &.{0x61}, .ecx = 0, .esp = 0x5000E4 }, // POPAD
+        .{ .code = &.{0x61}, .ecx = 0, .esp = 0x5000E0, .runs = true },
+    }) |access| {
+        var memory: Memory = @splat(0);
+        memory[data_base..].* = initialWindow();
+        var state = initialState(.{ 1, access.ecx, 2, 3 }, CF);
+        state.esp = access.esp;
+        var want = state;
+        try runBlock(access.code, &state, &memory, &guest);
+        if (access.runs) {
+            try testing.expectEqual(code_eip + @as(u32, @intCast(access.code.len)), state.eip);
+        } else {
+            want.eip = code_eip;
+            try testing.expectEqual(want, state);
+            try testing.expectEqualSlices(u8, &initialWindow(), memory[data_base..]);
+        }
+    }
+
+    // REP STOSD stops between two elements, so resuming it is exact.
+    var memory: Memory = @splat(0);
+    var state = initialState(.{ 7, 5, 0, 0 }, 0);
+    state.edi = 0x5000F8;
+    try runBlock(&.{ 0xF3, 0xAB }, &state, &memory, &guest);
+    try testing.expectEqual(code_eip, state.eip);
+    try testing.expectEqual(@as(u32, 3), state.ecx);
+    try testing.expectEqual(@as(u32, 0x500100), state.edi);
 }
 
 test "encodings without a lowering are refused, not mistranslated" {

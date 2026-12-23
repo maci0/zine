@@ -218,6 +218,11 @@ pub const WindowInfo = struct {
     style: i32 = 0,
     exstyle: i32 = 0,
     parent: usize = 0,
+    /// The control id the guest gave: the hMenu argument of CreateWindowEx, or
+    /// the id in the dialog template. `id` is the one the frontend knows.
+    ctrl_id: i32 = 0,
+    /// A control of a dialog template: it paints itself.
+    template: bool = false,
     // Per-window class-long storage for GetClassLong/SetClassLong:
     // the values SetClassLong stored for this hwnd, keyed below by the
     // GCL_ index. A fixed slot array (not a map) keeps lookups lock-only
@@ -375,7 +380,7 @@ pub var hwnd_texts: TextStore(usize) = .{};
 pub fn TextStore(comptime Key: type) type {
     return struct {
         mutex: runtime_mod.Mutex = .{},
-        entries: [64]struct { key: Key, text: [512]u8, len: u16 } = undefined,
+        entries: [MAX_WINDOWS]struct { key: Key, text: [512]u8, len: u16 } = undefined,
         count: usize = 0,
 
         fn indexLocked(self: *@This(), key: Key) ?usize {
@@ -769,6 +774,35 @@ pub fn postCommand(id: u32) void {
     pending_command_mutex.lock();
     defer pending_command_mutex.unlock();
     pending_command = id;
+}
+
+/// The popup dialog in front, which gets the commands of its controls; 0 when
+/// they are the main window's.
+pub var command_target: std.atomic.Value(usize) = .init(0);
+
+/// Window a click in the frontend sends WM_COMMAND to.
+pub fn commandTarget() usize {
+    const dialog = command_target.load(.acquire);
+    return if (dialog != 0) dialog else getGlobalHwnd();
+}
+
+/// WM_COMMAND for a click in the frontend, from the control when it is known.
+pub fn commandMsg(id: u32) MSG {
+    const target = commandTarget();
+    var control = if (id != 0 and id <= 0xFFFF) childWithId(target, @intCast(id)) else 0;
+    // A menu command has no control, and may share its id with one.
+    if (!@import("message.zig").isButton(control)) control = 0;
+    return makeMsg(target, w32.WM_COMMAND, id, @intCast(control));
+}
+
+/// Child of `parent` with a control id, or 0.
+pub fn childWithId(parent: usize, id: i32) usize {
+    window_info_mutex.lock();
+    defer window_info_mutex.unlock();
+    for (window_info_table[0..window_info_count]) |*info| {
+        if (info.parent == parent and info.ctrl_id == id and (@as(u32, @bitCast(info.style)) & w32.WS_CHILD) != 0) return info.hwnd;
+    }
+    return 0;
 }
 
 /// Posts a message to the queue targeting a specific hwnd.

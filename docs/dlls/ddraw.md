@@ -13,6 +13,6 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|
-| `DirectDrawCreate` | stdcall | Partially implemented | `src/win32/ddraw.zig:1270` (`stub_DirectDrawCreate`) |
-| `DirectDrawCreateEx` | stdcall | Partially implemented | `src/win32/ddraw.zig:1281` (`stub_DirectDrawCreateEx`) |
-| `DirectDrawEnumerateExA` | stdcall | Partially implemented | `src/win32/ddraw.zig:1292` (`stub_DirectDrawEnumerateExA`) |
+| `DirectDrawCreate` | stdcall | Partially implemented | `src/win32/ddraw.zig:1503` (`stub_DirectDrawCreate`) |
+| `DirectDrawCreateEx` | stdcall | Partially implemented | `src/win32/ddraw.zig:1515` (`stub_DirectDrawCreateEx`) |
+| `DirectDrawEnumerateExA` | stdcall | Partially implemented | `src/win32/ddraw.zig:1526` (`stub_DirectDrawEnumerateExA`) |

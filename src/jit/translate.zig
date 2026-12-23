@@ -35,8 +35,12 @@ pub const LOCAL_SCRATCH3: u32 = 18;
 /// Auxiliary Carry Flag (AF) local variable index. Only bit 4 counts, the
 /// flag's own EFLAGS position; the other bits are whatever `A ^ B ^ result` left.
 pub const LOCAL_AF: u32 = 19;
+/// Guest address of the access being checked.
+pub const LOCAL_ADDR: u32 = 20;
+/// Guest EIP the block stops at.
+pub const LOCAL_EIP: u32 = 21;
 /// Total number of local variables.
-pub const LOCAL_COUNT: u32 = 20;
+pub const LOCAL_COUNT: u32 = 22;
 
 /// EAX register index.
 pub const REG_EAX: u32 = 0;
@@ -75,8 +79,10 @@ pub fn emitEffectiveAddress(body: *Body, insn: *const decoder.Instruction, idx: 
     }
 }
 
+const Access = enum { read, write };
+
 /// Push the WASM linear memory address of a memory operand.
-fn emitHostAddress(body: *Body, insn: *const decoder.Instruction, idx: u1) !void {
+fn emitHostAddress(body: *Body, insn: *const decoder.Instruction, idx: u1, access: Access) !void {
     try emitEffectiveAddress(body, insn, idx);
     // FS-relative operand: add guest FS base (TEB) to the address.
     // Other segments are flat (base 0) in this emulator.
@@ -84,13 +90,51 @@ fn emitHostAddress(body: *Body, insn: *const decoder.Instruction, idx: u1) !void
         try body.localGet(LOCAL_FS_BASE);
         try body.appendOpcode(.i32_add);
     }
-    try emitTranslateAddress(body);
+    try emitTranslateAddress(body, insn.op_size, access);
 }
 
-/// Translate the guest VA on the Wasm stack to a WASM linear memory address.
-pub fn emitTranslateAddress(body: *Body) !void {
+/// Check the guest VA on the Wasm stack, then translate it to a WASM linear
+/// memory address.
+fn emitTranslateAddress(body: *Body, op_size: OpSize, access: Access) !void {
+    try emitCheckAddress(body, op_size, access);
     try body.localGet(LOCAL_MEM_BASE);
     try body.appendOpcode(.i32_add);
+}
+
+/// Stop the block at the current instruction and let the interpreter execute it.
+/// The instruction must not have changed any of its own inputs yet.
+pub fn emitLeave(body: *Body) !void {
+    try body.i32Const(@bitCast(body.eip));
+    try body.localSet(LOCAL_EIP);
+    try body.appendOpcode(.br);
+    try body.appendUleb128(body.depth - 1); // the block around all instructions
+}
+
+/// Leave the block unless `op_size` bytes at the guest VA on the Wasm stack are
+/// in bounds and, for a write, plainly writable. The interpreter then applies
+/// the exact rules of `GuestMemory`. The address stays on the stack.
+pub fn emitCheckAddress(body: *Body, op_size: OpSize, access: Access) !void {
+    const memory = body.memory orelse return;
+    const base = memory.base_addr;
+    // A write is checked against the memory above the image and, below, each
+    // writable section; without protected sections the whole mapping counts.
+    const above_image = access == .write and memory.pe_image_end != 0;
+    const start = if (above_image) memory.pe_image_end else base;
+    const last = base +% @as(u32, @intCast(memory.base.len)) -% op_size.bits() / 8;
+    try body.localTee(LOCAL_ADDR);
+    try body.opConst(.i32_sub, @bitCast(start));
+    try body.opConst(.i32_gt_u, @bitCast(last -% start));
+    // More sections than a linker emits writable are left to the interpreter.
+    if (above_image) for (memory.writable_sections[0..@min(memory.writable_section_count, 4)]) |section| {
+        try body.localGet(LOCAL_ADDR);
+        try body.opConst(.i32_sub, @bitCast(section[0]));
+        try body.opConst(.i32_ge_u, @bitCast(section[1] - section[0]));
+        try body.appendOpcode(.i32_and);
+    };
+    try body.open(.if_);
+    try emitLeave(body);
+    try body.appendOpcode(.end);
+    try body.localGet(LOCAL_ADDR);
 }
 
 /// Load `op_size` bytes from the linear address on the Wasm stack, zero-extended.
@@ -112,10 +156,15 @@ pub fn emitStore(body: *Body, op_size: OpSize) !void {
     }
 }
 
+/// Push the WASM linear memory address of the guest VA held in `reg_local`.
+pub fn emitAddressAtReg(body: *Body, reg_local: u32, op_size: OpSize, access: Access) !void {
+    try body.localGet(reg_local);
+    try emitTranslateAddress(body, op_size, access);
+}
+
 /// Load `op_size` bytes from the guest VA held in `reg_local`.
 pub fn emitLoadAtReg(body: *Body, reg_local: u32, op_size: OpSize) !void {
-    try body.localGet(reg_local);
-    try emitTranslateAddress(body);
+    try emitAddressAtReg(body, reg_local, op_size, .read);
     try emitLoad(body, op_size);
 }
 
@@ -149,7 +198,7 @@ pub fn emitLoadOperand(body: *Body, insn: *const decoder.Instruction, idx: u1) !
             try emitTruncateToSize(body, size);
         },
         .mem => {
-            try emitHostAddress(body, insn, idx);
+            try emitHostAddress(body, insn, idx, .read);
             try emitLoad(body, size);
         },
         .imm => try body.i32Const(@bitCast(insn.imm & size.mask())),
@@ -205,7 +254,7 @@ pub fn emitStoreOperand(body: *Body, insn: *const decoder.Instruction, idx: u1) 
             // Value is on stack. We need address below it.
             // Save value to scratch, push addr + mem_base, push value back, store.
             try body.localSet(LOCAL_SCRATCH);
-            try emitHostAddress(body, insn, idx);
+            try emitHostAddress(body, insn, idx, .write);
             try body.localGet(LOCAL_SCRATCH);
             try emitStore(body, insn.op_size);
         },
@@ -389,15 +438,26 @@ pub fn aluGroupToWasmOp(group: u3) wasm.Opcode {
     };
 }
 
+/// Check the stack slot at ESP + `offset` before an instruction moves ESP.
+pub fn emitCheckStack(body: *Body, offset: i32, op_size: OpSize, access: Access) !void {
+    if (body.memory == null) return;
+    try body.localGet(REG_ESP);
+    try body.opConst(.i32_add, offset);
+    try emitCheckAddress(body, op_size, access);
+    try body.appendOpcode(.drop);
+}
+
 /// Emit PUSH: move ESP down by the operand size (.word or .dword) and store the
 /// value on the Wasm stack at the new top. The JIT never corrects the stack
 /// half-pointer the way real 66-prefixed pushes do in 32-bit mode.
 pub fn emitPush(body: *Body, op_size: OpSize) !void {
     try body.localSet(LOCAL_SCRATCH);
+    try emitCheckStack(body, -@as(i32, op_size.bits() / 8), op_size, .write);
     try body.localGet(REG_ESP);
     try body.opConst(.i32_sub, op_size.bits() / 8);
     try body.localTee(REG_ESP);
-    try emitTranslateAddress(body);
+    try body.localGet(LOCAL_MEM_BASE);
+    try body.appendOpcode(.i32_add);
     try body.localGet(LOCAL_SCRATCH);
     try emitStore(body, op_size);
 }

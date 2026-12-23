@@ -54,6 +54,18 @@ Status: reference for the `src/win32/ddraw.zig` and `src/win32/d3d7/` vtable lay
 | 7 | 0x1C | SetClipList |
 | 8 | 0x20 | SetHWnd |
 
+## IDirectDrawPalette
+
+| Slot | Offset | Method |
+|------|--------|--------|
+| 0 | 0x00 | QueryInterface |
+| 1 | 0x04 | AddRef |
+| 2 | 0x08 | Release |
+| 3 | 0x0C | GetCaps |
+| 4 | 0x10 | GetEntries |
+| 5 | 0x14 | Initialize |
+| 6 | 0x18 | SetEntries |
+
 ## IDirect3D3
 
 | Slot | Offset | Method |

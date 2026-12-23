@@ -22,15 +22,7 @@ pub fn yield() void {
 pub const sleep = runtime.hostSleep;
 pub const Mutex = runtime.Mutex;
 
-pub fn saveHostFsBase() void {}
-
-pub fn useHostFs() u16 {
-    return 0;
-}
-
-pub fn restoreFs(sel: u16) void {
-    _ = sel;
-}
+pub fn releaseFs() void {}
 
 pub fn spawnThread(func: anytype, args: anytype) bool {
     const thread = std.Thread.spawn(.{}, func, args) catch return false;

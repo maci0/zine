@@ -166,6 +166,22 @@
             block44();
             await settleControls();
             block45();
+            await settleControls();
+            block46();
+            await settleControls();
+            block47();
+            await settleControls();
+            block48();
+            await settleControls();
+            block49();
+            await settleControls();
+            block50();
+            await settleControls();
+            block51();
+            await settleControls();
+            block52();
+            await settleControls();
+            block53();
             document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name, nested menu keyboard, hover expanded, disabled row inert, accelerator-marker drop, queued fills, canvas label halves, desktop icon selected state, message box default, up-down steps, trackbar range, offline retry, control window text, control captions, deferred stylesheets, trackbar face, forced colors, error descriptions';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
@@ -1704,6 +1720,199 @@
             receive({type: 'open_find_dialog', mode: 'find'});
             expectSilent('A new find dialog');
             hideDialog();
+        }
+
+        // block46: a command the guest enables after the menu was drawn runs,
+        // one it disables does not, on the menu bar itself too.
+        function block46() {
+            receive({type: 'menu', menu: [
+                {name: '&Edit', id: 0, popup: [{name: 'Paste', id: 461, flags: 1}, {name: 'Cut', id: 462, flags: 0}]},
+                {name: 'Go', id: 463, flags: 0}, {name: 'Stop', id: 464, flags: 1}]});
+            const click = id => { sent.length = 0; document.querySelector(`#menu-bar [data-cmd-id="${id}"]`).click(); return sent.length === 1 && sent[0].id === id; };
+            const enable = (id, enabled) => receive({type: 'enable_menu_item', id, enabled});
+            assert(!click(461) && click(462) && click(463) && !click(464), 'Each command must start in the state of its flags');
+            for (const [id, on] of [[461, true], [462, false], [463, false], [464, true]]) {
+                enable(id, on);
+                assert(click(id) === on, 'Command ' + id + (on ? ' must run once enabled' : ' must not run once disabled'));
+            }
+            receive({type: 'menu', menu: []});
+        }
+
+        // block47: Enter belongs to the focused button or file row, not to the
+        // dialog's default button, which would answer Yes for a focused No.
+        function block47() {
+            const enter = el => {
+                el.focus();
+                if (el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true})) &&
+                    el.tagName === 'BUTTON') el.click();
+            };
+            receive({type: 'message_box', title: 'Q', text: 'Sure?',
+                buttons: [{id: 6, label: 'Yes'}, {id: 7, label: 'No'}], default: 6, cancel: 7});
+            sent.length = 0;
+            enter([...document.querySelectorAll('#dialog-content button')][1]);
+            assert(sent.length === 1 && sent[0].id === 7, 'Enter on No must answer No, got ' + JSON.stringify(sent));
+            receive({type: 'open_file_dialog', path: 'Desktop', folders: [], files: ['old.txt', 'new.txt']});
+            sent.length = 0;
+            const [oldRow, newRow] = document.querySelectorAll('.file-item');
+            oldRow.click();
+            enter(newRow);
+            assert(sent.length === 0 && document.getElementById('dialog_filename').value === 'new.txt',
+                'Enter on a file row must choose that row, got ' + JSON.stringify(sent));
+            hideDialog();
+        }
+
+        // block48: radio groups of a window follow its group boxes and
+        // WS_GROUP, so a check in one group leaves the other alone.
+        function block48() {
+            const add = (id, style, x, y, cx, cy, text) => receive({type: 'add_control', id, class: 'Button', style, x, y, cx, cy, text});
+            add(480, 7, 0, 0, 100, 80, 'Box');
+            add(481, 9, 10, 20, 60, 20, 'A1');
+            add(482, 9, 10, 40, 60, 20, 'A2');
+            add(483, 9 | 0x20000, 200, 0, 60, 20, 'B1');
+            add(484, 9, 200, 20, 60, 20, 'B2');
+            add(485, 9 | 0x20000, 200, 40, 60, 20, 'C1');
+            const checked = () => [...document.querySelectorAll('#controls-container input:checked')].map(el => el.dataset.id).join();
+            for (const id of [481, 483, 485]) receive({type: 'set_control_checked', id, checked: true});
+            assert(checked() === '481,483,485', 'Each group must keep its own check, got ' + checked());
+            document.querySelector('#controls-container [data-id="484"]').click();
+            assert(checked() === '481,484,485', 'A click must clear its own group only, got ' + checked());
+            document.getElementById('controls-container').remove();
+        }
+
+        // block49: guest controls stay in the box the guest gave them. A combo
+        // box is as tall as its closed field, an up-down keeps its buttons
+        // inside, and the last status bar part fills the bar.
+        function block49() {
+            receive({type: 'add_control', id: 490, class: 'ComboBox', style: 3, x: 0, y: 0, cx: 100, cy: 120, text: ''});
+            receive({type: 'add_control', id: 491, class: 'msctls_updown32', style: 0, x: 0, y: 150, cx: 100, cy: 28, text: ''});
+            receive({type: 'add_control', id: 492, class: 'msctls_statusbar32', style: 0, x: 0, y: 0, cx: 0, cy: 0, text: ''});
+            receive({type: 'set_statusbar_parts', count: 3});
+            receive({type: 'set_statusbar_text', part: 2, text: 'End'});
+            const box = selector => document.querySelector('#controls-container ' + selector).getBoundingClientRect();
+            assert(box('[data-id="490"]').height === 24, 'A combo box must be one row tall, got ' + box('[data-id="490"]').height);
+            const spin = box('[data-id="491"]');
+            for (const el of document.querySelectorAll('#controls-container [data-id="491"] > *')) {
+                const part = el.getBoundingClientRect();
+                assert(part.top >= spin.top && part.bottom <= spin.bottom && part.left >= spin.left && part.right <= spin.right,
+                    'An up-down must keep its parts inside, got ' + JSON.stringify(part) + ' in ' + JSON.stringify(spin));
+            }
+            const bar = box('.win2k-statusbar'), last = box('[data-pane-idx="2"]');
+            assert(bar.right - last.right <= 5, 'The last part must reach the edge, got ' + last.right + ' of ' + bar.right);
+            document.getElementById('controls-container').remove();
+        }
+
+        // block50: a dialog comes back as the user left it when the message
+        // box or common dialog it opened closes, and closes on its own message.
+        function block50() {
+            const overlay = document.getElementById('dialog-overlay');
+            const shown = () => overlay.style.display === 'flex' ? document.getElementById('dialog-title').textContent : '';
+            const click = text => [...overlay.querySelectorAll('button')].find(el => el.textContent === text).click();
+            const openForm = () => {
+                receive({type: 'custom_dialog', title: 'Form', cx: 200, cy: 80, items: [
+                    {id: 500, class: 'Edit', x: 0, y: 0, cx: 80, cy: 14, style: 0, text: ''},
+                    {id: 501, class: 'Unknown', x: 0, y: 20, cx: 80, cy: 14, style: 0, text: 'Go'}]});
+                overlay.querySelector('[data-id="500"]').value = 'typed';
+            };
+            const expectForm = when => assert(shown() === 'Form' && overlay.querySelector('[data-id="500"]').value === 'typed',
+                when + ' must bring the form back, got "' + shown() + '"');
+            openForm();
+            click('Go');
+            expectForm('A command');
+            receive({type: 'message_box', title: 'Q', text: 'Sure?', buttons: [{id: 1, label: 'OK'}], default: 1, cancel: 1});
+            assert(shown() === 'Q' && overlay.getAttribute('role') === 'alertdialog', 'The message box must show');
+            click('OK');
+            expectForm('A message box');
+            assert(overlay.getAttribute('role') === 'dialog', 'The form must not stay an alertdialog');
+            receive({type: 'update_control_text', id: 500, text: 'typed'});
+            receive({type: 'show_color_dialog', initial: 0});
+            click('Cancel');
+            receive({type: 'close_dialog'});
+            expectForm('A color dialog');
+            receive({type: 'close_dialog'});
+            assert(shown() === '', 'The guest must close its own form, got "' + shown() + '"');
+
+            receive({type: 'open_find_dialog', mode: 'find', findText: 'x'});
+            receive({type: 'message_box', title: 'Find', text: 'Cannot find x', buttons: [{id: 1, label: 'OK'}], default: 1, cancel: 1});
+            click('OK');
+            assert(document.getElementById('find-input'), 'The find dialog must come back after its message box');
+            receive({type: 'message_box', title: 'Last', text: 'Done', buttons: [{id: 1, label: 'OK'}], default: 1, cancel: 1});
+            receive({type: 'close_find_dialog'});
+            assert(shown() === 'Last', 'Closing the find dialog must leave the message box, got "' + shown() + '"');
+            click('OK');
+            assert(shown() === '', 'The closed find dialog must not come back, got "' + shown() + '"');
+        }
+
+        // block51: a submenu inside a dropdown opens beside its row, for a
+        // mouse and for the keyboard, and its commands run.
+        function block51() {
+            receive({type: 'menu', menu: [{name: '&File', id: 0, popup: [
+                {name: 'Open', id: 511, flags: 0},
+                {name: '&Recent', id: 0, flags: 0x10, popup: [
+                    {name: 'one.txt', id: 512, flags: 0}, {name: 'two.txt', id: 513, flags: 1}, {name: 'More', id: 0, flags: 0x10, popup: [{name: 'deep.txt', id: 514, flags: 0}]}]},
+                {name: 'Off', id: 0, flags: 0x11, popup: [{name: 'never', id: 515, flags: 0}]}]}]});
+            const row = name => [...document.querySelectorAll('#menu-bar .popup-item')].find(el => el.textContent.startsWith(name));
+            const shown = name => row(name).getClientRects().length > 0;
+            const top = document.querySelector('#menu-bar .menu-item');
+            top.click();
+            assert(shown('Recent') && !shown('one.txt'), 'A dropdown must open with its submenus closed');
+            row('Recent').click();
+            assert(shown('one.txt') && !shown('deep.txt'), 'A click must open the submenu, and only that one');
+            assert(row('Recent').getAttribute('aria-expanded') === 'true', 'An open submenu must be announced as expanded');
+            assert(row('one.txt').getBoundingClientRect().left >= row('Recent').getBoundingClientRect().right - 2, 'A submenu must open beside its row');
+            sent.length = 0;
+            row('one.txt').click();
+            assert(sent.length === 1 && sent[0].id === 512, 'A submenu command must run, got ' + JSON.stringify(sent));
+            assert(!top.classList.contains('open') && !row('Recent').classList.contains('open'), 'A command must close the whole menu');
+
+            document.querySelector('#menu-bar .popup-menu').style.display = '';
+            const key = name => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: name, bubbles: true, cancelable: true}));
+            const on = (name, when) => assert(document.activeElement === row(name), when + ' must land on ' + name + ', got ' + document.activeElement.textContent);
+            top.focus();
+            key('ArrowDown'); key('ArrowDown'); on('Recent', 'ArrowDown');
+            key('ArrowRight'); on('one.txt', 'ArrowRight');
+            key('ArrowDown'); on('More', 'ArrowDown past a disabled row');
+            key('Enter'); on('deep.txt', 'Enter');
+            key('ArrowLeft'); on('More', 'ArrowLeft');
+            key('Escape'); on('Recent', 'Escape');
+            assert(top.classList.contains('open') && !shown('one.txt'), 'Escape must close one level');
+            key('ArrowRight'); key('End'); key('ArrowRight');
+            sent.length = 0;
+            key('Enter');
+            assert(sent.length === 1 && sent[0].id === 514, 'Enter must run the nested command, got ' + JSON.stringify(sent));
+            row('Off').click();
+            assert(!row('Off').classList.contains('open'), 'A disabled submenu must stay closed');
+            receive({type: 'menu', menu: []});
+        }
+
+        // block52: a guest clears a label by setting an empty text, and a new
+        // control does not inherit the range of the one that had its id.
+        function block52() {
+            const add = (id, cls, text) => receive({type: 'add_control', id, class: cls, style: 0, x: 0, y: 0, cx: 100, cy: 20, text});
+            for (const [id, cls] of [[520, 'Static'], [521, 'Other']]) {
+                add(id, cls, 'Working');
+                const el = () => [...document.querySelectorAll('#controls-container > *')].at(-1);
+                if (cls === 'Other') assert(el().dataset.id === '521', 'A label of unknown class must be reachable by its id');
+                receive({type: 'update_control_text', id, text: ''});
+                assert(el().textContent === '', 'An empty text must clear the ' + cls + ' label, got ' + el().textContent);
+            }
+            const fill = () => document.querySelector('#controls-container [data-id="522"] .win2k-progress-fill').style.width;
+            add(522, 'msctls_progress32', '');
+            receive({type: 'update_control_range', id: 522, min: 0, max: 200});
+            receive({type: 'update_control_value', id: 522, value: 50});
+            assert(fill() === '25%', 'A position must follow the range, got ' + fill());
+            add(522, 'msctls_progress32', '');
+            receive({type: 'update_control_value', id: 522, value: 50});
+            assert(fill() === '50%', 'A new control must start with the default range, got ' + fill());
+            document.getElementById('controls-container').remove();
+        }
+
+        // block53: a space is text to find.
+        function block53() {
+            receive({type: 'open_find_dialog', mode: 'find', findText: ' '});
+            sent.length = 0;
+            document.querySelector('#dialog-content [data-dialog-default]').click();
+            assert(sent.length === 1 && sent[0].findText === ' ', 'Find must search for a space, got ' + JSON.stringify(sent));
+            receive({type: 'close_find_dialog'});
         }
     </script>
 </body>
