@@ -1113,6 +1113,16 @@ fn addRootTest(
     return t;
 }
 
+/// Runs the CLI suite as part of `step`. `args` are the version line to expect
+/// and a runner, if any; the caller appends the program under test.
+fn addCliTest(b: *std.Build, step: *std.Build.Step, args: []const []const u8) *std.Build.Step.Run {
+    const run = b.addSystemCommand(&.{"bash"});
+    run.addFileArg(b.path("tests/test_cli.sh"));
+    run.addArgs(args);
+    step.dependOn(&run.step);
+    return run;
+}
+
 pub fn build(b: *std.Build) void {
     const web_assets = embeddedWebAssets(b) catch @panic("failed to embed Web UI assets");
     const arch = b.option(std.Target.Cpu.Arch, "arch", "Target architecture (x86, x86_64, aarch64, wasm32, or wasm64)");
@@ -1179,14 +1189,11 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         });
         if (a == archs_to_build[0]) {
-            const own_license = b.addInstallFileWithDir(b.path("LICENSE"), .prefix, "share/licenses/zine/LICENSE");
-            b.getInstallStep().dependOn(&own_license.step);
-            const toml_license = b.addInstallFileWithDir(toml_dep.path("LICENSE"), .prefix, "share/licenses/zine/zig-toml.LICENSE");
-            b.getInstallStep().dependOn(&toml_license.step);
+            b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("LICENSE"), .prefix, "share/licenses/zine/LICENSE").step);
+            b.getInstallStep().dependOn(&b.addInstallFileWithDir(toml_dep.path("LICENSE"), .prefix, "share/licenses/zine/zig-toml.LICENSE").step);
             // VanJS is vendored into the binary (van.min.js); shipping the full
             // license text alongside it keeps the attribution grant traceable.
-            const van_license = b.addInstallFileWithDir(b.path("src/gui/van.LICENSE"), .prefix, "share/licenses/zine/van.LICENSE");
-            b.getInstallStep().dependOn(&van_license.step);
+            b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("src/gui/van.LICENSE"), .prefix, "share/licenses/zine/van.LICENSE").step);
             var system_libraries: std.ArrayList(SystemLibrary) = .empty;
             if (use_fltk) system_libraries.append(b.allocator, .{
                 .name = "fltk",
@@ -1219,27 +1226,18 @@ pub fn build(b: *std.Build) void {
             const wasm_lib = addWasmExe(b, a, target, optimize, toml_dep.module("toml"), embed_stubs, enable_jit_host, enable_browser_ui);
             b.installArtifact(wasm_lib);
             if (a == .wasm32 and !enable_jit_host and !enable_browser_ui) {
-                const cli_test = b.addSystemCommand(&.{"bash"});
-                cli_test.addFileArg(b.path("tests/test_cli.sh"));
-                cli_test.addArgs(&.{ "zine " ++ package_version, "wasmtime", "run" });
-                cli_test.addArtifactArg2(wasm_lib, .{});
-                cli_test_step.dependOn(&cli_test.step);
+                addCliTest(b, cli_test_step, &.{ "zine " ++ package_version, "wasmtime", "run" }).addArtifactArg2(wasm_lib, .{});
             } else if (!build_all) {
                 // Asking for wasm64 (or wasm32 + jit_host) alone means the CLI
                 // suite has nothing it can run. Under -Dall the other targets
                 // carry their own tests, so the untestable one is skipped
                 // rather than failing the step it is not part of.
-                const cli_test = b.addFail("test-cli requires a native or plain wasm32 target; wasm64 and jit_host need a custom runtime");
-                cli_test_step.dependOn(&cli_test.step);
+                cli_test_step.dependOn(&b.addFail("test-cli requires a native or plain wasm32 target; wasm64 and jit_host need a custom runtime").step);
             }
         } else {
             const exe = addNativeExe(b, a, target, optimize, toml_dep.module("toml"), if (use_fltk) fltk else null, embed_stubs, web_assets);
             b.installArtifact(exe);
-            const cli_test = b.addSystemCommand(&.{"bash"});
-            cli_test.addFileArg(b.path("tests/test_cli.sh"));
-            cli_test.addArg("zine " ++ package_version);
-            cli_test.addArtifactArg2(exe, .{});
-            cli_test_step.dependOn(&cli_test.step);
+            addCliTest(b, cli_test_step, &.{"zine " ++ package_version}).addArtifactArg2(exe, .{});
 
             // Only add run step for the default target. It runs the
             // compile artifact directly and does not depend on the install
@@ -1415,11 +1413,7 @@ pub fn build(b: *std.Build) void {
         const install_host = b.addInstallFileWithDir(host_out, .{ .custom = "bin" }, "zine-host");
         install_host.step.dependOn(&host_link.step);
         b.getInstallStep().dependOn(&install_host.step);
-        const cli_test = b.addSystemCommand(&.{"bash"});
-        cli_test.addFileArg(b.path("tests/test_cli.sh"));
-        cli_test.addArg("zine-host " ++ package_version);
-        cli_test.addFileArg(host_out);
-        cli_test_step.dependOn(&cli_test.step);
+        addCliTest(b, cli_test_step, &.{"zine-host " ++ package_version}).addFileArg(host_out);
     }
 
     // -----------------------------------------------------------------------
