@@ -233,18 +233,15 @@ pub fn CreateFileA(lpFileName_ptr: usize, dwDesiredAccess: u32, dwShareMode: u32
         if (dwCreationDisposition == w32.CREATE_ALWAYS or dwCreationDisposition == w32.TRUNCATE_EXISTING) flags |= O_TRUNC;
 
         var rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), flags, 0o666);
-        if (rc < 0 and dwCreationDisposition == w32.CREATE_NEW) {
+        if (rc < 0) {
             // posix_fs.open already refused an existing case variant; the
             // folded retry below must not create the folded spelling of a
             // file that exists under another spelling.
             var ci_buf: [1024]u8 = undefined;
-            if (path_utils.tryCaseInsensitiveResolve(fixed_slice, &ci_buf) != null) {
+            if (dwCreationDisposition == w32.CREATE_NEW and path_utils.tryCaseInsensitiveResolve(fixed_slice, &ci_buf) != null) {
                 kernel32_error.SetLastError(ERROR_FILE_EXISTS);
                 return w32.INVALID_HANDLE_VALUE;
             }
-            fixed_path[path_utils.foldFilenameInPlace(&fixed_path, len)] = 0;
-            rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), flags, 0o666);
-        } else if (rc < 0) {
             fixed_path[path_utils.foldFilenameInPlace(&fixed_path, len)] = 0;
             rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), flags, 0o666);
         }
@@ -778,7 +775,7 @@ test "GetStdHandle maps the three standard selectors and rejects others" {
 /// Implementation status: Partially implemented (returns hardcoded path)
 pub fn GetTempPathA(nBufferLength: u32, lpBuffer: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetTempPathA(len={d})\n", .{nBufferLength});
-    return kernel32_path.copyFixedPath(u8, ".\\", lpBuffer, nBufferLength);
+    return kernel32_path.copyAnsiString(u8, ".\\", lpBuffer, nBufferLength);
 }
 
 /// Unicode twin of `GetTempPathA`: the path is written as wide units.
@@ -786,7 +783,7 @@ pub fn GetTempPathA(nBufferLength: u32, lpBuffer: usize) callconv(w32cc.WINAPI) 
 /// guest reading UTF-16 saw one packed character per unit.
 pub fn GetTempPathW(nBufferLength: u32, lpBuffer: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetTempPathW(len={d})\n", .{nBufferLength});
-    return kernel32_path.copyFixedPath(u16, ".\\", lpBuffer, nBufferLength);
+    return kernel32_path.copyAnsiString(u16, ".\\", lpBuffer, nBufferLength);
 }
 
 var temp_counter: u32 = 0;
@@ -1566,12 +1563,12 @@ const system_directory = "C:\\WINDOWS\\SYSTEM32";
 /// Implementation status: Stub (returns hardcoded path)
 pub fn GetSystemDirectoryA(lpBuffer: usize, uSize: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetSystemDirectoryA(buffer={x}, size={d})\n", .{ lpBuffer, uSize });
-    return kernel32_path.copyFixedPath(u8, system_directory, lpBuffer, uSize);
+    return kernel32_path.copyAnsiString(u8, system_directory, lpBuffer, uSize);
 }
 
 pub fn GetSystemDirectoryW(lpBuffer: usize, uSize: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetSystemDirectoryW(buffer={x}, size={d})\n", .{ lpBuffer, uSize });
-    return kernel32_path.copyFixedPath(u16, system_directory, lpBuffer, uSize);
+    return kernel32_path.copyAnsiString(u16, system_directory, lpBuffer, uSize);
 }
 
 /// Writes data to the specified file or I/O device.

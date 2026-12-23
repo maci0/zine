@@ -30,18 +30,7 @@ pub fn GetCurrentDirectoryA(nBufferLength: u32, lpBuffer: usize) callconv(w32cc.
     }
 
     var snapshot: [1024]u8 = undefined;
-    const len = path_utils.copyCurrentDirectory(&snapshot);
-    if (lpBuffer != 0 and nBufferLength > len) {
-        const host_buf = trace.addr(lpBuffer);
-        const buf = @as([*]u8, @ptrFromInt(host_buf));
-        @memcpy(buf[0..len], snapshot[0..len]);
-        buf[len] = 0;
-        return @intCast(len);
-    }
-    // Small-buffer sizing call: Win32 returns len+1 (NUL included) and
-    // writes nothing when nBufferLength <= len; the > above means exactly
-    // len+1 succeeds.
-    return @intCast(len + 1);
+    return copyAnsiString(u8, snapshot[0..path_utils.copyCurrentDirectory(&snapshot)], lpBuffer, nBufferLength);
 }
 
 /// Retrieves the current directory for the current process (Unicode version).
@@ -104,20 +93,19 @@ pub fn SetCurrentDirectoryW(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
-/// Writes ASCII `text` and its NUL at guest address `lpBuffer`, one `Unit`
-/// per character.
-pub fn writeAsciiZ(comptime Unit: type, lpBuffer: usize, text: []const u8) void {
+/// Writes the CP1252 `text` and its NUL at guest address `lpBuffer` when both
+/// fit in `size` units, and returns the length written; else returns the size
+/// required, NUL included. The Get*Directory, GetTempPath, and
+/// GetEnvironmentVariable contract. A wide `Unit` takes the character each
+/// byte stands for: 0x80 is U+20AC, so copying the byte would hand the guest
+/// a C1 control instead of what its A twin returned.
+pub fn copyAnsiString(comptime Unit: type, text: []const u8, lpBuffer: usize, size: u32) u32 {
+    if (lpBuffer == 0 or size <= text.len) return @intCast(text.len + 1);
+    // lpBuffer is a guest VA (usize params are not auto-translated).
     const out = @as([*]Unit, @ptrFromInt(trace.addr(lpBuffer)));
-    for (out[0..text.len], text) |*unit, c| unit.* = c;
+    for (out[0..text.len], text) |*unit, c| unit.* = if (Unit == u8) c else @intCast(ansi.byteToCodepoint(c));
     out[text.len] = 0;
-}
-
-/// The shared Get*Directory/GetTempPath contract: the length written when
-/// `path` and its NUL fit in `size` units, else the size required.
-pub fn copyFixedPath(comptime Unit: type, comptime path: []const u8, lpBuffer: usize, size: u32) u32 {
-    if (lpBuffer == 0 or size <= path.len) return path.len + 1;
-    writeAsciiZ(Unit, lpBuffer, path);
-    return path.len;
+    return @intCast(text.len);
 }
 
 /// Index just past the last separator of a Win32 path, where its file name
@@ -132,12 +120,12 @@ const windows_directory = "C:\\WINDOWS";
 /// Implementation status: Partially implemented (returns C:\WINDOWS)
 pub fn GetWindowsDirectoryA(lpBuffer: usize, uSize: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetWindowsDirectoryA(buffer={x}, size={d})\n", .{ lpBuffer, uSize });
-    return copyFixedPath(u8, windows_directory, lpBuffer, uSize);
+    return copyAnsiString(u8, windows_directory, lpBuffer, uSize);
 }
 
 pub fn GetWindowsDirectoryW(lpBuffer: usize, uSize: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetWindowsDirectoryW(buffer={x}, size={d})\n", .{ lpBuffer, uSize });
-    return copyFixedPath(u16, windows_directory, lpBuffer, uSize);
+    return copyAnsiString(u16, windows_directory, lpBuffer, uSize);
 }
 
 /// Retrieves the full path and file name of the specified file.
