@@ -237,7 +237,7 @@ fn dinput_CreateDevice(_: *IDirectInput, rguid: usize, lplpDirectInputDevice: *?
     // Identify device by GUID.Data1
     var dev_type: DeviceType = .unknown;
     if (rguid != 0) {
-        const guid_data1 = @as(*const u32, @ptrFromInt(rguid)).*;
+        const guid_data1 = @as(*align(1) const u32, @ptrFromInt(rguid)).*;
         if (guid_data1 == GUID_SysMouse) {
             dev_type = .mouse;
         } else if (guid_data1 == GUID_SysKeyboard) {
@@ -399,7 +399,7 @@ fn device_GetDeviceData(this: *IDirectInputDevice, cbObjectData: u32, rgdod: usi
 fn device_SetDataFormat(this: *IDirectInputDevice, lpFormat: usize) callconv(w32cc.WINAPI) i32 {
     var data_size: u32 = 0;
     if (lpFormat != 0) {
-        data_size = @as(*const u32, @ptrFromInt(lpFormat + 12)).*;
+        data_size = @as(*align(1) const u32, @ptrFromInt(lpFormat + 12)).*;
     }
     const dev_type: DeviceType = if (data_size == 256) .keyboard else if (data_size <= 20) .mouse else .unknown;
     if (this == &keyboard_device) {

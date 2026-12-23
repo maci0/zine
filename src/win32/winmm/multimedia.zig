@@ -64,7 +64,7 @@ pub fn waveOutSetVolume(_: u32, dwVolume: u32) callconv(w32cc.WINAPI) u32 {
 pub fn waveOutGetVolume(_: u32, pdwVolume: usize) callconv(w32cc.WINAPI) u32 {
     const vol = waveoutVolume();
     if (pdwVolume != 0) {
-        @as(*align(1) u32, @ptrFromInt(pdwVolume)).* = vol;
+        @as(*align(1) u32, @ptrFromInt(trace.addr(pdwVolume))).* = vol;
     }
     if (trace.enable_tracing) trace.print("WINMM: waveOutGetVolume() -> 0x{x:0>8}\n", .{vol});
     return 0; // MMSYSERR_NOERROR
@@ -80,7 +80,7 @@ pub fn stub_PlaySoundA(_: usize, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Stub
 pub fn stub_timeGetDevCaps(ptc: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     if (ptc != 0) {
-        const tc = @as(*w32.TIMECAPS, @ptrFromInt(ptc));
+        const tc = @as(*align(1) w32.TIMECAPS, @ptrFromInt(trace.addr(ptc)));
         tc.wPeriodMin = 1; // 1ms
         tc.wPeriodMax = 1000000;
     }
@@ -107,7 +107,9 @@ pub const MmTimer = struct {
     active: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     id: u32 = 0,
     delay_ms: u32 = 0,
+    /// The TimeProc, or the event handle when `signals_event`.
     callback: usize = 0,
+    signals_event: bool = false,
     user_data: usize = 0,
     periodic: bool = false,
     /// Bumped every time the slot is killed or reissued, and the futex word the
@@ -170,6 +172,10 @@ fn waitPeriod(idx: usize, generation: u32, ns: u64) void {
 /// Runs the guest callback, which reads its TEB through FS: point FS at the
 /// TEB for the call and restore it after.
 fn fireTimer(timer: MmTimer) void {
+    if (timer.signals_event) {
+        _ = @import("../kernel32/sync.zig").SetEvent(timer.callback);
+        return;
+    }
     const args = .{ timer.id, 0, timer.user_data, 0, 0 };
     const teb = @import("../../teb_layout.zig");
     if (comptime builtin.target.cpu.arch == .x86_64) {
@@ -236,6 +242,10 @@ pub fn timeSetEvent(uDelay: u32, _: u32, fptc: usize, dwUser: usize, fuEvent: u3
     if (trace.enable_tracing) trace.print("WINMM: timeSetEvent(delay={d}, callback=0x{x}, flags=0x{x})\n", .{ uDelay, fptc, fuEvent });
 
     const TIME_PERIODIC = 1;
+    // fptc is an event handle to set or to pulse. Both set it: there is no
+    // PulseEvent, and with a waiter an auto-reset event cannot tell them apart.
+    const TIME_CALLBACK_EVENT_SET = 0x10;
+    const TIME_CALLBACK_EVENT_PULSE = 0x20;
 
     // The slot scan, the entry store, and the spawn are one critical section:
     // two guest threads arming timers at once would otherwise both pick the
@@ -267,6 +277,7 @@ pub fn timeSetEvent(uDelay: u32, _: u32, fptc: usize, dwUser: usize, fuEvent: u3
         .id = id,
         .delay_ms = if (uDelay < 1) 1 else uDelay,
         .callback = fptc,
+        .signals_event = fuEvent & (TIME_CALLBACK_EVENT_SET | TIME_CALLBACK_EVENT_PULSE) != 0,
         .user_data = dwUser,
         .periodic = (fuEvent & TIME_PERIODIC) != 0,
         .generation = generation,
@@ -328,7 +339,7 @@ pub fn waveOutOpen(phwo: usize, _: u32, pwfx: usize, _: usize, _: usize, _: u32)
     if (trace.enable_tracing) trace.print("WINMM: waveOutOpen\n", .{});
     // WAVEFORMATEX: nChannels +2, nSamplesPerSec +4, wBitsPerSample +14.
     if (pwfx != 0) {
-        const fx = @as([*]u8, @ptrFromInt(pwfx));
+        const fx = @as([*]u8, @ptrFromInt(trace.addr(pwfx)));
         waveout_format_mutex.lock();
         defer waveout_format_mutex.unlock();
         waveout_format.channels = @as(*align(1) u16, @ptrCast(fx + 2)).*;
@@ -338,7 +349,7 @@ pub fn waveOutOpen(phwo: usize, _: u32, pwfx: usize, _: usize, _: usize, _: u32)
     }
     // Write a fake handle to *phwo
     if (phwo != 0) {
-        @as(*align(1) u32, @ptrFromInt(phwo)).* = 0xBEEF0040;
+        @as(*align(1) u32, @ptrFromInt(trace.addr(phwo))).* = 0xBEEF0040;
     }
     return 0; // MMSYSERR_NOERROR
 }
@@ -359,8 +370,8 @@ pub fn stub_waveOutReset(_: u32) callconv(w32cc.WINAPI) u32 {
 pub fn waveOutWrite(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     if (pwh != 0) {
         // WAVEHDR: lpData +0, dwBufferLength +4, dwFlags +16.
-        const lp_data = @as(*align(1) u32, @ptrFromInt(pwh)).*;
-        const buf_len = @as(*align(1) u32, @ptrFromInt(pwh + 4)).*;
+        const lp_data = @as(*align(1) u32, @ptrFromInt(trace.addr(pwh))).*;
+        const buf_len = @as(*align(1) u32, @ptrFromInt(trace.addr(pwh + 4))).*;
         {
             waveout_format_mutex.lock();
             defer waveout_format_mutex.unlock();
@@ -374,7 +385,7 @@ pub fn waveOutWrite(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u32 {
             renderer.pushAudio(data);
         }
         // Mark the buffer as done immediately (set WHDR_DONE flag = 0x1)
-        const flags_ptr = @as(*align(1) u32, @ptrFromInt(pwh + 16)); // dwFlags offset in WAVEHDR
+        const flags_ptr = @as(*align(1) u32, @ptrFromInt(trace.addr(pwh + 16))); // dwFlags offset in WAVEHDR
         flags_ptr.* |= 0x1; // WHDR_DONE
     }
     return 0;
@@ -385,7 +396,7 @@ pub fn waveOutWrite(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u32 {
 pub fn waveOutPrepareHeader(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     // Set WHDR_PREPARED flag
     if (pwh != 0) {
-        const flags_ptr = @as(*align(1) u32, @ptrFromInt(pwh + 16));
+        const flags_ptr = @as(*align(1) u32, @ptrFromInt(trace.addr(pwh + 16)));
         flags_ptr.* |= 0x2; // WHDR_PREPARED
     }
     return 0;
@@ -394,7 +405,7 @@ pub fn waveOutPrepareHeader(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u
 /// Implementation status: Stub
 pub fn stub_waveOutUnprepareHeader(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     if (pwh != 0) {
-        const flags_ptr = @as(*align(1) u32, @ptrFromInt(pwh + 16));
+        const flags_ptr = @as(*align(1) u32, @ptrFromInt(trace.addr(pwh + 16)));
         flags_ptr.* &= ~@as(u32, 0x2); // Clear WHDR_PREPARED
     }
     return 0;
@@ -406,19 +417,19 @@ pub fn waveOutGetDevCapsA(_: u32, pwoc: usize, cbwoc: u32) callconv(w32cc.WINAPI
     if (trace.enable_tracing) trace.print("WINMM: waveOutGetDevCapsA\n", .{});
     if (pwoc != 0 and cbwoc >= 52) {
         // Fill WAVEOUTCAPS struct
-        @memset(@as([*]u8, @ptrFromInt(pwoc))[0..cbwoc], 0);
+        @memset(@as([*]u8, @ptrFromInt(trace.addr(pwoc)))[0..cbwoc], 0);
         // wMid = 1, wPid = 1 (generic)
-        @as(*align(1) u16, @ptrFromInt(pwoc)).* = 1;
-        @as(*align(1) u16, @ptrFromInt(pwoc + 2)).* = 1;
+        @as(*align(1) u16, @ptrFromInt(trace.addr(pwoc))).* = 1;
+        @as(*align(1) u16, @ptrFromInt(trace.addr(pwoc + 2))).* = 1;
         // szPname = "Zine Audio"
         const name = "Zine Audio";
-        @memcpy(@as([*]u8, @ptrFromInt(pwoc + 8))[0..name.len], name);
+        @memcpy(@as([*]u8, @ptrFromInt(trace.addr(pwoc + 8)))[0..name.len], name);
         // dwFormats - support common formats
-        @as(*align(1) u32, @ptrFromInt(pwoc + 40)).* = 0xFFF; // All standard formats
+        @as(*align(1) u32, @ptrFromInt(trace.addr(pwoc + 40))).* = 0xFFF; // All standard formats
         // wChannels = 2
-        @as(*align(1) u16, @ptrFromInt(pwoc + 44)).* = 2;
+        @as(*align(1) u16, @ptrFromInt(trace.addr(pwoc + 44))).* = 2;
         // dwSupport
-        @as(*align(1) u32, @ptrFromInt(pwoc + 48)).* = 0x0C; // WAVECAPS_VOLUME | WAVECAPS_LRVOLUME
+        @as(*align(1) u32, @ptrFromInt(trace.addr(pwoc + 48))).* = 0x0C; // WAVECAPS_VOLUME | WAVECAPS_LRVOLUME
     }
     return 0;
 }
@@ -426,7 +437,7 @@ pub fn waveOutGetDevCapsA(_: u32, pwoc: usize, cbwoc: u32) callconv(w32cc.WINAPI
 /// Implementation status: Stub
 pub fn stub_waveOutGetID(_: u32, puDeviceID: usize) callconv(w32cc.WINAPI) u32 {
     if (puDeviceID != 0) {
-        @as(*align(1) u32, @ptrFromInt(puDeviceID)).* = 0; // Device ID 0
+        @as(*align(1) u32, @ptrFromInt(trace.addr(puDeviceID))).* = 0; // Device ID 0
     }
     return 0;
 }
@@ -435,7 +446,7 @@ pub fn stub_waveOutGetID(_: u32, puDeviceID: usize) callconv(w32cc.WINAPI) u32 {
 /// Implementation status: Partially implemented
 pub fn midiOutOpen(phmo: usize, _: u32, _: usize, _: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     if (phmo != 0) {
-        @as(*align(1) u32, @ptrFromInt(phmo)).* = 0xBEEF0050;
+        @as(*align(1) u32, @ptrFromInt(trace.addr(phmo))).* = 0xBEEF0050;
     }
     return 0;
 }
@@ -512,6 +523,18 @@ test "timeKillEvent ends a period wait early, and a wait runs its full period ot
     // The wait of a timer that is already dead returns at once.
     waitPeriod(0, 5, long_wait);
     try std.testing.expect(runtime.hostMonoNanoTimestamp() - start < long_wait);
+}
+
+test "timeSetEvent sets the event a TIME_CALLBACK_EVENT timer names" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const sync = @import("../kernel32/sync.zig");
+    for ([_]u32{ 0x10, 0x20 }) |flags| {
+        const event = sync.CreateEventA(0, 0, 0, 0);
+        const id = timeSetEvent(1, 0, event, 0, flags);
+        try std.testing.expect(id != 0);
+        try std.testing.expectEqual(@as(u32, 0), sync.WaitForSingleObject(event, 5000));
+        _ = timeKillEvent(id);
+    }
 }
 
 test "timeSetEvent slot reuse detaches the previous timer thread" {

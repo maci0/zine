@@ -49,52 +49,66 @@ pub fn CreateCompatibleDC(hdc: usize) callconv(w32cc.WINAPI) usize {
 /// Implementation status: Fully implemented (removes the DC from the global table)
 pub fn stub_DeleteDC(hdc: usize) callconv(w32cc.WINAPI) i32 {
     _ = state.unregisterDc(hdc);
+    state.gdi_mutex.lock();
+    defer state.gdi_mutex.unlock();
+    _ = dropSaved(hdc, 1);
     return 1;
 }
 
-// --- SaveDC / RestoreDC ---
-// Simple DC save stack (max 32 saved states per DC)
-var saved_dc_stack: [32]state.DeviceContext = undefined;
+/// Saved states of every DC, oldest first; each names its DC by `handle`.
+var saved_dcs: [32]state.DeviceContext = undefined;
 var saved_dc_count: usize = 0;
 
-/// Saves the current state of the specified device context (DC) by copying
-/// its attributes to a stack.
-/// Implementation status: Partially implemented (uses a fixed-size global stack of 32 states)
-pub fn SaveDC(hdc: usize) callconv(w32cc.WINAPI) i32 {
-    // Save stack is process-global (not per-DC); gdi_mutex serializes
-    // concurrent SaveDC/RestoreDC from guest threads. getDc (unlocked
-    // find) is safe here because the lock is already held.
-    state.gdi_mutex.lock();
-    defer state.gdi_mutex.unlock();
-    if (state.getDc(hdc)) |entry| {
-        if (saved_dc_count < saved_dc_stack.len) {
-            saved_dc_stack[saved_dc_count] = entry.*;
-            saved_dc_count += 1;
-            return @intCast(saved_dc_count); // 1-based save ID
-        }
-    }
-    return 0; // failure
+/// Number of states saved for a DC. Caller holds `gdi_mutex`.
+fn savedLevels(hdc: usize) i32 {
+    var levels: i32 = 0;
+    for (saved_dcs[0..saved_dc_count]) |*saved| levels += @intFromBool(saved.handle == hdc);
+    return levels;
 }
 
-/// Restores a device context (DC) to the specified state.
-/// Implementation status: Partially implemented (restores attributes from the global save stack)
+/// Saves the current state of the specified device context (DC) by copying
+/// its attributes to a stack. Returns how many states the DC now has saved.
+/// Implementation status: Partially implemented (32 states shared by all DCs)
+pub fn SaveDC(hdc: usize) callconv(w32cc.WINAPI) i32 {
+    state.gdi_mutex.lock();
+    defer state.gdi_mutex.unlock();
+    const dc = state.getDc(hdc) orelse return 0;
+    if (saved_dc_count == saved_dcs.len) return 0;
+    saved_dcs[saved_dc_count] = dc.*;
+    saved_dc_count += 1;
+    return savedLevels(hdc);
+}
+
+/// Restores a DC to a state saved for it: the `nSavedDC`th, or counted back
+/// from the latest (-1). That one and every later one are dropped.
+/// Implementation status: Fully implemented
 pub fn RestoreDC(hdc: usize, nSavedDC: i32) callconv(w32cc.WINAPI) i32 {
     state.gdi_mutex.lock();
     defer state.gdi_mutex.unlock();
-    if (state.getDc(hdc)) |entry| {
-        if (nSavedDC == -1 and saved_dc_count > 0) {
-            // Restore most recently saved
-            saved_dc_count -= 1;
-            entry.* = saved_dc_stack[saved_dc_count];
-            return 1;
-        } else if (nSavedDC > 0 and @as(usize, @intCast(nSavedDC)) <= saved_dc_count) {
-            const idx: usize = @intCast(nSavedDC - 1);
-            entry.* = saved_dc_stack[idx];
-            saved_dc_count = idx;
-            return 1;
+    const dc = state.getDc(hdc) orelse return 0;
+    const levels = savedLevels(hdc);
+    const target = if (nSavedDC > 0) nSavedDC else levels +| 1 +| nSavedDC;
+    if (target < 1 or target > levels) return 0;
+    dc.* = dropSaved(hdc, target).?;
+    return 1;
+}
+
+/// Drops the states saved for a DC from level `target` on, and returns that one.
+fn dropSaved(hdc: usize, target: i32) ?state.DeviceContext {
+    var found: ?state.DeviceContext = null;
+    var level: i32 = 0;
+    var kept: usize = 0;
+    for (saved_dcs[0..saved_dc_count]) |saved| {
+        if (saved.handle == hdc) {
+            level += 1;
+            if (level == target) found = saved;
+            if (level >= target) continue;
         }
+        saved_dcs[kept] = saved;
+        kept += 1;
     }
-    return 0;
+    saved_dc_count = kept;
+    return found;
 }
 
 /// Stores `value` in an attribute of the DC and returns the previous one, or
@@ -167,7 +181,7 @@ pub fn GetTextMetricsA(hdc: usize, lptm: usize) callconv(w32cc.WINAPI) i32 {
         const fd = getSelectedFont(hdc);
         const h = fd.tmHeight();
         const aw = fd.aveCharWidth();
-        const tm = @as(*w32.TEXTMETRICA, @ptrFromInt(lptm));
+        const tm = @as(*align(1) w32.TEXTMETRICA, @ptrFromInt(trace.addr(lptm)));
         tm.* = .{}; // zero all fields
         tm.tmHeight = h;
         // i64: a guest width can make `aw` exceed the tmHeight range, so
@@ -183,8 +197,9 @@ pub fn GetTextMetricsA(hdc: usize, lptm: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 /// Retrieves the metrics for the selected font (Unicode).
-/// Implementation status: Partially implemented (alias to ANSI)
+/// Implementation status: Partially implemented (the ANSI metrics; TEXTMETRICW is 4 bytes longer and the fields that differ are 0)
 pub fn GetTextMetricsW(hdc: usize, lptm: usize) callconv(w32cc.WINAPI) i32 {
+    if (lptm != 0) @as(*align(1) u32, @ptrFromInt(trace.addr(lptm + @sizeOf(w32.TEXTMETRICA)))).* = 0;
     return GetTextMetricsA(hdc, lptm);
 }
 
@@ -194,7 +209,7 @@ pub fn GetTextExtentPoint32A(hdc: usize, lpString: usize, c: i32, lpSize: usize)
     _ = lpString;
     if (lpSize != 0) {
         const fd = getSelectedFont(hdc);
-        const size = @as(*w32.SIZE, @ptrFromInt(lpSize));
+        const size = @as(*align(1) w32.SIZE, @ptrFromInt(trace.addr(lpSize)));
         size.cx = fd.advanceWidth(c);
         size.cy = fd.tmHeight();
     }
@@ -250,16 +265,16 @@ pub fn stub_UpdateColors(_: usize) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Partially implemented (derives from selected font)
 pub fn GetTextExtentExPointA(hdc: usize, _: usize, cchString: i32, _: i32, lpnFit: usize, lpnDx: usize, lpSize: usize) callconv(w32cc.WINAPI) i32 {
     const fd = getSelectedFont(hdc);
-    if (lpnFit != 0) @as(*i32, @ptrFromInt(lpnFit)).* = cchString;
+    if (lpnFit != 0) @as(*align(1) i32, @ptrFromInt(trace.addr(lpnFit))).* = cchString;
     if (lpSize != 0) {
-        const size = @as(*w32.SIZE, @ptrFromInt(lpSize));
+        const size = @as(*align(1) w32.SIZE, @ptrFromInt(trace.addr(lpSize)));
         // Negative count is a guest error Windows reports as an empty
         // extent; advanceWidth clamps it to 0 and saturates huge products.
         size.cx = fd.advanceWidth(cchString);
         size.cy = fd.tmHeight();
     }
     if (lpnDx != 0) {
-        const dx = @as([*]i32, @ptrFromInt(lpnDx));
+        const dx = @as([*]align(1) i32, @ptrFromInt(trace.addr(lpnDx)));
         const count: usize = @intCast(@max(cchString, 0));
         for (0..@min(count, 1024)) |i| {
             dx[i] = fd.advanceWidth(@intCast(i + 1));
@@ -270,7 +285,7 @@ pub fn GetTextExtentExPointA(hdc: usize, _: usize, cchString: i32, _: i32, lpnFi
 
 /// Retrieves character placement information (Unicode).
 /// Implementation status: Stub
-pub fn stub_GetCharacterPlacementW(_: usize, _: usize, _: i32, _: i32, _: usize, _: u32, _: usize) callconv(w32cc.WINAPI) u32 {
+pub fn stub_GetCharacterPlacementW(_: usize, _: usize, _: i32, _: i32, _: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     return 0;
 }
 
@@ -287,7 +302,7 @@ pub fn GetCharWidthA(hdc: usize, iFirst: u32, iLast: u32, lpBuffer: usize) callc
     const aw = fd.aveCharWidth();
     if (lpBuffer != 0 and iLast >= iFirst) {
         const count = iLast - iFirst + 1;
-        const buf = @as([*]i32, @ptrFromInt(lpBuffer));
+        const buf = @as([*]align(1) i32, @ptrFromInt(trace.addr(lpBuffer)));
         for (0..@min(count, 256)) |i| {
             buf[i] = aw;
         }
@@ -302,7 +317,7 @@ pub fn SetWindowExtEx(hdc: usize, x: i32, y: i32, lpSize: usize) callconv(w32cc.
     _ = x;
     _ = y;
     if (lpSize != 0) {
-        const size = @as(*w32.SIZE, @ptrFromInt(lpSize));
+        const size = @as(*align(1) w32.SIZE, @ptrFromInt(trace.addr(lpSize)));
         size.cx = 1;
         size.cy = 1;
     }
@@ -336,14 +351,10 @@ pub fn GetBkColor(hdc: usize) callconv(w32cc.WINAPI) u32 {
 }
 
 /// Retrieves the current position in logical coordinates for the specified DC.
-/// Implementation status: Stub (always returns 0,0)
+/// Implementation status: Fully implemented
 pub fn GetCurrentPositionEx(hdc: usize, lppt: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hdc;
     if (trace.enable_tracing) trace.print("GDI32: GetCurrentPositionEx\n", .{});
-    if (lppt != 0) {
-        @as(*align(1) i32, @ptrFromInt(lppt)).* = 0; // x
-        @as(*align(1) i32, @ptrFromInt(lppt + 4)).* = 0; // y
-    }
+    if (lppt != 0) @as(*align(1) w32.POINT, @ptrFromInt(trace.addr(lppt))).* = (state.copyDc(hdc) orelse state.empty_dc).position;
     return 1;
 }
 
@@ -353,8 +364,8 @@ pub fn SetViewportOrgEx(hdc: usize, x: i32, y: i32, lppt: usize) callconv(w32cc.
     _ = hdc;
     if (trace.enable_tracing) trace.print("GDI32: SetViewportOrgEx(x={d}, y={d})\n", .{ x, y });
     if (lppt != 0) {
-        @as(*align(1) i32, @ptrFromInt(lppt)).* = 0; // previous x
-        @as(*align(1) i32, @ptrFromInt(lppt + 4)).* = 0; // previous y
+        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt))).* = 0; // previous x
+        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt + 4))).* = 0; // previous y
     }
     return 1;
 }
@@ -364,7 +375,7 @@ pub fn GetTextFaceA(hdc: usize, c: i32, lpName: usize) callconv(w32cc.WINAPI) i3
     const fd = getSelectedFont(hdc);
     const face = if (fd.face_len > 0) fd.face_name[0..fd.face_len] else "MS Sans Serif";
     if (lpName != 0 and c > 0) {
-        const buf = @as([*]u8, @ptrFromInt(lpName));
+        const buf = @as([*]u8, @ptrFromInt(trace.addr(lpName)));
         const copy_len = @min(face.len, @as(usize, @intCast(c)) -| 1);
         @memcpy(buf[0..copy_len], face[0..copy_len]);
         buf[copy_len] = 0;
@@ -381,7 +392,7 @@ pub fn GetTextFaceW(hdc: usize, c: i32, lpName: usize) callconv(w32cc.WINAPI) i3
     const fd = getSelectedFont(hdc);
     const face = if (fd.face_len > 0) fd.face_name[0..fd.face_len] else "MS Sans Serif";
     if (lpName != 0 and c > 0) {
-        const buf = @as([*]u16, @ptrFromInt(trace.addr(lpName)));
+        const buf = @as([*]align(1) u16, @ptrFromInt(trace.addr(lpName)));
         const copy_len = @min(face.len, @as(usize, @intCast(c)) -| 1);
         // face is CP1252 guest bytes: widen through the code page, not
         // byte identity, or 0x80 reaches a wide caller as U+0080.
@@ -392,11 +403,46 @@ pub fn GetTextFaceW(hdc: usize, c: i32, lpName: usize) callconv(w32cc.WINAPI) i3
     return @intCast(face.len);
 }
 
-test "DeleteDC removes DC entries so create/delete cycles stay bounded" {
-    const saved_dcs = state.dc_entries;
+test "SaveDC and RestoreDC keep the states of each DC apart" {
+    const saved_dcs_table = state.dc_entries;
     const saved_count = state.dc_count;
     defer {
-        state.dc_entries = saved_dcs;
+        state.dc_entries = saved_dcs_table;
+        state.dc_count = saved_count;
+    }
+    const testing = std.testing;
+    const a = CreateCompatibleDC(0);
+    const b = CreateCompatibleDC(0);
+    _ = SetTextColor(a, 1);
+    try testing.expectEqual(@as(i32, 1), SaveDC(a));
+    _ = SetTextColor(a, 2);
+    try testing.expectEqual(@as(i32, 2), SaveDC(a));
+    _ = SetTextColor(b, 9);
+    try testing.expectEqual(@as(i32, 1), SaveDC(b));
+    _ = SetTextColor(a, 3);
+    try testing.expectEqual(@as(i32, 1), RestoreDC(a, -1));
+    try testing.expectEqual(@as(u32, 2), GetTextColor(a));
+    try testing.expectEqual(@as(i32, 0), RestoreDC(a, 2));
+    try testing.expectEqual(@as(i32, 0), RestoreDC(a, 0));
+    try testing.expectEqual(@as(i32, 2), SaveDC(a));
+    try testing.expectEqual(@as(i32, 1), RestoreDC(a, 1));
+    try testing.expectEqual(@as(u32, 1), GetTextColor(a));
+    try testing.expectEqual(@as(i32, 0), RestoreDC(a, -1));
+    _ = SetTextColor(b, 8);
+    try testing.expectEqual(@as(i32, 1), RestoreDC(b, -1));
+    try testing.expectEqual(@as(u32, 9), GetTextColor(b));
+    // A deleted DC leaves nothing saved.
+    _ = SaveDC(b);
+    _ = stub_DeleteDC(b);
+    try testing.expectEqual(@as(usize, 0), saved_dc_count);
+    _ = stub_DeleteDC(a);
+}
+
+test "DeleteDC removes DC entries so create/delete cycles stay bounded" {
+    const saved_entries = state.dc_entries;
+    const saved_count = state.dc_count;
+    defer {
+        state.dc_entries = saved_entries;
         state.dc_count = saved_count;
     }
 

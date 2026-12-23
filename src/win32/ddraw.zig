@@ -289,7 +289,7 @@ fn surface_BltFast(this: *IDirectDrawSurface, dwX: u32, dwY: u32, lpDDSrcSurface
     var src_left: u32 = 0;
     var src_top: u32 = 0;
     if (lpSrcRect != 0) {
-        const rect = @as(*const [4]i32, @ptrFromInt(lpSrcRect));
+        const rect = @as(*align(1) const [4]i32, @ptrFromInt(lpSrcRect));
         src_left = @intCast(@max(0, rect[0]));
         src_top = @intCast(@max(0, rect[1]));
         const right: u32 = @intCast(@max(0, rect[2]));
@@ -329,7 +329,7 @@ fn surface_BltFast(this: *IDirectDrawSurface, dwX: u32, dwY: u32, lpDDSrcSurface
 /// Implementation status: Partially implemented (supports IDirect3D3 and IDirect3D7)
 fn ddraw_QueryInterface(this: *anyopaque, riid: usize, ppvObj: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
     if (riid != 0) {
-        const first_dword = @as(*const u32, @ptrFromInt(riid)).*;
+        const first_dword = @as(*align(1) const u32, @ptrFromInt(riid)).*;
         if (trace.enable_tracing) trace.print("DDRAW: QueryInterface(riid=0x{x}, guid_dword=0x{x:0>8})\n", .{ riid, first_dword });
         if (first_dword == 0xBB223240) { // IID_IDirect3D3
             if (trace.enable_tracing) trace.print("DDRAW: QueryInterface -> IDirect3D3\n", .{});
@@ -461,7 +461,7 @@ fn ddraw_CreateSurface(this: *IDirectDraw, lpDDSurfaceDesc: usize, lplpDDSurface
     var caps: u32 = 0;
     var back_buffer_count: u32 = 0;
     if (lpDDSurfaceDesc != 0) {
-        const desc = @as(*w32.DDSURFACEDESC, @ptrFromInt(lpDDSurfaceDesc));
+        const desc = @as(*align(1) w32.DDSURFACEDESC, @ptrFromInt(lpDDSurfaceDesc));
         flags = desc.dwFlags;
         if ((flags & w32.DDSD_WIDTH) != 0) w = desc.dwWidth;
         if ((flags & w32.DDSD_HEIGHT) != 0) h = desc.dwHeight;
@@ -469,7 +469,7 @@ fn ddraw_CreateSurface(this: *IDirectDraw, lpDDSurfaceDesc: usize, lplpDDSurface
         if ((flags & w32.DDSD_CAPS) != 0) caps = desc.ddsCaps.dwCaps;
     }
 
-    if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::CreateSurface({d}x{d} flags=0x{x} caps=0x{x} bbcount={d} size={d})\n", .{ w, h, flags, caps, back_buffer_count, if (lpDDSurfaceDesc != 0) @as(*u32, @ptrFromInt(lpDDSurfaceDesc)).* else @as(u32, 0) });
+    if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::CreateSurface({d}x{d} flags=0x{x} caps=0x{x} bbcount={d} size={d})\n", .{ w, h, flags, caps, back_buffer_count, if (lpDDSurfaceDesc != 0) @as(*align(1) u32, @ptrFromInt(lpDDSurfaceDesc)).* else @as(u32, 0) });
 
     // Clamp to sane dimensions — guard against DDSURFACEDESC2 misparse
     if (w > 4096) w = 0;
@@ -552,7 +552,7 @@ fn ddraw_RestoreDisplayMode(this: *IDirectDraw) callconv(w32cc.WINAPI) i32 {
 }
 
 /// RGB565 for a 16-bit format, else RGB888 in 32 bits with the given alpha mask.
-fn setPixelFormat(pf: *w32.DDPIXELFORMAT, bit_count: u32, alpha_mask: u32) void {
+fn setPixelFormat(pf: *align(1) w32.DDPIXELFORMAT, bit_count: u32, alpha_mask: u32) void {
     pf.dwSize = 32;
     pf.dwFlags = w32.DDPF_RGB;
     pf.dwRGBBitCount = bit_count;
@@ -570,7 +570,7 @@ fn ddraw_GetDisplayMode(this: *IDirectDraw, lpDDSurfaceDesc: usize) callconv(w32
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::GetDisplayMode (ret: 0x{x})\n", .{ret_addr});
 
     if (lpDDSurfaceDesc != 0) {
-        const desc = @as(*w32.DDSURFACEDESC, @ptrFromInt(lpDDSurfaceDesc));
+        const desc = @as(*align(1) w32.DDSURFACEDESC, @ptrFromInt(lpDDSurfaceDesc));
         desc.dwSize = 108;
         desc.dwFlags = w32.DDSD_WIDTH | w32.DDSD_HEIGHT | w32.DDSD_PIXELFORMAT;
         desc.dwHeight = display_surface.height;
@@ -624,11 +624,11 @@ fn surface_Blt(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSrcSurface_raw:
     if (trace.enable_tracing) {
         trace.print("DDRAW: IDirectDrawSurface::Blt (dst=0x{x} src=0x{x} flags=0x{x})\n", .{ @intFromPtr(this), lpDDSrcSurface_raw, dwFlags });
         if (lpDestRect != 0) {
-            const dr = @as(*const [4]i32, @ptrFromInt(lpDestRect));
+            const dr = @as(*align(1) const [4]i32, @ptrFromInt(lpDestRect));
             trace.print("DDRAW:   dstRect=({d},{d})-({d},{d})\n", .{ dr[0], dr[1], dr[2], dr[3] });
         }
         if (lpSrcRect != 0) {
-            const sr = @as(*const [4]i32, @ptrFromInt(lpSrcRect));
+            const sr = @as(*align(1) const [4]i32, @ptrFromInt(lpSrcRect));
             trace.print("DDRAW:   srcRect=({d},{d})-({d},{d})\n", .{ sr[0], sr[1], sr[2], sr[3] });
         }
     }
@@ -787,7 +787,7 @@ fn surface_Lock(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSurfaceDesc: u
         trace.print("DDRAW: IDirectDrawSurface::Lock (this=0x{x} dims={d}x{d} pitch={d} bpp={d})\n", .{ @intFromPtr(this), w, h, w * bytes_per_pixel, display_surface.bpp });
     }
     if (lpDDSurfaceDesc != 0) {
-        const desc = @as(*w32.DDSURFACEDESC, @ptrFromInt(lpDDSurfaceDesc));
+        const desc = @as(*align(1) w32.DDSURFACEDESC, @ptrFromInt(lpDDSurfaceDesc));
         // Get or allocate per-surface buffer keyed by this pointer
         const buf = getOrAllocSurfaceBuffer(@intFromPtr(this)) orelse display_surface.buffer.ptr;
         desc.lpSurface = @truncate(@intFromPtr(buf));
@@ -924,7 +924,7 @@ fn surface_GetSurfaceDesc(this: *IDirectDrawSurface, lpDDSurfaceDesc: usize) cal
     const dims = getSurfaceDims(this);
     const bytes_per_pixel: u32 = if (display_surface.bpp == 16) 2 else 4;
     if (lpDDSurfaceDesc != 0) {
-        const desc = @as(*w32.DDSURFACEDESC, @ptrFromInt(lpDDSurfaceDesc));
+        const desc = @as(*align(1) w32.DDSURFACEDESC, @ptrFromInt(lpDDSurfaceDesc));
         desc.dwSize = 108;
         desc.dwFlags = w32.DDSD_WIDTH | w32.DDSD_HEIGHT | w32.DDSD_PITCH | w32.DDSD_PIXELFORMAT | w32.DDSD_CAPS;
         desc.dwHeight = dims.h;
