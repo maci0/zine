@@ -4,6 +4,7 @@
 
 comptime {
     _ = @import("win32/ole32/com.zig");
+    _ = @import("win32/ole32/wmi.zig");
     _ = @import("win32/d3d8.zig");
     _ = @import("win32/shared.zig");
     _ = @import("win32/user32/message.zig");
@@ -98,6 +99,9 @@ comptime {
     _ = @import("win32/gdi32.zig");
     _ = @import("win32/ws2_32/winsock.zig");
     _ = @import("win32/rpcrt4.zig");
+    _ = @import("win32/ordinals.zig");
+    _ = @import("win32/shlwapi.zig");
+    _ = @import("win32/shell32/shell.zig");
     _ = @import("win32/d3d7/rasterizer.zig");
     _ = @import("win32/d3d7/state.zig");
 

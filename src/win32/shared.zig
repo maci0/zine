@@ -681,6 +681,12 @@ pub fn stub_args(comptime argc: usize) StubType(argc) {
                 return 0;
             }
         }.f,
+        13 => struct {
+            pub fn f(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
+                traceStub(13);
+                return 0;
+            }
+        }.f,
         else => @compileError("max stub unsupported"),
     };
 }

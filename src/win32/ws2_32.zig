@@ -3,12 +3,13 @@ const env = @import("../loader/env.zig");
 const ordinals = @import("ordinals.zig");
 const stubs = @import("ws2_32/winsock.zig");
 
-/// Registers the Winsock 1.1 surface WSOCK32.dll and WS2_32.dll share. Both
-/// export the BSD socket API by name and by the same ordinals (Windows SDK).
-pub fn registerSockets(environment: *env.Environment, comptime dll: []const u8) !void {
-    try environment.addBuiltinExportComptime(dll, "WSAGetLastError", stubs.stub_WSAGetLastError);
-    try environment.addBuiltinExportComptime(dll, "WSASetLastError", stubs.stub_WSASetLastError);
+/// Registers the Winsock 1.1 surface WSOCK32.dll and WS2_32.dll share,
+/// by name and by ordinal; `Overrides` names the ordinals that differ.
+pub fn registerSockets(environment: *env.Environment, comptime dll: []const u8, comptime Overrides: type) !void {
     inline for (.{
+        .{ "WSAGetLastError", stubs.stub_WSAGetLastError },
+        .{ "WSASetLastError", stubs.stub_WSASetLastError },
+        .{ "__WSAFDIsSet", stubs.__WSAFDIsSet },
         .{ "WSAStartup", stubs.WSAStartup },
         .{ "WSACleanup", stubs.WSACleanup },
         .{ "accept", stubs.accept },
@@ -40,7 +41,7 @@ pub fn registerSockets(environment: *env.Environment, comptime dll: []const u8) 
     }) |export_entry| {
         const name, const stub = export_entry;
         try environment.addBuiltinExportComptime(dll, name, stub);
-        try environment.addBuiltinExportComptime(dll, @field(ordinals.WS2_32, name), stub);
+        try environment.addBuiltinExportComptime(dll, @field(if (@hasDecl(Overrides, name)) Overrides else ordinals.WS2_32, name), stub);
     }
 }
 
@@ -48,7 +49,7 @@ pub fn registerSockets(environment: *env.Environment, comptime dll: []const u8) 
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
     const m = "WS2_32.dll";
-    try registerSockets(environment, m);
+    try registerSockets(environment, m, struct {});
 
     const kernel32 = @import("kernel32.zig");
     try environment.addBuiltinExportComptime(m, "WSARecv", kernel32.stub_args7);
@@ -64,15 +65,5 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "freeaddrinfo", kernel32.stub_args1);
     try environment.addBuiltinExportComptime(m, "getnameinfo", kernel32.stub_args7);
     try environment.addBuiltinExportComptime(m, "WSAStringToAddressA", kernel32.stub_args5);
-    try environment.addBuiltinExportComptime(m, "__WSAFDIsSet", kernel32.stub_args2);
-
-    // --- Ordinal-based exports (WS2_32 exports by ordinal) ---
-    // Games often import WS2_32 functions by ordinal number.
-    // Standard ordinal map from Windows SDK:
-    try environment.addBuiltinExportComptime(m, ordinals.WS2_32.WSAEnumNetworkEvents, kernel32.stub_args3); // WSAEnumNetworkEvents
-
-    // --- Additional WinSock ordinal imports ---
-    try environment.addBuiltinExportComptime(m, ordinals.WS2_32.__WSAFDIsSet, kernel32.stub_args3); // __WSAFDIsSet
-    try environment.addBuiltinExportComptime(m, ordinals.WS2_32.WSAGetOverlappedResult, kernel32.stub_args4); // WSAGetOverlappedResult
-    try environment.addBuiltinExportComptime(m, ordinals.WS2_32.WSASocketW, kernel32.stub_args6); // WSASocketW
+    try environment.addBuiltinExportComptime(m, ordinals.WS2_32.getprotobyname, kernel32.stub_args1);
 }
