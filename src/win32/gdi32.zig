@@ -181,8 +181,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CreatePolygonRgn", stub.stub_args(3));
     try environment.addBuiltinExportComptime(m, "ExtFloodFill", stub.stub_args(5));
     try environment.addBuiltinExportComptime(m, "OffsetRgn", stub.stub_args(3));
-    try environment.addBuiltinExportComptime(m, "GetDIBColorTable", stub.stub_args(4));
-    try environment.addBuiltinExportComptime(m, "SetDIBColorTable", stub.stub_args(4));
+    try environment.addBuiltinExportComptime(m, "GetDIBColorTable", object.GetDIBColorTable);
+    try environment.addBuiltinExportComptime(m, "SetDIBColorTable", object.SetDIBColorTable);
     try environment.addBuiltinExportComptime(m, "GetNearestPaletteIndex", stub.stub_args(2));
     try environment.addBuiltinExportComptime(m, "ResizePalette", stub.stub_args(2));
     try environment.addBuiltinExportComptime(m, "SetDIBits", stub.stub_args(6));

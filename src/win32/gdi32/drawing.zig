@@ -4,119 +4,17 @@ const renderer = @import("../../gui/renderer.zig");
 const state = @import("state.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
+const surface = @import("surface.zig");
+const Surface = surface.Surface;
+const Axis = surface.Axis;
 
-/// GetPixel's "the pixel is not on the surface" sentinel.
-const CLR_INVALID: u32 = 0xFFFFFFFF;
-
-/// Bytes in one scan line of a DIB as stored: row padded to a 4-byte
-/// boundary (the Win32 DIB rule), i.e. state.dibRowStride. Blits must
-/// step by this stride, not width*bytes-per-pixel: a 24bpp row of
-/// width 3 is 12 bytes (9 used + 3 pad), and a packed read skews every
-/// row after the first (green/magenta fringing on 24bpp sprites).
-fn dibStride(dib: state.DibInfo) u64 {
-    return state.dibRowStride(dib.width, dib.bpp);
-}
+/// The name user32 knows a drawing surface by.
+pub const FramebufferInfo = Surface;
 
 /// BS_NULL/BS_HOLLOW (=1): a brush that draws no fill. Style 5 is
 /// BS_HATCHED, which does fill, so it must never read as null.
 fn brushIsNull(style: i32) bool {
     return style == 1;
-}
-
-/// Alpha byte of a BGRA word: drawn pixels are opaque.
-const opaque_alpha: u32 = 0xFF000000;
-
-/// Surface pixel of a COLORREF: 0x00BBGGRR to opaque BGRA, the byte order of the
-/// framebuffer and of every DIB.
-inline fn colorPixel(color: u32) u32 {
-    return @byteSwap(color) >> 8 | opaque_alpha;
-}
-
-/// Raster operations the blits distinguish; every other code copies.
-const BlitOp = enum {
-    or_,
-    and_,
-    xor_,
-    copy_,
-
-    fn fromRop(rop: u32) BlitOp {
-        return switch (rop) {
-            0x00EE0086 => .or_, // SRCPAINT
-            0x008800C6 => .and_, // SRCAND
-            0x00660046 => .xor_, // SRCINVERT
-            else => .copy_, // SRCCOPY
-        };
-    }
-
-    /// Writes the source pixel `px` to `dst`; a combining op leaves it opaque.
-    inline fn apply(comptime op: BlitOp, dst: *align(1) u32, px: u32) void {
-        op.applyBlock(1, dst[0..1], .{px});
-    }
-
-    inline fn applyBlock(comptime op: BlitOp, comptime n: usize, dst: *align(1) [n]u32, px: @Vector(n, u32)) void {
-        const old: @Vector(n, u32) = dst.*;
-        const alpha: @Vector(n, u32) = @splat(opaque_alpha);
-        dst.* = switch (op) {
-            .or_ => old | px | alpha,
-            .and_ => (old & px) | alpha,
-            .xor_ => (old ^ px) | alpha,
-            .copy_ => px,
-        };
-    }
-};
-
-/// Nearest-neighbour walk along one axis: destination index d samples source
-/// origin + floor(d * src_len / dst_len). Stepping the quotient and remainder
-/// reproduces that value exactly without a division per pixel.
-const Stepper = struct {
-    pos: usize,
-    err: usize,
-    step: usize,
-    err_step: usize,
-    dst_len: usize,
-
-    /// Starts at destination index `first`, past any clipped-off pixels.
-    fn init(origin: u32, first: u64, src_len: u32, dst_len: u32) Stepper {
-        const at = first * src_len;
-        return .{
-            .pos = @intCast(origin + at / dst_len),
-            .err = @intCast(at % dst_len),
-            .step = src_len / dst_len,
-            .err_step = src_len % dst_len,
-            .dst_len = dst_len,
-        };
-    }
-
-    inline fn advance(self: *Stepper) void {
-        self.pos += self.step;
-        // Compared before adding: the sum can pass a 32-bit usize.
-        const wrap = self.dst_len - self.err_step;
-        if (self.err >= wrap) {
-            self.err -= wrap;
-            self.pos += 1;
-        } else {
-            self.err += self.err_step;
-        }
-    }
-};
-
-/// Leading pixels of a `span`-pixel row, `px_bytes` apart from byte offset
-/// `base`, whose four bytes all lie inside a `limit`-byte buffer.
-fn pixelsInside(span: usize, base: u64, px_bytes: u32, limit: u64) usize {
-    const room: u64 = if (limit > base + 3) limit - 3 - base else 0;
-    return @intCast(@min(span, (room + px_bytes - 1) / px_bytes));
-}
-
-/// Whether `len` bytes at `addr` share no byte with `buf`.
-fn disjoint(addr: usize, len: u64, buf: []const u8) bool {
-    return @as(u64, addr) +| len <= @intFromPtr(buf.ptr) or addr >= @intFromPtr(buf.ptr) + buf.len;
-}
-
-/// Pixel of a DIB surface as the blits store it: a 32bpp pixel as is,
-/// anything narrower as three color bytes made opaque.
-inline fn surfacePixel(px: [*]const u8, px_bytes: u32) u32 {
-    if (px_bytes == 4) return @as(*align(1) const u32, @ptrCast(px)).*;
-    return px[0] | (@as(u32, px[1]) << 8) | (@as(u32, px[2]) << 16) | opaque_alpha;
 }
 
 /// Performs a bit-block transfer of the color data corresponding to a rectangle of pixels
@@ -125,462 +23,122 @@ inline fn surfacePixel(px: [*]const u8, px_bytes: u32) u32 {
 pub fn BitBlt(hdcDest: usize, x: i32, y: i32, cx: i32, cy: i32, hdcSrc: usize, x1: i32, y1: i32, rop: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("GDI32: BitBlt({d}x{d} @ {d},{d} -> {d},{d} srcDC={x} dstDC={x} rop={x})\n", .{ cx, cy, x1, y1, x, y, hdcSrc, hdcDest, rop });
 
-    const src = state.getDcDibCopy(hdcSrc) orelse return 1;
-    const dest = surfaceForDc(hdcDest);
-    const src_ptr = @as([*]const u8, @ptrFromInt(src.buffer));
-
-    // Clip the blit rectangle to both surfaces up front (i64 math so guest
-    // coordinates cannot overflow) so the inner loops run without per-pixel
-    // bounds checks. Source pixel (x1+d, y1+d') maps to dest (x+d, y+d').
-    const lo_dy: i64 = @max(0, @max(-@as(i64, y), -@as(i64, y1)));
-    const hi_dy: i64 = @min(@as(i64, cy), @min(@as(i64, dest.h) - y, @as(i64, src.height) - y1));
-    const lo_dx: i64 = @max(0, @max(-@as(i64, x), -@as(i64, x1)));
-    const hi_dx: i64 = @min(@as(i64, cx), @min(@as(i64, dest.w) - x, @as(i64, src.width) - x1));
-    if (hi_dy <= lo_dy or hi_dx <= lo_dx) return 1;
-
-    // A DIB below 8 bits per pixel has no byte-addressable pixel here: the
-    // loops below read a whole pixel per iteration, so `bpp / 8` would be 0
-    // and the row-span ceiling would divide by it.
-    if (src.bpp < 8) return 1;
-    const src_bpp: u32 = @as(u32, src.bpp) / 8;
-    const src_stride = dibStride(src);
-    // u64 math: the product overflows u32 on 32-bit hosts.
-    const src_size: u64 = src_stride * src.height;
-    // A declared source larger than the address space cannot exist; bail
-    // instead of wrapping offsets on 32-bit hosts.
-    if (src_size > std.math.maxInt(usize)) return 1;
-
-    const op = BlitOp.fromRop(rop);
-    const span: usize = @intCast(hi_dx - lo_dx);
-    const first_sx: u64 = @intCast(@as(i64, x1) + lo_dx);
-    const first_dx: u64 = @intCast(@as(i64, x) + lo_dx);
-    var dy: i64 = lo_dy;
-    while (dy < hi_dy) : (dy += 1) {
-        const sbase: u64 = @as(u64, @intCast(y1 + dy)) * src_stride + first_sx * src_bpp;
-        const dbase: u64 = (@as(u64, @intCast(y + dy)) * dest.w + first_dx) * 4;
-        const src_row = src_ptr + @as(usize, @intCast(sbase));
-        const dst_row = dest.buf.ptr + @as(usize, @intCast(dbase));
-
-        // Reads and writes advance monotonically within a row, so one limit
-        // per row keeps both inside the declared source and the destination.
-        const row_span = pixelsInside(pixelsInside(span, sbase, src_bpp, src_size), dbase, 4, dest.buf.len);
-
-        if (op == .copy_ and src_bpp == 4) {
-            // Fast path: 32bpp SRCCOPY is a contiguous bulk copy.
-            @memcpy(dst_row[0 .. row_span * 4], src_row[0 .. row_span * 4]);
-            continue;
-        }
-
-        const dst_words: [*]align(1) u32 = @ptrCast(dst_row);
-        switch (op) {
-            inline else => |rop_op| for (0..row_span) |k| {
-                rop_op.apply(&dst_words[k], surfacePixel(src_row + k * src_bpp, src_bpp));
-            },
-        }
-    }
-
-    if (dest.is_screen) renderer.markScreenDirty();
+    blitDc(hdcDest, hdcSrc, .unscaled(x, x1, cx), .unscaled(y, y1, cy), rop);
     return 1;
 }
 
-pub fn StretchBlt(hdcDest: usize, xDest: i32, yDest: i32, wDest: i32, hDest: i32, hdcSrc: usize, xSrc: i32, ySrc: i32, wSrc: i32, hSrc: i32) callconv(w32cc.WINAPI) i32 {
+/// Copies a bitmap from a source rectangle into a destination rectangle,
+/// stretching or compressing it and mirroring it when the signs of the extents
+/// differ.
+/// Implementation status: Partially implemented (nearest neighbour whatever the stretch mode, and the raster operations BitBlt has)
+pub fn StretchBlt(hdcDest: usize, xDest: i32, yDest: i32, wDest: i32, hDest: i32, hdcSrc: usize, xSrc: i32, ySrc: i32, wSrc: i32, hSrc: i32, rop: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("GDI32: StretchBlt({d}x{d} -> {d}x{d})\n", .{ wSrc, hSrc, wDest, hDest });
-    if (wSrc <= 0 or hSrc <= 0 or wDest <= 0 or hDest <= 0) return 1;
-
-    const src_dib = state.getDcDibCopy(hdcSrc) orelse return 1;
-    const src_ptr = @as([*]const u8, @ptrFromInt(src_dib.buffer));
-    const src_w = src_dib.width;
-    const src_h = src_dib.height;
-    const src_bpp: u32 = @as(u32, src_dib.bpp) / 8;
-    const dest = surfaceForDc(hdcDest);
-
-    if (xSrc < 0 or ySrc < 0) return 1;
-    const xsrc: u32 = @intCast(xSrc);
-    const ysrc: u32 = @intCast(ySrc);
-    const wd: u32 = @intCast(wDest);
-    const hd: u32 = @intCast(hDest);
-    const ws: u32 = @intCast(wSrc);
-    const hs: u32 = @intCast(hSrc);
-    defer if (dest.is_screen) renderer.markScreenDirty();
-
-    // sx(dx) = xsrc + floor(dx*wSrc/wd) is nondecreasing, so valid dx form a
-    // contiguous range [lo_dx, min(hi_dx, cutoff)) where cutoff is the first
-    // dx with sx >= src_w (ceil division). Likewise for rows.
-    const lo_dx: u64 = @min(@as(u64, wd), @max(0, -@as(i64, xDest)));
-    const hi_dx: u64 = @min(@as(u64, wd), @max(0, @as(i64, dest.w) - xDest), (@as(u64, src_w -| xsrc) * wd + ws - 1) / ws);
-    const lo_dy: u64 = @min(@as(u64, hd), @max(0, -@as(i64, yDest)));
-    const hi_dy: u64 = @min(@as(u64, hd), @max(0, @as(i64, dest.h) - yDest), (@as(u64, src_h -| ysrc) * hd + hs - 1) / hs);
-    if (hi_dx <= lo_dx or hi_dy <= lo_dy) return 1;
-
-    const src_stride: u64 = dibStride(src_dib);
-    const src_size: u64 = src_stride * src_h;
-    if (src_size > std.math.maxInt(usize)) return 1;
-
-    const row_start = Stepper.init(xsrc, lo_dx, ws, wd);
-    var row = Stepper.init(ysrc, lo_dy, hs, hd);
-    // An upscale repeats source rows. Copying the row already drawn is exact
-    // unless drawing it changed the source, or the end of a sub-3-byte source
-    // cut it short.
-    const can_repeat = src_bpp >= 3 and disjoint(src_dib.buffer, src_size, dest.buf);
-    var prev: ?struct { sy: usize, words: []align(1) u32 } = null;
-
-    var dy: u64 = lo_dy;
-    while (dy < hi_dy) : (dy += 1) {
-        const dpy: u64 = @intCast(yDest + @as(i64, @intCast(dy)));
-        const dbase: u64 = (dpy * dest.w + @as(u64, @intCast(xDest))) * 4;
-        const row_span = pixelsInside(@intCast(hi_dx - lo_dx), dbase, 4, dest.buf.len);
-        const dst_words: []align(1) u32 = @as([*]align(1) u32, @ptrCast(dest.buf.ptr + @as(usize, @intCast(dbase))))[0..row_span];
-
-        const sy = row.pos;
-        row.advance();
-        if (can_repeat) {
-            if (prev) |p| if (p.sy == sy) {
-                @memcpy(dst_words, p.words[0..row_span]);
-                continue;
-            };
-            prev = .{ .sy = sy, .words = dst_words };
-        }
-
-        var col = row_start;
-        for (dst_words) |*dst| {
-            const si: usize = @intCast(sy * src_stride + @as(u64, col.pos) * src_bpp);
-            // sx stays < src_w, so only a source below three bytes per pixel
-            // can cross the declared end, on the DIB's final row.
-            if (si + 2 >= src_size) break;
-            dst.* = surfacePixel(src_ptr + si, src_bpp);
-            col.advance();
-        }
-    }
+    blitDc(
+        hdcDest,
+        hdcSrc,
+        .{ .dst = xDest, .dst_len = wDest, .src = xSrc, .src_len = wSrc },
+        .{ .dst = yDest, .dst_len = hDest, .src = ySrc, .src_len = hSrc },
+        rop,
+    );
     return 1;
+}
+
+/// Draws the bitmap selected into `hdcSrc`, if any, on the surface of `hdcDest`.
+fn blitDc(hdcDest: usize, hdcSrc: usize, x: Axis, y: Axis, rop: u32) void {
+    const src: Surface = .ofBitmap(&(state.getDcDibCopy(hdcSrc) orelse return));
+    const dest = surfaceForDc(hdcDest);
+    const dc = dcState(hdcDest);
+    const drew = surface.blit(&dest, &src, x, y, .{
+        .op = .fromRop(rop),
+        .keep_alpha = true,
+        .text_color = dc.text_color,
+        .bk_color = dc.bk_color,
+        .src_bk_color = dcState(hdcSrc).bk_color,
+    });
+    if (drew and dest.is_screen) renderer.markScreenDirty();
 }
 
 /// Parse a BITMAPINFOHEADER at lpbmi and blit pixel data from lpBits into a
-/// destination buffer at position (dstX, dstY).
-/// Handles 4-bit, 8-bit, 24-bit and 32-bit sources, and bottom-up/top-down.
+/// destination buffer at position (dstX, dstY). The source row srcY counts from
+/// the top of the image.
 pub fn blitDIBToBufferAt(lpBits: usize, lpbmi: usize, dest_buf: []u8, dest_w: u32, dest_h: u32, dstX: i32, dstY: i32, srcX: i32, srcY: i32, blitW: u32, blitH: u32, cLines: ?u32, rop: u32) void {
     blitDIBScaled(lpBits, lpbmi, dest_buf, dest_w, dest_h, dstX, dstY, srcX, srcY, blitW, blitH, cLines, rop, null);
 }
 
-/// Destination rectangle for StretchDIBits scaling: dest pixel dx in
-/// [0,dst_w) samples source floor(dx*src_w/dst_w) (likewise y), the same
-/// nearest-neighbour mapping StretchBlt uses. Null = 1:1 copy.
+/// Destination extents of a scaled blit. Null = 1:1 copy.
 pub const StretchRect = struct { w: u32, h: u32 };
-
-/// A clipped DIB blit, ready for the row kernels.
-const DibBlit = struct {
-    bits: [*]const u8,
-    /// Color table of an indexed DIB: BGRX entries.
-    palette: [*]align(1) const u32,
-    stride: usize,
-    height: u32,
-    bottom_up: bool,
-    /// Whether the source and its color table lie outside the destination, so
-    /// drawing cannot change what a later row reads.
-    src_stable: bool,
-    dest: []u8,
-    dest_w: u32,
-    /// Byte offset of the first drawn pixel in `dest`.
-    dest_base: usize,
-    span: usize,
-    rows: usize,
-    col: Stepper,
-    row: Stepper,
-
-    /// Source pixel `sx` of a row, as BGRX. The clip keeps `sx` inside the row,
-    /// so its offset cannot wrap and is not checked per pixel.
-    inline fn raw(comptime bpp: u16, palette: [*]align(1) const u32, src_row: [*]const u8, sx: usize) u32 {
-        return switch (bpp) {
-            32 => @as([*]align(1) const u32, @ptrCast(src_row))[sx],
-            24 => src_row[sx *% 3] | (@as(u32, src_row[sx *% 3 +% 1]) << 8) | (@as(u32, src_row[sx *% 3 +% 2]) << 16),
-            8 => palette[src_row[sx]],
-            // The high nibble is the left pixel of the pair.
-            4 => palette[if (sx & 1 == 0) src_row[sx >> 1] >> 4 else src_row[sx >> 1] & 0x0F],
-            else => comptime unreachable,
-        };
-    }
-
-    /// Pixels a 1:1 row converts at once. Without vector registers (the x86 and
-    /// wasm32 targets) blocks only add spills, so those go one by one.
-    const lanes = std.simd.suggestVectorLength(u32) orelse 1;
-
-    inline fn sample(comptime bpp: u16, palette: [*]align(1) const u32, src_row: [*]const u8, sx: usize) u32 {
-        return raw(bpp, palette, src_row, sx) | opaque_alpha;
-    }
-
-    fn run(self: *const DibBlit, comptime bpp: u16, comptime op: BlitOp) void {
-        // 2x: one conversion per source pixel, stored as a pair.
-        const double = self.src_stable and self.col.step == 0 and self.col.err_step * 2 == self.col.dst_len;
-        const palette = self.palette;
-        var row = self.row;
-        var prev: ?struct { sy: usize, words: []align(1) u32 } = null;
-        for (0..self.rows) |r| {
-            const dbase = self.dest_base + r * self.dest_w * 4;
-            const span = pixelsInside(self.span, dbase, 4, self.dest.len);
-            const dst: []align(1) u32 = @as([*]align(1) u32, @ptrCast(self.dest.ptr + dbase))[0..span];
-            const sy = row.pos;
-            row.advance();
-            // An upscale repeats source rows: copy the row already drawn.
-            if (op == .copy_ and self.src_stable) {
-                if (prev) |p| if (p.sy == sy) {
-                    @memcpy(dst, p.words[0..span]);
-                    continue;
-                };
-                prev = .{ .sy = sy, .words = dst };
-            }
-
-            const physical = if (self.bottom_up) self.height - 1 - sy else sy;
-            const src_row = self.bits + physical * self.stride;
-            var col = self.col;
-            var k: usize = 0;
-            if (col.step == 1 and col.err_step == 0) {
-                const sx = col.pos;
-                if (lanes > 1 and self.src_stable) {
-                    while (span - k >= lanes) : (k += lanes) {
-                        var px: [lanes]u32 = undefined;
-                        inline for (&px, 0..) |*p, i| p.* = sample(bpp, palette, src_row, sx +% k +% i);
-                        op.applyBlock(lanes, dst[k..][0..lanes], px);
-                    }
-                }
-                for (dst[k..], k..) |*d, i| op.apply(d, sample(bpp, palette, src_row, sx +% i));
-                continue;
-            }
-            if (double and op == .copy_) {
-                if (col.err != 0 and span > 0) {
-                    dst[0] = sample(bpp, palette, src_row, col.pos);
-                    col.advance();
-                    k = 1;
-                }
-                const sx = col.pos;
-                const pairs = (span - k) / 2;
-                const out = dst[k..].ptr;
-                for (0..pairs) |i| {
-                    const px = sample(bpp, palette, src_row, sx +% i);
-                    out[i * 2] = px;
-                    out[i * 2 + 1] = px;
-                }
-                k += pairs * 2;
-                col.pos += pairs;
-            }
-            for (dst[k..]) |*d| {
-                op.apply(d, sample(bpp, palette, src_row, col.pos));
-                col.advance();
-            }
-        }
-    }
-};
 
 pub fn blitDIBScaled(lpBits: usize, lpbmi: usize, dest_buf: []u8, dest_w: u32, dest_h: u32, dstX: i32, dstY: i32, srcX: i32, srcY: i32, blitW: u32, blitH: u32, cLines: ?u32, rop: u32, stretch: ?StretchRect) void {
     if (lpBits == 0 or lpbmi == 0) return;
-
-    const hdr = @as(*const w32.BITMAPINFOHEADER, @ptrFromInt(lpbmi));
-    const bpp = hdr.biBitCount;
-    if (hdr.biWidth <= 0) return;
-    const w: u32 = @intCast(hdr.biWidth);
-
-    // If cLines is provided, the buffer only contains that many scan lines.
-    const h: u32 = if (cLines) |cl| cl else @intCast(@abs(@as(i64, hdr.biHeight)));
-
-    if (h == 0 or blitW == 0 or blitH == 0) return;
-    if (dest_w == 0 or dest_h == 0) return;
-
-    // Color table of an indexed DIB: it follows the header, one BGRX entry
-    // per color.
-    const palette_addr = lpbmi + hdr.biSize;
-
-    // Rows are padded to a 4-byte boundary. The width is guest-supplied, so the
-    // stride is computed in u64: a wrapped stride would point the row walk at
-    // unrelated memory instead of the caller's bits.
-    const stride: u64 = switch (bpp) {
-        4, 8, 24, 32 => state.dibRowStride(w, bpp),
-        else => {
-            if (trace.enable_tracing) trace.print("GDI32: blitDIB unsupported bpp={d}\n", .{bpp});
-            return;
-        },
-    };
-    if (stride > std.math.maxInt(usize) or stride > std.math.maxInt(u32)) return;
-
-    if (bpp == 4 and trace.enable_tracing) {
-        const pal = @as([*]const u8, @ptrFromInt(palette_addr));
-        trace.print("GDI32: 4bpp blit, first 4 colors: [{X:0>2}{X:0>2}{X:0>2}, {X:0>2}{X:0>2}{X:0>2}, {X:0>2}{X:0>2}{X:0>2}, {X:0>2}{X:0>2}{X:0>2}]\n", .{ pal[2], pal[1], pal[0], pal[6], pal[5], pal[4], pal[10], pal[9], pal[8], pal[14], pal[13], pal[12] });
-    }
-
-    // Clip the blit rectangle to both surfaces up front so the inner loop
-    // runs without per-pixel bounds checks. 1:1: logical source column
-    // (srcX + d) maps to dest column (dstX + d). Scaled (StretchDIBits):
-    // dest index d in [0,stretch) maps to source srcX + floor(d*blitW/
-    // stretch.w); the dest walk is clipped to the surface and the source
-    // index kept inside [srcX, srcX+blitW) intersect [0,w) by the clip
-    // bounds below.
-    var lo_dy: i64 = @max(0, -@as(i64, dstY));
-    var hi_dy: i64 = @as(i64, dest_h) - dstY;
-    var lo_dx: i64 = @max(0, -@as(i64, dstX));
-    var hi_dx: i64 = @as(i64, dest_w) - dstX;
-    const scale: ?StretchRect = if (stretch) |s| (if (s.w != blitW or s.h != blitH) s else null) else null;
-    if (scale) |s| {
-        // Keep source indices in range: floor(d*blitW/stretch) < blitW-srcX
-        // for d < ceil((blitW-srcX)*stretch/blitW), and < w-srcX likewise.
-        // (srcX/srcY are >=0 for StretchDIBits callers.)
-        if (srcX < 0 or srcY < 0) return;
-        const room_y: i64 = @min(@as(i64, blitH), @as(i64, h)) - srcY;
-        const room_x: i64 = @min(@as(i64, blitW), @as(i64, w)) - srcX;
-        if (room_y <= 0 or room_x <= 0) return;
-        const cap_y: i64 = @intCast((@as(u64, @intCast(room_y)) * s.h + blitH - 1) / blitH);
-        const cap_x: i64 = @intCast((@as(u64, @intCast(room_x)) * s.w + blitW - 1) / blitW);
-        hi_dy = @min(hi_dy, @as(i64, s.h), cap_y);
-        hi_dx = @min(hi_dx, @as(i64, s.w), cap_x);
-    } else {
-        lo_dy = @max(lo_dy, -@as(i64, srcY));
-        hi_dy = @min(hi_dy, @as(i64, blitH), @as(i64, h) - srcY);
-        lo_dx = @max(lo_dx, -@as(i64, srcX));
-        hi_dx = @min(hi_dx, @as(i64, blitW), @as(i64, w) - srcX);
-    }
-    if (hi_dy <= lo_dy or hi_dx <= lo_dx) return;
-
-    const first_y: usize = @intCast(dstY + lo_dy);
-    const first_x: usize = @intCast(dstX + lo_dx);
-    const blit: DibBlit = .{
-        .bits = @ptrFromInt(lpBits),
-        .palette = @ptrFromInt(palette_addr),
-        .stride = @intCast(stride),
-        .height = h,
-        .bottom_up = hdr.biHeight > 0,
-        .src_stable = disjoint(lpBits, stride * h, dest_buf) and disjoint(palette_addr, 256 * 4, dest_buf),
-        .dest = dest_buf,
-        .dest_w = dest_w,
-        .dest_base = (first_y * dest_w + first_x) * 4,
-        .span = @intCast(hi_dx - lo_dx),
-        .rows = @intCast(hi_dy - lo_dy),
-        .col = if (scale) |s| .init(@intCast(srcX), @intCast(lo_dx), blitW, s.w) else .init(@intCast(srcX + lo_dx), 0, 1, 1),
-        .row = if (scale) |s| .init(@intCast(srcY), @intCast(lo_dy), blitH, s.h) else .init(@intCast(srcY + lo_dy), 0, 1, 1),
-    };
-    switch (bpp) {
-        inline 4, 8, 24, 32 => |depth| switch (BlitOp.fromRop(rop)) {
-            inline else => |op| blit.run(depth, op),
-        },
-        else => unreachable, // rejected with the stride above
-    }
+    const dib = dibSource(lpBits, lpbmi, cLines) orelse return;
+    const dest: Surface = .{ .buf = dest_buf, .w = dest_w, .h = dest_h, .is_screen = false };
+    const to: StretchRect = stretch orelse .{ .w = blitW, .h = blitH };
+    _ = surface.blit(
+        &dest.clamped(),
+        &dib,
+        .{ .dst = dstX, .dst_len = to.w, .src = srcX, .src_len = blitW },
+        .{ .dst = dstY, .dst_len = to.h, .src = srcY, .src_len = blitH },
+        .{ .op = .fromRop(rop) },
+    );
 }
 
+/// The DIB a BITMAPINFO and its bits describe, with `lines` rows of bits
+/// supplied, or all of them when null. Null for one that cannot be drawn.
+fn dibSource(bits: usize, bmi: usize, lines: ?u32) ?Surface {
+    const hdr = @as(*align(1) const w32.BITMAPINFOHEADER, @ptrFromInt(bmi)).*;
+    if (hdr.biWidth <= 0) return null;
+    const w: u32 = @intCast(hdr.biWidth);
+    const format = surface.Format.ofHeader(bmi, &hdr) orelse {
+        if (trace.enable_tracing) trace.print("GDI32: blitDIB unsupported bpp={d} compression={d}\n", .{ hdr.biBitCount, hdr.biCompression });
+        return null;
+    };
+    // The guest supplies the size, so it is computed wide: a wrapped one would
+    // point the row walk at unrelated memory instead of the caller's bits.
+    const h = lines orelse @as(u32, @intCast(@abs(@as(i64, hdr.biHeight))));
+    const len = @as(u128, state.dibRowStride(w, hdr.biBitCount)) * h;
+    if (len > std.math.maxInt(isize)) return null;
+    return .{
+        .buf = @as([*]u8, @ptrFromInt(bits))[0..@intCast(len)],
+        .w = w,
+        .h = h,
+        .is_screen = false,
+        .format = format,
+        // The color table follows the header, one RGBQUAD per color.
+        .palette = @ptrFromInt(bmi +% hdr.biSize),
+        .bottom_up = hdr.biHeight > 0,
+    };
+}
+
+/// Copies a rectangle of a DIB onto the surface, scaled like StretchBlt.
+/// Implementation status: Partially implemented (no RLE or JPEG, no palette-index color table)
 pub fn StretchDIBits(hdc: usize, xDest: i32, yDest: i32, DestWidth: i32, DestHeight: i32, xSrc: i32, ySrc: i32, SrcWidth: i32, SrcHeight: i32, lpBits: ?*const anyopaque, lpbmi: ?*const anyopaque, iUsage: u32, rop: u32) callconv(w32cc.WINAPI) i32 {
     _ = iUsage;
     if (trace.enable_tracing) trace.print("GDI32: StretchDIBits({d}x{d} -> {d}x{d})\n", .{ SrcWidth, SrcHeight, DestWidth, DestHeight });
     const bits_ptr = lpBits orelse return 0;
     const bmi_ptr = lpbmi orelse return 0;
     const dest = surfaceForDc(hdc);
-
-    // StretchDIBits scales SrcWidth x SrcHeight into DestWidth x
-    // DestHeight (negative sizes flip; |size| is the extent). The old
-    // call passed the source size as the blit size and ignored the
-    // destination size, copying 1:1: a 2x upscale drew at native size.
-    blitDIBScaled(@intFromPtr(bits_ptr), @intFromPtr(bmi_ptr), dest.buf, dest.w, dest.h, xDest, yDest, xSrc, ySrc, @intCast(SrcWidth), @intCast(SrcHeight), null, rop, .{ .w = @abs(DestWidth), .h = @abs(DestHeight) });
-
-    if (dest.is_screen) renderer.markScreenDirty();
-    return if (DestHeight > 0) DestHeight else -DestHeight;
+    if (dibSource(@intFromPtr(bits_ptr), @intFromPtr(bmi_ptr), null)) |dib| {
+        // The origin of a bottom-up DIB is its lower-left corner. Counted from
+        // the top, the rectangle ends where it began, and a negative extent
+        // includes its origin.
+        const rows_from_top = @as(i64, dib.h) - ySrc - SrcHeight - @as(i64, if (SrcHeight < 0) 2 else 0);
+        const drew = surface.blit(
+            &dest,
+            &dib,
+            .{ .dst = xDest, .dst_len = DestWidth, .src = xSrc, .src_len = SrcWidth },
+            .{ .dst = yDest, .dst_len = DestHeight, .src = if (dib.bottom_up) rows_from_top else ySrc, .src_len = SrcHeight },
+            .{ .op = .fromRop(rop) },
+        );
+        if (drew and dest.is_screen) renderer.markScreenDirty();
+    }
+    return @intCast(@min(@abs(DestHeight), std.math.maxInt(i32)));
 }
-
-pub const FramebufferInfo = struct {
-    buf: []u8,
-    w: u32,
-    h: u32,
-    is_screen: bool,
-
-    pub fn setPixel(self: *const FramebufferInfo, x: i32, y: i32, color: u32) void {
-        if (self.buf.len == 0) return; // headless (.none backend): no framebuffer
-        if (x < 0 or y < 0 or x >= @as(i32, @intCast(self.w)) or y >= @as(i32, @intCast(self.h))) return;
-        const di: u32 = (@as(u32, @intCast(y)) * self.w + @as(u32, @intCast(x))) * 4;
-        // color is a Win32 COLORREF (0x00BBGGRR); the framebuffer is BGRA.
-        std.mem.writeInt(u32, self.buf[di..][0..4], colorPixel(color), .little);
-    }
-
-    /// Write one horizontal run `[x0, x1)` on row `y` with no per-pixel
-    /// bounds checks: the single clip here is exactly `setPixel`'s test
-    /// applied to the whole span (x0/x1 clamped to [0, w), row rejected when
-    /// y is outside [0, h) or the buffer is empty), so every byte lands
-    /// where the per-pixel `setPixel` calls would put it, and nowhere else.
-    /// `TextOutA`'s glyph rows are runs of one color, so this replaces a
-    /// per-pixel bounds test and index multiply with one clip per row.
-    pub fn fillSpan(self: *const FramebufferInfo, x0_in: i32, x1_in: i32, y: i32, color: u32) void {
-        if (self.buf.len == 0) return; // headless (.none backend): no framebuffer
-        if (y < 0 or y >= @as(i32, @intCast(self.h))) return;
-        const x0: u64 = @intCast(@max(0, x0_in));
-        const x1_i64: i64 = @max(@as(i64, @intCast(x0)), @as(i64, x1_in));
-        const x1: u64 = @min(@as(u64, self.w), @as(u64, @intCast(x1_i64)));
-        if (x1 <= x0) return;
-        const row = self.buf.ptr + @as(usize, @intCast(@as(u64, @intCast(y)) * self.w + x0)) * 4;
-        const n: usize = @intCast(x1 - x0);
-        const words: []align(1) u32 = @ptrCast(row[0 .. n * 4]);
-        @memset(words, colorPixel(color));
-    }
-
-    pub fn getPixel(self: *const FramebufferInfo, x: i32, y: i32) u32 {
-        // Win32 reports a read outside the surface as CLR_INVALID, which is
-        // not a color: a guest flood fill must be able to tell it apart from
-        // an actual black pixel.
-        if (self.buf.len == 0) return CLR_INVALID;
-        if (x < 0 or y < 0 or x >= @as(i32, @intCast(self.w)) or y >= @as(i32, @intCast(self.h))) return CLR_INVALID;
-        const di: u32 = (@as(u32, @intCast(y)) * self.w + @as(u32, @intCast(x))) * 4;
-        // Invert of setPixel: framebuffer is BGRA, COLORREF is 0x00BBGGRR.
-        const b = @as(u32, self.buf[di + 0]);
-        const g = @as(u32, self.buf[di + 1]);
-        const r = @as(u32, self.buf[di + 2]);
-        return (b << 16) | (g << 8) | r;
-    }
-
-    pub fn drawLine(self: *const FramebufferInfo, x0: i32, y0: i32, x1: i32, y1: i32, color: u32) void {
-        var cx = x0;
-        var cy = y0;
-        // i64: a full-width line needs 2*|dx| + |dy| headroom, which is 33
-        // bits, and x1 - x0 overflows i32 across the sign boundary.
-        const dx: i64 = @intCast(@abs(@as(i64, x1) - x0));
-        // Bresenham requires dy NEGATIVE (the error term accumulates toward
-        // zero). With a positive dy both branches fired each step and the walk
-        // filled the entire bounding box instead of drawing a line.
-        const dy: i64 = -@as(i64, @intCast(@abs(@as(i64, y1) - y0)));
-        const sx: i32 = if (x0 < x1) 1 else -1;
-        const sy: i32 = if (y0 < y1) 1 else -1;
-        var err = dx + dy;
-
-        while (true) {
-            self.setPixel(cx, cy, color);
-            if (cx == x1 and cy == y1) break;
-            const e2 = 2 * err;
-            if (e2 >= dy) {
-                err += dy;
-                cx += sx;
-            }
-            if (e2 <= dx) {
-                err += dx;
-                cy += sy;
-            }
-        }
-    }
-
-    pub fn fillRect(self: *const FramebufferInfo, x: i32, y: i32, w: i32, h: i32, color: u32) void {
-        if (self.buf.len == 0) return; // headless (.none backend): no framebuffer
-        // Clip once so the row fills below need no per-pixel bounds checks.
-        const x0: u64 = @intCast(@max(0, x));
-        const y0: u64 = @intCast(@max(0, y));
-        const x1: u64 = @min(@as(u64, self.w), @as(u64, @intCast(@max(x0, @as(i64, x) + w))));
-        const y1: u64 = @min(@as(u64, self.h), @as(u64, @intCast(@max(y0, @as(i64, y) + h))));
-        if (x1 <= x0 or y1 <= y0) return;
-
-        const px = colorPixel(color);
-        const n: usize = @intCast(x1 - x0);
-        var cy: u64 = y0;
-        while (cy < y1) : (cy += 1) {
-            const row = self.buf.ptr + @as(usize, @intCast(cy * self.w + x0)) * 4;
-            const words: []align(1) u32 = @ptrCast(row[0 .. n * 4]);
-            @memset(words, px);
-        }
-    }
-};
 
 /// Drawing surface of a DC: its selected DIB, else the screen.
 fn surfaceForDc(hdc: usize) FramebufferInfo {
-    if (state.getDcDibCopy(hdc)) |dib| {
-        return .{ .buf = state.dibSurface(&dib), .w = dib.width, .h = dib.height, .is_screen = false };
-    }
-    return .{ .buf = renderer.global_framebuf, .w = renderer.frameWidth(), .h = renderer.frameHeight(), .is_screen = true };
+    if (state.getDcDibCopy(hdc)) |dib| return .ofBitmap(&dib);
+    const screen: Surface = .{ .buf = renderer.global_framebuf, .w = renderer.frameWidth(), .h = renderer.frameHeight(), .is_screen = true };
+    return screen.clamped();
 }
 
 pub fn getFramebufferForDc(hdc: usize) ?FramebufferInfo {
@@ -664,7 +222,7 @@ pub fn TextOutW(hdc: usize, x: i32, y: i32, lpString: usize, c: i32) callconv(w3
     if (lpString == 0 or c <= 0) return 1;
     var narrow_buf: [4096]u8 = undefined;
     const count: usize = @intCast(@min(c, 4096));
-    const wsrc = @as([*]const u16, @ptrFromInt(trace.addr(lpString)));
+    const wsrc = @as([*]align(1) const u16, @ptrFromInt(trace.addr(lpString)));
     for (0..count) |i| {
         narrow_buf[i] = if (wsrc[i] <= 0xFF) @intCast(wsrc[i]) else '?';
     }
@@ -694,7 +252,7 @@ pub fn MoveToEx(hdc: usize, x: i32, y: i32, lppt: usize) callconv(w32cc.WINAPI) 
     state.gdi_mutex.lock();
     defer state.gdi_mutex.unlock();
     if (lppt != 0) {
-        const pt = @as(*w32.POINT, @ptrFromInt(lppt));
+        const pt = @as(*align(1) w32.POINT, @ptrFromInt(trace.addr(lppt)));
         pt.x = current_pos_x;
         pt.y = current_pos_y;
     }
@@ -747,13 +305,17 @@ pub fn SetDIBitsToDevice(hdc: usize, xDest: i32, yDest: i32, w: u32, h: u32, xSr
     _ = ColorUse;
     const bits_ptr = lpvBits orelse return 0;
     const bmi_ptr = lpbmi orelse return 0;
-    const hdr = @as(*const w32.BITMAPINFOHEADER, @ptrCast(@alignCast(bmi_ptr)));
+    const hdr = @as(*align(1) const w32.BITMAPINFOHEADER, @ptrCast(bmi_ptr)).*;
     if (trace.enable_tracing) trace.print("GDI32: SetDIBitsToDevice(dst={d},{d} slice={d}x{d} @ {d},{d} start={d} lines={d} bits={x} biW={d} biH={d})\n", .{ xDest, yDest, w, h, xSrc, ySrc, StartScan, cLines, @intFromPtr(bits_ptr), hdr.biWidth, hdr.biHeight });
 
     const dest = surfaceForDc(hdc);
-    blitDIBToBufferAt(@intFromPtr(bits_ptr), @intFromPtr(bmi_ptr), dest.buf, dest.w, dest.h, xDest, yDest, xSrc, ySrc, w, h, cLines, 0x00CC0020); // SRCCOPY
-
-    if (dest.is_screen) renderer.markScreenDirty();
+    if (dibSource(@intFromPtr(bits_ptr), @intFromPtr(bmi_ptr), cLines)) |dib| {
+        // The bits hold the scan lines from StartScan on. A bottom-up DIB counts
+        // both those and ySrc from its lower-left corner.
+        const src_y = if (dib.bottom_up) @as(i64, StartScan) + cLines - ySrc - h else @as(i64, ySrc) - StartScan;
+        const drew = surface.blit(&dest, &dib, .unscaled(xDest, xSrc, w), .unscaled(yDest, src_y, h), .{ .op = .copy_ });
+        if (drew and dest.is_screen) renderer.markScreenDirty();
+    }
 
     // cLines == 0 means "copy the whole bitmap", and the scan lines actually
     // transferred are what the caller gets back. A guest-supplied cLines above
@@ -798,10 +360,10 @@ pub fn ExtTextOutA(hdc: usize, x: i32, y: i32, options: u32, lprect: usize, lpSt
     if (options & 0x0002 != 0 and lprect != 0) {
         // Fill opaque background rectangle
         const fb = surfaceForDc(hdc);
-        const left = @as(*const i32, @ptrFromInt(lprect)).*;
-        const top = @as(*const i32, @ptrFromInt(lprect + 4)).*;
-        const right = @as(*const i32, @ptrFromInt(lprect + 8)).*;
-        const bot = @as(*const i32, @ptrFromInt(lprect + 12)).*;
+        const left = @as(*align(1) const i32, @ptrFromInt(trace.addr(lprect))).*;
+        const top = @as(*align(1) const i32, @ptrFromInt(trace.addr(lprect + 4))).*;
+        const right = @as(*align(1) const i32, @ptrFromInt(trace.addr(lprect + 8))).*;
+        const bot = @as(*align(1) const i32, @ptrFromInt(trace.addr(lprect + 12))).*;
         const w: i32 = @intCast(@min(@as(i64, right) - left, std.math.maxInt(i32)));
         const h: i32 = @intCast(@min(@as(i64, bot) - top, std.math.maxInt(i32)));
         fb.fillRect(left, top, @max(w, 0), @max(h, 0), dcState(hdc).bk_color);
@@ -918,7 +480,7 @@ pub fn Polygon(hdc: usize, apt: usize, cpt: i32) callconv(w32cc.WINAPI) i32 {
     const pen = selectedPen(dc);
     const brush = selectedBrush(dc);
 
-    const pts = @as([*]const w32.POINT, @ptrFromInt(apt));
+    const pts = @as([*]align(1) const w32.POINT, @ptrFromInt(trace.addr(apt)));
     const count: usize = @intCast(cpt);
 
     // Simple fill: find bounding box and use scanline with even-odd rule
@@ -993,7 +555,7 @@ pub fn Polyline(hdc: usize, apt: usize, cpt: i32) callconv(w32cc.WINAPI) i32 {
 
     const pen = selectedPen(dcState(hdc));
 
-    const pts = @as([*]const w32.POINT, @ptrFromInt(apt));
+    const pts = @as([*]align(1) const w32.POINT, @ptrFromInt(trace.addr(apt)));
     const count: usize = @intCast(cpt);
     for (1..count) |i| {
         fb.drawLine(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, pen.color);
@@ -1123,6 +685,171 @@ test "blitDIBScaled: matches a per-pixel reference for every depth, ROP and scal
         };
         blitDIBScaled(@intFromPtr(&bits), @intFromPtr(&dib), &got, dest_w, dest_h, x, y, 0, 0, w, h, null, rop, to);
         try testing.expectEqualSlices(u8, &want, &got);
+    }
+}
+
+test "blits match a per-pixel reference for every format, mirroring and row order" {
+    var prng = std.Random.DefaultPrng.init(0x5EED);
+    const r = prng.random();
+    const formats = comptime std.enums.values(surface.Format);
+    var palette: [256]u32 = undefined;
+    r.bytes(std.mem.asBytes(&palette));
+    var src_buf: [20 * 4 * 12]u8 = undefined;
+    var dst_buf: [24 * 4 * 16]u8 = undefined;
+    for (0..4000) |round| {
+        r.bytes(&src_buf);
+        r.bytes(&dst_buf);
+        const whole_src: Surface = .{ .buf = &src_buf, .w = r.intRangeAtMost(u32, 1, 20), .h = r.intRangeAtMost(u32, 1, 12), .is_screen = false, .format = formats[round % formats.len], .palette = &palette, .bottom_up = r.boolean() };
+        const whole_dst: Surface = .{ .buf = &dst_buf, .w = r.intRangeAtMost(u32, 1, 24), .h = r.intRangeAtMost(u32, 1, 16), .is_screen = false, .format = if (r.boolean()) .bgr32 else .bgr24, .bottom_up = r.boolean() };
+        const src = whole_src.clamped();
+        const dst = whole_dst.clamped();
+        const op = r.enumValue(surface.BlitOp);
+        const same_size = r.boolean();
+        var axes: [2]Axis = undefined;
+        for (&axes) |*axis| {
+            axis.dst_len = r.intRangeAtMost(i64, -30, 30);
+            axis.src_len = if (same_size) axis.dst_len else r.intRangeAtMost(i64, -25, 25);
+            axis.dst = r.intRangeAtMost(i64, -10, 30);
+            axis.src = r.intRangeAtMost(i64, -10, 25);
+        }
+        var want: [24 * 16]u32 = undefined;
+        for (0..dst.h) |py| for (0..dst.w) |px| {
+            const at = &want[py * dst.w + px];
+            at.* = dst.getPixel(@intCast(px), @intCast(py));
+            var from: [2]i32 = undefined;
+            const hit = for (axes, [2]i64{ @intCast(px), @intCast(py) }, &from) |axis, p, *s| {
+                const d_len: i64 = @intCast(@abs(axis.dst_len));
+                const s_len: i64 = @intCast(@abs(axis.src_len));
+                // From the end of the destination the guest named first.
+                const away = if (axis.dst_len < 0) axis.dst - p else p - axis.dst;
+                if (away < 0 or away >= d_len or s_len == 0) break false;
+                // The scaling runs from the low end unless it is mirrored.
+                const mirrored = (axis.dst_len < 0) != (axis.src_len < 0);
+                const low = if (axis.dst_len < 0) d_len - 1 - away else away;
+                const step = if (mirrored) d_len - 1 - low else low;
+                const src_low = if (axis.src_len < 0) axis.src - s_len + 1 else axis.src;
+                s.* = @intCast(src_low + @divFloor(step * s_len, d_len));
+            } else true;
+            if (!hit) continue;
+            const s = src.getPixel(from[0], from[1]);
+            if (s == 0xFFFFFFFF) continue;
+            at.* = switch (op) {
+                .or_ => at.* | s,
+                .and_ => at.* & s,
+                .xor_ => at.* ^ s,
+                .copy_ => s,
+            };
+        };
+        _ = surface.blit(&dst, &src, axes[0], axes[1], .{ .op = op });
+        for (0..dst.h) |py| for (0..dst.w) |px| {
+            try testing.expectEqual(want[py * dst.w + px], dst.getPixel(@intCast(px), @intCast(py)));
+        };
+    }
+}
+
+test "pixel formats store the bits a DIB documents" {
+    var buf: [8]u8 = undefined;
+    const red = 0x000000FF; // COLORREF
+    const Case = struct { surface.Format, []const u8 };
+    for ([_]Case{
+        .{ .rgb555, &.{ 0x00, 0x7C } },
+        .{ .rgb565, &.{ 0x00, 0xF8 } },
+        .{ .bgr24, &.{ 0, 0, 0xFF } },
+        .{ .bgr32, &.{ 0, 0, 0xFF, 0xFF } },
+    }) |case| {
+        buf = @splat(0x5A);
+        const s: Surface = .{ .buf = &buf, .w = 1, .h = 1, .is_screen = false, .format = case[0] };
+        s.setPixel(0, 0, red);
+        try testing.expectEqualSlices(u8, case[1], buf[0..case[1].len]);
+        try testing.expectEqual(@as(u8, 0x5A), buf[case[1].len]);
+        try testing.expectEqual(@as(u32, red), s.getPixel(0, 0));
+    }
+    // The high bits of a packed byte are the left pixel.
+    const colors: [16]u32 = .{ 0, 0xFFFFFF } ++ @as([14]u32, @splat(0x808080));
+    buf = @splat(0);
+    const nibbles: Surface = .{ .buf = &buf, .w = 3, .h = 1, .is_screen = false, .format = .index4, .palette = &colors };
+    nibbles.fillRect(0, 0, 1, 1, 0xFFFFFF);
+    nibbles.fillRect(2, 0, 5, 1, 0xFFFFFF);
+    try testing.expectEqualSlices(u8, &.{ 0x10, 0x10 }, buf[0..2]);
+    const packed_bits: Surface = .{ .buf = &buf, .w = 9, .h = 1, .is_screen = false, .format = .index1, .palette = &colors };
+    packed_bits.fillRect(0, 0, 9, 1, 0);
+    packed_bits.fillRect(1, 0, 8, 1, 0xFFFFFF);
+    // Bits past the width (0x10, from the nibbles) stay.
+    try testing.expectEqualSlices(u8, &.{ 0x7F, 0x90 }, buf[0..2]);
+}
+
+test "StretchDIBits: a scaled part, mirrored extents and a bottom-up origin" {
+    const saved: SavedTables = .take();
+    defer saved.restore();
+    var px: [4 * 2]u32 = @splat(0);
+    const hdc = try testDc(&px, 4);
+    // Three pixels in each of two rows; bottom-up, so 1 2 3 is the lower one.
+    const bits = [6]u32{ 1, 2, 3, 4, 5, 6 };
+    const header = makeDibHeader(3, 2, 32);
+    // The right two columns of the row at the lower-left origin, doubled.
+    try testing.expectEqual(@as(i32, 1), StretchDIBits(hdc, 0, 0, 4, 1, 1, 0, 2, 1, &bits, &header, 0, 0x00CC0020));
+    try testing.expectEqualSlices(u32, &.{ 0xFF000002, 0xFF000002, 0xFF000003, 0xFF000003, 0, 0, 0, 0 }, &px);
+    // A negative width mirrors, and INT32_MIN does not trap.
+    try testing.expectEqual(@as(i32, 2), StretchDIBits(hdc, 2, 0, -3, 2, 0, 0, 3, 2, &bits, &header, 0, 0x00CC0020));
+    try testing.expectEqualSlices(u32, &.{ 0xFF000006, 0xFF000005, 0xFF000004, 0xFF000003, 0xFF000003, 0xFF000002, 0xFF000001, 0 }, &px);
+    const min = std.math.minInt(i32);
+    try testing.expectEqual(@as(i32, std.math.maxInt(i32)), StretchDIBits(hdc, min, min, min, min, min, min, min, min, &bits, &header, 0, 0x00CC0020));
+}
+
+test "SetDIBitsToDevice: a bitmap sent in bands lands where the whole one would" {
+    const saved: SavedTables = .take();
+    defer saved.restore();
+    const bits = [4]u32{ 1, 2, 3, 4 }; // one pixel per scan line
+    for ([_]i32{ 4, -4 }) |height| {
+        const header = makeDibHeader(1, height, 32);
+        var whole: [6]u32 = @splat(0);
+        _ = SetDIBitsToDevice(try testDc(&whole, 1), 0, 1, 1, 3, 0, 1, 0, 4, &bits, &header, 0);
+        try testing.expectEqual(if (height > 0) [6]u32{ 0, 0xFF000004, 0xFF000003, 0xFF000002, 0, 0 } else [6]u32{ 0, 0xFF000002, 0xFF000003, 0xFF000004, 0, 0 }, whole);
+        var banded: [6]u32 = @splat(0);
+        const hdc = try testDc(&banded, 1);
+        for (0..2) |band| {
+            try testing.expectEqual(@as(i32, 2), SetDIBitsToDevice(hdc, 0, 1, 1, 3, 0, 1, @intCast(band * 2), 2, bits[band * 2 ..].ptr, &header, 0));
+        }
+        try testing.expectEqual(whole, banded);
+    }
+}
+
+test "StretchBlt: raster operation, mirroring and a destination left of the surface" {
+    const saved: SavedTables = .take();
+    defer saved.restore();
+    var src = [3]u32{ 0xFF0000F0, 0xFF000F00, 0xFF0F0000 };
+    var dst: [3]u32 = @splat(0xFF111111);
+    const src_dc = try testDc(&src, 3);
+    const dst_dc = try testDc(&dst, 3);
+    try testing.expectEqual(@as(i32, 1), StretchBlt(dst_dc, 0, 0, 3, 1, src_dc, 0, 0, 3, 1, 0x008800C6));
+    try testing.expectEqual([3]u32{ 0xFF000010, 0xFF000100, 0xFF010000 }, dst);
+    _ = StretchBlt(dst_dc, 2, 0, -3, 1, src_dc, 0, 0, 3, 1, 0x00CC0020);
+    try testing.expectEqual([3]u32{ src[2], src[1], src[0] }, dst);
+    // Twice as wide and starting two pixels to the left: 0 0 | 1 1 2.
+    _ = StretchBlt(dst_dc, -2, 0, 6, 1, src_dc, 0, 0, 3, 1, 0x00CC0020);
+    try testing.expectEqual([3]u32{ src[1], src[1], src[2] }, dst);
+}
+
+test "BitBlt: moving part of a bitmap over itself keeps every pixel" {
+    const saved: SavedTables = .take();
+    defer saved.restore();
+    for ([_]u32{ 0x00CC0020, 0x00EE0086 }) |rop| {
+        for ([_][2]i32{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 }, .{ 2, 1 }, .{ -1, -1 } }) |by| {
+            var px: [5 * 5]u32 = undefined;
+            for (&px, 0..) |*p, i| p.* = if (rop == 0x00CC0020) @intCast(0xFF000000 + i) else 0xFF000000;
+            if (rop != 0x00CC0020) px[12] = 0xFF000001;
+            var want = px;
+            for (0..25) |i| {
+                const x = @as(i32, @intCast(i % 5)) - by[0];
+                const y = @as(i32, @intCast(i / 5)) - by[1];
+                if (x < 0 or y < 0 or x > 4 or y > 4) continue;
+                const s = px[@intCast(y * 5 + x)];
+                want[i] = if (rop == 0x00CC0020) s else px[i] | s;
+            }
+            const hdc = try testDc(&px, 5);
+            _ = BitBlt(hdc, by[0], by[1], 5, 5, hdc, 0, 0, rop);
+            try testing.expectEqual(want, px);
+        }
     }
 }
 
@@ -1399,7 +1126,7 @@ test "StretchBlt: 2x upscale maps source by floor(dx*wSrc/wd)" {
     try testing.expect(state.registerDc(0xCAFE0002));
     state.bindDcBitmap(0xCAFE0002, 0xBEEF0002);
 
-    const rc = StretchBlt(0xCAFE0002, 0, 0, 4, 2, 0xCAFE0001, 0, 0, 2, 1);
+    const rc = StretchBlt(0xCAFE0002, 0, 0, 4, 2, 0xCAFE0001, 0, 0, 2, 1, 0x00CC0020);
     try testing.expectEqual(@as(i32, 1), rc);
     for (0..4) |x| {
         const expect: u32 = if (x < 2) src_px[0] else src_px[1];
@@ -1434,7 +1161,7 @@ test "StretchBlt: negative source origin is a no-op" {
     try testing.expect(state.registerDc(0xCAFE0004));
     state.bindDcBitmap(0xCAFE0004, 0xBEEF0004);
 
-    const rc = StretchBlt(0xCAFE0004, 0, 0, 2, 2, 0xCAFE0003, -4, -4, 1, 1);
+    const rc = StretchBlt(0xCAFE0004, 0, 0, 2, 2, 0xCAFE0003, -4, -4, 1, 1, 0x00CC0020);
     try testing.expectEqual(@as(i32, 1), rc);
     for (dest_px) |px| try testing.expectEqual(@as(u32, 0), px);
 }
@@ -1591,7 +1318,7 @@ test "StretchBlt: stepping matches division form byte for byte on odd/clipped si
         state.bindDcBitmap(src_hdc, src_base);
         try testing.expect(state.registerDc(dst_hdc));
         state.bindDcBitmap(dst_hdc, dst_base);
-        _ = StretchBlt(dst_hdc, c.xd, c.yd, @intCast(c.dw), @intCast(c.dh), src_hdc, 0, 0, @intCast(c.ws), @intCast(c.hs));
+        _ = StretchBlt(dst_hdc, c.xd, c.yd, @intCast(c.dw), @intCast(c.dh), src_hdc, 0, 0, @intCast(c.ws), @intCast(c.hs), 0x00CC0020);
 
         // Reference: per-pixel division form, same clipping (dest only).
         var want: [4096]u8 = @splat(0xEE);

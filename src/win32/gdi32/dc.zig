@@ -167,7 +167,7 @@ pub fn GetTextMetricsA(hdc: usize, lptm: usize) callconv(w32cc.WINAPI) i32 {
         const fd = getSelectedFont(hdc);
         const h = fd.tmHeight();
         const aw = fd.aveCharWidth();
-        const tm = @as(*w32.TEXTMETRICA, @ptrFromInt(lptm));
+        const tm = @as(*align(1) w32.TEXTMETRICA, @ptrFromInt(trace.addr(lptm)));
         tm.* = .{}; // zero all fields
         tm.tmHeight = h;
         // i64: a guest width can make `aw` exceed the tmHeight range, so
@@ -194,7 +194,7 @@ pub fn GetTextExtentPoint32A(hdc: usize, lpString: usize, c: i32, lpSize: usize)
     _ = lpString;
     if (lpSize != 0) {
         const fd = getSelectedFont(hdc);
-        const size = @as(*w32.SIZE, @ptrFromInt(lpSize));
+        const size = @as(*align(1) w32.SIZE, @ptrFromInt(trace.addr(lpSize)));
         size.cx = fd.advanceWidth(c);
         size.cy = fd.tmHeight();
     }
@@ -250,16 +250,16 @@ pub fn stub_UpdateColors(_: usize) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Partially implemented (derives from selected font)
 pub fn GetTextExtentExPointA(hdc: usize, _: usize, cchString: i32, _: i32, lpnFit: usize, lpnDx: usize, lpSize: usize) callconv(w32cc.WINAPI) i32 {
     const fd = getSelectedFont(hdc);
-    if (lpnFit != 0) @as(*i32, @ptrFromInt(lpnFit)).* = cchString;
+    if (lpnFit != 0) @as(*align(1) i32, @ptrFromInt(trace.addr(lpnFit))).* = cchString;
     if (lpSize != 0) {
-        const size = @as(*w32.SIZE, @ptrFromInt(lpSize));
+        const size = @as(*align(1) w32.SIZE, @ptrFromInt(trace.addr(lpSize)));
         // Negative count is a guest error Windows reports as an empty
         // extent; advanceWidth clamps it to 0 and saturates huge products.
         size.cx = fd.advanceWidth(cchString);
         size.cy = fd.tmHeight();
     }
     if (lpnDx != 0) {
-        const dx = @as([*]i32, @ptrFromInt(lpnDx));
+        const dx = @as([*]align(1) i32, @ptrFromInt(trace.addr(lpnDx)));
         const count: usize = @intCast(@max(cchString, 0));
         for (0..@min(count, 1024)) |i| {
             dx[i] = fd.advanceWidth(@intCast(i + 1));
@@ -287,7 +287,7 @@ pub fn GetCharWidthA(hdc: usize, iFirst: u32, iLast: u32, lpBuffer: usize) callc
     const aw = fd.aveCharWidth();
     if (lpBuffer != 0 and iLast >= iFirst) {
         const count = iLast - iFirst + 1;
-        const buf = @as([*]i32, @ptrFromInt(lpBuffer));
+        const buf = @as([*]align(1) i32, @ptrFromInt(trace.addr(lpBuffer)));
         for (0..@min(count, 256)) |i| {
             buf[i] = aw;
         }
@@ -302,7 +302,7 @@ pub fn SetWindowExtEx(hdc: usize, x: i32, y: i32, lpSize: usize) callconv(w32cc.
     _ = x;
     _ = y;
     if (lpSize != 0) {
-        const size = @as(*w32.SIZE, @ptrFromInt(lpSize));
+        const size = @as(*align(1) w32.SIZE, @ptrFromInt(trace.addr(lpSize)));
         size.cx = 1;
         size.cy = 1;
     }
@@ -341,8 +341,8 @@ pub fn GetCurrentPositionEx(hdc: usize, lppt: usize) callconv(w32cc.WINAPI) i32 
     _ = hdc;
     if (trace.enable_tracing) trace.print("GDI32: GetCurrentPositionEx\n", .{});
     if (lppt != 0) {
-        @as(*align(1) i32, @ptrFromInt(lppt)).* = 0; // x
-        @as(*align(1) i32, @ptrFromInt(lppt + 4)).* = 0; // y
+        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt))).* = 0; // x
+        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt + 4))).* = 0; // y
     }
     return 1;
 }
@@ -353,8 +353,8 @@ pub fn SetViewportOrgEx(hdc: usize, x: i32, y: i32, lppt: usize) callconv(w32cc.
     _ = hdc;
     if (trace.enable_tracing) trace.print("GDI32: SetViewportOrgEx(x={d}, y={d})\n", .{ x, y });
     if (lppt != 0) {
-        @as(*align(1) i32, @ptrFromInt(lppt)).* = 0; // previous x
-        @as(*align(1) i32, @ptrFromInt(lppt + 4)).* = 0; // previous y
+        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt))).* = 0; // previous x
+        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt + 4))).* = 0; // previous y
     }
     return 1;
 }
@@ -364,7 +364,7 @@ pub fn GetTextFaceA(hdc: usize, c: i32, lpName: usize) callconv(w32cc.WINAPI) i3
     const fd = getSelectedFont(hdc);
     const face = if (fd.face_len > 0) fd.face_name[0..fd.face_len] else "MS Sans Serif";
     if (lpName != 0 and c > 0) {
-        const buf = @as([*]u8, @ptrFromInt(lpName));
+        const buf = @as([*]u8, @ptrFromInt(trace.addr(lpName)));
         const copy_len = @min(face.len, @as(usize, @intCast(c)) -| 1);
         @memcpy(buf[0..copy_len], face[0..copy_len]);
         buf[copy_len] = 0;
@@ -381,7 +381,7 @@ pub fn GetTextFaceW(hdc: usize, c: i32, lpName: usize) callconv(w32cc.WINAPI) i3
     const fd = getSelectedFont(hdc);
     const face = if (fd.face_len > 0) fd.face_name[0..fd.face_len] else "MS Sans Serif";
     if (lpName != 0 and c > 0) {
-        const buf = @as([*]u16, @ptrFromInt(trace.addr(lpName)));
+        const buf = @as([*]align(1) u16, @ptrFromInt(trace.addr(lpName)));
         const copy_len = @min(face.len, @as(usize, @intCast(c)) -| 1);
         // face is CP1252 guest bytes: widen through the code page, not
         // byte identity, or 0x80 reaches a wide caller as U+0080.

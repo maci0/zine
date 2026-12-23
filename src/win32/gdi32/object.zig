@@ -9,6 +9,9 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
 const log = @import("../../log.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
+const shared = @import("../shared.zig");
+const x86_memory = @import("../../x86/memory.zig");
+const Format = @import("surface.zig").Format;
 
 /// NULL for an object creation that found the table full, with the API named
 /// and the limit reported: a handle that no lookup resolves is worse for the
@@ -91,7 +94,7 @@ pub fn stub_DeleteObject(h: usize) callconv(w32cc.WINAPI) i32 {
         if (obj.obj_type == .Bitmap and obj.data.bitmap.owned and obj.data.bitmap.alloc_len > 0) {
             const dib = obj.data.bitmap;
             const buf: [*]u8 = @ptrFromInt(dib.buffer);
-            std.heap.page_allocator.free(buf[0..dib.alloc_len]);
+            if (dib.section) shared.raw_free(buf) else std.heap.page_allocator.free(buf[0..dib.alloc_len]);
         }
     }
     return 1;
@@ -291,7 +294,12 @@ pub fn stub_CreateBitmap(nWidth: i32, nHeight: i32, _: u32, nBitCount: u32, lpBi
         return 0;
     };
     @memset(buf, 0);
-    if (lpBits != 0) @memcpy(buf, @as([*]const u8, @ptrFromInt(lpBits))[0..buf.len]);
+    if (lpBits != 0) {
+        // The caller's rows are WORD-aligned, the stored ones DWORD-aligned.
+        const bits: [*]const u8 = @ptrFromInt(trace.addr(lpBits));
+        const row_bytes: usize = @intCast((@as(u64, w) * bpp + 15) / 16 * 2);
+        for (0..h) |y| @memcpy(buf[y * (bytes / h) ..][0..row_bytes], bits[y * row_bytes ..]);
+    }
     const handle = state.nextHandle();
     if (!state.registerDib(handle, @intFromPtr(buf.ptr), w, h, bpp, bytes, true)) {
         std.heap.page_allocator.free(buf);
@@ -301,58 +309,86 @@ pub fn stub_CreateBitmap(nWidth: i32, nHeight: i32, _: u32, nBitCount: u32, lpBi
 }
 
 /// Create a DIB that applications can write to directly.
-/// Implementation status: Partially implemented
+/// Implementation status: Partially implemented (no file mapping, and an RLE or palette-index DIB is refused or drawn as RGB)
 pub fn CreateDIBSection(_: usize, pbmi: usize, _: u32, ppvBits: usize, _: usize, _: u32) callconv(w32cc.WINAPI) usize {
-
-    // Parse BITMAPINFOHEADER to determine buffer size
-    var w: u32 = 256;
-    var h: u32 = 256;
-    var bitcount: u16 = 32;
-    var buf_size: usize = 1024 * 1024 * 4; // Default fallback
+    if (ppvBits != 0) trace.writeGuestPtr(ppvBits, 0);
+    // Without a BITMAPINFO: 256x256 at 32bpp.
+    var dib: state.DibInfo = .{ .handle = state.nextHandle(), .buffer = 0, .width = 256, .height = 256, .bpp = 32, .owned = true, .section = true };
+    var colors: []align(1) const u32 = &.{};
     if (pbmi != 0) {
-        const bmi = @as(*const w32.BITMAPINFOHEADER, @ptrFromInt(pbmi));
-        const bi_width = bmi.biWidth;
-        const bi_height_raw = bmi.biHeight;
-        bitcount = bmi.biBitCount;
-        w = if (bi_width > 0) @intCast(bi_width) else 1;
-        // Negate in i64: biHeight == INT32_MIN has no i32 counterpart, and the
-        // geometry runs wide because a 32bpp bitmap wider than 2^30 overflows a
-        // u32 stride and the product overflows u64.
-        const raw_height: u64 = if (bi_height_raw > 0) @intCast(bi_height_raw) else @intCast(-@as(i64, bi_height_raw));
-        const height: u64 = @max(raw_height, 1);
-        const row_stride: u64 = state.dibRowStride(w, bitcount);
-        const total: u128 = @as(u128, row_stride) * height;
-        if (total > state.max_dib_bytes) {
-            if (trace.enable_tracing) trace.print("GDI32: CreateDIBSection too large ({d} bytes)\n", .{total});
-            trace.writeGuestPtr(ppvBits, 0);
-            return 0; // GDI_ERROR
+        const bmi = trace.addr(pbmi);
+        const hdr = @as(*align(1) const w32.BITMAPINFOHEADER, @ptrFromInt(bmi)).*;
+        dib.width = @intCast(@max(hdr.biWidth, 1));
+        dib.height = @intCast(@max(@abs(@as(i64, hdr.biHeight)), 1));
+        dib.bpp = hdr.biBitCount;
+        dib.bottom_up = hdr.biHeight > 0;
+        dib.rgb565 = Format.ofHeader(bmi, &hdr) == .rgb565;
+        // A color table follows the header: biClrUsed entries, or all of them.
+        if (dib.bpp != 0 and dib.bpp <= 8) {
+            const all = @as(u32, 1) << @intCast(dib.bpp);
+            const used = if (hdr.biClrUsed == 0) all else @min(hdr.biClrUsed, all);
+            colors = @as([*]align(1) const u32, @ptrFromInt(bmi +% hdr.biSize))[0..used];
         }
-        h = @intCast(height);
-        buf_size = @intCast(total);
-        if (trace.enable_tracing) trace.print("GDI32: CreateDIBSection({d}x{d} @ {d}bpp, {d} bytes)\n", .{ w, h, bitcount, buf_size });
+        if (trace.enable_tracing) trace.print("GDI32: CreateDIBSection({d}x{d} @ {d}bpp)\n", .{ dib.width, dib.height, dib.bpp });
     } else {
         if (trace.enable_tracing) trace.print("GDI32: CreateDIBSection(no BITMAPINFO)\n", .{});
     }
-
-    const handle = state.nextHandle();
-
-    if (ppvBits != 0) {
-        // Allocate the pixel buffer the app will render into
-        const buf = std.heap.page_allocator.alloc(u8, buf_size) catch {
-            trace.writeGuestPtr(ppvBits, 0);
-            return 0; // GDI_ERROR
-        };
-        @memset(buf, 0);
-        trace.writeGuestPtr(ppvBits, @intFromPtr(buf.ptr));
-        // Register so BitBlt can find the pixel data via DC → bitmap lookup.
-        // A full table must not strand the allocation: report failure and free.
-        if (!state.registerDib(handle, @intFromPtr(buf.ptr), w, h, bitcount, buf_size, true)) {
-            std.heap.page_allocator.free(buf);
-            trace.writeGuestPtr(ppvBits, 0);
-            return 0;
-        }
+    // u128: a 32bpp bitmap wider than 2^30 overflows a u32 stride, and the
+    // product overflows u64.
+    const total = @as(u128, state.dibRowStride(dib.width, dib.bpp)) * dib.height;
+    if (total > state.max_dib_bytes) {
+        if (trace.enable_tracing) trace.print("GDI32: CreateDIBSection too large ({d} bytes)\n", .{total});
+        return 0;
     }
-    return handle;
+    dib.alloc_len = @intCast(total);
+
+    // The guest writes the pixels, so they come from memory it can address.
+    const palette_len: usize = if (colors.len != 0) 256 * 4 else 0;
+    const memory: [*]u8 = @ptrCast(shared.raw_alloc(dib.alloc_len + palette_len) orelse {
+        kernel32_error.SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return 0;
+    });
+    @memset(memory[0 .. dib.alloc_len + palette_len], 0);
+    dib.buffer = @intFromPtr(memory);
+    if (colors.len != 0) {
+        dib.palette = dib.buffer + dib.alloc_len;
+        @memcpy(@as([*]align(1) u32, @ptrFromInt(dib.palette)), colors);
+    }
+    // A full table must not strand the allocation: report failure and free.
+    if (!state.registerBitmap(dib)) {
+        shared.raw_free(memory);
+        return nullGdiObject("CreateDIBSection");
+    }
+    if (ppvBits != 0) trace.writeGuestPtr(ppvBits, x86_memory.hostToGuest(dib.buffer));
+    return dib.handle;
+}
+
+/// The color table entries `[start, start + count)` of the DIB section selected
+/// into `hdc`; none for any other bitmap.
+fn dibColors(hdc: usize, start: u32, count: u32) []align(1) u32 {
+    const dib = state.getDcDibCopy(hdc) orelse return &.{};
+    if (dib.palette == 0) return &.{};
+    const table = @as([*]align(1) u32, @ptrFromInt(dib.palette))[0 .. @as(usize, 1) << @intCast(dib.bpp)];
+    const from = @min(start, table.len);
+    return table[from..][0..@min(count, table.len - from)];
+}
+
+/// Replaces entries of the color table of the DIB section selected into a DC.
+/// Implementation status: Fully implemented
+pub fn SetDIBColorTable(hdc: usize, iStart: u32, cEntries: u32, prgbq: usize) callconv(w32cc.WINAPI) u32 {
+    const entries = dibColors(hdc, iStart, cEntries);
+    if (prgbq == 0) return 0;
+    @memcpy(entries, @as([*]align(1) const u32, @ptrFromInt(trace.addr(prgbq))));
+    return @intCast(entries.len);
+}
+
+/// Reads entries of the color table of the DIB section selected into a DC.
+/// Implementation status: Fully implemented
+pub fn GetDIBColorTable(hdc: usize, iStart: u32, cEntries: u32, prgbq: usize) callconv(w32cc.WINAPI) u32 {
+    const entries = dibColors(hdc, iStart, cEntries);
+    if (prgbq == 0) return 0;
+    @memcpy(@as([*]align(1) u32, @ptrFromInt(trace.addr(prgbq))), entries);
+    return @intCast(entries.len);
 }
 
 /// Retrieve information for the specified graphics object.
@@ -375,36 +411,32 @@ pub fn GetObjectA(h: usize, c: i32, pv: usize) callconv(w32cc.WINAPI) i32 {
         };
         if (struct_size == 0) return 0;
         if (pv != 0 and c >= struct_size) {
-            const ptr = @as([*]u8, @ptrFromInt(pv));
+            const ptr = @as([*]u8, @ptrFromInt(trace.addr(pv)));
             @memset(ptr[0..@intCast(@as(u32, @bitCast(c)))], 0);
             switch (obj.obj_type) {
-                // BITMAP struct: { LONG bmType; LONG bmWidth; LONG bmHeight; LONG bmWidthBytes; WORD bmPlanes; WORD bmBitsPixel; LPVOID bmBits; }
+                // bmType, bmWidth, bmHeight, bmWidthBytes, WORD bmPlanes and
+                // bmBitsPixel, bmBits (NULL for a device-dependent bitmap)
                 .Bitmap => {
                     const dib = obj.data.bitmap;
-                    @as(*i32, @ptrFromInt(pv + 0)).* = 0; // bmType
-                    @as(*i32, @ptrFromInt(pv + 4)).* = @intCast(dib.width); // bmWidth
-                    @as(*i32, @ptrFromInt(pv + 8)).* = @intCast(dib.height); // bmHeight
-                    @as(*i32, @ptrFromInt(pv + 12)).* = @intCast(state.dibRowStride(dib.width, dib.bpp)); // bmWidthBytes
-                    @as(*u16, @ptrFromInt(pv + 16)).* = 1; // bmPlanes
-                    @as(*u16, @ptrFromInt(pv + 18)).* = dib.bpp; // bmBitsPixel
-                    @as(*u32, @ptrFromInt(pv + 20)).* = @truncate(dib.buffer); // bmBits
+                    @as(*align(1) [6]u32, @ptrCast(ptr)).* = .{
+                        0,
+                        dib.width,
+                        dib.height,
+                        @intCast(state.dibRowStride(dib.width, dib.bpp)),
+                        1 | @as(u32, dib.bpp) << 16,
+                        if (dib.section) @truncate(x86_memory.hostToGuest(dib.buffer)) else 0,
+                    };
                 },
-                .Brush => {
-                    const brush = obj.data.brush;
-                    @as(*u32, @ptrFromInt(pv + 0)).* = @bitCast(brush.style); // lbStyle
-                    @as(*u32, @ptrFromInt(pv + 4)).* = brush.color; // lbColor
-                    @as(*u32, @ptrFromInt(pv + 8)).* = 0; // lbHatch
-                },
+                // lbStyle, lbColor, lbHatch
+                .Brush => @as(*align(1) [3]u32, @ptrCast(ptr)).* = .{ @bitCast(obj.data.brush.style), obj.data.brush.color, 0 },
+                // lopnStyle, lopnWidth.x and .y, lopnColor
                 .Pen => {
-                    const pen = obj.data.pen;
-                    @as(*u32, @ptrFromInt(pv + 0)).* = @bitCast(pen.style); // lopnStyle
-                    @as(*align(1) i32, @ptrFromInt(pv + 4)).* = pen.width; // lopnWidth.x
-                    @as(*align(1) i32, @ptrFromInt(pv + 8)).* = pen.width; // lopnWidth.y
-                    @as(*u32, @ptrFromInt(pv + 12)).* = pen.color; // lopnColor
+                    const width: u32 = @bitCast(obj.data.pen.width);
+                    @as(*align(1) [4]u32, @ptrCast(ptr)).* = .{ @bitCast(obj.data.pen.style), width, width, obj.data.pen.color };
                 },
                 .Font => {
                     const fd = obj.data.font;
-                    const lf = @as(*align(1) w32.LOGFONTA, @ptrFromInt(pv));
+                    const lf = @as(*align(1) w32.LOGFONTA, @ptrFromInt(trace.addr(pv)));
                     lf.* = .{
                         .lfHeight = fd.height,
                         .lfWidth = fd.width,
@@ -426,7 +458,7 @@ pub fn GetObjectA(h: usize, c: i32, pv: usize) callconv(w32cc.WINAPI) i32 {
     }
 
     if (pv != 0) {
-        @memset(@as([*]u8, @ptrFromInt(pv))[0..@intCast(@as(u32, @bitCast(c)))], 0);
+        @memset(@as([*]u8, @ptrFromInt(trace.addr(pv)))[0..@intCast(@as(u32, @bitCast(c)))], 0);
     }
     return 0;
 }
@@ -515,8 +547,8 @@ pub fn CreateBrushIndirect(lplb: usize) callconv(w32cc.WINAPI) usize {
     var brush: state.BrushData = .{ .color = 0, .style = 0 };
     if (lplb != 0) {
         // LOGBRUSH: { UINT lbStyle; COLORREF lbColor; ULONG_PTR lbHatch; }
-        brush.style = @as(*const i32, @ptrFromInt(lplb)).*;
-        brush.color = @as(*const u32, @ptrFromInt(lplb + 4)).*;
+        brush.style = @as(*align(1) const i32, @ptrFromInt(trace.addr(lplb))).*;
+        brush.color = @as(*align(1) const u32, @ptrFromInt(trace.addr(lplb + 4))).*;
     }
     return createObject("CreateBrushIndirect", .Brush, .{ .brush = brush });
 }
@@ -527,9 +559,9 @@ pub fn CreatePenIndirect(lplgpn: usize) callconv(w32cc.WINAPI) usize {
     var pen: state.PenData = .{ .color = 0, .width = 1, .style = 0 };
     if (lplgpn != 0) {
         // LOGPEN: { UINT lopnStyle; POINT lopnWidth; COLORREF lopnColor; }
-        pen.style = @as(*const i32, @ptrFromInt(lplgpn)).*;
-        pen.width = @as(*const i32, @ptrFromInt(lplgpn + 4)).*;
-        pen.color = @as(*const u32, @ptrFromInt(lplgpn + 12)).*;
+        pen.style = @as(*align(1) const i32, @ptrFromInt(trace.addr(lplgpn))).*;
+        pen.width = @as(*align(1) const i32, @ptrFromInt(trace.addr(lplgpn + 4))).*;
+        pen.color = @as(*align(1) const u32, @ptrFromInt(trace.addr(lplgpn + 12))).*;
     }
     return createObject("CreatePenIndirect", .Pen, .{ .pen = pen });
 }
@@ -551,7 +583,7 @@ pub fn CreateFontA(nHeight: i32, nWidth: i32, nEscapement: i32, nOrientation: i3
     fd.weight = fnWeight;
     fd.italic = (fdwItalic != 0);
     fd.charset = fdwCharSet;
-    if (lpszFace != 0) setFaceName(&fd, @ptrFromInt(lpszFace));
+    if (lpszFace != 0) setFaceName(&fd, @ptrFromInt(trace.addr(lpszFace)));
     if (trace.enable_tracing) trace.print("GDI32: CreateFontA(h={d}, face='{s}')\n", .{ nHeight, fd.face_name[0..fd.face_len] });
     return createObject("CreateFontA", .Font, .{ .font = fd });
 }
@@ -605,6 +637,100 @@ test "GetObjectA sizes a halftone palette as LOGPALETTE" {
     const h = CreateHalftonePalette(0);
     try std.testing.expect(h != 0);
     try std.testing.expectEqual(@as(i32, 4 + 256 * 4), GetObjectA(h, 1, 0));
+}
+
+test "CreateDIBSection gives the guest its bits, color table and row order" {
+    const drawing = @import("drawing.zig");
+    const dc = @import("dc.zig");
+    const saved_objects = state.gdi_objects;
+    const saved_count = state.gdi_object_count;
+    const saved_dcs = state.dc_entries;
+    const saved_dc_count = state.dc_count;
+    defer {
+        state.gdi_objects = saved_objects;
+        state.gdi_object_count = saved_count;
+        state.dc_entries = saved_dcs;
+        state.dc_count = saved_dc_count;
+    }
+    const red = 0x00FF0000; // RGBQUAD order: blue lowest
+    const green = 0x0000FF00;
+    const blue = 0x000000FF;
+    // 3x2, bottom-up, 8bpp, two of 256 colors given; at an odd address.
+    var bmi: extern struct { pad: u8, header: [40]u8, colors: [8]u8 } = undefined;
+    bmi.header = std.mem.toBytes(w32.BITMAPINFOHEADER{ .biWidth = 3, .biHeight = 2, .biBitCount = 8, .biClrUsed = 2 });
+    bmi.colors = std.mem.toBytes([2]u32{ red, green });
+    var bits: u32 = 0;
+    const section = CreateDIBSection(0, @intFromPtr(&bmi.header), 0, @intFromPtr(&bits), 0, 0);
+    try std.testing.expect(section != 0 and bits != 0);
+    defer _ = stub_DeleteObject(section);
+    // What the guest writes through its 32-bit pointer is what GDI draws. The
+    // first stored row is the bottom one.
+    @as(*[8]u8, @ptrFromInt(bits)).* = .{ 0, 1, 0, 0, 1, 1, 1, 0 };
+    const src = dc.CreateCompatibleDC(0);
+    const dst = dc.CreateCompatibleDC(0);
+    _ = SelectObject(src, section);
+    const target = CreateCompatibleBitmap(0, 3, 2);
+    defer _ = stub_DeleteObject(target);
+    _ = SelectObject(dst, target);
+    _ = drawing.BitBlt(dst, 0, 0, 3, 2, src, 0, 0, 0x00CC0020);
+    for ([6]u32{ 0x00FF00, 0x00FF00, 0x00FF00, 0x0000FF, 0x00FF00, 0x0000FF }, 0..) |want, i| {
+        try std.testing.expectEqual(want, drawing.GetPixel(dst, @intCast(i % 3), @intCast(i / 3)));
+    }
+    // Entry 1 becomes blue, and drawing on the section picks the nearest entry.
+    var colors = [3]u32{ blue, 0, 0 };
+    try std.testing.expectEqual(@as(u32, 1), SetDIBColorTable(src, 1, 1, @intFromPtr(&colors)));
+    try std.testing.expectEqual(@as(u32, 0x00FF0000), drawing.GetPixel(src, 1, 1));
+    _ = drawing.SetPixel(src, 2, 0, 0x00000090);
+    try std.testing.expectEqual(@as(u8, 0), @as([*]const u8, @ptrFromInt(bits))[6]);
+    try std.testing.expectEqual(@as(u32, 2), GetDIBColorTable(src, 0, 2, @intFromPtr(&colors)));
+    try std.testing.expectEqual([3]u32{ red, blue, 0 }, colors);
+    try std.testing.expectEqual(@as(u32, 1), GetDIBColorTable(src, 255, 9, @intFromPtr(&colors)));
+    try std.testing.expectEqual(@as(u32, 0), GetDIBColorTable(dst, 0, 1, @intFromPtr(&colors)));
+
+    // BITMAP.bmBits names the same bits; a device-dependent bitmap has none.
+    var info: [6]u32 = undefined;
+    try std.testing.expectEqual(@as(i32, 24), GetObjectA(section, 24, @intFromPtr(&info)));
+    try std.testing.expectEqual(bits, info[5]);
+    _ = GetObjectA(target, 24, @intFromPtr(&info));
+    try std.testing.expectEqual(@as(u32, 0), info[5]);
+}
+
+test "CreateBitmap reads WORD-aligned rows, and a monochrome mask shows in the DC's colors" {
+    const drawing = @import("drawing.zig");
+    const dc = @import("dc.zig");
+    const saved_objects = state.gdi_objects;
+    const saved_count = state.gdi_object_count;
+    const saved_dcs = state.dc_entries;
+    const saved_dc_count = state.dc_count;
+    defer {
+        state.gdi_objects = saved_objects;
+        state.gdi_object_count = saved_count;
+        state.dc_entries = saved_dcs;
+        state.dc_count = saved_dc_count;
+    }
+    // Two 3-pixel rows of a 1bpp mask: 101, 010.
+    const mask = stub_CreateBitmap(3, 2, 1, 1, @intFromPtr(&[4]u8{ 0xA0, 0, 0x40, 0 }));
+    const target = CreateCompatibleBitmap(0, 3, 2);
+    const back = stub_CreateBitmap(3, 2, 1, 1, 0);
+    defer for ([_]usize{ mask, target, back }) |h| {
+        _ = stub_DeleteObject(h);
+    };
+    const src = dc.CreateCompatibleDC(0);
+    const dst = dc.CreateCompatibleDC(0);
+    _ = SelectObject(src, mask);
+    _ = SelectObject(dst, target);
+    _ = dc.SetTextColor(dst, 0x000000FF);
+    _ = dc.SetBkColor(dst, 0x00FF0000);
+    _ = drawing.BitBlt(dst, 0, 0, 3, 2, src, 0, 0, 0x00CC0020);
+    for ([6]bool{ true, false, true, false, true, false }, 0..) |set, i| {
+        try std.testing.expectEqual(@as(u32, if (set) 0x00FF0000 else 0x000000FF), drawing.GetPixel(dst, @intCast(i % 3), @intCast(i / 3)));
+    }
+    // The other way, the source DC's background color becomes the 1 bits.
+    _ = SelectObject(src, back);
+    _ = drawing.BitBlt(src, 0, 0, 3, 2, dst, 0, 0, 0x00CC0020);
+    for ([6]bool{ true, false, true, false, true, false }, 0..) |set, i| {
+        try std.testing.expectEqual(@as(u32, if (set) 0x00FFFFFF else 0), drawing.GetPixel(src, @intCast(i % 3), @intCast(i / 3)));
+    }
 }
 
 test "CreateFontIndirectA accepts byte-aligned Delphi records" {
