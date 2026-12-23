@@ -1,24 +1,13 @@
 //! Interpreter handoff state shared by the x86 interpreter and the Win32
 //! stub layer.
 //!
-//! Dependency-free on purpose (only its own types): the `x86/execute.zig`
-//! dispatcher must recognize two MSVCRT stubs whose calling conventions the
-//! generic native-call path cannot serve (`_EH_prolog`, `_ftol`), and the
-//! MSVCRT SEH filter runner must invoke guest filters through the
-//! interpreter. Either side importing the other closed a cycle
-//! (`x86/execute -> win32/msvcrt/except -> x86/execute`). So the stub layer
-//! publishes, at registration time, the stub addresses and a filter-runner
-//! callback here, and the interpreter reads only this leaf — the same role
-//! `platform/seh_state.zig` plays for the SEH redirect stash.
-
-/// Host address of the registered MSVCRT `_EH_prolog` stub, or 0 until
-/// `win32/msvcrt.zig` registers it. Matched against the native-call target
-/// in `x86/execute.zig`'s dispatcher.
-pub var eh_prolog_addr: usize = 0;
-
-/// Host address of the registered MSVCRT `_ftol` stub, or 0 until
-/// `win32/msvcrt.zig` registers it.
-pub var ftol_addr: usize = 0;
+//! Dependency-free on purpose (only its own types): the MSVCRT SEH filter
+//! runner must invoke guest filters through the interpreter, and either side
+//! importing the other closed a cycle
+//! (`x86/execute -> win32/msvcrt/except -> x86/execute`). So the interpreter
+//! publishes a filter-runner callback here, and the stub layer reads only this
+//! leaf — the same role `platform/seh_state.zig` plays for the SEH redirect
+//! stash.
 
 /// Runs a guest SEH filter (x86 code at a guest VA) through the interpreter
 /// and returns its disposition in EAX, registered by the interpreter side at

@@ -42,6 +42,8 @@ pub const ThunkEntry = struct {
     native_va_fixed: u8 = 0,
     /// Set for a stub with 64-bit or floating-point arguments or result.
     typed_call: ?TypedCall = null,
+    /// Set for an export the dispatcher serves itself.
+    helper: ?RegisterHelper = null,
 };
 
 /// Bytes of guest code per thunk (`CD FE` + 4-byte ID, see `writeThunkCode`).
@@ -290,6 +292,7 @@ pub fn registerNativeThunkTyped(name: []const u8, native_addr: usize, param_byte
         .native_conv = conv,
         .native_va_fixed = va_fixed,
         .typed_call = typed_call,
+        .helper = registerHelper(name),
     });
 }
 
@@ -337,14 +340,64 @@ pub fn callStub(addr: usize, typed_call: ?TypedCall, conv: Convention, param_byt
     };
 }
 
-/// `_ftol` for a guest whose x87 stack is emulated: pops ST(0) into EDX:EAX
-/// and returns the popped value.
-pub fn emulateFtol(cpu: *Cpu) f64 {
-    const fval = cpu.fpu.pop();
-    const uval: u64 = @bitCast(fpu.ftolFromControlWord(cpu.fpu.control_word, fval));
-    cpu.eax = @truncate(uval);
-    cpu.edx = @truncate(uval >> 32);
-    return fval;
+/// Exports that read or change registers a C call cannot, such as ESP. No host
+/// stub can serve them unless the guest runs natively, so the dispatchers do.
+pub const RegisterHelper = enum {
+    _ftol,
+    _chkstk,
+    _alloca_probe,
+    _EH_prolog,
+    _setjmp3,
+    longjmp,
+
+    /// Runs the helper as called from `ret_addr`, with that address popped.
+    pub fn run(helper: RegisterHelper, cpu: *Cpu, ret_addr: u32) void {
+        cpu.eip = ret_addr;
+        switch (helper) {
+            // A C cast: drops the fraction whatever the control word says.
+            ._ftol => {
+                const value: u64 = @bitCast(fpu.ftolFromControlWord(0x0C00, cpu.fpu.pop()));
+                cpu.eax = @truncate(value);
+                cpu.edx = @truncate(value >> 32);
+            },
+            // The guest meets a missing page itself, when it uses it.
+            ._chkstk, ._alloca_probe => cpu.esp -%= cpu.eax,
+            // Pushes try level -1, the handler that EAX names and the SEH chain
+            // head, which it replaces; EBP takes the return address's slot.
+            ._EH_prolog => {
+                const saved_ebp = cpu.ebp;
+                cpu.push32(saved_ebp);
+                cpu.ebp = cpu.esp;
+                cpu.push32(0xFFFFFFFF);
+                cpu.push32(cpu.eax);
+                cpu.push32(cpu.memory.read32(cpu.fs_base));
+                cpu.memory.write32(cpu.fs_base, cpu.esp);
+            },
+            // The jmp_buf of the native x86 stubs in win32/msvcrt/except.zig,
+            // except that ESP is kept as it is after the return.
+            ._setjmp3 => {
+                const env = readParam(cpu, 0);
+                for ([_]u32{ cpu.ebp, cpu.ebx, cpu.edi, cpu.esi, cpu.esp, ret_addr }, 0..) |value, i| {
+                    cpu.memory.write32(env +% @as(u32, @intCast(i)) * 4, value);
+                }
+                cpu.eax = 0;
+            },
+            .longjmp => {
+                const env = readParam(cpu, 0);
+                cpu.eax = @max(readParam(cpu, 1), 1);
+                cpu.ebp = cpu.memory.read32(env);
+                cpu.ebx = cpu.memory.read32(env +% 4);
+                cpu.edi = cpu.memory.read32(env +% 8);
+                cpu.esi = cpu.memory.read32(env +% 12);
+                cpu.esp = cpu.memory.read32(env +% 16);
+                cpu.eip = cpu.memory.read32(env +% 20);
+            },
+        }
+    }
+};
+
+fn registerHelper(name: []const u8) ?RegisterHelper {
+    return std.meta.stringToEnum(RegisterHelper, name);
 }
 
 /// Generic handler for native thunks on WASM.
@@ -371,19 +424,7 @@ fn dispatchNativeThunk(cpu: *Cpu) void {
 
     const platform = @import("../platform.zig");
 
-    // Special case: _ftol reads from x87 FPU stack (ST0). In interpreter
-    // mode the FPU state is emulated — the real x87 stack is empty. Match
-    // by thunk name instead of target address: on WASM, function pointers
-    // have no meaningful integer address, so the address comparison never
-    // matches and the generic fallback would return 0. c1.dll uses _ftol
-    // when computing its internal heap limits, so a wrong result surfaces
-    // as "fatal error C1076/C1063: compiler heap exhausted".
-    if (std.mem.eql(u8, entry.name, "_ftol")) {
-        _ = emulateFtol(cpu);
-        cpu.eip = ret_addr;
-        // _ftol is cdecl (no cleanup needed)
-        return;
-    }
+    if (entry.helper) |helper| return helper.run(cpu, ret_addr);
 
     if (comptime platform.is_native) {
         // Read up to 16 dword arguments from guest stack, one bounded span
@@ -500,6 +541,7 @@ const ImportEntry = struct {
     param_bytes: u32,
     conv: Convention,
     typed_call: ?TypedCall = null,
+    helper: ?RegisterHelper = null,
 };
 
 var import_registry: [MAX_IMPORTS]ImportEntry = undefined;
@@ -572,6 +614,7 @@ pub fn registerNativeImportTyped(addr: usize, dll_name: []const u8, func_name: [
         .param_bytes = resolved_bytes,
         .conv = if (is_cdecl) .cdecl else .stdcall,
         .typed_call = typed_call,
+        .helper = registerHelper(func_name),
     });
 }
 
@@ -821,13 +864,11 @@ test "thunks: _ftol returns EDX:EAX and preserves the caller stack" {
     reset();
     defer reset();
     const id = registerNativeThunk("_ftol", @intFromPtr(&testHandler), 0, .cdecl);
-    // control_word 0x0B7F below is RC=up (0b10): positive fractions round
-    // away from zero, negatives toward +inf. 4294967297.75 -> ...298 and
-    // -1.75 -> -1; truncating either loses the RC the guest selected.
+    // control_word 0x0B7F below is RC=up (0b10), which a C cast ignores.
     const cases = [_]struct { value: f64, expected: i64 }{
-        .{ .value = 4294967297.75, .expected = 4294967298 },
+        .{ .value = 4294967297.75, .expected = 4294967297 },
         .{ .value = -1.75, .expected = -1 },
-        .{ .value = 3.5, .expected = 4 },
+        .{ .value = 3.5, .expected = 3 },
         .{ .value = std.math.nan(f64), .expected = std.math.minInt(i64) },
         .{ .value = 9223372036854775808.0, .expected = std.math.minInt(i64) },
     };
@@ -850,6 +891,33 @@ test "thunks: _ftol returns EDX:EAX and preserves the caller stack" {
         try testing.expectEqual(@as(u32, 200), cpu.esp);
         try testing.expectEqual(@as(u3, 7), cpu.fpu.top);
         try testing.expectEqual(@as(f64, 42.0), cpu.fpu.st(0));
+    }
+}
+
+test "thunks: _EH_prolog links a frame where the return address was" {
+    reset();
+    defer reset();
+    const id = registerNativeThunk("_EH_prolog", @intFromPtr(&testHandler), 0, .cdecl);
+    var mem: [256]u8 = @splat(0);
+    var cpu = Cpu{ .memory = cpu_mod.GuestMemory{ .base = &mem } };
+    cpu.memory.write32(16, 0xAAAA); // FS:[0]
+    cpu.memory.write32(200, 0xCCCC); // belongs to the caller
+    cpu.fs_base = 16;
+    cpu.eax = 0x401000;
+    cpu.ebp = 0xBBBB;
+    cpu.esp = 200;
+    cpu.push32(0x12345678);
+    cpu.memory.write32(100, id);
+    cpu.eip = 100;
+
+    dispatch(&cpu);
+
+    try testing.expectEqual(0x12345678, cpu.eip);
+    try testing.expectEqual(196, cpu.ebp);
+    try testing.expectEqual(184, cpu.esp);
+    try testing.expectEqual(184, cpu.memory.read32(16));
+    for ([_]u32{ 0xAAAA, 0x401000, 0xFFFFFFFF, 0xBBBB, 0xCCCC }, 0..) |value, i| {
+        try testing.expectEqual(value, cpu.memory.read32(184 + @as(u32, @intCast(i)) * 4));
     }
 }
 

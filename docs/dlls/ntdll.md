@@ -3,7 +3,7 @@
 - **Registration module:** `src/win32/ntdll.zig`
 - **Standalone DLL (`-Ddll=all`):** `src/dll/ntdll_dll.zig`
 - **Target availability:** Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
-- **Total exports:** 24 (Full: 2, Partial: 11, Stub / No-op: 11, Data: 0)
+- **Total exports:** 25 (Full: 2, Partial: 12, Stub / No-op: 11, Data: 0)
 
 Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
@@ -29,6 +29,7 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `RtlAnsiStringToUnicodeString` | stdcall | Stub | `src/win32/ntdll/ntapi.zig:20` (`stubs.stub_RtlUnicodeStringToAnsiString`) |
 | `NtOpenThread` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args4`) |
 | `_chkstk` | stdcall | Partially implemented | `src/win32/ntdll.zig:35` (`@intFromPtr(stubs.stub_chkstk)`) |
+| `_alloca_probe` | stdcall | Partially implemented | `src/win32/ntdll.zig:36` (`@intFromPtr(stubs.stub_chkstk)`) |
 | `_allmul` | stdcall | Partially implemented | `src/win32/ntdll.zig:36` (`@intFromPtr(stubs.stub_allmul)`) |
 | `_alldiv` | stdcall | Partially implemented | `src/win32/ntdll.zig:37` (`@intFromPtr(stubs.stub_alldiv)`) |
 | `RtlUnwind` | stdcall | No-op fallback | `src/win32/ntdll/ntapi.zig:181` (`stubs.stub_RtlUnwind`) |

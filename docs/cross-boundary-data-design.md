@@ -541,7 +541,7 @@ an exception to the target design.
 - [ ] `rpcrt4.zig` (5 sites), `ole32/com.zig` (4 sites), `comdlg32/dialogs.zig` (11 sites), `msvcp60/strstream.zig` (1 site) remain; `shell32.zig` clean
 - [ ] `msvcrt/path.zig` (3), `msvcrt/io.zig` (4), `msvcrt/process.zig` (3), `msvcrt/except.zig` (3), `msvcrt/time.zig` (3), `msvcrt/string.zig` (2), `msvcrt/misc.zig` (2), `msvcrt/fmt.zig` (2), `msvcrt/file.zig` (2) remain
 - [ ] `rcdll.zig` (1 site), `imagehlp.zig` (1 site) remain
-- [ ] Register the remaining raw exports through the comptime thunk handler. `msvcrt.zig` (`_EH_prolog`, `_setjmp3`, `longjmp`, `_ftol`) and `ntdll.zig` (`_chkstk`, `_allmul`, `_alldiv`) still go through `addBuiltinExport`, which sets `param_bytes = 0` and no `thunk_handler`. `msvcp60.zig` (two data symbols) and the `TESTDLL.dll` fake handle use the same raw path by design: a data symbol has no parameters to translate, and `TESTDLL.dll` is a fixed value, not a callable.
+- [x] No raw function export depends on a host call. `_EH_prolog`, `_setjmp3`, `longjmp`, `_ftol` (`msvcrt.zig`), `_chkstk` and `_alloca_probe` (`ntdll.zig`) still go through `addBuiltinExport`, but change registers no host call can: the dispatchers run them on the guest CPU state (`RegisterHelper` in `src/x86/thunks.zig`). `msvcp60.zig` (two data symbols) and the `TESTDLL.dll` fake handle use the same raw path by design: a data symbol has no parameters to translate, and `TESTDLL.dll` is a fixed value, not a callable.
 
 **Sub-phase 2e: Remove `usize` auto-translation [PARTIAL]**
 - [x] Non-variadic `castArg` translates only pointer-typed parameters; integer and HANDLE values pass through without address translation.

@@ -298,57 +298,10 @@ fn dispatchNativeCall(cpu: *Cpu) void {
         }
     }
 
-    // Special case: _EH_prolog is a naked function with non-standard calling
-    // convention — it reads EAX (scope table), manipulates ESP/EBP/FS directly.
-    // Can't dispatch through the generic native call mechanism. The stub
-    // address arrives via the platform handoff leaf (registered by
-    // win32/msvcrt.zig) so this dispatcher never imports the stub layer.
-    if (handoff.eh_prolog_addr != 0 and target_addr == handoff.eh_prolog_addr) {
-        // Emulate what _EH_prolog does:
-        //   push -1             ; try_level = -1
-        //   push eax            ; scope table (passed by caller in eax)
-        //   push fs:[0]         ; old SEH chain head
-        //   mov fs:[0], esp     ; install new SEH frame
-        //   mov eax, [esp+12]   ; original return address
-        //   mov [esp+12], ebp   ; save caller's EBP
-        //   lea ebp, [esp+12]   ; EBP = frame base
-        //   push eax            ; push return address
-        //   ret                 ; "return" to original caller
-        // Net effect: 3 dwords pushed before ret_addr, EBP set to frame base.
-        // The 'push eax; ret' at the end jumps back to ret_addr.
-        cpu.push32(0xFFFFFFFF); // push -1
-        cpu.push32(cpu.eax); // push scope table
-        const old_seh = cpu.memory.read32(cpu.fs_base); // fs:[0]
-        cpu.push32(old_seh);
-        cpu.memory.write32(cpu.fs_base, cpu.esp); // mov fs:[0], esp
-        // We already popped ret_addr above in dispatchNativeCall, then
-        // pushed 3 values (-1, scope table, old SEH). [ESP+12] is the
-        // slot where ret_addr was — now the caller's EBP save slot.
-        cpu.memory.write32(cpu.esp +% 12, cpu.ebp);
-        cpu.ebp = cpu.esp +% 12;
-        cpu.eip = ret_addr;
-        if (trace.enable_tracing) {
-            trace.print("x86_execute: _EH_prolog emulated (scope_table=0x{X}, old_seh=0x{X}, ebp=0x{X})\n", .{ cpu.eax, old_seh, cpu.ebp });
-        }
-        return;
-    }
-
-    // Special case: _ftol reads from x87 FPU stack (ST0), but in interpreter
-    // mode the FPU state is emulated — the real x87 stack is empty. Address
-    // via the handoff leaf, as with _EH_prolog above.
-    if (handoff.ftol_addr != 0 and target_addr == handoff.ftol_addr) {
-        const fval = thunks.emulateFtol(cpu);
-        cpu.eip = ret_addr;
-        if (trace.enable_tracing) {
-            trace.print("x86_execute: _ftol(ST0={d}) -> EDX:EAX={X}:{X}\n", .{ fval, cpu.edx, cpu.eax });
-        }
-        // _ftol is cdecl (no cleanup)
-        return;
-    }
-
     // Call the native function through a generic function pointer.
     // Single lookup to get both calling convention and param count.
     const import_info = thunks.getImportInfo(target_addr);
+    if (import_info.helper) |helper| return helper.run(cpu, ret_addr);
     const call = thunks.callStub(import_info.call_addr, import_info.typed_call, import_info.conv, import_info.param_bytes, args, cpu.ecx);
     const result = call.value.eax;
 
