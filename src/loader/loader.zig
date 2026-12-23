@@ -141,88 +141,45 @@ pub fn applyReverseRelocations(
     preferred_base: u32,
 ) void {
     if (actual_base == preferred_base) return;
-    const reverse_delta = preferred_base -% actual_base;
-    const opt_header = &parser.getNtHeaders().OptionalHeader;
+    const directories = &parser.getNtHeaders().OptionalHeader.DataDirectory;
+    // resolveImports already wrote thunk addresses to the IAT.
+    _ = relocateImage(buf[0..image_size], directories, preferred_base -% actual_base, directories[pe.IMAGE_DIRECTORY_ENTRY_IAT]);
+}
 
-    // Every RVA below comes from guest data, so each bound is computed in
-    // u64: `rva + n` in u32 wraps and lets a huge RVA pass a range check.
-    const img_end: u64 = image_size;
-
-    // Collect IAT ranges to skip (resolveImports already wrote correct thunk addresses)
-    const import_dir_entry = opt_header.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_IMPORT];
-    var iat_ranges: [32][2]u32 = undefined;
-    var iat_range_count: usize = 0;
-    if (import_dir_entry.Size > 0) {
-        var imp_off: u64 = import_dir_entry.VirtualAddress;
-        while (imp_off + 20 <= img_end) {
-            const imp_name = @as(*align(1) const u32, @ptrCast(buf[@intCast(imp_off + 12)..].ptr)).*;
-            if (imp_name == 0) break;
-            const first_thunk_rva = @as(*align(1) const u32, @ptrCast(buf[@intCast(imp_off + 16)..].ptr)).*;
-            const orig_thunk_rva_raw = @as(*align(1) const u32, @ptrCast(buf[@intCast(imp_off)..].ptr)).*;
-            const ilt_rva: u64 = if (orig_thunk_rva_raw == 0) first_thunk_rva else orig_thunk_rva_raw;
-            var count: u32 = 0;
-            var entry_off = ilt_rva;
-            while (entry_off + 4 <= img_end) {
-                const e_val = @as(*align(1) const u32, @ptrCast(buf[@intCast(entry_off)..].ptr)).*;
-                if (e_val == 0) break;
-                count += 1;
-                entry_off += 4;
+/// Adds `delta` to every word the image's HIGHLOW base relocations name,
+/// except those in `skip`. Returns how many entries and blocks reach outside
+/// the image; they are left alone.
+///
+/// Every RVA comes from guest data: sums are computed in u64, because
+/// `rva + n` in u32 wraps and lets a huge RVA pass a range check, and tables
+/// are read unaligned, because a malformed image may place one at any address.
+pub fn relocateImage(image: []u8, directories: []align(1) const pe.IMAGE_DATA_DIRECTORY, delta: u32, skip: pe.IMAGE_DATA_DIRECTORY) usize {
+    const dir = directories[pe.IMAGE_DIRECTORY_ENTRY_BASERELOC];
+    const header_len = @sizeOf(pe.IMAGE_BASE_RELOCATION);
+    var skipped: usize = 0;
+    var offset: u64 = dir.VirtualAddress;
+    // A malformed PE may declare a directory extending past the image.
+    const end = @min(offset + dir.Size, image.len);
+    while (offset + header_len <= end) {
+        const block = @as(*align(1) const pe.IMAGE_BASE_RELOCATION, @ptrCast(image[@intCast(offset)..].ptr)).*;
+        if (block.SizeOfBlock < header_len) break;
+        if (offset + block.SizeOfBlock > image.len) return skipped + 1;
+        const entries = std.mem.bytesAsSlice(u16, image[@intCast(offset + header_len)..@intCast(offset + (block.SizeOfBlock & ~@as(u32, 1)))]);
+        for (entries) |entry| {
+            const IMAGE_REL_BASED_HIGHLOW = 3;
+            if (entry >> 12 != IMAGE_REL_BASED_HIGHLOW) continue;
+            const rva = @as(u64, block.VirtualAddress) + (entry & 0x0FFF);
+            if (rva + @sizeOf(u32) > image.len) {
+                skipped += 1;
+                continue;
             }
-            if (iat_range_count < iat_ranges.len) {
-                // IAT RVAs in buf are in actual_base terms (from Module.load relocation),
-                // but .reloc entries use preferred_base terms. Adjust to match.
-                // The end of the range is computed in u64 and the range is kept
-                // only when it lands inside the image: a thunk table declared
-                // near the top of the address space would otherwise wrap
-                // `adj_start + count * 4` and produce a range no patch
-                // address can match, silently disabling the IAT skip.
-                const start: u64 = @as(u64, first_thunk_rva) +% @as(u64, reverse_delta);
-                const range_end: u64 = start + @as(u64, count) * 4;
-                if (range_end <= img_end) {
-                    iat_ranges[iat_range_count] = .{ @intCast(start), @intCast(range_end) };
-                    iat_range_count += 1;
-                }
-            }
-            imp_off += 20;
+            if (rva >= skip.VirtualAddress and rva - skip.VirtualAddress < skip.Size) continue;
+            const word: *align(1) u32 = @ptrCast(image[@intCast(rva)..].ptr);
+            word.* +%= delta;
         }
+        offset += block.SizeOfBlock;
     }
-
-    const reloc_dir = opt_header.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_BASERELOC];
-    if (reloc_dir.Size > 0) {
-        var reloc_offset = reloc_dir.VirtualAddress;
-        // Clamp the reloc table to the buffer; malformed PEs may declare a
-        // directory extending past the image.
-        const buf_end: u64 = @min(@as(u64, reloc_offset) + reloc_dir.Size, image_size);
-        while (@as(u64, reloc_offset) + 8 <= buf_end) {
-            const block_va = @as(*align(1) const u32, @ptrCast(buf[reloc_offset..].ptr)).*;
-            const block_size = @as(*align(1) const u32, @ptrCast(buf[reloc_offset + 4 ..].ptr)).*;
-            if (block_size < 8) break;
-            if (@as(u64, reloc_offset) + block_size > image_size) break;
-            const entries_count = (block_size - 8) / 2;
-            for (0..entries_count) |e| {
-                const entry = @as(*align(1) const u16, @ptrCast(buf[reloc_offset + 8 + e * 2 ..].ptr)).*;
-                const IMAGE_REL_BASED_HIGHLOW = 3;
-                if (entry >> 12 == IMAGE_REL_BASED_HIGHLOW) {
-                    // u64 arithmetic: a block VA near the top of the address
-                    // space plus its entry offset wraps in u32, which traps
-                    // under the safety checks and, in a release build, patches
-                    // an address unrelated to the block the entry came from.
-                    const patch_addr: u64 = @as(u64, block_va) + (entry & 0x0FFF);
-                    if (patch_addr >= img_end) continue;
-                    const patch: u32 = @intCast(patch_addr);
-                    const in_iat = for (iat_ranges[0..iat_range_count]) |range| {
-                        if (patch >= range[0] and patch < range[1]) break true;
-                    } else false;
-                    if (in_iat) continue;
-                    if (patch_addr + 4 <= img_end) {
-                        const ptr = @as(*align(1) u32, @ptrCast(buf[patch..].ptr));
-                        ptr.* = ptr.* +% reverse_delta;
-                    }
-                }
-            }
-            reloc_offset += block_size;
-        }
-    }
+    return skipped;
 }
 
 // BSS Zero-Fill
@@ -340,116 +297,32 @@ fn nativeDataAddress(exp: BuiltinExport) u32 {
     return @truncate(exp.addr);
 }
 
-/// Allocate a guest thunk for a builtin export resolved at runtime (e.g. via
-/// GetProcAddress).  Returns the guest VA of the thunk, or 0 on failure. A data
-/// export needs no thunk: the result is the address of the data.
-/// On native targets this is a no-op and returns the host address unchanged.
-pub fn allocThunkForExport(exp: BuiltinExport, dll_name: []const u8, func_name: []const u8) usize {
-    if (exp.is_data) return if (comptime platform.uses_guest_memory) exp.addr else nativeDataAddress(exp);
-    if (comptime !platform.uses_guest_memory) {
-        // Native: register for dispatch and return host addr directly
+/// The 32-bit address a guest calls or reads `exp` at, for an IAT slot or
+/// GetProcAddress. Data and guest code need no thunk. A host function gets a
+/// guest thunk on WASM (its comptime handler avoids indirect-call type
+/// mismatches), an INT 0xFE stub in the low 4 GiB on x86_64, and its own
+/// address on x86; native ones are also registered for host-side dispatch.
+/// Returns 0 when the x86_64 stub pool is full.
+pub fn importAddress(exp: BuiltinExport, dll_name: []const u8, func_name: []const u8) u32 {
+    const address: u32 = if (exp.is_data)
+        (if (comptime platform.uses_guest_memory) @intCast(exp.addr) else nativeDataAddress(exp))
+    else if (!exp.is_native)
+        @truncate(exp.addr)
+    else if (comptime platform.uses_guest_memory) guest: {
+        const thunk_id = registerGuestThunk(exp, dll_name, func_name);
+        break :guest if (thunk_memory) |mem| allocThunkCode(mem, thunk_id) else @truncate(exp.addr);
+    } else native: {
         const entry = registerNativeEntry(exp, dll_name, func_name);
-        if (comptime platform.is_x86_64) {
-            // On x86_64 compat mode, allocate an INT 0xFE stub in the low 4GB pool
-            const compat_thunks = @import("../x86/compat_thunks.zig");
-            const conv = w32cc.registeredConvention(exp.conv, dll_name, func_name);
-            const thunk_id = x86_thunks.registerNativeThunkTyped(thunkName(exp, func_name), exp.addr, exp.param_bytes, conv, exp.va_fixed, exp.typed_call);
-            if (compat_thunks.allocThunk(thunk_id)) |addr32| {
-                return @as(usize, addr32);
-            }
-        }
-        return entry;
-    }
-    const thunk_id = registerGuestThunk(exp, dll_name, func_name);
-    if (thunk_memory) |mem| return allocThunkCode(mem, thunk_id);
-    return exp.addr; // fallback
-}
-
-/// Patches a single Import Address Table (IAT) slot with the address of a resolved export.
-///
-/// On WASM targets, this is a complex operation:
-/// - If the export is data or guest code, its guest address is written directly.
-/// - If the export is a function with a comptime handler, a thunk is allocated that
-///   calls that specific handler (avoiding WASM indirect call type mismatches).
-/// - Otherwise, a generic native thunk is created to dispatch to the host function.
-///
-/// On native targets, the address is written directly to the IAT slot, and
-/// native imports are registered in the thunk table for host-side dispatch.
-fn patchImport(
-    first_thunk: *align(1) u32,
-    exp: BuiltinExport,
-    dll_name: []const u8,
-    func_name: []const u8,
-) void {
-    if (comptime platform.uses_guest_memory) {
-        if (exp.is_data or !exp.is_native) {
-            // Data export (e.g., _iob, _adjust_fdiv), or guest code in a
-            // loaded DLL: the address goes in the IAT as is, without a thunk.
-            first_thunk.* = @intCast(exp.addr);
-            if (trace.enable_tracing) {
-                trace.print("loader: {s} -> {s} at {X} (direct)\n", .{ dll_name, func_name, exp.addr });
-            }
-        } else {
-            const thunk_id = registerGuestThunk(exp, dll_name, func_name);
-            if (thunk_memory) |mem| {
-                const guest_addr = allocThunkCode(mem, thunk_id);
-                first_thunk.* = guest_addr;
-                if (trace.enable_tracing) {
-                    trace.print("loader: {s} -> {s} at thunk {X} (id={d})\n", .{ dll_name, func_name, guest_addr, thunk_id });
-                }
-            } else {
-                first_thunk.* = @intCast(exp.addr);
-                if (trace.enable_tracing) {
-                    trace.print("loader: {s} -> {s} at {X} (no thunk mem!)\n", .{ dll_name, func_name, exp.addr });
-                }
-            }
-        }
-    } else if (comptime platform.is_x86_64) {
-        // On x86_64 compat mode: 64-bit stub addresses don't fit in 32-bit IAT slots.
-        // Use compat_thunks to allocate INT 0xFE stubs in the low 4GB pool.
-        const compat_thunks = @import("../x86/compat_thunks.zig");
-        if (exp.is_data) {
-            first_thunk.* = nativeDataAddress(exp);
-            if (trace.enable_tracing) {
-                trace.print("loader: {s} -> {s} at {X} (data compat)\n", .{ dll_name, func_name, first_thunk.* });
-            }
-        } else if (exp.is_native) {
-            // Function export: register as a native thunk for signal dispatch.
-            const conv = w32cc.registeredConvention(exp.conv, dll_name, func_name);
-            const thunk_id = x86_thunks.registerNativeThunkTyped(thunkName(exp, func_name), exp.addr, exp.param_bytes, conv, exp.va_fixed, exp.typed_call);
-            if (compat_thunks.allocThunk(thunk_id)) |addr32| {
-                first_thunk.* = addr32;
-            } else {
-                log.warn("compat: pool full for {s}::{s}", .{ dll_name, func_name });
-                first_thunk.* = 0;
-            }
-            _ = registerNativeEntry(exp, dll_name, func_name);
-            if (trace.enable_tracing) {
-                trace.print("loader: {s} -> {s} via compat thunk at {X} (native 0x{X})\n", .{ dll_name, func_name, first_thunk.*, exp.addr });
-            }
-        } else {
-            // Guest PE export — already in low 4GB via MAP_32BIT
-            first_thunk.* = @truncate(exp.addr);
-            if (trace.enable_tracing) {
-                trace.print("loader: {s} -> {s} at {X} (guest compat)\n", .{ dll_name, func_name, exp.addr });
-            }
-        }
-    } else {
-        // On native x86: write the address directly.
-        first_thunk.* = @intCast(exp.addr);
-        if (exp.is_native) {
-            // Register for dispatchNativeCall
-            first_thunk.* = @intCast(registerNativeEntry(exp, dll_name, func_name));
-            if (trace.enable_tracing) {
-                trace.print("loader: {s} -> {s} at {X} (native IAT=0x{x})\n", .{ dll_name, func_name, exp.addr, @intFromPtr(first_thunk) });
-            }
-        } else {
-            // Guest export
-            if (trace.enable_tracing) {
-                trace.print("loader: {s} -> {s} at {X} (guest IAT=0x{x})\n", .{ dll_name, func_name, exp.addr, @intFromPtr(first_thunk) });
-            }
-        }
-    }
+        if (comptime !platform.is_x86_64) break :native @intCast(entry);
+        const conv = w32cc.registeredConvention(exp.conv, dll_name, func_name);
+        const thunk_id = x86_thunks.registerNativeThunkTyped(thunkName(exp, func_name), exp.addr, exp.param_bytes, conv, exp.va_fixed, exp.typed_call);
+        break :native @import("../x86/compat_thunks.zig").allocThunk(thunk_id) orelse {
+            log.warn("compat: pool full for {s}::{s}", .{ dll_name, func_name });
+            break :native 0;
+        };
+    };
+    if (trace.enable_tracing) trace.print("loader: {s} -> {s} at {X} (host {X})\n", .{ dll_name, func_name, address, exp.addr });
+    return address;
 }
 
 /// Recursively resolves all imports for a given module, patching its Import
@@ -530,10 +403,6 @@ fn resolveImportsIndexed(env: *Environment, mod: *Module, index: *DllIndex) !voi
 
             if (orig_thunk.u1.AddressOfData == 0) break;
 
-            if (import_desc.FirstThunk + thunk_offset == 0x5A68) {
-                if (trace.enable_tracing) trace.print("WATCHPOINT: IAT overwrite detected! dll={s} orig_thunk_u1={x}\n", .{ dll_name, orig_thunk.u1.Ordinal });
-            }
-
             const by_ordinal = (orig_thunk.u1.Ordinal & 0x80000000) != 0;
             const ordinal = orig_thunk.u1.Ordinal & 0xFFFF;
             var ord_name_buf: [32]u8 = undefined;
@@ -556,13 +425,13 @@ fn resolveImportsIndexed(env: *Environment, mod: *Module, index: *DllIndex) !voi
             };
 
             if (env.resolveExport(dll_name, func_name)) |exp| {
-                patchImport(first_thunk, exp, dll_name, func_name);
+                first_thunk.* = importAddress(exp, dll_name, func_name);
                 continue;
             }
             if (env.resolveExport("builtin", "not_implemented")) |ni| {
                 var missing = ni;
                 if (!by_ordinal) missing.name = func_name;
-                patchImport(first_thunk, missing, dll_name, func_name);
+                first_thunk.* = importAddress(missing, dll_name, func_name);
             } else {
                 first_thunk.* = 0;
             }
@@ -684,65 +553,25 @@ test "applyReverseRelocations: a block VA that wraps past 32 bits is skipped" {
     try testing.expectEqualSlices(u8, &expected, &buf);
 }
 
-test "applyReverseRelocations: an IAT range that wraps past 32 bits is dropped" {
+test "applyReverseRelocations: only the IAT directory's slots are skipped" {
+    // DataDirectory[12] is an RVA relative to the image base (PE spec), so no
+    // delta applies to it.
     const patch_rva = 0x58;
-    // The reloc block below patches the u32 at `patch_rva`. The two cases
-    // differ only in the import descriptor's FirstThunk, so the patch's fate
-    // shows whether the IAT range was recorded.
-    //
-    // FirstThunk near the top of the address space: adj_start plus the thunk
-    // table's length leaves u32, the range is dropped, and the patch is
-    // applied on its own terms rather than being matched against a wrapped,
-    // empty interval.
-    var wrapped = comptime blk: {
-        var buf = @as([0x60]u8, @splat(0));
-        // Import descriptor at RVA 0x20: Name != 0, FirstThunk = 0xFFFFF000.
-        std.mem.writeInt(u32, buf[0x20..0x24], 0, .little); // OriginalFirstThunk
-        std.mem.writeInt(u32, buf[0x24..0x28], 0x1, .little); // TimeDateStamp
-        std.mem.writeInt(u32, buf[0x28..0x2C], 0, .little); // ForwarderChain
-        std.mem.writeInt(u32, buf[0x2C..0x30], 0x1, .little); // Name != 0
-        std.mem.writeInt(u32, buf[0x30..0x34], 0xFFFF_F000, .little); // FirstThunk
-        writePatch(&buf, patch_rva);
-        break :blk buf;
+    const cases = [_]struct { iat: pe.IMAGE_DATA_DIRECTORY, expected: u32 }{
+        .{ .iat = .{ .VirtualAddress = 0x50, .Size = 12 }, .expected = 1 },
+        .{ .iat = .{ .VirtualAddress = 0x48, .Size = 16 }, .expected = 0x11 },
+        .{ .iat = .{ .VirtualAddress = 0, .Size = 0 }, .expected = 0x11 },
+        .{ .iat = .{ .VirtualAddress = 0xFFFF_F000, .Size = 0xFFFF_FFFF }, .expected = 0x11 },
     };
-    var nt = comptime makeNtHeaders();
-    const parser = FakeParser{ .nt = &nt };
-    nt.OptionalHeader.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_IMPORT] =
-        .{ .VirtualAddress = 0x20, .Size = 20 };
-    nt.OptionalHeader.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_BASERELOC] =
-        .{ .VirtualAddress = 0x38, .Size = 10 };
-
-    applyReverseRelocations(&wrapped, &parser, wrapped.len, 0x0001_0000, 0x0002_0000);
-    // reverse_delta = 0x10000, so the patched word advances by that much.
-    try testing.expectEqual(@as(u32, 0x0001_0001), std.mem.readInt(u32, wrapped[patch_rva..][0..4], .little));
-
-    // A FirstThunk inside the image produces a range the patch falls in, and
-    // the IAT slot is left for resolveImports rather than relocated again.
-    // reverse_delta is 0x10 here, so the adjusted range starts exactly at the
-    // patch target.
-    var in_image = comptime blk: {
-        var buf = @as([0x60]u8, @splat(0));
-        std.mem.writeInt(u32, buf[0x20..0x24], 0, .little);
-        std.mem.writeInt(u32, buf[0x24..0x28], 0x1, .little);
-        std.mem.writeInt(u32, buf[0x28..0x2C], 0, .little);
-        std.mem.writeInt(u32, buf[0x2C..0x30], 0x1, .little);
-        // FirstThunk names a three-entry thunk table, so the adjusted range is
-        // [0x50, 0x5C) and the patch target at 0x58 falls inside it.
-        std.mem.writeInt(u32, buf[0x30..0x34], patch_rva - 0x18, .little);
-        for (0..3) |i| std.mem.writeInt(u32, buf[patch_rva - 0x18 + i * 4 ..][0..4], 0x20, .little);
+    for (cases) |case| {
+        var buf: [0x60]u8 = @splat(0);
         writePatch(&buf, patch_rva);
-        break :blk buf;
-    };
-    var nt_in_image = comptime makeNtHeaders();
-    const parser_in_image = FakeParser{ .nt = &nt_in_image };
-    nt_in_image.OptionalHeader.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_IMPORT] =
-        .{ .VirtualAddress = 0x20, .Size = 20 };
-    nt_in_image.OptionalHeader.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_BASERELOC] =
-        .{ .VirtualAddress = 0x38, .Size = 10 };
-
-    const before = std.mem.readInt(u32, in_image[patch_rva..][0..4], .little);
-    applyReverseRelocations(&in_image, &parser_in_image, in_image.len, 0x0000_1000, 0x0000_1010);
-    try testing.expectEqual(before, std.mem.readInt(u32, in_image[patch_rva..][0..4], .little));
+        var nt = comptime makeNtHeaders();
+        nt.OptionalHeader.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_IAT] = case.iat;
+        nt.OptionalHeader.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_BASERELOC] = .{ .VirtualAddress = 0x38, .Size = 10 };
+        applyReverseRelocations(&buf, &FakeParser{ .nt = &nt }, buf.len, 0x1000, 0x1010);
+        try testing.expectEqual(case.expected, std.mem.readInt(u32, buf[patch_rva..][0..4], .little));
+    }
 }
 
 /// Lays down a one-entry base-relocation block at RVA 0x38 that patches the
@@ -866,7 +695,7 @@ fn op(code: *std.Io.Writer, bytes: []const u8, immediate: u32) void {
 /// The address GetProcAddress returns for the builtin `name` of msvcrt.dll.
 fn testExport(env: *Environment, name: []const u8) u32 {
     const exp = env.builtins.get("msvcrt.dll").?.exports.get(name).?;
-    return @intCast(allocThunkForExport(exp, "MSVCRT.dll", name));
+    return importAddress(exp, "MSVCRT.dll", name);
 }
 
 test "guest calls pass and return 64-bit integers and doubles" {

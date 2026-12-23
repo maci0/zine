@@ -47,7 +47,8 @@
 //! - `lpUsedDefaultChar` (CP1252 wide side) is set exactly when the
 //!   output holds a `?` that came from an unmappable or lone-surrogate
 //!   code point, and is always 0 on the UTF-8 side;
-//! - unsupported code pages return 0 with error 1 and write nothing.
+//! - a zero length and an unsupported code page return 0 with
+//!   ERROR_INVALID_PARAMETER and write nothing.
 //!
 //! Guest pointers are host pointers here (`trace.addr` is the identity
 //! on native hosts), as in the locale unit tests.
@@ -454,18 +455,27 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
     @memcpy(wide_nul_storage[0..wide.len], wide);
     const wide_nul = wide_nul_storage[0 .. wide.len + 1];
 
-    try checkMultibyte(allocator, mb, mb_nul, parts.is_utf8);
-    try checkWide(allocator, wide, wide_nul, parts.is_utf8);
+    const cp: u32 = if (parts.is_utf8) cp_utf8 else cp1252;
+    if (mb.len > 0) try checkMultibyte(allocator, mb, mb_nul, parts.is_utf8) else {
+        kernel32_error.SetLastError(0);
+        if (locale.MultiByteToWideChar(cp, 0, @intFromPtr(mb_nul.ptr), 0, 0, 0) != 0) return error.SizeQueryMismatch;
+        if (kernel32_error.GetLastError() != 87) return error.WrongLastError;
+    }
+    if (wide.len > 0) try checkWide(allocator, wide, wide_nul, parts.is_utf8) else {
+        kernel32_error.SetLastError(0);
+        if (locale.WideCharToMultiByte(cp, 0, @intFromPtr(wide_nul.ptr), 0, 0, 0, null, null) != 0) return error.SizeQueryMismatch;
+        if (kernel32_error.GetLastError() != 87) return error.WrongLastError;
+    }
 
-    // Unsupported code pages reject with error 1 and write nothing, in
-    // both directions, whatever the text holds.
+    // Unsupported code pages are rejected and write nothing, in both
+    // directions, whatever the text holds.
     const bad_cp: u32 = 9999;
     {
         var out: [16]u16 = @splat(canary_u16);
         kernel32_error.SetLastError(0);
         const rc = locale.MultiByteToWideChar(bad_cp, 0, @intFromPtr(mb.ptr), @intCast(mb.len), @intFromPtr(&out), @intCast(out.len));
         if (rc != 0) return error.BadCodePageAccepted;
-        if (kernel32_error.GetLastError() != 1) return error.WrongLastError;
+        if (kernel32_error.GetLastError() != 87) return error.WrongLastError;
         for (out) |u| {
             if (u != canary_u16) return error.BadCodePageAccepted;
         }
@@ -475,7 +485,7 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
         kernel32_error.SetLastError(0);
         const rc = locale.WideCharToMultiByte(bad_cp, 0, @intFromPtr(wide.ptr), @intCast(wide.len), @intFromPtr(&out), @intCast(out.len), null, null);
         if (rc != 0) return error.BadCodePageAccepted;
-        if (kernel32_error.GetLastError() != 1) return error.WrongLastError;
+        if (kernel32_error.GetLastError() != 87) return error.WrongLastError;
         for (out) |b| {
             if (b != canary_u8) return error.BadCodePageAccepted;
         }

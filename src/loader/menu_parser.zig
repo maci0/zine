@@ -13,9 +13,13 @@ const MF_END: u16 = 0x0080;
 
 /// Parses a binary menu resource and returns a JSON string representing the menu.
 pub fn parseMenuResource(allocator: std.mem.Allocator, data: []const u8) ![]const u8 {
-    // MENUITEMTEMPLATEHEADER: version(2), cbHeader(2)
-    if (data.len < 4) return error.InvalidMenuResource;
-    var offset: usize = 4;
+    // MENUITEMTEMPLATEHEADER: versionNumber(2), then the bytes between the
+    // header and the first item(2). Version 1 is MENUEX, another item layout.
+    var offset: usize = 0;
+    if (try takeU16(data, &offset) != 0) return error.InvalidMenuResource;
+    const gap = try takeU16(data, &offset);
+    offset += gap;
+    if (offset > data.len) return error.InvalidMenuResource;
 
     // Stream directly into the JSON writer using one reusable scratch buffer
     // for UTF-16LE -> UTF-8 name decoding (eliminates O(items) AST allocations).
@@ -130,6 +134,12 @@ test "parseMenuResource: flat menu renders items in order" {
     );
 }
 
+test "parseMenuResource: items start after the declared header bytes" {
+    const json = try parseMenuResource(testing.allocator, &.{ 0, 0, 2, 0, 0xEE, 0xEE, 0x80, 0, 5, 0, 'A', 0, 0, 0 });
+    defer testing.allocator.free(json);
+    try testing.expectEqualStrings("{\"type\":\"menu\",\"menu\":[{\"id\":5,\"name\":\"A\",\"flags\":128}]}", json);
+}
+
 test "parseMenuResource: popup submenu nests children" {
     var data: std.ArrayList(u8) = .empty;
     defer data.deinit(testing.allocator);
@@ -223,6 +233,10 @@ test "parseMenuResource: Unicode menus release every allocation on failure" {
 test "parseMenuResource: truncated input is rejected" {
     // Shorter than the 4-byte template header.
     try testing.expectError(error.InvalidMenuResource, parseMenuResource(testing.allocator, &.{ 0, 0 }));
+    // MENUEX resources (version 1) have another layout.
+    try testing.expectError(error.InvalidMenuResource, parseMenuResource(testing.allocator, &.{ 1, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0, 1, 0, 0, 0 }));
+    // The declared header offset runs past the resource.
+    try testing.expectError(error.InvalidMenuResource, parseMenuResource(testing.allocator, &.{ 0, 0, 9, 0, 0x80, 0, 1, 0, 0, 0 }));
     // Header present but first item's flags are cut off.
     try testing.expectError(error.InvalidMenuResource, parseMenuResource(testing.allocator, &.{ 0, 0, 0, 0, 0x80 }));
     for ([_][]const u8{ &.{}, &.{0xE9}, &.{ 0xE9, 0 }, &.{ 0xE9, 0, 0 } }) |name| {

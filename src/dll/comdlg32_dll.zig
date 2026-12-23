@@ -1,15 +1,8 @@
 //! COMDLG32.dll export definitions
 
-const dlg = @import("win32").comdlg32.dialogs;
+const exports = @import("win32").comdlg32.exports;
 
 comptime {
     _ = @import("dll_common.zig");
-
-    @export(&dlg.GetOpenFileNameA, .{ .name = "GetOpenFileNameA" });
-    @export(&dlg.GetSaveFileNameA, .{ .name = "GetSaveFileNameA" });
-    @export(&dlg.GetOpenFileNameW, .{ .name = "GetOpenFileNameW" });
-    @export(&dlg.GetSaveFileNameW, .{ .name = "GetSaveFileNameW" });
-    @export(&dlg.ChooseColorA, .{ .name = "ChooseColorA" });
-    @export(&dlg.ChooseFontA, .{ .name = "ChooseFontA" });
-    @export(&dlg.PrintDlgA, .{ .name = "PrintDlgA" });
+    for (exports) |e| @export(e[1], .{ .name = e[0] });
 }

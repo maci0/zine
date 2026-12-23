@@ -23,7 +23,6 @@ const platform = @import("../platform.zig");
 const runtime = @import("../runtime.zig");
 const log = @import("../log.zig");
 const renderer = @import("renderer.zig");
-const text_utils = @import("../text_utils.zig");
 const constants = @import("../win32/constants.zig");
 const build_options = @import("build_options");
 
@@ -39,21 +38,25 @@ var wake_fd: i32 = -1;
 
 // --- Command queue (worker → FLTK thread) ---
 
-const Command = union(enum) {
+/// What the bridge does on the FLTK thread. `send` copies the strings, so a
+/// caller's buffer may be reused at once; every `[]const u8` in a queued payload
+/// is owned and NUL-terminated.
+pub const Command = union(enum) {
     set_title: []const u8,
     set_framebuf: struct { w: u32, h: u32 },
-    resize_window: struct { x: i32, y: i32, w: i32, h: i32 },
+    resize_window: struct { w: i32, h: i32 },
+    /// The menu resource as JSON.
     set_menu: []const u8,
-    show_message_box: struct { title: []const u8, text: []const u8 },
-    show_message_box_typed: struct { title: []const u8, text: []const u8, u_type: u32 },
-    set_resolution: struct { w: u32, h: u32 },
-    redraw,
+    /// Without a `u_type` it has an OK button and nobody waits for the answer.
+    show_message_box: struct { title: []const u8, text: []const u8, u_type: ?u32 },
     add_control: struct { class: []const u8, id: usize, x: i32, y: i32, w: i32, h: i32, style: u32, text: []const u8 },
     update_control_text: struct { id: i32, text: []const u8 },
     update_control_value: struct { id: i32, value: i32 },
     update_control_range: struct { id: i32, min: i32, max: i32 },
     update_control_checked: struct { id: i32, checked: bool },
+    /// One item per line.
     set_listbox_items: struct { id: i32, items: []const u8 },
+    /// 0x00RRGGBB, as the initial color of the chooser.
     set_control_color: struct { id: i32, color: u32 },
     open_color_dialog: u32,
     show_context_menu: struct { x: i32, y: i32, json: []const u8 },
@@ -64,7 +67,9 @@ const Command = union(enum) {
     close_dialog,
     close_find_dialog,
     set_clipboard: []const u8,
+    /// `{"type":"set_icon","base64":"..."}`
     set_icon: []const u8,
+    /// `filters` is a JSON array of descriptions, or empty.
     open_file_dialog: struct { filters: []const u8, is_save: bool },
     open_font_dialog: struct { face: []const u8, size: i32, bold: bool, italic: bool },
     open_print_dialog: struct { from_page: i32, to_page: i32, min_page: i32, max_page: i32, copies: i32 },
@@ -73,11 +78,9 @@ const Command = union(enum) {
     edit_show: struct { multiline: bool },
     edit_resize: struct { x: i32, y: i32, w: i32, h: i32 },
     edit_set_text: []const u8,
+    /// Byte offsets into the text as shown, which has no CR.
     edit_set_sel: struct { start: i32, end: i32 },
     edit_replace_sel: []const u8,
-    edit_undo,
-    edit_scroll_caret,
-    edit_set_font: struct { face: []const u8, size: i32, bold: bool, italic: bool },
     statusbar_set_parts: usize,
     statusbar_set_text: struct { part: usize, text: []const u8 },
 };
@@ -88,45 +91,78 @@ var cmd_write: std.atomic.Value(usize) = std.atomic.Value(usize).init(0);
 var cmd_read: std.atomic.Value(usize) = std.atomic.Value(usize).init(0);
 var queue_mutex: runtime.Mutex = .{};
 
-/// Frees the heap strings owned by a command's payload. Callers enqueue
-/// `g_allocator.dupe`d slices; once the command has been delivered (or is
-/// dropped because the queue is full) nobody references them again — the FLTK
-/// bridge copies every string it keeps. Every `[]const u8` in a payload is
-/// owned, so the type alone says what to free.
-fn freeCommandPayload(cmd: *const Command) void {
+/// The strings of a command's payload.
+fn payloadStrings(cmd: *Command, buf: *[2]*[]const u8) []const *[]const u8 {
+    var n: usize = 0;
     switch (cmd.*) {
-        inline else => |payload| {
-            const Payload = @TypeOf(payload);
+        inline else => |*payload| {
+            const Payload = @TypeOf(payload.*);
             if (Payload == []const u8) {
-                g_allocator.free(payload);
+                buf[0] = payload;
+                n = 1;
             } else if (@typeInfo(Payload) == .@"struct") {
                 inline for (comptime std.meta.fieldNames(Payload)) |name| {
-                    if (@FieldType(Payload, name) == []const u8) g_allocator.free(@field(payload, name));
+                    if (@FieldType(Payload, name) != []const u8) continue;
+                    buf[n] = &@field(payload, name);
+                    n += 1;
                 }
             }
         },
+    }
+    return buf[0..n];
+}
+
+fn cString(owned: []const u8) [:0]const u8 {
+    return owned.ptr[0..owned.len :0];
+}
+
+fn freeStrings(strings: []const *[]const u8) void {
+    for (strings) |s| g_allocator.free(cString(s.*));
+}
+
+/// Hands a command to the FLTK thread.
+pub fn send(command: Command) void {
+    var cmd = command;
+    var buf: [2]*[]const u8 = undefined;
+    const strings = payloadStrings(&cmd, &buf);
+    for (strings, 0..) |s, i| s.* = g_allocator.dupeSentinel(u8, s.*, 0) catch |e| {
+        freeStrings(strings[0..i]);
+        log.err("fltk: {t} dropped, its text could not be copied: {}", .{ cmd, e });
+        return answerDropped(cmd);
+    };
+    if (enqueue(cmd)) return;
+    freeStrings(strings);
+    answerDropped(cmd);
+}
+
+/// The guest waits for the answer to a menu or a message box, so one that never
+/// opens counts as dismissed.
+fn answerDropped(cmd: Command) void {
+    switch (cmd) {
+        .show_context_menu => renderer.chooseContextMenu(0),
+        .show_message_box => |mb| if (mb.u_type) |u_type| renderer.answerMessageBox(renderer.messageBoxDefault(u_type)),
+        else => {},
     }
 }
 
 /// Drops at the full command queue, counted so the warn below can stay
 /// rare: under load the guest issues commands faster than the FLTK thread
 /// drains them, and one record per drop would flood the log with the very
-/// overload it reports. The payload is still freed on every drop.
+/// overload it reports.
 var queue_drop_count: usize = 0;
 
-fn enqueue(cmd: Command) void {
+/// False when the queue is full.
+fn enqueue(cmd: Command) bool {
     queue_mutex.lock();
     defer queue_mutex.unlock();
     const w = cmd_write.load(.acquire);
     const next = (w + 1) % QUEUE_SIZE;
     if (next == cmd_read.load(.acquire)) {
-        // Queue full — drop command (and its payload, or it would leak).
-        freeCommandPayload(&cmd);
         queue_drop_count +%= 1;
         if (queue_drop_count == 1 or queue_drop_count % 1024 == 0) {
             log.warn("fltk: command queue full, command dropped (total drops={d})", .{queue_drop_count});
         }
-        return;
+        return false;
     }
     cmd_queue[w] = cmd;
     cmd_write.store(next, .release);
@@ -142,31 +178,13 @@ fn enqueue(cmd: Command) void {
             _ = std.os.linux.write(wake_fd, std.mem.asBytes(&one), @sizeOf(u64));
         }
     }
-}
-
-/// Enqueues a command whose whole payload is a copy of `text`: the caller's
-/// buffer may be reused before the FLTK thread reads it.
-fn enqueueCopy(comptime tag: std.meta.Tag(Command), comptime caller: []const u8, text: []const u8) void {
-    const owned = g_allocator.dupe(u8, text) catch |e| {
-        log.err("fltk: " ++ caller ++ " copy failed: {}", .{e});
-        return;
-    };
-    enqueue(@unionInit(Command, @tagName(tag), owned));
+    return true;
 }
 
 fn drainQueue() void {
     while (true) {
-        // Take the slot under `queue_mutex` (the same lock every enqueue
-        // holds while writing `cmd_queue[w]` and publishing via
-        // `cmd_write`), and copy the command out before releasing it.
-        // Advancing `cmd_read` without the lock let a concurrent enqueue
-        // reuse the slot after the copy but while `processCommand` /
-        // `freeCommandPayload` still read the local copy — safe — except
-        // the slot copy itself raced the writer's store to the same slot
-        // when the ring wrapped: the drain could copy a half-written
-        // command (torn slice ptr/len) and free the new command's payload
-        // while the guest thread still owned it. Holding the lock only for
-        // the copy keeps process/free outside the critical section.
+        // The copy happens under the lock an enqueue holds while it writes a
+        // slot, or a wrapped ring could hand out half of a new command.
         queue_mutex.lock();
         const r = cmd_read.load(.acquire);
         const w = cmd_write.load(.acquire);
@@ -174,116 +192,65 @@ fn drainQueue() void {
             queue_mutex.unlock();
             break;
         }
-        const cmd = cmd_queue[r];
+        var cmd = cmd_queue[r];
         cmd_read.store((r + 1) % QUEUE_SIZE, .release);
         queue_mutex.unlock();
 
         if (build_options.use_fltk) {
             processCommand(cmd);
         }
-        freeCommandPayload(&cmd);
+        var buf: [2]*[]const u8 = undefined;
+        freeStrings(payloadStrings(&cmd, &buf));
     }
-}
-
-/// Copies `text` into `buf`, cut at a UTF-8 boundary to fit, as the C string
-/// the bridge takes.
-fn cString(buf: []u8, text: []const u8) [*:0]const u8 {
-    _ = text_utils.copyCString(buf, text);
-    return @ptrCast(buf.ptr);
 }
 
 fn processCommand(cmd: Command) void {
     if (!build_options.use_fltk) return;
 
     switch (cmd) {
-        .set_title => |title| {
-            var buf: [512]u8 = undefined;
-            c.fltk_set_title(cString(&buf, title));
-        },
+        .set_title => |title| c.fltk_set_title(cString(title)),
         .set_framebuf => |fb| {
             const total = fb.w * fb.h * 4;
             if (total > 0 and total <= renderer.global_framebuf.len) {
-                c.fltk_set_framebuf(
-                    renderer.global_framebuf.ptr,
-                    @intCast(fb.w),
-                    @intCast(fb.h),
-                );
+                c.fltk_set_framebuf(renderer.global_framebuf.ptr, @intCast(fb.w), @intCast(fb.h));
             }
         },
-        .resize_window => |r| {
-            c.fltk_resize_window(r.x, r.y, r.w, r.h);
-        },
+        .resize_window => |r| c.fltk_resize_window(r.w, r.h),
         .set_menu => |json| {
             const parsed = parseRecord("menu", json, .object) orelse return;
             defer parsed.deinit();
-            addMenuEntries(jsonItems(parsed.value.object, "menu"));
+            addMenuEntries(parsed.arena.allocator(), jsonItems(parsed.value.object, "menu"));
             c.fltk_menu_show_bar();
         },
         .show_message_box => |mb| {
-            var title_buf: [256]u8 = undefined;
-            var text_buf: [2048]u8 = undefined;
-            c.fltk_alert(cString(&title_buf, mb.title), cString(&text_buf, mb.text));
-        },
-        .show_message_box_typed => |mb| {
-            var title_buf: [256]u8 = undefined;
-            var text_buf: [2048]u8 = undefined;
-            const buttons = renderer.messageBoxButtons(mb.u_type);
-            var bufs: [3][32]u8 = undefined;
-            var labels: [3][*:0]const u8 = .{ "", "", "" };
+            const u_type = mb.u_type orelse 0;
+            const buttons = renderer.messageBoxButtons(u_type);
+            var labels: [3][*:0]const u8 = undefined;
+            var default_index: c_int = 0;
             var cancel_index: c_int = 0;
             for (buttons, 0..) |b, i| {
-                if (i < 3) {
-                    _ = text_utils.copyCString(&bufs[i], b.label);
-                    labels[i] = @ptrCast(&bufs[i]);
-                }
-                if (b.id == renderer.messageBoxCancelId(mb.u_type)) cancel_index = @intCast(i);
+                labels[i] = b.label;
+                if (b.id == renderer.messageBoxDefault(u_type)) default_index = @intCast(i);
+                if (b.id == renderer.messageBoxCancelId(u_type)) cancel_index = @intCast(i);
             }
-            const chosen = c.fltk_message_box(cString(&title_buf, mb.title), cString(&text_buf, mb.text), labels[0], labels[1], labels[2], cancel_index);
-            const idx: usize = if (chosen < 0 or chosen >= buttons.len) 0 else @intCast(chosen);
-            renderer.message_box_result.store(buttons[idx].id, .release);
-            renderer.message_box_chosen.store(true, .release);
+            const chosen = c.fltk_message_box(cString(mb.title), cString(mb.text), @ptrCast(&labels), @intCast(buttons.len), default_index, cancel_index);
+            if (mb.u_type != null) renderer.answerMessageBox(buttons[@intCast(chosen)].id);
         },
-        .set_resolution => |res| {
-            // Resolution change — update canvas size
-            c.fltk_resize_window(0, 0, @intCast(res.w), @intCast(res.h));
-        },
-        .redraw => {
-            c.fltk_redraw();
-        },
-        .add_control => |ac| {
-            var cls: [64]u8 = undefined;
-            var text: [512]u8 = undefined;
-            c.fltk_add_control(cString(&cls, ac.class), @intCast(ac.id), ac.x, ac.y, ac.w, ac.h, ac.style, cString(&text, ac.text));
-        },
-        .update_control_text => |ut| {
-            var text: [512]u8 = undefined;
-            c.fltk_update_control_text(ut.id, cString(&text, ut.text));
-        },
-        .update_control_value => |uv| {
-            c.fltk_update_control_value(uv.id, uv.value);
-        },
-        .update_control_range => |ur| {
-            c.fltk_update_control_range(ur.id, ur.min, ur.max);
-        },
-        .update_control_checked => |uc| {
-            c.fltk_set_control_checked(uc.id, @intFromBool(uc.checked));
-        },
-        .set_listbox_items => |sl| {
-            c.fltk_set_listbox_items(sl.id, sl.items.ptr, @intCast(sl.items.len));
-        },
-        .set_control_color => |sc| {
-            c.fltk_set_control_color(sc.id, sc.color);
-        },
-        .open_color_dialog => |oc| {
-            c.fltk_open_color_dialog(oc);
-        },
+        .add_control => |ac| c.fltk_add_control(cString(ac.class), @intCast(ac.id), ac.x, ac.y, ac.w, ac.h, ac.style, cString(ac.text)),
+        .update_control_text => |ut| c.fltk_update_control_text(ut.id, cString(ut.text)),
+        .update_control_value => |uv| c.fltk_update_control_value(uv.id, uv.value),
+        .update_control_range => |ur| c.fltk_update_control_range(ur.id, ur.min, ur.max),
+        .update_control_checked => |uc| c.fltk_set_control_checked(uc.id, @intFromBool(uc.checked)),
+        .set_listbox_items => |sl| c.fltk_set_listbox_items(sl.id, sl.items.ptr, @intCast(sl.items.len)),
+        .set_control_color => |sc| c.fltk_set_control_color(sc.id, sc.color),
+        .open_color_dialog => |initial| c.fltk_open_color_dialog(initial),
         .show_context_menu => |cm| {
             // The guest blocks in TrackPopupMenu until this is answered, so a
             // record that does not parse counts as a dismissed menu.
             var chosen: c_int = 0;
             if (parseRecord("context menu", cm.json, .array)) |parsed| {
                 defer parsed.deinit();
-                addMenuEntries(parsed.value.array.items);
+                addMenuEntries(parsed.arena.allocator(), parsed.value.array.items);
                 chosen = c.fltk_menu_popup(cm.x, cm.y);
             }
             renderer.chooseContextMenu(@bitCast(chosen));
@@ -294,52 +261,54 @@ fn processCommand(cmd: Command) void {
         .show_controls => |json| processDialogJson(json, .window),
         .close_dialog => c.fltk_close_dialog(),
         .close_find_dialog => c.fltk_close_find_dialog(),
-        .set_clipboard => |text| {
-            var buf: [4096]u8 = undefined;
-            c.fltk_set_clipboard(cString(&buf, text));
-        },
+        .set_clipboard => |text| c.fltk_set_clipboard(cString(text)),
         .set_icon => |json| processIconJson(json),
         .open_file_dialog => |fd| {
-            var buf: [512]u8 = undefined;
-            c.fltk_open_file_dialog(cString(&buf, fd.filters), @intFromBool(fd.is_save));
+            const filters = fileFilters(g_allocator, fd.filters) catch null;
+            defer if (filters) |f| g_allocator.free(f);
+            c.fltk_open_file_dialog(filters orelse "", @intFromBool(fd.is_save));
         },
-        .open_font_dialog => |ff| {
-            var buf: [64]u8 = undefined;
-            c.fltk_open_font_dialog(cString(&buf, ff.face), ff.size, @intFromBool(ff.bold), @intFromBool(ff.italic));
-        },
+        .open_font_dialog => |ff| c.fltk_open_font_dialog(cString(ff.face), ff.size, @intFromBool(ff.bold), @intFromBool(ff.italic)),
         .open_print_dialog => |pd| c.fltk_open_print_dialog(pd.from_page, pd.to_page, pd.min_page, pd.max_page, pd.copies),
-        .open_find_dialog => |fd| {
-            var fbuf: [512]u8 = undefined;
-            var rbuf: [512]u8 = undefined;
-            c.fltk_open_find_dialog(cString(&fbuf, fd.find_text), cString(&rbuf, fd.replace_text), @intFromBool(fd.is_replace));
-        },
-        .open_page_setup_dialog => |ps| {
-            var ubuf: [128]u8 = undefined;
-            c.fltk_open_page_setup_dialog(ps.left, ps.top, ps.right, ps.bottom, ps.paper_w, ps.paper_h, ps.orientation, cString(&ubuf, ps.units));
-        },
+        .open_find_dialog => |fd| c.fltk_open_find_dialog(cString(fd.find_text), cString(fd.replace_text), @intFromBool(fd.is_replace)),
+        .open_page_setup_dialog => |ps| c.fltk_open_page_setup_dialog(ps.left, ps.top, ps.right, ps.bottom, ps.paper_w, ps.paper_h, ps.orientation, cString(ps.units)),
         .edit_show => |es| c.fltk_edit_show(@intFromBool(es.multiline)),
         .edit_resize => |er| c.fltk_edit_resize(er.x, er.y, er.w, er.h),
-        .edit_set_text => |t| {
-            var buf: [4096]u8 = undefined;
-            c.fltk_edit_set_text(cString(&buf, t));
-        },
+        .edit_set_text => |text| c.fltk_edit_set_text(cString(text)),
         .edit_set_sel => |es| c.fltk_edit_set_sel(es.start, es.end),
-        .edit_replace_sel => |t| {
-            var buf: [4096]u8 = undefined;
-            c.fltk_edit_replace_sel(cString(&buf, t));
-        },
-        .edit_undo => c.fltk_edit_undo(),
-        .edit_scroll_caret => c.fltk_edit_scroll_caret(),
-        .edit_set_font => |ef| {
-            var buf: [256]u8 = undefined;
-            c.fltk_edit_set_font(cString(&buf, ef.face), ef.size, @intFromBool(ef.bold), @intFromBool(ef.italic));
-        },
+        .edit_replace_sel => |text| c.fltk_edit_replace_sel(cString(text)),
         .statusbar_set_parts => |count| c.fltk_statusbar_set_parts(@intCast(count)),
-        .statusbar_set_text => |st| {
-            var buf: [512]u8 = undefined;
-            c.fltk_statusbar_set_text(@intCast(st.part), cString(&buf, st.text));
-        },
+        .statusbar_set_text => |st| c.fltk_statusbar_set_text(@intCast(st.part), cString(st.text)),
     }
+}
+
+/// The file chooser's filter list, "name<TAB>pattern" per line. The record holds
+/// only the descriptions, so the pattern is the one they name by convention,
+/// "Text (*.txt;*.log)", and every file for a description without one.
+fn fileFilters(allocator: std.mem.Allocator, json: []const u8) ![:0]const u8 {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    const parsed = if (json.len > 0) parseRecord("file filter", json, .array) else null;
+    defer if (parsed) |p| p.deinit();
+    for (if (parsed) |p| p.value.array.items else &.{}) |item| {
+        if (item != .string) continue;
+        var name = item.string;
+        var pattern: []const u8 = "*";
+        if (std.mem.endsWith(u8, name, ")")) if (std.mem.findScalarLast(u8, name, '(')) |open| {
+            const inner = name[open + 1 .. name.len - 1];
+            if (std.mem.findScalar(u8, inner, '*') != null) {
+                name = std.mem.trimEnd(u8, name[0..open], " ");
+                // "*.*" is every file, with a dot in its name or without.
+                if (!std.mem.eql(u8, inner, "*.*")) pattern = inner;
+            }
+        };
+        for (name) |ch| if (ch >= ' ') try out.writer.writeAll(if (ch == '\\') "\\\\" else &.{ch});
+        // FLTK spells alternatives "{*.txt,*.log}".
+        try out.writer.writeAll("\t{");
+        for (pattern) |ch| if (ch > ' ') try out.writer.writeByte(if (ch == ';') ',' else ch);
+        try out.writer.writeAll("}\n");
+    }
+    return out.toOwnedSliceSentinel(0);
 }
 
 /// Parses one JSON record whose root is of type `root`, or null when there is nothing
@@ -416,7 +385,7 @@ const MenuEntry = struct {
 };
 
 /// Hands the entries, submenus included, to the bridge.
-fn addMenuEntries(items: []const std.json.Value) void {
+fn addMenuEntries(arena: std.mem.Allocator, items: []const std.json.Value) void {
     for (items, 0..) |item, i| {
         const entry: MenuEntry = .from(item);
         if (entry.isSeparator()) continue;
@@ -424,13 +393,13 @@ fn addMenuEntries(items: []const std.json.Value) void {
         if (entry.disabled) flags |= c.FLTK_MENU_DISABLED;
         if (entry.checked) flags |= c.FLTK_MENU_CHECKED;
         if (i + 1 < items.len and MenuEntry.from(items[i + 1]).isSeparator()) flags |= c.FLTK_MENU_DIVIDER;
-        var label: [512]u8 = undefined;
+        const label = arena.dupeSentinel(u8, entry.label, 0) catch return;
         if (entry.children) |children| {
-            c.fltk_menu_submenu(cString(&label, entry.label), flags);
-            addMenuEntries(children);
+            c.fltk_menu_submenu(label, flags);
+            addMenuEntries(arena, children);
             c.fltk_menu_end_submenu();
         } else {
-            c.fltk_menu_item(cString(&label, entry.label), @bitCast(entry.id), flags);
+            c.fltk_menu_item(label, @bitCast(entry.id), flags);
         }
     }
 }
@@ -440,10 +409,10 @@ fn addMenuEntries(items: []const std.json.Value) void {
 fn processDialogJson(json: []const u8, where: enum { modal, window }) void {
     const parsed = parseRecord("dialog", json, .object) orelse return;
     defer parsed.deinit();
+    const arena = parsed.arena.allocator();
     const root = parsed.value.object;
 
-    var title_buf: [256]u8 = undefined;
-    const title = cString(&title_buf, jsonString(root, "title"));
+    const title = arena.dupeSentinel(u8, jsonString(root, "title"), 0) catch return;
     const cx = jsonInt(i32, root, "cx", 200);
     const cy = jsonInt(i32, root, "cy", 120);
     switch (where) {
@@ -457,44 +426,35 @@ fn processDialogJson(json: []const u8, where: enum { modal, window }) void {
     for (jsonItems(root, "items")) |item| {
         if (item != .object) continue;
         const o = item.object;
-        var class: [64]u8 = undefined;
-        var text: [512]u8 = undefined;
         add(
-            cString(&class, renderer.controlClass(jsonString(o, "class"))),
+            arena.dupeSentinel(u8, renderer.controlClass(jsonString(o, "class")), 0) catch return,
             jsonInt(i32, o, "id", 0),
             jsonInt(i32, o, "x", 0),
             jsonInt(i32, o, "y", 0),
             jsonInt(i32, o, "cx", 10),
             jsonInt(i32, o, "cy", 10),
-            cString(&text, jsonString(o, "text")),
+            arena.dupeSentinel(u8, jsonString(o, "text"), 0) catch return,
             jsonInt(u32, o, "style", 0),
         );
     }
     if (where == .modal) c.fltk_finish_dialog();
 }
 
-/// Parse a set_icon JSON {"type":"set_icon","base64":"..."} and apply it.
+/// Applies a set_icon record.
 fn processIconJson(json: []const u8) void {
     const parsed = parseRecord("set_icon", json, .object) orelse return;
     defer parsed.deinit();
-    const b64 = parsed.value.object.get("base64") orelse return;
-    if (b64 != .string) return;
-
-    const dec_len = std.base64.standard.Decoder.calcSizeForSlice(b64.string) catch |e| {
-        log.warn("fltk: set_icon record dropped, base64 sizing failed: {} (len={d})", .{ e, b64.string.len });
+    const b64 = jsonString(parsed.value.object, "base64");
+    const ico = decode: {
+        const decoder = std.base64.standard.Decoder;
+        const ico = parsed.arena.allocator().alloc(u8, decoder.calcSizeForSlice(b64) catch |e| break :decode e) catch |e| break :decode e;
+        decoder.decode(ico, b64) catch |e| break :decode e;
+        break :decode ico;
+    } catch |e| {
+        log.warn("fltk: set_icon record dropped: {} (len={d})", .{ e, b64.len });
         return;
     };
-    const max_icon_bytes = @import("../loader/icon_parser.zig").max_icon_bytes;
-    if (dec_len > max_icon_bytes) {
-        log.warn("fltk: set_icon record dropped, decoded size {d} exceeds the {d}-byte icon limit", .{ dec_len, max_icon_bytes });
-        return;
-    }
-    var dec_buf: [max_icon_bytes]u8 = undefined;
-    std.base64.standard.Decoder.decode(dec_buf[0..dec_len], b64.string) catch |e| {
-        log.warn("fltk: set_icon record dropped, base64 decode failed: {} (len={d})", .{ e, b64.string.len });
-        return;
-    };
-    c.fltk_set_icon(&dec_buf, @intCast(dec_len));
+    c.fltk_set_icon(ico.ptr, @intCast(ico.len));
 }
 
 // --- Event callback from FLTK → renderer ---
@@ -504,19 +464,7 @@ fn eventCallback(event_type: c_int, param1: c_int, param2: c_int) callconv(.c) v
 
     switch (event_type) {
         c.FLTK_EVT_KEY_DOWN, c.FLTK_EVT_KEY_UP => {
-            const is_down = event_type == c.FLTK_EVT_KEY_DOWN;
-            const vk: usize = @intCast(param1);
-            if (renderer.on_key_event) |cb| cb(vk, is_down);
-            if (vk < renderer.keyboard_state.len) {
-                // This callback runs on the FLTK thread while the guest thread
-                // reads the table under input_mutex, so the write takes the
-                // same lock: an unsynchronized byte here is a half-updated
-                // table for GetKeyboardState and the shift lookup in
-                // charFromVk.
-                renderer.input_mutex.lock();
-                renderer.keyboard_state[vk] = if (is_down) 0x80 else 0;
-                renderer.input_mutex.unlock();
-            }
+            if (renderer.on_key_event) |cb| cb(@intCast(param1), event_type == c.FLTK_EVT_KEY_DOWN);
         },
         c.FLTK_EVT_CLOSE => {
             if (renderer.on_close) |cb| cb();
@@ -526,22 +474,23 @@ fn eventCallback(event_type: c_int, param1: c_int, param2: c_int) callconv(.c) v
         },
         c.FLTK_EVT_LDOWN => mouseEvent(constants.WM_LBUTTONDOWN, param1, param2),
         c.FLTK_EVT_LUP => mouseEvent(constants.WM_LBUTTONUP, param1, param2),
+        c.FLTK_EVT_MDOWN => mouseEvent(constants.WM_MBUTTONDOWN, param1, param2),
+        c.FLTK_EVT_MUP => mouseEvent(constants.WM_MBUTTONUP, param1, param2),
         c.FLTK_EVT_RDOWN => mouseEvent(constants.WM_RBUTTONDOWN, param1, param2),
         c.FLTK_EVT_RUP => mouseEvent(constants.WM_RBUTTONUP, param1, param2),
         c.FLTK_EVT_MOVE => mouseEvent(constants.WM_MOUSEMOVE, param1, param2),
         c.FLTK_EVT_WHEEL => {
-            if (renderer.on_wheel_event) |cb| cb(param1, 0, 0);
+            // At the pointer, which the last FLTK_EVT_MOVE reported.
+            renderer.input_mutex.lock();
+            const x, const y = .{ renderer.last_mouse_x, renderer.last_mouse_y };
+            renderer.input_mutex.unlock();
+            if (renderer.on_wheel_event) |cb| cb(param1, x, y);
         },
         c.FLTK_EVT_COLOR_SEL => {
-            // -1 is Cancel (the web color_selected twin routes it to
-            // on_cancel_dialog): bitcasting it delivered white as a
-            // chosen color, so a dismissed chooser silently picked
-            // 0xFFFFFF. Key check, not a cast.
-            if (param1 < 0) {
-                if (renderer.on_cancel_dialog) |cb| cb();
-            } else if (renderer.on_color_selected) |cb| {
-                cb(@as(u32, @intCast(param1)));
-            }
+            if (renderer.on_color_selected) |cb| cb(@intCast(param1));
+        },
+        c.FLTK_EVT_CANCEL => {
+            if (renderer.on_cancel_dialog) |cb| cb();
         },
         c.FLTK_EVT_MENU_CMD => {
             if (renderer.on_command) |cb| cb(@bitCast(param1));
@@ -554,50 +503,33 @@ fn mouseEvent(msg: u32, x: c_int, y: c_int) void {
     if (renderer.on_mouse_event) |cb| cb(msg, x, y);
 }
 
-/// Called on the FLTK thread when the native file chooser closes.
-fn fileCallback(path: [*c]const u8, cancelled: c_int) callconv(.c) void {
-    if (cancelled != 0) {
-        if (renderer.on_cancel_dialog) |cb| cb();
-        return;
-    }
+// The callbacks below run on the FLTK thread. Their receivers copy the strings.
+
+fn fileCallback(path: [*c]const u8) callconv(.c) void {
     if (renderer.on_file_uploaded) |cb| cb(std.mem.span(path));
 }
 
-/// Called on the FLTK thread when the font chooser closes (OK or Cancel).
-fn fontCallback(face: [*c]const u8, size: c_int, bold: c_int, italic: c_int, cancelled: c_int) callconv(.c) void {
-    if (cancelled != 0) {
-        if (renderer.on_cancel_dialog) |cb| cb();
-        return;
-    }
-    // The callback copies synchronously: the comdlg stub stores the face in
-    // its own buffer.
+fn fontCallback(face: [*c]const u8, size: c_int, bold: c_int, italic: c_int) callconv(.c) void {
     if (renderer.on_font_chosen) |cb| cb(std.mem.span(face), size, bold != 0, italic != 0);
 }
 
-/// Called on the FLTK thread when the print dialog closes (Print or Cancel).
-fn printCallback(from_page: c_int, to_page: c_int, copies: c_int, cancelled: c_int) callconv(.c) void {
-    if (cancelled != 0) {
-        if (renderer.on_cancel_dialog) |cb| cb();
-        return;
-    }
+fn printCallback(from_page: c_int, to_page: c_int, copies: c_int) callconv(.c) void {
     if (renderer.on_print_chosen) |cb| cb(from_page, to_page, copies);
 }
 
-/// Called on the FLTK thread when the find/replace dialog acts.
 fn findCallback(action: [*c]const u8, find_text: [*c]const u8, replace_text: [*c]const u8, match_case: c_int, search_down: c_int) callconv(.c) void {
-    // The callback copies synchronously (findWriteBackAndNotify).
     if (renderer.on_find_action) |cb| {
         cb(std.mem.span(action), std.mem.span(find_text), std.mem.span(replace_text), match_case != 0, search_down != 0);
     }
 }
 
-/// Called on the FLTK thread when the page-setup dialog closes (OK or Cancel).
-fn pagesetupCallback(left: c_int, top: c_int, right: c_int, bottom: c_int, paper_w: c_int, paper_h: c_int, orientation: c_int, cancelled: c_int) callconv(.c) void {
-    if (cancelled != 0) {
-        if (renderer.on_cancel_dialog) |cb| cb();
-        return;
-    }
+fn pageSetupCallback(left: c_int, top: c_int, right: c_int, bottom: c_int, paper_w: c_int, paper_h: c_int, orientation: c_int) callconv(.c) void {
     if (renderer.on_page_setup_chosen) |cb| cb(left, top, right, bottom, paper_w, paper_h, orientation);
+}
+
+/// The user changed the edit control.
+fn editTextCallback(text: [*c]const u8) callconv(.c) void {
+    renderer.setEditTextFromUi(std.mem.span(text));
 }
 
 fn fltkEventLoop() void {
@@ -622,7 +554,7 @@ fn fltkEventLoop() void {
 pub fn runMainThreadLoop(done: *const std.atomic.Value(bool)) void {
     if (!build_options.use_fltk) return;
     while (!done.load(.acquire)) {
-        c.fltk_run_check();
+        c.fltk_wait(0);
         drainQueue();
         platform.sleep(1 * std.time.ns_per_ms);
     }
@@ -643,14 +575,15 @@ pub fn init(allocator: std.mem.Allocator) !void {
     // Initialize and show the window on THIS (main) thread. renderer.init runs
     // BEFORE setupFS in main.zig, so the main thread's FS is still real host
     // TLS here — FLTK/fontconfig initialize correctly.
-    c.fltk_init(640, 480, "Zine");
-    c.fltk_set_event_callback(&eventCallback);
-    c.fltk_set_file_callback(&fileCallback);
-    c.fltk_set_font_callback(&fontCallback);
-    c.fltk_set_print_callback(&printCallback);
-    c.fltk_set_find_callback(&findCallback);
-    c.fltk_set_pagesetup_callback(&pagesetupCallback);
-    c.fltk_set_edit_text_callback(&editTextCallback);
+    c.fltk_init(640, 480, "Zine", &.{
+        .event = &eventCallback,
+        .file = &fileCallback,
+        .font = &fontCallback,
+        .print = &printCallback,
+        .find = &findCallback,
+        .page_setup = &pageSetupCallback,
+        .edit_text = &editTextCallback,
+    });
     c.fltk_show_window();
 
     if (comptime platform.is_macos) {
@@ -677,300 +610,14 @@ pub fn init(allocator: std.mem.Allocator) !void {
     log.info("FLTK native GUI backend initialized", .{});
 }
 
-// --- Framebuffer ---
-
-/// Notifies the FLTK thread to redraw the framebuffer.
-pub fn pushFrame() void {
-    enqueue(.{ .set_framebuf = .{
-        .w = renderer.frameWidth(),
-        .h = renderer.frameHeight(),
-    } });
-}
-
-// --- Window Chrome ---
-
-/// Sets the window title.
-pub fn setTitle(title: []const u8) void {
-    enqueueCopy(.set_title, "setTitle", title);
-}
-
-/// Sets the window position and size.
-pub fn setWindowPos(cx: i32, cy: i32, clientW: i32, clientH: i32) void {
-    _ = cx;
-    _ = cy;
-    enqueue(.{ .resize_window = .{ .x = 0, .y = 0, .w = clientW, .h = clientH } });
-}
-
-/// Sets the internal rendering resolution.
-pub fn setResolution(w: u32, h: u32) void {
-    enqueue(.{ .set_resolution = .{ .w = w, .h = h } });
-}
-
-/// Updates the window icon from a base64-encoded string.
-pub fn setIcon(json: []const u8) void {
-    enqueueCopy(.set_icon, "setIcon", json);
-}
-
-// --- Menu ---
-
-/// Configures the window menu using a JSON definition.
-pub fn setMenu(json: []const u8) void {
-    enqueueCopy(.set_menu, "setMenu", json);
-}
-
-/// Enables or disables a menu item by ID.
-pub fn enableMenuItem(id: u32, enabled: bool) void {
-    enqueue(.{ .enable_menu_item = .{ .id = id, .enabled = enabled } });
-}
-
-/// Checks or unchecks a menu item by ID.
-pub fn checkMenuItem(id: u32, checked: bool) void {
-    enqueue(.{ .check_menu_item = .{ .id = id, .checked = checked } });
-}
-
-// --- Edit Control ---
-
-/// Shows or hides the native edit control.
-pub fn showEditControl(multiline: bool) void {
-    if (build_options.use_fltk) enqueue(.{ .edit_show = .{ .multiline = multiline } });
-}
-
-/// Resizes the native edit control.
-pub fn resizeEditControl(x: i32, y: i32, w: i32, h: i32) void {
-    if (build_options.use_fltk) enqueue(.{ .edit_resize = .{ .x = x, .y = y, .w = w, .h = h } });
-}
-
-/// Sets the font for the native edit control.
-pub fn setEditFont(_: usize, face: []const u8, pt_size: i32, bold: bool, italic: bool) void {
-    if (!build_options.use_fltk) return;
-    const owned = g_allocator.dupe(u8, face) catch return;
-    enqueue(.{ .edit_set_font = .{ .face = owned, .size = pt_size, .bold = bold, .italic = italic } });
-}
-
-/// Sets the text selection in the native edit control.
-pub fn setEditSelection(start: i32, end: i32) void {
-    if (build_options.use_fltk) enqueue(.{ .edit_set_sel = .{ .start = start, .end = end } });
-}
-
-/// Replaces the current selection in the native edit control.
-pub fn replaceEditSelection(text: []const u8) void {
-    if (!build_options.use_fltk) return;
-    const owned = g_allocator.dupe(u8, text) catch return;
-    enqueue(.{ .edit_replace_sel = owned });
-}
-
-/// Undoes the last operation in the native edit control.
-pub fn editUndo() void {
-    if (build_options.use_fltk) enqueue(.edit_undo);
-}
-
-/// Scrolls the native edit control to the caret position.
-pub fn editScrollCaret() void {
-    if (build_options.use_fltk) enqueue(.edit_scroll_caret);
-}
-
-/// Sets the complete text content of the native edit control.
-pub fn setEditText(text: []const u8) void {
-    if (!build_options.use_fltk) return;
-    const owned = g_allocator.dupe(u8, text) catch return;
-    enqueue(.{ .edit_set_text = owned });
-}
-
-/// Called on the FLTK thread when the user types in the edit control; syncs
-/// the text back into the renderer's shared buffer (the bridge suppresses
-/// this for guest-driven updates).
-fn editTextCallback(text: [*c]const u8) callconv(.c) void {
-    if (text == null) return;
-    renderer.setEditTextFromSlice(std.mem.span(text));
-}
-
-// --- Status Bar ---
-
-/// Sets the number of parts in the status bar.
-pub fn setStatusBarParts(count: usize) void {
-    if (build_options.use_fltk) enqueue(.{ .statusbar_set_parts = count });
-}
-
-/// Sets the text for a specific part of the status bar.
-pub fn setStatusBarText(part: usize, text: []const u8) void {
-    if (!build_options.use_fltk) return;
-    const owned = g_allocator.dupe(u8, text) catch return;
-    enqueue(.{ .statusbar_set_text = .{ .part = part, .text = owned } });
-}
-
-// --- Clipboard ---
-
-/// Copies text to the system clipboard.
-pub fn setClipboard(text: []const u8) void {
-    enqueueCopy(.set_clipboard, "setClipboard", text);
-}
-
-// --- Context Menu ---
-/// Displays a context menu at the specified coordinates.
-pub fn showContextMenu(x: i32, y: i32, items_json: []const u8) void {
-    const owned = g_allocator.dupe(u8, items_json) catch |e| {
-        log.err("fltk: showContextMenu copy failed: {}", .{e});
-        // Dismissed: the guest waits for an answer nobody else will give.
-        renderer.chooseContextMenu(0);
-        return;
-    };
-    enqueue(.{ .show_context_menu = .{ .x = x, .y = y, .json = owned } });
-}
-
-// --- Dialogs ---
-
-/// Displays a standard message box.
-pub fn showMessageBox(title: []const u8, text: []const u8) void {
-    const owned_title = g_allocator.dupe(u8, title) catch |e| {
-        log.err("fltk: showMessageBox title copy failed: {}", .{e});
-        return;
-    };
-    const owned_text = g_allocator.dupe(u8, text) catch {
-        g_allocator.free(owned_title);
-        return;
-    };
-    enqueue(.{ .show_message_box = .{ .title = owned_title, .text = owned_text } });
-}
-
-/// Shows an interactive message box and returns the chosen Win32 id.
-/// The choice runs on the FLTK thread via the blocking `fl_choice` in the
-/// bridge, so the guest thread waits here on the shared atomic pair the
-/// web path uses; the bridge result lands in the same slots.
-pub fn showMessageBoxTyped(title: []const u8, text: []const u8, u_type: u32) i32 {
-    const owned_title = g_allocator.dupe(u8, title) catch return renderer.messageBoxDefault(u_type);
-    const owned_text = g_allocator.dupe(u8, text) catch {
-        g_allocator.free(owned_title);
-        return renderer.messageBoxDefault(u_type);
-    };
-    renderer.message_box_chosen.store(false, .release);
-    enqueue(.{ .show_message_box_typed = .{ .title = owned_title, .text = owned_text, .u_type = u_type } });
-    while (!renderer.message_box_chosen.load(.acquire)) {
-        runtime.pauseOrAdvance(10 * std.time.ns_per_ms);
-    }
-    return renderer.message_box_result.load(.acquire);
-}
-
-/// Shows a modal dialog with the given JSON definition.
-pub fn showDialog(json: []const u8) void {
-    enqueueCopy(.show_dialog, "showDialog", json);
-}
-
-/// Displays a collection of controls in the main window.
-pub fn showControls(json: []const u8) void {
-    enqueueCopy(.show_controls, "showControls", json);
-}
-
-/// Adds a control (button/label/status bar/progress bar) to the window.
-pub fn addControl(class: []const u8, hwnd_id: usize, x: i32, y: i32, w: i32, h: i32, style: u32, text: []const u8) void {
-    const owned_class = g_allocator.dupe(u8, class) catch return;
-    const owned_text = g_allocator.dupe(u8, text) catch {
-        g_allocator.free(owned_class);
-        return;
-    };
-    enqueue(.{ .add_control = .{
-        .class = owned_class,
-        .id = hwnd_id,
-        .x = x,
-        .y = y,
-        .w = w,
-        .h = h,
-        .style = style,
-        .text = owned_text,
-    } });
-}
-
-/// Updates the text of a specific control.
-pub fn updateControlText(id: i32, text: []const u8) void {
-    const owned = g_allocator.dupe(u8, text) catch return;
-    enqueue(.{ .update_control_text = .{ .id = id, .text = owned } });
-}
-
-/// Updates the value (position) of a control, e.g. progress-bar fill.
-pub fn updateControlValue(id: i32, value: i32) void {
-    enqueue(.{ .update_control_value = .{ .id = id, .value = value } });
-}
-
-/// Updates the checked state of a checkbox/radio button control.
-pub fn updateControlChecked(id: i32, checked: bool) void {
-    enqueue(.{ .update_control_checked = .{ .id = id, .checked = checked } });
-}
-
-/// Opens the FLTK color chooser dialog.
-pub fn openColorDialog(initial: u32) void {
-    enqueue(.{ .open_color_dialog = initial });
-}
-
-/// Sets the background color of a control (0x00RRGGBB).
-pub fn setControlColor(id: i32, color: u32) void {
-    enqueue(.{ .set_control_color = .{ .id = id, .color = color } });
-}
-
-/// Sets the item list of a listbox control (newline-joined).
-pub fn setListboxItems(id: i32, items: []const u8) void {
-    const owned = g_allocator.dupe(u8, items) catch return;
-    enqueue(.{ .set_listbox_items = .{ .id = id, .items = owned } });
-}
-
-/// Updates the range (min/max) of a control, e.g. progress-bar bounds.
-pub fn updateControlRange(id: i32, min: i32, max: i32) void {
-    enqueue(.{ .update_control_range = .{ .id = id, .min = min, .max = max } });
-}
-
-/// Opens a standard file selection dialog (FLTK native chooser).
-pub fn openFileDialog(filters: ?[]const u8, is_save: bool) void {
-    const owned = g_allocator.dupe(u8, filters orelse "") catch return;
-    enqueue(.{ .open_file_dialog = .{ .filters = owned, .is_save = is_save } });
-}
-
-/// Opens a standard font selection dialog.
-pub fn openFontDialog(face: []const u8, size: i32, bold: bool, italic: bool) void {
-    const owned = g_allocator.dupe(u8, face) catch return;
-    enqueue(.{ .open_font_dialog = .{ .face = owned, .size = size, .bold = bold, .italic = italic } });
-}
-
-/// Opens a host print dialog (PrintDlg).
-pub fn openPrintDialog(from_page: i32, to_page: i32, min_page: i32, max_page: i32, copies: i32) void {
-    if (build_options.use_fltk) {
-        enqueue(.{ .open_print_dialog = .{ .from_page = from_page, .to_page = to_page, .min_page = min_page, .max_page = max_page, .copies = copies } });
-    }
-}
-
-/// Opens a modeless Find/Replace dialog (FindTextA / ReplaceTextA).
-pub fn openFindDialog(find_text: []const u8, replace_text: []const u8, is_replace: bool) void {
-    if (!build_options.use_fltk) return;
-    const owned_find = g_allocator.dupe(u8, find_text) catch return;
-    const owned_repl = g_allocator.dupe(u8, replace_text) catch {
-        g_allocator.free(owned_find);
-        return;
-    };
-    enqueue(.{ .open_find_dialog = .{ .find_text = owned_find, .replace_text = owned_repl, .is_replace = is_replace } });
-}
-
-/// Opens a host page-setup dialog (PageSetupDlg).
-pub fn openPageSetupDialog(left: i32, top: i32, right: i32, bottom: i32, paper_w: i32, paper_h: i32, orientation: i32, units: []const u8) void {
-    if (!build_options.use_fltk) return;
-    const owned_units = g_allocator.dupe(u8, units) catch return;
-    enqueue(.{ .open_page_setup_dialog = .{ .left = left, .top = top, .right = right, .bottom = bottom, .paper_w = paper_w, .paper_h = paper_h, .orientation = orientation, .units = owned_units } });
-}
-
-/// Closes the active modal dialog.
-pub fn closeDialog() void {
-    enqueue(.close_dialog);
-}
-
-/// Closes the modeless find dialog.
-pub fn closeFindDialog() void {
-    enqueue(.close_find_dialog);
-}
-
 test "a menu state change waits in the queue for the FLTK thread" {
     // Called straight from the guest thread, FLTK would find the guest TEB
     // where its thread-local storage belongs.
     const start = cmd_read.load(.acquire);
     try std.testing.expectEqual(start, cmd_write.load(.acquire));
     defer cmd_write.store(start, .release);
-    enableMenuItem(40001, false);
-    checkMenuItem(40002, true);
+    send(.{ .enable_menu_item = .{ .id = 40001, .enabled = false } });
+    send(.{ .check_menu_item = .{ .id = 40002, .checked = true } });
     try std.testing.expectEqual(start + 2, cmd_write.load(.acquire));
     try std.testing.expectEqual(Command{ .enable_menu_item = .{ .id = 40001, .enabled = false } }, cmd_queue[start]);
     try std.testing.expectEqual(Command{ .check_menu_item = .{ .id = 40002, .checked = true } }, cmd_queue[start + 1]);
@@ -996,4 +643,39 @@ test "menu entries read alike from a menu resource and from TrackPopupMenu" {
     try std.testing.expect(copy.id == 9 and copy.disabled and !copy.checked and !copy.isSeparator());
     try std.testing.expect(MenuEntry.from(items[4]).isSeparator());
     try std.testing.expect(MenuEntry.from(items[5]).isSeparator());
+}
+
+test "the queue owns its strings and answers for a box it cannot show" {
+    const saved = g_allocator;
+    defer g_allocator = saved;
+    g_allocator = std.testing.allocator;
+    const start = cmd_read.load(.acquire);
+
+    // Longer than any buffer the text used to be cut to.
+    const text: [5000]u8 = @splat('x');
+    send(.{ .update_control_text = .{ .id = 1, .text = &text } });
+    const queued = cString(cmd_queue[start].update_control_text.text);
+    try std.testing.expect(queued.ptr != &text);
+    try std.testing.expectEqualStrings(&text, queued);
+
+    while (enqueue(.close_dialog)) {}
+    renderer.message_box_chosen.store(false, .release);
+    defer renderer.message_box_chosen.store(false, .release);
+    send(.{ .show_message_box = .{ .title = "t", .text = "q", .u_type = 4 | 0x100 } });
+    try std.testing.expect(renderer.message_box_chosen.load(.acquire));
+    try std.testing.expectEqual(@as(i32, 7), renderer.message_box_result.load(.acquire)); // IDNO
+
+    drainQueue();
+    try std.testing.expectEqual(cmd_write.load(.acquire), cmd_read.load(.acquire));
+}
+
+test "file filters match the patterns their descriptions name" {
+    const saved = g_allocator;
+    defer g_allocator = saved;
+    g_allocator = std.testing.allocator;
+    const filters = try fileFilters(std.testing.allocator,
+        \\["Text (*.txt; *.log)","All Files (*.*)","Saves\\A","Odd (2)"]
+    );
+    defer std.testing.allocator.free(filters);
+    try std.testing.expectEqualStrings("Text\t{*.txt,*.log}\nAll Files\t{*}\nSaves\\\\A\t{*}\nOdd (2)\t{*}\n", filters);
 }

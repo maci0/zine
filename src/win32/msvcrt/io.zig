@@ -97,6 +97,11 @@ pub const StreamSource = struct {
 
     /// The next byte, now read.
     fn next(self: *StreamSource) ?u8 {
+        const buffered = self.buffer.data[self.buffer.pos..self.buffer.len];
+        if (buffered.len > 0 and buffered[0] != '\r') {
+            self.buffer.pos += 1;
+            return buffered[0];
+        }
         const c = self.at(0) orelse return null;
         self.buffer.pos += 1;
         return c;

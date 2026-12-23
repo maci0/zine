@@ -3,53 +3,6 @@ const trace = @import("../../trace.zig");
 const text_utils = @import("../../text_utils.zig");
 const w32cc = @import("../../calling_convention.zig");
 
-/// Implementation status: Stub
-pub fn stub_ShellExecuteA(hwnd: usize, lpOperation: usize, lpFile: usize, lpParameters: usize, lpDirectory: usize, nShowCmd: i32) callconv(w32cc.WINAPI) usize {
-    _ = hwnd;
-    _ = lpOperation;
-    _ = lpParameters;
-    _ = lpDirectory;
-    _ = nShowCmd;
-    if (trace.enable_tracing) {
-        const file = if (lpFile != 0) trace.c_span(lpFile) else "(null)";
-        trace.print("SHELL32: ShellExecuteA('{s}')\n", .{file});
-    }
-    return 33; // > 32 means success
-}
-
-/// Implementation status: Stub
-pub fn stub_DragFinish(hDrop: usize) callconv(w32cc.WINAPI) void {
-    _ = hDrop;
-    if (trace.enable_tracing) trace.print("SHELL32: DragFinish\n", .{});
-}
-
-/// Implementation status: Stub
-pub fn stub_DragAcceptFiles(hWnd: usize, fAccept: i32) callconv(w32cc.WINAPI) void {
-    _ = hWnd;
-    _ = fAccept;
-    if (trace.enable_tracing) trace.print("SHELL32: DragAcceptFiles\n", .{});
-}
-
-/// Implementation status: Stub
-pub fn stub_DragQueryFileA(hDrop: usize, iFile: u32, lpszFile: usize, cch: u32) callconv(w32cc.WINAPI) u32 {
-    _ = hDrop;
-    _ = iFile;
-    _ = lpszFile;
-    _ = cch;
-    if (trace.enable_tracing) trace.print("SHELL32: DragQueryFileA\n", .{});
-    return 0;
-}
-
-/// Implementation status: Stub
-pub fn stub_DragQueryFileW(hDrop: usize, iFile: u32, lpszFile: usize, cch: u32) callconv(w32cc.WINAPI) u32 {
-    _ = hDrop;
-    _ = iFile;
-    _ = lpszFile;
-    _ = cch;
-    if (trace.enable_tracing) trace.print("SHELL32: DragQueryFileW\n", .{});
-    return 0;
-}
-
 const ShFileInfoA = extern struct {
     hIcon: u32 = 0,
     iIcon: i32 = 0,
@@ -140,34 +93,6 @@ pub fn stub_SHGetPathFromIDListA(pidl: usize, pszPath: usize) callconv(w32cc.WIN
     // Unknown PIDL format — return empty
     @as(*u8, @ptrFromInt(trace.addr(pszPath))).* = 0;
     return 0;
-}
-
-/// Implementation status: Stub
-pub fn stub_SHBrowseForFolderA(lpbi: usize) callconv(w32cc.WINAPI) usize {
-    _ = lpbi;
-    if (trace.enable_tracing) trace.print("SHELL32: SHBrowseForFolderA\n", .{});
-    return 0; // cancelled
-}
-
-/// Implementation status: Stub
-pub fn stub_ExtractIconA(hInst: usize, pszExeFileName: usize, nIconIndex: u32) callconv(w32cc.WINAPI) usize {
-    _ = hInst;
-    if (trace.enable_tracing) {
-        const name = if (pszExeFileName != 0) trace.c_span(pszExeFileName) else "(null)";
-        trace.print("SHELL32: ExtractIconA('{s}', index={d})\n", .{ name, nIconIndex });
-    }
-    // Return a dummy non-zero HICON handle to indicate success.
-    // Win32 contract: returns NULL on failure, 1 if file has no icons,
-    // or a valid HICON on success.
-    return 0x0000BEEF; // Dummy icon handle
-}
-
-/// Implementation status: No-op fallback
-pub fn stub_Shell_NotifyIconA(dwMessage: u32, lpData: usize) callconv(w32cc.WINAPI) i32 {
-    _ = dwMessage;
-    _ = lpData;
-    if (trace.enable_tracing) trace.print("SHELL32: Shell_NotifyIconA\n", .{});
-    return 1;
 }
 
 /// Implementation status: Partially implemented

@@ -8,15 +8,11 @@ const seh = @import("../kernel32/error.zig");
 
 // --- setjmp / longjmp / EH_prolog ---
 
-/// Address of an export that native x86 code alone can call. Other dispatchers
-/// serve it by name (RegisterHelper in x86/thunks.zig) and never get here.
-pub fn servedByName() callconv(.c) void {}
-
 /// Saves the current execution context for later use by longjmp.
 /// Implementation status: Fully implemented
-pub const setjmp3 = if (platform.is_x86) &stub_setjmp3_x86 else &servedByName;
+pub const setjmp3 = if (platform.is_x86) &setjmp3_x86 else &runByDispatcher;
 
-fn stub_setjmp3_x86() callconv(.naked) i32 {
+fn setjmp3_x86() callconv(.naked) i32 {
     asm volatile (
         \\mov 4(%esp), %eax   # env
         \\mov %ebp, 0(%eax)
@@ -33,7 +29,7 @@ fn stub_setjmp3_x86() callconv(.naked) i32 {
 
 /// Standard MSVC exception handling prolog.
 /// Implementation status: Fully implemented
-pub const stub_EH_prolog = if (platform.is_x86) &EH_prolog_x86 else &servedByName;
+pub const EH_prolog = if (platform.is_x86) &EH_prolog_x86 else &runByDispatcher;
 
 fn EH_prolog_x86() callconv(.naked) void {
     asm volatile (
@@ -51,9 +47,9 @@ fn EH_prolog_x86() callconv(.naked) void {
 
 /// Restores the execution context saved by a previous call to setjmp.
 /// Implementation status: Fully implemented
-pub const longjmp = if (platform.is_x86) &stub_longjmp_x86 else &servedByName;
+pub const longjmp = if (platform.is_x86) &longjmp_x86 else &runByDispatcher;
 
-fn stub_longjmp_x86() callconv(.naked) void {
+fn longjmp_x86() callconv(.naked) void {
     asm volatile (
         \\mov 4(%esp), %edx   # env
         \\mov 8(%esp), %eax   # value
@@ -69,6 +65,12 @@ fn stub_longjmp_x86() callconv(.naked) void {
         \\add $4, %esp        # pop return address of setjmp
         \\jmp *20(%edx)       # jump back to setjmp caller
     );
+}
+
+/// Where guest code does not run natively, the dispatchers carry these out on
+/// its CPU state (`RegisterHelper` in src/x86/thunks.zig) and never call here.
+fn runByDispatcher() callconv(.c) void {
+    unreachable;
 }
 
 /// MSVC's handler for frames with __try blocks. Runs the filters of the blocks

@@ -123,7 +123,7 @@ pub fn register(environment: *env.Environment) !void {
 
     // Raw: outside native x86 the dispatchers serve these and _ftol by name
     // (RegisterHelper in x86/thunks.zig), since no host call can.
-    try environment.addBuiltinExport(m, "_EH_prolog", @intFromPtr(except.stub_EH_prolog));
+    try environment.addBuiltinExport(m, "_EH_prolog", @intFromPtr(except.EH_prolog));
     try environment.addBuiltinExport(m, "_setjmp3", @intFromPtr(except.setjmp3));
     try environment.addBuiltinExport(m, "longjmp", @intFromPtr(except.longjmp));
     try environment.addBuiltinExport(m, "_ftol", @intFromPtr(math.ftol));

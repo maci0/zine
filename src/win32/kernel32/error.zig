@@ -39,32 +39,13 @@ pub fn writeGuestU32(va: u32, value: u32) void {
     @as(*align(1) u32, @ptrFromInt(va)).* = value;
 }
 
-/// TEB of the guest thread running on this host thread, 0 for the main one.
-threadlocal var thread_teb: usize = 0;
-
-/// Gives a starting guest thread its own SEH chain and dispatch state. On
-/// x86_64 thread-locals live below the TEB, which the next thread reuses with
-/// whatever the last one left there.
-pub fn startThreadExceptions(teb_addr: usize) void {
-    thread_teb = teb_addr;
-    seh_state.raise_exception_depth = 0;
-    seh_state.handler_faulted = false;
-    seh_state.saved_hw_context = null;
-}
-
-fn currentTebAddr() usize {
-    return if (thread_teb != 0) thread_teb else teb_layout.tebBaseAddr();
-}
-
 /// Head of the calling thread's SEH chain (FS:[0]), read from the TEB itself:
 /// interpreted code reaches it without going through the FS register.
 fn exceptionList() u32 {
-    const teb = currentTebAddr();
+    const teb = teb_layout.currentTebAddr();
     return if (teb != 0) readGuestU32(@truncate(teb)) else 0xFFFFFFFF;
 }
 
-/// Raises an exception in the calling thread.
-/// Implementation status: Partially implemented
 /// When true, suppress ACCESS_VIOLATION exceptions during form initialization.
 /// This prevents Delphi's exception dialog loop from aborting CreateForm.
 /// Atomic: written by the window-creating guest thread, cleared by the
@@ -110,6 +91,9 @@ fn traceThrow(args: u32) void {
     }
 }
 
+/// Raises an exception in the calling thread.
+/// Implementation status: Partially implemented (what no handler takes is
+/// fatal only for a hardware exception that is no access violation)
 pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArguments: u32, lpArguments: usize) callconv(w32cc.WINAPI) void {
     // During Delphi form creation, suppress access violations caused by
     // uninitialized object pointers. This allows CreateForm to complete
@@ -294,7 +278,7 @@ pub fn RtlUnwind(targetFrame: u32, targetIp: u32, pExceptionRecord: usize, retur
         rec.* = local_rec;
         record = guestAddress(rec);
     }
-    const teb: u32 = @truncate(currentTebAddr());
+    const teb: u32 = @truncate(teb_layout.currentTebAddr());
     var node = exceptionList();
     while (node != 0 and node != 0xFFFFFFFF and node != targetFrame) {
         const handler = readGuestU32(node + 4);
@@ -355,7 +339,7 @@ noinline fn callHandler(handler: u32, record: u32, frame: u32, context: u32) ?u3
     }
     if (comptime platform.is_x86_64) {
         // The handler runs on a stack outside the TEB's bounds.
-        const tib = &@as(*teb_layout.TEB, @ptrFromInt(currentTebAddr())).NtTib;
+        const tib = &@as(*teb_layout.TEB, @ptrFromInt(teb_layout.currentTebAddr())).NtTib;
         const limit, const base = .{ tib.StackLimit, tib.StackBase };
         tib.StackLimit = 0;
         tib.StackBase = 0xFFFFFFFF;
@@ -418,7 +402,7 @@ fn interpret(target: u32, ebp: u32, ecx: u32, args: []const u32) ?u32 {
     }
     var cpu = @import("../../x86/cpu.zig").Cpu{};
     cpu.memory = (x86_memory.guest_memory orelse return 0).*;
-    cpu.fs_base = @intCast(currentTebAddr());
+    cpu.fs_base = @intCast(teb_layout.currentTebAddr());
     cpu.esp = esp;
     cpu.ebp = ebp;
     cpu.ecx = ecx;
@@ -529,6 +513,20 @@ pub fn SetLastError(dwErrCode: u32) callconv(w32cc.WINAPI) void {
     lastErrorSlot().* = dwErrCode;
 }
 
+/// Fails a call: sets the last error and returns 0, which fits FALSE, a null
+/// handle and a length alike.
+pub fn fail(code: u32) u0 {
+    SetLastError(code);
+    return 0;
+}
+
+/// Fails a call whose failure value is all ones, such as INVALID_HANDLE_VALUE
+/// and INVALID_FILE_SIZE.
+pub fn failOnes(code: u32) u32 {
+    SetLastError(code);
+    return 0xFFFFFFFF;
+}
+
 /// Retrieves the calling thread's last-error code value.
 /// Implementation status: Partially implemented
 pub fn GetLastError() callconv(w32cc.WINAPI) u32 {
@@ -537,32 +535,29 @@ pub fn GetLastError() callconv(w32cc.WINAPI) u32 {
     return lastErrorSlot().*;
 }
 
-/// Top-level exception filter.
-pub var unhandled_exception_filter: usize = 0;
+var unhandled_exception_filter: usize = 0;
 
 /// Enables an application to supersede the top-level exception handler of each thread and process.
-/// Implementation status: Partially implemented
+/// Implementation status: Partially implemented (stores the filter, never calls it)
 pub fn SetUnhandledExceptionFilter(lpTopLevelExceptionFilter: usize) callconv(w32cc.WINAPI) usize {
     const prev = unhandled_exception_filter;
     unhandled_exception_filter = lpTopLevelExceptionFilter;
     return prev;
 }
 
-/// Controls whether the system will handle the specified types of serious errors or whether the process will handle them.
-/// Implementation status: Stub
-pub fn stub_SetErrorMode(uMode: u32) callconv(w32cc.WINAPI) u32 {
-    _ = uMode;
-    return 0; // Return old mode
+var error_mode: std.atomic.Value(u32) = .init(0);
+
+/// Sets the error mode of the process and returns the previous one.
+/// Implementation status: Partially implemented (there are no system error boxes)
+pub fn SetErrorMode(uMode: u32) callconv(w32cc.WINAPI) u32 {
+    return error_mode.swap(uMode, .monotonic);
 }
 
-/// Displays a message box and terminates the application.
-/// Implementation status: Partially implemented
+/// Displays a message and terminates the application.
+/// Implementation status: Partially implemented (logs the message)
 pub fn FatalAppExitA(uAction: u32, lpMessageText: usize) callconv(w32cc.WINAPI) void {
     _ = uAction;
-    if (lpMessageText != 0) {
-        const msg = trace.c_span(lpMessageText);
-        trace.print("KERNEL32: FatalAppExitA: {s}\n", .{msg});
-    }
+    log.fatal("FatalAppExit: {s}", .{trace.c_span(lpMessageText)});
     platform.exitProcess(1);
 }
 
@@ -669,4 +664,11 @@ test "RaiseException returns when a handler continues the execution" {
     // What a debugger is told a thread's name with. Unhandled it is fatal.
     RaiseException(0x406D1388, 0, 0, 0);
     try std.testing.expectEqual(0, seh_state.raise_exception_depth);
+}
+
+test "SetErrorMode returns the previous mode" {
+    const saved = SetErrorMode(1);
+    defer _ = SetErrorMode(saved);
+    try std.testing.expectEqual(1, SetErrorMode(0x8000));
+    try std.testing.expectEqual(0x8000, SetErrorMode(0));
 }

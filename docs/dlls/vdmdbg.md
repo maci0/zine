@@ -11,5 +11,5 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|
-| `VDMTerminateTaskWOW` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args2`) |
-| `VDMEnumTaskWOWEx` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args3`) |
+| `VDMTerminateTaskWOW` | stdcall | Stub | `src/win32/vdmdbg.zig:8` (`stub_args(2)`) |
+| `VDMEnumTaskWOWEx` | stdcall | Stub | `src/win32/vdmdbg.zig:9` (`stub_args(3)`) |

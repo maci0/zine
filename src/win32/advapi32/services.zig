@@ -1,8 +1,10 @@
-//! ADVAPI32 user management, service control, and generic stub helpers.
+//! ADVAPI32 user management and service control.
 
 const std = @import("std");
 const trace = @import("../../trace.zig");
 const w32cc = @import("../../calling_convention.zig");
+const runtime = @import("../../runtime.zig");
+const kernel32_error = @import("../kernel32/error.zig");
 
 // User management
 
@@ -27,7 +29,10 @@ fn copyUserName(comptime C: type, buffer: ?[*]C, size: ?*u32) i32 {
     const capacity = cb.*;
     cb.* = name.len;
     const buf = buffer orelse return 0;
-    if (capacity < name.len) return 0;
+    if (capacity < name.len) {
+        kernel32_error.SetLastError(122); // ERROR_INSUFFICIENT_BUFFER
+        return 0;
+    }
     buf[0..name.len].* = name;
     return 1;
 }
@@ -54,17 +59,11 @@ pub fn CryptAcquireContextA(phProv: usize, pszContainer: usize, pszProvider: usi
     _ = .{ pszContainer, pszProvider, dwProvType, dwFlags };
     if (trace.enable_tracing) trace.print("ADVAPI32: CryptAcquireContextA\n", .{});
     if (phProv == 0) {
-        @import("../kernel32/error.zig").SetLastError(87); // ERROR_INVALID_PARAMETER
+        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
         return 0;
     }
     trace.writeGuestPtr(phProv, @atomicRmw(u32, &next_crypt_handle, .Add, 1, .monotonic));
     return 1;
-}
-
-/// Wide-char twin of `CryptAcquireContextA`: same emulated provider.
-/// Implementation status: Partially implemented (emulated CSP, no real provider state)
-pub fn CryptAcquireContextW(phProv: usize, pszContainer: usize, pszProvider: usize, dwProvType: u32, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
-    return CryptAcquireContextA(phProv, pszContainer, pszProvider, dwProvType, dwFlags);
 }
 
 /// Fills a buffer with random bytes from the one guest stream
@@ -83,38 +82,16 @@ pub fn CryptGenRandom(hProv: usize, dwLen: u32, pbBuffer: usize) callconv(w32cc.
     _ = hProv;
     if (trace.enable_tracing) trace.print("ADVAPI32: CryptGenRandom(len={d})\n", .{dwLen});
     if (pbBuffer == 0 and dwLen != 0) {
-        @import("../kernel32/error.zig").SetLastError(87); // ERROR_INVALID_PARAMETER
+        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
         return 0;
     }
     if (dwLen == 0) return 1;
     const out = @as([*]u8, @ptrFromInt(trace.addr(pbBuffer)))[0..dwLen];
     if (!runtime.guestRandomBytes(out)) {
         @memset(out, 0);
-        @import("../kernel32/error.zig").SetLastError(31); // ERROR_GEN_FAILURE
+        kernel32_error.SetLastError(31); // ERROR_GEN_FAILURE
         return 0;
     }
-    return 1;
-}
-
-// Generic stubs returning TRUE (see stub_ret_true_1 below).
-
-pub fn stub_ret_true_0() callconv(w32cc.WINAPI) i32 {
-    return 1;
-}
-
-pub fn stub_ret_true_1(_: usize) callconv(w32cc.WINAPI) i32 {
-    return 1;
-}
-
-pub fn stub_ret_true_2(_: usize, _: usize) callconv(w32cc.WINAPI) i32 {
-    return 1;
-}
-
-pub fn stub_ret_true_3(_: usize, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
-    return 1;
-}
-
-pub fn stub_ret_true_4(_: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
@@ -127,8 +104,6 @@ pub var next_sc_handle: usize = 0xFE100001;
 // forever. Close frees the slot; past the cap opens fail (0). The atomic
 // bump stays: two guest threads took the same handle from a plain
 // read-modify-write and aliased each other.
-const runtime = @import("../../runtime.zig");
-const kernel32_error = @import("../kernel32/error.zig");
 const MAX_SC_HANDLES = 64;
 var sc_handles: [MAX_SC_HANDLES]usize = @splat(0);
 var sc_handles_mutex: runtime.Mutex = .{};
@@ -183,56 +158,29 @@ pub fn CreateServiceA(hSCManager: usize, lpServiceName: usize, lpDisplayName: us
     return allocScHandle();
 }
 
-/// Starts a service.
-pub fn StartServiceA(hService: usize, dwNumServiceArgs: u32, lpServiceArgVectors: usize) callconv(w32cc.WINAPI) i32 {
-    _ = .{ hService, dwNumServiceArgs, lpServiceArgVectors };
-    if (trace.enable_tracing) trace.print("ADVAPI32: StartServiceA -> TRUE\n", .{});
-    return 1; // TRUE
-}
-
 /// Sends a control code to a service.
 pub fn ControlService(hService: usize, dwControl: u32, lpServiceStatus: usize) callconv(w32cc.WINAPI) i32 {
     _ = hService;
     if (trace.enable_tracing) trace.print("ADVAPI32: ControlService(control={d})\n", .{dwControl});
-    if (lpServiceStatus != 0) {
-        const status = @as([*]align(1) u32, @ptrFromInt(trace.addr(lpServiceStatus)));
-        status[0] = 0x10; // SERVICE_WIN32_OWN_PROCESS
-        // INTERROGATE (4) → RUNNING, STOP (1) → STOP_PENDING
-        status[1] = if (dwControl == 1) @as(u32, 3) else @as(u32, 4);
-        status[2] = 0x05; // SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_PAUSE_CONTINUE
-        @memset(status[3..7], 0);
-    }
+    // INTERROGATE (4) → RUNNING, STOP (1) → STOP_PENDING. It accepts
+    // SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN.
+    return writeServiceStatus(lpServiceStatus, if (dwControl == 1) 3 else 4, 0x05);
+}
+
+/// Fills a SERVICE_STATUS, with exit codes, checkpoint and wait hint 0.
+fn writeServiceStatus(status_ptr: usize, state: u32, controls: u32) i32 {
+    const own_process = 0x10; // SERVICE_WIN32_OWN_PROCESS
+    if (status_ptr != 0) @as(*align(1) [7]u32, @ptrFromInt(trace.addr(status_ptr))).* = .{ own_process, state, controls, 0, 0, 0, 0 };
     return 1; // TRUE
 }
 
 /// Retrieves the current status of the specified service.
 pub fn QueryServiceStatus(hService: usize, lpServiceStatus: usize) callconv(w32cc.WINAPI) i32 {
     _ = hService;
-    if (lpServiceStatus != 0) {
-        const status = @as([*]align(1) u32, @ptrFromInt(trace.addr(lpServiceStatus)));
-        status[0] = 0x10; // SERVICE_WIN32_OWN_PROCESS
-        status[1] = 1; // SERVICE_STOPPED
-        // Controls accepted, exit codes, checkpoint and wait hint
-        @memset(status[2..7], 0);
-    }
-    return 1; // TRUE
+    return writeServiceStatus(lpServiceStatus, 1, 0); // SERVICE_STOPPED
 }
 
 // Tests
-
-test "stub_ret_true_2 always returns TRUE" {
-    try std.testing.expectEqual(@as(i32, 1), stub_ret_true_2(0x1234, 1));
-    try std.testing.expectEqual(@as(i32, 1), stub_ret_true_2(0, 0));
-    // The 1/3/4-arity siblings share the same registration surface: a
-    // copy-paste slip returning 0 in one of them would only surface as a
-    // guest seeing FALSE from an unrelated API.
-    try std.testing.expectEqual(@as(i32, 1), stub_ret_true_1(0x1234));
-    try std.testing.expectEqual(@as(i32, 1), stub_ret_true_1(0));
-    try std.testing.expectEqual(@as(i32, 1), stub_ret_true_3(0x1234, 1, 2));
-    try std.testing.expectEqual(@as(i32, 1), stub_ret_true_3(0, 0, 0));
-    try std.testing.expectEqual(@as(i32, 1), stub_ret_true_4(0x1234, 1, 2, 3));
-    try std.testing.expectEqual(@as(i32, 1), stub_ret_true_4(0, 0, 0, 0));
-}
 
 test "GetUserNameA writes the name and required size, and refuses a short buffer" {
     var buf: [8]u8 = @splat(0xFF);
@@ -246,7 +194,9 @@ test "GetUserNameA writes the name and required size, and refuses a short buffer
     // size reported, not truncate into a lying success.
     var short: [4]u8 = @splat(0xFF);
     var short_size: u32 = @intCast(short.len);
+    kernel32_error.SetLastError(0);
     try std.testing.expectEqual(@as(i32, 0), GetUserNameA(&short, &short_size));
+    try std.testing.expectEqual(122, kernel32_error.GetLastError()); // ERROR_INSUFFICIENT_BUFFER
     try std.testing.expectEqual(@as(u32, 5), short_size);
     try std.testing.expectEqualSlices(u8, &.{ 0xFF, 0xFF, 0xFF, 0xFF }, &short);
     try std.testing.expectEqual(@as(i32, 0), GetUserNameA(&buf, null));

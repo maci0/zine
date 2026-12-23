@@ -108,15 +108,7 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
     // No-op on WASM (interpreter uses cpu.fs_base directly)
 }
 
-pub fn saveHostFsBase() void {}
-
-pub fn useHostFs() u16 {
-    return 0;
-}
-
-pub fn restoreFs(sel: u16) void {
-    _ = sel;
-}
+pub fn releaseFs() void {}
 
 pub fn installSegfaultHandler() void {}
 

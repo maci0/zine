@@ -71,26 +71,21 @@ fn parseResourceDirForIcon(allocator: std.mem.Allocator, data: []const u8, rsrc_
     // Skip named entries, then look for RT_GROUP_ICON (14) and RT_ICON (3)
     entry_offset += @as(u32, num_named) * 8;
 
-    var group_icon_offset: u32 = 0;
-    var icon_dir_offset: u32 = 0;
+    var group_dir: ?u32 = null;
+    var icon_dir: ?u32 = null;
 
     for (0..num_id) |_| {
         if (entry_offset + 8 > data.len) break;
         const id = std.mem.readInt(u32, data[entry_offset..][0..4], .little);
         const offset_or_dir = std.mem.readInt(u32, data[entry_offset + 4 ..][0..4], .little);
 
-        if (id == 14) { // RT_GROUP_ICON
-            group_icon_offset = std.math.add(u32, rsrc_offset, offset_or_dir & 0x7FFFFFFF) catch return null;
-        } else if (id == 3) { // RT_ICON
-            icon_dir_offset = std.math.add(u32, rsrc_offset, offset_or_dir & 0x7FFFFFFF) catch return null;
-        }
+        if (id == 14) group_dir = offset_or_dir; // RT_GROUP_ICON
+        if (id == 3) icon_dir = offset_or_dir; // RT_ICON
         entry_offset += 8;
     }
 
-    if (group_icon_offset == 0) return null;
-
     // Navigate: type dir → first name/id → first language → data entry
-    const group_data = getFirstResourceData(data, group_icon_offset, rsrc_offset, rsrc_rva) orelse return null;
+    const group_data = firstResourceData(data, (group_dir orelse return null) | subdirectory, rsrc_offset, rsrc_rva) orelse return null;
 
     if (group_data.len < 20) return null;
     const id_type = std.mem.readInt(u16, group_data[2..4], .little);
@@ -98,8 +93,7 @@ fn parseResourceDirForIcon(allocator: std.mem.Allocator, data: []const u8, rsrc_
 
     const nId = std.mem.readInt(u16, group_data[18..20], .little);
 
-    if (icon_dir_offset == 0) return null;
-    const icon_data = getResourceDataById(data, icon_dir_offset, rsrc_offset, rsrc_rva, nId) orelse return null;
+    const icon_data = getResourceDataById(data, icon_dir orelse return null, rsrc_offset, rsrc_rva, nId) orelse return null;
 
     // Refuse before any re-encode allocation: a desktop `.exe` is outside
     // the build, and its RT_ICON size is a file field. The re-encoded
@@ -135,37 +129,31 @@ fn resourceDataAt(data: []const u8, data_entry: u32, rsrc_base: u32, rsrc_rva: u
     return data[off..][0..data_size];
 }
 
-/// Navigate a resource directory (type → first ID → first language) to get data.
-/// A resource directory nests three levels (type, name, language); a
-/// sub_offset that points back at an ancestor directory would otherwise
-/// recurse without consuming input, so the walk is a loop bounded by a
-/// depth that exceeds any well-formed nesting.
-fn getFirstResourceData(data: []const u8, dir_offset: u32, rsrc_base: u32, rsrc_rva: u32) ?[]const u8 {
-    var offset = dir_offset;
-    var depth: usize = 0;
-    while (depth < 4) : (depth += 1) {
-        if (@as(u64, offset) + 16 > data.len) return null;
-        const num_named = std.mem.readInt(u16, data[offset + 12 ..][0..2], .little);
-        const num_id = std.mem.readInt(u16, data[offset + 14 ..][0..2], .little);
-        const total = @as(u32, num_named) + @as(u32, num_id);
-        if (total == 0) return null;
+/// Set in a directory entry's offset when it names another directory, not data.
+const subdirectory: u32 = 0x80000000;
 
-        const first_entry = offset + 16;
-        if (@as(u64, first_entry) + 8 > data.len) return null;
-        const sub_offset = std.mem.readInt(u32, data[first_entry + 4 ..][0..4], .little);
-
-        if ((sub_offset & 0x80000000) != 0) {
-            offset = std.math.add(u32, rsrc_base, sub_offset & 0x7FFFFFFF) catch return null;
-        } else {
-            const entry = std.math.add(u32, rsrc_base, sub_offset) catch return null;
-            return resourceDataAt(data, entry, rsrc_base, rsrc_rva);
-        }
+/// The data a directory entry's offset leads to, by way of the first entry of
+/// each directory. A resource directory nests three levels (type, name,
+/// language); an offset that points back at an ancestor directory would
+/// otherwise recurse without consuming input, so the walk is a loop bounded by
+/// a depth that exceeds any well-formed nesting.
+fn firstResourceData(data: []const u8, entry_offset: u32, rsrc_base: u32, rsrc_rva: u32) ?[]const u8 {
+    var next = entry_offset;
+    for (0..5) |_| {
+        const at = std.math.add(u32, rsrc_base, next & ~subdirectory) catch return null;
+        if (next & subdirectory == 0) return resourceDataAt(data, at, rsrc_base, rsrc_rva);
+        if (@as(u64, at) + 24 > data.len) return null;
+        // No named entry and none with an id.
+        if (std.mem.readInt(u32, data[at + 12 ..][0..4], .little) == 0) return null;
+        next = std.mem.readInt(u32, data[at + 20 ..][0..4], .little);
     }
     return null;
 }
 
-/// Find a specific resource ID in a resource directory and return its data
-fn getResourceDataById(data: []const u8, dir_offset: u32, rsrc_base: u32, rsrc_rva: u32, target_id: u16) ?[]const u8 {
+/// Find a specific resource ID in the resource directory an entry's offset names
+/// and return its data
+fn getResourceDataById(data: []const u8, dir_entry: u32, rsrc_base: u32, rsrc_rva: u32, target_id: u16) ?[]const u8 {
+    const dir_offset = std.math.add(u32, rsrc_base, dir_entry & ~subdirectory) catch return null;
     if (@as(u64, dir_offset) + 16 > data.len) return null;
     const num_named = std.mem.readInt(u16, data[dir_offset + 12 ..][0..2], .little);
     const num_id = std.mem.readInt(u16, data[dir_offset + 14 ..][0..2], .little);
@@ -173,17 +161,8 @@ fn getResourceDataById(data: []const u8, dir_offset: u32, rsrc_base: u32, rsrc_r
     var entry = dir_offset + 16 + @as(u32, num_named) * 8;
     for (0..num_id) |_| {
         if (@as(u64, entry) + 8 > data.len) break;
-        const id = std.mem.readInt(u32, data[entry..][0..4], .little);
-        const sub_offset = std.mem.readInt(u32, data[entry + 4 ..][0..4], .little);
-
-        if (id == target_id) {
-            if ((sub_offset & 0x80000000) != 0) {
-                const sub_dir = std.math.add(u32, rsrc_base, sub_offset & 0x7FFFFFFF) catch return null;
-                return getFirstResourceData(data, sub_dir, rsrc_base, rsrc_rva);
-            } else {
-                const at = std.math.add(u32, rsrc_base, sub_offset) catch return null;
-                return resourceDataAt(data, at, rsrc_base, rsrc_rva);
-            }
+        if (std.mem.readInt(u32, data[entry..][0..4], .little) == target_id) {
+            return firstResourceData(data, std.mem.readInt(u32, data[entry + 4 ..][0..4], .little), rsrc_base, rsrc_rva);
         }
         entry += 8;
     }

@@ -44,40 +44,24 @@ pub const MAX_JIT_BLOCK_BYTES: usize = 256;
 /// not merely "something was compiled for this EIP once".
 pub const BlockIndex = struct {
     allocator: std.mem.Allocator,
-    keys: []u32,
-    vals: []u32,
-    /// Bytes compiled per slot, BLOCK_CACHE_SLOTS * MAX_JIT_BLOCK_BYTES long.
-    code: []u8,
-    /// Compiled length per slot, 0 for an empty slot.
-    code_len: []u16,
+    slots: []Slot,
+
+    const Slot = struct {
+        eip: u32 = EMPTY_KEY,
+        block_id: u32 = 0,
+        /// Bytes the block was compiled from; 0 when they were too many to keep.
+        len: u16 = 0,
+        code: [MAX_JIT_BLOCK_BYTES]u8 = undefined,
+    };
 
     pub fn init(allocator: std.mem.Allocator) !BlockIndex {
-        const slot_count: usize = BLOCK_CACHE_SLOTS;
-        const keys = try allocator.alloc(u32, slot_count);
-        errdefer allocator.free(keys);
-        const vals = try allocator.alloc(u32, slot_count);
-        errdefer allocator.free(vals);
-        const code = try allocator.alloc(u8, slot_count * MAX_JIT_BLOCK_BYTES);
-        errdefer allocator.free(code);
-        const code_len = try allocator.alloc(u16, slot_count);
-        errdefer allocator.free(code_len);
-
-        @memset(keys, EMPTY_KEY);
-        @memset(code_len, 0);
-        return .{
-            .allocator = allocator,
-            .keys = keys,
-            .vals = vals,
-            .code = code,
-            .code_len = code_len,
-        };
+        const self: BlockIndex = .{ .allocator = allocator, .slots = try allocator.alloc(Slot, BLOCK_CACHE_SLOTS) };
+        self.invalidateAll();
+        return self;
     }
 
     pub fn deinit(self: *BlockIndex) void {
-        self.allocator.free(self.keys);
-        self.allocator.free(self.vals);
-        self.allocator.free(self.code);
-        self.allocator.free(self.code_len);
+        self.allocator.free(self.slots);
         self.* = undefined;
     }
 
@@ -85,38 +69,31 @@ pub const BlockIndex = struct {
     /// Returns null when the slot is empty, holds another EIP, or the guest
     /// bytes changed since the block was compiled.
     pub fn lookup(self: *const BlockIndex, eip: u32, current: []const u8) ?u32 {
-        const idx = blockCacheIndex(eip);
-        if (self.keys[idx] != eip) return null;
-        const len = self.code_len[idx];
-        if (len == 0 or len > current.len or len > MAX_JIT_BLOCK_BYTES) return null;
-        const base = idx * MAX_JIT_BLOCK_BYTES;
-        if (!std.mem.eql(u8, self.code[base .. base + len], current[0..len])) return null;
-        return self.vals[idx];
+        const slot = &self.slots[blockCacheIndex(eip)];
+        if (slot.eip != eip or slot.len == 0) return null;
+        if (!std.mem.startsWith(u8, current, slot.code[0..slot.len])) return null;
+        return slot.block_id;
     }
 
     /// Record that `block_id` was compiled from the first `code.len` bytes
     /// now at `eip`. Blocks longer than the scan window are not indexable.
     pub fn store(self: *BlockIndex, eip: u32, code: []const u8, block_id: u32) void {
-        const idx = blockCacheIndex(eip);
-        self.keys[idx] = eip;
-        self.vals[idx] = block_id;
-        self.code_len[idx] = 0;
-        if (code.len == 0 or code.len > MAX_JIT_BLOCK_BYTES) return;
-        const base = idx * MAX_JIT_BLOCK_BYTES;
-        @memcpy(self.code[base .. base + code.len], code);
-        self.code_len[idx] = @intCast(code.len);
+        const slot = &self.slots[blockCacheIndex(eip)];
+        slot.eip = eip;
+        slot.block_id = block_id;
+        slot.len = if (code.len <= MAX_JIT_BLOCK_BYTES) @intCast(code.len) else 0;
+        @memcpy(slot.code[0..slot.len], code[0..slot.len]);
     }
 
     /// Drop the slot for `eip`. Used when the surrounding cache is flushed.
     pub fn invalidateEip(self: *BlockIndex, eip: u32) void {
-        const idx = blockCacheIndex(eip);
-        if (self.keys[idx] == eip) self.keys[idx] = EMPTY_KEY;
+        const slot = &self.slots[blockCacheIndex(eip)];
+        if (slot.eip == eip) slot.eip = EMPTY_KEY;
     }
 
     /// Drop every entry.
-    pub fn invalidateAll(self: *BlockIndex) void {
-        @memset(self.keys, EMPTY_KEY);
-        @memset(self.code_len, 0);
+    pub fn invalidateAll(self: *const BlockIndex) void {
+        for (self.slots) |*slot| slot.* = .{};
     }
 };
 
@@ -187,6 +164,7 @@ pub const JitCompiler = struct {
 
         self.module.reset();
         self.body.clearRetainingCapacity();
+        self.body.depth = 0;
 
         // Type section: 1 function type (void -> void)
         try self.module.type_section.appendUleb128(1);
@@ -227,19 +205,24 @@ pub const JitCompiler = struct {
         try emitPrologue(body, self.state_addr);
 
         // === BODY: translate non-control-flow instructions ===
+        // Inside a block, so an instruction can stop early (translate.emitLeave).
+        try body.open(.block);
         while (offset < x86_code.len) {
             const insn = decoder.decode(x86_code[offset..]);
             if (insn.length == 0) break;
             if (isControlFlow(&insn)) break;
-            try self.translateInstruction(&insn, guest_eip +% @as(u32, @intCast(offset)));
+            body.eip = guest_eip +% @as(u32, @intCast(offset));
+            try translateInstruction(body, &insn);
             offset += insn.length;
         }
 
         self.block_len = offset;
 
         // === EPILOGUE: store CPU state back to shared memory ===
-        const final_eip = guest_eip +% @as(u32, @intCast(offset));
-        try emitEpilogue(body, self.state_addr, final_eip);
+        try body.i32Const(@bitCast(guest_eip +% @as(u32, @intCast(offset))));
+        try body.localSet(t.LOCAL_EIP);
+        try body.appendOpcode(.end);
+        try emitEpilogue(body, self.state_addr);
 
         try body.appendOpcode(.end);
 
@@ -292,8 +275,9 @@ pub const JitCompiler = struct {
         try emitUnpackFlags(body);
     }
 
-    /// Emit epilogue: store all CPU registers and flags back to the state struct.
-    fn emitEpilogue(body: *Body, state_addr: u32, final_eip: u32) !void {
+    /// Emit epilogue: store all CPU registers, flags and LOCAL_EIP back to the
+    /// state struct.
+    fn emitEpilogue(body: *Body, state_addr: u32) !void {
         // Store 8 general purpose registers
         inline for (0..8) |i| {
             try body.i32Const(@bitCast(state_addr));
@@ -309,7 +293,7 @@ pub const JitCompiler = struct {
 
         // Store EIP = address of the first unhandled instruction
         try body.i32Const(@bitCast(state_addr));
-        try body.i32Const(@bitCast(final_eip));
+        try body.localGet(t.LOCAL_EIP);
         try body.memOp(.i32_store, 2, host.JitCpuState.OFF_EIP);
 
         // Store status = EXIT_TO_INTERP
@@ -319,10 +303,8 @@ pub const JitCompiler = struct {
     }
 
     /// Translates a single non-control-flow x86 instruction into equivalent WASM operations.
-    /// It appends the resulting WASM bytecode to the execution `body`. `eip` is
-    /// the instruction's own address, for forms that may hand it back unexecuted.
-    fn translateInstruction(self: *JitCompiler, insn: *const decoder.Instruction, eip: u32) !void {
-        const body = &self.body;
+    /// It appends the resulting WASM bytecode to the execution `body`.
+    fn translateInstruction(body: *Body, insn: *const decoder.Instruction) !void {
         // Width of a stack slot or register destination: `op_size` is the
         // source's for MOVZX/MOVSX, so this follows the prefix.
         const word_or_dword: t.OpSize = if (insn.operand_size_override) .word else .dword;
@@ -387,13 +369,11 @@ pub const JitCompiler = struct {
                 try translateAlu(body, &alu, insn.modrm_reg);
             },
 
-            // ===== TEST r/m, reg (84=8bit, 85=32bit) =====
-            0x84, 0x85 => {
+            // ===== TEST r/m, reg (84, 85) / AL/EAX, imm (A8, A9) =====
+            0x84, 0x85, 0xA8, 0xA9 => {
                 try t.emitLoadOperand(body, insn, 0);
                 try t.emitLoadOperand(body, insn, 1);
-                try body.appendOpcode(.i32_and);
-                try t.emitUpdateZfSf(body, insn.op_size);
-                try t.emitClearCfOf(body);
+                try emitTest(body, insn.op_size);
             },
 
             // ===== XCHG r/m, reg (86, 87) =====
@@ -425,43 +405,25 @@ pub const JitCompiler = struct {
             0x91...0x97 => {
                 const reg: u3 = @truncate(insn.opcode);
                 try body.localGet(t.REG_EAX);
-                try t.emitTruncateToSize(body, insn.op_size);
                 try body.localSet(t.LOCAL_SCRATCH);
                 try body.localGet(reg);
-                try t.emitTruncateToSize(body, insn.op_size);
                 try t.emitStoreRegDest(body, insn, t.REG_EAX);
                 try body.localGet(t.LOCAL_SCRATCH);
                 try t.emitStoreRegDest(body, insn, reg);
             },
 
-            // ===== CBW/CWDE (98) =====
+            // ===== CBW: AX = AL / CWDE: EAX = AX, sign-extended (98) =====
             0x98 => {
-                if (insn.op_size == .word) {
-                    // CBW: sign-extend AL into AX, upper half of EAX intact.
-                    try body.localGet(t.REG_EAX);
-                    try emitSignExtend(body, .byte);
-                    try t.emitStoreRegDest(body, insn, t.REG_EAX);
-                } else {
-                    try body.localGet(t.REG_EAX);
-                    try emitSignExtend(body, .word);
-                    try body.localSet(t.REG_EAX);
-                }
+                try body.localGet(t.REG_EAX);
+                try emitSignExtend(body, if (insn.op_size == .word) .byte else .word);
+                try t.emitStoreRegDest(body, insn, t.REG_EAX);
             },
 
-            // ===== CDQ/CWD (99) =====
+            // ===== CWD/CDQ: DX/EDX = every bit the sign of AX/EAX (99) =====
             0x99 => {
-                if (insn.op_size == .word) {
-                    // CWD: DX = AX < 0 ? 0xFFFF : 0, upper half of EDX intact.
-                    try body.localGet(t.REG_EAX);
-                    try emitSignExtend(body, .word);
-                    try body.opConst(.i32_shr_s, 31);
-                    try t.emitStoreRegDest(body, insn, t.REG_EDX);
-                } else {
-                    // EDX = (EAX < 0) ? 0xFFFFFFFF : 0
-                    try body.localGet(t.REG_EAX);
-                    try body.opConst(.i32_shr_s, 31); // arithmetic shift: fills with sign bit
-                    try body.localSet(t.REG_EDX);
-                }
+                try emitLoadAccumulator(body, insn.op_size, true);
+                try body.opConst(.i32_shr_s, 31);
+                try t.emitStoreRegDest(body, insn, t.REG_EDX);
             },
 
             // ===== PUSHFD (9C) — 66 pushes only the low 16 bits =====
@@ -489,15 +451,6 @@ pub const JitCompiler = struct {
                 try t.emitStoreOperand(body, insn, 1);
             },
 
-            // ===== TEST AL/EAX, imm (A8, A9) =====
-            0xA8, 0xA9 => {
-                try body.localGet(t.REG_EAX);
-                try t.emitLoadOperand(body, insn, 1);
-                try body.appendOpcode(.i32_and);
-                try t.emitUpdateZfSf(body, insn.op_size);
-                try t.emitClearCfOf(body);
-            },
-
             // ===== MOV r/m8, imm8 (C6) / MOV r/m32, imm32 (C7) =====
             0xC6, 0xC7 => {
                 if (insn.modrm_reg != 0) return error.UnsupportedOpcode;
@@ -523,7 +476,7 @@ pub const JitCompiler = struct {
 
             // ===== Group 3: TEST/NOT/NEG/MUL/IMUL/DIV/IDIV (F6, F7) =====
             0xF6, 0xF7 => {
-                try self.translateGroup3(insn, eip);
+                try translateGroup3(body, insn);
             },
 
             // ===== Group 4: INC/DEC r/m8 (FE), Group 5: INC/DEC/PUSH r/m (FF) =====
@@ -595,8 +548,7 @@ pub const JitCompiler = struct {
             // ===== CMOVcc (0F 40-4F) =====
             0x0F40...0x0F4F => {
                 try t.emitConditionCode(body, @truncate(insn.opcode));
-                try body.appendOpcode(.if_);
-                try body.append(@backingInt(wasm.BlockType.void));
+                try body.open(.if_);
                 try t.emitLoadOperand(body, insn, 1);
                 try t.emitStoreRegDest(body, insn, insn.modrm_reg);
                 try body.appendOpcode(.end);
@@ -604,39 +556,18 @@ pub const JitCompiler = struct {
 
             // ===== BSWAP (0F C8-CF) — word forms swap only the low 16 bits =====
             0x0FC8...0x0FCF => {
-                const reg: u3 = @truncate(insn.opcode);
-                if (insn.op_size == .word) {
-                    // result = (v << 8) | (v >> 8), masked, merged into low 16.
-                    try body.localGet(reg);
-                    try body.opConst(.i32_and, 0xFFFF);
-                    try body.localSet(t.LOCAL_SCRATCH);
-                    try body.localGet(t.LOCAL_SCRATCH);
-                    try body.opConst(.i32_shl, 8);
-                    try body.localGet(t.LOCAL_SCRATCH);
-                    try body.opConst(.i32_shr_u, 8);
-                    try body.appendOpcode(.i32_or);
-                    try t.emitStoreRegDest(body, insn, reg);
-                } else {
-                    // val = get reg; byte-swap via shifts
-                    try body.localGet(reg);
-                    try body.localSet(t.LOCAL_SCRATCH);
-                    // result = ((v>>24)&0xFF) | ((v>>8)&0xFF00) | ((v<<8)&0xFF0000) | ((v<<24)&0xFF000000)
-                    // Simplified: use 4 extractions
-                    try body.localGet(t.LOCAL_SCRATCH);
-                    try body.opConst(.i32_shr_u, 24);
-                    try body.localGet(t.LOCAL_SCRATCH);
-                    try body.opConst(.i32_shr_u, 8);
-                    try body.opConst(.i32_and, 0xFF00);
-                    try body.appendOpcode(.i32_or);
-                    try body.localGet(t.LOCAL_SCRATCH);
-                    try body.opConst(.i32_shl, 8);
-                    try body.opConst(.i32_and, 0xFF0000);
-                    try body.appendOpcode(.i32_or);
-                    try body.localGet(t.LOCAL_SCRATCH);
-                    try body.opConst(.i32_shl, 24);
-                    try body.appendOpcode(.i32_or);
-                    try body.localSet(reg);
-                }
+                // The odd bytes are in place after a rotate one way, the even
+                // ones after a rotate the other way.
+                try t.emitLoadOperand(body, insn, 0);
+                try body.localTee(t.LOCAL_SCRATCH);
+                try body.opConst(.i32_rotl, 8);
+                try body.opConst(.i32_and, 0x00FF00FF);
+                try body.localGet(t.LOCAL_SCRATCH);
+                try body.opConst(.i32_rotr, 8);
+                try body.opConst(.i32_and, @bitCast(@as(u32, 0xFF00FF00)));
+                try body.appendOpcode(.i32_or);
+                if (insn.op_size == .word) try body.opConst(.i32_shr_u, 16);
+                try t.emitStoreOperand(body, insn, 0);
             },
 
             // ===== BSF (0F BC) / BSR (0F BD) =====
@@ -647,8 +578,7 @@ pub const JitCompiler = struct {
                 try body.appendOpcode(.i32_eqz);
                 try body.localTee(t.LOCAL_ZF);
                 try body.appendOpcode(.i32_eqz);
-                try body.appendOpcode(.if_);
-                try body.append(@backingInt(wasm.BlockType.void));
+                try body.open(.if_);
                 if (insn.opcode == 0x0FBC) {
                     try body.localGet(t.LOCAL_SCRATCH);
                     try body.appendOpcode(.i32_ctz);
@@ -666,6 +596,12 @@ pub const JitCompiler = struct {
             // ===== PUSHAD (60) =====
             0x60 => {
                 if (insn.operand_size_override) return error.UnsupportedOpcode;
+                // Both ends up front: a push must not leave after ESP moved.
+                try t.emitCheckStack(body, -32, .dword, .write);
+                try t.emitCheckStack(body, -4, .dword, .write);
+                const memory = body.memory;
+                body.memory = null;
+                defer body.memory = memory;
                 // Push EAX,ECX,EDX,EBX,orig_ESP,EBP,ESI,EDI. emitPush uses LOCAL_SCRATCH.
                 try body.localGet(t.REG_ESP);
                 try body.localSet(t.LOCAL_SCRATCH2);
@@ -684,6 +620,12 @@ pub const JitCompiler = struct {
             // ===== POPAD (61) =====
             0x61 => {
                 if (insn.operand_size_override) return error.UnsupportedOpcode;
+                // As in PUSHAD.
+                try t.emitCheckStack(body, 0, .dword, .read);
+                try t.emitCheckStack(body, 28, .dword, .read);
+                const memory = body.memory;
+                body.memory = null;
+                defer body.memory = memory;
                 inline for ([_]u32{ 7, 6, 5 }) |r| {
                     try t.emitPop(body, .dword);
                     try body.localSet(r);
@@ -701,7 +643,9 @@ pub const JitCompiler = struct {
 
             // ===== String ops (A4-AF) — MOVS/CMPS/STOS/LODS/SCAS with REP =====
             0xA4, 0xA5, 0xA6, 0xA7, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF => {
-                try translateStringOp(body, insn);
+                var sized = insn.*;
+                sized.op_size = stringOpSize(insn);
+                try translateStringOp(body, &sized);
             },
 
             // ===== Untranslatable opcodes — MUST fail the block compile =====
@@ -718,16 +662,14 @@ pub const JitCompiler = struct {
 
     /// Translates Group 3 unary instructions (TEST imm, NOT, NEG, MUL, IMUL, DIV, IDIV)
     /// matching opcode F6 (8-bit) and F7 (16/32-bit).
-    fn translateGroup3(self: *JitCompiler, insn: *const decoder.Instruction, eip: u32) !void {
-        const body = &self.body;
+    fn translateGroup3(body: *Body, insn: *const decoder.Instruction) !void {
         const size = insn.op_size;
         const signed = insn.modrm_reg & 1 != 0;
         try t.emitLoadOperand(body, insn, 0);
         switch (insn.modrm_reg) {
             0, 1 => { // TEST r/m, imm
-                try body.opConst(.i32_and, @bitCast(insn.imm));
-                try t.emitUpdateZfSf(body, size);
-                try t.emitClearCfOf(body);
+                try body.i32Const(@bitCast(insn.imm));
+                try emitTest(body, size);
             },
             2 => { // NOT
                 try body.opConst(.i32_xor, -1);
@@ -760,17 +702,15 @@ pub const JitCompiler = struct {
                 }
                 try t.emitStoreRegLow(body, t.REG_EDX, size);
             },
-            6, 7 => try self.emitDivide(insn, eip, signed),
+            6, 7 => try emitDivide(body, size, signed),
         }
     }
 
     /// DIV/IDIV by the zero-extended divisor on the Wasm stack: quotient to
     /// xAX (AL), remainder to xDX (AH). Handles the dividends compilers produce,
     /// whose upper half only extends the lower one. The rest, including every
-    /// #DE case, leave the block at `eip` for the interpreter to execute.
-    fn emitDivide(self: *JitCompiler, insn: *const decoder.Instruction, eip: u32, signed: bool) !void {
-        const body = &self.body;
-        const size = insn.op_size;
+    /// #DE case, leave the block for the interpreter to execute.
+    fn emitDivide(body: *Body, size: t.OpSize, signed: bool) !void {
         if (signed) try emitSignExtend(body, size);
         try body.localSet(t.LOCAL_SCRATCH3);
         try emitLoadAccumulator(body, size, signed);
@@ -793,10 +733,8 @@ pub const JitCompiler = struct {
         }
         try t.emitTruncateToSize(body, size);
         try body.appendOpcode(.i32_or);
-        try body.appendOpcode(.if_);
-        try body.append(@backingInt(wasm.BlockType.void));
-        try emitEpilogue(body, self.state_addr, eip);
-        try body.appendOpcode(.return_);
+        try body.open(.if_);
+        try t.emitLeave(body);
         try body.appendOpcode(.end);
 
         try body.localGet(t.LOCAL_SCRATCH2);
@@ -852,6 +790,13 @@ fn emitUnpackFlags(body: *Body) !void {
         try body.opConst(.i32_and, 1);
         try body.localSet(flag.local);
     }
+}
+
+/// Emits TEST of the two values on the Wasm stack: the flags of their AND.
+fn emitTest(body: *Body, size: t.OpSize) !void {
+    try body.appendOpcode(.i32_and);
+    try t.emitUpdateZfSf(body, size);
+    try t.emitClearCfOf(body);
 }
 
 /// Sign-extends the low `size` bits of the value on the Wasm stack to 32 bits,
@@ -985,8 +930,7 @@ fn translateShift(body: *Body, insn: *const decoder.Instruction) !void {
         try body.opConst(.i32_and, 31);
         // A zero count changes nothing, flags included.
         try body.localTee(t.LOCAL_SCRATCH3);
-        try body.appendOpcode(.if_);
-        try body.append(@backingInt(wasm.BlockType.void));
+        try body.open(.if_);
     } else {
         if (insn.imm & 31 == 0) return;
         try body.i32Const(@intCast(insn.imm & 31));
@@ -1049,72 +993,46 @@ fn emitStringAdjust(body: *Body, reg_local: u32, size: t.OpSize) !void {
     try body.localSet(reg_local);
 }
 
-/// Emit the flags of comparing LOCAL_SCRATCH2 with LOCAL_SCRATCH3 (CMPS/SCAS).
-fn emitStringCmpFlags(body: *Body, size: t.OpSize) !void {
-    try body.localGet(t.LOCAL_SCRATCH2);
-    try body.localGet(t.LOCAL_SCRATCH3);
-    try body.appendOpcode(.i32_sub);
-    try t.emitUpdateZfSf(body, size);
-    try t.emitSubFlags(body, size, false);
-}
-
 /// Emit the body of one string instruction (no REP wrapper).
-/// `size` is the element size in bytes.
-fn emitStringBody(body: *Body, insn: *const decoder.Instruction, size: t.OpSize) !void {
+fn emitStringBody(body: *Body, insn: *const decoder.Instruction) !void {
+    const size = insn.op_size;
     switch (insn.opcode) {
         0xA4, 0xA5 => { // MOVS: [EDI] = [ESI]
-            try body.localGet(t.REG_EDI);
-            try t.emitTranslateAddress(body);
+            try t.emitAddressAtReg(body, t.REG_EDI, size, .write);
             try t.emitLoadAtReg(body, t.REG_ESI, size);
             try t.emitStore(body, size);
-            try emitStringAdjust(body, t.REG_ESI, size);
-            try emitStringAdjust(body, t.REG_EDI, size);
         },
         0xAA, 0xAB => { // STOS: [EDI] = AL/EAX
-            try body.localGet(t.REG_EDI);
-            try t.emitTranslateAddress(body);
+            try t.emitAddressAtReg(body, t.REG_EDI, size, .write);
             try body.localGet(t.REG_EAX);
             try t.emitStore(body, size);
-            try emitStringAdjust(body, t.REG_EDI, size);
         },
         0xAC, 0xAD => { // LODS: AL/EAX = [ESI]
             try t.emitLoadAtReg(body, t.REG_ESI, size);
             try t.emitStoreRegLow(body, t.REG_EAX, size);
-            try emitStringAdjust(body, t.REG_ESI, size);
         },
-        0xA6, 0xA7 => { // CMPS: compare [ESI] vs [EDI], set flags
-            try t.emitLoadAtReg(body, t.REG_ESI, size);
+        else => { // CMPS: compare [ESI] with [EDI]; SCAS: AL/EAX with [EDI]
+            if (insn.opcode < 0xAE) try t.emitLoadAtReg(body, t.REG_ESI, size) else try emitLoadAccumulator(body, size, false);
             try body.localSet(t.LOCAL_SCRATCH2);
             try t.emitLoadAtReg(body, t.REG_EDI, size);
             try body.localSet(t.LOCAL_SCRATCH3);
-            try emitStringCmpFlags(body, size);
-            try emitStringAdjust(body, t.REG_ESI, size);
-            try emitStringAdjust(body, t.REG_EDI, size);
+            try emitAluOp(body, insn, 7);
         },
-        0xAE, 0xAF => { // SCAS: compare AL/EAX vs [EDI], set flags
-            try emitLoadAccumulator(body, size, false);
-            try body.localSet(t.LOCAL_SCRATCH2);
-            try t.emitLoadAtReg(body, t.REG_EDI, size);
-            try body.localSet(t.LOCAL_SCRATCH3);
-            try emitStringCmpFlags(body, size);
-            try emitStringAdjust(body, t.REG_EDI, size);
-        },
+    }
+    switch (insn.opcode) {
+        0xA4...0xA7, 0xAC, 0xAD => try emitStringAdjust(body, t.REG_ESI, size),
         else => {},
     }
+    if (insn.opcode & 0xFE != 0xAC) try emitStringAdjust(body, t.REG_EDI, size);
 }
 
-/// Translate a string instruction (A4-AF), including the REP/REPE/REPNE
+/// Translate a string instruction (A4-AF) whose `op_size` is the element size, including the REP/REPE/REPNE
 /// loop wrapper. REP semantics match the interpreter: `while (ECX != 0)`.
 /// REPE (rep) on CMPS/SCAS also stops when ZF==0; REPNE when ZF==1.
 fn translateStringOp(body: *Body, insn: *const decoder.Instruction) !void {
     // The source is read through DS, which is flat; FS is not.
     if (insn.seg_override == .fs) return error.UnsupportedOpcode;
-    const size = stringOpSize(insn);
-
-    if (!insn.rep and !insn.repne) {
-        try emitStringBody(body, insn, size);
-        return;
-    }
+    if (!insn.rep and !insn.repne) return emitStringBody(body, insn);
 
     // block $exit (depth 1 from inside the loop)
     //   loop $top (depth 0)
@@ -1125,10 +1043,8 @@ fn translateStringOp(body: *Body, insn: *const decoder.Instruction) !void {
     //     br 0 (continue)
     //   end
     // end
-    try body.appendOpcode(.block);
-    try body.append(@backingInt(wasm.BlockType.void));
-    try body.appendOpcode(.loop);
-    try body.append(@backingInt(wasm.BlockType.void));
+    try body.open(.block);
+    try body.open(.loop);
 
     // ECX == 0 → exit
     try body.localGet(t.REG_ECX);
@@ -1136,7 +1052,7 @@ fn translateStringOp(body: *Body, insn: *const decoder.Instruction) !void {
     try body.appendOpcode(.br_if);
     try body.appendUleb128(1);
 
-    try emitStringBody(body, insn, size);
+    try emitStringBody(body, insn);
 
     // ECX -= 1
     try body.localGet(t.REG_ECX);

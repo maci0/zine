@@ -14,7 +14,7 @@ pub fn setusermatherr(handler: *anyopaque) callconv(.c) void {
 
 const platform = @import("../../platform.zig");
 
-pub const ftol = if (platform.is_x86) &stub_ftol_x86 else &@import("except.zig").servedByName;
+pub const ftol = if (platform.is_x86) &stub_ftol_x86 else &@import("except.zig").runByDispatcher;
 
 /// Converts ST(0) as a C cast does, toward zero: FISTP rounds by the control
 /// word, whose default is to nearest, so the store runs under its own.

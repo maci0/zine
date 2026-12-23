@@ -57,12 +57,12 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "SystemParametersInfoA", window.SystemParametersInfoA);
     try environment.addBuiltinExportComptime(m, "GetSystemMetrics", window.GetSystemMetrics);
     try environment.addBuiltinExportComptime(m, "SetWindowTextA", window.stub_SetWindowTextA);
-    try environment.addBuiltinExportComptime(m, "RegisterClassA", window.RegisterClassA);
+    try environment.addBuiltinExportComptime(m, "RegisterClassA", class.RegisterClassA);
     try environment.addBuiltinExportComptime(m, "CreateWindowExA", window.CreateWindowExA);
     try environment.addBuiltinExportComptime(m, "ShowWindow", window.stub_ShowWindow);
     try environment.addBuiltinExportComptime(m, "DestroyWindow", window.stub_DestroyWindow);
     try environment.addBuiltinExportComptime(m, "EnableWindow", window.stub_EnableWindow);
-    try environment.addBuiltinExportComptime(m, "IsWindow", window.stub_IsWindow);
+    try environment.addBuiltinExportComptime(m, "IsWindow", window.IsWindow);
     try environment.addBuiltinExportComptime(m, "GetClientRect", window.stub_GetClientRect);
     try environment.addBuiltinExportComptime(m, "GetWindowRect", window.stub_GetWindowRect);
     try environment.addBuiltinExportComptime(m, "DefWindowProcA", window.stub_DefWindowProcA);
@@ -105,20 +105,20 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetDlgItem", dialog.GetDlgItem);
     try environment.addBuiltinExportComptime(m, "SetDlgItemTextA", dialog.SetDlgItemTextA);
     try environment.addBuiltinExportComptime(m, "GetDlgItemTextA", dialog.GetDlgItemTextA);
-    try environment.addBuiltinExportComptime(m, "SendDlgItemMessageA", dialog.stub_SendDlgItemMessageA);
+    try environment.addBuiltinExportComptime(m, "SendDlgItemMessageA", dialog.SendDlgItemMessageA);
 
     // Resource Loading (resource.zig)
     try environment.addBuiltinExportComptime(m, "LoadIconA", resource.LoadIconA);
     try environment.addBuiltinExportComptime(m, "LoadCursorA", resource.stub_LoadCursorA);
     try environment.addBuiltinExportComptime(m, "LoadStringA", resource.LoadStringA);
-    try environment.addBuiltinExportComptime(m, "LoadMenuA", resource.stub_LoadMenuA);
+    try environment.addBuiltinExportComptime(m, "LoadMenuA", menu.LoadMenuA);
 
     // Menu (menu.zig)
-    try environment.addBuiltinExportComptime(m, "GetMenu", menu.stub_GetMenu);
+    try environment.addBuiltinExportComptime(m, "GetMenu", menu.GetMenu);
     try environment.addBuiltinExportComptime(m, "DrawMenuBar", menu.stub_DrawMenuBar);
     try environment.addBuiltinExportComptime(m, "SetMenu", menu.SetMenu);
     try environment.addBuiltinExportComptime(m, "DestroyMenu", menu.stub_DestroyMenu);
-    try environment.addBuiltinExportComptime(m, "GetSubMenu", menu.stub_GetSubMenu);
+    try environment.addBuiltinExportComptime(m, "GetSubMenu", menu.GetSubMenu);
     try environment.addBuiltinExportComptime(m, "TrackPopupMenu", menu.TrackPopupMenu);
     try environment.addBuiltinExportComptime(m, "AppendMenuA", menu.stub_AppendMenuA);
     try environment.addBuiltinExportComptime(m, "CheckMenuItem", menu.CheckMenuItem);
@@ -141,7 +141,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "SetActiveWindow", window.stub_SetActiveWindow);
     try environment.addBuiltinExportComptime(m, "GetSysColor", display.GetSysColor);
     try environment.addBuiltinExportComptime(m, "GetSysColorBrush", display.GetSysColorBrush);
-    try environment.addBuiltinExportComptime(m, "GetParent", window.stub_GetParent);
+    try environment.addBuiltinExportComptime(m, "GetParent", window.GetParent);
     try environment.addBuiltinExportComptime(m, "FindWindowA", window.stub_FindWindowA);
     try environment.addBuiltinExportComptime(m, "GetWindowTextA", window.stub_GetWindowTextA);
     try environment.addBuiltinExportComptime(m, "GetWindowTextLengthA", window.stub_GetWindowTextLengthA);
@@ -168,7 +168,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "EqualRect", window.EqualRect);
     try environment.addBuiltinExportComptime(m, "InflateRect", window.InflateRect);
     try environment.addBuiltinExportComptime(m, "IntersectRect", window.IntersectRect);
-    try environment.addBuiltinExportComptime(m, "MessageBoxIndirectA", dialog.stub_MessageBoxIndirectA);
+    try environment.addBuiltinExportComptime(m, "MessageBoxIndirectA", dialog.MessageBoxIndirectA);
     try environment.addBuiltinExportComptime(m, "SetKeyboardState", input.SetKeyboardState);
     try environment.addBuiltinExportComptime(m, "ToAsciiEx", input.stub_ToAsciiEx);
     try environment.addBuiltinExportComptime(m, "FlashWindow", display.stub_FlashWindow);
@@ -182,12 +182,12 @@ pub fn register(environment: *env.Environment) !void {
 
     // Additional menu
     try environment.addBuiltinExportComptime(m, "CreateMenu", menu.CreateMenu);
-    try environment.addBuiltinExportComptime(m, "CreatePopupMenu", menu.CreatePopupMenu);
+    try environment.addBuiltinExportComptime(m, "CreatePopupMenu", menu.CreateMenu);
     try environment.addBuiltinExportComptime(m, "EnableMenuItem", menu.EnableMenuItem);
     try environment.addBuiltinExportComptime(m, "InsertMenuA", menu.stub_InsertMenuA);
     try environment.addBuiltinExportComptime(m, "InsertMenuItemA", menu.stub_InsertMenuItemA);
     try environment.addBuiltinExportComptime(m, "DeleteMenu", menu.stub_DeleteMenu);
-    try environment.addBuiltinExportComptime(m, "GetMenuItemCount", menu.stub_GetMenuItemCount);
+    try environment.addBuiltinExportComptime(m, "GetMenuItemCount", menu.GetMenuItemCount);
     try environment.addBuiltinExportComptime(m, "GetMenuState", menu.GetMenuState);
     try environment.addBuiltinExportComptime(m, "CheckMenuRadioItem", menu.CheckMenuRadioItem);
 
@@ -208,7 +208,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "DrawFocusRect", window.stub_DrawFocusRect);
     try environment.addBuiltinExportComptime(m, "FrameRect", window.stub_FrameRect);
     try environment.addBuiltinExportComptime(m, "EnumWindows", window.EnumWindows);
-    try environment.addBuiltinExportComptime(m, "IsChild", window.stub_IsChild);
+    try environment.addBuiltinExportComptime(m, "IsChild", window.IsChild);
     try environment.addBuiltinExportComptime(m, "IsWindowEnabled", window.stub_IsWindowEnabled);
     try environment.addBuiltinExportComptime(m, "GetIconInfo", window.stub_GetIconInfo);
     try environment.addBuiltinExportComptime(m, "DestroyIcon", window.stub_DestroyIcon);
@@ -232,7 +232,7 @@ pub fn register(environment: *env.Environment) !void {
 
     // Europa 1400 compatibility
     try environment.addBuiltinExportComptime(m, "ValidateRect", window.stub_ValidateRect);
-    try environment.addBuiltinExportComptime(m, "UnregisterClassA", class.stub_UnregisterClassA);
+    try environment.addBuiltinExportComptime(m, "UnregisterClassA", class.UnregisterClassA);
     try environment.addBuiltinExportComptime(m, "IsWindowVisible", window.stub_IsWindowVisible);
     try environment.addBuiltinExportComptime(m, "CallNextHookEx", hook.CallNextHookEx);
     try environment.addBuiltinExportComptime(m, "MapVirtualKeyA", input.stub_MapVirtualKeyA);
@@ -243,8 +243,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "SetWindowsHookExA", hook.SetWindowsHookEx);
     try environment.addBuiltinExportComptime(m, "UnhookWindowsHookEx", hook.UnhookWindowsHookEx);
     try environment.addBuiltinExportComptime(m, "GetWindowThreadProcessId", window.GetWindowThreadProcessId);
-    try environment.addBuiltinExportComptime(m, "GetWindow", window.stub_GetWindow);
-    try environment.addBuiltinExportComptime(m, "GetTopWindow", window.stub_GetTopWindow);
+    try environment.addBuiltinExportComptime(m, "GetWindow", window.GetWindow);
+    try environment.addBuiltinExportComptime(m, "GetTopWindow", window.GetTopWindow);
 
     try environment.addBuiltinExportComptime(m, "LoadAcceleratorsA", resource.stub_LoadAcceleratorsA);
     try environment.addBuiltinExportComptime(m, "LoadImageA", resource.stub_LoadImageA);
@@ -268,15 +268,15 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "SetWindowLongW", window.stub_SetWindowLongA);
     try environment.addBuiltinExportComptime(m, "SetWindowTextW", window.stub_SetWindowTextW);
     try environment.addBuiltinExportComptime(m, "GetWindowTextW", window.GetWindowTextW);
-    try environment.addBuiltinExportComptime(m, "DialogBoxParamW", dialog.DialogBoxParamA);
-    try environment.addBuiltinExportComptime(m, "CreateDialogParamW", dialog.CreateDialogParamA);
+    try environment.addBuiltinExportComptime(m, "DialogBoxParamW", dialog.DialogBoxParamW);
+    try environment.addBuiltinExportComptime(m, "CreateDialogParamW", dialog.CreateDialogParamW);
     try environment.addBuiltinExportComptime(m, "SetDlgItemTextW", dialog.SetDlgItemTextW);
     try environment.addBuiltinExportComptime(m, "GetDlgItemTextW", dialog.GetDlgItemTextW);
-    try environment.addBuiltinExportComptime(m, "SendDlgItemMessageW", dialog.stub_SendDlgItemMessageA);
+    try environment.addBuiltinExportComptime(m, "SendDlgItemMessageW", dialog.SendDlgItemMessageW);
     try environment.addBuiltinExportComptime(m, "IsDialogMessageW", dialog.IsDialogMessageA);
     try environment.addBuiltinExportComptime(m, "SetScrollPos", stub_ret0_4);
     try environment.addBuiltinExportComptime(m, "WinHelpW", dialog.stub_WinHelpA);
-    try environment.addBuiltinExportComptime(m, "GetDlgCtrlID", stub_ret0_1);
+    try environment.addBuiltinExportComptime(m, "GetDlgCtrlID", dialog.GetDlgCtrlID);
     try environment.addBuiltinExportComptime(m, "ChildWindowFromPoint", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "CharNextW", char.CharNextW);
     try environment.addBuiltinExportComptime(m, "DrawTextExW", stub_ret0_6);
@@ -295,18 +295,19 @@ pub fn register(environment: *env.Environment) !void {
     // Window/Class W variants (win2k apps: 3-6x each)
     try environment.addBuiltinExportComptime(m, "FindWindowW", window.stub_FindWindowW);
     try environment.addBuiltinExportComptime(m, "FindWindowExW", window.stub_FindWindowExW);
-    try environment.addBuiltinExportComptime(m, "GetClassInfoW", window.stub_GetClassInfoW);
-    try environment.addBuiltinExportComptime(m, "GetClassInfoExW", window.stub_GetClassInfoExW);
-    try environment.addBuiltinExportComptime(m, "SystemParametersInfoW", window.stub_SystemParametersInfoW);
+    try environment.addBuiltinExportComptime(m, "GetClassInfoW", class.GetClassInfoW);
+    try environment.addBuiltinExportComptime(m, "GetClassInfoExA", class.GetClassInfoExA);
+    try environment.addBuiltinExportComptime(m, "GetClassInfoExW", class.GetClassInfoExW);
+    try environment.addBuiltinExportComptime(m, "SystemParametersInfoW", window.SystemParametersInfoW);
     try environment.addBuiltinExportComptime(m, "GetUpdateRect", window.stub_GetUpdateRect);
     try environment.addBuiltinExportComptime(m, "GetWindowDC", window.stub_GetWindowDC);
 
     // W variant aliases for resource/menu (win2k apps: 3-6x each)
-    try environment.addBuiltinExportComptime(m, "LoadMenuW", resource.stub_LoadMenuA);
-    try environment.addBuiltinExportComptime(m, "RegisterClassW", window.RegisterClassA);
+    try environment.addBuiltinExportComptime(m, "LoadMenuW", menu.LoadMenuW);
+    try environment.addBuiltinExportComptime(m, "RegisterClassW", class.RegisterClassW);
     try environment.addBuiltinExportComptime(m, "LoadBitmapW", resource.LoadBitmapW);
     try environment.addBuiltinExportComptime(m, "RegisterClipboardFormatW", class.RegisterClipboardFormatW);
-    try environment.addBuiltinExportComptime(m, "RemoveMenu", menu.stub_DeleteMenu);
+    try environment.addBuiltinExportComptime(m, "RemoveMenu", menu.RemoveMenu);
     try environment.addBuiltinExportComptime(m, "AppendMenuW", menu.AppendMenuW);
     try environment.addBuiltinExportComptime(m, "TrackPopupMenuEx", menu.TrackPopupMenuEx);
     try environment.addBuiltinExportComptime(m, "CountClipboardFormats", stub_ret0_0);
@@ -324,7 +325,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GrayStringW", format.GrayStringW);
     try environment.addBuiltinExportComptime(m, "TabbedTextOutW", stub_ret0_8);
     try environment.addBuiltinExportComptime(m, "GetWindowTextLengthW", window.GetWindowTextLengthW);
-    try environment.addBuiltinExportComptime(m, "IsMenu", stub_ret0_1);
+    try environment.addBuiltinExportComptime(m, "IsMenu", menu.IsMenu);
     try environment.addBuiltinExportComptime(m, "GetClassNameW", class.GetClassNameW);
 
     try environment.addBuiltinExportComptime(m, "CharToOemBuffA", stub_CharToOemBuffA);
@@ -347,7 +348,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "DdeUnaccessData", stub_ret0_1);
     try environment.addBuiltinExportComptime(m, "DdeAccessData", stub_ret0_2);
     try environment.addBuiltinExportComptime(m, "DdeKeepStringHandle", stub_ret0_2);
-    try environment.addBuiltinExportComptime(m, "GetMenuStringA", stub_ret0_5);
+    try environment.addBuiltinExportComptime(m, "GetMenuStringA", menu.GetMenuStringA);
     try environment.addBuiltinExportComptime(m, "ChangeClipboardChain", stub_ret0_2);
     try environment.addBuiltinExportComptime(m, "DdeDisconnect", stub_ret0_1);
     try environment.addBuiltinExportComptime(m, "DdeSetUserHandle", stub_ret0_3);
@@ -377,7 +378,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "SetPropW", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "RemovePropW", stub_ret0_2);
     try environment.addBuiltinExportComptime(m, "MonitorFromPoint", stub_MonitorFromPoint);
-    try environment.addBuiltinExportComptime(m, "CreateDialogIndirectParamW", stub_ret0_5);
+    try environment.addBuiltinExportComptime(m, "CreateDialogIndirectParamA", dialog.CreateDialogIndirectParam);
+    try environment.addBuiltinExportComptime(m, "CreateDialogIndirectParamW", dialog.CreateDialogIndirectParam);
     try environment.addBuiltinExportComptime(m, "UnhookWindowsHook", stub_ret0_2);
     try environment.addBuiltinExportComptime(m, "SetWindowsHookW", stub_ret0_2);
     try environment.addBuiltinExportComptime(m, "DefDlgProcW", dialog.stub_DefDlgProcA);
@@ -405,7 +407,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "BeginDeferWindowPos", stub_BeginDeferWindowPos);
     try environment.addBuiltinExportComptime(m, "DeferWindowPos", stub_DeferWindowPos);
     try environment.addBuiltinExportComptime(m, "EndDeferWindowPos", stub_EndDeferWindowPos);
-    try environment.addBuiltinExportComptime(m, "GetMenuItemInfoW", stub_ret0_4);
+    try environment.addBuiltinExportComptime(m, "GetMenuItemInfoW", menu.GetMenuItemInfoW);
     try environment.addBuiltinExportComptime(m, "GetDialogBaseUnits", stub_GetDialogBaseUnits);
     try environment.addBuiltinExportComptime(m, "MonitorFromRect", stub_MonitorFromRect);
     try environment.addBuiltinExportComptime(m, "GetUpdateRgn", stub_ret0_3);
@@ -415,15 +417,16 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "MonitorFromWindow", stub_MonitorFromWindow);
     try environment.addBuiltinExportComptime(m, "OemToCharBuffA", stub_CharToOemBuffA);
     try environment.addBuiltinExportComptime(m, "SetWindowsHookExW", hook.SetWindowsHookEx);
-    try environment.addBuiltinExportComptime(m, "GetNextDlgTabItem", stub_ret0_3);
+    try environment.addBuiltinExportComptime(m, "GetNextDlgTabItem", dialog.GetNextDlgTabItem);
 
     // --- Unicode (W) USER32 stubs ---
     try environment.addBuiltinExportComptime(m, "CharPrevW", char.CharPrevW);
     try environment.addBuiltinExportComptime(m, "CharUpperBuffW", char.CharUpperBuffW);
     try environment.addBuiltinExportComptime(m, "CreateIconIndirect", stub_ret0_1);
-    try environment.addBuiltinExportComptime(m, "DialogBoxIndirectParamW", stub_ret0_5);
+    try environment.addBuiltinExportComptime(m, "DialogBoxIndirectParamA", dialog.DialogBoxIndirectParam);
+    try environment.addBuiltinExportComptime(m, "DialogBoxIndirectParamW", dialog.DialogBoxIndirectParam);
     try environment.addBuiltinExportComptime(m, "DrawAnimatedRects", stub_ret0_4);
-    try environment.addBuiltinExportComptime(m, "GetMenuStringW", stub_ret0_5);
+    try environment.addBuiltinExportComptime(m, "GetMenuStringW", menu.GetMenuStringW);
     try environment.addBuiltinExportComptime(m, "InsertMenuW", menu.stub_InsertMenuW);
     try environment.addBuiltinExportComptime(m, "IsCharAlphaNumericA", stub_IsCharAlphaNumericA);
     try environment.addBuiltinExportComptime(m, "IsCharAlphaNumericW", stub_IsCharAlphaNumericW);
@@ -433,9 +436,9 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "IsCharUpperW", stub_IsCharUpperW);
     try environment.addBuiltinExportComptime(m, "IsWindowUnicode", window.IsWindowUnicode);
     try environment.addBuiltinExportComptime(m, "MessageBoxExW", stub_ret0_5);
-    try environment.addBuiltinExportComptime(m, "MessageBoxIndirectW", dialog.stub_MessageBoxIndirectA);
+    try environment.addBuiltinExportComptime(m, "MessageBoxIndirectW", dialog.MessageBoxIndirectW);
     try environment.addBuiltinExportComptime(m, "ShowOwnedPopups", stub_ret0_2);
-    try environment.addBuiltinExportComptime(m, "UnregisterClassW", class.stub_UnregisterClassA);
+    try environment.addBuiltinExportComptime(m, "UnregisterClassW", class.UnregisterClassW);
 
     // --- hgb.exe USER32 stubs ---
     try environment.addBuiltinExportComptime(m, "GetClassInfoA", class.GetClassInfoA);
@@ -475,7 +478,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetTabbedTextExtentW", stub_ret0_5);
     try environment.addBuiltinExportComptime(m, "GetTabbedTextExtentA", stub_ret0_5);
     try environment.addBuiltinExportComptime(m, "GetMenuItemInfoA", menu.GetMenuItemInfoA);
-    try environment.addBuiltinExportComptime(m, "GetMenuItemID", stub_ret0_2);
+    try environment.addBuiltinExportComptime(m, "GetMenuItemID", menu.GetMenuItemID);
     try environment.addBuiltinExportComptime(m, "FindWindowExA", stub_ret0_4);
     try environment.addBuiltinExportComptime(m, "EnumDesktopWindows", window.EnumDesktopWindows);
     try environment.addBuiltinExportComptime(m, "EnumChildWindows", window.EnumChildWindows);
@@ -1004,6 +1007,8 @@ test "exports pop the stack bytes their Win32 prototypes push" {
     for ([_]struct { []const u8, u32 }{
         .{ "CharNextExA", 12 },
         .{ "CharPrevExA", 16 },
+        .{ "CreateDialogIndirectParamA", 20 },
+        .{ "DialogBoxIndirectParamA", 20 },
         .{ "EnumChildWindows", 12 },
         .{ "EnumDesktopWindows", 12 },
         .{ "EnumThreadWindows", 12 },

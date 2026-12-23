@@ -1,60 +1,59 @@
 //! COMCTL32.dll registration.
 
 const env = @import("../loader/env.zig");
-const kernel32 = @import("kernel32.zig");
+const answering = @import("shared.zig").answering;
+const stub_args = @import("shared.zig").stub_args;
 const ord = @import("ordinals.zig").COMCTL32;
 const stubs = @import("comctl32/controls.zig");
+
+/// Every export by name, shared with the standalone DLL.
+pub const exports = .{
+    .{ "InitCommonControls", stub_args(0) },
+    .{ "InitCommonControlsEx", answering(1, 1, .{}) },
+    .{ "ImageList_Create", &stubs.ImageList_Create },
+    .{ "ImageList_Destroy", &stubs.stub_ImageList_Destroy },
+    .{ "ImageList_Add", &stubs.stub_ImageList_Add },
+    .{ "ImageList_ReplaceIcon", &stubs.stub_ImageList_ReplaceIcon },
+    .{ "ImageList_GetImageCount", &stubs.stub_ImageList_GetImageCount },
+    .{ "ImageList_SetBkColor", &stubs.stub_ImageList_SetBkColor },
+    .{ "ImageList_GetBkColor", &stubs.stub_ImageList_GetBkColor },
+    .{ "_TrackMouseEvent", answering(1, 1, .{}) },
+    .{ "CreateUpDownControl", stub_args(12) },
+    .{ "CreateStatusWindowA", &stubs.CreateStatusWindowA },
+    .{ "CreateStatusWindowW", &stubs.CreateStatusWindowW },
+    .{ "CreateToolbarEx", stub_args(13) },
+    .{ "ImageList_LoadImageW", stub_args(7) },
+    .{ "ImageList_SetIconSize", stub_args(3) },
+    .{ "ImageList_Remove", stub_args(2) },
+    .{ "ImageList_AddMasked", &stubs.stub_ImageList_Add },
+    // --- hgb.exe COMCTL32 stubs (ImageList drag) ---
+    .{ "ImageList_GetDragImage", stub_args(2) },
+    .{ "ImageList_DragShowNolock", stub_args(1) },
+    .{ "ImageList_SetDragCursorImage", stub_args(4) },
+    .{ "ImageList_DragMove", stub_args(2) },
+    .{ "ImageList_DragLeave", stub_args(1) },
+    .{ "ImageList_DragEnter", stub_args(3) },
+    .{ "ImageList_EndDrag", stub_args(0) },
+    .{ "ImageList_BeginDrag", stub_args(4) },
+    .{ "ImageList_GetImageInfo", stub_args(3) },
+    .{ "ImageList_GetIconSize", &stubs.ImageList_GetIconSize },
+    .{ "ImageList_GetIcon", stub_args(3) },
+    .{ "ImageList_DrawEx", stub_args(10) },
+    .{ "ImageList_Replace", stub_args(4) },
+    .{ "ImageList_Draw", stub_args(6) },
+};
 
 /// Registers COMCTL32.dll functions with the environment.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
     const m = "comctl32.dll";
-    try environment.addBuiltinExportComptime(m, "InitCommonControls", stubs.stub_InitCommonControls);
-    try environment.addBuiltinExportComptime(m, "InitCommonControlsEx", stubs.stub_InitCommonControlsEx);
-    try environment.addBuiltinExportComptime(m, "ImageList_Create", stubs.ImageList_Create);
-    try environment.addBuiltinExportComptime(m, "ImageList_Destroy", stubs.stub_ImageList_Destroy);
-    try environment.addBuiltinExportComptime(m, "ImageList_Add", stubs.stub_ImageList_Add);
-    try environment.addBuiltinExportComptime(m, "ImageList_ReplaceIcon", stubs.stub_ImageList_ReplaceIcon);
-    try environment.addBuiltinExportComptime(m, "ImageList_GetImageCount", stubs.stub_ImageList_GetImageCount);
-    try environment.addBuiltinExportComptime(m, "ImageList_SetBkColor", stubs.stub_ImageList_SetBkColor);
-    try environment.addBuiltinExportComptime(m, "ImageList_GetBkColor", stubs.stub_ImageList_GetBkColor);
-
     // Ordinal imports
-    try environment.addBuiltinExportComptime(m, ord.MakeDragList, kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, ord.LBItemFromPt, kernel32.stub_args4); // POINT by value takes two slots
-    try environment.addBuiltinExportComptime(m, ord.DrawInsert, kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, ord.InitCommonControls, stubs.stub_InitCommonControls);
-    try environment.addBuiltinExportComptime(m, ord.CreateUpDownControl, stubs.stub_CreateUpDownControl);
-
-    // Also register by name for apps that import by name
-    try environment.addBuiltinExportComptime(m, "_TrackMouseEvent", stubs.stub_TrackMouseEvent);
-    try environment.addBuiltinExportComptime(m, "CreateUpDownControl", stubs.stub_CreateUpDownControl);
-    try environment.addBuiltinExportComptime(m, "CreateStatusWindowA", stubs.CreateStatusWindowA);
-    try environment.addBuiltinExportComptime(m, "CreateStatusWindowW", stubs.CreateStatusWindowA);
-
+    try environment.addBuiltinExportComptime(m, ord.MakeDragList, stub_args(1));
+    try environment.addBuiltinExportComptime(m, ord.LBItemFromPt, stub_args(4)); // POINT by value takes two slots
+    try environment.addBuiltinExportComptime(m, ord.DrawInsert, stub_args(3));
+    try environment.addBuiltinExportComptime(m, ord.InitCommonControls, stub_args(0));
+    try environment.addBuiltinExportComptime(m, ord.CreateUpDownControl, stub_args(12));
     try environment.addBuiltinExportComptime(m, ord.CreateStatusWindowA, stubs.CreateStatusWindowA);
-    try environment.addBuiltinExportComptime(m, "CreateToolbarEx", @import("shared.zig").stub_args(13));
-    try environment.addBuiltinExportComptime(m, "ImageList_LoadImageW", kernel32.stub_args7);
-    try environment.addBuiltinExportComptime(m, "ImageList_SetIconSize", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "ImageList_Remove", kernel32.stub_args2);
-
-    try environment.addBuiltinExportComptime(m, ord.CreateMappedBitmap, kernel32.stub_args5);
-    try environment.addBuiltinExportComptime(m, "ImageList_AddMasked", kernel32.stub_args3);
-
-    // --- hgb.exe COMCTL32 stubs (ImageList drag) ---
-    try environment.addBuiltinExportComptime(m, "ImageList_GetDragImage", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, "ImageList_DragShowNolock", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "ImageList_SetDragCursorImage", kernel32.stub_args4);
-    try environment.addBuiltinExportComptime(m, "ImageList_DragMove", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, "ImageList_DragLeave", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "ImageList_DragEnter", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "ImageList_EndDrag", kernel32.stub_args0);
-    try environment.addBuiltinExportComptime(m, "ImageList_BeginDrag", kernel32.stub_args4);
-
-    try environment.addBuiltinExportComptime(m, "ImageList_GetImageInfo", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "ImageList_GetIconSize", stubs.ImageList_GetIconSize);
-    try environment.addBuiltinExportComptime(m, "ImageList_GetIcon", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "ImageList_DrawEx", kernel32.stub_args10);
-    try environment.addBuiltinExportComptime(m, "ImageList_Replace", kernel32.stub_args4);
-    try environment.addBuiltinExportComptime(m, "ImageList_Draw", kernel32.stub_args6);
+    try environment.addBuiltinExportComptime(m, ord.CreateMappedBitmap, stub_args(5));
+    try environment.addBuiltinExports(m, exports);
 }

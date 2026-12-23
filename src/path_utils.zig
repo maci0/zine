@@ -902,6 +902,11 @@ pub fn scanDirFdCi(fd: i32, context: anytype, comptime matches: fn (@TypeOf(cont
     while (true) {
         const n_rc = linux.getdents64(@intCast(fd), &ent_buf, ent_buf.len);
         const n: isize = @bitCast(n_rc);
+        if (n < 0) {
+            if (linux.errno(n_rc) == .INTR) continue;
+            // Not the end: the names so far read as all there are.
+            log.warn("Directory scan failed: {t}; the listing is truncated", .{linux.errno(n_rc)});
+        }
         if (n <= 0) break;
         var pos: usize = 0;
         const byte_count: usize = @intCast(n);

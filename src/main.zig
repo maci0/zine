@@ -81,6 +81,12 @@ fn setGuestCwd(win_path: []const u8) void {
     path_utils.current_directory_len = dir.len;
 }
 
+/// A copy of `path` as a Win32 path (drive_c/... -> C:\..., /abs -> Z:\...).
+fn win32Argument(allocator: std.mem.Allocator, path: []const u8) ![:0]u8 {
+    var buf: [1024]u8 = undefined;
+    return allocator.dupeSentinel(u8, buf[0..try path_utils.posixToWin32(path, &buf)], 0);
+}
+
 /// The entry point for the native Zine executable.
 /// It handles CLI argument parsing, environment setup, and starts the emulation.
 pub fn main(init: std.process.Init) !void {
@@ -270,23 +276,12 @@ pub fn main(init: std.process.Init) !void {
 
             first_arg = std.mem.trim(u8, first_arg, " \t\r\n\"");
 
-            // Convert to proper Win32 path (drive_c/... -> C:\..., /abs -> Z:\...)
-            var win_path_buf: [1024]u8 = undefined;
-            const win_len = try path_utils.posixToWin32(first_arg, &win_path_buf);
-            const win_arg = try allocator.dupeSentinel(u8, win_path_buf[0..win_len], 0);
-
-            try app_args.append(allocator, win_arg);
+            try app_args.append(allocator, try win32Argument(allocator, first_arg));
         } else {
             // Convert args that reference our virtual filesystem to Win32 format.
             // Only convert if the arg starts with "drive_c/" → C:\...
             // Other args (flags like /nologo, relative names, numbers) are passed as-is.
-            if (path_utils.isInsideDriveC(arg)) {
-                var win_path_buf: [1024]u8 = undefined;
-                const win_len = try path_utils.posixToWin32(arg, &win_path_buf);
-                try app_args.append(allocator, try allocator.dupeSentinel(u8, win_path_buf[0..win_len], 0));
-            } else {
-                try app_args.append(allocator, try allocator.dupeSentinel(u8, arg, 0));
-            }
+            try app_args.append(allocator, if (path_utils.isInsideDriveC(arg)) try win32Argument(allocator, arg) else try allocator.dupeSentinel(u8, arg, 0));
         }
     }
 
@@ -399,15 +394,13 @@ pub fn main(init: std.process.Init) !void {
             // Convert the exe directory to Win32 path
             var win_dir_buf: [1024]u8 = undefined;
             const win_dir_len = try path_utils.posixToWin32(dir, &win_dir_buf);
-            const copy_len = text_utils.truncateUtf8(win_dir_buf[0..win_dir_len], runtime.main_exe_dir_capacity - 2).len;
-            runtime.setMainExeDir(win_dir_buf[0..copy_len]);
+            var dir_len = text_utils.truncateUtf8(win_dir_buf[0..win_dir_len], runtime.main_exe_dir_capacity - 2).len;
             // Ensure trailing backslash
-            if (runtime.main_exe_dir.len > 0 and runtime.main_exe_dir[runtime.main_exe_dir.len - 1] != '\\') {
-                var with_slash: [512]u8 = undefined;
-                @memcpy(with_slash[0..runtime.main_exe_dir.len], runtime.main_exe_dir);
-                with_slash[runtime.main_exe_dir.len] = '\\';
-                runtime.setMainExeDir(with_slash[0 .. runtime.main_exe_dir.len + 1]);
+            if (dir_len > 0 and win_dir_buf[dir_len - 1] != '\\') {
+                win_dir_buf[dir_len] = '\\';
+                dir_len += 1;
             }
+            runtime.setMainExeDir(win_dir_buf[0..dir_len]);
         }
     }
 
@@ -623,11 +616,6 @@ pub fn main(init: std.process.Init) !void {
     const params = @as(*teb_layout.RTL_USER_PROCESS_PARAMETERS, @ptrFromInt(x86_memory.guestToHost(peb.ProcessParameters)));
     params.Environment = @truncate(x86_memory.hostToGuest(@intFromPtr(env_block.ptr)));
 
-    // Capture the host TLS base before FS is switched to the guest TEB, so
-    // stubs that must call libc (e.g. pthread_create for the WM_TIMER thread)
-    // can temporarily restore host TLS via platform.useHostFs().
-    platform.saveHostFsBase();
-
     try teb.setupFS(thread_env);
 
     if (profiler.enabled.load(.acquire)) profiler.start();
@@ -699,7 +687,10 @@ pub fn main(init: std.process.Init) !void {
         exitWithEax(&cpu);
     }
 
-    const compiler_pass = main_module.getExport("_InvokeCompilerPass@12");
+    const compiler_pass: ?usize = switch (main_module.lookupExport(.{ .name = "_InvokeCompilerPass@12" })) {
+        .addr => |addr| addr,
+        else => null,
+    };
     if (trace.enable_tracing) {
         for (envp) |entry| {
             const env_str = trace.host_c_span(@intFromPtr(entry));

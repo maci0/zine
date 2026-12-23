@@ -90,7 +90,8 @@ pushes three kinds of frame:
 
 On connect the server replays its cached state (resolution, window icon,
 desktop icons, window position, menu, title, dialog, color dialog, controls,
-cached control text updates, edit control, audio format) so a reconnecting
+the last state of each control and menu item, edit control and its text, audio
+format) so a reconnecting
 client is immediately consistent. Both sides may then send text messages at
 any time.
 
@@ -119,7 +120,7 @@ any time.
 | `show_context_menu` | `x`, `y`, `items` |
 | `message_box` | `title`, `text`; typed boxes add `buttons` (array of `id`, `label`), `default`, `cancel` |
 | `show_controls`, `add_control`, `set_control_checked`, `set_control_color`, `set_listbox_items`, `update_control_range`, `update_control_text`, `update_control_value` | guest control state |
-| `show_edit_control`, `set_edit_text`, `set_edit_font`, `resize_edit_control`, `edit_setsel`, `edit_replacesel`, `edit_scrollcaret`, `edit_undo` | guest edit control state |
+| `show_edit_control`, `set_edit_text`, `resize_edit_control`, `edit_setsel` (`start`, `end` in UTF-16 units), `edit_replacesel` | guest edit control state |
 | `custom_dialog`, `close_dialog`, `close_find_dialog` | dialog lifecycle (`custom_dialog` carries the parsed dialog object: `title`, `cx`, `cy`, `items`; `close_find_dialog` closes only the find/replace dialog) |
 | `error` | `message`: see below |
 
@@ -174,7 +175,7 @@ be resynchronized behind it.
 | `listbox_select` | `id` (integer, required, u32 range), `index` (integer, required, i32 range; a value outside either range is refused with an `error` frame) |
 | `context_menu_select` | `id` (integer, required, u32 range; 0 dismisses the menu) |
 | `cancel_dialog` | none |
-| `text_sync` | `text` (string, required, at most 65536 bytes) |
+| `text_sync` | `text` (string, required, at most 65536 bytes); the guest reads each line end as CR LF |
 | `clipboard_sync` | `text` (string, required, at most 65536 bytes) |
 | `set_volume` | `volume` (integer percent, clamped to 0-100) |
 

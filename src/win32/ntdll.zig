@@ -1,45 +1,55 @@
 //! NTDLL.dll registration.
 
 const env = @import("../loader/env.zig");
-
-const kernel32 = @import("kernel32.zig");
+const failing = @import("shared.zig").failing;
 const stubs = @import("ntdll/ntapi.zig");
+
+/// 0 is STATUS_SUCCESS.
+const STATUS_NOT_IMPLEMENTED = 0xC0000002;
+
+/// The stdcall exports, shared with the standalone DLL.
+pub const exports = .{
+    // Core NT functions
+    .{ "RtlFreeAnsiString", &stubs.stub_RtlFreeAnsiString },
+    .{ "RtlUnicodeStringToAnsiString", &stubs.stub_RtlUnicodeStringToAnsiString },
+    .{ "NtQuerySystemInformation", &stubs.NtQuerySystemInformation },
+    .{ "RtlTimeToElapsedTimeFields", &stubs.stub_RtlTimeToElapsedTimeFields },
+    .{ "RtlElapsedTimeToTimeFields", &stubs.stub_RtlElapsedTimeToTimeFields },
+
+    // Version/SID functions
+    .{ "VerSetConditionMask", &stubs.VerSetConditionMask },
+    .{ "NtOpenProcessToken", failing(3, STATUS_NOT_IMPLEMENTED) },
+    .{ "RtlAllocateAndInitializeSid", &stubs.RtlAllocateAndInitializeSid },
+    .{ "NtQueryInformationToken", failing(5, STATUS_NOT_IMPLEMENTED) },
+    .{ "RtlFreeSid", &stubs.stub_RtlFreeSid },
+    .{ "RtlEqualSid", &stubs.RtlEqualSid },
+    .{ "NtClose", &stubs.stub_NtClose },
+    .{ "RtlInitUnicodeString", &stubs.RtlInitUnicodeString },
+    .{ "RtlUnicodeStringToInteger", failing(3, STATUS_NOT_IMPLEMENTED) },
+    .{ "RtlLargeIntegerToChar", failing(4, STATUS_NOT_IMPLEMENTED) },
+    .{ "RtlAnsiStringToUnicodeString", &stubs.stub_RtlAnsiStringToUnicodeString },
+    .{ "NtOpenThread", failing(4, STATUS_NOT_IMPLEMENTED) },
+
+    // CRT intrinsics
+    .{ "_allmul", &stubs.allmul },
+    .{ "_alldiv", &stubs.alldiv },
+
+    .{ "RtlUnwind", &stubs.RtlUnwind },
+};
+
+/// The cdecl exports, shared with the standalone DLL.
+pub const cdecl_exports = .{
+    .{ "strrchr", &stubs.strrchr },
+    .{ "_wcsicmp", &stubs.wcsicmp },
+    .{ "memmove", &stubs.memmove },
+};
 
 /// Registers NTDLL.dll functions with the environment.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
     const m = "ntdll.dll";
-
-    // Core NT functions
-    try environment.addBuiltinExportComptime(m, "RtlFreeAnsiString", stubs.stub_RtlFreeAnsiString);
-    try environment.addBuiltinExportComptime(m, "RtlUnicodeStringToAnsiString", stubs.stub_RtlUnicodeStringToAnsiString);
-    try environment.addBuiltinExportComptime(m, "NtQuerySystemInformation", stubs.NtQuerySystemInformation);
-    try environment.addBuiltinExportComptime(m, "RtlTimeToElapsedTimeFields", stubs.stub_RtlTimeToElapsedTimeFields);
-    try environment.addBuiltinExportComptime(m, "RtlElapsedTimeToTimeFields", stubs.stub_RtlElapsedTimeToTimeFields);
-
-    // Version/SID functions
-    try environment.addBuiltinExportComptime(m, "VerSetConditionMask", stubs.VerSetConditionMask);
-    try environment.addBuiltinExportComptime(m, "NtOpenProcessToken", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "RtlAllocateAndInitializeSid", stubs.RtlAllocateAndInitializeSid);
-    try environment.addBuiltinExportComptime(m, "NtQueryInformationToken", kernel32.stub_args5);
-    try environment.addBuiltinExportComptime(m, "RtlFreeSid", stubs.stub_RtlFreeSid);
-    try environment.addBuiltinExportComptime(m, "RtlEqualSid", stubs.RtlEqualSid);
-    try environment.addBuiltinExportComptime(m, "NtClose", stubs.stub_NtClose);
-    try environment.addBuiltinExportComptime(m, "RtlInitUnicodeString", stubs.RtlInitUnicodeString);
-    try environment.addBuiltinExportComptime(m, "RtlUnicodeStringToInteger", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "RtlLargeIntegerToChar", kernel32.stub_args4);
-    try environment.addBuiltinExportComptime(m, "RtlAnsiStringToUnicodeString", stubs.stub_RtlAnsiStringToUnicodeString);
-    try environment.addBuiltinExportComptime(m, "NtOpenThread", kernel32.stub_args4);
-
-    // CRT intrinsics
     try environment.addBuiltinExport(m, "_chkstk", @intFromPtr(stubs.stub_chkstk));
     try environment.addBuiltinExport(m, "_alloca_probe", @intFromPtr(stubs.stub_chkstk));
-    try environment.addBuiltinExportComptime(m, "_allmul", stubs.allmul);
-    try environment.addBuiltinExportComptime(m, "_alldiv", stubs.alldiv);
-
-    // String/memory functions
-    try environment.addBuiltinExportComptime(m, "RtlUnwind", stubs.RtlUnwind);
-    try environment.addBuiltinExportComptimeCC(m, "strrchr", stubs.strrchr, .cdecl);
-    try environment.addBuiltinExportComptimeCC(m, "_wcsicmp", stubs.wcsicmp, .cdecl);
-    try environment.addBuiltinExportComptimeCC(m, "memmove", stubs.memmove, .cdecl);
+    try environment.addBuiltinExports(m, exports);
+    inline for (cdecl_exports) |e| try environment.addBuiltinExportComptimeCC(m, e[0], e[1], .cdecl);
 }

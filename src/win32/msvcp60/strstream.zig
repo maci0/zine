@@ -311,7 +311,7 @@ fn resolveSetWidth() u32 {
     const loader = @import("../../loader/loader.zig");
     const genv = state.global_env orelse return 0;
     const exp = genv.resolveExport("msvcp60.dll", setw_fn_name) orelse return 0;
-    return @intCast(loader.allocThunkForExport(exp, "msvcp60.dll", setw_fn_name));
+    return loader.importAddress(exp, "msvcp60.dll", setw_fn_name);
 }
 
 // Tests

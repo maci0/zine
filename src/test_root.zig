@@ -19,6 +19,7 @@ comptime {
     _ = @import("x86/flags.zig");
     _ = @import("x86/memory.zig");
     _ = @import("x86/fpu.zig");
+    _ = @import("x86/host_math.zig");
     _ = @import("x86/cpu.zig");
     _ = @import("x86/decoder.zig");
     _ = @import("x86/decode_cache.zig");
@@ -75,6 +76,7 @@ comptime {
     _ = @import("win32/civil_time.zig");
     _ = @import("win32/kernel32.zig");
     _ = @import("win32/kernel32/error.zig");
+    _ = @import("win32/kernel32/resource.zig");
     _ = @import("win32/kernel32/time.zig");
     _ = @import("win32/kernel32/locale.zig");
     _ = @import("win32/kernel32/file.zig");
@@ -96,6 +98,7 @@ comptime {
     _ = @import("win32/msvcrt/except.zig");
     _ = @import("win32/msvcrt/time.zig");
     _ = @import("win32/msvcp60/strstream.zig");
+    _ = @import("win32/imagehlp.zig");
     _ = @import("win32/ntdll/ntapi.zig");
     _ = @import("win32/advapi32/registry.zig");
     _ = @import("win32/advapi32/registry_config.zig");
@@ -136,6 +139,7 @@ comptime {
     // naming them here guarantees their tests actually run.
     _ = @import("win32/dsound.zig");
     _ = @import("win32/kernel32/path.zig");
+    _ = @import("win32/kernel32/resource.zig");
     _ = @import("win32/kernel32/profile.zig");
     _ = @import("win32/msvcrt/mem.zig");
     _ = @import("win32/msvcrt/math.zig");

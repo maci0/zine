@@ -108,18 +108,11 @@ var timer_event: user32.WakeEvent = .{};
 fn ensureTimerThread() void {
     if (comptime @import("builtin").target.os.tag == .wasi) return;
     if (timer_thread_started.cmpxchgStrong(false, true, .acquire, .monotonic) != null) return;
-    // This runs inside the SetTimer stub (compat-mode SIGSEGV dispatch), where
-    // FS points at the guest TEB. pthread_create → calloc reads per-thread
-    // libc state via %fs, so temporarily restore the host TLS for the spawn.
-    const platform = @import("../../platform.zig");
-    const saved_fs = platform.useHostFs();
     const thread = std.Thread.spawn(.{}, timerThread, .{}) catch |err| {
         @import("../../log.zig").err("USER32: SetTimer: cannot spawn WM_TIMER dispatcher thread: {t}", .{err});
         timer_thread_started.store(false, .release);
-        platform.restoreFs(saved_fs);
         return;
     };
-    platform.restoreFs(saved_fs);
     thread.detach();
 }
 

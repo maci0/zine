@@ -205,7 +205,7 @@ pub var globals: Globals = .{};
 pub var guest_globals: u32 = 0;
 
 /// The copy whose pointers are set.
-var linked_globals: ?*align(1) Globals = null;
+pub var linked_globals: ?*align(1) Globals = null;
 
 /// The variables the guest sees, wherever they are.
 pub fn liveGlobals() *align(1) Globals {

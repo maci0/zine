@@ -3,6 +3,7 @@ const pe = @import("../../pe.zig");
 const pe_resources = @import("../../pe_resources.zig");
 const state = @import("../kernel32/state.zig");
 const renderer = @import("../../gui/renderer.zig");
+const user32 = @import("state.zig");
 const w32cc = @import("../../calling_convention.zig");
 const std = @import("std");
 const w32 = @import("../constants.zig");
@@ -343,10 +344,12 @@ pub fn stub_LoadImageW(hInstance: usize, name: usize, img_type: u32, cx: i32, cy
     return 0x11A6E001; // Dummy image handle
 }
 
-pub fn stub_LoadMenuA(hInstance: usize, lpMenuName: usize) callconv(w32cc.WINAPI) usize {
-    _ = hInstance;
-    if (trace.enable_tracing) trace.print("USER32: LoadMenuA({x})\n", .{lpMenuName});
-    return 0x00000999; // Dummy menu handle
+/// The resource an instance, 0 for the program itself, has under an id or a name.
+pub fn find(resource_type: u32, hInstance: usize, name: usize, wide: bool) ?[]const u8 {
+    const module = state.moduleForInstance(if (hInstance != 0) hInstance else state.main_module_handle) orelse return null;
+    if (name < 0x10000) return module.getResource(resource_type, @intCast(name));
+    var buf: [256]u8 = undefined;
+    return module.getResourceByName(resource_type, user32.guestText(name, wide, &buf));
 }
 
 fn loadBitmapFromPE(hInst: usize, lpBitmapName: usize) usize {

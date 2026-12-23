@@ -11,6 +11,6 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|
-| `UuidCreate` | stdcall | Partially implemented | `src/win32/rpcrt4.zig:24` (`stub_UuidCreate`) |
-| `UuidToStringA` | stdcall | Partially implemented | `src/win32/rpcrt4.zig:49` (`stub_UuidToStringA`) |
-| `RpcStringFreeA` | stdcall | Partially implemented | `src/win32/rpcrt4.zig:96` (`stub_RpcStringFreeA`) |
+| `UuidCreate` | stdcall | Partially implemented | `src/win32/rpcrt4.zig:28` (`stub_UuidCreate`) |
+| `UuidToStringA` | stdcall | Partially implemented | `src/win32/rpcrt4.zig:53` (`stub_UuidToStringA`) |
+| `RpcStringFreeA` | stdcall | Partially implemented | `src/win32/rpcrt4.zig:72` (`stub_RpcStringFreeA`) |
