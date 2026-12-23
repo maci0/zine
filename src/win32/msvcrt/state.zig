@@ -133,6 +133,8 @@ pub const Globals = extern struct {
     local_tm: Tm = .{},
     utc_tm: Tm = .{},
     time_text: [48]u8 = @splat(0),
+    /// The name tmpnam(NULL) returns.
+    tmpnam: [32]u8 = @splat(0),
     utc: [4]u8 = "UTC\x00".*,
     /// The name of the "C" locale.
     c_locale: [2]u8 = "C\x00".*,

@@ -49,11 +49,12 @@ pub fn register(environment: *env.Environment) !void {
         "wcstoul",     "iswxdigit", "wcsstr",   "_wcslwr", "_itow",   "iscntrl",
     });
     try registerNamed(environment, path, &.{
-        "_getcwd", "_searchenv", "tmpnam", "_tempnam", "_mktemp", "_splitpath", "_makepath", "_fullpath", "_getdcwd", "_wsplitpath",
+        "_getcwd", "_searchenv", "tmpnam", "_tempnam", "_mktemp", "_splitpath", "_makepath", "_fullpath", "_getdcwd", "_wsplitpath", "_chdir", "_chdrive",
     });
     try registerNamed(environment, file, &.{
         "__acrt_iob_func", "_access",        "_sopen",          "_read",   "_write", "_lseek",     "_close",    "_tell",      "_chsize", "_filelength", "_fstat",
-        "_stat",           "_get_osfhandle", "_open_osfhandle", "_unlink", "rename", "_findfirst", "_findnext", "_findclose", "_fileno",
+        "_stat",           "_get_osfhandle", "_open_osfhandle", "_unlink", "rename", "_findfirst", "_findnext", "_findclose", "_fileno", "_open",       "_dup",
+        "_dup2",           "_isatty",        "_pipe",
     });
     try registerNamed(environment, io, &.{
         "_setmode",  "fopen",   "fclose", "fread",  "fwrite", "fseek",   "ftell", "fgetc",   "getchar",    "putchar", "fputc", "ungetc", "fflush",
@@ -79,29 +80,30 @@ pub fn register(environment: *env.Environment) !void {
 
     // Names that differ from their function's.
     inline for (.{
-        .{ "_spawnv", process.spawnvp },                             .{ "_onexit", onexit },                       .{ "__CxxFrameHandler", @import("msvcrt/cxxeh.zig").CxxFrameHandler },
-        .{ "??2@YAPAXI@Z", mem.malloc },                             .{ "??3@YAXPAX@Z", mem.free },                .{ "_strcmpi", string.stricmp },
-        .{ "atol", string.atoi },                                    .{ "_ltoa", string.itoa },                    .{ "_configure_narrow_argv", process.set_app_type },
-        .{ "_initialize_narrow_environment", process.set_app_type }, .{ "_set_new_mode", process.set_app_type },   .{ "_set_invalid_parameter_handler", process.set_app_type },
-        .{ "_wtol", string.wtoi },                                   .{ "remove", file.unlink },                   .{ "getc", io.fgetc },
-        .{ "putc", io.fputc },                                       .{ "__p__iob", io.p_iob },                    .{ "_open", file.sopen },
-        .{ "_ismbcalnum", string.isalnum },                          .{ "_ismbcdigit", string.isdigit },           .{ "_ismbcalpha", string.isalpha },
-        .{ "_mbscspn", string.strcspn },                             .{ "_mbsstr", string.strstr },                .{ "_mbschr", string.strchr },
-        .{ "_mbsrchr", string.strrchr },                             .{ "_mbsncmp", string.strncmp },              .{ "_mbscmp", string.strcmp },
-        .{ "_mbsnbcpy", string.strncpy },                            .{ "_mbsnbcmp", string.strncmp },             .{ "_mbsnbicmp", string.strnicmp },
-        .{ "_mbspbrk", string.strpbrk },                             .{ "_mbstok", string.strtok },                .{ "_mbstrlen", string.strlen },
-        .{ "_mbctolower", string.tolower },                          .{ "_mbctoupper", string.toupper },           .{ "_mbslwr", string.strlwr },
-        .{ "_mbsupr", string.strupr },                               .{ "__doserrno", misc.errno },                .{ "_flsbuf", io.fputc },
-        .{ "_filbuf", io.fgetc },                                    .{ "_CxxThrowException", CxxThrowException }, .{ "?terminate@@YAXXZ", terminate },
-        .{ "_ltow", string.itow },                                   .{ "wcscoll", string.wcscmp },
+        .{ "_spawnv", process.spawnvp },                             .{ "_onexit", onexit },                     .{ "__CxxFrameHandler", @import("msvcrt/cxxeh.zig").CxxFrameHandler },
+        .{ "??2@YAPAXI@Z", mem.malloc },                             .{ "??3@YAXPAX@Z", mem.free },              .{ "_strcmpi", string.stricmp },
+        .{ "atol", string.atoi },                                    .{ "_ltoa", string.itoa },                  .{ "_configure_narrow_argv", process.set_app_type },
+        .{ "_initialize_narrow_environment", process.set_app_type }, .{ "_set_new_mode", process.set_app_type }, .{ "_set_invalid_parameter_handler", process.set_app_type },
+        .{ "_wtol", string.wtoi },                                   .{ "remove", file.unlink },                 .{ "getc", io.fgetc },
+        .{ "putc", io.fputc },                                       .{ "__p__iob", io.p_iob },                  .{ "_ismbcalnum", string.isalnum },
+        .{ "_ismbcdigit", string.isdigit },                          .{ "_ismbcalpha", string.isalpha },         .{ "_mbscspn", string.strcspn },
+        .{ "_mbsstr", string.strstr },                               .{ "_mbschr", string.strchr },              .{ "_mbsrchr", string.strrchr },
+        .{ "_mbsncmp", string.strncmp },                             .{ "_mbscmp", string.strcmp },              .{ "_mbsnbcpy", string.strncpy },
+        .{ "_mbsnbcmp", string.strncmp },                            .{ "_mbsnbicmp", string.strnicmp },         .{ "_mbspbrk", string.strpbrk },
+        .{ "_mbstok", string.strtok },                               .{ "_mbstrlen", string.strlen },            .{ "_mbctolower", string.tolower },
+        .{ "_mbctoupper", string.toupper },                          .{ "_mbslwr", string.strlwr },              .{ "_mbsupr", string.strupr },
+        .{ "__doserrno", misc.errno },                               .{ "_flsbuf", io.fputc },                   .{ "_filbuf", io.fgetc },
+        .{ "_CxxThrowException", CxxThrowException },                .{ "?terminate@@YAXXZ", terminate },        .{ "_ltow", string.itow },
+        .{ "wcscoll", string.wcscmp },
     }) |alias| try environment.addBuiltinExportComptime(m, alias[0], alias[1]);
     // Unsupported: these report failure, or nothing where there is none to report.
     inline for (.{
         "signal", "__dllonexit", "strerror", "_strerror", "tmpfile", "__unDName", "_wcsrev", "_popen", "wcstok",
     }) |name| try environment.addBuiltinExportComptime(m, name, misc.stub_ignore_ptr);
     inline for (.{
-        "_purecall", "_seh_longjmp_unwind", "_getch",      "_isatty",              "_dup",   "_dup2",   "_chdir", "_chdrive", "_ismbblead", "_mbsspn",
-        "_setmbcp",  "_getmbcp",            "_adj_fdiv_r", "??1type_info@@UAE@XZ", "wcsspn", "_pclose", "_pipe",  "wcstod",
+        "_purecall", "_seh_longjmp_unwind", "_getch",      "_ismbblead",           "_mbsspn",
+        "_setmbcp",  "_getmbcp",            "_adj_fdiv_r", "??1type_info@@UAE@XZ", "wcsspn",
+        "_pclose",   "wcstod",
     }) |name| try environment.addBuiltinExportComptime(m, name, misc.stub_ignore_i32);
     inline for (.{
         "_lock", "_unlock", "_amsg_exit",

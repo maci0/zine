@@ -1,18 +1,15 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
 
+const state = @import("state.zig");
 const stub_common = @import("../shared.zig");
 const unicase = @import("../../unicase.zig");
 
 /// Implementation status: Partially implemented
 pub fn malloc(size: usize) callconv(.c) ?*anyopaque {
-    const alloc_size = if (size == 0) 1 else size;
-    if (alloc_size > 0x0FFFFFFF) {
-        if (trace.enable_tracing) trace.print("MSVCRT: malloc({x}) -> failed (too large) from {x}\n", .{ alloc_size, @returnAddress() });
-        return null;
-    }
-    const ptr = stub_common.raw_alloc(alloc_size) orelse {
-        if (trace.enable_tracing) trace.print("MSVCRT: malloc({x}) -> failed (out of memory) from {x}\n", .{ alloc_size, @returnAddress() });
+    const ptr = (if (size <= 0x0FFFFFFF) stub_common.raw_alloc(@max(size, 1)) else null) orelse {
+        if (trace.enable_tracing) trace.print("MSVCRT: malloc({x}) -> failed from {x}\n", .{ size, @returnAddress() });
+        state.setErrno(12); // ENOMEM
         return null;
     };
     if (trace.enable_tracing) trace.print("MSVCRT: malloc({x}) -> {x} from {x}\n", .{ size, @intFromPtr(ptr), @returnAddress() });
@@ -21,13 +18,8 @@ pub fn malloc(size: usize) callconv(.c) ?*anyopaque {
 
 /// Implementation status: Partially implemented
 pub fn calloc(num: usize, size: usize) callconv(.c) ?*anyopaque {
-    if (@mulWithOverflow(num, size)[1] != 0) return null;
-    const total = num * size;
-    if (total == 0 or total > 0x0FFFFFFF) return null;
-    const ptr = stub_common.raw_alloc(total) orelse return null;
     // raw_alloc zero-initializes on guest (via guestAlloc) and native (heapAlloc memsets)
-    if (trace.enable_tracing) trace.print("MSVCRT: calloc({d}, {d}) -> {x}\n", .{ num, size, @intFromPtr(ptr) });
-    return ptr;
+    return malloc(std.math.mul(usize, num, size) catch std.math.maxInt(usize));
 }
 
 /// Implementation status: Partially implemented (freed blocks recycle by exact size)
@@ -42,7 +34,10 @@ pub fn realloc(ptr: ?*anyopaque, size: usize) callconv(.c) ?*anyopaque {
         free(ptr);
         return null;
     }
-    return stub_common.raw_realloc(ptr, size);
+    return stub_common.raw_realloc(ptr, size) orelse {
+        state.setErrno(12); // ENOMEM
+        return null;
+    };
 }
 
 /// --- ANSI String & Memory ---

@@ -1,22 +1,36 @@
 const std = @import("std");
-const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
-const log = @import("../../log.zig");
+const path_utils = @import("../../path_utils.zig");
+const x86_memory = @import("../../x86/memory.zig");
+const host_io = @import("../host_io.zig");
+const mem = @import("mem.zig");
 const state = @import("state.zig");
 
-/// MSVCRT path utilities: _splitpath, _makepath, _fullpath,
-/// _searchenv, _getcwd, _tempnam, _mktemp.
-/// --- Path utilities ---
+/// Longest path these functions build, with its terminator.
+const max_path = 1024;
+
+fn fail(errno: i32) usize {
+    state.setErrno(errno);
+    return 0;
+}
+
+/// Makes sure that `name` is free, with an empty file as its reservation: the
+/// counters below restart in every process, so a name that an earlier run left
+/// on disk must be skipped, not handed out for the guest to truncate. False
+/// when the name is taken. A name that no file can have (a missing directory)
+/// counts as free; the guest's own open reports it.
+fn reserve(name: []const u8) bool {
+    const fd = host_io.open(name, host_io.O_CREAT | host_io.O_EXCL | host_io.O_WRONLY, 0o666);
+    if (fd < 0) return host_io.access(name, 0) != 0;
+    host_io.closeFile(host_io.fileFromFd(fd));
+    return true;
+}
+
 /// _mktemp: Replace the trailing run of 'X' characters in the template with
 /// characters from a process-wide counter (the rightmost 'X' cycles fastest);
 /// the count of trailing 'X's sets the width, so `XXXXXX` yields six
 /// base-36 digits. Windows reserves six digits on `_mktemp` templates
 /// regardless of the run length, so a shorter run narrows the name space.
-/// The filled name is reserved with exclusive-create (like `tempnam`):
-/// the counter resets every process, so a rerun must skip a name an
-/// earlier run left on disk instead of handing it back for the guest to
-/// open and truncate. The reserved empty file is left for the guest to
-/// open, matching `_tempnam`'s reservation.
 /// Implementation status: Partially implemented (counter-based; the probe
 /// reserves the name, a guest that never creates it leaves an empty file)
 var mktemp_counter: u32 = 0;
@@ -58,7 +72,7 @@ pub fn mktemp(template: ?*anyopaque) callconv(.c) ?*anyopaque {
                     slice[pos] = chars[val % chars.len];
                     val /= @intCast(chars.len);
                 }
-                if (tryCreateExclusive(slice[0..len])) break;
+                if (reserve(slice[0..len])) break;
             } else {
                 return null;
             }
@@ -109,305 +123,206 @@ fn splitPathUnits(comptime T: type, comptime spec: []const u8, comptime name: []
 
 /// Implementation status: Partially implemented
 pub fn makepath(out: [*]u8, drv: ?[*:0]const u8, dir: ?[*:0]const u8, fname: ?[*:0]const u8, ext: ?[*:0]const u8) callconv(.c) void {
-    if (trace.enable_tracing) {
-        const d_str = if (drv) |d| std.mem.span(d) else "null";
-        const dir_str = if (dir) |d| std.mem.span(d) else "null";
-        const f_str = if (fname) |d| std.mem.span(d) else "null";
-        const e_str = if (ext) |d| std.mem.span(d) else "null";
-        trace.print("MSVCRT: _makepath(drv='{s}', dir='{s}', fname='{s}', ext='{s}')\n", .{ d_str, dir_str, f_str, e_str });
-    }
     var len: usize = 0;
-    if (drv) |d| {
-        const s = std.mem.span(d);
-        if (s.len > 0) {
-            @memmove(out[len..][0..s.len], s);
-            len += s.len;
-            if (s[s.len - 1] != ':') {
-                out[len] = ':';
-                len += 1;
-            }
-        }
-    }
-    if (dir) |d| {
-        const s = std.mem.span(d);
-        if (s.len > 0) {
-            @memmove(out[len..][0..s.len], s);
-            len += s.len;
-            if (s[s.len - 1] != '/' and s[s.len - 1] != '\\') {
-                out[len] = '\\';
-                len += 1;
-            }
-        }
-    }
-    if (fname) |d| {
-        const s = std.mem.span(d);
-        @memmove(out[len..][0..s.len], s);
-        len += s.len;
-    }
-    if (ext) |d| {
-        const s = std.mem.span(d);
-        if (s.len > 0) {
-            if (s[0] != '.') {
+    inline for (.{ "drive", "directory", "name", "extension" }, .{ drv, dir, fname, ext }) |part, value| {
+        const text = if (value) |v| std.mem.span(v) else "";
+        if (text.len > 0) {
+            if (comptime std.mem.eql(u8, part, "extension")) if (text[0] != '.') {
                 out[len] = '.';
                 len += 1;
+            };
+            @memmove(out[len..][0..text.len], text);
+            len += text.len;
+            const last = text[text.len - 1];
+            const separator: ?u8 = if (comptime std.mem.eql(u8, part, "drive"))
+                (if (last != ':') ':' else null)
+            else if (comptime std.mem.eql(u8, part, "directory"))
+                (if (last != '/' and last != '\\') '\\' else null)
+            else
+                null;
+            if (separator) |c| {
+                out[len] = c;
+                len += 1;
             }
-            @memmove(out[len..][0..s.len], s);
-            len += s.len;
         }
     }
     out[len] = 0;
     if (trace.enable_tracing) trace.print("MSVCRT: _makepath -> {s}\n", .{out[0..len]});
 }
 
-/// Reused storage for `_fullpath(NULL, ...)` (sized to the largest request
-/// seen) and `_getcwd(NULL, ...)`: one block each, overwritten per call, so
-/// repeated calls cost a fixed footprint instead of a fresh block per call
-/// on the free-less guest heap. Same bound as the inet_ntoa/asctime statics.
-var fullpath_buf: ?[*]u8 = null;
-/// Guards the lazy allocs and fills of fullpath_buf/getcwd_buf: two guest
-/// threads racing the first calls both allocated (one block leaked on the
-/// free-less guest heap, the smaller winning call could then overflow the
-/// winner's block), and interleaved fills handed each caller a torn path.
-/// Caller reads after unlock keep the C static-buffer aliasing contract.
-var path_static_mutex: runtime.Mutex = .{};
-var fullpath_buf_len: usize = 0;
-var getcwd_buf: ?[*]u8 = null;
-
-/// Implementation status: Partially implemented
-pub fn fullpath(abs_buf: usize, rel: usize, max: usize) callconv(.c) usize {
-    path_static_mutex.lock();
-    defer path_static_mutex.unlock();
-    if (rel == 0) return 0;
-    const s = trace.c_span(rel);
-    var dp = abs_buf;
-    var dp_host: usize = 0;
-    if (dp == 0) {
-        const alloc_size = if (max > 0) max else 4096;
-        const stub_common = @import("../shared.zig");
-        if (fullpath_buf == null or fullpath_buf_len < alloc_size) {
-            const p = stub_common.raw_alloc(alloc_size) orelse return 0;
-            fullpath_buf = @as([*]u8, @ptrCast(p));
-            fullpath_buf_len = alloc_size;
-        }
-        dp = @intFromPtr(fullpath_buf.?);
-        dp_host = dp; // raw_alloc returns a host pointer already
-    } else {
-        // abs_buf is a GUEST virtual address (usize param — the comptime
-        // thunk does not auto-translate). Without this, the result was
-        // written to the raw guest VA in linear memory and the caller read
-        // back an empty name → "fatal error C1074: 'IDB' is illegal
-        // extension for PDB file".
-        dp_host = trace.addr(dp);
-    }
-    const buf_size = if (max > 0) max else 4096;
-    const cl = @min(s.len, buf_size - 1);
-    @memmove(@as([*]u8, @ptrFromInt(dp_host))[0..cl], s[0..cl]);
-    @as([*]u8, @ptrFromInt(dp_host))[cl] = 0;
-    if (trace.enable_tracing) trace.print("MSVCRT: _fullpath(abs={x}, rel='{s}', max={d}) -> {x}\n", .{ abs_buf, s, max, dp });
-    return dp;
+/// Stores `text` in the guest's buffer of `size` bytes, or in a block that the
+/// guest frees when it gave none. Returns its guest address, or 0 with errno.
+fn storePath(text: []const u8, buffer: usize, size: usize) usize {
+    if (text.len == 0) return fail(2); // ENOENT
+    const out: [*]u8 = if (buffer != 0) blk: {
+        if (text.len >= size) return fail(34); // ERANGE
+        break :blk @ptrFromInt(trace.addr(buffer));
+    } else @ptrCast(mem.malloc(@max(text.len + 1, @min(size, max_path))) orelse return 0);
+    @memcpy(out[0..text.len], text);
+    out[text.len] = 0;
+    return if (buffer != 0) buffer else x86_memory.hostToGuest(@intFromPtr(out));
 }
 
-/// --- _searchenv / _getcwd ---
+/// The current directory, where relative names resolve: the guest's own once
+/// it is known, else the host's.
+fn currentDirectory(buf: *[max_path]u8) []const u8 {
+    const len = path_utils.copyCurrentDirectory(buf);
+    const path = buf[0..if (len > 0) len else host_io.getCwd(buf)];
+    std.mem.replaceScalar(u8, path, '/', '\\');
+    return path;
+}
+
+/// Makes `path` absolute, with "." and ".." resolved. Empty when it is too long.
+fn absolutePath(path: []const u8, buf: *[max_path]u8) []const u8 {
+    var current: [max_path]u8 = undefined;
+    const has_drive = path.len >= 2 and path[1] == ':';
+    const rest = path[if (has_drive) 2 else 0..];
+    const rooted = rest.len > 0 and (rest[0] == '\\' or rest[0] == '/');
+    // A share's name stays above the root that ".." cannot leave.
+    const share = rooted and !has_drive and rest.len > 1 and (rest[1] == '\\' or rest[1] == '/');
+    const base = currentDirectory(&current);
+    const drive = if (share) "\\" else if (has_drive) path[0..2] else base[0..@min(base.len, 2)];
+
+    var len = drive.len;
+    @memcpy(buf[0..len], drive);
+    const root = len;
+    for ([_][]const u8{ if (rooted) "" else base[@min(base.len, 2)..], rest }) |part| {
+        var names = std.mem.tokenizeAny(u8, part, "\\/");
+        while (names.next()) |name| {
+            if (std.mem.eql(u8, name, ".")) continue;
+            if (std.mem.eql(u8, name, "..")) {
+                len = std.mem.findScalarLast(u8, buf[root..len], '\\') orelse 0;
+                len += root;
+                continue;
+            }
+            if (len + 1 + name.len >= buf.len) return "";
+            buf[len] = '\\';
+            @memcpy(buf[len + 1 ..][0..name.len], name);
+            len += 1 + name.len;
+        }
+    }
+    const directory = rest.len > 0 and (rest[rest.len - 1] == '\\' or rest[rest.len - 1] == '/');
+    if (len == root or directory) {
+        buf[len] = '\\';
+        len += 1;
+    }
+    return buf[0..len];
+}
+
+/// Implementation status: Partially implemented
+pub fn fullpath(buffer: usize, rel: usize, size: usize) callconv(.c) usize {
+    const name = if (rel == 0) "" else trace.c_span(rel);
+    var buf: [max_path]u8 = undefined;
+    const path = if (name.len == 0) currentDirectory(&buf) else absolutePath(name, &buf);
+    if (trace.enable_tracing) trace.print("MSVCRT: _fullpath('{s}', max={d}) -> '{s}'\n", .{ name, size, path });
+    if (path.len == 0) return fail(34); // ERANGE
+    return storePath(path, buffer, size);
+}
+
+/// Looks for a file in the current directory, then along the directories an
+/// environment variable lists. Stores its full path, or an empty string.
 /// Implementation status: Partially implemented
 pub fn searchenv(filename_ptr: usize, varname_ptr: usize, result_ptr: usize) callconv(.c) void {
-    const filename = if (filename_ptr != 0) trace.c_span(filename_ptr) else "";
-    const varname = if (varname_ptr != 0) trace.c_span(varname_ptr) else "";
-
-    if (trace.enable_tracing) trace.print("MSVCRT: _searchenv('{s}', '{s}')\n", .{ filename, varname });
-
     if (result_ptr == 0) return;
-    const result_buf = @as([*]u8, @ptrFromInt(trace.addr(result_ptr)));
-    result_buf[0] = 0; // default to empty
-
-    const env_val_ptr = @import("process.zig").getenv(varname_ptr);
-    if (env_val_ptr == null) return;
-    // getenv is called directly (not through the thunk layer), so it returns
-    // a HOST pointer — do NOT run it through trace.c_span, which expects a
-    // guest VA and would re-translate the host pointer into garbage.
-    const env_val = std.mem.span(@as([*:0]const u8, @ptrCast(env_val_ptr.?)));
-
-    var it = std.mem.splitScalar(u8, env_val, ';');
-    while (it.next()) |dir| {
-        if (dir.len == 0) continue;
-
-        // dir and filename are both guest-controlled lengths, and full_path
-        // is a fixed stack buffer plus its NUL. A candidate that does not
-        // fit cannot name a reachable file here, so skip it (the next PATH
-        // entry may be short) rather than memcpy past the buffer.
-        if (dir.len + filename.len + 2 > 1024) continue;
-
-        var full_path: [1024]u8 = undefined;
-        var full_len: usize = 0;
-        @memcpy(full_path[full_len .. full_len + dir.len], dir);
-        full_len += dir.len;
-        if (full_path[full_len - 1] != '\\' and full_path[full_len - 1] != '/') {
-            full_path[full_len] = '\\';
-            full_len += 1;
+    const result: [*]u8 = @ptrFromInt(trace.addr(result_ptr));
+    const filename = if (filename_ptr != 0) trace.c_span(filename_ptr) else "";
+    var buf: [max_path]u8 = undefined;
+    const found: []const u8 = blk: {
+        if (filename.len == 0) break :blk "";
+        if (host_io.access(filename, 0) == 0) break :blk absolutePath(filename, &buf);
+        // getenv returns a host pointer when it is called directly.
+        const list = @import("process.zig").getenv(varname_ptr) orelse break :blk "";
+        var it = std.mem.tokenizeScalar(u8, std.mem.span(@as([*:0]const u8, @ptrCast(list))), ';');
+        while (it.next()) |dir| {
+            const last = dir[dir.len - 1];
+            // A candidate that does not fit cannot name a reachable file.
+            const path = std.mem.print(&buf, "{s}{s}{s}", .{ dir, if (last == '\\' or last == '/') "" else "\\", filename }) catch continue;
+            if (host_io.access(path, 0) == 0) break :blk path;
         }
-        @memcpy(full_path[full_len .. full_len + filename.len], filename);
-        full_len += filename.len;
-        full_path[full_len] = 0;
-
-        // full_path is a HOST buffer on the stub stack — its address can
-        // numerically fall inside the guest VA range, so passing it through
-        // the guest-facing access() stub (which c_spans/translates its arg)
-        // would re-translate it into garbage. Call the POSIX-level access
-        // directly: it takes a host path and does its own toHostPath.
-        const posix_fs = @import("../posix_fs.zig");
-        if (posix_fs.access(@as([*:0]const u8, @ptrCast(&full_path)), 0) == 0) {
-            @memcpy(result_buf[0..full_len], full_path[0..full_len]);
-            result_buf[full_len] = 0;
-            if (trace.enable_tracing) trace.print("  -> found at '{s}'\n", .{full_path[0..full_len]});
-            return;
-        }
-    }
-    if (trace.enable_tracing) trace.print("MSVCRT: _searchenv -> NOT FOUND\n", .{});
+        break :blk "";
+    };
+    @memmove(result[0..found.len], found);
+    result[found.len] = 0;
+    if (trace.enable_tracing) trace.print("MSVCRT: _searchenv -> '{s}'\n", .{found});
 }
 
 /// Implementation status: Partially implemented
-pub fn getcwd(buffer_ptr: usize, maxlen: i32) callconv(.c) ?*anyopaque {
-    path_static_mutex.lock();
-    defer path_static_mutex.unlock();
-    const host_io = @import("../host_io.zig");
-    var cwd_buf: [1024]u8 = undefined;
-    const cwd_len = host_io.getCwd(&cwd_buf); // raw syscall on Linux (TLS-safe)
-    if (cwd_len == 0) return null;
-    const path = cwd_buf[0..cwd_len];
-
-    const buf: [*]u8 = if (buffer_ptr != 0) blk: {
-        // maxlen is a signed guest size; comparing usize against it directly
-        // relies on the mixed-sign peer-type resolution. Spell out the
-        // non-positive case and cast only once maxlen is known positive.
-        if (maxlen <= 0 or path.len >= @as(usize, @intCast(maxlen))) {
-            state.setErrno(34); // ERANGE
-            return null;
-        }
-        break :blk @ptrFromInt(trace.addr(buffer_ptr));
-    } else getcwd_buf orelse blk: {
-        // 1024 matches the stack cwd_buf above: the longest path getCwd
-        // can hand back, so one allocation serves every later call.
-        const raw = @import("../shared.zig").raw_alloc(1024) orelse return null;
-        getcwd_buf = @ptrCast(raw);
-        break :blk getcwd_buf.?;
-    };
-    @memcpy(buf[0..path.len], path);
-    std.mem.replaceScalar(u8, buf[0..path.len], '/', '\\');
-    buf[path.len] = 0;
-    return buf;
+pub fn getcwd(buffer: usize, maxlen: i32) callconv(.c) usize {
+    var buf: [max_path]u8 = undefined;
+    return storePath(currentDirectory(&buf), buffer, @intCast(@max(maxlen, 0)));
 }
 
 /// The current directory of a drive: 0 names the current drive, 1 A:, 3 C:.
 /// The guest has the C: drive alone, so any other fails with EACCES.
 /// Implementation status: Partially implemented
-pub fn getdcwd(drive: i32, buffer_ptr: usize, maxlen: i32) callconv(.c) ?*anyopaque {
-    if (trace.enable_tracing) trace.print("MSVCRT: _getdcwd({d}, {x}, {d})\n", .{ drive, buffer_ptr, maxlen });
-    if (drive != 0 and drive != 3) {
-        state.setErrno(13); // EACCES
-        return null;
+pub fn getdcwd(drive: i32, buffer: usize, maxlen: i32) callconv(.c) usize {
+    if (trace.enable_tracing) trace.print("MSVCRT: _getdcwd({d}, {x}, {d})\n", .{ drive, buffer, maxlen });
+    if (drive != 0 and drive != 3) return fail(13); // EACCES
+    return getcwd(buffer, maxlen);
+}
+
+/// Changes the current directory.
+/// Implementation status: Fully implemented
+pub fn chdir(name: [*:0]const u8) callconv(.c) i32 {
+    var buf: [max_path]u8 = undefined;
+    const path = absolutePath(std.mem.span(name), &buf);
+    const st = host_io.stat(path);
+    if (trace.enable_tracing) trace.print("MSVCRT: _chdir('{s}') -> '{s}'\n", .{ name, path });
+    if (path.len == 0 or st == null or st.?.kind != .directory) {
+        state.setErrno(2); // ENOENT
+        return -1;
     }
-    return getcwd(buffer_ptr, maxlen);
+    path_utils.setCurrentDirectory(path);
+    return 0;
+}
+
+/// Makes a drive the current one; the guest has the C: drive alone.
+/// Implementation status: Partially implemented
+pub fn chdrive(drive: i32) callconv(.c) i32 {
+    if (drive == 3) return 0;
+    state.setErrno(13); // EACCES
+    return -1;
 }
 
 var tempnam_counter: u32 = 0;
 
-/// --- tempnam ---
+/// Writes a free name for a file in `dir` into `buf`.
+fn temporaryName(buf: *[max_path]u8, dir: []const u8, prefix: []const u8) ?[]const u8 {
+    for (0..10000) |_| {
+        const count = @atomicRmw(u32, &tempnam_counter, .Add, 1, .monotonic);
+        const plain = dir.len == 0 or std.mem.eql(u8, dir, ".");
+        const slash = if (plain or dir[dir.len - 1] == '\\' or dir[dir.len - 1] == '/') "" else "\\";
+        const name = std.mem.print(buf, "{s}{s}{s}_{d}.tmp", .{ if (plain) "" else dir, slash, prefix, count }) catch return null;
+        if (reserve(name)) {
+            if (trace.enable_tracing) trace.print("MSVCRT: temporary name '{s}'\n", .{name});
+            return name;
+        }
+    }
+    return null;
+}
+
+/// Names a free file in the TMP directory, else in `dir_ptr`, else in the
+/// current one. The guest frees the name.
 /// Implementation status: Partially implemented
 pub fn tempnam(dir_ptr: usize, prefix_ptr: usize) callconv(.c) usize {
-    const prefix = if (prefix_ptr != 0) trace.c_span(prefix_ptr) else "tmp";
-    _ = dir_ptr;
-
-    // Probe with O_EXCL: the counter resets every process, so a name left
-    // by an earlier run must be skipped, not recreated (truncated) here.
-    var attempts: usize = 0;
-    while (attempts < 10000) : (attempts += 1) {
-        const count = @atomicRmw(u32, &tempnam_counter, .Add, 1, .monotonic);
-        var name_buf: [256]u8 = undefined;
-        const name = std.mem.print(&name_buf, "{s}_{d}.tmp\x00", .{ prefix, count }) catch "zine_tmp.tmp\x00";
-        const name_slice = name[0 .. name.len - 1];
-        if (tryCreateExclusive(name_slice)) {
-            const alloc_ptr = std.heap.page_allocator.alloc(u8, name.len) catch {
-                // The reserved file must not outlive a failed _tempnam:
-                // unlink (best-effort) so the name does not leak as an
-                // empty file the caller never learned about.
-                _ = deleteTempFile(name_slice);
-                return 0;
-            };
-            @memcpy(alloc_ptr[0..name.len], name[0..name.len]);
-            if (trace.enable_tracing) trace.print("MSVCRT: _tempnam -> '{s}'\n", .{name_slice});
-            return @intFromPtr(alloc_ptr.ptr);
-        }
-    }
-    return 0;
+    const dirs = [_][]const u8{
+        if (@import("process.zig").getenv(x86_memory.hostToGuest(@intFromPtr("TMP")))) |value| std.mem.span(@as([*:0]const u8, @ptrCast(value))) else "",
+        if (dir_ptr != 0) trace.c_span(dir_ptr) else "",
+    };
+    const dir = for (dirs) |dir| {
+        if (host_io.stat(dir)) |st| if (st.kind == .directory) break dir;
+    } else "";
+    var buf: [max_path]u8 = undefined;
+    return storePath(temporaryName(&buf, dir, if (prefix_ptr != 0) trace.c_span(prefix_ptr) else "tmp") orelse "", 0, 0);
 }
 
-/// `tmpnam(buf)` takes a single argument, unlike the two-argument
-/// `_tempnam(dir, prefix)`: registering `tempnam` for `tmpnam` fed the
-/// second "prefix" parameter from whatever the caller left in the next
-/// stack slot. Delegate with the default prefix, then honour the buffer:
-/// copy into `buf` and return it, or return the generated name directly
-/// when `buf` is null.
+/// Names a free file in the current directory, in the guest's buffer or in a
+/// static one.
 /// Implementation status: Partially implemented
-pub fn tmpnam(buf_ptr: usize) callconv(.c) usize {
-    const generated = tempnam(0, 0);
-    if (generated == 0 or buf_ptr == 0) return generated;
-    const name = std.mem.span(@as([*:0]const u8, @ptrFromInt(generated)));
-    const buf = @as([*]u8, @ptrFromInt(trace.addr(buf_ptr)));
-    @memcpy(buf[0..name.len], name);
-    buf[name.len] = 0;
-    std.heap.page_allocator.free(@as([*]u8, @ptrFromInt(generated))[0 .. name.len + 1]);
-    return buf_ptr;
-}
-
-/// Create `name` empty, failing when it already exists. Raw create on
-/// Linux: std.Io.Dir.createFile touches TLS (see _close).
-fn tryCreateExclusive(name_slice: []const u8) bool {
-    if (comptime @import("builtin").target.os.tag == .linux) {
-        var nt_buf: [512]u8 = undefined;
-        if (name_slice.len >= nt_buf.len) return false;
-        @memcpy(nt_buf[0..name_slice.len], name_slice);
-        nt_buf[name_slice.len] = 0;
-        const rc = std.os.linux.open(@ptrCast(&nt_buf), .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, 0o666);
-        const fd: isize = @bitCast(rc);
-        if (fd >= 0) {
-            _ = std.os.linux.close(@intCast(fd));
-            return true;
-        }
-        return false;
-    }
-    const file = std.Io.Dir.cwd().createFile(runtime.io(), name_slice, .{ .read = false, .truncate = false, .exclusive = true }) catch |err| {
-        // Only an already-existing name is an expected retry signal; any
-        // other failure (permission, disk full) must be visible, or tempnam
-        // burns its bounded retries on a full disk in silence.
-        if (err != error.PathAlreadyExists) {
-            log.warn("tempnam: reserving '{s}' failed: {t}", .{ name_slice, err });
-        }
-        return false;
-    };
-    file.close(runtime.io());
-    return true;
-}
-
-/// Best-effort unlink of a reserved temp file (see `tempnam`): the caller
-/// never received the name, so leaving it strands an empty file in the cwd.
-fn deleteTempFile(name_slice: []const u8) void {
-    if (comptime @import("builtin").target.os.tag == .linux) {
-        var nt_buf: [512]u8 = undefined;
-        if (name_slice.len >= nt_buf.len) {
-            log.warn("tempnam cleanup: '{s}' too long to unlink ({d} bytes), file left in place", .{ name_slice, name_slice.len });
-            return;
-        }
-        @memcpy(nt_buf[0..name_slice.len], name_slice);
-        nt_buf[name_slice.len] = 0;
-        const rc = std.os.linux.unlink(@ptrCast(&nt_buf));
-        if (@as(isize, @bitCast(rc)) < 0) {
-            const errno = std.os.linux.errno(rc);
-            if (errno != .NOENT) log.warn("tempnam cleanup: unlink '{s}' failed: {t}", .{ name_slice, errno });
-        }
-        return;
-    }
-    std.Io.Dir.cwd().deleteFile(runtime.io(), name_slice) catch |err| {
-        if (err != error.FileNotFound) log.warn("tempnam cleanup: deleteFile '{s}' failed: {t}", .{ name_slice, err });
-    };
+pub fn tmpnam(buffer: usize) callconv(.c) usize {
+    var buf: [max_path]u8 = undefined;
+    const name = temporaryName(&buf, "", "tmp") orelse return 0;
+    return storePath(name, if (buffer != 0) buffer else state.globalAddress("tmpnam"), name.len + 1);
 }
 
 test "tempnam skips a name left by an earlier run" {
@@ -430,7 +345,7 @@ test "tempnam skips a name left by an earlier run" {
     @memcpy(got_nt[0..got.len], got);
     got_nt[got.len] = 0;
     defer _ = std.os.linux.unlink(@ptrCast(&got_nt));
-    std.heap.page_allocator.free(@as([*]u8, @ptrFromInt(got_ptr))[0 .. got.len + 1]);
+    mem.free(@ptrFromInt(got_ptr));
 }
 
 test "_mktemp skips a name left by an earlier run" {
@@ -505,13 +420,72 @@ test "_getdcwd takes the drive first and knows only C:" {
     if (comptime !@import("../../platform.zig").is_native) return error.SkipZigTest;
     var here: [1024]u8 = undefined;
     var there: [1024]u8 = undefined;
-    try std.testing.expect(getcwd(@intFromPtr(&here), here.len) != null);
+    try std.testing.expectEqual(@intFromPtr(&here), getcwd(@intFromPtr(&here), here.len));
     for ([_]i32{ 0, 3 }) |drive| {
-        try std.testing.expectEqual(@intFromPtr(&there), @intFromPtr(getdcwd(drive, @intFromPtr(&there), there.len)));
+        try std.testing.expectEqual(@intFromPtr(&there), getdcwd(drive, @intFromPtr(&there), there.len));
         try std.testing.expectEqualStrings(std.mem.sliceTo(&here, 0), std.mem.sliceTo(&there, 0));
     }
-    try std.testing.expect(getdcwd(1, @intFromPtr(&there), there.len) == null);
+    try std.testing.expectEqual(0, getdcwd(1, @intFromPtr(&there), there.len));
     try std.testing.expectEqual(@as(i32, 13), state.getErrno());
-    try std.testing.expect(getdcwd(0, @intFromPtr(&there), 1) == null);
+    try std.testing.expectEqual(0, getdcwd(0, @intFromPtr(&there), 1));
     try std.testing.expectEqual(@as(i32, 34), state.getErrno());
+}
+
+test "_fullpath, _chdir and _searchenv agree on the current directory" {
+    if (comptime !@import("../../platform.zig").is_native) return error.SkipZigTest;
+    var saved: [max_path]u8 = undefined;
+    const saved_len = path_utils.copyCurrentDirectory(&saved);
+    defer path_utils.setCurrentDirectory(saved[0..saved_len]);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(std.testing.io, "sub", .default_dir);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "sub/here.txt", .data = "" });
+    var host: [std.fs.max_path_bytes]u8 = undefined;
+    const host_len = try tmp.dir.realPath(std.testing.io, &host);
+    var dir_buf: [max_path]u8 = undefined;
+    const dir = try std.mem.printSentinel(&dir_buf, "Z:{s}", .{host[0..host_len]}, 0);
+    std.mem.replaceScalar(u8, dir, '/', '\\');
+
+    var out: [max_path:0]u8 = @splat(0);
+    var want: [max_path]u8 = undefined;
+    const text = struct {
+        fn of(buf: *const [max_path:0]u8) []const u8 {
+            return std.mem.sliceTo(buf, 0);
+        }
+    }.of;
+    try std.testing.expectEqual(0, chdir(dir));
+    try std.testing.expectEqual(0, chdir("sub"));
+    try std.testing.expectEqual(-1, chdir("nowhere"));
+    try std.testing.expectEqual(2, state.getErrno());
+    try std.testing.expectEqual(-1, chdir("here.txt"));
+    try std.testing.expectEqual(@intFromPtr(&out), getcwd(@intFromPtr(&out), out.len));
+    try std.testing.expectEqualStrings(try std.mem.print(&want, "{s}\\sub", .{dir}), text(&out));
+
+    try std.testing.expectEqual(@intFromPtr(&out), fullpath(@intFromPtr(&out), @intFromPtr("./x/..\\here.txt"), out.len));
+    try std.testing.expectEqualStrings(try std.mem.print(&want, "{s}\\sub\\here.txt", .{dir}), text(&out));
+    try std.testing.expect(host_io.stat(text(&out)) != null);
+    for ([_][2][:0]const u8{ .{ "c:/a/./b\\..\\..\\..\\d", "c:\\d" }, .{ "\\d\\", "Z:\\d\\" }, .{ "C:\\", "C:\\" }, .{ "\\\\host\\share\\f", "\\\\host\\share\\f" } }) |case| {
+        _ = fullpath(@intFromPtr(&out), @intFromPtr(case[0].ptr), out.len);
+        try std.testing.expectEqualStrings(case[1], text(&out));
+    }
+    try std.testing.expectEqual(0, fullpath(@intFromPtr(&out), @intFromPtr("here.txt"), 8));
+    try std.testing.expectEqual(34, state.getErrno());
+    // Without a buffer every call returns a block of its own.
+    const first = fullpath(0, @intFromPtr("a"), 0);
+    const second = fullpath(0, @intFromPtr("b"), 0);
+    try std.testing.expect(first != second);
+    try std.testing.expect(std.mem.endsWith(u8, std.mem.span(@as([*:0]const u8, @ptrFromInt(first))), "\\sub\\a"));
+    mem.free(@ptrFromInt(first));
+    mem.free(@ptrFromInt(second));
+
+    searchenv(@intFromPtr("here.txt"), @intFromPtr("ZINE_TEST_NONE"), @intFromPtr(&out));
+    try std.testing.expectEqualStrings(try std.mem.print(&want, "{s}\\sub\\here.txt", .{dir}), text(&out));
+    searchenv(@intFromPtr("absent.txt"), @intFromPtr("ZINE_TEST_NONE"), @intFromPtr(&out));
+    try std.testing.expectEqualStrings("", text(&out));
+
+    // A template with a directory names a file there.
+    var template: [max_path:0]u8 = @splat(0);
+    _ = try std.mem.print(&template, "{s}\\sub\\tXXXXXX", .{dir});
+    try std.testing.expect(mktemp(&template) != null);
+    try std.testing.expect(host_io.stat(text(&template)) != null);
 }
