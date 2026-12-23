@@ -25,43 +25,58 @@ fn penDraws(pen: state.PenData) bool {
 
 /// Performs a bit-block transfer of the color data corresponding to a rectangle of pixels
 /// from the specified source device context into a destination device context.
-/// Implementation status: Partially implemented (supports basic raster operations: SRCCOPY, SRCPAINT, SRCAND, SRCINVERT)
+/// Implementation status: Partially implemented (a hatched or pattern brush counts as a solid one)
 pub fn BitBlt(hdcDest: usize, x: i32, y: i32, cx: i32, cy: i32, hdcSrc: usize, x1: i32, y1: i32, rop: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("GDI32: BitBlt({d}x{d} @ {d},{d} -> {d},{d} srcDC={x} dstDC={x} rop={x})\n", .{ cx, cy, x1, y1, x, y, hdcSrc, hdcDest, rop });
 
-    blitDc(hdcDest, hdcSrc, .unscaled(x, x1, cx), .unscaled(y, y1, cy), rop);
-    return 1;
+    return blitDc(hdcDest, hdcSrc, .unscaled(x, x1, cx), .unscaled(y, y1, cy), rop);
 }
 
 /// Copies a bitmap from a source rectangle into a destination rectangle,
 /// stretching or compressing it and mirroring it when the signs of the extents
 /// differ.
-/// Implementation status: Partially implemented (nearest neighbour whatever the stretch mode, and the raster operations BitBlt has)
+/// Implementation status: Partially implemented (nearest neighbour whatever the stretch mode)
 pub fn StretchBlt(hdcDest: usize, xDest: i32, yDest: i32, wDest: i32, hDest: i32, hdcSrc: usize, xSrc: i32, ySrc: i32, wSrc: i32, hSrc: i32, rop: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("GDI32: StretchBlt({d}x{d} -> {d}x{d})\n", .{ wSrc, hSrc, wDest, hDest });
-    blitDc(
+    return blitDc(
         hdcDest,
         hdcSrc,
         .{ .dst = xDest, .dst_len = wDest, .src = xSrc, .src_len = wSrc },
         .{ .dst = yDest, .dst_len = hDest, .src = ySrc, .src_len = hSrc },
         rop,
     );
+}
+
+/// Draws the bitmap or screen of `hdcSrc` on the surface of `hdcDest`.
+fn blitDc(hdcDest: usize, hdcSrc: usize, x: Axis, y: Axis, rop: u32) i32 {
+    const code = surface.ropCode(rop);
+    if (!surface.usesSource(code)) return patternBlt(hdcDest, x, y, code);
+    if (hdcSrc == 0) return 0;
+    const src = surfaceForDc(hdcSrc);
+    const dest = surfaceForDc(hdcDest);
+    const dc = dcState(hdcDest);
+    const brush = selectedBrush(dc);
+    if (surface.usesPattern(code) and brushIsNull(brush.style)) return 1;
+    var mode: surface.BlitMode = .ofRop(rop, brush.color);
+    mode.keep_alpha = true;
+    mode.text_color = dc.text_color;
+    mode.bk_color = dc.bk_color;
+    mode.src_bk_color = dcState(hdcSrc).bk_color;
+    if (surface.blit(&dest, &src, x, y, mode) and dest.is_screen) renderer.markScreenDirty();
     return 1;
 }
 
-/// Draws the bitmap selected into `hdcSrc`, if any, on the surface of `hdcDest`.
-fn blitDc(hdcDest: usize, hdcSrc: usize, x: Axis, y: Axis, rop: u32) void {
-    const src: Surface = .ofBitmap(&(state.getDcDibCopy(hdcSrc) orelse return));
-    const dest = surfaceForDc(hdcDest);
-    const dc = dcState(hdcDest);
-    const drew = surface.blit(&dest, &src, x, y, .{
-        .op = .fromRop(rop),
-        .keep_alpha = true,
-        .text_color = dc.text_color,
-        .bk_color = dc.bk_color,
-        .src_bk_color = dcState(hdcSrc).bk_color,
-    });
-    if (drew and dest.is_screen) renderer.markScreenDirty();
+/// A blit without a source: draws the brush by the raster operation `code`.
+fn patternBlt(hdc: usize, x: Axis, y: Axis, code: u8) i32 {
+    const brush = selectedBrush(dcState(hdc));
+    if (surface.usesPattern(code) and brushIsNull(brush.style)) return 1;
+    var fb = surfaceForDc(hdc);
+    fb.ink = code;
+    const left, const right = x.destination();
+    const top, const bottom = y.destination();
+    fb.fillArea(left, top, right, bottom, brush.color);
+    if (fb.is_screen) renderer.markScreenDirty();
+    return 1;
 }
 
 /// Parse a BITMAPINFOHEADER at lpbmi and blit pixel data from lpBits into a
@@ -76,64 +91,88 @@ pub const StretchRect = struct { w: u32, h: u32 };
 
 pub fn blitDIBScaled(lpBits: usize, lpbmi: usize, dest_buf: []u8, dest_w: u32, dest_h: u32, dstX: i32, dstY: i32, srcX: i32, srcY: i32, blitW: u32, blitH: u32, cLines: ?u32, rop: u32, stretch: ?StretchRect) void {
     if (lpBits == 0 or lpbmi == 0) return;
-    const dib = dibSource(lpBits, lpbmi, cLines) orelse return;
+    var dib: DibSource = .{};
+    defer dib.deinit();
+    if (!dib.open(lpBits, lpbmi, cLines)) return;
     const dest: Surface = .{ .buf = dest_buf, .w = dest_w, .h = dest_h, .is_screen = false };
     const to: StretchRect = stretch orelse .{ .w = blitW, .h = blitH };
     _ = surface.blit(
         &dest.clamped(),
-        &dib,
+        &dib.surface,
         .{ .dst = dstX, .dst_len = to.w, .src = srcX, .src_len = blitW },
         .{ .dst = dstY, .dst_len = to.h, .src = srcY, .src_len = blitH },
-        .{ .op = .fromRop(rop) },
+        .ofRop(rop, 0),
     );
 }
 
-/// The DIB a BITMAPINFO and its bits describe, with `lines` rows of bits
-/// supplied, or all of them when null. Null for one that cannot be drawn.
-fn dibSource(bits: usize, bmi: usize, lines: ?u32) ?Surface {
-    const hdr = @as(*align(1) const w32.BITMAPINFOHEADER, @ptrFromInt(bmi)).*;
-    if (hdr.biWidth <= 0) return null;
-    const w: u32 = @intCast(hdr.biWidth);
-    const format = surface.Format.ofHeader(bmi, &hdr) orelse {
-        if (trace.enable_tracing) trace.print("GDI32: blitDIB unsupported bpp={d} compression={d}\n", .{ hdr.biBitCount, hdr.biCompression });
-        return null;
-    };
-    // The guest supplies the size, so it is computed wide: a wrapped one would
-    // point the row walk at unrelated memory instead of the caller's bits.
-    const h = lines orelse @as(u32, @intCast(@abs(@as(i64, hdr.biHeight))));
-    const len = @as(u128, state.dibRowStride(w, hdr.biBitCount)) * h;
-    if (len > std.math.maxInt(isize)) return null;
-    return .{
-        .buf = @as([*]u8, @ptrFromInt(bits))[0..@intCast(len)],
-        .w = w,
-        .h = h,
-        .is_screen = false,
-        .format = format,
-        // The color table follows the header, one RGBQUAD per color.
-        .palette = @ptrFromInt(bmi +% hdr.biSize),
-        .bottom_up = hdr.biHeight > 0,
-    };
-}
+/// The DIB a BITMAPINFO and its bits describe, as a surface to draw from.
+const DibSource = struct {
+    surface: Surface = undefined,
+    /// The color table of a BITMAPCOREINFO as RGBQUADs.
+    table: [256]u32 = undefined,
+    /// The pixels of a compressed DIB.
+    expanded: []u8 = &.{},
+
+    /// With `lines` rows of bits supplied, or all of them when null. False for a
+    /// DIB that cannot be drawn.
+    fn open(self: *DibSource, bits: usize, bmi: usize, lines: ?u32) bool {
+        const hdr = surface.readHeader(bmi);
+        if (hdr.biWidth <= 0) return false;
+        const w: u32 = @intCast(hdr.biWidth);
+        const rle = hdr.biCompression == surface.BI_RLE8 or hdr.biCompression == surface.BI_RLE4;
+        const format = if (rle) .index8 else surface.Format.ofHeader(bmi, &hdr) orelse {
+            if (trace.enable_tracing) trace.print("GDI32: blitDIB unsupported bpp={d} compression={d}\n", .{ hdr.biBitCount, hdr.biCompression });
+            return false;
+        };
+        // The guest supplies the size, so it is computed wide: a wrapped one would
+        // point the row walk at unrelated memory instead of the caller's bits.
+        const h = lines orelse @as(u32, @intCast(@abs(@as(i64, hdr.biHeight))));
+        const len = @as(u128, state.dibRowStride(w, if (rle) 8 else hdr.biBitCount)) * h;
+        if (len > if (rle) state.max_dib_bytes else std.math.maxInt(isize)) return false;
+        if (rle) {
+            self.expanded = std.heap.page_allocator.alloc(u8, @intCast(len)) catch return false;
+            @memset(self.expanded, 0);
+            surface.expandRle(@as([*]const u8, @ptrFromInt(bits))[0..hdr.biSizeImage], self.expanded, w, h, hdr.biCompression == surface.BI_RLE4);
+        }
+        self.surface = .{
+            .buf = if (rle) self.expanded else @as([*]u8, @ptrFromInt(bits))[0..@intCast(len)],
+            .w = w,
+            .h = h,
+            .is_screen = false,
+            .format = format,
+            .palette = surface.colorTable(bmi, &hdr, &self.table),
+            .bottom_up = hdr.biHeight > 0,
+        };
+        return true;
+    }
+
+    fn deinit(self: *DibSource) void {
+        if (self.expanded.len != 0) std.heap.page_allocator.free(self.expanded);
+    }
+};
 
 /// Copies a rectangle of a DIB onto the surface, scaled like StretchBlt.
-/// Implementation status: Partially implemented (no RLE or JPEG, no palette-index color table)
+/// Implementation status: Partially implemented (no JPEG, no palette-index color table)
 pub fn StretchDIBits(hdc: usize, xDest: i32, yDest: i32, DestWidth: i32, DestHeight: i32, xSrc: i32, ySrc: i32, SrcWidth: i32, SrcHeight: i32, lpBits: ?*const anyopaque, lpbmi: ?*const anyopaque, iUsage: u32, rop: u32) callconv(w32cc.WINAPI) i32 {
     _ = iUsage;
     if (trace.enable_tracing) trace.print("GDI32: StretchDIBits({d}x{d} -> {d}x{d})\n", .{ SrcWidth, SrcHeight, DestWidth, DestHeight });
     const bits_ptr = lpBits orelse return 0;
     const bmi_ptr = lpbmi orelse return 0;
     const dest = surfaceForDc(hdc);
-    if (dibSource(@intFromPtr(bits_ptr), @intFromPtr(bmi_ptr), null)) |dib| {
+    var source: DibSource = .{};
+    defer source.deinit();
+    if (source.open(@intFromPtr(bits_ptr), @intFromPtr(bmi_ptr), null)) {
+        const dib = &source.surface;
         // The origin of a bottom-up DIB is its lower-left corner. Counted from
         // the top, the rectangle ends where it began, and a negative extent
         // includes its origin.
         const rows_from_top = @as(i64, dib.h) - ySrc - SrcHeight - @as(i64, if (SrcHeight < 0) 2 else 0);
         const drew = surface.blit(
             &dest,
-            &dib,
+            dib,
             .{ .dst = xDest, .dst_len = DestWidth, .src = xSrc, .src_len = SrcWidth },
             .{ .dst = yDest, .dst_len = DestHeight, .src = if (dib.bottom_up) rows_from_top else ySrc, .src_len = SrcHeight },
-            .{ .op = .fromRop(rop) },
+            .ofRop(rop, selectedBrush(dcState(hdc)).color),
         );
         if (drew and dest.is_screen) renderer.markScreenDirty();
     }
@@ -143,8 +182,17 @@ pub fn StretchDIBits(hdc: usize, xDest: i32, yDest: i32, DestWidth: i32, DestHei
 /// Drawing surface of a DC: its selected DIB, else the screen.
 fn surfaceForDc(hdc: usize) FramebufferInfo {
     if (state.getDcDibCopy(hdc)) |dib| return .ofBitmap(&dib);
+    // A memory DC starts with a bitmap of one pixel, which shows nowhere.
+    if (dcState(hdc).memory) return .{ .buf = &.{}, .w = 0, .h = 0, .is_screen = false };
     const screen: Surface = .{ .buf = renderer.global_framebuf, .w = renderer.frameWidth(), .h = renderer.frameHeight(), .is_screen = true };
     return screen.clamped();
+}
+
+/// The surface of a DC, for shapes: those mix with it by the DC's ROP2.
+fn shapeSurface(hdc: usize, dc: *const state.DeviceContext) Surface {
+    var fb = surfaceForDc(hdc);
+    fb.ink = surface.mixCode(dc.rop2);
+    return fb;
 }
 
 pub fn getFramebufferForDc(hdc: usize) ?FramebufferInfo {
@@ -266,32 +314,39 @@ fn movePosition(hdc: usize, to: w32.POINT) w32.POINT {
     return dc.position;
 }
 
+/// Draws from the current position up to, but not including, (x, y).
+/// Implementation status: Partially implemented (every pen is one pixel wide and solid)
 pub fn LineTo(hdc: usize, x: i32, y: i32) callconv(w32cc.WINAPI) i32 {
-    const fb = surfaceForDc(hdc);
-    const pen = selectedPen(dcState(hdc));
+    const dc = dcState(hdc);
+    const fb = shapeSurface(hdc, &dc);
+    const pen = selectedPen(dc);
     const from = movePosition(hdc, .{ .x = x, .y = y });
-    if (penDraws(pen)) fb.drawLine(from.x, from.y, x, y, pen.color);
+    if (penDraws(pen)) fb.drawLine(from.x, from.y, x, y, pen.color, false);
     if (fb.is_screen) renderer.markScreenDirty();
     return 1;
 }
 
 pub fn Rectangle(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callconv(w32cc.WINAPI) i32 {
-    const fb = surfaceForDc(hdc);
     const dc = dcState(hdc);
+    const fb = shapeSurface(hdc, &dc);
     const pen = selectedPen(dc);
     const brush = selectedBrush(dc);
 
     if (!brushIsNull(brush.style)) {
-        fb.fillRect(left +| 1, top +| 1, right -| left -| 2, bottom -| top -| 2, brush.color);
+        // The interior; without a pen, all but the last column and row.
+        const border: i32 = @intFromBool(penDraws(pen));
+        fb.fillRect(left +| border, top +| border, right -| left -| 1 -| border, bottom -| top -| 1 -| border, brush.color);
     }
 
     if (penDraws(pen)) {
         const last_x = right -| 1;
         const last_y = bottom -| 1;
-        fb.drawLine(left, top, last_x, top, pen.color); // Top
-        fb.drawLine(last_x, top, last_x, last_y, pen.color); // Right
-        fb.drawLine(last_x, last_y, left, last_y, pen.color); // Bottom
-        fb.drawLine(left, last_y, left, top, pen.color); // Left
+        // Each side without its end, which the next one draws, so that a mix
+        // mode applies once.
+        fb.drawLine(left, top, last_x, top, pen.color, left == last_x and top == last_y); // Top
+        fb.drawLine(last_x, top, last_x, last_y, pen.color, false); // Right
+        fb.drawLine(last_x, last_y, left, last_y, pen.color, false); // Bottom
+        fb.drawLine(left, last_y, left, top, pen.color, false); // Left
     }
 
     if (fb.is_screen) renderer.markScreenDirty();
@@ -302,15 +357,18 @@ pub fn SetDIBitsToDevice(hdc: usize, xDest: i32, yDest: i32, w: u32, h: u32, xSr
     _ = ColorUse;
     const bits_ptr = lpvBits orelse return 0;
     const bmi_ptr = lpbmi orelse return 0;
-    const hdr = @as(*align(1) const w32.BITMAPINFOHEADER, @ptrCast(bmi_ptr)).*;
+    const hdr = surface.readHeader(@intFromPtr(bmi_ptr));
     if (trace.enable_tracing) trace.print("GDI32: SetDIBitsToDevice(dst={d},{d} slice={d}x{d} @ {d},{d} start={d} lines={d} bits={x} biW={d} biH={d})\n", .{ xDest, yDest, w, h, xSrc, ySrc, StartScan, cLines, @intFromPtr(bits_ptr), hdr.biWidth, hdr.biHeight });
 
     const dest = surfaceForDc(hdc);
-    if (dibSource(@intFromPtr(bits_ptr), @intFromPtr(bmi_ptr), cLines)) |dib| {
+    var source: DibSource = .{};
+    defer source.deinit();
+    if (source.open(@intFromPtr(bits_ptr), @intFromPtr(bmi_ptr), cLines)) {
+        const dib = &source.surface;
         // The bits hold the scan lines from StartScan on. A bottom-up DIB counts
         // both those and ySrc from its lower-left corner.
         const src_y = if (dib.bottom_up) @as(i64, StartScan) + cLines - ySrc - h else @as(i64, ySrc) - StartScan;
-        const drew = surface.blit(&dest, &dib, .unscaled(xDest, xSrc, w), .unscaled(yDest, src_y, h), .{ .op = .copy_ });
+        const drew = surface.blit(&dest, dib, .unscaled(xDest, xSrc, w), .unscaled(yDest, src_y, h), .{});
         if (drew and dest.is_screen) renderer.markScreenDirty();
     }
 
@@ -325,28 +383,106 @@ pub fn SetDIBitsToDevice(hdc: usize, xDest: i32, yDest: i32, w: u32, h: u32, xSr
     return @intCast(transferred);
 }
 
-pub fn stub_GetDIBits(hdc: usize, hbm: usize, start: u32, cLines: u32, lpvBits: usize, lpbmi: usize, usage: u32) callconv(w32cc.WINAPI) i32 {
-    _ = hdc;
-    _ = hbm;
-    _ = start;
-    _ = cLines;
-    _ = lpvBits;
-    _ = lpbmi;
-    _ = usage;
-    return 0;
+/// Where `count` scan lines from `start` lie in a bitmap of `h` rows: the top row
+/// and how many there are. A bottom-up DIB counts from the last row.
+fn scanRows(h: u32, start: u32, count: u32, bottom_up: bool) struct { top: u32, n: u32 } {
+    const from = @min(start, h);
+    const n = @min(count, h - from);
+    return .{ .top = if (bottom_up) h - from - n else from, .n = n };
 }
 
+/// Stores scan lines of a DIB in a bitmap.
+/// Implementation status: Partially implemented (no palette-index color table)
+pub fn SetDIBits(_: usize, hbm: usize, start: u32, cLines: u32, lpBits: usize, lpbmi: usize, _: u32) callconv(w32cc.WINAPI) i32 {
+    const bitmap = state.findDibCopy(hbm) orelse return 0;
+    if (lpBits == 0 or lpbmi == 0) return 0;
+    var source: DibSource = .{};
+    defer source.deinit();
+    if (!source.open(trace.addr(lpBits), trace.addr(lpbmi), cLines)) return 0;
+    const dib = &source.surface;
+    const dest: Surface = .ofBitmap(&bitmap);
+    const rows = scanRows(dest.h, start, cLines, dib.bottom_up);
+    // Lines past the bitmap's end are the first rows of a bottom-up DIB.
+    const src_top = if (dib.bottom_up) cLines - rows.n else 0;
+    _ = surface.blit(&dest, dib, .unscaled(0, 0, dest.w), .unscaled(rows.top, src_top, rows.n), .{});
+    return std.math.lossyCast(i32, rows.n);
+}
+
+/// Copies scan lines of a bitmap into a DIB of the format the guest's header
+/// names, with its color table; or describes the bitmap in the header.
+/// Implementation status: Partially implemented (no RLE, no palette-index color table)
+pub fn GetDIBits(_: usize, hbm: usize, start: u32, cLines: u32, lpvBits: usize, lpbmi: usize, _: u32) callconv(w32cc.WINAPI) i32 {
+    const bitmap = state.findDibCopy(hbm) orelse return 0;
+    if (lpbmi == 0) return 0;
+    const bmi = trace.addr(lpbmi);
+    const src: Surface = .ofBitmap(&bitmap);
+    const info: *align(1) w32.BITMAPINFOHEADER = @ptrFromInt(bmi);
+    var hdr = surface.readHeader(bmi);
+    const is_core = hdr.biSize == surface.core_header_size;
+    const height = std.math.lossyCast(i32, src.h);
+    if (hdr.biBitCount == 0) {
+        // Only the description is wanted, without a color table.
+        if (is_core) return 0;
+        hdr.biWidth = std.math.lossyCast(i32, src.w);
+        hdr.biHeight = height;
+        hdr.biPlanes = 1;
+        hdr.biBitCount = bitmap.bpp;
+        hdr.biCompression = if (src.format == .rgb565) surface.BI_BITFIELDS else surface.BI_RGB;
+        hdr.biSizeImage = @truncate(state.dibRowStride(src.w, bitmap.bpp) * src.h);
+        hdr.biClrUsed = 0;
+        hdr.biClrImportant = 0;
+        info.* = hdr;
+        return height;
+    }
+    if (hdr.biWidth <= 0) return 0;
+    const width: u32 = @intCast(hdr.biWidth);
+    // The masks of BI_BITFIELDS are part of the answer.
+    if (hdr.biCompression == surface.BI_BITFIELDS) {
+        const masks: *align(1) [3]u32 = @ptrFromInt(bmi + 40);
+        masks.* = if (hdr.biBitCount == 16) .{ 0xF800, 0x07E0, 0x001F } else .{ 0xFF0000, 0x00FF00, 0x0000FF };
+    }
+    const format = surface.Format.ofHeader(bmi, &hdr) orelse return 0;
+    if (!is_core) info.biSizeImage = @truncate(state.dibRowStride(width, hdr.biBitCount) * @abs(hdr.biHeight));
+    var dest: Surface = .{ .buf = &.{}, .w = width, .h = 0, .is_screen = false, .format = format, .bottom_up = hdr.biHeight > 0 };
+    if (hdr.biBitCount <= 8) {
+        // The bitmap's own colors if they fit, else evenly spread grays.
+        const colors = if (src.format == format) src.palette else format.defaultPalette();
+        for (0..@as(usize, 1) << @intCast(hdr.biBitCount)) |i| {
+            const at = bmi + hdr.biSize;
+            if (is_core)
+                @as(*[3]u8, @ptrFromInt(at + i * 3)).* = .{ @truncate(colors[i]), @truncate(colors[i] >> 8), @truncate(colors[i] >> 16) }
+            else
+                @as(*align(1) u32, @ptrFromInt(at + i * 4)).* = colors[i];
+        }
+        dest.palette = colors;
+    }
+    if (lpvBits == 0) return height;
+    const rows = scanRows(src.h, start, cLines, dest.bottom_up);
+    dest.h = rows.n;
+    dest.buf = @as([*]u8, @ptrFromInt(trace.addr(lpvBits)))[0..@intCast(state.dibRowStride(width, hdr.biBitCount) * rows.n)];
+    _ = surface.blit(&dest, &src, .unscaled(0, 0, @min(width, src.w)), .unscaled(0, rows.top, rows.n), .{ .keep_alpha = true });
+    return std.math.lossyCast(i32, rows.n);
+}
+
+/// Creates a bitmap of the size a header names, with a DIB's pixels when `init`
+/// has CBM_INIT.
+/// Implementation status: Partially implemented (the bitmap is 32bpp)
+pub fn CreateDIBitmap(hdc: usize, lpbmih: usize, init: u32, lpbInit: usize, lpbmi: usize, usage: u32) callconv(w32cc.WINAPI) usize {
+    if (lpbmih == 0) return 0;
+    const hdr = surface.readHeader(trace.addr(lpbmih));
+    const rows: u32 = @min(@abs(hdr.biHeight), std.math.maxInt(i32));
+    const handle = @import("object.zig").CreateCompatibleBitmap(hdc, hdr.biWidth, @intCast(rows));
+    const CBM_INIT = 4;
+    if (handle != 0 and init & CBM_INIT != 0) _ = SetDIBits(hdc, handle, 0, rows, lpbInit, lpbmi, usage);
+    return handle;
+}
+
+/// Draws the DC's brush by a raster operation without a source.
+/// Implementation status: Partially implemented (a hatched or pattern brush counts as a solid one)
 pub fn PatBlt(hdc: usize, x: i32, y: i32, w: i32, h: i32, rop: u32) callconv(w32cc.WINAPI) i32 {
-    const fb = surfaceForDc(hdc);
-    const color: u32 = switch (rop) {
-        0x00000042 => 0x00000000, // BLACKNESS
-        0x00FF0062 => 0x00FFFFFF, // WHITENESS
-        // PATCOPY (0x00F00021) or default: the DC's selected brush color
-        else => selectedBrush(dcState(hdc)).color,
-    };
-    fb.fillRect(x, y, w, h, color);
-    if (fb.is_screen) renderer.markScreenDirty();
-    return 1;
+    const code = surface.ropCode(rop);
+    if (surface.usesSource(code)) return 0;
+    return patternBlt(hdc, .unscaled(x, 0, w), .unscaled(y, 0, h), code);
 }
 
 /// ExtTextOutA: extended text output with opaque rectangle and character positioning.
@@ -400,9 +536,8 @@ pub fn stub_CombineRgn(hrgnDst: usize, hrgnSrc1: usize, hrgnSrc2: usize, iMode: 
 }
 
 pub fn Ellipse(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callconv(w32cc.WINAPI) i32 {
-    const fb = surfaceForDc(hdc);
-
     const dc = dcState(hdc);
+    const fb = shapeSurface(hdc, &dc);
     const pen = selectedPen(dc);
     const brush = selectedBrush(dc);
 
@@ -471,9 +606,8 @@ pub fn RoundRect(hdc: usize, left: i32, top: i32, right: i32, bottom: i32, width
 
 pub fn Polygon(hdc: usize, apt: usize, cpt: i32) callconv(w32cc.WINAPI) i32 {
     if (apt == 0 or cpt < 3) return 1;
-    const fb = surfaceForDc(hdc);
-
     const dc = dcState(hdc);
+    const fb = shapeSurface(hdc, &dc);
     const pen = selectedPen(dc);
     const brush = selectedBrush(dc);
 
@@ -539,7 +673,7 @@ pub fn Polygon(hdc: usize, apt: usize, cpt: i32) callconv(w32cc.WINAPI) i32 {
     // Draw outline
     if (penDraws(pen)) for (0..count) |i| {
         const j = (i + 1) % count;
-        fb.drawLine(pts[i].x, pts[i].y, pts[j].x, pts[j].y, pen.color);
+        fb.drawLine(pts[i].x, pts[i].y, pts[j].x, pts[j].y, pen.color, false);
     };
 
     if (fb.is_screen) renderer.markScreenDirty();
@@ -548,14 +682,14 @@ pub fn Polygon(hdc: usize, apt: usize, cpt: i32) callconv(w32cc.WINAPI) i32 {
 
 pub fn Polyline(hdc: usize, apt: usize, cpt: i32) callconv(w32cc.WINAPI) i32 {
     if (apt == 0 or cpt < 2) return 1;
-    const fb = surfaceForDc(hdc);
-
-    const pen = selectedPen(dcState(hdc));
+    const dc = dcState(hdc);
+    const fb = shapeSurface(hdc, &dc);
+    const pen = selectedPen(dc);
 
     const pts = @as([*]align(1) const w32.POINT, @ptrFromInt(trace.addr(apt)));
     const count: usize = @intCast(cpt);
     if (penDraws(pen)) for (1..count) |i| {
-        fb.drawLine(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, pen.color);
+        fb.drawLine(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, pen.color, false);
     };
 
     if (fb.is_screen) renderer.markScreenDirty();
@@ -697,7 +831,7 @@ test "lines: the current position belongs to its DC, and a null pen draws nothin
     _ = @import("dc.zig").GetCurrentPositionEx(a, @intFromPtr(&old));
     try testing.expectEqual(w32.POINT{ .x = 1, .y = 2 }, old);
     _ = LineTo(a, 3, 2);
-    for (px[0], 0..) |p, i| try testing.expectEqual(i >= 9 and i <= 11, p != 0);
+    for (px[0], 0..) |p, i| try testing.expectEqual(i >= 9 and i <= 10, p != 0);
     try testing.expectEqual(@as([16]u32, @splat(0)), px[1]);
 
     const pen = state.nextHandle();
@@ -1476,4 +1610,232 @@ test "BitBlt: 24bpp source rows are padded to four bytes" {
     try testing.expectEqual(@as(i32, 1), BitBlt(0xCAFE2402, 0, 0, 3, 2, 0xCAFE2401, 0, 0, 0x00CC0020));
     try testing.expectEqualSlices(u8, &[_]u8{ 10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255 }, dstbuf[0..12]);
     try testing.expectEqualSlices(u8, &[_]u8{ 15, 25, 35, 255, 45, 55, 65, 255, 75, 85, 95, 255 }, dstbuf[12..24]);
+}
+
+/// Selects a solid brush of a color into a test DC.
+fn testBrush(hdc: usize, color: u32) !void {
+    const brush = state.nextHandle();
+    try testing.expect(state.registerObject(.{ .handle = brush, .obj_type = .Brush, .data = .{ .brush = .{ .color = color, .style = 0 } } }));
+    state.getDc(hdc).?.brush = brush;
+}
+
+test "BitBlt, StretchBlt and PatBlt apply the raster operation wingdi.h names" {
+    const saved: SavedTables = .take();
+    defer saved.restore();
+    const S = 0xFF33557F;
+    const D = 0xFF0F0FF0;
+    const P = 0x00CC3366; // Its COLORREF has the bytes the other way around.
+    var src_px: [4]u32 = @splat(S);
+    var dst_px: [4]u32 = undefined;
+    const src = try testDc(&src_px, 2);
+    const dst = try testDc(&dst_px, 2);
+    try testBrush(dst, @byteSwap(@as(u32, P)) >> 8);
+    const Case = struct { rop: u32, want: u32, source: bool = true };
+    for ([_]Case{
+        .{ .rop = 0x00CC0020, .want = S }, // SRCCOPY
+        .{ .rop = 0x00EE0086, .want = S | D }, // SRCPAINT
+        .{ .rop = 0x008800C6, .want = S & D }, // SRCAND
+        .{ .rop = 0x00660046, .want = S ^ D }, // SRCINVERT
+        .{ .rop = 0x00440328, .want = S & ~@as(u32, D) }, // SRCERASE
+        .{ .rop = 0x00330008, .want = ~@as(u32, S) }, // NOTSRCCOPY
+        .{ .rop = 0x001100A6, .want = ~@as(u32, S | D) }, // NOTSRCERASE
+        .{ .rop = 0x00C000CA, .want = S & P }, // MERGECOPY
+        .{ .rop = 0x00BB0226, .want = ~@as(u32, S) | D }, // MERGEPAINT
+        .{ .rop = 0x00FB0A09, .want = P | ~@as(u32, S) | D }, // PATPAINT
+        .{ .rop = 0x00F00021, .want = P, .source = false }, // PATCOPY
+        .{ .rop = 0x005A0049, .want = P ^ D, .source = false }, // PATINVERT
+        .{ .rop = 0x00550009, .want = ~@as(u32, D), .source = false }, // DSTINVERT
+        .{ .rop = 0x00000042, .want = 0, .source = false }, // BLACKNESS
+        .{ .rop = 0x00FF0062, .want = 0xFFFFFF, .source = false }, // WHITENESS
+    }) |case| {
+        const want = case.want | 0xFF000000;
+        dst_px = @splat(D);
+        try testing.expectEqual(@as(i32, 1), BitBlt(dst, 1, 0, 1, 2, if (case.source) src else 0, 0, 0, case.rop));
+        try testing.expectEqual([4]u32{ D, want, D, want }, dst_px);
+        dst_px = @splat(D);
+        try testing.expectEqual(@as(i32, 1), StretchBlt(dst, 0, 1, 2, 1, src, 0, 0, 1, 1, case.rop));
+        try testing.expectEqual([4]u32{ D, D, want, want }, dst_px);
+        dst_px = @splat(D);
+        try testing.expectEqual(@as(i32, @intFromBool(!case.source)), PatBlt(dst, 0, 0, 1, 1, case.rop));
+        try testing.expectEqual([4]u32{ if (case.source) D else want, D, D, D }, dst_px);
+    }
+    // Without the source it needs, a blit fails.
+    try testing.expectEqual(@as(i32, 0), BitBlt(dst, 0, 0, 1, 1, 0, 0, 0, 0x00CC0020));
+}
+
+test "lines and shapes mix with the surface by the DC's ROP2" {
+    const saved: SavedTables = .take();
+    defer saved.restore();
+    var px: [16]u32 = @splat(0xFF123456);
+    const hdc = try testDc(&px, 4);
+    const pen = state.nextHandle();
+    try testing.expect(state.registerObject(.{ .handle = pen, .obj_type = .Pen, .data = .{ .pen = .{ .color = 0xFFFFFF, .width = 0, .style = 0 } } }));
+    state.getDc(hdc).?.pen = pen;
+    // R2_XORPEN draws a focus frame the first time and removes it the second.
+    state.getDc(hdc).?.rop2 = 7;
+    try testBrush(hdc, 0);
+    _ = Rectangle(hdc, 0, 0, 4, 4);
+    for (px, 0..) |p, i| {
+        const inside = (i % 4 == 1 or i % 4 == 2) and i / 4 > 0 and i / 4 < 3;
+        try testing.expectEqual(@as(u32, if (inside) 0xFF123456 else 0xFFEDCBA9), p);
+    }
+    _ = Rectangle(hdc, 0, 0, 4, 4);
+    try testing.expectEqual(@as([16]u32, @splat(0xFF123456)), px);
+    state.getDc(hdc).?.rop2 = 11; // R2_NOP
+    _ = LineTo(hdc, 3, 3);
+    try testing.expectEqual(@as([16]u32, @splat(0xFF123456)), px);
+}
+
+test "drawLine: clipping keeps the pixels of the whole line, and costs nothing outside" {
+    var prng = std.Random.DefaultPrng.init(0x11E);
+    const r = prng.random();
+    var small: [16 * 12]u32 = undefined;
+    var large: [100 * 100]u32 = undefined;
+    const view: Surface = .{ .buf = std.mem.sliceAsBytes(&small), .w = 16, .h = 12, .is_screen = false };
+    const whole: Surface = .{ .buf = std.mem.sliceAsBytes(&large), .w = 100, .h = 100, .is_screen = false };
+    for (0..3000) |_| {
+        @memset(&small, 0);
+        @memset(&large, 0);
+        var p: [4]i32 = undefined;
+        for (&p) |*v| v.* = r.intRangeAtMost(i32, 0, 99);
+        const closed = r.boolean();
+        // The same line, seen through a window at (40, 40).
+        whole.drawLine(p[0], p[1], p[2], p[3], 0xFFFFFF, closed);
+        view.drawLine(p[0] - 40, p[1] - 40, p[2] - 40, p[3] - 40, 0xFFFFFF, closed);
+        for (0..12) |y| try testing.expectEqualSlices(u32, large[(y + 40) * 100 + 40 ..][0..16], small[y * 16 ..][0..16]);
+        // Bresenham's line, from its first pixel to its last.
+        const dx: i32 = @intCast(@abs(p[2] - p[0]));
+        const dy: i32 = @intCast(@abs(p[3] - p[1]));
+        var lit: usize = 0;
+        for (large) |v| lit += @intFromBool(v != 0);
+        try testing.expectEqual(@as(usize, @intCast(@max(dx, dy))) + @intFromBool(closed), lit);
+        const end = @as(usize, @intCast(p[3])) * 100 + @as(usize, @intCast(p[2]));
+        try testing.expectEqual(closed, large[end] != 0);
+        if (closed or lit > 0) try testing.expect(large[@as(usize, @intCast(p[1])) * 100 + @as(usize, @intCast(p[0]))] != 0);
+    }
+    // Four billion steps long: this returns at once only if it is clipped.
+    @memset(&small, 0);
+    const min = std.math.minInt(i32);
+    const max = std.math.maxInt(i32);
+    view.drawLine(min, min, max, max, 0xFFFFFF, true);
+    for (small, 0..) |v, i| try testing.expectEqual(i % 16 == i / 16, v != 0);
+    view.drawLine(min, 20, max, 21, 0xFFFFFF, true);
+    view.drawLine(max, min, max - 1, max, 0xFFFFFF, true);
+    for (small, 0..) |v, i| try testing.expectEqual(i % 16 == i / 16, v != 0);
+}
+
+test "SetDIBits and GetDIBits convert scan lines, counted from the bottom of a bottom-up DIB" {
+    const saved: SavedTables = .take();
+    defer saved.restore();
+    const red = 0xFFFF0000;
+    const blue = 0xFF0000FF;
+    var px: [2 * 3]u32 = @splat(0xFF000000);
+    const hdc = try testDc(&px, 2);
+    const bitmap = state.getDc(hdc).?.bitmap;
+
+    var hdr = makeDibHeader(2, 3, 24);
+    const rows = [2][8]u8{ .{ 0, 0, 0xFF, 0xFF, 0, 0, 0, 0 }, .{ 0xFF, 0, 0, 0, 0, 0xFF, 0, 0 } }; // red blue, blue red
+    // Lines 1 and 2 from the bottom.
+    try testing.expectEqual(@as(i32, 2), SetDIBits(0, bitmap, 1, 2, @intFromPtr(&rows), @intFromPtr(&hdr), 0));
+    try testing.expectEqual([6]u32{ blue, red, red, blue, 0xFF000000, 0xFF000000 }, px);
+    // Only one of two lines fits; the other one is past the top.
+    px = @splat(0xFF000000);
+    try testing.expectEqual(@as(i32, 1), SetDIBits(0, bitmap, 2, 2, @intFromPtr(&rows), @intFromPtr(&hdr), 0));
+    try testing.expectEqual([6]u32{ red, blue, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000 }, px);
+    try testing.expectEqual(@as(i32, 0), SetDIBits(0, 0x1234, 0, 2, @intFromPtr(&rows), @intFromPtr(&hdr), 0));
+
+    // A header without a bit count asks for a description.
+    var info: extern struct { hdr: w32.BITMAPINFOHEADER, colors: [256]u32 } = .{ .hdr = .{}, .colors = @splat(7) };
+    try testing.expectEqual(@as(i32, 3), GetDIBits(0, bitmap, 0, 0, 0, @intFromPtr(&info), 0));
+    try testing.expectEqual(w32.BITMAPINFOHEADER{ .biWidth = 2, .biHeight = 3, .biBitCount = 32, .biSizeImage = 24 }, info.hdr);
+    try testing.expectEqual(@as(u32, 7), info.colors[0]);
+
+    // The top line, as 24bpp.
+    info.hdr = hdr;
+    var line: [9]u8 = @splat(0x5A);
+    try testing.expectEqual(@as(i32, 1), GetDIBits(0, bitmap, 2, 9, @intFromPtr(&line), @intFromPtr(&info), 0));
+    try testing.expectEqualSlices(u8, &.{ 0, 0, 0xFF, 0xFF, 0, 0 }, line[0..6]);
+    try testing.expectEqual(@as(u8, 0x5A), line[8]);
+    try testing.expectEqual(@as(u32, 24), info.hdr.biSizeImage);
+    // The first line of a top-down DIB is the top one too.
+    info.hdr.biHeight = -3;
+    line = @splat(0);
+    try testing.expectEqual(@as(i32, 1), GetDIBits(0, bitmap, 0, 1, @intFromPtr(&line), @intFromPtr(&info), 0));
+    try testing.expectEqualSlices(u8, &.{ 0, 0, 0xFF, 0xFF, 0, 0 }, line[0..6]);
+
+    // At 8bpp the color table is part of the answer, and the bits index it.
+    info.hdr = makeDibHeader(2, -3, 8);
+    var indices: [12]u8 = undefined;
+    px = .{ 0xFF000000, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFFFFFFFF, 0xFF000000 };
+    try testing.expectEqual(@as(i32, 3), GetDIBits(0, bitmap, 0, 3, @intFromPtr(&indices), @intFromPtr(&info), 0));
+    for (px, [_]usize{ 0, 1, 4, 5, 8, 9 }) |want, at| try testing.expectEqual(want & 0xFFFFFF, info.colors[indices[at]] & 0xFFFFFF);
+}
+
+test "a BITMAPCOREINFO has 16-bit dimensions and a color table of RGBTRIPLEs" {
+    const saved: SavedTables = .take();
+    defer saved.restore();
+    var px: [4]u32 = @splat(0);
+    const hdc = try testDc(&px, 2);
+    const core: extern struct { size: u32 = 12, dims: [4]u16 = .{ 2, 2, 1, 1 }, colors: [2][3]u8 = .{ .{ 0, 0, 0xFF }, .{ 0xFF, 0, 0 } } } = .{};
+    const bits = [8]u8{ 0b01000000, 0, 0, 0, 0b10000000, 0, 0, 0 }; // Bottom row first: red blue, then blue red.
+    const want = [4]u32{ 0xFF0000FF, 0xFFFF0000, 0xFFFF0000, 0xFF0000FF };
+    try testing.expect(StretchDIBits(hdc, 0, 0, 2, 2, 0, 0, 2, 2, @ptrCast(&bits), @ptrCast(&core), 0, 0x00CC0020) > 0);
+    try testing.expectEqual(want, px);
+
+    const bitmap = CreateDIBitmap(hdc, @intFromPtr(&core), 4, @intFromPtr(&bits), @intFromPtr(&core), 0);
+    defer _ = @import("object.zig").stub_DeleteObject(bitmap);
+    px = @splat(0);
+    state.bindDcBitmap(hdc, bitmap);
+    for (want, 0..) |w, i| try testing.expectEqual(@byteSwap(w << 8), GetPixel(hdc, @intCast(i % 2), @intCast(i / 2)));
+}
+
+test "compressed DIBs draw the pixels their codes describe" {
+    const saved: SavedTables = .take();
+    defer saved.restore();
+    var info: extern struct { hdr: w32.BITMAPINFOHEADER, colors: [16]u32 } = .{ .hdr = makeDibHeader(6, 3, 8), .colors = undefined };
+    for (&info.colors, 0..) |*c, i| c.* = @intCast(i);
+    const Case = struct { bpp: u16, compression: u32, codes: []const u8, want: [18]u8 };
+    for ([_]Case{
+        .{
+            .bpp = 8,
+            .compression = 1,
+            // Three 5s and an absolute run of three (padded); end of line; a jump
+            // of two right and one up; 9 past the right edge; end of bitmap.
+            .codes = &.{ 3, 5, 0, 3, 1, 2, 3, 0, 0, 0, 0, 2, 2, 1, 7, 9, 0, 1, 6, 6 },
+            .want = .{ 0, 0, 9, 9, 9, 9, 0, 0, 0, 0, 0, 0, 5, 5, 5, 1, 2, 3 },
+        },
+        .{
+            .bpp = 4,
+            .compression = 2,
+            // Alternating nibbles, an absolute run of five padded to four bytes,
+            // and a stream that ends inside a run.
+            .codes = &.{ 5, 0x12, 0, 0, 0, 5, 0x34, 0x56, 0x70, 0, 0, 0, 0, 6, 0x88 },
+            .want = .{ 8, 8, 0, 0, 0, 0, 3, 4, 5, 6, 7, 0, 1, 2, 1, 2, 1, 0 },
+        },
+    }) |case| {
+        var px: [18]u32 = undefined;
+        const hdc = try testDc(&px, 6);
+        info.hdr.biBitCount = case.bpp;
+        info.hdr.biCompression = case.compression;
+        info.hdr.biSizeImage = @intCast(case.codes.len);
+        try testing.expect(StretchDIBits(hdc, 0, 0, 6, 3, 0, 0, 6, 3, @ptrCast(case.codes.ptr), @ptrCast(&info), 0, 0x00CC0020) > 0);
+        for (case.want, px) |want, p| try testing.expectEqual(@as(u32, 0xFF000000) | want, p);
+    }
+}
+
+test "BitBlt copies the screen, and a memory DC without a bitmap draws nowhere" {
+    const saved: SavedTables = .take();
+    defer saved.restore();
+    const screen = getFramebufferForDc(0) orelse return error.SkipZigTest;
+    if (screen.w < 2 or screen.h < 1) return error.SkipZigTest;
+    const old = screen.getPixel(1, 0);
+    defer screen.setPixel(1, 0, old);
+    screen.setPixel(1, 0, 0x0000C0FF);
+    var px: [1]u32 = .{0};
+    const dst = try testDc(&px, 1);
+    try testing.expectEqual(@as(i32, 1), BitBlt(dst, 0, 0, 1, 1, 0xDC123, 1, 0, 0x00CC0020));
+    try testing.expectEqual(@as(u32, 0xFFFFC000), px[0]);
+    const empty = @import("dc.zig").CreateCompatibleDC(0);
+    _ = PatBlt(empty, 1, 0, 1, 1, 0x00FF0062);
+    try testing.expectEqual(@as(u32, 0x0000C0FF), screen.getPixel(1, 0));
 }

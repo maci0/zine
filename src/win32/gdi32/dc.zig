@@ -41,6 +41,9 @@ pub fn CreateCompatibleDC(hdc: usize) callconv(w32cc.WINAPI) usize {
         kernel32_error.SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return 0;
     }
+    state.gdi_mutex.lock();
+    state.getDc(handle).?.memory = true;
+    state.gdi_mutex.unlock();
     if (trace.enable_tracing) trace.print("GDI32: CreateCompatibleDC -> 0x{x}\n", .{handle});
     return handle;
 }
@@ -428,9 +431,6 @@ test "SaveDC and RestoreDC keep the states of each DC apart" {
     _ = SetTextColor(b, 8);
     try testing.expectEqual(@as(i32, 1), RestoreDC(b, -1));
     try testing.expectEqual(@as(u32, 9), GetTextColor(b));
-    // A deleted DC leaves nothing saved.
-    _ = SaveDC(b);
-    _ = stub_DeleteDC(b);
     // Nesting is bounded by memory alone.
     for (1..201) |level| {
         _ = SetTextColor(b, @intCast(level));
@@ -438,6 +438,9 @@ test "SaveDC and RestoreDC keep the states of each DC apart" {
     }
     try testing.expectEqual(@as(i32, 1), RestoreDC(b, 40));
     try testing.expectEqual(@as(u32, 40), GetTextColor(b));
+    // A deleted DC leaves nothing saved.
+    _ = SaveDC(b);
+    _ = stub_DeleteDC(b);
     try testing.expectEqual(@as(usize, 0), saved_dcs.items.len);
     _ = stub_DeleteDC(a);
 }
