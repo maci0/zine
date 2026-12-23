@@ -4,6 +4,7 @@
 const std = @import("std");
 const state = @import("state.zig");
 const w32 = @import("../constants.zig");
+const renderer = @import("../../gui/renderer.zig");
 
 /// GetPixel's "the pixel is not on the surface" sentinel.
 const CLR_INVALID: u32 = 0xFFFFFFFF;
@@ -226,6 +227,21 @@ pub const Format = enum {
         }
     }
 };
+
+/// The surface that has the pixels of the screen in place of the framebuffer:
+/// that of DirectDraw in an 8bpp mode, if there is one.
+pub var indexed_screen: ?*const fn () ?Surface = null;
+
+/// What a DC of the screen or a window draws on.
+pub fn screenSurface() Surface {
+    if (indexed_screen) |indexed| if (indexed()) |found| return found;
+    return framebuffer();
+}
+
+pub fn framebuffer() Surface {
+    const screen: Surface = .{ .buf = renderer.global_framebuf, .w = renderer.frameWidth(), .h = renderer.frameHeight(), .is_screen = true };
+    return screen.clamped();
+}
 
 /// A bitmap in memory or the screen.
 pub const Surface = struct {

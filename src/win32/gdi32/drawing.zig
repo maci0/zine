@@ -184,8 +184,7 @@ fn surfaceForDc(hdc: usize) FramebufferInfo {
     if (state.getDcDibCopy(hdc)) |dib| return .ofBitmap(&dib);
     // A memory DC starts with a bitmap of one pixel, which shows nowhere.
     if (dcState(hdc).memory) return .{ .buf = &.{}, .w = 0, .h = 0, .is_screen = false };
-    const screen: Surface = .{ .buf = renderer.global_framebuf, .w = renderer.frameWidth(), .h = renderer.frameHeight(), .is_screen = true };
-    return screen.clamped();
+    return surface.screenSurface();
 }
 
 /// The surface of a DC, for shapes: those mix with it by the DC's ROP2.

@@ -22,6 +22,7 @@ const gdi = @import("gdi32/state.zig");
 const View = @import("gdi32/surface.zig").Surface;
 const Format = @import("gdi32/surface.zig").Format;
 const blit = @import("gdi32/surface.zig").blit;
+const framebuffer = @import("gdi32/surface.zig").framebuffer;
 const BlitMode = @import("gdi32/surface.zig").BlitMode;
 const Axis = @import("gdi32/surface.zig").Axis;
 
@@ -359,7 +360,7 @@ fn palette_SetEntries(this: *IDirectDrawPalette, _: u32, first: u32, count: u32,
 /// sees every step, and one that also flips is not paced twice per frame.
 fn paletteChanged() void {
     if (display_surface.bpp != 8) return;
-    screenChanged(null, runtime.monoMilliTimestamp() - last_present_ms >= 1000 / refresh_hz);
+    screenChanged(renderer.frameIsDue());
 }
 
 /// IDirectDrawSurface::SetPalette — attaches a palette, or none.
@@ -440,10 +441,13 @@ fn copyUnscaled(dest: *const View, source: *const View) void {
 pub fn endScene() void {
     // A run without a GUI has no framebuffer to present to.
     if (renderer.global_framebuf.len == 0) return;
-    const target = render_target orelse return display_surface.pushFrame();
+    const target = render_target orelse {
+        copyUnscaled(&framebuffer(), &renderView());
+        return renderer.presentFrame();
+    };
     if (target != &global_primary_surface) return;
     endRender();
-    screenChanged(null, true);
+    screenChanged(true);
 }
 
 /// The primary covers the framebuffer.
@@ -491,16 +495,11 @@ fn memoryView(surface: *IDirectDrawSurface) ?View {
 
 /// What drawing on a surface changes: its pixels, or the screen for the primary.
 /// The screen has no indices, so an 8bpp primary keeps them in its pixels, which
-/// `screenChanged` converts.
+/// `updateFramebuffer` converts.
 fn viewOf(surface: *IDirectDrawSurface) ?View {
     if (surface != &global_primary_surface or display_surface.bpp == 8) return memoryView(surface);
     if (surface == render_target) endRender();
-    return screenView();
-}
-
-fn screenView() View {
-    const screen: View = .{ .buf = renderer.global_framebuf, .w = renderer.frameWidth(), .h = renderer.frameHeight(), .is_screen = true };
-    return screen.clamped();
+    return framebuffer();
 }
 
 /// Bits per pixel of the surfaces.
@@ -533,11 +532,6 @@ const Area = struct {
         return .{ .x = left - origin[0], .y = top - origin[1], .w = right - left, .h = bottom - top };
     }
 
-    /// The same pixels as a mirrored destination, whose lengths are negative.
-    fn upright(self: Area) Area {
-        return .{ .x = @min(self.x, self.x + self.w + 1), .y = @min(self.y, self.y + self.h + 1), .w = @intCast(@abs(self.w)), .h = @intCast(@abs(self.h)) };
-    }
-
     fn covers(self: Area, view: *const View) bool {
         return self.x <= 0 and self.y <= 0 and self.x + self.w >= view.w and self.y + self.h >= view.h;
     }
@@ -552,23 +546,32 @@ fn originOf(surface: *const IDirectDrawSurface) [2]i32 {
     return .{ user32.getWindowX() + frame.left, user32.getWindowY() + frame.top };
 }
 
-/// When `screenChanged` last presented a frame.
-var last_present_ms: i64 = 0;
+/// Whether an 8bpp primary changed since the framebuffer got its colors.
+var indices_changed: std.atomic.Value(bool) = .init(false);
 
-/// Makes a change of an area of the primary, or of all of it, visible: at once
-/// when it is a `frame` the guest presents, else with the next message, as for GDI.
-fn screenChanged(area: ?Area, frame: bool) void {
-    if (display_surface.bpp == 8) {
-        const primary = memoryView(&global_primary_surface) orelse return;
-        const all: Area = .{ .x = 0, .y = 0, .w = primary.w, .h = primary.h };
-        const changed = area orelse all;
-        _ = blit(&screenView(), &primary, .unscaled(changed.x, changed.x, changed.w), .unscaled(changed.y, changed.y, changed.h), .{});
-    }
-    if (!frame) return renderer.markScreenDirty();
-    // The frame has what was waiting for the next message.
-    renderer.screen_dirty.store(false, .release);
-    renderer.pushFrame();
-    last_present_ms = runtime.monoMilliTimestamp();
+/// Makes a change of the primary visible: at once when it is a `frame` the guest
+/// presents, else with the next message, as for GDI.
+fn screenChanged(frame: bool) void {
+    if (display_surface.bpp == 8) indices_changed.store(true, .release);
+    if (frame) renderer.presentFrame() else renderer.markScreenDirty();
+}
+
+/// Before a frame is shown: converts an 8bpp primary.
+fn updateFramebuffer() void {
+    if (display_surface.bpp != 8 or !indices_changed.swap(false, .acq_rel)) return;
+    const primary = memoryView(&global_primary_surface) orelse return;
+    copyUnscaled(&framebuffer(), &primary);
+}
+
+/// What GDI draws on in an 8bpp mode. The framebuffer until the primary has colors.
+fn indexedScreen() ?View {
+    const primary = &global_primary_surface;
+    if (display_surface.bpp != 8 or primary.refs == 0 or (primary.palette == null and primary.dc == 0)) return null;
+    var view = memoryView(primary) orelse return null;
+    view.is_screen = true;
+    view.palette = colorsOf(primary);
+    indices_changed.store(true, .release);
+    return view;
 }
 
 /// Draws `from` of `source` on `to` of `this`, without the pixels of `key`.
@@ -585,7 +588,7 @@ fn copyArea(this: *IDirectDrawSurface, to: Area, source: *IDirectDrawSurface, fr
         .{ .dst = to.y, .dst_len = to.h, .src = from.y, .src_len = from.h },
         mode,
     );
-    if (drew and this == &global_primary_surface) screenChanged(to.upright(), to.covers(&dest));
+    if (drew and this == &global_primary_surface) screenChanged(to.covers(&dest));
     return w32.DD_OK;
 }
 
@@ -1098,7 +1101,7 @@ fn surface_Blt(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSrcSurface_raw:
             color | 0xFF000000;
         dest.fillValue(to.x, to.y, to.x + to.w, to.y + to.h, value);
         // Before the frame is drawn on it, so not worth presenting.
-        if (this == &global_primary_surface) screenChanged(to, false);
+        if (this == &global_primary_surface) screenChanged(false);
         return w32.DD_OK;
     }
     if (dwFlags & DDBLT_DEPTHFILL != 0) {
@@ -1153,7 +1156,7 @@ fn surface_Lock(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSurfaceDesc: u
     if (this == &global_primary_surface and !this.locked) {
         this.locked = true;
         // At 8bpp they are the primary's own.
-        if (view.format != .index8) copyWhole(&view, &screenView());
+        if (view.format != .index8) copyWhole(&view, &framebuffer());
     }
     describe(this, lpDDSurfaceDesc);
     const x: usize = @intCast(area.x);
@@ -1184,8 +1187,8 @@ fn surface_Unlock(this: *IDirectDrawSurface, _: usize) callconv(w32cc.WINAPI) i3
     if (this.locked) {
         this.locked = false;
         if (memoryView(this)) |view| {
-            if (view.format != .index8) copyWhole(&screenView(), &view);
-            screenChanged(null, false);
+            if (view.format != .index8) copyWhole(&framebuffer(), &view);
+            screenChanged(false);
         }
     }
     return w32.DD_OK;
@@ -1202,7 +1205,7 @@ fn surface_GetDC(this: *IDirectDrawSurface, lphDC: *u32) callconv(w32cc.WINAPI) 
     const dc = gdi.nextHandle();
     var bitmap: usize = 0;
     // A DC without a bitmap draws on the screen.
-    if (this != &global_primary_surface or display_surface.bpp == 8) {
+    if (this != &global_primary_surface) {
         const view = memoryView(this) orelse return DDERR_OUTOFMEMORY;
         bitmap = gdi.nextHandle();
         if (!gdi.registerBitmap(.{
@@ -1238,7 +1241,6 @@ fn surface_ReleaseDC(this: *IDirectDrawSurface, hDC: u32) callconv(w32cc.WINAPI)
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawSurface::ReleaseDC(hDC=0x{x})\n", .{hDC});
     if (hDC == 0 or this.dc != hDC) return w32.DDERR_INVALIDPARAMS;
     dropDc(this.dc, this.bitmap);
-    if (this == &global_primary_surface and this.bitmap != 0) screenChanged(null, false);
     this.dc = 0;
     this.bitmap = 0;
     return w32.DD_OK;
@@ -1269,7 +1271,7 @@ fn surface_Flip(this: *IDirectDrawSurface, lpDDSurfaceTargetOverride: usize, _: 
     const source = if (lpDDSurfaceTargetOverride != 0) findSurface(lpDDSurfaceTargetOverride) else global_primary_surface.attached;
     const view = viewOf(source orelse return DDERR_NOTFLIPPABLE) orelse return DDERR_OUTOFMEMORY;
     copyWhole(&(viewOf(&global_primary_surface) orelse return DDERR_OUTOFMEMORY), &view);
-    screenChanged(null, true);
+    screenChanged(true);
     return w32.DD_OK;
 }
 
@@ -1485,6 +1487,9 @@ pub fn register(environment: *env.Environment) !void {
 
     ddraw1_vtbl = ddraw_vtbl;
     ddraw1_vtbl.SetDisplayMode = method(ddraw1_SetDisplayMode);
+
+    @import("gdi32/surface.zig").indexed_screen = indexedScreen;
+    renderer.before_frame = updateFramebuffer;
 
     global_ddraw.lpVtbl = &ddraw_vtbl;
     global_ddraw1.lpVtbl = &ddraw1_vtbl;
@@ -1754,6 +1759,11 @@ const TestScreen = struct {
         display_surface.height = 8;
         display_surface.bpp = 32;
         exclusive = true;
+    }
+
+    fn shown(self: *TestScreen) *[16 * 8]u32 {
+        updateFramebuffer();
+        return &self.frame;
     }
 
     fn deinit(self: *TestScreen) void {
@@ -2132,12 +2142,12 @@ test "an 8bpp mode keeps indices, and the screen follows the palette" {
     for (pixels[0 .. 16 * 8], 0..) |*px, i| px.* = @intCast(i);
     try testing.expectEqual(w32.DD_OK, surface_Unlock(back, 0));
     try testing.expectEqual(w32.DD_OK, surface_Flip(primary, 0, 0));
-    try testing.expectEqual([3]u32{ 0xFF000102, 0xFF010102, 0xFF110102 }, .{ screen.frame[0], screen.frame[1], screen.frame[17] });
+    try testing.expectEqual([3]u32{ 0xFF000102, 0xFF010102, 0xFF110102 }, .{ screen.shown()[0], screen.shown()[1], screen.shown()[17] });
 
     // Two entries of one color: a copy keeps their indices apart, in any palette.
     entries[7] = entries[6];
     try testing.expectEqual(w32.DD_OK, palette_SetEntries(palette, 0, 7, 1, @intFromPtr(&entries[7])));
-    try testing.expectEqual(@as(u32, 0xFF060102), screen.frame[7]);
+    try testing.expectEqual(@as(u32, 0xFF060102), screen.shown()[7]);
     const sprite = try TestScreen.surface(4, 1);
     defer _ = surface_Release(sprite);
     try testing.expectEqual(w32.DD_OK, ddraw_CreatePalette(&global_ddraw, DDPCAPS_8BIT, @intFromPtr(&entries), &made, 0));
@@ -2148,11 +2158,11 @@ test "an 8bpp mode keeps indices, and the screen follows the palette" {
     _ = surface_SetColorKey(sprite, DDCKEY_SRCBLT, @intFromPtr(&[2]u32{ 0, 0 }));
     try testing.expectEqual(w32.DD_OK, surface_BltFast(primary, 1, 2, @intFromPtr(sprite), 0, 1));
     try testing.expectEqual([6]u8{ 32, 6, 7, 35, 9, 37 }, memoryView(primary).?.buf[32..38].*);
-    try testing.expectEqual([6]u32{ 0xFF200102, 0xFF060102, 0xFF060102, 0xFF230102, 0xFF090102, 0xFF250102 }, screen.frame[32..38].*);
+    try testing.expectEqual([6]u32{ 0xFF200102, 0xFF060102, 0xFF060102, 0xFF230102, 0xFF090102, 0xFF250102 }, screen.shown()[32..38].*);
 
     // New colors show without another draw.
     try testing.expectEqual(w32.DD_OK, palette_SetEntries(palette, 0, 9, 1, @intFromPtr(&@as(u32, 0x04332211))));
-    try testing.expectEqual(@as(u32, 0xFF112233), screen.frame[36]);
+    try testing.expectEqual(@as(u32, 0xFF112233), screen.shown()[36]);
     var got: [2]u32 = undefined;
     try testing.expectEqual(w32.DD_OK, palette_GetEntries(palette, 0, 8, 2, @intFromPtr(&got)));
     try testing.expectEqual([2]u32{ 0x00020108, 0x04332211 }, got);
@@ -2160,11 +2170,11 @@ test "an 8bpp mode keeps indices, and the screen follows the palette" {
 
     // A fill takes an index, and a mirrored copy shows all it drew.
     try testing.expectEqual(w32.DD_OK, surface_Blt(primary, @intFromPtr(&[4]i32{ 0, 0, 2, 1 }), 0, 0, 0x400, @intFromPtr(&fillEffect(200))));
-    try testing.expectEqual([3]u32{ 0xFFC80102, 0xFFC80102, 0xFF020102 }, screen.frame[0..3].*);
+    try testing.expectEqual([3]u32{ 0xFFC80102, 0xFFC80102, 0xFF020102 }, screen.shown()[0..3].*);
     var mirror = fillEffect(0);
     mirror[1] = 2; // DDBLTFX_MIRRORLEFTRIGHT
     try testing.expectEqual(w32.DD_OK, surface_Blt(primary, @intFromPtr(&[4]i32{ 4, 0, 8, 1 }), @intFromPtr(sprite), 0, 0x800, @intFromPtr(&mirror)));
-    try testing.expectEqual([5]u32{ 0xFF112233, 0xFF000102, 0xFF060102, 0xFF060102, 0xFF080102 }, screen.frame[4..9].*);
+    try testing.expectEqual([5]u32{ 0xFF112233, 0xFF000102, 0xFF060102, 0xFF060102, 0xFF080102 }, screen.shown()[4..9].*);
 
     // GDI finds the nearest color of the surface's own palette.
     var dc: u32 = 0;
@@ -2174,12 +2184,19 @@ test "an 8bpp mode keeps indices, and the screen follows the palette" {
     try testing.expectEqual(@as(u32, 0x332211), drawing.GetPixel(dc, 36 % 16, 2));
     try testing.expectEqual(w32.DD_OK, surface_ReleaseDC(primary, dc));
     try testing.expectEqual(@as(u8, 0xF0), memoryView(primary).?.buf[127]);
-    try testing.expectEqual(@as(u32, 0xFFF00102), screen.frame[127]);
+    try testing.expectEqual(@as(u32, 0xFFF00102), screen.shown()[127]);
     try testing.expectEqual(w32.DD_OK, surface_GetDC(sprite, &dc));
     // Without DDPCAPS_ALLOW256 the last entry is white.
     _ = drawing.SetPixel(dc, 0, 0, 0xFFFFFF);
     try testing.expectEqual(w32.DD_OK, surface_ReleaseDC(sprite, dc));
     try testing.expectEqual(@as(u8, 255), memoryView(sprite).?.buf[0]);
+
+    // So does GDI on the DC of a window, whose pixels stay when the guest draws on.
+    _ = drawing.SetPixel(0, 3, 3, 0x000201F1);
+    try testing.expectEqual(w32.DD_OK, surface_BltFast(primary, 0, 0, @intFromPtr(sprite), 0, 0));
+    try testing.expectEqual(@as(u32, 0xFFF10102), screen.shown()[3 * 16 + 3]);
+    try testing.expectEqual(@as(u8, 0xF1), memoryView(primary).?.buf[3 * 16 + 3]);
+    try testing.expectEqual(@as(u32, 0x000201F1), drawing.GetPixel(0, 3, 3));
 
     // The surface keeps the palette that the guest releases.
     try testing.expectEqual(@as(u32, 1), palette_Release(palette));
