@@ -658,7 +658,9 @@ pub fn UnmapViewOfFile(lpBaseAddress: usize) callconv(w32cc.WINAPI) i32 {
         // cannot reach this block again. Deferring keeps the writeback's
         // early returns from pinning one guest-heap block per failed unmap
         // for the life of the process. The freed block is only reused
-        // after the writeback reads it, which the defer guarantees.
+        // after the writeback reads it, which the defer guarantees. This is
+        // the only free: a second one would link the block into its free
+        // list twice, and two later allocations would share it.
         defer if (kernel32_mem.guest_memory()) |gmem| {
             if (lpBaseAddress >= gmem.base_addr and view_size <= 0xFFFFFFFF)
                 gmem.guestFreeSized(@intCast(lpBaseAddress), @intCast(view_size));
@@ -670,13 +672,11 @@ pub fn UnmapViewOfFile(lpBaseAddress: usize) callconv(w32cc.WINAPI) i32 {
             };
             if (lpBaseAddress < gmem.base_addr) {
                 kernel32_error.SetLastError(ERROR_INVALID_ADDRESS);
-                gmem.guestFreeSized(@intCast(lpBaseAddress), @intCast(@min(view_size, 0xFFFFFFFF)));
                 return 0;
             }
             const offset = lpBaseAddress - gmem.base_addr;
             if (offset > gmem.base.len or view_size > gmem.base.len - offset) {
                 kernel32_error.SetLastError(ERROR_INVALID_ADDRESS);
-                gmem.guestFreeSized(@intCast(lpBaseAddress), @intCast(@min(view_size, 0xFFFFFFFF)));
                 return 0;
             }
             const slice = gmem.base[offset..][0..view_size];
@@ -684,15 +684,8 @@ pub fn UnmapViewOfFile(lpBaseAddress: usize) callconv(w32cc.WINAPI) i32 {
             host_io.writePositional(map_file, slice, file_offset) catch |err| {
                 trace.print("KERNEL32: UnmapViewOfFile({x}) writeback failed (fd={d}, offset={d}, bytes={d}): {}\n", .{ lpBaseAddress, fd, file_offset, slice.len, err });
                 kernel32_error.SetLastError(ERROR_WRITE_FAULT);
-                gmem.guestFreeSized(@intCast(lpBaseAddress), @intCast(@min(view_size, 0xFFFFFFFF)));
                 return 0;
             };
-            // The view was guestAlloc'd by MapViewOfFileEx; return its
-            // range to the guest free lists or map/unmap cycles exhaust
-            // the fixed WASM heap monotonically.
-            gmem.guestFreeSized(@intCast(lpBaseAddress), @intCast(@min(view_size, 0xFFFFFFFF)));
-        } else if (kernel32_mem.guest_memory()) |gmem| {
-            gmem.guestFreeSized(@intCast(lpBaseAddress), @intCast(@min(view_size, 0xFFFFFFFF)));
         }
         return 1;
     }
@@ -2639,6 +2632,46 @@ test "guest view unmap returns the guest range for reuse" {
     const retry_address = MapViewOfFileEx(mapping, 0, 0, 0, 8, 0);
     try std.testing.expectEqual(address, retry_address);
     try std.testing.expectEqual(@as(i32, 1), UnmapViewOfFile(retry_address));
+}
+
+test "guest view unmap frees the guest range exactly once" {
+    // A range freed twice is linked into its free list twice, and the next
+    // two allocations of that size would then hand out the same address.
+    const x86_memory = @import("../../x86/memory.zig");
+    const saved_memory = x86_memory.guest_memory;
+    const saved_error = kernel32_error.GetLastError();
+    var backing: [256]u8 = @splat(0);
+    var memory: x86_memory.GuestMemory = .{
+        .base = &backing,
+        .base_addr = 0x400000,
+        .heap_start = 16,
+        .heap_cursor = 16,
+    };
+    x86_memory.guest_memory = &memory;
+    defer {
+        x86_memory.guest_memory = saved_memory;
+        kernel32_error.SetLastError(saved_error);
+        view_fds = @splat(-1);
+        view_addrs = @splat(0);
+        view_sizes = @splat(0);
+        view_offsets = @splat(0);
+        view_writable = @splat(false);
+    }
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(runtime.io(), .{ .sub_path = "mapped.bin", .data = "original" });
+    const read_only = try tmp.dir.openFile(runtime.io(), "mapped.bin", .{});
+    defer host_io.closeFile(read_only);
+    const mapping = alloc_mapping(@intCast(read_only.handle)) orelse return error.TestUnexpectedResult;
+    defer _ = CloseHandle(mapping);
+
+    const address = MapViewOfFileEx(mapping, 0, 0, 0, 8, 0);
+    try std.testing.expect(address != 0);
+    try std.testing.expectEqual(@as(i32, 1), UnmapViewOfFile(address));
+    const first = memory.guestAlloc(8);
+    try std.testing.expectEqual(address, first);
+    try std.testing.expect(memory.guestAlloc(8) != first);
 }
 
 test "native map registry unmaps registered views" {
