@@ -164,6 +164,11 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "_ultoa", string.ultoa);
     try environment.addBuiltinExportComptime(m, "strtoul", string.strtoul);
     try environment.addBuiltinExportComptime(m, "strtol", string.strtol);
+    try environment.addBuiltinExportComptime(m, "_atoi64", string.atoi64);
+    try environment.addBuiltinExportComptime(m, "_strtoi64", string.strtoi64);
+    try environment.addBuiltinExportComptime(m, "_strtoui64", string.strtoui64);
+    try environment.addBuiltinExportComptime(m, "_i64toa", string.i64toa);
+    try environment.addBuiltinExportComptime(m, "_ui64toa", string.ui64toa);
     try environment.addBuiltinExportComptime(m, "strerror", misc.stub_ignore_ptr);
 
     // UCRT compatibility (for MinGW-compiled binaries that link against api-ms-win-crt-*)
@@ -201,6 +206,11 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "wcstol", string.wcstol);
     try environment.addBuiltinExportComptime(m, "_wtoi", string.wtoi);
     try environment.addBuiltinExportComptime(m, "_wtol", string.wtoi);
+    try environment.addBuiltinExportComptime(m, "_wtoi64", string.wtoi64);
+    try environment.addBuiltinExportComptime(m, "_wcstoi64", string.wcstoi64);
+    try environment.addBuiltinExportComptime(m, "_wcstoui64", string.wcstoui64);
+    try environment.addBuiltinExportComptime(m, "_i64tow", string.i64tow);
+    try environment.addBuiltinExportComptime(m, "_ui64tow", string.ui64tow);
 
     // File I/O (fd-based)
     try environment.addBuiltinExportComptime(m, "_access", file.access);
