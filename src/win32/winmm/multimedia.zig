@@ -64,7 +64,7 @@ pub fn waveOutSetVolume(_: u32, dwVolume: u32) callconv(w32cc.WINAPI) u32 {
 pub fn waveOutGetVolume(_: u32, pdwVolume: usize) callconv(w32cc.WINAPI) u32 {
     const vol = waveoutVolume();
     if (pdwVolume != 0) {
-        @as(*align(1) u32, @ptrFromInt(pdwVolume)).* = vol;
+        @as(*align(1) u32, @ptrFromInt(trace.addr(pdwVolume))).* = vol;
     }
     if (trace.enable_tracing) trace.print("WINMM: waveOutGetVolume() -> 0x{x:0>8}\n", .{vol});
     return 0; // MMSYSERR_NOERROR
@@ -80,7 +80,7 @@ pub fn stub_PlaySoundA(_: usize, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Stub
 pub fn stub_timeGetDevCaps(ptc: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     if (ptc != 0) {
-        const tc = @as(*w32.TIMECAPS, @ptrFromInt(ptc));
+        const tc = @as(*align(1) w32.TIMECAPS, @ptrFromInt(trace.addr(ptc)));
         tc.wPeriodMin = 1; // 1ms
         tc.wPeriodMax = 1000000;
     }
@@ -339,7 +339,7 @@ pub fn waveOutOpen(phwo: usize, _: u32, pwfx: usize, _: usize, _: usize, _: u32)
     if (trace.enable_tracing) trace.print("WINMM: waveOutOpen\n", .{});
     // WAVEFORMATEX: nChannels +2, nSamplesPerSec +4, wBitsPerSample +14.
     if (pwfx != 0) {
-        const fx = @as([*]u8, @ptrFromInt(pwfx));
+        const fx = @as([*]u8, @ptrFromInt(trace.addr(pwfx)));
         waveout_format_mutex.lock();
         defer waveout_format_mutex.unlock();
         waveout_format.channels = @as(*align(1) u16, @ptrCast(fx + 2)).*;
@@ -349,7 +349,7 @@ pub fn waveOutOpen(phwo: usize, _: u32, pwfx: usize, _: usize, _: usize, _: u32)
     }
     // Write a fake handle to *phwo
     if (phwo != 0) {
-        @as(*align(1) u32, @ptrFromInt(phwo)).* = 0xBEEF0040;
+        @as(*align(1) u32, @ptrFromInt(trace.addr(phwo))).* = 0xBEEF0040;
     }
     return 0; // MMSYSERR_NOERROR
 }
@@ -370,8 +370,8 @@ pub fn stub_waveOutReset(_: u32) callconv(w32cc.WINAPI) u32 {
 pub fn waveOutWrite(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     if (pwh != 0) {
         // WAVEHDR: lpData +0, dwBufferLength +4, dwFlags +16.
-        const lp_data = @as(*align(1) u32, @ptrFromInt(pwh)).*;
-        const buf_len = @as(*align(1) u32, @ptrFromInt(pwh + 4)).*;
+        const lp_data = @as(*align(1) u32, @ptrFromInt(trace.addr(pwh))).*;
+        const buf_len = @as(*align(1) u32, @ptrFromInt(trace.addr(pwh + 4))).*;
         {
             waveout_format_mutex.lock();
             defer waveout_format_mutex.unlock();
@@ -385,7 +385,7 @@ pub fn waveOutWrite(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u32 {
             renderer.pushAudio(data);
         }
         // Mark the buffer as done immediately (set WHDR_DONE flag = 0x1)
-        const flags_ptr = @as(*align(1) u32, @ptrFromInt(pwh + 16)); // dwFlags offset in WAVEHDR
+        const flags_ptr = @as(*align(1) u32, @ptrFromInt(trace.addr(pwh + 16))); // dwFlags offset in WAVEHDR
         flags_ptr.* |= 0x1; // WHDR_DONE
     }
     return 0;
@@ -396,7 +396,7 @@ pub fn waveOutWrite(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u32 {
 pub fn waveOutPrepareHeader(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     // Set WHDR_PREPARED flag
     if (pwh != 0) {
-        const flags_ptr = @as(*align(1) u32, @ptrFromInt(pwh + 16));
+        const flags_ptr = @as(*align(1) u32, @ptrFromInt(trace.addr(pwh + 16)));
         flags_ptr.* |= 0x2; // WHDR_PREPARED
     }
     return 0;
@@ -405,7 +405,7 @@ pub fn waveOutPrepareHeader(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u
 /// Implementation status: Stub
 pub fn stub_waveOutUnprepareHeader(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     if (pwh != 0) {
-        const flags_ptr = @as(*align(1) u32, @ptrFromInt(pwh + 16));
+        const flags_ptr = @as(*align(1) u32, @ptrFromInt(trace.addr(pwh + 16)));
         flags_ptr.* &= ~@as(u32, 0x2); // Clear WHDR_PREPARED
     }
     return 0;
@@ -417,19 +417,19 @@ pub fn waveOutGetDevCapsA(_: u32, pwoc: usize, cbwoc: u32) callconv(w32cc.WINAPI
     if (trace.enable_tracing) trace.print("WINMM: waveOutGetDevCapsA\n", .{});
     if (pwoc != 0 and cbwoc >= 52) {
         // Fill WAVEOUTCAPS struct
-        @memset(@as([*]u8, @ptrFromInt(pwoc))[0..cbwoc], 0);
+        @memset(@as([*]u8, @ptrFromInt(trace.addr(pwoc)))[0..cbwoc], 0);
         // wMid = 1, wPid = 1 (generic)
-        @as(*align(1) u16, @ptrFromInt(pwoc)).* = 1;
-        @as(*align(1) u16, @ptrFromInt(pwoc + 2)).* = 1;
+        @as(*align(1) u16, @ptrFromInt(trace.addr(pwoc))).* = 1;
+        @as(*align(1) u16, @ptrFromInt(trace.addr(pwoc + 2))).* = 1;
         // szPname = "Zine Audio"
         const name = "Zine Audio";
-        @memcpy(@as([*]u8, @ptrFromInt(pwoc + 8))[0..name.len], name);
+        @memcpy(@as([*]u8, @ptrFromInt(trace.addr(pwoc + 8)))[0..name.len], name);
         // dwFormats - support common formats
-        @as(*align(1) u32, @ptrFromInt(pwoc + 40)).* = 0xFFF; // All standard formats
+        @as(*align(1) u32, @ptrFromInt(trace.addr(pwoc + 40))).* = 0xFFF; // All standard formats
         // wChannels = 2
-        @as(*align(1) u16, @ptrFromInt(pwoc + 44)).* = 2;
+        @as(*align(1) u16, @ptrFromInt(trace.addr(pwoc + 44))).* = 2;
         // dwSupport
-        @as(*align(1) u32, @ptrFromInt(pwoc + 48)).* = 0x0C; // WAVECAPS_VOLUME | WAVECAPS_LRVOLUME
+        @as(*align(1) u32, @ptrFromInt(trace.addr(pwoc + 48))).* = 0x0C; // WAVECAPS_VOLUME | WAVECAPS_LRVOLUME
     }
     return 0;
 }
@@ -437,7 +437,7 @@ pub fn waveOutGetDevCapsA(_: u32, pwoc: usize, cbwoc: u32) callconv(w32cc.WINAPI
 /// Implementation status: Stub
 pub fn stub_waveOutGetID(_: u32, puDeviceID: usize) callconv(w32cc.WINAPI) u32 {
     if (puDeviceID != 0) {
-        @as(*align(1) u32, @ptrFromInt(puDeviceID)).* = 0; // Device ID 0
+        @as(*align(1) u32, @ptrFromInt(trace.addr(puDeviceID))).* = 0; // Device ID 0
     }
     return 0;
 }
@@ -446,7 +446,7 @@ pub fn stub_waveOutGetID(_: u32, puDeviceID: usize) callconv(w32cc.WINAPI) u32 {
 /// Implementation status: Partially implemented
 pub fn midiOutOpen(phmo: usize, _: u32, _: usize, _: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     if (phmo != 0) {
-        @as(*align(1) u32, @ptrFromInt(phmo)).* = 0xBEEF0050;
+        @as(*align(1) u32, @ptrFromInt(trace.addr(phmo))).* = 0xBEEF0050;
     }
     return 0;
 }

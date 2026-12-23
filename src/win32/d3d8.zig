@@ -302,7 +302,7 @@ fn d3d8_EnumAdapterModes(this: *IDirect3D8, Adapter: u32, Mode: u32, pMode: usiz
     if (trace.enable_tracing) trace.print("D3D8: IDirect3D8::EnumAdapterModes(mode={d})\n", .{Mode});
     if (pMode == 0) return @as(i32, @bitCast(w32.D3DERR_INVALIDCALL));
     if (Mode >= adapter_modes.len) return @as(i32, @bitCast(w32.D3DERR_INVALIDCALL));
-    @as(*w32.D3DDISPLAYMODE, @ptrFromInt(pMode)).* = displayMode(adapter_modes[Mode][0], adapter_modes[Mode][1]);
+    @as(*align(1) w32.D3DDISPLAYMODE, @ptrFromInt(pMode)).* = displayMode(adapter_modes[Mode][0], adapter_modes[Mode][1]);
     return w32.D3D_OK;
 }
 
@@ -310,7 +310,7 @@ fn d3d8_GetAdapterDisplayMode(this: *IDirect3D8, Adapter: u32, pMode: usize) cal
     _ = this;
     _ = Adapter;
     if (trace.enable_tracing) trace.print("D3D8: IDirect3D8::GetAdapterDisplayMode\n", .{});
-    if (pMode != 0) @as(*w32.D3DDISPLAYMODE, @ptrFromInt(pMode)).* = displayMode(800, 600);
+    if (pMode != 0) @as(*align(1) w32.D3DDISPLAYMODE, @ptrFromInt(pMode)).* = displayMode(800, 600);
     return w32.D3D_OK;
 }
 
@@ -459,7 +459,7 @@ fn d3d8_CreateDevice(this: *IDirect3D8, Adapter: u32, DeviceType: u32, hFocusWin
 
     // Read presentation parameters for resolution
     if (pPresentationParameters != 0) {
-        const pp = @as(*const w32.D3DPRESENT_PARAMETERS, @ptrFromInt(pPresentationParameters));
+        const pp = @as(*align(1) const w32.D3DPRESENT_PARAMETERS, @ptrFromInt(pPresentationParameters));
         if (pp.BackBufferWidth > 0 and pp.BackBufferHeight > 0) {
             renderer.setResolution(pp.BackBufferWidth, pp.BackBufferHeight);
             if (trace.enable_tracing) trace.print("D3D8: CreateDevice resolution: {d}x{d}\n", .{ pp.BackBufferWidth, pp.BackBufferHeight });
@@ -497,7 +497,7 @@ fn device_GetDeviceCaps(this: *IDirect3DDevice8, pCaps: usize) callconv(w32cc.WI
 
 fn device_GetDisplayMode(this: *IDirect3DDevice8, pMode: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
-    if (pMode != 0) @as(*w32.D3DDISPLAYMODE, @ptrFromInt(pMode)).* = displayMode(renderer.frameWidth(), renderer.frameHeight());
+    if (pMode != 0) @as(*align(1) w32.D3DDISPLAYMODE, @ptrFromInt(pMode)).* = displayMode(renderer.frameWidth(), renderer.frameHeight());
     return 0;
 }
 
@@ -507,7 +507,7 @@ fn device_Reset(this: *IDirect3DDevice8, pPresentationParameters: usize) callcon
     // refresh the framebuffer. Old code ignored the params entirely, so a
     // resize via Reset left the guest rendering at the stale size.
     if (pPresentationParameters != 0) {
-        const pp = @as(*const w32.D3DPRESENT_PARAMETERS, @ptrFromInt(pPresentationParameters)).*;
+        const pp = @as(*align(1) const w32.D3DPRESENT_PARAMETERS, @ptrFromInt(pPresentationParameters)).*;
         if (pp.BackBufferWidth != 0 and pp.BackBufferHeight != 0) {
             renderer.setResolution(pp.BackBufferWidth, pp.BackBufferHeight);
         }
@@ -580,7 +580,7 @@ var d3d8_viewport: w32.D3DVIEWPORT8 = .{};
 fn device_SetViewport(this: *IDirect3DDevice8, pViewport: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
     if (pViewport != 0) {
-        d3d8_viewport = @as(*const w32.D3DVIEWPORT8, @ptrFromInt(pViewport)).*;
+        d3d8_viewport = @as(*align(1) const w32.D3DVIEWPORT8, @ptrFromInt(pViewport)).*;
     }
     return 0;
 }
@@ -588,7 +588,7 @@ fn device_SetViewport(this: *IDirect3DDevice8, pViewport: usize) callconv(w32cc.
 fn device_GetViewport(this: *IDirect3DDevice8, pViewport: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
     if (pViewport != 0) {
-        const vp = @as(*w32.D3DVIEWPORT8, @ptrFromInt(pViewport));
+        const vp = @as(*align(1) w32.D3DVIEWPORT8, @ptrFromInt(pViewport));
         // Round-trip the guest viewport; before any SetViewport report the
         // full surface (Width/Height 0 in the stored struct means unset).
         if (d3d8_viewport.Width != 0 and d3d8_viewport.Height != 0) {
@@ -619,7 +619,7 @@ fn device_SetRenderState(this: *IDirect3DDevice8, State: u32, Value: u32) callco
 fn device_GetRenderState(this: *IDirect3DDevice8, State: u32, pValue: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
     if (pValue != 0) {
-        @as(*u32, @ptrFromInt(pValue)).* = if (State < d3d8_render_states.len) d3d8_render_states[State] else 0;
+        @as(*align(1) u32, @ptrFromInt(pValue)).* = if (State < d3d8_render_states.len) d3d8_render_states[State] else 0;
     }
     return 0;
 }

@@ -147,34 +147,34 @@ fn dsound_GetCaps(this: usize, pDSCaps: usize) callconv(w32cc.WINAPI) i32 {
     if (pDSCaps != 0) {
         // DSCAPS structure (96 bytes)
         const caps = @as([*]u8, @ptrFromInt(pDSCaps));
-        const declared_size = @as(*u32, @ptrFromInt(pDSCaps)).*;
+        const declared_size = @as(*align(1) u32, @ptrFromInt(pDSCaps)).*;
         @memset(caps[0..@min(declared_size, 96)], 0);
 
         // dwSize
-        @as(*u32, @ptrFromInt(pDSCaps + 0)).* = @min(declared_size, 96);
+        @as(*align(1) u32, @ptrFromInt(pDSCaps + 0)).* = @min(declared_size, 96);
         // dwFlags: DSCAPS_PRIMARYMONO | DSCAPS_PRIMARYSTEREO | DSCAPS_PRIMARY8BIT | DSCAPS_PRIMARY16BIT |
         //          DSCAPS_SECONDARYMONO | DSCAPS_SECONDARYSTEREO | DSCAPS_SECONDARY8BIT | DSCAPS_SECONDARY16BIT
-        @as(*u32, @ptrFromInt(pDSCaps + 4)).* = 0x00000FF0;
+        @as(*align(1) u32, @ptrFromInt(pDSCaps + 4)).* = 0x00000FF0;
         // dwMinSecondarySampleRate
-        @as(*u32, @ptrFromInt(pDSCaps + 8)).* = 100;
+        @as(*align(1) u32, @ptrFromInt(pDSCaps + 8)).* = 100;
         // dwMaxSecondarySampleRate
-        @as(*u32, @ptrFromInt(pDSCaps + 12)).* = 200000;
+        @as(*align(1) u32, @ptrFromInt(pDSCaps + 12)).* = 200000;
         // dwPrimaryBuffers
-        @as(*u32, @ptrFromInt(pDSCaps + 16)).* = 1;
+        @as(*align(1) u32, @ptrFromInt(pDSCaps + 16)).* = 1;
         // dwMaxHwMixingAllBuffers
-        @as(*u32, @ptrFromInt(pDSCaps + 20)).* = 32;
+        @as(*align(1) u32, @ptrFromInt(pDSCaps + 20)).* = 32;
         // dwMaxHwMixingStaticBuffers
-        @as(*u32, @ptrFromInt(pDSCaps + 24)).* = 32;
+        @as(*align(1) u32, @ptrFromInt(pDSCaps + 24)).* = 32;
         // dwMaxHwMixingStreamingBuffers
-        @as(*u32, @ptrFromInt(pDSCaps + 28)).* = 32;
+        @as(*align(1) u32, @ptrFromInt(pDSCaps + 28)).* = 32;
         // dwFreeHwMixingAllBuffers = same as max
-        @as(*u32, @ptrFromInt(pDSCaps + 32)).* = 32;
-        @as(*u32, @ptrFromInt(pDSCaps + 36)).* = 32;
-        @as(*u32, @ptrFromInt(pDSCaps + 40)).* = 32;
+        @as(*align(1) u32, @ptrFromInt(pDSCaps + 32)).* = 32;
+        @as(*align(1) u32, @ptrFromInt(pDSCaps + 36)).* = 32;
+        @as(*align(1) u32, @ptrFromInt(pDSCaps + 40)).* = 32;
         // dwTotalHwMemBytes
-        @as(*u32, @ptrFromInt(pDSCaps + 56)).* = 16 * 1024 * 1024;
+        @as(*align(1) u32, @ptrFromInt(pDSCaps + 56)).* = 16 * 1024 * 1024;
         // dwFreeHwMemBytes
-        @as(*u32, @ptrFromInt(pDSCaps + 60)).* = 16 * 1024 * 1024;
+        @as(*align(1) u32, @ptrFromInt(pDSCaps + 60)).* = 16 * 1024 * 1024;
     }
     return 0;
 }
@@ -185,7 +185,7 @@ fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usiz
     if (trace.enable_tracing) trace.print("DSOUND: IDirectSound::CreateSoundBuffer\n", .{});
 
     if (pcDSBufferDesc != 0) {
-        const desc = @as(*const w32.DSBUFFERDESC, @ptrFromInt(pcDSBufferDesc));
+        const desc = @as(*align(1) const w32.DSBUFFERDESC, @ptrFromInt(pcDSBufferDesc));
         if (trace.enable_tracing) trace.print("DSOUND:   desc: size={d} flags={x} bytes={d} lpwfxFormat={x}\n", .{ desc.dwSize, desc.dwFlags, desc.dwBufferBytes, desc.lpwfxFormat });
 
         // DSBCAPS_PRIMARYBUFFER
@@ -265,7 +265,7 @@ fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usiz
 
 fn parseWaveFormatInto(buf: *SoundBufferState, fmt_addr: u32) void {
     if (fmt_addr == 0) return;
-    const fmt = @as(*const w32.WAVEFORMATEX, @ptrFromInt(fmt_addr));
+    const fmt = @as(*align(1) const w32.WAVEFORMATEX, @ptrFromInt(fmt_addr));
 
     if (fmt.nChannels == 0 or fmt.nChannels > 8 or
         fmt.nSamplesPerSec == 0 or fmt.nSamplesPerSec > 200000 or
@@ -337,11 +337,11 @@ fn dsbuffer_SetFormat(this: usize, pcfxFormat: usize) callconv(w32cc.WINAPI) i32
 fn dsbuffer_GetFormat(this: usize, pwfxFormat: usize, dwSizeAllocated: u32, pdwSizeWritten: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DSOUND: IDirectSoundBuffer::GetFormat\n", .{});
     const wfx_size: u32 = 18;
-    if (pdwSizeWritten != 0) @as(*u32, @ptrFromInt(pdwSizeWritten)).* = wfx_size;
+    if (pdwSizeWritten != 0) @as(*align(1) u32, @ptrFromInt(pdwSizeWritten)).* = wfx_size;
 
     if (pwfxFormat != 0 and dwSizeAllocated >= wfx_size) {
         const buf = snapshotBuffer(this) orelse return 0;
-        const fmt = @as(*w32.WAVEFORMATEX, @ptrFromInt(pwfxFormat));
+        const fmt = @as(*align(1) w32.WAVEFORMATEX, @ptrFromInt(pwfxFormat));
         fmt.wFormatTag = 1;
         fmt.nChannels = buf.channels;
         fmt.nSamplesPerSec = buf.sample_rate;
@@ -358,11 +358,11 @@ fn dsbuffer_GetCaps(this: usize, pDSBCaps: usize) callconv(w32cc.WINAPI) i32 {
     if (pDSBCaps != 0) {
         const buf = snapshotBuffer(this) orelse return 0;
         const caps = @as([*]u8, @ptrFromInt(pDSBCaps));
-        const size = @as(*u32, @ptrFromInt(pDSBCaps));
+        const size = @as(*align(1) u32, @ptrFromInt(pDSBCaps));
         @memset(caps[0..@min(size.*, 20)], 0);
         size.* = 20;
-        @as(*u32, @ptrFromInt(pDSBCaps + 4)).* = 0x000180E0;
-        @as(*u32, @ptrFromInt(pDSBCaps + 8)).* = buf.size;
+        @as(*align(1) u32, @ptrFromInt(pDSBCaps + 4)).* = 0x000180E0;
+        @as(*align(1) u32, @ptrFromInt(pDSBCaps + 8)).* = buf.size;
     }
     return 0;
 }

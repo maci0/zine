@@ -455,14 +455,14 @@ const D3DPT_TRIANGLEFAN = 6;
 /// branch — LLVM gets separate code paths for transformed vs untransformed vertices.
 inline fn parseVertex(ptr: usize, stride: usize, idx: usize, wvp: [16]f32, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32, comptime is_tl: bool) ScreenVertex {
     const base = ptr + idx * stride;
-    const x = @as(*const f32, @ptrFromInt(base)).*;
-    const y = @as(*const f32, @ptrFromInt(base + 4)).*;
-    const z = @as(*const f32, @ptrFromInt(base + 8)).*;
+    const x = @as(*align(1) const f32, @ptrFromInt(base)).*;
+    const y = @as(*align(1) const f32, @ptrFromInt(base + 4)).*;
+    const z = @as(*align(1) const f32, @ptrFromInt(base + 8)).*;
 
     if (is_tl) {
         // Pre-transformed: x,y are screen coords, z is depth, rhw at +12;
         // diffuse color at +16 (D3DTLVERTEX layout).
-        const color = @as(*const u32, @ptrFromInt(base + color_offset_tl)).*;
+        const color = @as(*align(1) const u32, @ptrFromInt(base + color_offset_tl)).*;
         return .{ .x = x, .y = y, .z = z, .color = color };
     } else {
         // Transform through WVP
@@ -471,7 +471,7 @@ inline fn parseVertex(ptr: usize, stride: usize, idx: usize, wvp: [16]f32, vp_x:
         // and specular fields). The old offset 16 read the normal's z
         // component as the color.
         if (stride >= diffuse_offset_l + 4) {
-            sv.color = @as(*const u32, @ptrFromInt(base + diffuse_offset_l)).*;
+            sv.color = @as(*align(1) const u32, @ptrFromInt(base + diffuse_offset_l)).*;
         } else {
             sv.color = 0xFFFFFFFF;
         }
