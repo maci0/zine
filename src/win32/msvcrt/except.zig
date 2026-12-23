@@ -69,7 +69,7 @@ fn longjmp_x86() callconv(.naked) void {
 
 /// Where guest code does not run natively, the dispatchers carry these out on
 /// its CPU state (`RegisterHelper` in src/x86/thunks.zig) and never call here.
-fn runByDispatcher() callconv(.c) void {
+pub fn runByDispatcher() callconv(.c) void {
     unreachable;
 }
 

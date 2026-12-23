@@ -103,7 +103,7 @@ pub fn queryInterface(comptime name: []const u8, comptime iids: []const u32) u32
 /// AddRef of an object that lives as long as the process. Its Release is a `noop`,
 /// as guests release in a loop until the count is 0.
 pub fn addRef() u32 {
-    return stub(1, 1, null);
+    return failing(1, 1);
 }
 
 /// Vtable entry of a method that has the same answer for every caller, in the

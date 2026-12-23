@@ -1,7 +1,7 @@
 //! Windows Multimedia (WINMM.dll) implementation.
 const std = @import("std");
+const shared = @import("shared.zig");
 const env = @import("../loader/env.zig");
-const com = @import("com.zig");
 const trace = @import("../trace.zig");
 const renderer = @import("../gui/renderer.zig");
 const dsound_stubs = @import("dsound.zig");
@@ -16,35 +16,35 @@ const MCIERR_DEVICE_NOT_INSTALLED = 306;
 
 /// Functions of devices there are none of, with their argument count and result.
 const absent = .{
-    .{ "auxGetDevCapsA", "3", MMSYSERR_BADDEVICEID },
-    .{ "auxGetDevCapsW", "3", MMSYSERR_BADDEVICEID },
-    .{ "auxGetVolume", "2", MMSYSERR_BADDEVICEID },
-    .{ "auxSetVolume", "2", MMSYSERR_BADDEVICEID },
-    .{ "midiOutGetDevCapsW", "3", MMSYSERR_BADDEVICEID },
-    .{ "mixerGetDevCapsW", "3", MMSYSERR_BADDEVICEID },
-    .{ "mixerOpen", "5", MMSYSERR_BADDEVICEID },
-    .{ "waveInOpen", "6", MMSYSERR_BADDEVICEID },
-    .{ "mixerClose", "1", MMSYSERR_INVALHANDLE },
-    .{ "waveInAddBuffer", "3", MMSYSERR_INVALHANDLE },
-    .{ "waveInClose", "1", MMSYSERR_INVALHANDLE },
-    .{ "waveInPrepareHeader", "3", MMSYSERR_INVALHANDLE },
-    .{ "waveInReset", "1", MMSYSERR_INVALHANDLE },
-    .{ "waveInStart", "1", MMSYSERR_INVALHANDLE },
-    .{ "waveInUnprepareHeader", "3", MMSYSERR_INVALHANDLE },
-    .{ "joyGetDevCapsA", "3", MMSYSERR_NODRIVER },
-    .{ "mixerGetControlDetailsA", "3", MMSYSERR_NODRIVER },
-    .{ "mixerGetControlDetailsW", "3", MMSYSERR_NODRIVER },
-    .{ "mixerGetID", "3", MMSYSERR_NODRIVER },
-    .{ "mixerGetLineControlsA", "3", MMSYSERR_NODRIVER },
-    .{ "mixerGetLineControlsW", "3", MMSYSERR_NODRIVER },
-    .{ "mixerGetLineInfoA", "3", MMSYSERR_NODRIVER },
-    .{ "mixerGetLineInfoW", "3", MMSYSERR_NODRIVER },
-    .{ "mixerMessage", "4", MMSYSERR_NODRIVER },
-    .{ "mixerSetControlDetails", "3", MMSYSERR_NODRIVER },
-    .{ "waveInMessage", "4", MMSYSERR_NOTSUPPORTED },
-    .{ "waveOutMessage", "4", MMSYSERR_NOTSUPPORTED },
-    .{ "mciSendCommandA", "4", MCIERR_DEVICE_NOT_INSTALLED },
-    .{ "joyGetPosEx", "2", JOYERR_UNPLUGGED },
+    .{ "auxGetDevCapsA", 3, MMSYSERR_BADDEVICEID },
+    .{ "auxGetDevCapsW", 3, MMSYSERR_BADDEVICEID },
+    .{ "auxGetVolume", 2, MMSYSERR_BADDEVICEID },
+    .{ "auxSetVolume", 2, MMSYSERR_BADDEVICEID },
+    .{ "midiOutGetDevCapsW", 3, MMSYSERR_BADDEVICEID },
+    .{ "mixerGetDevCapsW", 3, MMSYSERR_BADDEVICEID },
+    .{ "mixerOpen", 5, MMSYSERR_BADDEVICEID },
+    .{ "waveInOpen", 6, MMSYSERR_BADDEVICEID },
+    .{ "mixerClose", 1, MMSYSERR_INVALHANDLE },
+    .{ "waveInAddBuffer", 3, MMSYSERR_INVALHANDLE },
+    .{ "waveInClose", 1, MMSYSERR_INVALHANDLE },
+    .{ "waveInPrepareHeader", 3, MMSYSERR_INVALHANDLE },
+    .{ "waveInReset", 1, MMSYSERR_INVALHANDLE },
+    .{ "waveInStart", 1, MMSYSERR_INVALHANDLE },
+    .{ "waveInUnprepareHeader", 3, MMSYSERR_INVALHANDLE },
+    .{ "joyGetDevCapsA", 3, MMSYSERR_NODRIVER },
+    .{ "mixerGetControlDetailsA", 3, MMSYSERR_NODRIVER },
+    .{ "mixerGetControlDetailsW", 3, MMSYSERR_NODRIVER },
+    .{ "mixerGetID", 3, MMSYSERR_NODRIVER },
+    .{ "mixerGetLineControlsA", 3, MMSYSERR_NODRIVER },
+    .{ "mixerGetLineControlsW", 3, MMSYSERR_NODRIVER },
+    .{ "mixerGetLineInfoA", 3, MMSYSERR_NODRIVER },
+    .{ "mixerGetLineInfoW", 3, MMSYSERR_NODRIVER },
+    .{ "mixerMessage", 4, MMSYSERR_NODRIVER },
+    .{ "mixerSetControlDetails", 3, MMSYSERR_NODRIVER },
+    .{ "waveInMessage", 4, MMSYSERR_NOTSUPPORTED },
+    .{ "waveOutMessage", 4, MMSYSERR_NOTSUPPORTED },
+    .{ "mciSendCommandA", 4, MCIERR_DEVICE_NOT_INSTALLED },
+    .{ "joyGetPosEx", 2, JOYERR_UNPLUGGED },
 };
 
 /// Registers WINMM.dll functions with the environment.
@@ -91,7 +91,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "midiOutUnprepareHeader", kernel32.stub_args3);
 
     // There is no mixer, auxiliary, recording, MCI or joystick device.
-    inline for (absent) |e| try environment.addBuiltinExportComptime(m, e[0], @field(com.Answering(e[2], "WINMM: " ++ e[0]), e[1]));
+    inline for (absent) |e| try environment.addBuiltinExportComptime(m, e[0], shared.answering(e[1], e[2], .{ .message = "WINMM: " ++ e[0] }));
 
     renderer.on_volume_change = &handleVolumeFromUI;
 }
@@ -143,7 +143,7 @@ test "functions of absent devices do not succeed" {
     try register(&environment);
     inline for (absent) |e| try testing.expect(e[2] != 0);
     // A guest polls the joystick until JOYERR_NOERROR, 0.
-    try testing.expectEqual(@as(usize, 167), com.Answering(JOYERR_UNPLUGGED, null).@"2"(0, 0));
+    try testing.expectEqual(@as(usize, 167), shared.answering(2, JOYERR_UNPLUGGED, .{})(0, 0));
 }
 
 test "volume: waveOut level rounds to nearest instead of truncating" {
