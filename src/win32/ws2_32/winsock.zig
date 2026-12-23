@@ -20,7 +20,6 @@ const SOCKET_ERROR: i32 = -1;
 const WSAEACCES: i32 = 10013;
 const WSAEFAULT: i32 = 10014;
 const WSAEINTR: i32 = 10004;
-const WSAEBADF: i32 = 10009;
 const WSAEINVAL: i32 = 10022;
 const WSAEMFILE: i32 = 10024;
 const WSAEWOULDBLOCK: i32 = 10035;
@@ -79,7 +78,7 @@ fn wsaCodeFromErrno(errno: linux.E) i32 {
     return switch (errno) {
         .INTR => WSAEINTR,
         .ACCES => WSAEACCES,
-        .BADF => WSAEBADF,
+        .BADF => WSAENOTSOCK,
         .FAULT => WSAEFAULT,
         .INVAL => WSAEINVAL,
         .MFILE, .NFILE => WSAEMFILE,
@@ -1124,9 +1123,9 @@ test "INVALID_SOCKET fails instead of trapping on a wide host" {
     if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
     const guest_invalid: usize = 0xFFFF_FFFF;
     try testing.expectEqual(SOCKET_ERROR, listen(guest_invalid, 1));
-    try testing.expectEqual(WSAEBADF, stub_WSAGetLastError());
+    try testing.expectEqual(WSAENOTSOCK, stub_WSAGetLastError());
     try testing.expectEqual(SOCKET_ERROR, setsockopt(guest_invalid, 0xFFFF, 4, @intFromPtr(&guest_invalid), 4));
-    try testing.expectEqual(WSAEBADF, stub_WSAGetLastError());
+    try testing.expectEqual(WSAENOTSOCK, stub_WSAGetLastError());
 }
 
 test "__WSAFDIsSet reads only the set's members" {
@@ -1160,11 +1159,11 @@ test "a failing socket call records a code WSAGetLastError reports" {
     };
     try testing.expectEqual(SOCKET_ERROR, connect(0xFFFF, @intFromPtr(&sa), @sizeOf(SockaddrIn)));
     // Pin the exact code: fd 65535 is not open sockets, so connect(2) fails
-    // EBADF and the guest must read WSAEBADF (10009). Comparing against
+    // EBADF and the guest must read WSAENOTSOCK (10038). Comparing against
     // wsaCodeFromErrno instead would pass for any errno, including a wrong
     // mapping, because it recomputes the expected value with the production
     // code under test.
-    try testing.expectEqual(WSAEBADF, stub_WSAGetLastError());
+    try testing.expectEqual(WSAENOTSOCK, stub_WSAGetLastError());
 }
 
 test "a bad argument reports WSAEINVAL rather than a host code" {
