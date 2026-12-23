@@ -404,14 +404,9 @@ fn atan2(y: f80, x: f80) f80 {
 pub fn roundPerRc(rc: u2, val: f64) f64 {
     return switch (rc) {
         0b00 => roundHalfEven(val),
-        // Not @floor and @ceil: without SSE those call compiler_rt, which on
-        // the x87 returns fractions unrounded.
-        0b01, 0b10, 0b11 => {
-            const whole = @trunc(val);
-            if (rc == 0b01 and whole > val) return whole - 1;
-            if (rc == 0b10 and whole < val) return whole + 1;
-            return whole;
-        },
+        0b01 => @floor(val),
+        0b10 => @ceil(val),
+        0b11 => @trunc(val),
     };
 }
 
