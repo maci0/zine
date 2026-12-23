@@ -18,7 +18,7 @@ const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const native_arch = @import("builtin").target.cpu.arch;
 
-const MAX_WINDOWS = 128;
+pub const MAX_WINDOWS = 128;
 pub const RECT = extern struct {
     left: i32,
     top: i32,

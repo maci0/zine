@@ -31,6 +31,74 @@ fn grays(comptime n: usize) *const [n]u32 {
     }.table;
 }
 
+pub const BI_RGB = 0;
+pub const BI_RLE8 = 1;
+pub const BI_RLE4 = 2;
+pub const BI_BITFIELDS = 3;
+
+/// The header of a BITMAPINFO, or of a BITMAPCOREINFO in the same form. That one
+/// keeps its `biSize` of 12, before a color table of 3-byte entries.
+pub fn readHeader(bmi: usize) w32.BITMAPINFOHEADER {
+    const info: *align(1) const w32.BITMAPINFOHEADER = @ptrFromInt(bmi);
+    if (info.biSize != core_header_size) return info.*;
+    const width, const height, _, const bits = @as(*align(1) const [4]u16, @ptrFromInt(bmi + 4)).*;
+    return .{ .biSize = core_header_size, .biWidth = width, .biHeight = height, .biBitCount = bits };
+}
+
+pub const core_header_size = 12;
+
+/// The color table after a header, copied to `table` when its entries are not
+/// RGBQUADs.
+pub fn colorTable(bmi: usize, hdr: *const w32.BITMAPINFOHEADER, table: *[256]u32) Palette {
+    if (hdr.biSize != core_header_size or hdr.biBitCount > 8) return @ptrFromInt(bmi +% hdr.biSize);
+    const triples: [*]const [3]u8 = @ptrFromInt(bmi + core_header_size);
+    for (table[0 .. @as(usize, 1) << @intCast(hdr.biBitCount)], triples) |*entry, t| {
+        entry.* = t[0] | @as(u32, t[1]) << 8 | @as(u32, t[2]) << 16;
+    }
+    return table;
+}
+
+/// Expands BI_RLE8 or BI_RLE4 into the rows of an 8bpp DIB, bottom row first.
+/// Pixels the codes skip keep their value.
+pub fn expandRle(codes: []const u8, rows: []u8, w: u32, h: u32, four_bits: bool) void {
+    const stride: usize = @intCast(state.dibRowStride(w, 8));
+    var x: usize = 0;
+    var y: usize = 0;
+    var i: usize = 0;
+    while (i + 1 < codes.len and y < h) {
+        const first, const second = codes[i..][0..2].*;
+        i += 2;
+        // A run repeats the second byte; an absolute one lists `second` pixels.
+        var count: usize = first;
+        const absolute = first == 0;
+        if (absolute) switch (second) {
+            0 => {
+                x = 0;
+                y += 1;
+                continue;
+            },
+            1 => return,
+            2 => {
+                if (i + 1 >= codes.len) return;
+                x += codes[i];
+                y += codes[i + 1];
+                i += 2;
+                continue;
+            },
+            else => count = second,
+        };
+        for (0..count) |k| {
+            const at = if (!absolute) i - 1 else i + (if (four_bits) k / 2 else k);
+            if (at >= codes.len) return;
+            const byte = codes[at];
+            if (x < w) rows[y * stride + x] = if (!four_bits) byte else if (k % 2 == 0) byte >> 4 else byte & 0x0F;
+            x += 1;
+        }
+        // The pixels of an absolute run are padded to a 16-bit boundary.
+        if (absolute) i += ((if (four_bits) (count + 1) / 2 else count) + 1) / 2 * 2;
+    }
+}
+
 /// How a pixel is stored. `load` and `store` move the stored value, `color`
 /// and `value` convert it from and to a BGRA word.
 pub const Format = enum {
@@ -59,8 +127,6 @@ pub const Format = enum {
     /// one. The masks of a BI_BITFIELDS DIB follow the first 40 bytes.
     pub fn ofHeader(bmi: usize, hdr: *const w32.BITMAPINFOHEADER) ?Format {
         if (hdr.biBitCount == 0) return null;
-        const BI_RGB = 0;
-        const BI_BITFIELDS = 3;
         return switch (hdr.biCompression) {
             BI_RGB => .of(hdr.biBitCount, false),
             BI_BITFIELDS => .of(hdr.biBitCount, @as(*align(1) const u32, @ptrFromInt(bmi + 44)).* == 0x07E0),
@@ -79,7 +145,7 @@ pub const Format = enum {
         };
     }
 
-    fn defaultPalette(self: Format) Palette {
+    pub fn defaultPalette(self: Format) Palette {
         return switch (self) {
             .index1 => grays(2),
             .index4 => grays(16),
@@ -171,6 +237,9 @@ pub const Surface = struct {
     palette: Palette = grays(256),
     /// Row 0 of the image is the last one stored.
     bottom_up: bool = false,
+    /// Ternary raster operation that shapes and fills are drawn with, their color
+    /// being the pattern.
+    ink: u8 = pattern_copy,
 
     /// Surface of a registered bitmap; one of an unknown depth has no rows.
     pub fn ofBitmap(dib: *const state.DibInfo) Surface {
@@ -221,10 +290,22 @@ pub const Surface = struct {
     }
 
     /// Stores `v` in `n` pixels of row `y` that lie on the surface.
-    fn fillPixels(self: *const Surface, x0: usize, n: usize, y: usize, v: u32) void {
+    fn fillPixels(self: *const Surface, x0: usize, n: usize, y: usize, color: u32) void {
         const row = self.rowPtr(y);
+        const alpha = if (self.format == .bgr32) opaque_alpha else 0;
+        var v = color;
+        if (self.ink != pattern_copy) {
+            if (usesDest(self.ink)) switch (self.format) {
+                inline else => |f| {
+                    for (x0..x0 + n) |x| f.store(row, x, ternary(self.ink, color, 0, f.load(row, x)) | alpha);
+                    return;
+                },
+            };
+            v = ternary(self.ink, color, 0, 0) | alpha;
+        }
         switch (self.format) {
             .bgr32 => @memset(@as([*]align(1) u32, @ptrCast(row))[x0..][0..n], v),
+            .rgb555, .rgb565 => @memset(@as([*]align(1) u16, @ptrCast(row))[x0..][0..n], @truncate(v)),
             inline else => |f| for (x0..x0 + n) |x| f.store(row, x, v),
         }
     }
@@ -257,34 +338,64 @@ pub const Surface = struct {
         };
     }
 
-    pub fn drawLine(self: *const Surface, x0: i32, y0: i32, x1: i32, y1: i32, color: u32) void {
-        // A horizontal or vertical line is a clipped fill, however long.
-        if (y0 == y1 or x0 == x1) return self.fillArea(@min(x0, x1), @min(y0, y1), @as(i64, @max(x0, x1)) + 1, @as(i64, @max(y0, y1)) + 1, color);
-        var cx = x0;
-        var cy = y0;
-        // i64: a full-width line needs 2*|dx| + |dy| headroom, which is 33
-        // bits, and x1 - x0 overflows i32 across the sign boundary.
-        const dx: i64 = @intCast(@abs(@as(i64, x1) - x0));
-        // Bresenham requires dy NEGATIVE (the error term accumulates toward
-        // zero). With a positive dy both branches fired each step and the walk
-        // filled the entire bounding box instead of drawing a line.
-        const dy: i64 = -@as(i64, @intCast(@abs(@as(i64, y1) - y0)));
-        const sx: i32 = if (x0 < x1) 1 else -1;
-        const sy: i32 = if (y0 < y1) 1 else -1;
-        var err = dx + dy;
-        const v = self.valueOf(color);
+    /// Draws from (x0, y0) to (x1, y1), with that last pixel only if `closed`.
+    pub fn drawLine(self: *const Surface, x0: i32, y0: i32, x1: i32, y1: i32, color: u32, closed: bool) void {
+        if (self.buf.len == 0) return;
+        const from = [2]i64{ x0, y0 };
+        const delta = [2]i64{ @as(i64, x1) - x0, @as(i64, y1) - y0 };
+        const length = [2]i64{ @intCast(@abs(delta[0])), @intCast(@abs(delta[1])) };
+        // Pixels along the longer, major axis.
+        const major: usize = @intFromBool(length[1] > length[0]);
+        const minor = 1 - major;
+        const count = length[major] + @intFromBool(closed);
+        if (length[minor] == 0) {
+            // A clipped fill, however long.
+            var low = from;
+            var high = [2]i64{ from[0] + 1, from[1] + 1 };
+            if (delta[major] < 0) low[major] -= count - 1;
+            high[major] = low[major] + count;
+            return self.fillArea(low[0], low[1], high[0], high[1], color);
+        }
 
-        while (true) {
-            if (self.holds(cx, cy)) self.fillPixels(@intCast(cx), 1, @intCast(cy), v);
-            if (cx == x1 and cy == y1) break;
-            const e2 = 2 * err;
-            if (e2 >= dy) {
-                err += dy;
-                cx += sx;
+        // Step n is n pixels along the major axis and floor((2 * short * n +
+        // long) / (2 * long)) along the minor one: Bresenham's line. Solving
+        // both for the surface's edges leaves the steps inside. i128: the
+        // products reach 2^66.
+        const long: i128 = length[major];
+        const short: i128 = length[minor];
+        const size = [2]i64{ self.w, self.h };
+        const span = struct {
+            /// Distances from `at` in the direction of `d` inside [0, limit).
+            fn f(at: i64, d: i64, limit: i64) [2]i128 {
+                return if (d > 0) .{ -at, limit - at } else .{ at - limit + 1, at + 1 };
             }
-            if (e2 <= dx) {
-                err += dx;
-                cy += sy;
+        }.f;
+        const along = span(from[major], delta[major], size[major]);
+        const across = span(from[minor], delta[minor], size[minor]);
+        // The first step whose minor distance is at least `m`.
+        const reach = struct {
+            fn f(m: i128, l: i128, s: i128) i128 {
+                return @divFloor(2 * l * m - l + 2 * s - 1, 2 * s);
+            }
+        }.f;
+        const first = @max(0, along[0], if (across[0] > 0) reach(across[0], long, short) else 0);
+        const end = @min(count, along[1], reach(across[1], long, short));
+        if (end <= first) return;
+
+        const scaled = 2 * short * first + long;
+        var rest: i64 = @intCast(@mod(scaled, 2 * long));
+        var at: [2]i64 = undefined;
+        const step = [2]i64{ std.math.sign(delta[0]), std.math.sign(delta[1]) };
+        at[major] = from[major] + step[major] * @as(i64, @intCast(first));
+        at[minor] = from[minor] + step[minor] * @as(i64, @intCast(@divFloor(scaled, 2 * long)));
+        const v = self.valueOf(color);
+        for (0..@intCast(end - first)) |_| {
+            self.fillPixels(@intCast(at[0]), 1, @intCast(at[1]), v);
+            at[major] += step[major];
+            rest += 2 * length[minor];
+            if (rest >= 2 * length[major]) {
+                rest -= 2 * length[major];
+                at[minor] += step[minor];
             }
         }
     }
@@ -294,14 +405,18 @@ pub const Surface = struct {
     }
 
     /// Fills columns `[left, right)` of rows `[top, bottom)`, clipped.
-    fn fillArea(self: *const Surface, left: i64, top: i64, right: i64, bottom: i64, color: u32) void {
+    pub fn fillArea(self: *const Surface, left: i64, top: i64, right: i64, bottom: i64, color: u32) void {
+        self.fillValue(left, top, right, bottom, self.valueOf(color));
+    }
+
+    /// `fillArea` with a stored pixel value.
+    pub fn fillValue(self: *const Surface, left: i64, top: i64, right: i64, bottom: i64, v: u32) void {
         if (self.buf.len == 0) return; // headless (.none backend): no framebuffer
         const x0: usize = @intCast(std.math.clamp(left, 0, self.w));
         const x1: usize = @intCast(std.math.clamp(right, 0, self.w));
         const y0: usize = @intCast(std.math.clamp(top, 0, self.h));
         const y1: usize = @intCast(std.math.clamp(bottom, 0, self.h));
         if (x1 <= x0 or y1 <= y0) return;
-        const v = self.valueOf(color);
         for (y0..y1) |row| self.fillPixels(x0, x1 - x0, row, v);
     }
 
@@ -315,19 +430,61 @@ pub const Surface = struct {
     }
 };
 
-/// Raster operations the blits distinguish; every other code copies.
+/// PATCOPY's code.
+const pattern_copy = 0xF0;
+
+/// The result of the ternary raster operation `code`: bits 16 to 23 of a ROP
+/// name the result for each combination of a pattern, source and destination bit.
+fn ternary(code: u8, p: u32, s: u32, d: u32) u32 {
+    var out: u32 = 0;
+    inline for (0..8) |i| {
+        if (code >> i & 1 != 0)
+            out |= (if (i & 4 != 0) p else ~p) & (if (i & 2 != 0) s else ~s) & (if (i & 1 != 0) d else ~d);
+    }
+    return out;
+}
+
+pub fn usesPattern(code: u8) bool {
+    return (code >> 4 ^ code) & 0x0F != 0;
+}
+
+pub fn usesSource(code: u8) bool {
+    return (code >> 2 ^ code) & 0x33 != 0;
+}
+
+fn usesDest(code: u8) bool {
+    return (code >> 1 ^ code) & 0x55 != 0;
+}
+
+/// The code of a ternary raster operation such as SRCCOPY.
+pub fn ropCode(rop: u32) u8 {
+    return @truncate(rop >> 16);
+}
+
+/// The ternary code of a pen mix mode, R2_BLACK (1) to R2_WHITE (16): those are
+/// one more than the results for each pen and destination bit.
+pub fn mixCode(rop2: i32) u8 {
+    if (rop2 < 1 or rop2 > 16) return pattern_copy;
+    const mix: u8 = @intCast(rop2 - 1);
+    const destination_only = mix & 3;
+    const with_pen = mix >> 2;
+    return destination_only * 0b101 | with_pen * 0b1010000;
+}
+
+/// Raster operations with row kernels of their own.
 pub const BlitOp = enum {
     or_,
     and_,
     xor_,
     copy_,
 
-    pub fn fromRop(rop: u32) BlitOp {
+    pub fn fromRop(rop: u32) ?BlitOp {
         return switch (rop) {
             0x00EE0086 => .or_, // SRCPAINT
             0x008800C6 => .and_, // SRCAND
             0x00660046 => .xor_, // SRCINVERT
-            else => .copy_, // SRCCOPY
+            0x00CC0020 => .copy_, // SRCCOPY
+            else => null,
         };
     }
 
@@ -388,6 +545,11 @@ pub const Axis = struct {
         return .{ .dst = dst, .dst_len = len, .src = src, .src_len = len };
     }
 
+    /// The destination pixels, from the first to past the last.
+    pub fn destination(self: Axis) [2]i64 {
+        return if (self.dst_len < 0) .{ self.dst + self.dst_len + 1, self.dst + 1 } else .{ self.dst, self.dst + self.dst_len };
+    }
+
     /// The part of the blit inside both surfaces. The walk visits the
     /// destination pixels `first..first + len`, from the last one when mirrored.
     const Clipped = struct { first: usize, len: usize, mirrored: bool, walk: Stepper };
@@ -441,15 +603,27 @@ fn disjoint(addr: usize, len: usize, buf: []const u8) bool {
 
 /// What a blit does beyond moving pixels.
 pub const BlitMode = struct {
-    op: BlitOp,
+    op: BlitOp = .copy_,
+    /// Code of a ternary raster operation to use in place of `op`, and the
+    /// COLORREF of its pattern.
+    ternary: ?u8 = null,
+    pattern: u32 = 0,
     /// Whether a 32bpp source pixel keeps its top byte in a plain copy.
     keep_alpha: bool = false,
     /// COLORREFs of the destination and source DC, for a monochrome bitmap: its
     /// 0 and 1 bits show as the destination's text and background color, and
-    /// source pixels of the source's background color set its bits.
+    /// source pixels of the source's background color set its bits. Without that
+    /// one, the nearest of black and white does.
     text_color: u32 = 0,
     bk_color: u32 = 0x00FFFFFF,
-    src_bk_color: u32 = 0x00FFFFFF,
+    src_bk_color: ?u32 = null,
+    /// Stored source pixels of this value are not drawn.
+    key: ?u32 = null,
+
+    pub fn ofRop(rop: u32, pattern: u32) BlitMode {
+        const op = BlitOp.fromRop(rop) orelse return .{ .ternary = ropCode(rop), .pattern = pattern };
+        return .{ .op = op };
+    }
 };
 
 /// Draws `source` on `dest`. False when nothing of it lies on the surface.
@@ -473,8 +647,9 @@ pub fn blit(dest: *const Surface, source: *const Surface, x: Axis, y: Axis, mode
         .backward = same_bitmap and x.dst_len == x.src_len and y.dst_len == y.src_len and
             (lines.first > lines.walk.pos or (lines.first == lines.walk.pos and cols.first > cols.walk.pos)),
     };
-    if (dest.format != .bgr32) {
-        run.anyFormat(mode.op, if (dest.isMono() and !src.isMono()) colorPixel(mode.src_bk_color) else null);
+    if (dest.format != .bgr32 or mode.key != null or mode.ternary != null) {
+        const mono_key = if (dest.isMono() and !src.isMono()) mode.src_bk_color else null;
+        run.anyFormat(mode, if (mono_key) |key| colorPixel(key) else null);
     } else if (src.format == .bgr32 and mode.op == .copy_ and mode.keep_alpha) {
         run.toBgr32(.bgr32, .copy_, true);
     } else switch (src.format) {
@@ -591,10 +766,12 @@ const Blit = struct {
         }
     }
 
-    /// Onto a bitmap that is not 32bpp: the raster operation works on stored
+    /// The blits without a row kernel. The raster operation works on stored
     /// values. With `mono_key` a destination bit is whether the source pixel
     /// has that color.
-    fn anyFormat(self: *const Blit, op: BlitOp, mono_key: ?u32) void {
+    fn anyFormat(self: *const Blit, mode: BlitMode, mono_key: ?u32) void {
+        const pattern = self.dest.valueOf(mode.pattern);
+        const alpha = if (self.dest.format == .bgr32) opaque_alpha else 0;
         const convert = !self.dest.sameFormat(self.src);
         var last_px: ?u32 = null;
         var last_value: u32 = 0;
@@ -610,6 +787,8 @@ const Blit = struct {
                 const v = switch (self.src.format) {
                     inline else => |f| blk: {
                         const stored = f.load(src_row, sx);
+                        const color_bits: u32 = comptime (1 << @min(f.bits(), 24)) - 1;
+                        if (mode.key) |key| if ((stored ^ key) & color_bits == 0) continue;
                         if (!convert) break :blk stored;
                         const px = f.color(self.src.palette, stored) | opaque_alpha;
                         if (last_px != px) {
@@ -620,7 +799,10 @@ const Blit = struct {
                     },
                 };
                 switch (self.dest.format) {
-                    inline else => |f| f.store(dst_row, self.x.first + at, op.combine(f.load(dst_row, self.x.first + at), v)),
+                    inline else => |f| {
+                        const old = f.load(dst_row, self.x.first + at);
+                        f.store(dst_row, self.x.first + at, if (mode.ternary) |code| ternary(code, pattern, v, old) | alpha else mode.op.combine(old, v));
+                    },
                 }
             }
         }

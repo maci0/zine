@@ -7,8 +7,8 @@ pub const S_OK: i32 = 0;
 
 /// DirectDraw: Operation successful.
 pub const DD_OK: i32 = 0;
-/// DirectDraw: invalid parameters.
-pub const DDERR_INVALIDPARAMS: i32 = @bitCast(@as(u32, 0x88760201));
+/// DirectDraw: invalid parameters (E_INVALIDARG).
+pub const DDERR_INVALIDPARAMS: i32 = @bitCast(@as(u32, 0x80070057));
 
 /// DDSURFACEDESC dwFlags: dwCaps field is valid.
 pub const DDSD_CAPS: u32 = 0x00000001;
@@ -121,9 +121,9 @@ pub const DSBUFFERDESC = extern struct {
 /// Direct3D 8: Operation successful.
 pub const D3D_OK: i32 = 0;
 /// Direct3D 8: Invalid call.
-pub const D3DERR_INVALIDCALL: u32 = 0x80070057;
+pub const D3DERR_INVALIDCALL: u32 = 0x8876086C;
 /// Direct3D 8: Out of video memory.
-pub const D3DERR_OUTOFVIDEOMEMORY: u32 = 0x8876086C;
+pub const D3DERR_OUTOFVIDEOMEMORY: u32 = 0x8876017C;
 
 /// D3DFORMAT: X8R8G8B8 format.
 pub const D3DFMT_X8R8G8B8: u32 = 22;

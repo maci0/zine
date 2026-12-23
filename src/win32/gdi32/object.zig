@@ -12,7 +12,7 @@ const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const shared = @import("../shared.zig");
 const x86_memory = @import("../../x86/memory.zig");
-const Format = @import("surface.zig").Format;
+const surface = @import("surface.zig");
 
 /// NULL for an object creation that found the table full, with the API named
 /// and the limit reported: a handle that no lookup resolves is worse for the
@@ -332,19 +332,20 @@ pub fn CreateDIBSection(_: usize, pbmi: usize, _: u32, ppvBits: usize, _: usize,
     // Without a BITMAPINFO: 256x256 at 32bpp.
     var dib: state.DibInfo = .{ .handle = state.nextHandle(), .buffer = 0, .width = 256, .height = 256, .bpp = 32, .owned = true, .section = true };
     var colors: []align(1) const u32 = &.{};
+    var table: [256]u32 = undefined;
     if (pbmi != 0) {
         const bmi = trace.addr(pbmi);
-        const hdr = @as(*align(1) const w32.BITMAPINFOHEADER, @ptrFromInt(bmi)).*;
+        const hdr = surface.readHeader(bmi);
         dib.width = @intCast(@max(hdr.biWidth, 1));
         dib.height = @intCast(@max(@abs(@as(i64, hdr.biHeight)), 1));
         dib.bpp = hdr.biBitCount;
         dib.bottom_up = hdr.biHeight > 0;
-        dib.rgb565 = Format.ofHeader(bmi, &hdr) == .rgb565;
+        dib.rgb565 = surface.Format.ofHeader(bmi, &hdr) == .rgb565;
         // A color table follows the header: biClrUsed entries, or all of them.
         if (dib.bpp != 0 and dib.bpp <= 8) {
             const all = @as(u32, 1) << @intCast(dib.bpp);
             const used = if (hdr.biClrUsed == 0) all else @min(hdr.biClrUsed, all);
-            colors = @as([*]align(1) const u32, @ptrFromInt(bmi +% hdr.biSize))[0..used];
+            colors = surface.colorTable(bmi, &hdr, &table)[0..used];
         }
         if (trace.enable_tracing) trace.print("GDI32: CreateDIBSection({d}x{d} @ {d}bpp)\n", .{ dib.width, dib.height, dib.bpp });
     } else {
@@ -408,6 +409,48 @@ pub fn GetDIBColorTable(hdc: usize, iStart: u32, cEntries: u32, prgbq: usize) ca
     return @intCast(entries.len);
 }
 
+/// BITMAP: bmType, bmWidth, bmHeight, bmWidthBytes, WORD bmPlanes and
+/// bmBitsPixel, bmBits (NULL for a device-dependent bitmap).
+fn bitmapFields(dib: *const state.DibInfo) [6]u32 {
+    return .{
+        0,
+        dib.width,
+        dib.height,
+        @intCast(state.dibRowStride(dib.width, dib.bpp)),
+        1 | @as(u32, dib.bpp) << 16,
+        if (dib.section) @truncate(x86_memory.hostToGuest(dib.buffer)) else 0,
+    };
+}
+
+/// DIBSECTION, 84 bytes: what GetObject reports for a DIB section.
+const DibSection = extern struct {
+    dsBm: [6]u32,
+    dsBmih: w32.BITMAPINFOHEADER,
+    dsBitfields: [3]u32,
+    dshSection: u32 = 0,
+    dsOffset: u32 = 0,
+
+    fn of(dib: *const state.DibInfo) DibSection {
+        const bm = bitmapFields(dib);
+        return .{
+            .dsBm = bm,
+            .dsBmih = .{
+                .biWidth = @bitCast(dib.width),
+                .biHeight = @bitCast(dib.height), // Positive for a top-down one too.
+                .biBitCount = dib.bpp,
+                .biCompression = if (dib.rgb565) surface.BI_BITFIELDS else surface.BI_RGB,
+                .biSizeImage = @truncate(@as(u64, bm[3]) * dib.height),
+                .biClrUsed = if (dib.bpp <= 8) @as(u32, 1) << @intCast(dib.bpp) else 0,
+            },
+            .dsBitfields = switch (dib.bpp) {
+                16 => if (dib.rgb565) .{ 0xF800, 0x07E0, 0x001F } else .{ 0x7C00, 0x03E0, 0x001F },
+                32 => .{ 0xFF0000, 0x00FF00, 0x0000FF },
+                else => .{ 0, 0, 0 },
+            },
+        };
+    }
+};
+
 /// Retrieve information for the specified graphics object.
 /// Implementation status: Partially implemented
 pub fn GetObjectA(h: usize, c: i32, pv: usize) callconv(w32cc.WINAPI) i32 {
@@ -427,23 +470,15 @@ pub fn GetObjectA(h: usize, c: i32, pv: usize) callconv(w32cc.WINAPI) i32 {
             .Region => 0,
         };
         if (struct_size == 0) return 0;
+        if (obj.obj_type == .Bitmap and obj.data.bitmap.section and pv != 0 and c >= @sizeOf(DibSection)) {
+            @as(*align(1) DibSection, @ptrFromInt(trace.addr(pv))).* = .of(&obj.data.bitmap);
+            return @sizeOf(DibSection);
+        }
         if (pv != 0 and c >= struct_size) {
             const ptr = @as([*]u8, @ptrFromInt(trace.addr(pv)));
             @memset(ptr[0..@intCast(@as(u32, @bitCast(c)))], 0);
             switch (obj.obj_type) {
-                // bmType, bmWidth, bmHeight, bmWidthBytes, WORD bmPlanes and
-                // bmBitsPixel, bmBits (NULL for a device-dependent bitmap)
-                .Bitmap => {
-                    const dib = obj.data.bitmap;
-                    @as(*align(1) [6]u32, @ptrCast(ptr)).* = .{
-                        0,
-                        dib.width,
-                        dib.height,
-                        @intCast(state.dibRowStride(dib.width, dib.bpp)),
-                        1 | @as(u32, dib.bpp) << 16,
-                        if (dib.section) @truncate(x86_memory.hostToGuest(dib.buffer)) else 0,
-                    };
-                },
+                .Bitmap => @as(*align(1) [6]u32, @ptrCast(ptr)).* = bitmapFields(&obj.data.bitmap),
                 // lbStyle, lbColor, lbHatch
                 .Brush => @as(*align(1) [3]u32, @ptrCast(ptr)).* = .{ @bitCast(obj.data.brush.style), obj.data.brush.color, 0 },
                 // lopnStyle, lopnWidth.x and .y, lopnColor
@@ -704,6 +739,16 @@ test "CreateDIBSection gives the guest its bits, color table and row order" {
     try std.testing.expectEqual(bits, info[5]);
     _ = GetObjectA(target, 24, @intFromPtr(&info));
     try std.testing.expectEqual(@as(u32, 0), info[5]);
+
+    // Room for a DIBSECTION gets one, but only from a DIB section.
+    var dib: [21]u32 = @splat(7);
+    try std.testing.expectEqual(@as(i32, 84), GetObjectA(section, 84, @intFromPtr(&dib)));
+    try std.testing.expectEqual(bits, dib[5]);
+    try std.testing.expectEqual([3]u32{ 40, dib[1], dib[2] }, dib[6..9].*);
+    try std.testing.expectEqual(dib[4], dib[9]); // Planes and bit count
+    try std.testing.expectEqual(dib[3] * dib[2], dib[11]);
+    try std.testing.expectEqual([5]u32{ 0, 0, 0, 0, 0 }, dib[16..21].*);
+    try std.testing.expectEqual(@as(i32, 24), GetObjectA(target, 84, @intFromPtr(&dib)));
 }
 
 test "CreateBitmap reads WORD-aligned rows, and a monochrome mask shows in the DC's colors" {

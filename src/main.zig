@@ -99,6 +99,8 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("{s}", .{config.initErrorMessage(err)});
         clispec.usageExit();
     };
+    // CreateProcess of a parent guest asks for this with CREATE_SUSPENDED.
+    if (init.environ_map.contains("ZINE_SUSPENDED")) try std.posix.raise(.STOP);
     if (config.clock.start_ns) |start_ns| {
         runtime.installConfiguredClock(start_ns, config.clock.step_ns);
         // WARN, not INFO: the seed a replay restarts from must survive a
