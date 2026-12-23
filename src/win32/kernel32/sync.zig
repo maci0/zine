@@ -207,11 +207,41 @@ const MAX_KERNEL_OBJECTS = 128;
 
 const KernelObjectType = enum { event, mutex, semaphore };
 
+/// One wait on an event, listed in `EventData.waiters` from the first check
+/// that failed until it returns.
+const Waiter = struct {
+    node: std.DoublyLinkedList.Node = .{},
+    /// The place of the event among the handles of the wait.
+    index: u32 = 0,
+    pulse: *Pulse,
+};
+
+/// How PulseEvent releases a wait: it names the wait itself, so one that
+/// starts later cannot take the release. A wait on several events shares it.
+const Pulse = struct {
+    /// Index of the event whose pulse released the wait, or one of these.
+    state: std.atomic.Value(u32) = .init(none),
+    const none = std.math.maxInt(u32);
+    const over = none - 1;
+
+    /// Whether this call released the wait.
+    fn release(self: *Pulse, index: u32) bool {
+        return self.state.cmpxchgStrong(none, index, .acq_rel, .acquire) == null;
+    }
+    /// Index of the event that released the wait, or null to end it so that
+    /// no later pulse does.
+    fn finish(self: *Pulse) ?u32 {
+        return self.state.cmpxchgStrong(none, over, .acq_rel, .acquire);
+    }
+};
+
 const EventData = struct {
     manual_reset: bool = false,
     signaled: bool = false,
     mutex: runtime.Mutex = .{},
     cond: runtime.Condition = .{},
+    /// The waits on this event, oldest first. Guarded by `mutex`.
+    waiters: std.DoublyLinkedList = .{},
 
     fn ready(self: *const EventData) bool {
         return self.signaled;
@@ -542,6 +572,33 @@ pub fn ResetEvent(hEvent: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
+/// PulseEvent: Releases the waits on an event, all of them or for an auto-reset
+/// event one, and leaves it nonsignaled.
+/// Implementation status: Partially implemented (does not reach a wait for all
+/// of several objects, nor MsgWaitForMultipleObjects)
+pub fn PulseEvent(hEvent: usize) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("KERNEL32: PulseEvent({x})\n", .{hEvent});
+    const ko = pinObject(hEvent, .event) orelse return 0;
+    defer releaseKernelObject(ko);
+    const event = &ko.event;
+    {
+        event.mutex.lock();
+        defer event.mutex.unlock();
+        // A wait that an earlier SetEvent released may not have run yet.
+        var left: usize = if (event.manual_reset) std.math.maxInt(usize) else @as(usize, 1) + @intFromBool(event.signaled);
+        event.signaled = false;
+        var next = event.waiters.first;
+        while (next) |node| : (next = node.next) {
+            if (left == 0) break;
+            const waiter: *Waiter = @fieldParentPtr("node", node);
+            left -= @intFromBool(waiter.pulse.release(waiter.index));
+        }
+    }
+    event.cond.broadcast();
+    runtime.object_signaled.broadcast();
+    return 1;
+}
+
 /// OpenEventA: Opens an existing named event object.
 /// Implementation status: Partially implemented
 pub fn OpenEventA(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
@@ -708,10 +765,14 @@ fn takeAbandonedHandle(handle: usize) bool {
 fn waitUntilReady(obj: anytype, dwMilliseconds: u32) bool {
     obj.mutex.lock();
     defer obj.mutex.unlock();
-    if (dwMilliseconds == 0) {
-        if (!obj.ready()) return false;
-    } else {
+    if (!obj.ready()) {
+        if (dwMilliseconds == 0) return false;
         const deadline = Deadline.init(dwMilliseconds);
+        var pulse: Pulse = .{};
+        var waiter: Waiter = .{ .pulse = &pulse };
+        const is_event = @TypeOf(obj) == *EventData;
+        if (is_event) obj.waiters.append(&waiter.node);
+        defer if (is_event) obj.waiters.remove(&waiter.node);
         while (!obj.ready()) {
             if (dwMilliseconds != INFINITE and runtime.useVirtualClock()) {
                 // The poll interval is charged to the virtual clock; the
@@ -723,6 +784,8 @@ fn waitUntilReady(obj: anytype, dwMilliseconds: u32) bool {
             } else {
                 obj.cond.wait(&obj.mutex, deadline.left());
             }
+            // First, so that a released wait leaves the signal to another.
+            if (pulse.state.load(.acquire) != Pulse.none) return true;
             // Re-check under the lock before the deadline: a signal that
             // landed while this thread was off the lock must not race it into
             // a spurious WAIT_TIMEOUT.
@@ -829,7 +892,8 @@ fn undoAcquire(handle: usize) void {
 }
 
 /// WaitForMultipleObjects: Waits until one or all of the specified objects are signaled.
-/// Implementation status: Partially implemented
+/// Implementation status: Partially implemented (a wait for all does not see
+/// PulseEvent)
 pub fn WaitForMultipleObjects(nCount: u32, lpHandles: usize, bWaitAll: i32, dwMilliseconds: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: WaitForMultipleObjects(n={d}, all={d}, ms={d})\n", .{ nCount, bWaitAll, dwMilliseconds });
 
@@ -853,13 +917,48 @@ pub fn WaitForMultipleObjects(nCount: u32, lpHandles: usize, bWaitAll: i32, dwMi
         }
     }
 
+    // Listed for PulseEvent once the first look found nothing signaled.
+    var pulse: Pulse = .{};
+    var listed = false;
+    var waiters: [64]Waiter = undefined;
+    var events: [64]?*KernelObject = undefined;
+    defer if (listed) for (events[0..nCount], waiters[0..nCount]) |pinned, *waiter| {
+        const ko = pinned orelse continue;
+        ko.event.mutex.lock();
+        ko.event.waiters.remove(&waiter.node);
+        ko.event.mutex.unlock();
+        releaseKernelObject(ko);
+    };
+
     while (true) {
         const seen = runtime.object_signaled.current();
         var raced = false;
-        if (bWaitAll == 0) {
+        if (bWaitAll == 0 or nCount == 1) {
             // Wait for ANY — poll each handle, return first signaled
+            if (pulse.state.load(.acquire) != Pulse.none) return pulse.finish().?;
             for (handles, 0..) |h, i| {
-                if (tryAcquire(h)) return @as(u32, @intCast(i)) + if (takeAbandonedHandle(h)) WAIT_ABANDONED else 0;
+                if (!tryAcquire(h)) continue;
+                if (pulse.finish()) |released_by| {
+                    undoAcquire(h);
+                    return released_by;
+                }
+                return @as(u32, @intCast(i)) + if (takeAbandonedHandle(h)) WAIT_ABANDONED else 0;
+            }
+            if (!listed and dwMilliseconds != 0) {
+                listed = true;
+                for (handles, events[0..nCount], waiters[0..nCount], 0..) |h, *pinned, *waiter, i| {
+                    pinned.* = null;
+                    const ko = getKernelObject(h) orelse continue;
+                    if (ko.obj_type != .event) {
+                        releaseKernelObject(ko);
+                        continue;
+                    }
+                    pinned.* = ko;
+                    waiter.* = .{ .index = @intCast(i), .pulse = &pulse };
+                    ko.event.mutex.lock();
+                    defer ko.event.mutex.unlock();
+                    ko.event.waiters.append(&waiter.node);
+                }
             }
         } else if (for (handles) |h| {
             if (!isSignaled(h)) break false;
@@ -880,7 +979,7 @@ pub fn WaitForMultipleObjects(nCount: u32, lpHandles: usize, bWaitAll: i32, dwMi
         }
         if (dwMilliseconds == 0) return WAIT_TIMEOUT;
         const left = deadline.left();
-        if (left == 0) return WAIT_TIMEOUT;
+        if (left == 0) return pulse.finish() orelse WAIT_TIMEOUT;
         if (raced or poll) {
             // A rollback itself signaled, so parking would return at once.
             runtime.pauseOrAdvance(wait_poll_ns);
@@ -1551,6 +1650,60 @@ test "closeKernelObject ignores unknown handles" {
     defer kernel_objects = saved_objects;
     kernel_objects = @as([MAX_KERNEL_OBJECTS]KernelObject, @splat(.{}));
     try std.testing.expect(!closeKernelObject(0xE0000001));
+}
+
+test "PulseEvent releases the waits that had started and no other" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const Wait = struct {
+        fn run(handles: []const u32, result: *u32) void {
+            result.* = if (handles.len == 1)
+                WaitForSingleObject(handles[0], 10_000)
+            else
+                WaitForMultipleObjects(@intCast(handles.len), @intFromPtr(handles.ptr), 0, 10_000);
+        }
+        fn untilListed(event: *EventData, count: usize) !void {
+            for (0..5000) |_| {
+                event.mutex.lock();
+                const listed = event.waiters.len();
+                event.mutex.unlock();
+                if (listed == count) return;
+                platform.sleep(std.time.ns_per_ms);
+            }
+            return error.TestUnexpectedResult;
+        }
+    };
+    const other: u32 = @truncate(CreateEventA(0, 1, 0, 0));
+    defer _ = closeKernelObject(other);
+    for ([_]i32{ 1, 0 }) |manual_reset| {
+        const handle: u32 = @truncate(CreateEventA(0, manual_reset, 1, 0));
+        defer _ = closeKernelObject(handle);
+        const event = &findKernelObject(handle).?.event;
+        // Nobody waits: the pulse only takes the signal back.
+        try std.testing.expectEqual(1, PulseEvent(handle));
+        try std.testing.expectEqual(WAIT_TIMEOUT, WaitForSingleObject(handle, 0));
+
+        var results: [3]u32 = @splat(77);
+        var threads: [3]std.Thread = undefined;
+        const alone = [_]u32{handle};
+        const second = [_]u32{ other, handle };
+        // The auto-reset event serves the waits in the order they came.
+        for (&threads, &results, [_][]const u32{ &alone, &second, &alone }, 1..) |*thread, *result, handles, count| {
+            thread.* = try std.Thread.spawn(.{}, Wait.run, .{ handles, result });
+            try Wait.untilListed(event, count);
+        }
+        if (manual_reset == 1) {
+            _ = PulseEvent(handle);
+            for (threads) |thread| thread.join();
+        } else for (threads, 0..) |thread, i| {
+            _ = PulseEvent(handle);
+            thread.join();
+            try Wait.untilListed(event, threads.len - 1 - i);
+        }
+        try std.testing.expectEqualSlices(u32, &.{ 0, 1, 0 }, &results);
+        try std.testing.expectEqual(WAIT_TIMEOUT, WaitForSingleObject(handle, 0));
+    }
+    try std.testing.expectEqual(0, PulseEvent(0xDEAD));
+    try std.testing.expectEqual(ERROR_INVALID_HANDLE, kernel32_error.GetLastError());
 }
 
 test "WaitForSingleObject times out on unsignaled event" {

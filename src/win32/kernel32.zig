@@ -210,6 +210,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CreateEventA", kernel32_sync.CreateEventA);
     try environment.addBuiltinExportComptime(m, "SetEvent", kernel32_sync.SetEvent);
     try environment.addBuiltinExportComptime(m, "ResetEvent", kernel32_sync.ResetEvent);
+    try environment.addBuiltinExportComptime(m, "PulseEvent", kernel32_sync.PulseEvent);
     try environment.addBuiltinExportComptime(m, "OpenEventA", kernel32_sync.OpenEventA);
     try environment.addBuiltinExportComptime(m, "CreateMutexA", kernel32_sync.CreateMutexA);
     try environment.addBuiltinExportComptime(m, "ReleaseMutex", kernel32_sync.ReleaseMutex);
