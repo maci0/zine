@@ -99,12 +99,13 @@ pub fn writeCliOut(bytes: []const u8) void {
 /// Neither backend touches TLS or errno: the Linux call is a raw syscall and
 /// the Darwin one runs with NO_ERRNO. Compat-mode stubs run inside the SIGSEGV
 /// dispatch handler with FS at the guest TEB, where `std.Io` futexes (which
-/// read `Io.Threaded.Thread.current`) crash or deadlock. Hosts without guest
-/// threads (WASI, the x86-windows stub DLLs) have nobody to wake a parked
-/// thread, so there the caller's loop spins.
+/// read `Io.Threaded.Thread.current`) crash or deadlock. WASI has no second
+/// thread to wake a parked one, so there the caller's loop spins.
 fn futexWait(ptr: *const std.atomic.Value(u32), expected: u32, timeout_ns: ?u64) void {
     switch (comptime builtin.os.tag) {
-        .linux => {
+        .wasi => std.atomic.spinLoopHint(),
+        // Linux, and the x86-windows stub DLLs, which run inside zine there.
+        else => {
             const linux = std.os.linux;
             var ts: linux.timespec = undefined;
             if (timeout_ns) |ns| ts = .{
@@ -115,14 +116,14 @@ fn futexWait(ptr: *const std.atomic.Value(u32), expected: u32, timeout_ns: ?u64)
         },
         // A zero timeout means "forever" to ulock, so round it up.
         .macos => _ = std.c.__ulock_wait2(.{ .op = .COMPARE_AND_WAIT, .NO_ERRNO = true }, ptr, expected, if (timeout_ns) |ns| @max(ns, 1) else 0, 0),
-        else => std.atomic.spinLoopHint(),
     }
 }
 
 /// Wakes one thread parked on `ptr`, or every one of them.
 noinline fn futexWake(ptr: *const std.atomic.Value(u32), who: enum { one, all }) void {
     switch (comptime builtin.os.tag) {
-        .linux => _ = std.os.linux.futex_3arg(ptr, .{ .cmd = .WAKE, .private = true }, if (who == .one) 1 else std.math.maxInt(i32)),
+        .wasi => {},
+        else => _ = std.os.linux.futex_3arg(ptr, .{ .cmd = .WAKE, .private = true }, if (who == .one) 1 else std.math.maxInt(i32)),
         .macos => {
             const op: std.c.UL = .{ .op = .COMPARE_AND_WAIT, .NO_ERRNO = true, .WAKE_ALL = who == .all };
             // A host signal can cut the call short before it reaches a waiter.
@@ -131,7 +132,6 @@ noinline fn futexWake(ptr: *const std.atomic.Value(u32), who: enum { one, all })
                 else => return,
             };
         },
-        else => {},
     }
 }
 
@@ -273,35 +273,42 @@ pub fn advanceVirtualClock(ns: u64) bool {
 /// a simulated run spends no real time and its clock moves by exactly the
 /// duration the guest asked for.
 pub fn pauseOrAdvance(ns: u64) void {
-    if (advanceVirtualClock(ns)) return;
-    // Raw nanosleep, the platform backend's sleep: std.Io reads per-thread
-    // TLS and is unsafe inside the compat-mode dispatch handler, and a WASM
-    // host has no thread to suspend, so this is a no-op there. Inlined rather
-    // than imported from platform.zig: platform backends alias this module's
-    // Mutex, so importing platform here would close a cycle
-    // (platform -> runtime -> platform).
-    if (comptime @import("builtin").target.cpu.arch.isWasm()) return;
-    if (comptime @import("builtin").target.os.tag == .linux) {
-        var req = std.os.linux.timespec{
-            .sec = @intCast(ns / std.time.ns_per_s),
-            .nsec = @intCast(ns % std.time.ns_per_s),
-        };
-        var rem: std.os.linux.timespec = undefined;
-        while (std.os.linux.nanosleep(&req, &rem) == @backingInt(std.os.linux.E.INTR)) {
-            if (rem.sec == 0 and rem.nsec == 0) break;
-            req = rem;
-        }
-    } else if (comptime @import("builtin").target.os.tag == .macos) {
-        var req = std.c.timespec{
-            .sec = @intCast(ns / std.time.ns_per_s),
-            .nsec = @intCast(ns % std.time.ns_per_s),
-        };
-        var rem: std.c.timespec = undefined;
-        while (std.c.nanosleep(&req, &rem) != 0) {
-            if (std.posix.errno(-1) != .INTR) break;
-            if (rem.sec == 0 and rem.nsec == 0) break;
-            req = rem;
-        }
+    if (!advanceVirtualClock(ns)) hostSleep(ns);
+}
+
+/// Suspends the calling thread for `ns`. Covers the full interval: zine
+/// installs its own signal handlers, so a guest Sleep() is routinely cut short
+/// by SIGSEGV/SIGALRM delivery and must resume from the unslept remainder
+/// instead of returning early.
+///
+/// Raw nanosleep: std.Io reads per-thread TLS and is unsafe inside the
+/// compat-mode dispatch handler. A WASM host has no thread to suspend, so
+/// this is a no-op there. Lives here rather than in the platform backends,
+/// which alias it: they import this module, so the reverse closes a cycle.
+pub fn hostSleep(ns: u64) void {
+    switch (comptime builtin.os.tag) {
+        .wasi => {},
+        // Linux, and the x86-windows stub DLLs, which run inside zine there.
+        else => {
+            var req = std.os.linux.timespec{
+                .sec = @intCast(ns / std.time.ns_per_s),
+                .nsec = @intCast(ns % std.time.ns_per_s),
+            };
+            var rem: std.os.linux.timespec = undefined;
+            // The raw syscall returns -EINTR, which `errno` decodes.
+            while (std.os.linux.errno(std.os.linux.nanosleep(&req, &rem)) == .INTR) req = rem;
+        },
+        .macos => {
+            var req = std.c.timespec{
+                .sec = @intCast(ns / std.time.ns_per_s),
+                .nsec = @intCast(ns % std.time.ns_per_s),
+            };
+            var rem: std.c.timespec = undefined;
+            while (std.c.nanosleep(&req, &rem) != 0) {
+                if (std.posix.errno(-1) != .INTR) break;
+                req = rem;
+            }
+        },
     }
 }
 

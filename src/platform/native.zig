@@ -29,22 +29,7 @@ pub fn yield() void {
     std.Thread.yield() catch {};
 }
 
-/// Suspends execution for the specified number of nanoseconds. Covers the full
-/// interval: zine installs its own signal handlers, so a guest Sleep() is
-/// routinely cut short by SIGSEGV/SIGALRM delivery and must resume from the
-/// unslept remainder instead of returning early.
-pub fn sleep(ns: u64) void {
-    var req = linux.timespec{
-        .sec = @intCast(ns / std.time.ns_per_s),
-        .nsec = @intCast(ns % std.time.ns_per_s),
-    };
-    var rem: linux.timespec = undefined;
-    while (linux.nanosleep(&req, &rem) == @backingInt(linux.E.INTR)) {
-        if (rem.sec == 0 and rem.nsec == 0) break;
-        req = rem;
-    }
-}
-
+pub const sleep = runtime.hostSleep;
 pub const Mutex = runtime.Mutex;
 
 // FS segment swap for libc calls from stub contexts
@@ -187,12 +172,7 @@ pub const guest_process_id: u32 = 4;
 /// (FS segment is set to TEB, not Zig's TLS, so cleanup would crash).
 pub fn exitProcess(code: u8) noreturn {
     if (comptime is_x86_64) {
-        asm volatile ("syscall"
-            :
-            : [num] "{rax}" (@as(usize, @backingInt(std.os.linux.SYS.exit_group))),
-              [arg1] "{rdi}" (@as(usize, code)),
-            : .{ .rcx = true, .r11 = true });
-        unreachable;
+        linux.exit_group(code);
     }
     std.process.exit(code);
 }
@@ -458,11 +438,8 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
     const arch = builtin.target.cpu.arch;
 
     if (arch == .x86) {
-        // x86: use set_thread_area syscall via int $0x80
-        // No Zig std equivalent — this is a Linux-specific syscall for
+        // x86: set_thread_area is a Linux-specific syscall for
         // configuring x86 segment descriptors (needed for Win32 FS: TEB access).
-        const SYS_set_thread_area: usize = @backingInt(std.os.linux.SYS.set_thread_area);
-
         var desc: [4]u32 = [_]u32{
             0xFFFFFFFF, // entry_number = -1
             @truncate(@intFromPtr(teb_ptr)), // base_addr
@@ -470,13 +447,7 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
             0 | (1 << 0) | (0 << 1) | (0 << 3) | (1 << 4) | (0 << 5) | (1 << 6),
         };
 
-        var rc: usize = undefined;
-        asm volatile ("int $0x80"
-            : [ret] "={eax}" (rc),
-            : [num] "{eax}" (SYS_set_thread_area),
-              [arg1] "{ebx}" (@intFromPtr(&desc)),
-            : .{ .memory = true, .cc = true });
-
+        const rc = linux.syscall1(.set_thread_area, @intFromPtr(&desc));
         if (rc > 0xfffff000) {
             log.err("set_thread_area failed: {d}", .{rc});
             return error.SetThreadAreaFailed;
@@ -499,16 +470,8 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
         // AND set_thread_area for 32-bit compat mode FS access.
         // 32-bit compat mode (CS=0x23) uses GDT-based FS, not the MSR-based
         // FS base from arch_prctl. Both are needed.
-        const SYS_arch_prctl: usize = @backingInt(std.os.linux.SYS.arch_prctl);
         const ARCH_SET_FS: usize = 0x1002;
-        var rc: usize = undefined;
-        asm volatile ("syscall"
-            : [ret] "={rax}" (rc),
-            : [num] "{rax}" (SYS_arch_prctl),
-              [arg1] "{rdi}" (ARCH_SET_FS),
-              [arg2] "{rsi}" (@intFromPtr(teb_ptr)),
-            : .{ .rcx = true, .r11 = true, .memory = true });
-
+        const rc = linux.syscall2(.arch_prctl, ARCH_SET_FS, @intFromPtr(teb_ptr));
         if (rc > 0xfffffffffffff000) {
             log.err("arch_prctl(ARCH_SET_FS) failed: {d}", .{rc});
             return error.SetThreadAreaFailed;
@@ -517,7 +480,6 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
         // Also set up a LDT entry for FS so 32-bit compat mode code can use
         // fs: prefix (e.g. `mov eax, fs:[0]` for SEH chain).
         // set_thread_area is not available on x86_64, but modify_ldt is.
-        const SYS_modify_ldt: usize = @backingInt(std.os.linux.SYS.modify_ldt);
         const teb_addr_32: u32 = @truncate(@intFromPtr(teb_ptr));
         const ldt_entry = extern struct {
             entry_number: u32,
@@ -535,15 +497,7 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
                 (0 << 5) | // seg_not_present = 0 (present)
                 (1 << 6), // useable = 1
         };
-        var rc2: usize = undefined;
-        asm volatile ("syscall"
-            : [ret] "={rax}" (rc2),
-            : [num] "{rax}" (SYS_modify_ldt),
-              [arg1] "{rdi}" (@as(usize, 1)), // write
-              [arg2] "{rsi}" (@intFromPtr(&ldt_entry)),
-              [arg3] "{rdx}" (@as(usize, @sizeOf(@TypeOf(ldt_entry)))),
-            : .{ .rcx = true, .r11 = true, .memory = true });
-
+        const rc2 = linux.syscall3(.modify_ldt, 1, @intFromPtr(&ldt_entry), @sizeOf(@TypeOf(ldt_entry))); // 1 = write
         if (rc2 > 0xfffffffffffff000) {
             log.warn("modify_ldt failed on x86_64: {d} (compat mode FS won't work)", .{rc2});
         } else {
@@ -595,7 +549,6 @@ pub fn mprotectExec(addr: *anyopaque, len: usize) !void {
 
 /// 32/64-bit lseek wrapper. Returns the new file position, or -1 on error.
 pub fn lseek(fd: i32, offset: i64, whence: u32) i64 {
-    if (comptime builtin.target.cpu.arch.isWasm()) return -1;
     if (@sizeOf(usize) == 8) {
         const rc = std.os.linux.lseek(fd, offset, whence);
         const signed: isize = @bitCast(rc);
@@ -884,7 +837,6 @@ fn sigsegvHandler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, ctx_ptr:
             return;
         }
     }
-    const is_priv_instruction = false;
     // Check if IP is within the zine binary's code segment. We use the address
     // of this handler function as a reference point — all Zig-compiled stubs
     // (COM vtable methods, Win32 API stubs) are in the same binary and within
@@ -1256,8 +1208,6 @@ fn sigsegvHandler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, ctx_ptr:
 
     const exc_code: u32 = if (sig == std.posix.SIG.ILL)
         0xC000001D // EXCEPTION_ILLEGAL_INSTRUCTION
-    else if (is_priv_instruction)
-        0xC0000096 // EXCEPTION_PRIV_INSTRUCTION
     else
         0xC0000005; // EXCEPTION_ACCESS_VIOLATION
 
