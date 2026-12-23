@@ -19,6 +19,7 @@ comptime {
     _ = @import("x86/flags.zig");
     _ = @import("x86/memory.zig");
     _ = @import("x86/fpu.zig");
+    _ = @import("x86/host_math.zig");
     _ = @import("x86/cpu.zig");
     _ = @import("x86/decoder.zig");
     _ = @import("x86/decode_cache.zig");
