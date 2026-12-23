@@ -11,6 +11,6 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|
-| `IcmpCreateFile` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args0`) |
-| `IcmpSendEcho2` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args8`) |
-| `IcmpCloseHandle` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args1`) |
+| `IcmpCreateFile` | stdcall | Stub | `src/win32/icmp.zig:8` (`shared.failing(0, 0xFFFFFFFF)`) |
+| `IcmpSendEcho2` | stdcall | Stub | `src/win32/icmp.zig:9` (`shared.stub_args(8)`) |
+| `IcmpCloseHandle` | stdcall | Stub | `src/win32/icmp.zig:10` (`shared.stub_args(1)`) |
