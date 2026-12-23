@@ -559,9 +559,7 @@ fn startPlaying(buf: *SoundBufferState, looping: bool, now: i128) void {
     buf.play_start_ns = now;
 }
 
-fn dsbuffer_Play(this: usize, dwReserved1: u32, dwPriority: u32, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
-    _ = dwReserved1;
-    _ = dwPriority;
+fn dsbuffer_Play(this: usize, _: u32, _: u32, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DSOUND: Play\n", .{});
     const looping = (dwFlags & 1) != 0; // DSBPLAY_LOOPING
     const buf = acquire(this) orelse return 0;
@@ -807,9 +805,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(builtin_module, "DirectSoundEnumerateA", stub_DirectSoundEnumerateA);
 }
 
-fn stub_DirectSoundCreate(pcGuidDevice: usize, ppDS: usize, pUnkOuter: usize) callconv(w32cc.WINAPI) i32 {
-    _ = pcGuidDevice;
-    _ = pUnkOuter;
+fn stub_DirectSoundCreate(_: usize, ppDS: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DSOUND: DirectSoundCreate(ppDS={x})\n", .{ppDS});
     if (ppDS != 0) {
         @as(*align(1) u32, @ptrFromInt(ppDS)).* = @truncate(@intFromPtr(&global_dsound));

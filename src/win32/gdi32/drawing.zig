@@ -153,8 +153,7 @@ const DibSource = struct {
 
 /// Copies a rectangle of a DIB onto the surface, scaled like StretchBlt.
 /// Implementation status: Partially implemented (no JPEG, no palette-index color table)
-pub fn StretchDIBits(hdc: usize, xDest: i32, yDest: i32, DestWidth: i32, DestHeight: i32, xSrc: i32, ySrc: i32, SrcWidth: i32, SrcHeight: i32, lpBits: ?*const anyopaque, lpbmi: ?*const anyopaque, iUsage: u32, rop: u32) callconv(w32cc.WINAPI) i32 {
-    _ = iUsage;
+pub fn StretchDIBits(hdc: usize, xDest: i32, yDest: i32, DestWidth: i32, DestHeight: i32, xSrc: i32, ySrc: i32, SrcWidth: i32, SrcHeight: i32, lpBits: ?*const anyopaque, lpbmi: ?*const anyopaque, _: u32, rop: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("GDI32: StretchDIBits({d}x{d} -> {d}x{d})\n", .{ SrcWidth, SrcHeight, DestWidth, DestHeight });
     const bits_ptr = lpBits orelse return 0;
     const bmi_ptr = lpbmi orelse return 0;
@@ -352,8 +351,7 @@ pub fn Rectangle(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callc
     return 1;
 }
 
-pub fn SetDIBitsToDevice(hdc: usize, xDest: i32, yDest: i32, w: u32, h: u32, xSrc: i32, ySrc: i32, StartScan: u32, cLines: u32, lpvBits: ?*const anyopaque, lpbmi: ?*const anyopaque, ColorUse: u32) callconv(w32cc.WINAPI) i32 {
-    _ = ColorUse;
+pub fn SetDIBitsToDevice(hdc: usize, xDest: i32, yDest: i32, w: u32, h: u32, xSrc: i32, ySrc: i32, StartScan: u32, cLines: u32, lpvBits: ?*const anyopaque, lpbmi: ?*const anyopaque, _: u32) callconv(w32cc.WINAPI) i32 {
     const bits_ptr = lpvBits orelse return 0;
     const bmi_ptr = lpbmi orelse return 0;
     const hdr = surface.readHeader(@intFromPtr(bmi_ptr));
@@ -486,15 +484,13 @@ pub fn PatBlt(hdc: usize, x: i32, y: i32, w: i32, h: i32, rop: u32) callconv(w32
 
 /// ExtTextOutA: extended text output with opaque rectangle and character positioning.
 /// Implementation status: Partially implemented (delegates to TextOutA after optional opaque rect)
-pub fn ExtTextOutA(hdc: usize, x: i32, y: i32, options: u32, lprect: usize, lpString: usize, c: u32, lpDx: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpDx;
+pub fn ExtTextOutA(hdc: usize, x: i32, y: i32, options: u32, lprect: usize, lpString: usize, c: u32, _: usize) callconv(w32cc.WINAPI) i32 {
     fillOpaqueRect(hdc, options, lprect);
     return TextOutA(hdc, x, y, lpString, @min(c, max_text));
 }
 
 /// ExtTextOutW: Unicode variant of ExtTextOutA.
-pub fn ExtTextOutW(hdc: usize, x: i32, y: i32, options: u32, lprect: usize, lpString: usize, c: u32, lpDx: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpDx;
+pub fn ExtTextOutW(hdc: usize, x: i32, y: i32, options: u32, lprect: usize, lpString: usize, c: u32, _: usize) callconv(w32cc.WINAPI) i32 {
     fillOpaqueRect(hdc, options, lprect);
     return TextOutW(hdc, x, y, lpString, @min(c, max_text));
 }

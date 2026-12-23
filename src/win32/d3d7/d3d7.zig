@@ -270,8 +270,7 @@ fn d3d3_EnumDevices(_: *IDirect3D7, lpEnumDevicesCallback: usize, lpUserArg: usi
     return w32.D3D_OK;
 }
 
-fn d3d7_CreateDevice(_: *IDirect3D7, rclsid: usize, lpDDS: usize, lplpD3DDevice: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
-    _ = rclsid;
+fn d3d7_CreateDevice(_: *IDirect3D7, _: usize, lpDDS: usize, lplpD3DDevice: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D7: IDirect3D7::CreateDevice\n", .{});
     renderer.setResolution(display_surface.width, display_surface.height);
     _ = ddraw.setRenderTarget(lpDDS);
@@ -280,9 +279,7 @@ fn d3d7_CreateDevice(_: *IDirect3D7, rclsid: usize, lpDDS: usize, lplpD3DDevice:
 }
 
 /// IDirect3D3::CreateDevice(this, rclsid, pDDS, ppDevice, pUnkOuter)
-fn d3d3_CreateDevice(_: *IDirect3D7, rclsid: usize, lpDDS: usize, lplpD3DDevice: *?*anyopaque, pUnkOuter: usize) callconv(w32cc.WINAPI) i32 {
-    _ = rclsid;
-    _ = pUnkOuter;
+fn d3d3_CreateDevice(_: *IDirect3D7, _: usize, lpDDS: usize, lplpD3DDevice: *?*anyopaque, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D7: IDirect3D3::CreateDevice\n", .{});
     renderer.setResolution(display_surface.width, display_surface.height);
     _ = ddraw.setRenderTarget(lpDDS);
@@ -302,13 +299,11 @@ fn d3d7_CreateVertexBuffer(_: *IDirect3D7, lpVBDesc: usize, lplpD3DVertexBuffer:
 }
 
 /// IDirect3D3 takes a trailing pUnkOuter that IDirect3D7 dropped.
-fn d3d3_CreateVertexBuffer(this: *IDirect3D7, lpVBDesc: usize, lplpD3DVertexBuffer: *?*anyopaque, dwFlags: u32, pUnkOuter: usize) callconv(w32cc.WINAPI) i32 {
-    _ = pUnkOuter;
+fn d3d3_CreateVertexBuffer(this: *IDirect3D7, lpVBDesc: usize, lplpD3DVertexBuffer: *?*anyopaque, dwFlags: u32, _: usize) callconv(w32cc.WINAPI) i32 {
     return d3d7_CreateVertexBuffer(this, lpVBDesc, lplpD3DVertexBuffer, dwFlags);
 }
 
-fn d3d7_EnumZBufferFormats(_: *IDirect3D7, riidDevice: usize, lpEnumCallback: usize, lpContext: usize) callconv(w32cc.WINAPI) i32 {
-    _ = riidDevice;
+fn d3d7_EnumZBufferFormats(_: *IDirect3D7, _: usize, lpEnumCallback: usize, lpContext: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D7: EnumZBufferFormats\n", .{});
     if (lpEnumCallback != 0) {
         var pf: w32.DDPIXELFORMAT = std.mem.zeroes(w32.DDPIXELFORMAT);
@@ -345,8 +340,7 @@ fn d3d3_FindDevice(_: *IDirect3D7, pSearch: usize, pResult: usize) callconv(w32c
 
 // ===== IDirect3DTexture2 Implementation =====
 
-fn texture2_GetHandle(this: *IDirect3DTexture2, hDevice: usize, lpHandle: *u32) callconv(w32cc.WINAPI) i32 {
-    _ = hDevice;
+fn texture2_GetHandle(this: *IDirect3DTexture2, _: usize, lpHandle: *u32) callconv(w32cc.WINAPI) i32 {
     // Return a unique handle based on pool index (1-based, 0 = no texture)
     const base = @intFromPtr(&texture_pool[0]);
     const addr = @intFromPtr(this);
@@ -477,8 +471,7 @@ fn clearRects(count: u32, rects: usize, flags: u32, color: u32, depth: f32) void
     }
 }
 
-fn device7_Clear(_: *IDirect3DDevice7, dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32, dvZ: f32, dwStencil: u32) callconv(w32cc.WINAPI) i32 {
-    _ = dwStencil;
+fn device7_Clear(_: *IDirect3DDevice7, dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32, dvZ: f32, _: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D7: Clear(count={d}, flags=0x{x}, color=0x{x:0>8}, z={d})\n", .{ dwCount, dwFlags, dwColor, @as(u32, @bitCast(dvZ)) });
     clearRects(dwCount, lpRects, dwFlags, dwColor, dvZ);
     return w32.D3D_OK;
@@ -492,8 +485,7 @@ fn vp_Clear(_: usize, dwCount: u32, lpRects: usize, dwFlags: u32) callconv(w32cc
     return w32.D3D_OK;
 }
 
-fn vp_Clear2(_: usize, dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32, dvZ: f32, dwStencil: u32) callconv(w32cc.WINAPI) i32 {
-    _ = dwStencil;
+fn vp_Clear2(_: usize, dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32, dvZ: f32, _: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D7: Viewport3::Clear2(count={d}, flags=0x{x})\n", .{ dwCount, dwFlags });
     clearRects(dwCount, lpRects, dwFlags, dwColor, dvZ);
     return w32.D3D_OK;

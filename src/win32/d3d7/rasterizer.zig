@@ -589,8 +589,7 @@ fn viewport(guest: bool) Viewport {
 // ===== Public Entry Points =====
 
 /// DrawPrimitive: (this, primType, vertexType, lpVertices, dwVertexCount, dwFlags)
-pub fn impl_DrawPrimitive(_: usize, primType: usize, vertexTypeOrFVF: usize, lpVertices: usize, dwVertexCount: usize, dwFlags: usize) callconv(w32cc.WINAPI) usize {
-    _ = dwFlags;
+pub fn impl_DrawPrimitive(_: usize, primType: usize, vertexTypeOrFVF: usize, lpVertices: usize, dwVertexCount: usize, _: usize) callconv(w32cc.WINAPI) usize {
     if (lpVertices == 0) return 0;
     if (trace.enable_tracing) trace.print("D3D7: DrawPrimitive(type={d}, vtxType={d}, count={d})\n", .{ primType, vertexTypeOrFVF, dwVertexCount });
 
@@ -599,9 +598,7 @@ pub fn impl_DrawPrimitive(_: usize, primType: usize, vertexTypeOrFVF: usize, lpV
 }
 
 /// DrawIndexedPrimitive: (this, primType, vertexType, lpVertices, dwVertexCount, lpIndices, dwIndexCount, dwFlags)
-pub fn impl_DrawIndexedPrimitive(_: usize, primType: usize, vertexTypeOrFVF: usize, lpVertices: usize, dwVertexCount: usize, lpIndices: usize, dwIndexCount: usize, dwFlags: usize) callconv(w32cc.WINAPI) usize {
-    _ = dwVertexCount;
-    _ = dwFlags;
+pub fn impl_DrawIndexedPrimitive(_: usize, primType: usize, vertexTypeOrFVF: usize, lpVertices: usize, _: usize, lpIndices: usize, dwIndexCount: usize, _: usize) callconv(w32cc.WINAPI) usize {
     if (lpVertices == 0 or lpIndices == 0) return 0;
     if (trace.enable_tracing) trace.print("D3D7: DrawIndexedPrimitive(type={d}, count={d})\n", .{ primType, dwIndexCount });
 

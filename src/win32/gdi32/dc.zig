@@ -215,8 +215,7 @@ pub fn GetTextMetricsW(hdc: usize, lptm: usize) callconv(w32cc.WINAPI) i32 {
 
 /// Computes the width and height of the specified string of text.
 /// Implementation status: Partially implemented (derives from selected font height)
-pub fn GetTextExtentPoint32A(hdc: usize, lpString: usize, c: i32, lpSize: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpString;
+pub fn GetTextExtentPoint32A(hdc: usize, _: usize, c: i32, lpSize: usize) callconv(w32cc.WINAPI) i32 {
     if (lpSize != 0) {
         const fd = getSelectedFont(hdc);
         const size = @as(*align(1) w32.SIZE, @ptrFromInt(trace.addr(lpSize)));
@@ -359,8 +358,7 @@ pub fn GetCurrentPositionEx(hdc: usize, lppt: usize) callconv(w32cc.WINAPI) i32 
 
 /// Sets the viewport origin of the specified DC.
 /// Implementation status: Stub (stores no state, returns previous origin as 0,0)
-pub fn SetViewportOrgEx(hdc: usize, x: i32, y: i32, lppt: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hdc;
+pub fn SetViewportOrgEx(_: usize, x: i32, y: i32, lppt: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("GDI32: SetViewportOrgEx(x={d}, y={d})\n", .{ x, y });
     if (lppt != 0) {
         @as(*align(1) i32, @ptrFromInt(trace.addr(lppt))).* = 0; // previous x

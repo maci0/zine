@@ -707,9 +707,7 @@ fn clipper_GetHWnd(_: *IDirectDrawClipper, out: *align(1) u32) callconv(w32cc.WI
 
 /// IDirectDraw::CreateClipper — creates a DirectDrawClipper object.
 /// Implementation status: Partially implemented (returns global instance)
-fn ddraw_CreateClipper(_: *IDirectDraw, dwFlags: u32, lplpDDClipper: *?*IDirectDrawClipper, pUnkOuter: usize) callconv(w32cc.WINAPI) i32 {
-    _ = dwFlags;
-    _ = pUnkOuter;
+fn ddraw_CreateClipper(_: *IDirectDraw, _: u32, lplpDDClipper: *?*IDirectDrawClipper, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::CreateClipper\n", .{});
     lplpDDClipper.* = &global_clipper;
     return w32.DD_OK;
@@ -717,9 +715,7 @@ fn ddraw_CreateClipper(_: *IDirectDraw, dwFlags: u32, lplpDDClipper: *?*IDirectD
 
 /// IDirectDraw::CreateSurface — creates a DirectDrawSurface object.
 /// Implementation status: Partially implemented (supports primary, backbuffer, and offscreen surfaces)
-fn ddraw_CreateSurface(_: *IDirectDraw, lpDDSurfaceDesc: usize, lplpDDSurface: *?*IDirectDrawSurface, pUnkOuter: usize) callconv(w32cc.WINAPI) i32 {
-    _ = pUnkOuter;
-
+fn ddraw_CreateSurface(_: *IDirectDraw, lpDDSurfaceDesc: usize, lplpDDSurface: *?*IDirectDrawSurface, _: usize) callconv(w32cc.WINAPI) i32 {
     // Ensure shared surface buffer exists (fallback for shared operations).
     // Sized to the framebuffer capacity, not a fixed 2048x2048 staging
     // copy: every reader (D3D7 clear/rasterizer, Blt fallbacks here)
@@ -788,9 +784,7 @@ fn ddraw_CreateSurface(_: *IDirectDraw, lpDDSurfaceDesc: usize, lplpDDSurface: *
 
 /// IDirectDraw::SetDisplayMode — sets the mode of the display-device hardware.
 /// Implementation status: Partially implemented (updates internal state and renderer resolution)
-fn ddraw_SetDisplayMode(_: *IDirectDraw, dwWidth: u32, dwHeight: u32, dwBPP: u32, dwRefreshRate: u32, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
-    _ = dwRefreshRate;
-    _ = dwFlags;
+fn ddraw_SetDisplayMode(_: *IDirectDraw, dwWidth: u32, dwHeight: u32, dwBPP: u32, _: u32, _: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::SetDisplayMode({d}x{d} @ {d}bpp)\n", .{ dwWidth, dwHeight, dwBPP });
     // A zero or oversized mode has no surface the framebuffer can hold:
     // keep the old mode and fail, instead of poisoning every later
@@ -879,9 +873,7 @@ fn ddraw_GetDisplayMode(_: *IDirectDraw, lpDDSurfaceDesc: usize) callconv(w32cc.
 
 /// IDirectDraw::EnumDisplayModes — enumerates all of the display modes the hardware supports.
 /// Implementation status: Partially implemented (enumerates several common modes)
-fn ddraw_EnumDisplayModes(_: *IDirectDraw, dwFlags: u32, lpDDSurfaceDesc: usize, lpContext: usize, lpEnumCallback: usize) callconv(w32cc.WINAPI) i32 {
-    _ = dwFlags;
-    _ = lpDDSurfaceDesc;
+fn ddraw_EnumDisplayModes(_: *IDirectDraw, _: u32, _: usize, lpContext: usize, lpEnumCallback: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::EnumDisplayModes\n", .{});
     if (lpEnumCallback != 0) {
         // Enumerate several common modes Europa 1400 may want
@@ -1354,9 +1346,7 @@ pub fn register(environment: *env.Environment) !void {
 
 /// DirectDrawCreate — creates an instance of a DirectDraw object.
 /// Implementation status: Partially implemented (returns global instance)
-fn stub_DirectDrawCreate(lpGUID: usize, lplpDD: *?*IDirectDraw, pUnkOuter: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpGUID;
-    _ = pUnkOuter;
+fn stub_DirectDrawCreate(_: usize, lplpDD: *?*IDirectDraw, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: DirectDrawCreate()\n", .{});
 
     // The guest asks QueryInterface for a later version.
@@ -1366,10 +1356,7 @@ fn stub_DirectDrawCreate(lpGUID: usize, lplpDD: *?*IDirectDraw, pUnkOuter: usize
 
 /// DirectDrawCreateEx — creates an instance of a DirectDraw object that supports the IDirectDraw7 interface.
 /// Implementation status: Partially implemented (returns global instance)
-fn stub_DirectDrawCreateEx(lpGUID: usize, lplpDD: *?*anyopaque, iid: usize, pUnkOuter: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpGUID;
-    _ = iid;
-    _ = pUnkOuter;
+fn stub_DirectDrawCreateEx(_: usize, lplpDD: *?*anyopaque, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: DirectDrawCreateEx()\n", .{});
     lplpDD.* = @ptrCast(&global_ddraw);
     return w32.DD_OK;
@@ -1377,8 +1364,7 @@ fn stub_DirectDrawCreateEx(lpGUID: usize, lplpDD: *?*anyopaque, iid: usize, pUnk
 
 /// DirectDrawEnumerateExA — enumerates all DirectDraw devices.
 /// Implementation status: Partially implemented (calls back once with the primary display driver)
-fn stub_DirectDrawEnumerateExA(lpCallback: usize, lpContext: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
-    _ = dwFlags;
+fn stub_DirectDrawEnumerateExA(lpCallback: usize, lpContext: usize, _: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: DirectDrawEnumerateExA()\n", .{});
     if (lpCallback != 0) {
         // Call back once with NULL GUID = primary display device

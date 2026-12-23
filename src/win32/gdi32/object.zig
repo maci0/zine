@@ -627,8 +627,7 @@ pub fn stub_UnrealizeObject(_: usize) callconv(w32cc.WINAPI) i32 {
 
 /// Create a halftone palette for the specified device context.
 /// Implementation status: Partially implemented
-pub fn CreateHalftonePalette(hdc: usize) callconv(w32cc.WINAPI) usize {
-    _ = hdc;
+pub fn CreateHalftonePalette(_: usize) callconv(w32cc.WINAPI) usize {
     const handle = createObject("CreateHalftonePalette", .Palette, .{ .none = {} });
     if (trace.enable_tracing and handle != 0) trace.print("GDI32: CreateHalftonePalette -> 0x{x}\n", .{handle});
     return handle;
@@ -636,8 +635,7 @@ pub fn CreateHalftonePalette(hdc: usize) callconv(w32cc.WINAPI) usize {
 
 /// Create a logical brush with the specified bitmap pattern.
 /// Implementation status: Partially implemented
-pub fn CreatePatternBrush(hBitmap: usize) callconv(w32cc.WINAPI) usize {
-    _ = hBitmap;
+pub fn CreatePatternBrush(_: usize) callconv(w32cc.WINAPI) usize {
     // style 3 = pattern
     const handle = createObject("CreatePatternBrush", .Brush, .{ .brush = .{ .color = 0, .style = 3 } });
     if (trace.enable_tracing and handle != 0) trace.print("GDI32: CreatePatternBrush -> 0x{x}\n", .{handle});

@@ -136,9 +136,7 @@ fn d3d8_GetAdapterCount(_: *IDirect3D8) callconv(w32cc.WINAPI) u32 {
     return 1;
 }
 
-fn d3d8_GetAdapterIdentifier(_: *IDirect3D8, Adapter: u32, Flags: u32, pIdentifier: usize) callconv(w32cc.WINAPI) i32 {
-    _ = Adapter;
-    _ = Flags;
+fn d3d8_GetAdapterIdentifier(_: *IDirect3D8, _: u32, _: u32, pIdentifier: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D8: IDirect3D8::GetAdapterIdentifier\n", .{});
     if (pIdentifier != 0) {
         // D3DADAPTER_IDENTIFIER8: Driver[512], Description[512], ...
@@ -158,14 +156,12 @@ fn displayMode(width: u32, height: u32) w32.D3DDISPLAYMODE {
     return .{ .Width = width, .Height = height, .RefreshRate = 60, .Format = w32.D3DFMT_X8R8G8B8 };
 }
 
-fn d3d8_GetAdapterModeCount(_: *IDirect3D8, Adapter: u32) callconv(w32cc.WINAPI) u32 {
-    _ = Adapter;
+fn d3d8_GetAdapterModeCount(_: *IDirect3D8, _: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("D3D8: IDirect3D8::GetAdapterModeCount -> 3\n", .{});
     return adapter_modes.len;
 }
 
-fn d3d8_EnumAdapterModes(_: *IDirect3D8, Adapter: u32, Mode: u32, pMode: usize) callconv(w32cc.WINAPI) i32 {
-    _ = Adapter;
+fn d3d8_EnumAdapterModes(_: *IDirect3D8, _: u32, Mode: u32, pMode: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D8: IDirect3D8::EnumAdapterModes(mode={d})\n", .{Mode});
     if (pMode == 0) return @as(i32, @bitCast(w32.D3DERR_INVALIDCALL));
     if (Mode >= adapter_modes.len) return @as(i32, @bitCast(w32.D3DERR_INVALIDCALL));
@@ -173,16 +169,13 @@ fn d3d8_EnumAdapterModes(_: *IDirect3D8, Adapter: u32, Mode: u32, pMode: usize) 
     return w32.D3D_OK;
 }
 
-fn d3d8_GetAdapterDisplayMode(_: *IDirect3D8, Adapter: u32, pMode: usize) callconv(w32cc.WINAPI) i32 {
-    _ = Adapter;
+fn d3d8_GetAdapterDisplayMode(_: *IDirect3D8, _: u32, pMode: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D8: IDirect3D8::GetAdapterDisplayMode\n", .{});
     if (pMode != 0) @as(*align(1) w32.D3DDISPLAYMODE, @ptrFromInt(pMode)).* = displayMode(800, 600);
     return w32.D3D_OK;
 }
 
-fn d3d8_GetDeviceCaps(_: *IDirect3D8, Adapter: u32, DeviceType: u32, pCaps: usize) callconv(w32cc.WINAPI) i32 {
-    _ = Adapter;
-    _ = DeviceType;
+fn d3d8_GetDeviceCaps(_: *IDirect3D8, _: u32, _: u32, pCaps: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D8: IDirect3D8::GetDeviceCaps\n", .{});
     if (pCaps != 0) {
         fillD3D8Caps(pCaps);
@@ -239,8 +232,7 @@ const caps: [53]u32 = blk: {
     break :blk c;
 };
 
-fn d3d8_GetAdapterMonitor(_: *IDirect3D8, Adapter: u32) callconv(w32cc.WINAPI) usize {
-    _ = Adapter;
+fn d3d8_GetAdapterMonitor(_: *IDirect3D8, _: u32) callconv(w32cc.WINAPI) usize {
     return 0xBEEF0020; // Fake HMONITOR
 }
 
@@ -340,11 +332,7 @@ fn frameSurface() ?[]u8 {
     return surface_buffer[0..bytes];
 }
 
-fn device_Present(_: *IDirect3DDevice8, pSourceRect: usize, pDestRect: usize, hDestWindowOverride: usize, pDirtyRegion: usize) callconv(w32cc.WINAPI) i32 {
-    _ = pSourceRect;
-    _ = pDestRect;
-    _ = hDestWindowOverride;
-    _ = pDirtyRegion;
+fn device_Present(_: *IDirect3DDevice8, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     const frame = frameSurface() orelse return @bitCast(w32.D3DERR_INVALIDCALL);
     // Both are BGRA, but the top byte of a back buffer pixel is unused and that
     // of the framebuffer is an alpha. setResolution keeps global_framebuf at
@@ -355,12 +343,7 @@ fn device_Present(_: *IDirect3DDevice8, pSourceRect: usize, pDestRect: usize, hD
     return 0;
 }
 
-fn device_Clear(_: *IDirect3DDevice8, Count: u32, pRects: usize, Flags: u32, Color: u32, Z: f32, Stencil: u32) callconv(w32cc.WINAPI) i32 {
-    _ = Count;
-    _ = pRects;
-    _ = Flags;
-    _ = Z;
-    _ = Stencil;
+fn device_Clear(_: *IDirect3DDevice8, _: u32, _: usize, _: u32, Color: u32, _: f32, _: u32) callconv(w32cc.WINAPI) i32 {
     const frame = frameSurface() orelse return @bitCast(w32.D3DERR_INVALIDCALL);
     // An ARGB color word is B,G,R,A in memory, the buffer's byte order.
     fillRows(frame, @bitCast(Color | 0xFF000000));
@@ -463,8 +446,7 @@ fn returnFrameSurface(out: *?*D3D8Resource, is_back_buffer: bool) i32 {
     return 0;
 }
 
-fn device_CreateTexture(_: *IDirect3DDevice8, Width: u32, Height: u32, Levels: u32, Usage: u32, Format: u32, Pool: u32, ppTexture: *?*D3D8Resource) callconv(w32cc.WINAPI) i32 {
-    _ = Levels;
+fn device_CreateTexture(_: *IDirect3DDevice8, Width: u32, Height: u32, _: u32, Usage: u32, Format: u32, Pool: u32, ppTexture: *?*D3D8Resource) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D8: CreateTexture({d}x{d}, format={d})\n", .{ Width, Height, Format });
     return createImage(ppTexture, &texture_vtbl, Width, Height, Format, Usage, Pool);
 }
@@ -480,15 +462,12 @@ fn device_CreateIndexBuffer(_: *IDirect3DDevice8, Length: u32, Usage: u32, Forma
     return createBuffer(ppIB, .{ .lpVtbl = &resource_vtbl, .kind = .index_buffer, .format = Format, .usage = Usage, .pool = Pool, .data_len = Length });
 }
 
-fn device_CreateRenderTarget(_: *IDirect3DDevice8, Width: u32, Height: u32, Format: u32, MultiSample: u32, Lockable: u32, ppSurface: *?*D3D8Resource) callconv(w32cc.WINAPI) i32 {
-    _ = MultiSample;
-    _ = Lockable;
+fn device_CreateRenderTarget(_: *IDirect3DDevice8, Width: u32, Height: u32, Format: u32, _: u32, _: u32, ppSurface: *?*D3D8Resource) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D8: CreateRenderTarget({d}x{d})\n", .{ Width, Height });
     return createImage(ppSurface, &surface_vtbl, Width, Height, Format, 1, 0);
 }
 
-fn device_CreateDepthStencilSurface(_: *IDirect3DDevice8, Width: u32, Height: u32, Format: u32, MultiSample: u32, ppSurface: *?*D3D8Resource) callconv(w32cc.WINAPI) i32 {
-    _ = MultiSample;
+fn device_CreateDepthStencilSurface(_: *IDirect3DDevice8, Width: u32, Height: u32, Format: u32, _: u32, ppSurface: *?*D3D8Resource) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D8: CreateDepthStencilSurface({d}x{d})\n", .{ Width, Height });
     return createImage(ppSurface, &surface_vtbl, Width, Height, Format, 2, 0);
 }
@@ -497,9 +476,7 @@ fn device_CreateImageSurface(_: *IDirect3DDevice8, Width: u32, Height: u32, Form
     return createImage(ppSurface, &surface_vtbl, Width, Height, Format, 0, 2);
 }
 
-fn device_GetBackBuffer(_: *IDirect3DDevice8, BackBuffer: u32, Type: u32, ppBackBuffer: *?*D3D8Resource) callconv(w32cc.WINAPI) i32 {
-    _ = BackBuffer;
-    _ = Type;
+fn device_GetBackBuffer(_: *IDirect3DDevice8, _: u32, _: u32, ppBackBuffer: *?*D3D8Resource) callconv(w32cc.WINAPI) i32 {
     return returnFrameSurface(ppBackBuffer, true);
 }
 
@@ -514,16 +491,12 @@ fn device_GetDepthStencilSurface(_: *IDirect3DDevice8, ppZStencilSurface: *?*D3D
 /// A shader handle is odd, which tells it from an FVF code in SetVertexShader.
 var next_shader: std.atomic.Value(u32) = .init(0xBEEF0101);
 
-fn device_CreateVertexShader(_: *IDirect3DDevice8, pDeclaration: usize, pFunction: usize, pHandle: *u32, Usage: u32) callconv(w32cc.WINAPI) i32 {
-    _ = pDeclaration;
-    _ = pFunction;
-    _ = Usage;
+fn device_CreateVertexShader(_: *IDirect3DDevice8, _: usize, _: usize, pHandle: *u32, _: u32) callconv(w32cc.WINAPI) i32 {
     pHandle.* = next_shader.fetchAdd(2, .monotonic);
     return 0;
 }
 
-fn device_CreatePixelShader(_: *IDirect3DDevice8, pFunction: usize, pHandle: *u32) callconv(w32cc.WINAPI) i32 {
-    _ = pFunction;
+fn device_CreatePixelShader(_: *IDirect3DDevice8, _: usize, pHandle: *u32) callconv(w32cc.WINAPI) i32 {
     pHandle.* = next_shader.fetchAdd(2, .monotonic);
     return 0;
 }
@@ -648,8 +621,7 @@ fn resourceData(resource: *D3D8Resource) ?[*]u8 {
 }
 
 /// Implementation status: Partially implemented (level zero, rectangular locks).
-fn resource_LockRect(this: *D3D8Resource, Level: u32, locked: *align(1) w32.D3DLOCKED_RECT, rect: ?*align(1) const w32.RECT, Flags: u32) callconv(w32cc.WINAPI) i32 {
-    _ = Flags;
+fn resource_LockRect(this: *D3D8Resource, Level: u32, locked: *align(1) w32.D3DLOCKED_RECT, rect: ?*align(1) const w32.RECT, _: u32) callconv(w32cc.WINAPI) i32 {
     locked.* = .{ .Pitch = 0, .pBits = 0 };
     if (Level != 0) return @bitCast(w32.D3DERR_INVALIDCALL);
     const owner = this.parent orelse this;
@@ -685,8 +657,7 @@ fn resource_LockRect(this: *D3D8Resource, Level: u32, locked: *align(1) w32.D3DL
 }
 
 /// Implementation status: Partially implemented (persistent storage; lock flags are ignored).
-fn resource_VBLock(this: *D3D8Resource, OffsetToLock: u32, SizeToLock: u32, ppbData: *?*anyopaque, Flags: u32) callconv(w32cc.WINAPI) i32 {
-    _ = Flags;
+fn resource_VBLock(this: *D3D8Resource, OffsetToLock: u32, SizeToLock: u32, ppbData: *?*anyopaque, _: u32) callconv(w32cc.WINAPI) i32 {
     ppbData.* = null;
     if (OffsetToLock >= this.data_len or SizeToLock > this.data_len - OffsetToLock) return @bitCast(w32.D3DERR_INVALIDCALL);
     const data = resourceData(this) orelse return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
