@@ -714,7 +714,9 @@ function showPageSetupDialog(msg) {
     rightEl.addEventListener('change', () => { const v = marginField(rightEl, 'Right', right); if (v !== null) { right = v; rightEl.value = String(v); } });
     const bottomEl = input({type: 'text', inputmode: 'numeric', class: 'win2k-edit', id: 'ps-bottom-input', value: String(bottom), 'aria-describedby': 'ps-margin-error', 'aria-invalid': 'false', style: 'width:70px; min-height:24px;'});
     bottomEl.addEventListener('change', () => { const v = marginField(bottomEl, 'Bottom', bottom); if (v !== null) { bottom = v; bottomEl.value = String(v); } });
-    const landscapeChk = input({type: 'checkbox', id: 'ps-landscape', style: 'margin-right:4px;',
+    // Seeded from the guest orientation: opened unchecked, a landscape setup
+    // reaching OK untouched would show portrait with nothing on screen saying so.
+    const landscapeChk = input({type: 'checkbox', id: 'ps-landscape', checked: !!msg.orientation, style: 'margin-right:4px;',
         onchange: (e) => { orientation = e.target.checked ? 1 : 0; }});
     showDialog('Page Setup',
         div({class: 'fontdlg-body'},

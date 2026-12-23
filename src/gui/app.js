@@ -22,7 +22,7 @@ for (const id of ['asset-van', 'asset-app']) {
     });
 }
 const {div, span, button, input, select, option, label, fieldset, legend,
-       p, u, textarea, img} = van.tags;
+       u, img} = van.tags;
 // Disarm the watchdog now that this script's own chunk handlers are
 // attached and `van` is live; a missing watchdog.js (the test harness
 // loads van/app directly) leaves the flag unset, harmlessly.
@@ -63,26 +63,26 @@ function queueControlsBuild(build) {
     controlsBuildQueue = (controlsBuildQueue || ensureControlsCss()).then(run, run);
     return controlsBuildQueue;
 }
+/** The deferred stylesheet with this id, appended to the document on first use. */
+function deferredStylesheet(id, href) {
+    let css = gid(id);
+    if (!css) {
+        css = document.createElement('link');
+        css.id = id;
+        css.rel = 'stylesheet';
+        css.href = href;
+        document.head.appendChild(css);
+    }
+    return css;
+}
 function ensureControlsCss() {
     if (controlsCssPromise) return controlsCssPromise;
     controlsCssPromise = new Promise((resolve) => {
         const done = () => { controlsCssReady = true; resolve(); };
-        const existing = document.getElementById('asset-controls-css');
-        if (existing) {
-            if (existing.sheet) done();
-            else {
-                existing.addEventListener('load', done, { once: true });
-                existing.addEventListener('error', done, { once: true });
-            }
-            return;
-        }
-        const css = document.createElement('link');
-        css.id = 'asset-controls-css';
-        css.rel = 'stylesheet';
-        css.href = '/controls.css';
+        const css = deferredStylesheet('asset-controls-css', '/controls.css');
+        if (css.sheet) { done(); return; }
         css.addEventListener('load', done, { once: true });
         css.addEventListener('error', done, { once: true });
-        document.head.appendChild(css);
     });
     return controlsCssPromise;
 }
@@ -105,18 +105,23 @@ function updateCanvasLabel() {
     if (canvasGuestSize) parts.push(canvasGuestSize);
     canvas.setAttribute('aria-label', parts.join(', '));
 }
+/** Name the guest in the page title, the title bar and the taskbar button. */
+function setWindowTitle(title) {
+    document.title = title;
+    setGuestText(gid('window-title'), title);
+    setGuestText(gid('taskbar-title'), title);
+}
 function announceCanvasSize(width, height) {
     canvasGuestSize = `${width} by ${height}`;
     updateCanvasLabel();
     if (!canvasAnnouncedEl) {
-        canvasAnnouncedEl = document.createElement('span');
-        canvasAnnouncedEl.dataset.canvasAnnounced = '';
-        canvasAnnouncedEl.setAttribute('role', 'status');
-        canvasAnnouncedEl.style.cssText = 'position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;';
-        if (canvas.parentElement) canvas.parentElement.appendChild(canvasAnnouncedEl);
+        canvasAnnouncedEl = span({'data-canvas-announced': '', role: 'status',
+            style: 'position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;'});
+        canvas.parentElement.appendChild(canvasAnnouncedEl);
     }
     canvasAnnouncedEl.textContent = `Display size ${width} by ${height}.`;
 }
+const editControl = gid('edit-control');
 const statusEl = gid('status');
 const menuBar = gid('menu-bar');
 const dialogOverlay = gid('dialog-overlay');
@@ -557,18 +562,21 @@ let dialogReturnFocus = null;
 // and replays in order once it lands; a chunk that fails to load says so
 // in the status line and drops the queue instead of leaving the guest's
 // modal request silently unanswered on screen.
-const DIALOG_TYPES = new Set(['show_color_dialog', 'open_file_dialog', 'open_font_dialog',
-    'show_print_dialog', 'show_page_setup_dialog', 'open_find_dialog']);
+// The builders are named inside closures because the chunk defines them later.
+const DIALOG_BUILDERS = new Map(Object.entries({
+    show_color_dialog: (msg) => showColorDialog(msg),
+    open_file_dialog: (msg) => openFileDialog(msg),
+    open_font_dialog: (msg) => openFontDialog(msg),
+    show_print_dialog: (msg) => showPrintDialog(msg),
+    show_page_setup_dialog: (msg) => showPageSetupDialog(msg),
+    open_find_dialog: (msg) => openFindDialog(msg),
+}));
 let dialogChunkState = 'idle'; // idle | loading | failed
 let dialogQueue = [];
 function queueDialogMessage(msg) {
     if (window.__zineDialogsReady) { dispatchDialogMessage(msg); return; }
+    if (dialogChunkState === 'failed') { dialogChunkFailed(); return; }
     dialogQueue.push(msg);
-    if (dialogChunkState === 'failed') {
-        dialogQueue = [];
-        setStatus('Failed to load the dialog interface. Reload the page to try again.', true);
-        return;
-    }
     if (dialogChunkState === 'loading') return;
     dialogChunkState = 'loading';
     // The dialog stylesheet travels with the chunk: its rules used to
@@ -579,13 +587,7 @@ function queueDialogMessage(msg) {
     // the rest of that round trip to land, so the first dialog paints
     // styled. A stylesheet failure never blocks the builders: they
     // still open, and a retry reloads nothing (the link stays put).
-    if (!document.getElementById('asset-dialogs-css')) {
-        const css = document.createElement('link');
-        css.id = 'asset-dialogs-css';
-        css.rel = 'stylesheet';
-        css.href = '/dialogs.css';
-        document.head.appendChild(css);
-    }
+    deferredStylesheet('asset-dialogs-css', '/dialogs.css');
     const load = (src, isFallback) => {
         const el = document.createElement('script');
         el.id = 'asset-dialogs';
@@ -595,9 +597,7 @@ function queueDialogMessage(msg) {
             // app.js by its source path, where the digested production
             // URL does not exist; only a second failure is fatal.
             if (!isFallback) { el.remove(); load(dialogSiblingUrl(), true); return; }
-            dialogChunkState = 'failed';
-            dialogQueue = [];
-            setStatus('Failed to load the dialog interface. Reload the page to try again.', true);
+            dialogChunkFailed();
         });
         el.src = src;
         document.body.appendChild(el);
@@ -610,6 +610,11 @@ function queueDialogMessage(msg) {
     };
     load('/dialogs.js', false);
 }
+function dialogChunkFailed() {
+    dialogChunkState = 'failed';
+    dialogQueue = [];
+    setStatus('Failed to load the dialog interface. Reload the page to try again.', true);
+}
 function dialogSiblingUrl() {
     // Spelled as a concatenation on purpose: the build rewrites a literal
     // dialogs.js reference in this file to the digested production URL,
@@ -617,26 +622,10 @@ function dialogSiblingUrl() {
     const name = 'dial' + 'ogs.js';
     const appEl = document.getElementById('asset-app');
     const base = (appEl && appEl.src) || appScriptSrc;
-    if (base) return new URL(name, base).href;
-    return name;
+    return base ? new URL(name, base).href : name;
 }
 function dispatchDialogMessage(msg) {
-    const builders = {
-        show_color_dialog: () => showColorDialog(msg),
-        open_file_dialog: () => openFileDialog(msg),
-        open_font_dialog: () => openFontDialog(msg),
-        show_print_dialog: () => showPrintDialog(msg),
-        show_page_setup_dialog: () => {
-            showPageSetupDialog(msg);
-            // Seed Landscape from the guest orientation: the builder opens
-            // it unchecked, so a landscape setup reaching OK un-touched
-            // would flip back to portrait with nothing on screen saying so.
-            if (msg.orientation) { const chk = gid('ps-landscape'); if (chk) chk.checked = true; }
-        },
-        open_find_dialog: () => openFindDialog(msg),
-    };
-    const build = builders[msg.type];
-    if (build) build();
+    DIALOG_BUILDERS.get(msg.type)(msg);
 }
 function setDialogWidth(px) {
     dialogPreferredWidth = px;
@@ -664,25 +653,18 @@ function showDialog(title, content, host = false, describedById = null) {
     // The empty alert slot for reportDisconnected: created and left hidden
     // before focus moves in, so filling it later is a live-region change
     // that announces without moving focus off the control that failed.
-    const hostAlert = van.tags.div({id: 'dialog-host-alert', class: 'dlg-error',
+    const hostAlert = div({id: 'dialog-host-alert', class: 'dlg-error',
         'data-host-alert': '', role: 'alert', style: 'display:none;'});
     setGuestText(gid('dialog-title'), title);
     // A dialog with no description of its own (every host dialog except a
     // message box) describes itself by the alert slot, so a failed send is
     // part of what a reader hears about the dialog, not a stray line.
-    if (describedById) dialogOverlay.setAttribute('aria-describedby', describedById);
-    else dialogOverlay.setAttribute('aria-describedby', 'dialog-host-alert');
+    dialogOverlay.setAttribute('aria-describedby', describedById || 'dialog-host-alert');
     gid('dialog-titlebar').classList.toggle('host', !!host);
     dialogOverlay.classList.toggle('host', !!host);
 
     // A string becomes a text node, never innerHTML: guest text must not parse as markup.
-    dialogContent.innerHTML = '';
-    if (typeof content === 'string') {
-        dialogContent.appendChild(document.createTextNode(content));
-    } else {
-        dialogContent.appendChild(content);
-    }
-    dialogContent.appendChild(hostAlert);
+    dialogContent.replaceChildren(content, hostAlert);
     indexControls(dialogContent);
     dialogOverlay.style.display = 'flex';
     dialogOverlay.style.transform = 'translate(-50%, -50%)';
@@ -864,6 +846,7 @@ gid('taskbar-app-btn').addEventListener('click', () => {
 const startButton = gid('start-button');
 const startMenu = gid('start-menu');
 const LAUNCHABLE_EXTENSIONS = ['exe', 'com', 'bat', 'cmd'];
+const NO_PROGRAMS_TEXT = 'No programs on the Desktop. Add .exe, .com, .bat or .cmd files to drive_c/Desktop/ on the host, then reload.';
 let desktopItems = [];
 // The listing arrives once after connecting, and not at all when the guest has
 // no Desktop directory, so the wait for it is bounded rather than open ended.
@@ -909,7 +892,7 @@ function renderStartMenu() {
         // re-reads it. The wrap keeps the note inside a phone-width menu.
         van.add(startMenu, div({class: 'popup-item disabled', role: 'menuitem', 'aria-disabled': 'true',
             style: 'white-space:normal; max-width:230px;'},
-            'No programs on the Desktop. Add .exe, .com, .bat or .cmd files to drive_c/Desktop/ on the host, then reload.'));
+            NO_PROGRAMS_TEXT));
     } else {
         programs.forEach(p => {
             van.add(startMenu, div({class: 'popup-item', role: 'menuitem', tabindex: '-1', dir: 'auto', onclick: () => {
@@ -1695,17 +1678,26 @@ function indexControls(root) {
     }
     if (root) rememberControl(root);
 }
+/** Apply `update` to a guest control, in message order with the queued builds;
+ * an id no control carries is ignored. */
+function updateControl(id, update) {
+    queueControlsBuild(() => {
+        const el = controlById(id);
+        if (el) update(el);
+    });
+}
+// Send the edit control's text to the guest once typing pauses.
+let textSyncTimer = null;
+editControl.addEventListener('input', () => {
+    clearTimeout(textSyncTimer);
+    textSyncTimer = setTimeout(() => sendMessage({ type: 'text_sync', text: editControl.value }), 150);
+});
 function getOrCreateControlsContainer() {
     canvas.style.display = 'none';
     let c = gid('controls-container');
     if (!c) {
-        c = document.createElement('div');
-        c.id = 'controls-container';
-        c.style.position = 'relative';
-        c.style.width = '100%';
-        c.style.height = '100%';
-        c.style.backgroundColor = 'var(--sys-face)';
-        c.style.overflow = 'hidden';
+        c = div({id: 'controls-container',
+            style: 'position:relative; width:100%; height:100%; background-color:var(--sys-face); overflow:hidden;'});
         canvas.parentElement.appendChild(c);
     }
     return c;
@@ -1728,7 +1720,6 @@ function connect() {
         const reconnected = everConnected && reconnectAttempts > 0;
         everConnected = true;
         reconnectAttempts = 0;
-        if (reconnectTimer !== null) { clearTimeout(reconnectTimer); reconnectTimer = null; }
         if (reconnected) setStatus('Reconnected.', false, 3000);
         else clearStatus();
         closeDialog(true);
@@ -1738,45 +1729,26 @@ function connect() {
         desktopItems = [];
         desktopItemsLoaded = false;
         desktopItemsWaitStart = performance.now();
-        dialogOverlay.style.display = 'none';
         // Reset window title. Both the title bar and the taskbar button
         // fall back to the same word instead of sitting blank until the
         // guest's first title arrives, the way the FLTK window keeps its
         // "Zine" label until set_title replaces it.
-        document.title = 'Zine';
-        const titleEl = gid('window-title');
-        if (titleEl) titleEl.textContent = 'Zine';
-        const taskbarTitleEl = gid('taskbar-title');
-        if (taskbarTitleEl) taskbarTitleEl.textContent = 'Zine';
+        setWindowTitle('Zine');
         // Reset edit control
-        if (hasEditControl.val) {
-            hasEditControl.val = false;
-        }
-        const editCtrl = gid('edit-control');
-        if (editCtrl) {
-            editCtrl.value = '';
-            editCtrl.style.fontFamily = '';
-            editCtrl.style.fontSize = '';
-            editCtrl.style.fontWeight = '';
-            editCtrl.style.fontStyle = '';
-            editCtrl.style.display = 'none';
-        }
+        hasEditControl.val = false;
+        editControl.value = '';
+        for (const prop of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle']) editControl.style[prop] = '';
+        editControl.style.display = 'none';
         // Clear in-place controls container
         const controlsContainer = gid('controls-container');
         if (controlsContainer) controlsContainer.remove();
-        const dialogContent = gid('dialog-content');
-        if (dialogContent) dialogContent.innerHTML = '';
+        gid('dialog-content').innerHTML = '';
         // Reset canvas inset sizing
-        const inset = document.querySelector('.canvas-inset');
-        if (inset) {
-            inset.style.width = '';
-            inset.style.height = '';
-        }
+        canvas.parentElement.style.width = '';
+        canvas.parentElement.style.height = '';
         // Reset icon
-        ['titlebar-icon', 'taskbar-icon'].forEach(id => {
-            const iconEl = gid(id);
-            if (iconEl) iconEl.style.display = 'none';
-        });
+        gid('titlebar-icon').style.display = 'none';
+        gid('taskbar-icon').style.display = 'none';
         const area = isMaximized && gameArea();
         if (area) sendWmSize(area.width, area.height, 2);
     };
@@ -1899,11 +1871,7 @@ function connect() {
                         });
                         indexControls(ctrlContainer);
                         setSize(canvas.parentElement, dlgW, dlgH);
-                        if (msg.title && msg.title.length > 0) {
-                            document.title = msg.title;
-                            setGuestText(gid('window-title'), msg.title);
-                            setGuestText(gid('taskbar-title'), msg.title);
-                        }
+                        if (msg.title) setWindowTitle(msg.title);
                     });
                 } else if (msg.type === "add_control") {
                     queueControlsBuild(() => {
@@ -1919,9 +1887,7 @@ function connect() {
                         rememberControl(added);
                     });
                 } else if (msg.type === "update_control_text") {
-                  queueControlsBuild(() => {
-                    const el = controlById(msg.id);
-                    if (el) {
+                    updateControl(msg.id, (el) => {
                         // Strip Win32 '&' accelerator prefix for display
                         const displayText = stripAccel(msg.text);
                         // Status bar: text goes into its pane, not the container.
@@ -1959,42 +1925,30 @@ function connect() {
                             // same guard setGuestText applies to titles.
                             el.textContent = displayText;
                         }
-                    }
-                  });
-                } else if (DIALOG_TYPES.has(msg.type)) {
+                    });
+                } else if (DIALOG_BUILDERS.has(msg.type)) {
                     queueDialogMessage(msg);
                 } else if (msg.type === "set_control_color") {
-                  queueControlsBuild(() => {
                     // Background color from the parent's WM_CTLCOLOR handler.
-                    const el = controlById(msg.id);
-                    if (el) {
+                    updateControl(msg.id, (el) => {
                         const c = msg.color >>> 0;
                         const r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
                         el.style.backgroundColor = 'rgb(' + r + ',' + g + ',' + b + ')';
-                    }
-                  });
+                    });
                 } else if (msg.type === "set_listbox_items") {
-                  queueControlsBuild(() => {
-                    const el = controlById(msg.id);
-                    if (el) fillControl(el, msg.id, (msg.items || '').split('\n'));
-                  });
+                    updateControl(msg.id, (el) => fillControl(el, msg.id, (msg.items || '').split('\n')));
                 } else if (msg.type === "set_control_checked") {
-                  queueControlsBuild(() => {
                     // Checkbox/radio checked state pushed from the backend.
-                    const el = controlById(msg.id);
-                    if (el && (el.type === 'checkbox' || el.type === 'radio')) {
-                        el.checked = !!msg.checked;
-                    }
-                  });
+                    updateControl(msg.id, (el) => {
+                        if (el.type === 'checkbox' || el.type === 'radio') el.checked = !!msg.checked;
+                    });
                 } else if (msg.type === "update_control_value" || msg.type === "update_control_range") {
                     // Progress-bar state: value (position) + range (min/max) per
                     // control id; fill width = (value - min) / (max - min).
                     const st = (controlRanges[msg.id] = controlRanges[msg.id] || {value: 0, min: 0, max: 100});
                     if (msg.type === "update_control_value") st.value = msg.value;
-                    if (msg.type === "update_control_range") { st.min = msg.min; st.max = msg.max; }
-                    queueControlsBuild(() => {
-                    const el = controlById(msg.id);
-                    if (el) {
+                    else { st.min = msg.min; st.max = msg.max; }
+                    updateControl(msg.id, (el) => {
                         const fill = el.querySelector('.win2k-progress-fill');
                         if (fill) {
                             // Degenerate (max <= min) guest range: span is 0 or
@@ -2033,7 +1987,6 @@ function connect() {
                             spinEl.setAttribute('aria-valuemax', String(st.max));
                             setSpinValue(spinEl, st.value);
                         }
-                    }
                     });
                 } else if (msg.type === "directory_listing") {
                     // Server response to browse_directory — update the file dialog
@@ -2043,81 +1996,44 @@ function connect() {
                 } else if (msg.type === "close_dialog" || msg.type === "close_find_dialog") {
                     hideDialog();
                 } else if (msg.type === "set_edit_font") {
-                    // Apply font to a child control by hwnd, fallback to #edit-control
-                    let el = Array.from(document.querySelectorAll('[data-hwnd]')).find(e => e.dataset.hwnd == msg.hwnd);
-                    if (!el) el = gid('edit-control');
-                    if (el) {
-                        el.style.fontFamily = "'" + msg.face + "', monospace";
-                        el.style.fontSize = msg.size + 'pt';
-                        el.style.fontWeight = msg.bold ? 'bold' : 'normal';
-                        el.style.fontStyle = msg.italic ? 'italic' : 'normal';
-                    }
+                    editControl.style.fontFamily = "'" + msg.face + "', monospace";
+                    editControl.style.fontSize = msg.size + 'pt';
+                    editControl.style.fontWeight = msg.bold ? 'bold' : 'normal';
+                    editControl.style.fontStyle = msg.italic ? 'italic' : 'normal';
                 } else if (msg.type === "edit_setsel") {
                     // EM_SETSEL: set textarea selection
-                    const el = gid('edit-control');
-                    if (el) {
-                        const start = msg.start < 0 ? 0 : msg.start;
-                        const end = msg.end < 0 ? el.value.length : Math.min(msg.end, el.value.length);
-                        el.setSelectionRange(start, end);
-                        el.focus();
-                    }
+                    const length = editControl.value.length;
+                    editControl.setSelectionRange(Math.max(msg.start, 0), msg.end < 0 ? length : Math.min(msg.end, length));
+                    editControl.focus();
                 } else if (msg.type === "edit_replacesel") {
                     // EM_REPLACESEL: replace selected text
-                    const el = gid('edit-control');
-                    if (el) {
-                        const start = el.selectionStart;
-                        const end = el.selectionEnd;
-                        const before = el.value.substring(0, start);
-                        const after = el.value.substring(end);
-                        const newText = msg.text || '';
-                        el.value = before + newText + after;
-                        el.setSelectionRange(start + newText.length, start + newText.length);
-                    }
+                    const { value, selectionStart, selectionEnd } = editControl;
+                    const newText = msg.text || '';
+                    editControl.value = value.substring(0, selectionStart) + newText + value.substring(selectionEnd);
+                    editControl.setSelectionRange(selectionStart + newText.length, selectionStart + newText.length);
                 } else if (msg.type === "edit_undo") {
-                    const el = gid('edit-control');
-                    if (el) {
-                        el.focus();
-                        document.execCommand('undo');
-                    }
+                    editControl.focus();
+                    document.execCommand('undo');
                 } else if (msg.type === "edit_scrollcaret") {
-                    const el = gid('edit-control');
-                    if (el) {
-                        // Scroll textarea to make caret visible
-                        const pos = el.selectionEnd;
-                        el.blur();
-                        el.focus();
-                        el.setSelectionRange(pos, pos);
-                    }
+                    // Scroll textarea to make caret visible
+                    const pos = editControl.selectionEnd;
+                    editControl.blur();
+                    editControl.focus();
+                    editControl.setSelectionRange(pos, pos);
                 } else if (msg.type === "enable_menu_item") {
                     setMenuItemState(msg.id, 'disabled', !msg.enabled, 0x0001, 0x0003);
                 } else if (msg.type === "set_statusbar_parts") {
-                    // Create status bar panes
                     const sb = document.querySelector('.win2k-statusbar');
                     if (sb) {
-                        // Remove existing panes except grip
-                        const grip = sb.querySelector('.win2k-statusbar-grip');
-                        sb.innerHTML = '';
-                        for (let i = 0; i < msg.count; i++) {
-                            const pane = document.createElement('div');
-                            pane.className = 'win2k-statusbar-pane';
-                            pane.dataset.paneIdx = i;
-                            if (i < msg.count - 1) pane.style.flex = 'none';
-                            sb.appendChild(pane);
-                        }
-                        if (grip) sb.appendChild(grip);
+                        sb.replaceChildren(...Array.from({ length: msg.count }, (_, i) =>
+                            div({class: 'win2k-statusbar-pane', 'data-pane-idx': i, ...(i < msg.count - 1 && {style: 'flex:none;'})})));
                     }
                 } else if (msg.type === "set_statusbar_text") {
-                    // Update status bar pane text
+                    // Fallback: with no pane of that number, the first pane or the bar itself.
                     const sb = document.querySelector('.win2k-statusbar');
                     if (sb) {
-                        const pane = Array.from(sb.querySelectorAll('[data-pane-idx]')).find(e => e.dataset.paneIdx == msg.part);
-                        if (pane) {
-                            setGuestText(pane, msg.text);
-                        } else {
-                            // Fallback: if no panes exist, set entire statusbar text
-                            const firstPane = sb.querySelector('.win2k-statusbar-pane') || sb;
-                            setGuestText(firstPane, msg.text);
-                        }
+                        const pane = sb.querySelector(`[data-pane-idx="${msg.part}"]`);
+                        setGuestText(pane || sb.querySelector('.win2k-statusbar-pane') || sb, msg.text);
                     }
                 } else if (msg.type === "set_clipboard") {
                     // Backend → browser clipboard
@@ -2134,15 +2050,12 @@ function connect() {
                     }
                 } else if (msg.type === "set_edit_text") {
                     // Set textarea content from backend
-                    const el = gid('edit-control');
-                    if (el && msg.text !== undefined) {
-                        // Keep the guest spelling verbatim: EM_SETSEL/
-                        // EM_REPLACESEL offsets arrive as UTF-16 indices
-                        // into this exact text (renderer.zig), so an NFC
-                        // rewrite here would shift every later selection
-                        // by one unit per composed character.
-                        el.value = msg.text;
-                    }
+                    // Keep the guest spelling verbatim: EM_SETSEL/
+                    // EM_REPLACESEL offsets arrive as UTF-16 indices
+                    // into this exact text (renderer.zig), so an NFC
+                    // rewrite here would shift every later selection
+                    // by one unit per composed character.
+                    if (msg.text !== undefined) editControl.value = msg.text;
                 } else if (msg.type === "show_context_menu") {
                     // Render a context menu popup at (x, y) with items array.
                     // A keyboard/screen-reader user reaches this menu without
@@ -2189,9 +2102,7 @@ function connect() {
                     const first = menuDiv.querySelector('.popup-item:not(.disabled)');
                     if (first) first.focus();
                 } else if (msg.type === "set_title") {
-                    document.title = msg.title;
-                    setGuestText(gid('window-title'), msg.title);
-                    setGuestText(gid('taskbar-title'), msg.title);
+                    setWindowTitle(msg.title);
                     // The canvas is where keyboard and screen-reader focus
                     // lands (WCAG 4.1.2): its static name never said which
                     // guest window it holds, so the title joins the name --
@@ -2213,35 +2124,17 @@ function connect() {
                     applyVolume();
                 } else if (msg.type === "show_edit_control") {
                     hasEditControl.val = true;
-                    const editEl = gid('edit-control');
-                    const inset = editEl.parentElement;
-                    editEl.style.display = 'block';
+                    const inset = editControl.parentElement;
+                    editControl.style.display = 'block';
                     canvas.style.display = 'none';
-                    if (!inset.style.width || inset.style.width === '') {
+                    if (!inset.style.width) {
                         inset.style.width = '100%';
                         inset.style.height = '100%';
                     }
-                    editEl.focus();
-                    // Sync textarea content to backend on input (debounced)
-                    // Remove previous listener to prevent duplicates
-                    if (editEl._textSyncHandler) {
-                        editEl.removeEventListener('input', editEl._textSyncHandler);
-                    }
-                    let textSyncTimer = null;
-                    editEl._textSyncHandler = () => {
-                        if (textSyncTimer) clearTimeout(textSyncTimer);
-                        textSyncTimer = setTimeout(() => {
-                            sendMessage({ type: 'text_sync', text: editEl.value });
-                        }, 150);
-                    };
-                    editEl.addEventListener('input', editEl._textSyncHandler);
+                    editControl.focus();
                 } else if (msg.type === "resize_edit_control") {
-                    const editEl = gid('edit-control');
-                    if (editEl) {
-                        setSize(editEl, msg.width, msg.height);
-                        editEl.style.left = msg.x + 'px';
-                        editEl.style.top = msg.y + 'px';
-                    }
+                    setSize(editControl, msg.width, msg.height);
+                    moveTo(editControl, msg.x, msg.y);
                 } else if (msg.type === "set_icon") {
                     const iconUrl = "data:image/x-icon;base64," + msg.base64;
                     appIconUrl.val = iconUrl;
@@ -2285,42 +2178,31 @@ function connect() {
                         return fileIconSrc;
                     };
                     let selectedIcon = null;
-                    if ((msg.items || []).length === 0) {
+                    const selectIcon = (iconEl) => {
+                        if (selectedIcon) { selectedIcon.classList.remove('selected'); selectedIcon.setAttribute('aria-selected', 'false'); }
+                        if (iconEl) { iconEl.classList.add('selected'); iconEl.setAttribute('aria-selected', 'true'); }
+                        selectedIcon = iconEl;
+                    };
+                    if (desktopItems.length === 0) {
                         // An empty Desktop is a dead end with no next action
                         // unless the user thinks to open Start: say where
                         // programs come from here too, in the same words the
                         // Start menu uses when it has none to list.
-                        const hintEl = document.createElement('div');
-                        hintEl.className = 'desktop-empty-hint';
-                        hintEl.textContent = 'No programs on the Desktop. Add .exe, .com, .bat or .cmd files to drive_c/Desktop/ on the host, then reload.';
-                        newDesktop.appendChild(hintEl);
+                        newDesktop.appendChild(div({class: 'desktop-empty-hint'}, NO_PROGRAMS_TEXT));
                     }
-                    (msg.items || []).forEach(item => {
-                        const iconEl = document.createElement('div');
-                        iconEl.className = 'win2k-desktop-icon';
+                    desktopItems.forEach(item => {
+                        const lbl = div({class: 'win2k-desktop-icon-label'});
+                        setGuestText(lbl, item.name);
                         // Enter launches, so double-click is not the only route.
-                        iconEl.tabIndex = 0;
-                        iconEl.setAttribute('role', 'button');
-                        iconEl.setAttribute('aria-label', item.name);
                         // Selection is not a toggle press: the first click
                         // selects and the second launches, so aria-pressed
                         // (which promises the next press turns it off)
                         // misnamed the two-step. aria-selected is the
                         // state a reader is offered for a chosen icon
                         // (WCAG 4.1.2).
-                        iconEl.setAttribute('aria-selected', 'false');
-                        const imgContainer = document.createElement('div');
-                        const img = document.createElement('img');
-                        img.src = iconSrc(item);
-                        img.alt = '';
-                        img.width = 32; img.height = 32;
-                        img.style.imageRendering = 'pixelated';
-                        imgContainer.appendChild(img);
-                        iconEl.appendChild(imgContainer);
-                        const lbl = document.createElement('div');
-                        lbl.className = 'win2k-desktop-icon-label';
-                        setGuestText(lbl, item.name);
-                        iconEl.appendChild(lbl);
+                        const iconEl = div({class: 'win2k-desktop-icon', tabindex: '0', role: 'button', 'aria-label': item.name, 'aria-selected': 'false',
+                            title: 'Double-click to open ' + item.name + ' (or click again once selected)'},
+                            div(img({src: iconSrc(item), alt: '', width: 32, height: 32, style: 'image-rendering:pixelated;'})), lbl);
                         // Click selects; second click on it opens it.
                         iconEl.addEventListener('click', (e) => {
                             e.stopPropagation();
@@ -2329,10 +2211,7 @@ function connect() {
                                 launchDesktopItem(item.name);
                                 return;
                             }
-                            if (selectedIcon) { selectedIcon.classList.remove('selected'); selectedIcon.setAttribute('aria-selected', 'false'); }
-                            iconEl.classList.add('selected');
-                            iconEl.setAttribute('aria-selected', 'true');
-                            selectedIcon = iconEl;
+                            selectIcon(iconEl);
                         });
                         // Enter launches; Space selects first, then launches
                         // on the already-selected icon, matching the click
@@ -2348,7 +2227,6 @@ function connect() {
                             }
                             launchDesktopItem(item.name);
                         });
-                        iconEl.title = 'Double-click to open ' + item.name + ' (or click again once selected)';
                         // A double-click already launched on its second
                         // click; this covers a selected icon's second
                         // double-click without sending the launch twice.
@@ -2358,9 +2236,7 @@ function connect() {
                         newDesktop.appendChild(iconEl);
                     });
                     // Click empty area to deselect
-                    newDesktop.addEventListener('click', () => {
-                        if (selectedIcon) { selectedIcon.classList.remove('selected'); selectedIcon.setAttribute('aria-selected', 'false'); selectedIcon = null; }
-                    });
+                    newDesktop.addEventListener('click', () => selectIcon(null));
                 }
             } catch (e) {
                 console.error("Failed to parse JSON", e);
@@ -2394,7 +2270,7 @@ function isUiInputTarget(t) {
 }
 window.addEventListener('keydown', (e) => {
     if (isUiInputTarget(e.target)) return;
-    if (hasEditControl.val && document.activeElement === gid('edit-control')) {
+    if (hasEditControl.val && document.activeElement === editControl) {
         if (e.ctrlKey && !e.altKey) sendMessage({ type: 'keydown', key: e.code });
         return;
     }
@@ -2404,7 +2280,7 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('keyup', (e) => {
     if (isUiInputTarget(e.target)) return;
-    if (hasEditControl.val && document.activeElement === gid('edit-control')) return;
+    if (hasEditControl.val && document.activeElement === editControl) return;
     if (e.altKey || e.code.startsWith('F') && !e.ctrlKey) e.preventDefault();
     sendMessage({ type: 'keyup', key: e.code });
 });
