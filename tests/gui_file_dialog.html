@@ -522,8 +522,7 @@
             receive({type: 'set_resolution', width: currentRenderWidth + 1, height: currentRenderHeight});
             assert(framePending === null, 'A resolution change must drop the frame sized for the old one');
             queued[0]();
-            assert(frameImage === null || frameImage.width !== currentRenderWidth,
-                'The dropped frame must not be painted at the new size');
+            assert(ctx.getImageData(0, 0, 1, 1).data[0] === 0, 'The dropped frame must not be painted at the new size');
             // The paint must reach the canvas, with guest BGRA drawn as RGBA.
             queued.length = 0;
             receive({type: 'set_resolution', width: 1, height: 1});

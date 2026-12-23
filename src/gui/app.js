@@ -190,69 +190,52 @@ function clearStatus() {
 let ws;
 let currentRenderWidth = 1;
 let currentRenderHeight = 1;
-// One frame buffer, reused across messages and rebuilt when the guest
-// changes the resolution.
-let frameImage = null;
-// The host pushes a frame per emulated frame, faster than the display paints,
-// so only the newest is blitted, once per animation frame. The view aliases
-// the socket buffer, which the next message reuses, so the frame is copied
-// out of it and one already waiting is overwritten in place.
+/** Wrap `fn` so any number of calls before the next display frame run it once. */
+function perFrame(fn) {
+    let queued = false;
+    return () => {
+        if (queued) return;
+        queued = true;
+        requestAnimationFrame(() => { queued = false; fn(); });
+    };
+}
+// The host pushes a frame per emulated frame, faster than the display paints
+// (and a hidden tab paints none), so only the newest is kept. Each message
+// owns its buffer, so a frame is wrapped, not copied: one that is replaced
+// before the paint costs no pixel work at all.
 let framePending = null;
-let framePaintQueued = false;
 // Host byte order, probed once: the word-wise BGRA->RGBA swap below
 // reads byte 0 as the low lane, which holds only on little-endian.
 const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
-function queueFrame(bytes) {
-    // Copy into the reusable ImageData, not a fresh slice: the old path
-    // copied every frame twice (socket buffer -> slice, slice -> ImageData)
-    // and allocated a full-resolution buffer per frame. Writing straight
-    // into frameImage.data is one copy, and the stale-frame check below
-    // still drops a frame queued for the old resolution (the ImageData is
-    // rebuilt on resolution change and its length no longer matches).
-    if (!frameImage || frameImage.width !== currentRenderWidth || frameImage.height !== currentRenderHeight) {
-        frameImage = new ImageData(currentRenderWidth, currentRenderHeight);
-    }
-    if (bytes.length !== frameImage.data.length) return;
-    frameImage.data.set(bytes);
-    framePending = frameImage;
-    if (framePaintQueued) return;
-    framePaintQueued = true;
-    requestAnimationFrame(() => {
-        framePaintQueued = false;
-        const pending = framePending;
-        framePending = null;
-        if (!pending || pending.data.length !== currentRenderWidth * currentRenderHeight * 4) return;
-        // Host framebuffer is BGRA; ImageData is RGBA. Swap R/B in place
-        // on the one frame being painted, so guest red draws red
-        // (matching the FLTK path swap). A frame that replaces a queued
-        // one before the paint never pays the swap: the host pushes per
-        // emulated frame, faster than the display, so swapping at copy
-        // time in onmessage burned a full-resolution pass on frames
-        // nobody saw and blocked input handling behind it. Word-wise
-        // on little-endian hosts (every supported browser target:
-        // x86/x86_64/arm64/wasm are LE) -- one 32-bit load/store per
-        // pixel, alpha preserved -- with the byte loop as the
-        // big-endian fallback, where the word lanes run the other way.
-        // Safe to redo in place because the next frame overwrites every
-        // pixel via data.set above before it is swapped: a second swap
-        // of the same bytes would restore BGRA, but no path paints a
-        // frame twice without a fresh copy in between.
-        if (littleEndian) {
-            const words = new Uint32Array(pending.data.buffer, pending.data.byteOffset, pending.data.length >> 2);
-            for (let i = 0; i < words.length; i++) {
-                const v = words[i];
-                words[i] = ((v >> 16) & 0xff) | ((v & 0xff) << 16) | (v & 0xff00ff00);
-            }
-        } else {
-            const data = pending.data;
-            for (let i = 0; i < data.length; i += 4) {
-                const tmp = data[i];
-                data[i] = data[i + 2];
-                data[i + 2] = tmp;
-            }
+const paintFrame = perFrame(() => {
+    const pending = framePending;
+    framePending = null;
+    if (!pending) return;
+    // Host framebuffer is BGRA; ImageData is RGBA. Swap R/B in place on the
+    // one frame being painted, so guest red draws red (matching the FLTK
+    // path swap). Word-wise on little-endian hosts (every supported browser
+    // target: x86/x86_64/arm64/wasm are LE) -- one 32-bit load/store per
+    // pixel, alpha preserved -- with the byte loop as the big-endian
+    // fallback, where the word lanes run the other way.
+    const data = pending.data;
+    if (littleEndian) {
+        const words = new Uint32Array(data.buffer);
+        for (let i = 0; i < words.length; i++) {
+            const v = words[i];
+            words[i] = ((v >> 16) & 0xff) | ((v & 0xff) << 16) | (v & 0xff00ff00);
         }
-        ctx.putImageData(pending, 0, 0);
-    });
+    } else {
+        for (let i = 0; i < data.length; i += 4) {
+            const tmp = data[i];
+            data[i] = data[i + 2];
+            data[i + 2] = tmp;
+        }
+    }
+    ctx.putImageData(pending, 0, 0);
+});
+function queueFrame(buffer) {
+    framePending = new ImageData(new Uint8ClampedArray(buffer), currentRenderWidth, currentRenderHeight);
+    paintFrame();
 }
 const appIconUrl = van.state("");
 // Stock icons, named once: the file dialog and desktop draw the same folder and file.
@@ -1829,7 +1812,7 @@ function connect() {
             } else {
                 const frameLen = currentRenderWidth * currentRenderHeight * 4;
                 if (view.length !== frameLen) return;
-                queueFrame(view);
+                queueFrame(event.data);
             }
         } else {
             try {
@@ -1849,7 +1832,6 @@ function connect() {
                     currentRenderHeight = msg.height;
                     // The queued frame belongs to the old resolution.
                     framePending = null;
-                    frameImage = null;
                     canvas.width = currentRenderWidth;
                     canvas.height = currentRenderHeight;
                     if (sizeChanged) announceCanvasSize(msg.width, msg.height);
