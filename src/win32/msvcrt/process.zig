@@ -1144,7 +1144,7 @@ pub fn initterm(pfbegin: [*]const ?*const fn () callconv(.c) void, pfend: [*]con
         const begin_addr = @intFromPtr(pfbegin);
         const end_addr = @intFromPtr(pfend);
         if (trace.enable_tracing) trace.print("MSVCRT: _initterm({x}, {x}) [WASM collect]\n", .{ begin_addr, end_addr });
-        queueInitCallbacks(begin_addr, end_addr, true);
+        queueInitCallbacks(begin_addr, end_addr);
         return;
     }
     if (comptime platform.is_x86_64) {
@@ -1172,26 +1172,57 @@ fn callCompatInits(begin: usize, end: usize, stop_on_error: bool) i32 {
 }
 
 /// Enqueues every non-null 4-byte guest function pointer in `begin..end`.
-fn queueInitCallbacks(begin: usize, end: usize, comptime trace_each: bool) void {
+fn queueInitCallbacks(begin: usize, end: usize) void {
     var current = begin;
     while (current < end) : (current += 4) {
         const func_ptr = @as(*const u32, @ptrFromInt(current)).*;
         if (func_ptr == 0) continue;
-        if (trace_each and trace.enable_tracing) trace.print("  -> enqueuing init func at guest {x}\n", .{func_ptr});
+        if (trace.enable_tracing) trace.print("  -> enqueuing init func at guest {x}\n", .{func_ptr});
         @import("../../x86/thunks.zig").queueInittermCallback(func_ptr);
     }
+}
+
+/// Bytes `emitCheckedInit` writes per callback.
+const checked_init_size = 10;
+
+/// `_initterm_e` returns before the interpreter can run any callback, so its
+/// result has to come from guest code: queues one routine that calls each
+/// non-null address in `funcs`, returning the first nonzero EAX. The `_initterm`
+/// trampoline leaves that EAX for the caller. Nonzero without guest memory.
+fn queueCheckedInits(funcs: []const u32) i32 {
+    const count = funcs.len - std.mem.countScalar(u32, funcs, 0);
+    if (count == 0) return 0;
+    const gmem = x86_memory.guest_memory orelse return -1;
+    const size: u32 = @intCast(count * checked_init_size + 1);
+    const base = gmem.guestAlloc(size);
+    if (base == 0) return -1;
+    const code = gmem.base[base - gmem.base_addr ..][0..size];
+    var at: u32 = 0;
+    for (funcs) |func| {
+        if (func == 0) continue;
+        emitCheckedInit(code[at..][0..checked_init_size], base + at, func);
+        at += checked_init_size;
+    }
+    code[at] = 0xC3; // RET, with EAX still zero
+    @import("../../x86/thunks.zig").queueInittermCallback(base);
+    return 0;
+}
+
+/// CALL func; TEST EAX, EAX; JZ past the RET; RET, for guest address `at`.
+fn emitCheckedInit(code: *[checked_init_size]u8, at: u32, func: u32) void {
+    code[0] = 0xE8;
+    std.mem.writeInt(u32, code[1..5], func -% (at + 5), .little);
+    code[5..].* = .{ 0x85, 0xC0, 0x74, 0x01, 0xC3 };
 }
 
 /// _initterm_e — like _initterm but callbacks return int (0 = success)
 /// Implementation status: Partially implemented
 pub fn initterm_e(pfbegin: [*]const ?*const fn () callconv(.c) i32, pfend: [*]const ?*const fn () callconv(.c) i32) callconv(.c) i32 {
     if (comptime !platform.is_native) {
-        // WASM path: collect like initterm
         const begin_addr = @intFromPtr(pfbegin);
         const end_addr = @intFromPtr(pfend);
         if (trace.enable_tracing) trace.print("MSVCRT: _initterm_e({x}, {x}) [WASM collect]\n", .{ begin_addr, end_addr });
-        queueInitCallbacks(begin_addr, end_addr, false);
-        return 0;
+        return queueCheckedInits(@as([*]const u32, @ptrFromInt(begin_addr))[0 .. (end_addr -| begin_addr) / 4]);
     }
     if (comptime platform.is_x86_64) return callCompatInits(@intFromPtr(pfbegin), @intFromPtr(pfend), true);
     var p = pfbegin;
@@ -1445,4 +1476,26 @@ test "both command line exports are filled in guest memory" {
     try std.testing.expectEqualStrings("a.exe \u{e9}\x00", narrow[0..9]);
     const wide = mem[gmem.read32(0x40_0020) - gmem.base_addr ..];
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(std.unicode.utf8ToUtf16LeStringLiteral("a.exe \u{e9}\x00")), wide[0..16]);
+}
+
+test "_initterm_e under the interpreter returns the first nonzero result" {
+    const thunks = @import("../../x86/thunks.zig");
+    var mem: [4096]u8 = @splat(0xF4); // HLT
+    // INC ECX; MOV EAX, imm32; RET
+    mem[0x10..][0..7].* = .{ 0x41, 0xB8, 0, 0, 0, 0, 0xC3 };
+    mem[0x20..][0..7].* = .{ 0x41, 0xB8, 7, 0, 0, 0, 0xC3 };
+    var gmem: x86_memory.GuestMemory = .{ .base = &mem, .heap_start = 1024, .heap_cursor = 1024 };
+    const saved = x86_memory.guest_memory;
+    defer x86_memory.guest_memory = saved;
+    x86_memory.guest_memory = &gmem;
+    for ([_][4]u32{ .{ 0x10, 0, 0x20, 0x10 }, .{ 0, 0x10, 0x10, 0 } }, [_]u32{ 7, 0 }) |funcs, want| {
+        try std.testing.expectEqual(0, queueCheckedInits(&funcs));
+        var cpu: @import("../../x86/cpu.zig").Cpu = .{ .memory = gmem, .eip = 0, .esp = 512, .ecx = 0 };
+        thunks.buildInittermTrampoline(&cpu);
+        gmem = cpu.memory;
+        @import("../../x86/execute.zig").run(&cpu);
+        try std.testing.expectEqual(want, cpu.eax);
+        try std.testing.expectEqual(2, cpu.ecx);
+        try std.testing.expectEqual(1, cpu.eip); // back at the caller's HLT
+    }
 }
