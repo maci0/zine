@@ -820,7 +820,12 @@ pub fn fgets(buf_ptr: usize, max_count: i32, f: ?*anyopaque) callconv(.c) usize 
                 hit_eof = true;
                 break;
             };
-            if (c == '\r') continue; // strip carriage return for now
+            // Text mode reads CR LF as LF; a CR before anything else stays.
+            if (c == '\r') {
+                const next = streamGetByte(bidx, file) catch null;
+                if (next != null) stream_read_bufs[bidx].pos -= 1;
+                if (next == '\n') continue;
+            }
             buf[i] = c;
             i += 1;
             if (c == '\n') break;
@@ -1194,4 +1199,27 @@ test "standard streams resolve through the published _iob copy" {
     try std.testing.expectEqual(@as(i32, -1), getchar());
     // The end-of-file indicator lands in the FILE the guest tests.
     try std.testing.expect(feof(@ptrCast(&copy[0])) != 0);
+}
+
+test "fgets keeps a carriage return no line feed follows" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    const saved_buf = stream_read_bufs[max_files];
+    defer stream_read_bufs[max_files] = saved_buf;
+    stream_read_bufs[max_files].clear();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile(std.testing.io, "cr", .{ .read = true });
+    defer file.close(std.testing.io);
+    try host_io.writeAllToFile(file, "a\r\nb\rc\n\r");
+    _ = std.os.linux.lseek(file.handle, 0, 0);
+    const in_fd = RedirectedFd.init(0, file);
+    defer in_fd.restore();
+
+    const stdin: ?*anyopaque = @ptrFromInt(iobAddr());
+    var line: [16]u8 = undefined;
+    for ([_][]const u8{ "a\n", "b\rc\n", "\r" }) |want| {
+        try std.testing.expectEqual(@intFromPtr(&line), fgets(@intFromPtr(&line), line.len, stdin));
+        try std.testing.expectEqualStrings(want, std.mem.sliceTo(&line, 0));
+    }
+    try std.testing.expectEqual(@as(usize, 0), fgets(@intFromPtr(&line), line.len, stdin));
 }
