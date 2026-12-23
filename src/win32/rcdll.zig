@@ -556,11 +556,11 @@ fn parseStatementId(text: []const u8, i: *usize, comptime keyword: []const u8) ?
 const MF_END: u16 = 0x0080;
 const MF_POPUP: u16 = 0x0010;
 
-/// Parses a MENU body: header(version=0, cbHeader=4), then the items.
+/// Parses a MENU body: MENUITEMTEMPLATEHEADER, whose version and offset from the
+/// header's end to the first item are 0, then the items.
 fn parseMenu(text: []const u8, i: *usize, out: *Out) void {
     enterBlock(text, i);
-    out.int(u16, 0);
-    out.int(u16, 4);
+    out.int(u32, 0);
     parseMenuLevel(text, i, out, 0);
 }
 
@@ -1033,7 +1033,7 @@ test "menus keep item options at every level and nested popups" {
     defer allocator.free(out_buf);
     const data = try compileFirst("1 MENU BEGIN\nMENUITEM SEPARATOR\nPOPUP \"A\"\nBEGIN\nPOPUP \"B\"\nBEGIN\nMENUITEM \"C\", 7, CHECKED, INACTIVE\nEND\nMENUITEM \"D\", 8\nEND\nMENUITEM \"\x80\", 9, HELP\nEND\n", out_buf);
     const words = [_]u16{
-        0, 4, // header
+        0, 0, // header
         0x0800,          0,      0, // separator
         MF_POPUP,        'A',    0,
         MF_POPUP,        'B',    0,

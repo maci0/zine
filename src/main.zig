@@ -699,7 +699,10 @@ pub fn main(init: std.process.Init) !void {
         exitWithEax(&cpu);
     }
 
-    const compiler_pass = main_module.getExport("_InvokeCompilerPass@12");
+    const compiler_pass: ?usize = switch (main_module.lookupExport(.{ .name = "_InvokeCompilerPass@12" })) {
+        .addr => |addr| addr,
+        else => null,
+    };
     if (trace.enable_tracing) {
         for (envp) |entry| {
             const env_str = trace.host_c_span(@intFromPtr(entry));

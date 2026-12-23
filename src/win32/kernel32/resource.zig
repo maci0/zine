@@ -2,6 +2,8 @@ const trace = @import("../../trace.zig");
 const runtime = @import("../../runtime.zig");
 
 const state = @import("state.zig");
+const kernel32_error = @import("error.zig");
+const ResourceKey = @import("../../loader/module.zig").ResourceKey;
 const w32cc = @import("../../calling_convention.zig");
 
 /// Direct-mapped cache of (resource data pointer -> byte size) populated by
@@ -38,56 +40,50 @@ fn lookupResourceSize(ptr: usize) ?u32 {
 }
 
 /// Determines the location of a resource with the specified type and name in the specified module.
-/// Implementation status: Partially implemented (supports integer IDs)
+/// Implementation status: Partially implemented (returns the first language)
 pub fn FindResourceA(hModule: usize, lpName: usize, lpType: usize) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) {
         const name_s = if (lpName > 0xFFFF) trace.c_span(lpName) else "INTRESOURCE";
         const type_s = if (lpType > 0xFFFF) trace.c_span(lpType) else "INTRESOURCE";
         trace.print("KERNEL32: FindResourceA(hMod={x}, name={s}({x}), type={s}({x}))\n", .{ hModule, name_s, lpName, type_s, lpType });
     }
-    return findResourceImpl(hModule, lpName, lpType);
+    return findResourceImpl(u8, hModule, lpName, lpType);
 }
 
 /// Determines the location of a resource with the specified type and name in the specified module (Unicode version).
-/// Implementation status: Partially implemented (supports integer IDs)
+/// Implementation status: Partially implemented (returns the first language)
 pub fn FindResourceW(hModule: usize, lpName: usize, lpType: usize) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) {
         trace.print("KERNEL32: FindResourceW(hMod={x}, name={x}, type={x})\n", .{ hModule, lpName, lpType });
     }
-    return findResourceImpl(hModule, lpName, lpType);
+    return findResourceImpl(u16, hModule, lpName, lpType);
 }
 
-fn findResourceImpl(hModule: usize, lpName: usize, lpType: usize) usize {
-    // Find the module to get its resource data
+/// What `value` names: an id below 64K, else a string, where "#123" is the id
+/// 123 too.
+fn resourceKey(comptime Char: type, value: usize) ResourceKey {
+    if (value <= 0xFFFF) return .{ .id = @intCast(value) };
+    const name = if (Char == u8) trace.c_span(value) else trace.c_span_w(value);
+    if (name.len > 1 and name.len <= 6 and name[0] == '#') {
+        var id: u32 = 0;
+        for (name[1..]) |c| {
+            if (c < '0' or c > '9') break;
+            id = id * 10 + (c - '0');
+        } else return .{ .id = id };
+    }
+    return if (Char == u8) .{ .name = name } else .{ .wide_name = name };
+}
+
+fn findResourceImpl(comptime Char: type, hModule: usize, lpName: usize, lpType: usize) usize {
     const mod_handle = if (hModule == 0) state.main_module_handle else hModule;
     if (state.moduleForInstance(mod_handle)) |m| {
-        // lpType is an integer ID, an ANSI string, or (from FindResourceW) a
-        // wide string. A string type resolves through the named-entry walk;
-        // `getResourceByName` takes ASCII/lowercase bytes, so a wide type is
-        // narrowed to its low bytes below (the W entry point reaches here
-        // with a wide pointer).
-        const type_ptr: ?[]const u8 = if (lpType > 0xFFFF) trace.c_span(lpType) else null;
-        const type_id: u32 = @intCast(lpType & 0xFFFF);
-        const found = if (lpName <= 0xFFFF) blk: {
-            // Integer resource ID
-            const resource_id: u32 = @intCast(lpName);
-            break :blk if (type_ptr) |type_name| m.getResourceByTypeName(resource_id, type_name) else m.getResource(type_id, resource_id);
-        } else blk: {
-            // String resource name — look up by name in the PE resource directory
-            const name_str = trace.c_span(lpName);
-            break :blk if (type_ptr) |type_name| m.getResourceByTypeAndName(type_name, name_str) else m.getResourceByName(type_id, name_str);
-        };
-        if (found) |data| {
-            if (trace.enable_tracing) {
-                if (lpName <= 0xFFFF)
-                    trace.print("KERNEL32: FindResource -> {x} (size={d})\n", .{ @intFromPtr(data.ptr), data.len })
-                else
-                    trace.print("KERNEL32: FindResource('{s}') -> {x} (size={d})\n", .{ trace.c_span(lpName), @intFromPtr(data.ptr), data.len });
-            }
+        if (m.getResourceByKeys(resourceKey(Char, lpType), resourceKey(Char, lpName))) |data| {
+            if (trace.enable_tracing) trace.print("KERNEL32: FindResource -> {x} (size={d})\n", .{ @intFromPtr(data.ptr), data.len });
             return cacheResourceSize(data);
         }
     }
     if (trace.enable_tracing) trace.print("KERNEL32: FindResource -> 0 (not found)\n", .{});
+    kernel32_error.SetLastError(1814); // ERROR_RESOURCE_NAME_NOT_FOUND
     return 0;
 }
 
@@ -156,4 +152,15 @@ pub fn LockResource(hResData: usize) callconv(w32cc.WINAPI) usize {
 pub fn FreeResource(hResData: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: FreeResource({x}) -> 1 (no-op)\n", .{hResData});
     return 1; // TRUE — always succeeds (obsolete in Win32)
+}
+
+test "FindResource keys: ids, #ids and names in both widths" {
+    const std = @import("std");
+    try std.testing.expectEqual(7, resourceKey(u8, 7).id);
+    if (comptime @import("../../platform.zig").uses_guest_memory) return error.SkipZigTest;
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+    try std.testing.expectEqual(123, resourceKey(u8, @intFromPtr("#123")).id);
+    try std.testing.expectEqual(123, resourceKey(u16, @intFromPtr(wide("#123"))).id);
+    try std.testing.expectEqualStrings("#1x", resourceKey(u8, @intFromPtr("#1x")).name);
+    try std.testing.expectEqualSlices(u16, wide("ICO"), resourceKey(u16, @intFromPtr(wide("ICO"))).wide_name);
 }

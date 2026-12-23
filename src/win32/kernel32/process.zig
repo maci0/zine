@@ -395,7 +395,7 @@ pub fn GetProcAddress(hModule: usize, lpProcName_ptr: usize) callconv(w32cc.WINA
         // registration, recovered from the handle index's module.
         if (genv.builtins_by_handle.get(hModule)) |indexed| {
             if (indexed.module.exports.get(name)) |exp| {
-                const result = loader.allocThunkForExport(exp, indexed.dll_name, name);
+                const result = loader.importAddress(exp, indexed.dll_name, name);
                 // Cache successful results; names must be duped because
                 // c_span points into mutable guest memory.
                 if (result != 0) cacheProcAddress(genv.allocator, hModule, name, result);

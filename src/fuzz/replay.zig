@@ -99,24 +99,24 @@ test "export: the seed directory resolves its names and rejects the rest" {
     const rva = std.mem.readInt(u32, image[0..4], .little);
     const size = std.mem.readInt(u32, image[4..8], .little);
 
-    try testing.expectEqual(@as(u32, 0x800), module.findExportRvaInImage(image, rva, size, "ZineFirst").?);
-    try testing.expectEqual(@as(u32, 0x900), module.findExportRvaInImage(image, rva, size, "ZineSecond").?);
+    var fwd: ?[]const u8 = null;
+    try testing.expectEqual(@as(u32, 0x800), module.findExportInImage(image, rva, size, .{ .name = "ZineFirst" }, &fwd).?);
+    try testing.expectEqual(@as(u32, 0x900), module.findExportInImage(image, rva, size, .{ .name = "ZineSecond" }, &fwd).?);
     // The name compare is exact, so a different case is a different export.
-    try testing.expectEqual(@as(?u32, null), module.findExportRvaInImage(image, rva, size, "zinethird2"));
-    try testing.expectEqual(@as(?u32, null), module.findExportRvaInImage(image, rva, size, "Missing"));
-    try testing.expectEqual(@as(?u32, null), module.findExportRvaInImage(image, 0, size, "ZineFirst"));
+    try testing.expectEqual(@as(?u32, null), module.findExportInImage(image, rva, size, .{ .name = "zinethird2" }, &fwd));
+    try testing.expectEqual(@as(?u32, null), module.findExportInImage(image, rva, size, .{ .name = "Missing" }, &fwd));
+    try testing.expectEqual(@as(?u32, null), module.findExportInImage(image, 0, size, .{ .name = "ZineFirst" }, &fwd));
     // Ordinal walk: Base 1, slot 4 is the ordinal-only export (0xB00),
     // slot 3 forwards, holes and wrap-around ordinals miss.
-    var fwd: ?[]const u8 = null;
-    try testing.expectEqual(@as(?u32, 0xB00), module.findExportRvaByOrdinalInImage(image, rva, size, 5, &fwd));
+    try testing.expectEqual(@as(?u32, 0xB00), module.findExportInImage(image, rva, size, .{ .ordinal = 5 }, &fwd));
     try testing.expectEqual(@as(?[]const u8, null), fwd);
-    try testing.expectEqual(@as(?u32, null), module.findExportRvaByOrdinalInImage(image, rva, size, 4, &fwd));
+    try testing.expectEqual(@as(?u32, null), module.findExportInImage(image, rva, size, .{ .ordinal = 4 }, &fwd));
     try testing.expectEqualStrings("OTHERDLL.Forwarded", fwd.?);
-    try testing.expectEqual(@as(?u32, null), module.findExportRvaByOrdinalInImage(image, rva, size, 0, &fwd));
-    try testing.expectEqual(@as(?u32, null), module.findExportRvaByOrdinalInImage(image, rva, size, 0xFFFFFFFF, &fwd));
+    try testing.expectEqual(@as(?u32, null), module.findExportInImage(image, rva, size, .{ .ordinal = 0 }, &fwd));
+    try testing.expectEqual(@as(?u32, null), module.findExportInImage(image, rva, size, .{ .ordinal = 0xFFFFFFFF }, &fwd));
     // Named forwarder: null RVA, string captured.
     fwd = null;
-    try testing.expectEqual(@as(?u32, null), module.findExportInImage(image, rva, size, "ZineFwd", &fwd));
+    try testing.expectEqual(@as(?u32, null), module.findExportInImage(image, rva, size, .{ .name = "ZineFwd" }, &fwd));
     try testing.expectEqualStrings("OTHERDLL.Forwarded", fwd.?);
 }
 
@@ -128,19 +128,19 @@ test "resource: the seed tree resolves by id and by name" {
     const image = resource_fuzz.seeds[0];
     const res_rva = std.mem.readInt(u32, image[0..4], .little);
 
-    try testing.expectEqualStrings("ICONDATA", module.findResourceInImage(image, res_rva, pe_resources.RT_ICON, 1).?);
+    try testing.expectEqualStrings("ICONDATA", module.findResourceInImage(image, res_rva, .{ .id = pe_resources.RT_ICON }, .{ .id = 1 }).?);
     try testing.expectEqualStrings("ICONDATA", module.findFirstResourceInImage(image, res_rva, pe_resources.RT_ICON).?);
-    try testing.expectEqualStrings("NAMEDATA", module.findResourceByNameInImage(image, res_rva, pe_resources.RT_DIALOG, "mainicon").?);
+    try testing.expectEqualStrings("NAMEDATA", module.findResourceInImage(image, res_rva, .{ .id = pe_resources.RT_DIALOG }, .{ .name = "mainicon" }).?);
     // Nothing the tree does not hold resolves, and a directory RVA outside
     // the image walks nothing at all.
-    try testing.expectEqual(@as(?[]const u8, null), module.findResourceInImage(image, res_rva, pe_resources.RT_ICON, 2));
-    try testing.expectEqual(@as(?[]const u8, null), module.findResourceInImage(image, 0xFFFF_0000, pe_resources.RT_ICON, 1));
+    try testing.expectEqual(@as(?[]const u8, null), module.findResourceInImage(image, res_rva, .{ .id = pe_resources.RT_ICON }, .{ .id = 2 }));
+    try testing.expectEqual(@as(?[]const u8, null), module.findResourceInImage(image, 0xFFFF_0000, .{ .id = pe_resources.RT_ICON }, .{ .id = 1 }));
     // The named-type walk resolves the seed's "MYTYPE" type (case-folded)
     // to its id-1 resource; unknown type names miss.
-    try testing.expectEqualStrings("TYPEDATA", module.findResourceByTypeNameInImage(image, res_rva, "MYTYPE", 1).?);
-    try testing.expectEqualStrings("TYPEDATA", module.findResourceByTypeNameInImage(image, res_rva, "mytype", 1).?);
-    try testing.expectEqual(@as(?[]const u8, null), module.findResourceByTypeNameInImage(image, res_rva, "MYTYPE", 2));
-    try testing.expectEqual(@as(?[]const u8, null), module.findResourceByTypeNameInImage(image, res_rva, "NOPE", 1));
+    try testing.expectEqualStrings("TYPEDATA", module.findResourceInImage(image, res_rva, .{ .name = "MYTYPE" }, .{ .id = 1 }).?);
+    try testing.expectEqualStrings("TYPEDATA", module.findResourceInImage(image, res_rva, .{ .name = "mytype" }, .{ .id = 1 }).?);
+    try testing.expectEqual(@as(?[]const u8, null), module.findResourceInImage(image, res_rva, .{ .name = "MYTYPE" }, .{ .id = 2 }));
+    try testing.expectEqual(@as(?[]const u8, null), module.findResourceInImage(image, res_rva, .{ .name = "NOPE" }, .{ .id = 1 }));
 }
 
 test "fuzz: bat seeds and mutations hold the interpreter contract" {

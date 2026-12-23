@@ -136,6 +136,7 @@ comptime {
     // naming them here guarantees their tests actually run.
     _ = @import("win32/dsound.zig");
     _ = @import("win32/kernel32/path.zig");
+    _ = @import("win32/kernel32/resource.zig");
     _ = @import("win32/kernel32/profile.zig");
     _ = @import("win32/msvcrt/mem.zig");
     _ = @import("win32/msvcrt/math.zig");
