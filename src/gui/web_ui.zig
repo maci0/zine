@@ -2937,7 +2937,7 @@ fn useTestClients() void {
 
 test "a new client gets the cached state, and the others get no second copy" {
     useTestClients();
-    defer clients.deinit(std.testing.allocator);
+    defer clients.clearAndFree(std.testing.allocator);
     const saved_title = renderer.last_title_json;
     defer renderer.last_title_json = saved_title;
     renderer.last_title_json = "{\"type\":\"set_title\",\"title\":\"cached\"}";
@@ -2961,7 +2961,7 @@ test "a new client gets the cached state, and the others get no second copy" {
 
 test "no broadcast reaches a client before its 101 response" {
     useTestClients();
-    defer clients.deinit(std.testing.allocator);
+    defer clients.clearAndFree(std.testing.allocator);
 
     // The pusher sends a few messages per connection: nobody reads the socket
     // while it is served, and a full one would block the broadcast.

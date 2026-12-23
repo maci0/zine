@@ -8,11 +8,13 @@
 #include <FL/Fl_Box.H>
 #include <FL/Fl_Button.H>
 #include <FL/Fl_Input.H>
+#include <FL/Fl_Multiline_Input.H>
 #include <FL/Fl_Menu_Bar.H>
 #include <FL/Fl_RGB_Image.H>
 #include <FL/Fl_Pack.H>
 #include <FL/Fl_Scroll.H>
 #include <FL/fl_ask.H>
+#include <FL/fl_draw.H>
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
@@ -37,8 +39,9 @@ static fltk_event_cb     g_event_cb = nullptr;
    window's key guard reads it, so the storage stays declared here
    and the entry type rides with its owner. */
 struct CtrlEntry { int id; Fl_Widget* widget; char cls[64]; };
-static CtrlEntry g_ctrls[128];
+static CtrlEntry* g_ctrls = nullptr;
 static int g_ctrl_count = 0;
+static int g_ctrl_cap = 0;
 
 /* Zine's own mark (--zine-accent in win2k.css, #8BAC0F in the icons): the
  * green bar worn by host chrome only. Era surfaces keep the sys tokens.
@@ -62,7 +65,20 @@ static Fl_Color sys_error(void) { return fl_rgb_color(0x9E, 0x00, 0x00); }
  * edit control's face/size, so a guest font applies only where the guest
  * sent one (fltk_edit_set_font), never as the creation default. */
 static const int kEraTextSize = 11;
+/* FLTK's normal label reads '@' as the start of a drawing symbol and drops the
+   text after it; a guest's "user@host" is text. */
+static const Fl_Labeltype kPlainLabel = FL_FREE_LABELTYPE;
+static void draw_plain_label(const Fl_Label* o, int x, int y, int w, int h, Fl_Align align) {
+    fl_font(o->font, o->size);
+    fl_color(o->color);
+    fl_draw(o->value, x, y, w, h, align, o->image, 0);
+}
+static void measure_plain_label(const Fl_Label* o, int& w, int& h) {
+    fl_font(o->font, o->size);
+    fl_measure(o->value, w, h, 0);
+}
 static void era_text(Fl_Widget* w) {
+    w->labeltype(kPlainLabel);
     w->labelfont(FL_HELVETICA);
     w->labelsize(kEraTextSize);
 }
@@ -161,6 +177,8 @@ static void emit_mouse(int type) {
 
 /* ───────────────────────────────────────── custom window */
 
+static void layout_statusbar(void);
+
 /*
  * Subclass Fl_Double_Window to intercept keyboard and window events
  * and forward them to the Zig callback.
@@ -189,17 +207,26 @@ public:
                 /* Don't actually close — let Zig decide */
                 emit(FLTK_EVT_CLOSE, 0, 0);
                 return 1;
+            /* The menu bar and the controls are children of this window and
+               only see what it hands them. A press or a wheel turn they do not
+               take is the guest's, as is every move. */
             case FL_PUSH:
+                if (Fl_Double_Window::handle(event)) return 1;
+                Fl::focus(this);
                 emit_mouse(Fl::event_button() == 3 ? FLTK_EVT_RDOWN : FLTK_EVT_LDOWN);
                 return 1;
             case FL_RELEASE:
                 emit_mouse(Fl::event_button() == 3 ? FLTK_EVT_RUP : FLTK_EVT_LUP);
                 return 1;
-            case FL_DRAG:
             case FL_MOVE:
+                Fl_Double_Window::handle(event);
+                emit_mouse(FLTK_EVT_MOVE);
+                return 1;
+            case FL_DRAG:
                 emit_mouse(FLTK_EVT_MOVE);
                 return 1;
             case FL_MOUSEWHEEL: {
+                if (Fl_Double_Window::handle(event)) return 1;
                 /* Win32: positive delta = wheel away from user (up). FLTK's
                    event_dy is negative when scrolling up. One notch = 120. */
                 int dy = Fl::event_dy();
@@ -214,21 +241,20 @@ public:
     }
 
     void resize(int x, int y, int w, int h) override {
+        /* Without a resizable, FLTK leaves the children where they are: a
+           Win32 control moves only when the guest moves it. */
+        resizable(nullptr);
         Fl_Double_Window::resize(x, y, w, h);
+        resizable(g_canvas);
         /* Re-layout: menubar at top, canvas fills the rest */
         if (g_menubar) g_menubar->resize(0, 0, w, MENUBAR_H);
         if (g_canvas)  g_canvas->resize(0, MENUBAR_H, w, h - MENUBAR_H);
+        layout_statusbar();
         emit(FLTK_EVT_RESIZE, w, h - MENUBAR_H);
     }
 };
 
 ZineWindow::~ZineWindow() = default;
-
-/* ───────────────────────────────────────── menu callback */
-
-static void menu_cb(Fl_Widget*, void* data) {
-    emit(FLTK_EVT_MENU_CMD, (int)(intptr_t)data, 0);
-}
 
 /* ─────────────────────────────────── public C API impl */
 
@@ -240,13 +266,16 @@ void fltk_init(int w, int h, const char* title) {
     /* Win2K-like color scheme: the same tokens as --sys-face/--sys-window/
      * --sys-text/--sys-sel/--sys-shadow in win2k.css, named once above. */
     Fl::set_color(FL_BACKGROUND_COLOR, sys_face());
-    Fl::set_color(FL_BACKGROUND2_COLOR, FL_WHITE);
-    Fl::set_color(FL_FOREGROUND_COLOR, FL_BLACK);
+    /* RGB values: FL_WHITE here is a palette index and would mean black. */
+    Fl::set_color(FL_BACKGROUND2_COLOR, fl_rgb_color(0xFF, 0xFF, 0xFF));
+    Fl::set_color(FL_FOREGROUND_COLOR, fl_rgb_color(0, 0, 0));
     Fl::set_color(FL_SELECTION_COLOR, sys_sel());
     /* Disabled text is the inactive color: #808080 is 2.7:1 on the
        face, below the 4.5:1 floor for text (WCAG 1.4.3). #595959 is
        4.6:1, the same value as --sys-gray in win2k.css. */
     Fl::set_color(FL_INACTIVE_COLOR, fl_rgb_color(0x59, 0x59, 0x59));
+
+    Fl::set_labeltype(kPlainLabel, draw_plain_label, measure_plain_label);
 
     Fl::scheme("none");  /* classic look, closest to Win2K */
 
@@ -263,7 +292,8 @@ void fltk_init(int w, int h, const char* title) {
     g_menubar->textcolor(FL_BLACK);
 
     g_canvas = new Fl_Box(0, MENUBAR_H, w, h);
-    g_canvas->color(FL_BLACK);
+    /* What shows until the guest paints: the button face, as on the web. */
+    g_canvas->color(sys_face());
     g_canvas->box(FL_FLAT_BOX);
     g_canvas->tooltip("Application display");
 
@@ -365,7 +395,7 @@ void fltk_set_framebuf(const unsigned char* rgba, int w, int h) {
         g_image->uncache();
     }
     /* The controls sit on the canvas: redrawing it alone would cover them. */
-    if (g_ctrl_count > 0) g_window->redraw();
+    if (g_window && g_window->children() > 2) g_window->redraw();
     else if (g_canvas) g_canvas->redraw();
     delete old_image;
 }
@@ -374,190 +404,97 @@ void fltk_redraw(void) {
     if (g_window) g_window->redraw();
 }
 
-/*
- * Minimal JSON menu parser.
- *
- * Expected format:
- *   {"type":"set_menu","items":[
- *     {"label":"&File","children":[
- *       {"label":"&New","id":40001},
- *       {"label":"-"},            // separator
- *       {"label":"E&xit","id":40002}
- *     ]},
- *     ...
- *   ]}
- *
- * We build Fl_Menu_Bar paths like "File/New" with menu_cb and user data = id.
- */
-static void copy_without_ampersands(char* out, const char* in, int cap) {
-    int n = 0;
-    for (; *in && n < cap - 1; in++) {
-        if (*in != '&') out[n++] = *in;
+/* ───────────────────────────────────────── menus */
+
+/* Menu under construction, as the flat array FLTK walks: a submenu title is
+   followed by its entries and an entry without a label. Fl_Menu_::add() is not
+   used because it reads '/' in a label as a path and merges equal labels. */
+static Fl_Menu_Item* g_menu_build = nullptr;
+static int g_menu_build_count = 0;
+static int g_menu_build_cap = 0;
+
+static void menu_push(const char* label, Fl_Callback* cb, int id, int flags) {
+    if (g_menu_build_count == g_menu_build_cap) {
+        const int cap = g_menu_build_cap ? g_menu_build_cap * 2 : 32;
+        Fl_Menu_Item* grown = (Fl_Menu_Item*)realloc(g_menu_build, (size_t)cap * sizeof(Fl_Menu_Item));
+        if (!grown) return;
+        g_menu_build = grown;
+        g_menu_build_cap = cap;
     }
-    out[n] = 0;
+    Fl_Menu_Item item = {label ? strdup(label) : nullptr, 0, cb, (void*)(intptr_t)id, flags, kPlainLabel, 0, 0, 0};
+    g_menu_build[g_menu_build_count++] = item;
 }
 
-void fltk_set_menu_json(const char* json, int len) {
-    if (!g_menubar || !json || len <= 0) return;
-    g_menubar->clear();
+/* Ends the menu under construction and hands it to the caller, who releases it
+   with free_menu. Null when out of memory. */
+static Fl_Menu_Item* take_menu(void) {
+    menu_push(nullptr, nullptr, 0, 0);
+    Fl_Menu_Item* items = g_menu_build;
+    if (items) items[g_menu_build_count - 1].text = nullptr;
+    g_menu_build = nullptr;
+    g_menu_build_count = g_menu_build_cap = 0;
+    return items;
+}
 
-    /* Simple character-by-character state machine parser */
-    /* We look for "label":"..." and "id":NNN patterns */
-    /* Track nesting to build path strings like "File/New" */
+static void free_menu(Fl_Menu_Item* items) {
+    if (!items) return;
+    for (int i = items->size(); i--;) free((void*)items[i].text);
+    free(items);
+}
 
-    char path[512] = {0};
-    int path_depth = 0;
-    char parent_labels[8][128];  /* up to 8 levels deep */
-    memset(parent_labels, 0, sizeof(parent_labels));
+static void menu_bar_cb(Fl_Widget*, void* data) {
+    /* FLTK flips a checked entry when it is picked; in Win32 only the guest
+       changes the mark, with CheckMenuItem. */
+    const int i = g_menubar->value();
+    if (g_menubar->mode(i) & FL_MENU_TOGGLE) g_menubar->mode(i, g_menubar->mode(i) ^ FL_MENU_VALUE);
+    emit(FLTK_EVT_MENU_CMD, (int)(intptr_t)data, 0);
+}
 
-    int in_children = 0;
+static int menu_flags(int flags) {
+    return ((flags & FLTK_MENU_DISABLED) ? FL_MENU_INACTIVE : 0) |
+           ((flags & FLTK_MENU_CHECKED) ? FL_MENU_TOGGLE | FL_MENU_VALUE : 0) |
+           ((flags & FLTK_MENU_DIVIDER) ? FL_MENU_DIVIDER : 0);
+}
 
-    /* State for current object being parsed */
-    char cur_label[128] = {0};
-    int  cur_id = -1;
-    int  has_children = 0;
+void fltk_menu_item(const char* label, int id, int flags) {
+    menu_push(label, menu_bar_cb, id, menu_flags(flags));
+}
 
-    int i = 0;
-    while (i < len) {
-        if (json[i] == '{') {
-            /* Reset current object state */
-            cur_label[0] = 0;
-            cur_id = -1;
-            has_children = 0;
-            i++;
-        } else if (json[i] == '}') {
+void fltk_menu_submenu(const char* label, int flags) {
+    menu_push(label, nullptr, 0, menu_flags(flags) | FL_SUBMENU);
+}
 
-            /* When closing an object that has a label, add it to the menu */
-            if (cur_label[0] != 0) {
-                /* Remove '&' accelerator markers — FLTK uses '&' differently */
-                char clean_label[128];
-                copy_without_ampersands(clean_label, cur_label, sizeof(clean_label));
+void fltk_menu_end_submenu(void) {
+    menu_push(nullptr, nullptr, 0, 0);
+}
 
-                /* Build full path using safe snprintf */
-                path[0] = 0;
-                {
-                    int ppos = 0;
-                    for (int d = 0; d < path_depth && ppos < (int)sizeof(path) - 1; d++) {
-                        if (d > 0 && ppos < (int)sizeof(path) - 1)
-                            ppos += snprintf(path + ppos, sizeof(path) - ppos, "/");
-                        ppos += snprintf(path + ppos, sizeof(path) - ppos, "%s", parent_labels[d]);
-                    }
-                    if (path_depth > 0 && ppos < (int)sizeof(path) - 1)
-                        snprintf(path + ppos, sizeof(path) - ppos, "/");
-                }
-
-                if (clean_label[0] == '-') {
-                    /* Separator: a divider the sighted eye sees. FLTK
-                       renders it from FL_MENU_DIVIDER on the previous
-                       item (the same "|"/divider spelling the context
-                       menu in fltk_show_context_menu uses), instead of
-                       dropping the row and merging the groups it was
-                       meant to separate (WCAG 1.3.1). */
-                    if (path_depth > 0) {
-                        char sep_path[640] = {0};
-                        snprintf(sep_path, sizeof(sep_path), "%s|", path);
-                        g_menubar->add(sep_path, 0, nullptr, nullptr, FL_MENU_DIVIDER);
-                    }
-                } else if (!has_children) {
-                    /* Leaf menu item. A submenu parent is not an item: its
-                       children use it as their path prefix. */
-                    char full_path[640] = {0};
-                    snprintf(full_path, sizeof(full_path), "%s%s", path, clean_label);
-                    int menu_id = (cur_id >= 0) ? cur_id : 0;
-                    g_menubar->add(full_path, 0, menu_cb, (void*)(long)menu_id);
-                }
-            }
-            i++;
-        } else if (json[i] == '[') {
-            /* If we just saw "children", push the current label as parent */
-            if (in_children) {
-                if (path_depth < 8 && cur_label[0] != 0) {
-                    /* Remove '&' from parent label too */
-                    copy_without_ampersands(parent_labels[path_depth], cur_label, sizeof(parent_labels[0]));
-                    path_depth++;
-                }
-                in_children = 0;
-            }
-            i++;
-        } else if (json[i] == ']') {
-            if (path_depth > 0) path_depth--;
-            i++;
-        } else if (json[i] == '"') {
-            /* Parse a string */
-            i++;
-            char key[64] = {0};
-            int ki = 0;
-            while (i < len && json[i] != '"' && ki < 62) {
-                key[ki++] = json[i++];
-            }
-            key[ki] = 0;
-            if (i < len) i++; /* skip closing quote */
-
-            /* Check if next is ':' (this is a key) */
-            /* Skip whitespace */
-            while (i < len && (json[i] == ' ' || json[i] == '\t' || json[i] == '\n' || json[i] == '\r')) i++;
-
-            if (i < len && json[i] == ':') {
-                i++; /* skip ':' */
-                /* Skip whitespace */
-                while (i < len && (json[i] == ' ' || json[i] == '\t' || json[i] == '\n' || json[i] == '\r')) i++;
-
-                if (strcmp(key, "label") == 0 && i < len && json[i] == '"') {
-                    /* Parse string value */
-                    i++; /* skip opening quote */
-                    int li = 0;
-                    while (i < len && json[i] != '"' && li < 126) {
-                        if (json[i] == '\\' && i + 1 < len) {
-                            i++; /* skip backslash, take next char */
-                        }
-                        cur_label[li++] = json[i++];
-                    }
-                    cur_label[li] = 0;
-                    if (i < len) i++; /* skip closing quote */
-                } else if (strcmp(key, "id") == 0) {
-                    /* Parse integer value */
-                    cur_id = 0;
-                    int neg = 0;
-                    if (i < len && json[i] == '-') { neg = 1; i++; }
-                    while (i < len && json[i] >= '0' && json[i] <= '9') {
-                        cur_id = cur_id * 10 + (json[i] - '0');
-                        i++;
-                    }
-                    if (neg) cur_id = -cur_id;
-                } else if (strcmp(key, "children") == 0) {
-                    has_children = 1;
-                    in_children = 1;
-                    /* Don't advance — the '[' will be caught by the main loop */
-                } else {
-                    /* Unknown key — skip value */
-                    if (i < len && json[i] == '"') {
-                        i++;
-                        while (i < len && json[i] != '"') {
-                            if (json[i] == '\\' && i + 1 < len) i++;
-                            i++;
-                        }
-                        if (i < len) i++;
-                    } else if (i < len && (json[i] >= '0' && json[i] <= '9')) {
-                        while (i < len && json[i] >= '0' && json[i] <= '9') i++;
-                    } else if (i < len && (json[i] == 't' || json[i] == 'f' || json[i] == 'n')) {
-                        while (i < len && json[i] != ',' && json[i] != '}' && json[i] != ']') i++;
-                    }
-                }
-            }
-            /* If not followed by ':', this was a standalone string value — already consumed */
-        } else {
-            i++;
-        }
-    }
-
+void fltk_menu_show_bar(void) {
+    static Fl_Menu_Item* shown = nullptr;
+    Fl_Menu_Item* items = take_menu();
+    if (!g_menubar || !items) return free_menu(items);
+    g_menubar->menu(items);
     g_menubar->redraw();
+    free_menu(shown);
+    shown = items;
+}
+
+int fltk_menu_popup(int x, int y) {
+    Fl_Menu_Item* items = take_menu();
+    int id = 0;
+    /* The bar lends its font and its window, which x and y are relative to. */
+    if (g_menubar && items && items->text) {
+        const Fl_Menu_Item* picked = items->popup(x, y + MENUBAR_H, nullptr, nullptr, g_menubar);
+        if (picked) id = (int)picked->argument();
+    }
+    free_menu(items);
+    return id;
 }
 
 /* Index of the menu entry carrying `id` as its user data, or -1. */
 static int find_menu_item(int id) {
     for (int i = 0; g_menubar && i < g_menubar->size(); i++) {
         const Fl_Menu_Item* item = &g_menubar->menu()[i];
-        if (item->label() && (long)item->user_data() == id) return i;
+        if (item->label() && !item->submenu() && item->argument() == id) return i;
     }
     return -1;
 }
@@ -605,10 +542,6 @@ static int host_message_box(const char* title, const char* text,
        by character widths instead of a fixed chars-per-line, so
        proportional text wraps where it actually will. */
     const char* msg = text ? text : "";
-    /* Measure via a scratch box: fl_font/fl_width in fl_draw.H pull X11
-       headers via x.H that the isolated check-cxx build cannot see, so
-       this file must not include fl_draw.H. measure_label is declared in
-       Fl_Widget.H, already pulled in by every widget header. */
     Fl_Box probe(0, 0, 1, 1);
     probe.labelfont(FL_HELVETICA);
     probe.labelsize(11);
@@ -768,7 +701,6 @@ void fltk_set_event_callback(fltk_event_cb cb) {
 #include <FL/Fl_Group.H>
 #include <FL/Fl_Color_Chooser.H>
 #include <FL/Fl_Progress.H>
-#include <FL/Fl_Menu_Button.H>
 #include <FL/Fl_Slider.H>
 #include <FL/Fl_Spinner.H>
 #include <FL/Fl_PNG_Image.H>
@@ -806,8 +738,9 @@ static void era_choice(Fl_Choice* w) {
    text is its value, not its name (WCAG 4.1.2) -- see
    fltk_update_control_text. */
 
+/* The newest first: an open dialog's controls come before the window's. */
 static CtrlEntry* find_ctrl_entry(int id) {
-    for (int i = 0; i < g_ctrl_count; i++) {
+    for (int i = g_ctrl_count; i--;) {
         if (g_ctrls[i].id == id) return &g_ctrls[i];
     }
     return nullptr;
@@ -819,11 +752,27 @@ static Fl_Widget* find_ctrl(int id) {
 }
 
 static void register_ctrl(int id, Fl_Widget* w, const char* cls) {
-    if (g_ctrl_count == 128) return;
+    if (g_ctrl_count == g_ctrl_cap) {
+        const int cap = g_ctrl_cap ? g_ctrl_cap * 2 : 64;
+        CtrlEntry* grown = (CtrlEntry*)realloc(g_ctrls, (size_t)cap * sizeof(CtrlEntry));
+        if (!grown) return;
+        g_ctrls = grown;
+        g_ctrl_cap = cap;
+    }
     CtrlEntry* e = &g_ctrls[g_ctrl_count++];
     e->id = id;
     e->widget = w;
     snprintf(e->cls, sizeof(e->cls), "%s", cls);
+}
+
+/* Deletes the registered controls of `parent`. */
+static void delete_ctrls(const Fl_Group* parent) {
+    int kept = 0;
+    for (int i = 0; i < g_ctrl_count; i++) {
+        if (g_ctrls[i].widget->parent() == parent) delete g_ctrls[i].widget;
+        else g_ctrls[kept++] = g_ctrls[i];
+    }
+    g_ctrl_count = kept;
 }
 
 static int ctrl_id_of(Fl_Widget* wgt) {
@@ -851,23 +800,46 @@ static void strip_accel(char* out, const char* in, size_t cap) {
     out[o] = 0;
 }
 
-void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
-                      unsigned style, const char* text) {
-    if (!g_window) return;
-    Fl_Widget* wid = find_ctrl(id);
-    if (wid) { wid->show(); return; }
+/* Only the captions of buttons and statics have mnemonics: there '&' marks the
+   next letter. Everywhere else it is part of the text. FLTK itself reads the
+   marker in a button's label (`is_button`), as Win32 does, but not in a box's. */
+static void ctrl_text(char* out, const char* cls, bool is_button, const char* text, size_t cap) {
+    if (!is_button && (strstr(cls, "Button") || strstr(cls, "Static"))) strip_accel(out, text ? text : "", cap);
+    else snprintf(out, cap, "%s", text ? text : "");
+}
 
+/* The Static drawn left of (x, y) in `parent`, the FLTK twin of siblingCaption
+   in app.js: it names the field beside it for a screen reader, which would
+   otherwise announce a bare "edit" (WCAG 4.1.2). */
+static const char* caption_beside(const Fl_Group* parent, int x, int y) {
+    const Fl_Widget* best = nullptr;
+    for (int i = 0; i < g_ctrl_count; i++) {
+        const Fl_Widget* w = g_ctrls[i].widget;
+        if (w->parent() == parent && strstr(g_ctrls[i].cls, "Static") && w->label() &&
+            w->x() < x && abs(w->y() - y) < 18 && (!best || w->x() > best->x())) best = w;
+    }
+    return best ? best->label() : nullptr;
+}
+
+/* Creates the control in `parent`, at window coordinates, and registers it. */
+static Fl_Widget* make_control(Fl_Group* parent, const char* cls, int id, int x, int cy, int w, int h,
+                               unsigned style, const char* text) {
     char label[512];
-    strip_accel(label, text ? text : "", sizeof(label));
-
-    int cy = y + MENUBAR_H; /* below the menu bar */
+    ctrl_text(label, cls, strstr(cls, "Button") && (style & 0xF) != 7, text, sizeof(label));
+    const char* caption = caption_beside(parent, x, cy);
+    Fl_Widget* wid;
+    Fl_Group::current(nullptr);
 
     if (strstr(cls, "Button")) {
         const unsigned bs_type = style & 0xF;
         const bool is_check = bs_type == 2 || bs_type == 3;
         const bool is_radio = bs_type == 4 || bs_type == 9;
-        Fl_Button* b;
-        if (is_check) {
+        Fl_Widget* b;
+        if (bs_type == 7) {
+            /* BS_GROUPBOX: a frame around the controls it groups */
+            b = new Fl_Box(FL_ENGRAVED_FRAME, x, cy, w, h, label[0] ? label : nullptr);
+            b->align(FL_ALIGN_TOP | FL_ALIGN_LEFT | FL_ALIGN_INSIDE);
+        } else if (is_check) {
             /* BS_CHECKBOX / BS_AUTOCHECKBOX */
             b = new Fl_Check_Button(x, cy, w, h, label[0] ? label : nullptr);
         } else if (is_radio) {
@@ -879,7 +851,7 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         era_text(b);
         /* Raised face like .win2k-button; check/radio keep FLTK's own
            glyph boxes but take the era label face above. */
-        if (!is_check && !is_radio) era_button(b);
+        if (!is_check && !is_radio && bs_type != 7) era_button(b);
         b->callback(ctrl_cb);
         wid = b;
     } else if (strstr(cls, "SysTabControl32")) {
@@ -897,15 +869,26 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         tabs->end();
         tabs->callback(ctrl_cb);
         wid = tabs;
-    } else if (strstr(cls, "SysListView32") || strstr(cls, "SysTreeView32")) {
+    } else if (strstr(cls, "Edit")) {
+        Fl_Input* in = (style & 4) ? new Fl_Multiline_Input(x, cy, w, h) : new Fl_Input(x, cy, w, h); /* ES_MULTILINE */
+        if (style & 0x20) in->type(FL_SECRET_INPUT); /* ES_PASSWORD */
+        era_input(in);
+        in->value(label);
+        in->tooltip(caption ? caption : "Text input");
+        wid = in;
+    } else if (strstr(cls, "ListBox") || strstr(cls, "SysListView32") || strstr(cls, "SysTreeView32")) {
         Fl_Hold_Browser* lb = new Fl_Hold_Browser(x, cy, w, h);
         era_browser(lb);
-        lb->tooltip(label[0] ? label : (strstr(cls, "SysListView32") ? "List" : "Tree"));
+        lb->format_char(0); /* an '@' in an item is text */
+        lb->tooltip(caption ? caption : label[0] ? label : (strstr(cls, "SysTreeView32") ? "Tree" : "List"));
         lb->callback(ctrl_cb);
         wid = lb;
     } else if (strstr(cls, "ComboBox")) {
-        Fl_Choice* c = new Fl_Choice(x, cy, w, h, label[0] ? label : nullptr);
+        /* The height of a combo with a drop-down includes the open list. */
+        const bool drops = (style & 3) != 1; /* CBS_SIMPLE */
+        Fl_Choice* c = new Fl_Choice(x, cy, w, drops && h > 22 ? 22 : h);
         era_choice(c);
+        c->tooltip(caption ? caption : "List");
         c->callback(ctrl_cb);
         wid = c;
     } else if (strstr(cls, "msctls_progress32")) {
@@ -987,14 +970,23 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
     /* FLTK keeps the pointers it was given, and `label` ends with this call. */
     wid->copy_label(wid->label());
     wid->copy_tooltip(wid->tooltip());
-    g_window->add(wid);
+    parent->add(wid);
     register_ctrl(id, wid, cls);
+    if (strstr(cls, "msctls_statusbar32")) layout_statusbar();
+    return wid;
+}
 
-    /* Status bar: pin to the bottom on window resize */
-    if (strstr(cls, "msctls_statusbar32")) {
-        wid->resize(0, g_window->h() - MENUBAR_H - 20, g_window->w(), 20);
+void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
+                      unsigned style, const char* text) {
+    if (!g_window) return;
+    /* A control made again under its id replaces the first, as on the web. */
+    for (int i = 0; i < g_ctrl_count; i++) {
+        if (g_ctrls[i].id != id || g_ctrls[i].widget->parent() != g_window) continue;
+        delete g_ctrls[i].widget;
+        memmove(&g_ctrls[i], &g_ctrls[i + 1], (size_t)(--g_ctrl_count - i) * sizeof(CtrlEntry));
+        break;
     }
-    wid->show();
+    make_control(g_window, cls, id, x, y + MENUBAR_H, w, h, style, text)->redraw();
 }
 
 /* Status-bar panes live beside the msctls_statusbar32 Fl_Box created in
@@ -1006,11 +998,7 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
  * the web fallback. */
 static Fl_Widget* find_statusbar_container(void) {
     for (int i = 0; i < g_ctrl_count; i++) {
-        Fl_Widget* w = g_ctrls[i].widget;
-        if (w) {
-            Fl_Box* box = dynamic_cast<Fl_Box*>(w);
-            if (box && w->x() == 0 && w->h() == 20) return w;
-        }
+        if (strstr(g_ctrls[i].cls, "msctls_statusbar32")) return g_ctrls[i].widget;
     }
     return nullptr;
 }
@@ -1019,8 +1007,12 @@ static Fl_Box** g_sb_panes = nullptr;
 static int g_sb_pane_count = 0;
 static int g_sb_pane_cap = 0;
 
-static void sb_layout_panes(Fl_Widget* container) {
-    if (!container || g_sb_pane_count <= 0) return;
+/* Puts the bar on the bottom edge of the window, and the panes in it. */
+static void layout_statusbar(void) {
+    Fl_Widget* container = find_statusbar_container();
+    if (!container) return;
+    container->resize(0, g_window->h() - 20, g_window->w(), 20);
+    if (g_sb_pane_count <= 0) return;
     int total = container->w();
     int each = total / g_sb_pane_count;
     int x = container->x();
@@ -1048,7 +1040,7 @@ void fltk_statusbar_set_parts(int count) {
         g_sb_panes = grown;
         g_sb_pane_cap = count;
     }
-    Fl_Window* win = container->window();
+    Fl_Group::current(nullptr);
     for (int i = 0; i < count; i++) {
         Fl_Box* pane = new Fl_Box(0, container->y(), 0, container->h(), "");
         era_text(pane);
@@ -1056,13 +1048,12 @@ void fltk_statusbar_set_parts(int count) {
         pane->color(container->color());
         pane->labelcolor(container->labelcolor());
         pane->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
-        if (win) { win->begin(); win->end(); }
-        pane->show();
+        container->parent()->add(pane);
         g_sb_panes[i] = pane;
         g_sb_pane_count += 1;
     }
-    sb_layout_panes(container);
-    container->redraw();
+    layout_statusbar();
+    g_window->redraw();
 }
 
 void fltk_statusbar_set_text(int part, const char* text) {
@@ -1080,7 +1071,7 @@ void fltk_update_control_text(int id, const char* text) {
     if (!e || !e->widget) return;
     Fl_Widget* w = e->widget;
     char label[512];
-    strip_accel(label, text ? text : "", sizeof(label));
+    ctrl_text(label, e->cls, dynamic_cast<Fl_Button*>(w) != nullptr, text, sizeof(label));
     /* Route by kind, as the web path does (app.js update_control_text):
        for a value control the guest text is its current value, not its
        name, so it must never overwrite the tooltip name a screen reader
@@ -1101,9 +1092,10 @@ void fltk_update_control_text(int id, const char* text) {
     }
     if (e->cls[0] && strstr(e->cls, "SysDateTimePick32")) return;
     if (Fl_Choice* ch = dynamic_cast<Fl_Choice*>(w)) {
-        /* A combo's text is the chosen entry: keep the name it was
-           created with and show the entry as text, not as the name. */
-        ch->copy_label(ch->label() ? ch->label() : label);
+        /* A combo's text is the chosen entry. */
+        for (int i = 0; ch->menu() && ch->menu()[i].label(); i++) {
+            if (strcmp(ch->menu()[i].label(), label) == 0) { ch->value(i); return; }
+        }
         return;
     }
     /* Button/Static/status bar: the text is the visible caption. An empty
@@ -1113,32 +1105,28 @@ void fltk_update_control_text(int id, const char* text) {
     if (label[0]) w->copy_label(label);
 }
 
-void fltk_update_control_value(int id, int value) {
-    Fl_Progress* p = dynamic_cast<Fl_Progress*>(find_ctrl(id));
-    if (p) {
-        p->value((double)value);
-        /* The bar's range is fixed 0..100 here, so the value is the percent;
-           restate it in the tooltip so the name carries the progress a
-           screen reader speaks (WCAG 4.1.2), instead of a bare "Progress".
-           Strip the previous ", N percent" first, or the name grows on
-           every update. */
-        char base[64];
-        const char* cur = p->tooltip() ? p->tooltip() : "Progress";
-        const char* comma = strstr(cur, ", ");
-        size_t n = comma ? (size_t)(comma - cur) : strlen(cur);
-        if (n >= sizeof(base)) n = sizeof(base) - 1;
-        memcpy(base, cur, n);
-        base[n] = 0;
-        char tip[80];
-        snprintf(tip, sizeof(tip), "%s, %d percent", base, value);
-        p->copy_tooltip(tip);
-    }
-    Fl_Slider* sl = dynamic_cast<Fl_Slider*>(find_ctrl(id));
-    if (sl) sl->value((double)value);
-    Fl_Spinner* sp = dynamic_cast<Fl_Spinner*>(find_ctrl(id));
-    if (sp) sp->value((double)value);
+/* The tooltip is the bar's name, so it carries the percentage a screen reader
+   speaks (WCAG 4.1.2). The previous ", N percent" goes first, or the name grows
+   on every update. */
+static void name_progress(Fl_Progress* p) {
+    char base[64];
+    const char* cur = p->tooltip() ? p->tooltip() : "Progress";
+    snprintf(base, sizeof(base), "%.*s", (int)strcspn(cur, ","), cur);
+    const float span = p->maximum() - p->minimum();
+    char tip[96];
+    snprintf(tip, sizeof(tip), "%s, %d percent", base, span > 0 ? (int)((p->value() - p->minimum()) * 100 / span) : 0);
+    p->copy_tooltip(tip);
 }
 
+void fltk_update_control_value(int id, int value) {
+    Fl_Widget* w = find_ctrl(id);
+    if (Fl_Progress* p = dynamic_cast<Fl_Progress*>(w)) {
+        p->value((float)value);
+        name_progress(p);
+    }
+    if (Fl_Slider* sl = dynamic_cast<Fl_Slider*>(w)) sl->value(value);
+    if (Fl_Spinner* sp = dynamic_cast<Fl_Spinner*>(w)) sp->value(value);
+}
 
 /* Focus held before a modal/host dialog opened, restored when it hides.
  * Without it focus is left on the hidden dialog: a keyboard user tabs into
@@ -1146,6 +1134,8 @@ void fltk_update_control_value(int id, int value) {
  * Mirrors hideDialog's dialogReturnFocus on the web path. */
 static Fl_Widget* saved_dialog_focus = nullptr;
 static void save_dialog_focus(void) {
+    /* The guest may delete the control while the dialog is open. */
+    if (!saved_dialog_focus) Fl::watch_widget_pointer(saved_dialog_focus);
     saved_dialog_focus = Fl::focus();
 }
 static void restore_dialog_focus(void) {
@@ -1317,7 +1307,7 @@ void fltk_set_control_color(int id, unsigned color) {
     wid->redraw();
 }
 
-void fltk_set_listbox_items(int id, const char* items) {
+void fltk_set_listbox_items(int id, const char* items, int count) {
     Fl_Widget* wid = find_ctrl(id);
     if (!wid) return;
     Fl_Hold_Browser* lb = dynamic_cast<Fl_Hold_Browser*>(wid);
@@ -1325,21 +1315,20 @@ void fltk_set_listbox_items(int id, const char* items) {
     Fl_Tabs* tabs = dynamic_cast<Fl_Tabs*>(wid);
     if (!lb && !ch && !tabs) return;
     if (lb) lb->clear();
-    if (ch) ch->clear();
     if (tabs) tabs->clear();
-    if (!items) return;
+    const char* const end = items + count;
     const char* start = items;
     for (const char* p = items;; p++) {
-        if (*p == '\n' || *p == '\0') {
+        if (p == end || *p == '\n') {
             int len = (int)(p - start);
             if (len > 0) {
                 char* tmp = (char*)malloc(len + 1);
                 memcpy(tmp, start, len);
                 tmp[len] = 0;
                 if (lb) lb->add(tmp);
-                if (ch) ch->add(tmp);
+                if (ch) menu_push(tmp, nullptr, 0, 0);
                 if (tabs) {
-                    Fl_Group* g = new Fl_Group(0, 0, tabs->w(), tabs->h() - 20);
+                    Fl_Group* g = new Fl_Group(tabs->x(), tabs->y() + 22, tabs->w(), tabs->h() - 22); /* below the tab row */
                     g->copy_label(tmp);
                     era_text(g);
                     g->color(sys_face());
@@ -1349,13 +1338,19 @@ void fltk_set_listbox_items(int id, const char* items) {
                 }
                 free(tmp);
             }
-            if (*p == '\0') break;
+            if (p == end) break;
             start = p + 1;
         }
     }
-    if (lb) lb->redraw();
-    if (ch) ch->redraw();
-    if (tabs) tabs->redraw();
+    if (ch) {
+        /* The widget keeps the array it is given; its user data owns it. */
+        Fl_Menu_Item* old = (Fl_Menu_Item*)ch->user_data();
+        Fl_Menu_Item* entries = take_menu();
+        ch->menu(entries);
+        ch->user_data(entries);
+        free_menu(old);
+    }
+    wid->redraw();
 }
 
 void fltk_set_control_checked(int id, int checked) {
@@ -1369,84 +1364,27 @@ void fltk_set_control_checked(int id, int checked) {
 }
 
 void fltk_update_control_range(int id, int min, int max) {
-    Fl_Progress* p = dynamic_cast<Fl_Progress*>(find_ctrl(id));
-    if (p) {
+    Fl_Widget* w = find_ctrl(id);
+    if (Fl_Progress* p = dynamic_cast<Fl_Progress*>(w)) {
         /* A guest PBM_SETRANGE with max <= min has no span to fill; handing
            FLTK an inverted/degenerate range makes its draw divide by the
            (non-positive) span. Collapse to the empty interval at min, the
            same value the web backend reports for a degenerate range. */
-        const double lo = (double)min;
-        const double hi = (max > min) ? (double)max : lo;
-        p->minimum(lo);
-        p->maximum(hi);
+        p->minimum((float)min);
+        p->maximum((float)(max > min ? max : min));
+        name_progress(p);
     }
-}
-
-/* ───────────────────────────────────── context menu */
-
-/* Minimal JSON scan for {"id":N,"text":"..."} and "separator":true */
-void fltk_show_context_menu(int x, int y, const char* json, int len) {
-    if (!g_window) return;
-
-    Fl_Menu_Button* menu = new Fl_Menu_Button(x, y + MENUBAR_H, 1, 1);
-    menu->type(Fl_Menu_Button::POPUP3);
-    /* Same era menu face as the menu bar (fltk_init): FLTK's popup
-       default read at stock size/colour beside it. */
-    menu->textfont(FL_HELVETICA);
-    menu->textsize(kEraTextSize);
-    menu->textcolor(FL_BLACK);
-
-    int idx = 0;
-    while (idx < len) {
-        /* find next "id":N */
-        const char* id_pos = strstr(json + idx, "\"id\":");
-        if (!id_pos || id_pos - json >= len) break;
-        int id = atoi(id_pos + 5);
-
-        /* find "text":"..." */
-        const char* tpos = strstr(id_pos, "\"text\":\"");
-        char text[256] = "";
-        if (tpos && tpos - json < len) {
-            const char* tstart = tpos + 8;
-            const char* tend = tstart;
-            while (*tend && *tend != '"' && tend - json < len) tend++;
-            size_t n = (size_t)(tend - tstart);
-            if (n >= sizeof(text)) n = sizeof(text) - 1;
-            memcpy(text, tstart, n);
-            text[n] = 0;
-            /* unescape \\\" and \\n minimally */
-            char out[256]; size_t o = 0;
-            for (size_t i = 0; i < n && o + 1 < sizeof(out); i++) {
-                if (text[i] == '\\' && i + 1 < n) {
-                    if (text[i+1] == 'n') { out[o++] = '\n'; i++; }
-                    else if (text[i+1] == '"') { out[o++] = '"'; i++; }
-                    else if (text[i+1] == '\\') { out[o++] = '\\'; i++; }
-                    else out[o++] = text[i];
-                } else out[o++] = text[i];
-            }
-            out[o] = 0;
-            memcpy(text, out, o + 1);
-        }
-
-        const char* sp = strstr(id_pos, "\"separator\":true");
-        if (sp && sp - json < len && sp < tpos) {
-            /* A divider the sighted eye sees and the ear skips: FLTK
-               names this entry "|" with FL_MENU_DIVIDER so it renders
-               as the hairline the web popup draws, and a screen reader
-               walks past it instead of reading a stray separator row
-               as a command it cannot choose (WCAG 4.1.2). */
-            menu->add("|", 0, nullptr, nullptr, FL_MENU_DIVIDER);
-        } else {
-            menu->add(text[0] ? text : "Item", 0, menu_cb, (void*)(intptr_t)id);
-        }
-
-        /* advance past this item's closing "}" */
-        const char* close = strchr(id_pos, '}');
-        idx = close ? (int)(close - json) + 1 : len;
+    /* The value moves inside the new range, as Win32 moves the position. */
+    if (Fl_Slider* sl = dynamic_cast<Fl_Slider*>(w)) {
+        sl->bounds(min, max);
+        sl->value(sl->clamp(sl->value()));
     }
-
-    menu->popup();
-    delete menu;
+    if (Fl_Spinner* sp = dynamic_cast<Fl_Spinner*>(w)) {
+        /* An up-down control may count downwards (min > max). */
+        const int lo = min < max ? min : max, hi = min < max ? max : min;
+        sp->range(lo, hi);
+        sp->value(sp->value() < lo ? lo : sp->value() > hi ? hi : sp->value());
+    }
 }
 
 /* ─────────────────────────────────── modal dialogs */
@@ -1467,26 +1405,6 @@ static int dlgToPx(float units, float scale) {
 }
 
 static Fl_Window* g_dialog = nullptr;
-
-/* Static captions placed in the open dialog, in dialog units, so a field
- * can borrow the caption drawn beside it as its AT name (WCAG 4.1.2) —
- * the FLTK twin of siblingCaption in app.js. Reset per dialog. */
-struct DlgCaption { int x, y; char label[512]; };
-static DlgCaption g_dlg_captions[64];
-static int g_dlg_caption_count = 0;
-static const char* dlg_caption_for(int x, int y) {
-    const DlgCaption* best = nullptr;
-    for (int i = 0; i < g_dlg_caption_count; i++) {
-        const DlgCaption* c = &g_dlg_captions[i];
-        if (c->x < x && abs(c->y - y) < 10 && (!best || c->x > best->x)) best = c;
-    }
-    return best ? best->label : nullptr;
-}
-
-static void dialog_button_cb(Fl_Widget*, void* data) {
-    emit(FLTK_EVT_MENU_CMD, (int)(intptr_t)data, 0);
-    fltk_close_dialog();
-}
 
 /* Guest-dialog keys the web dialog already answers (app.js onkeydown +
    dismissDialog): Enter runs the BS_DEFPUSHBUTTON, Escape reports
@@ -1528,76 +1446,54 @@ int ZineDialogWindow::handle(int ev) {
 
 ZineDialogWindow::~ZineDialogWindow() = default;
 
+static void delete_dialog(void) {
+    if (!g_dialog) return;
+    delete_ctrls(g_dialog);
+    delete g_dialog;
+    g_dialog = nullptr;
+}
+
 void fltk_show_dialog(const char* title, int cx, int cy) {
-    g_dlg_caption_count = 0;
     save_dialog_focus();
-    if (g_dialog) { delete g_dialog; g_dialog = nullptr; }
+    delete_dialog();
     g_dialog_default = nullptr;
     g_dialog = new ZineDialogWindow(dlgToPx((float)cx, DLG_SCALE_X), dlgToPx((float)cy, DLG_SCALE_Y), nullptr);
     g_dialog->copy_label(title);
-    g_dialog->begin();
+    g_dialog->end();
+}
+
+static Fl_Widget* make_dialog_control(Fl_Group* parent, int top, const char* cls, int id, int x, int y,
+                                      int cx, int cy, unsigned style, const char* text) {
+    const int w = dlgToPx((float)cx, DLG_SCALE_X), h = dlgToPx((float)cy, DLG_SCALE_Y);
+    return make_control(parent, cls, id, dlgToPx((float)x, DLG_SCALE_X), top + dlgToPx((float)y, DLG_SCALE_Y),
+                        w < 1 ? 1 : w, h < 1 ? 1 : h, style, text);
 }
 
 void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
                           const char* text, unsigned style) {
     if (!g_dialog) return;
-    int px = dlgToPx((float)x, DLG_SCALE_X);
-    int py = dlgToPx((float)y, DLG_SCALE_Y);
-    int pw = dlgToPx((float)cx, DLG_SCALE_X);
-    int ph = dlgToPx((float)cy, DLG_SCALE_Y);
-    if (pw < 1) pw = 1;
-    if (ph < 1) ph = 1;
+    Fl_Widget* w = make_dialog_control(g_dialog, 0, cls, id, x, y, cx, cy, style, text);
+    /* BS_DEFPUSHBUTTON (style & 0xF == 1): the Enter key runs it and
+       initial focus lands on it, as the web dialog does (WCAG 2.1.1,
+       2.4.3). First default wins; the guest marks one. */
+    if (strstr(cls, "Button") && (style & 0xF) == 1 && !g_dialog_default) g_dialog_default = (Fl_Button*)w;
+}
 
-    char label[512];
-    strip_accel(label, text ? text : "", sizeof(label));
+void fltk_begin_controls(const char* title, int cx, int cy) {
+    if (!g_window) return;
+    fltk_statusbar_set_parts(0);
+    delete_ctrls(g_window);
+    if (title && title[0]) fltk_set_title(title);
+    fltk_resize_window(g_window->x(), g_window->y(), dlgToPx((float)cx, DLG_SCALE_X), dlgToPx((float)cy, DLG_SCALE_Y));
+}
 
-    if (strstr(cls, "Button")) {
-        Fl_Button* b = new Fl_Button(px, py, pw, ph);
-        if (label[0]) b->copy_label(label);
-        era_button(b);
-        b->callback(dialog_button_cb, (void*)(intptr_t)id);
-        /* BS_DEFPUSHBUTTON (style & 0xF == 1): the Enter key runs it and
-           initial focus lands on it, as the web dialog does (WCAG 2.1.1,
-           2.4.3). First default wins; the guest marks one. */
-        if ((style & 0xF) == 1 && !g_dialog_default) {
-            g_dialog_default = b;
-        }
-    } else if (strstr(cls, "Edit") || strstr(cls, "ComboBox")) {
-        Fl_Input* in = new Fl_Input(px, py, pw, ph);
-        era_input(in);
-        if (label[0]) in->value(label);
-        /* FLTK exposes the tooltip as the widget's AT name; name the field
-           from the Static caption beside it when the guest drew one, so a
-           screen reader says what the field edits instead of bare "edit"
-           (WCAG 4.1.2) — the font/print fields avoid the same trap. */
-        const char* cap = dlg_caption_for(x, y);
-        in->tooltip(cap ? cap : "Text input");
-    } else if (strstr(cls, "ListBox")) {
-        Fl_Hold_Browser* lb = new Fl_Hold_Browser(px, py, pw, ph);
-        era_browser(lb);
-        /* The control's own text is its value in the sibling Edit branch;
-           for a list it is unused, so name it from the caption the guest
-           sent, with the generic fallback (WCAG 4.1.2). */
-        const char* cap = dlg_caption_for(x, y);
-        lb->copy_tooltip(cap ? cap : (label[0] ? label : "List"));
-        lb->callback(menu_cb, (void*)(intptr_t)id);
-    } else {
-        if (strstr(cls, "Static") && label[0] && g_dlg_caption_count < 64) {
-            DlgCaption* c = &g_dlg_captions[g_dlg_caption_count++];
-            c->x = x; c->y = y;
-            snprintf(c->label, sizeof(c->label), "%s", label);
-        }
-        Fl_Box* bx = new Fl_Box(px, py, pw, ph);
-        if (label[0]) bx->copy_label(label);
-        era_text(bx);
-        bx->box(FL_FLAT_BOX);
-        bx->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
-    }
+void fltk_add_dialog_control(const char* cls, int id, int x, int y, int cx, int cy,
+                             const char* text, unsigned style) {
+    if (g_window) make_dialog_control(g_window, MENUBAR_H, cls, id, x, y, cx, cy, style, text)->redraw();
 }
 
 void fltk_finish_dialog(void) {
     if (!g_dialog) return;
-    g_dialog->end();
     g_dialog->set_modal();
     g_dialog->show();
     g_dialog->redraw();
@@ -1619,11 +1515,7 @@ void fltk_finish_dialog(void) {
 }
 
 void fltk_close_dialog(void) {
-    if (g_dialog) {
-        g_dialog->hide();
-        delete g_dialog;
-        g_dialog = nullptr;
-    }
+    delete_dialog();
     restore_dialog_focus();
 }
 
@@ -1785,7 +1677,6 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
 
 /* ─────────────────────────────── edit / rich-edit control */
 
-#include <FL/Fl_Multiline_Input.H>
 
 static Fl_Input* g_edit_input = nullptr;
 static fltk_edit_text_cb g_edit_text_cb = nullptr;
@@ -1806,11 +1697,11 @@ static void edit_input_cb(Fl_Widget* w, void*) {
 
 void fltk_edit_show(int multiline) {
     if (g_edit_input) { delete g_edit_input; g_edit_input = nullptr; }
-    if (multiline) {
-        g_edit_input = new Fl_Multiline_Input(10, 10, 100, 40);
-    } else {
-        g_edit_input = new Fl_Input(10, 10, 100, 25);
-    }
+    if (!g_window) return;
+    /* Over the whole canvas until the guest sizes it, as on the web. */
+    const int w = g_window->w(), h = g_window->h() - MENUBAR_H;
+    g_edit_input = multiline ? new Fl_Multiline_Input(0, MENUBAR_H, w, h) : new Fl_Input(0, MENUBAR_H, w, h);
+    g_window->add(g_edit_input);
     g_edit_input->textfont(FL_COURIER);
     /* The web #edit-control default is --font-mono at 13px (win2k.css);
        FLTK's default 14 read larger beside it. A guest set_edit_font
@@ -1829,12 +1720,12 @@ void fltk_edit_show(int multiline) {
     g_edit_input->tooltip("Text editor");
     g_edit_input->callback(edit_input_cb);
     g_edit_input->when(FL_WHEN_CHANGED);
-    g_edit_input->show();
-    if (g_window) g_window->redraw();
+    g_edit_input->take_focus();
+    g_window->redraw();
 }
 
 void fltk_edit_resize(int x, int y, int w, int h) {
-    if (g_edit_input) { g_edit_input->resize(x, y, w, h); g_edit_input->redraw(); }
+    if (g_edit_input) { g_edit_input->resize(x, y + MENUBAR_H, w, h); g_window->redraw(); }
 }
 
 void fltk_edit_set_text(const char* text) {

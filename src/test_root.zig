@@ -62,6 +62,7 @@ comptime {
     _ = @import("bat.zig");
     _ = @import("pe.zig");
     _ = @import("runner.zig");
+    _ = @import("gui/fltk_ui.zig");
     _ = @import("gui/web_ui.zig");
     _ = @import("gui/browser_ui.zig");
 
