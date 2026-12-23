@@ -543,7 +543,7 @@ const Stepper = struct {
     dst_len: usize = 1,
 
     inline fn advance(self: *Stepper) void {
-        self.pos += self.step;
+        self.pos +%= self.step;
         // Compared before adding: the sum can pass a 32-bit usize.
         const wrap = self.dst_len - self.err_step;
         if (self.err >= wrap) {
@@ -575,7 +575,36 @@ pub const Axis = struct {
 
     /// The part of the blit inside both surfaces. The walk visits the
     /// destination pixels `first..first + len`, from the last one when mirrored.
-    const Clipped = struct { first: usize, len: usize, mirrored: bool, walk: Stepper };
+    const Clipped = struct {
+        first: usize,
+        len: usize,
+        mirrored: bool,
+        walk: Stepper,
+
+        /// The walk from its start, or for a 1:1 blit from the far end.
+        inline fn from(self: *const Clipped, far_end: bool) Walk {
+            const reversed = self.mirrored or far_end;
+            var walk: Walk = .{ .src = self.walk, .dst = self.first, .step = if (reversed) std.math.maxInt(usize) else 1 };
+            if (reversed) walk.dst += self.len - 1;
+            if (far_end) {
+                walk.src.pos += self.len - 1;
+                walk.src.step = std.math.maxInt(usize);
+            }
+            return walk;
+        }
+    };
+
+    /// The destination and source pixel of one step. Both go one back by wrapping.
+    const Walk = struct {
+        src: Stepper,
+        dst: usize,
+        step: usize,
+
+        inline fn advance(self: *Walk) void {
+            self.dst +%= self.step;
+            self.src.advance();
+        }
+    };
 
     fn clip(self: Axis, dst_limit: u32, src_limit: u32) ?Clipped {
         // Extents are at most 2^31 and origins at most 2^32 from zero, so the
@@ -695,16 +724,6 @@ const Blit = struct {
     src_stable: bool,
     backward: bool,
 
-    /// The destination row of step `r`, and with `row` its source row.
-    inline fn line(self: *const Blit, r: usize) usize {
-        return if (self.y.mirrored or self.backward) self.y.len - 1 - r else r;
-    }
-
-    inline fn sourceRow(self: *const Blit, r: usize, row: *Stepper) usize {
-        defer row.advance();
-        return if (self.backward) self.y.walk.pos + self.line(r) else row.pos;
-    }
-
     /// Pixels a 1:1 row converts at once. Without vector registers (the x86 and
     /// wasm32 targets) blocks only add spills, so those go one by one.
     const lanes = std.simd.suggestVectorLength(u32) orelse 1;
@@ -719,11 +738,13 @@ const Blit = struct {
         const palette = self.src.palette;
         // 2x: one conversion per source pixel, stored as a pair.
         const double = self.src_stable and start.step == 0 and start.err_step * 2 == start.dst_len;
-        var row = self.y.walk;
+        var row = self.y.from(self.backward);
         var prev: ?struct { sy: usize, words: []align(1) u32 } = null;
-        for (0..self.y.len) |r| {
-            const dst = @as([*]align(1) u32, @ptrCast(self.dest.rowPtr(self.y.first + self.line(r))))[self.x.first..][0..self.x.len];
-            const sy = self.sourceRow(r, &row);
+        for (0..self.y.len) |_| {
+            defer row.advance();
+            const dst_row: [*]align(1) u32 = @ptrCast(self.dest.rowPtr(row.dst));
+            const dst = dst_row[self.x.first..][0..self.x.len];
+            const sy = row.src.pos;
             // An upscale repeats source rows: copy the row already drawn.
             if (op == .copy_ and self.src_stable) {
                 if (prev) |p| if (p.sy == sy) {
@@ -735,27 +756,21 @@ const Blit = struct {
 
             const src_row = self.src.rowPtr(sy);
             var col = start;
-            if (self.x.mirrored) {
-                for (0..dst.len) |k| {
-                    op.apply(&dst[dst.len - 1 - k], pixel(palette, src_row, col.pos));
-                    col.advance();
+            if (keep_alpha and self.unscaled()) {
+                @memmove(std.mem.sliceAsBytes(dst), src_row[col.pos * 4 ..][0 .. dst.len * 4]);
+                continue;
+            }
+            if (self.x.mirrored or self.backward) {
+                var at = self.x.from(self.backward);
+                for (0..dst.len) |_| {
+                    op.apply(&dst_row[at.dst], pixel(palette, src_row, at.src.pos));
+                    at.advance();
                 }
                 continue;
             }
             var k: usize = 0;
-            if (col.step == 1 and col.err_step == 0) {
+            if (self.unscaled()) {
                 const sx = col.pos;
-                if (keep_alpha) {
-                    @memmove(std.mem.sliceAsBytes(dst), src_row[sx * 4 ..][0 .. dst.len * 4]);
-                    continue;
-                }
-                if (self.backward) {
-                    while (k < dst.len) : (k += 1) {
-                        const i = dst.len - 1 - k;
-                        op.apply(&dst[i], pixel(palette, src_row, sx +% i));
-                    }
-                    continue;
-                }
                 if (lanes > 1 and self.src_stable) {
                     while (dst.len - k >= lanes) : (k += lanes) {
                         var px: [lanes]u32 = undefined;
@@ -790,27 +805,45 @@ const Blit = struct {
         }
     }
 
+    /// Whether each row is a run of source pixels.
+    fn unscaled(self: *const Blit) bool {
+        return !self.x.mirrored and self.x.walk.step == 1 and self.x.walk.err_step == 0;
+    }
+
     /// Copies stored values between surfaces of one format.
     fn moveValues(self: *const Blit, comptime format: Format, key: ?u32) void {
         const bits = comptime format.bits();
         const color_bits: u32 = comptime (1 << @min(bits, 24)) - 1;
-        const start = self.x.walk;
-        var row = self.y.walk;
-        for (0..self.y.len) |r| {
-            const dst_row = self.dest.rowPtr(self.y.first + self.line(r));
-            const src_row = self.src.rowPtr(self.sourceRow(r, &row));
-            if (bits >= 8 and key == null and !self.x.mirrored and start.step == 1 and start.err_step == 0) {
-                @memmove((dst_row + self.x.first * (bits / 8))[0 .. self.x.len * (bits / 8)], src_row + start.pos * (bits / 8));
-                continue;
+        const bytes = bits / 8;
+        const len = self.x.len * bytes;
+        var row = self.y.from(self.backward);
+        var prev: ?struct { sy: usize, pixels: []const u8 } = null;
+        for (0..self.y.len) |_| {
+            defer row.advance();
+            const sy = row.src.pos;
+            const dst_row = self.dest.rowPtr(row.dst);
+            const src_row = self.src.rowPtr(sy);
+            if (bytes != 0 and key == null) {
+                const pixels = dst_row[self.x.first * bytes ..][0..len];
+                if (self.unscaled()) {
+                    @memmove(pixels, src_row[self.x.walk.pos * bytes ..]);
+                    continue;
+                }
+                // An upscale repeats source rows.
+                if (self.src_stable) {
+                    if (prev) |p| if (p.sy == sy) {
+                        @memcpy(pixels, p.pixels);
+                        continue;
+                    };
+                    prev = .{ .sy = sy, .pixels = pixels };
+                }
             }
-            var col = start;
-            for (0..self.x.len) |k| {
-                const at = if (self.x.mirrored or self.backward) self.x.len - 1 - k else k;
-                const sx = if (self.backward) start.pos + at else col.pos;
-                col.advance();
-                const v = format.load(src_row, sx);
+            var at = self.x.from(self.backward);
+            for (0..self.x.len) |_| {
+                defer at.advance();
+                const v = format.load(src_row, at.src.pos);
                 if (key) |transparent| if ((v ^ transparent) & color_bits == 0) continue;
-                format.store(dst_row, self.x.first + at, v);
+                format.store(dst_row, at.dst, v);
             }
         }
     }
@@ -827,18 +860,17 @@ const Blit = struct {
         };
         var last_px: ?u32 = null;
         var last_value: u32 = 0;
-        var row = self.y.walk;
-        for (0..self.y.len) |r| {
-            const dst_row = self.dest.rowPtr(self.y.first + self.line(r));
-            const src_row = self.src.rowPtr(self.sourceRow(r, &row));
-            var col = self.x.walk;
-            for (0..self.x.len) |k| {
-                const at = if (self.x.mirrored or self.backward) self.x.len - 1 - k else k;
-                const sx = if (self.backward) self.x.walk.pos + at else col.pos;
-                col.advance();
+        var row = self.y.from(self.backward);
+        for (0..self.y.len) |_| {
+            defer row.advance();
+            const dst_row = self.dest.rowPtr(row.dst);
+            const src_row = self.src.rowPtr(row.src.pos);
+            var at = self.x.from(self.backward);
+            for (0..self.x.len) |_| {
+                defer at.advance();
                 const v = switch (self.src.format) {
                     inline else => |f| blk: {
-                        const stored = f.load(src_row, sx);
+                        const stored = f.load(src_row, at.src.pos);
                         const color_bits: u32 = comptime (1 << @min(f.bits(), 24)) - 1;
                         if (mode.key) |key| if ((stored ^ key) & color_bits == 0) continue;
                         if (!convert) break :blk stored;
@@ -852,8 +884,8 @@ const Blit = struct {
                 };
                 switch (self.dest.format) {
                     inline else => |f| {
-                        const old = f.load(dst_row, self.x.first + at);
-                        f.store(dst_row, self.x.first + at, if (mode.ternary) |code| ternary(code, pattern, v, old) | alpha else mode.op.combine(old, v));
+                        const old = f.load(dst_row, at.dst);
+                        f.store(dst_row, at.dst, if (mode.ternary) |code| ternary(code, pattern, v, old) | alpha else mode.op.combine(old, v));
                     },
                 }
             }
