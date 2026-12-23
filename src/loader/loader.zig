@@ -973,3 +973,31 @@ test "GetProcAddress of a data export returns the data, not a code stub" {
     const guest: *align(1) const u32 = @ptrFromInt(testExport(&env, "_acmdln"));
     try testing.expectEqual(value, guest.*);
 }
+
+test "guest calls to maths intrinsics replace their x87 operands" {
+    if (comptime !platform.is_x86_64 or !platform.is_native) return error.SkipZigTest;
+    const Guest = struct {
+        fn emit(env: *Environment, page: []align(4096) u8, base: u32) void {
+            @as(*[2]f64, @ptrCast(page[3136..])).* = .{ 3, 4 };
+            var code: std.Io.Writer = .fixed(page);
+            // fld1; fld 3; fld 4; _CIpow; fstp; fld 4; _CIsqrt; fstp; fstp the 1
+            op(&code, "\xD9\xE8\xDD\x05", base + 3136);
+            op(&code, "\xDD\x05", base + 3144);
+            op(&code, "\xB8", testExport(env, "_CIpow"));
+            op(&code, "\xFF\xD0\xDD\x1D", base + 3072);
+            op(&code, "\xDD\x05", base + 3144);
+            op(&code, "\xB8", testExport(env, "_CIsqrt"));
+            op(&code, "\xFF\xD0\xDD\x1D", base + 3080);
+            op(&code, "\xDD\x1D", base + 3088);
+            code.writeByte(0xC3) catch unreachable;
+        }
+        fn check(page: []align(4096) u8, _: u32) !void {
+            try testing.expectEqual([3]f64{ 81, 2, 1 }, @as(*const [3]f64, @ptrCast(page[3072..])).*);
+        }
+    };
+    var env = Environment.init(testing.allocator);
+    defer env.deinit();
+    try env.addBuiltinExport("MSVCRT.dll", "_CIpow", 1);
+    try env.addBuiltinExport("MSVCRT.dll", "_CIsqrt", 1);
+    try runGuestCode(&env, Guest.emit, Guest.check);
+}

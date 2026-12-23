@@ -14,6 +14,7 @@ const profiler = @import("../profiler.zig");
 const log = @import("../log.zig");
 const trace = @import("../trace.zig");
 const runtime = @import("../runtime.zig");
+const math = @import("../win32/msvcrt/math.zig");
 const Convention = @import("../calling_convention.zig").Convention;
 const Cpu = cpu_mod.Cpu;
 
@@ -202,7 +203,7 @@ pub fn dispatch(cpu: *Cpu) void {
 
         // Stash the guest ESP/EBP so RaiseException can run WASM SEH handlers
         // on the app's own stack (this thunk path is how WASM imports dispatch).
-        if (comptime !@import("../platform.zig").is_native) {
+        if (comptime @import("../platform.zig").uses_guest_memory) {
             const seh_state = @import("../platform/seh_state.zig");
             seh_state.seh_current_guest_esp = cpu.esp;
             seh_state.seh_current_guest_ebp = cpu.ebp;
@@ -213,7 +214,7 @@ pub fn dispatch(cpu: *Cpu) void {
         // On WASM, a host-side _except_handler3 that accepted sets a redirect —
         // apply it to this CPU instead of resuming at the import's return
         // address (the catch block continues the app from there).
-        if (comptime !@import("../platform.zig").is_native) {
+        if (comptime @import("../platform.zig").uses_guest_memory) {
             const seh_state = @import("../platform/seh_state.zig");
             if (seh_state.wasm_seh_redirect) |rd| {
                 seh_state.wasm_seh_redirect = null;
@@ -232,7 +233,7 @@ pub fn dispatch(cpu: *Cpu) void {
         // On WASM, _initterm collects guest init function addresses.
         // Build an x86 trampoline to execute them before returning
         // to the guest CRT startup code.
-        if (comptime !@import("../platform.zig").is_native) {
+        if (comptime @import("../platform.zig").uses_guest_memory) {
             if (pending_initterm_count > 0) {
                 buildInittermTrampoline(cpu);
             }
@@ -349,6 +350,31 @@ pub const RegisterHelper = enum {
     _EH_prolog,
     _setjmp3,
     longjmp,
+    _CIpow,
+    _CIfmod,
+    _CIatan2,
+    _CIsqrt,
+    _CIsin,
+    _CIcos,
+    _CItan,
+    _CIasin,
+    _CIacos,
+    _CIatan,
+    _CIexp,
+    _CIlog,
+    _CIlog10,
+    _CIsinh,
+    _CIcosh,
+    _CItanh,
+
+    /// The operands it takes from the x87 stack.
+    pub fn x87Operands(helper: RegisterHelper) u2 {
+        return switch (helper) {
+            ._ftol => 1,
+            ._chkstk, ._alloca_probe, ._EH_prolog, ._setjmp3, .longjmp => 0,
+            inline else => |intrinsic| if (math.isBinary(@field(math.intrinsics, @tagName(intrinsic)))) 2 else 1,
+        };
+    }
 
     /// Runs the helper as called from `ret_addr`, with that address popped.
     pub fn run(helper: RegisterHelper, cpu: *Cpu, ret_addr: u32) void {
@@ -391,6 +417,13 @@ pub const RegisterHelper = enum {
                 cpu.esi = cpu.memory.read32(env +% 12);
                 cpu.esp = cpu.memory.read32(env +% 16);
                 cpu.eip = cpu.memory.read32(env +% 20);
+            },
+            // MSVC's intrinsics: arguments and result on the x87 stack, the
+            // last argument in ST(0).
+            inline else => |intrinsic| {
+                const function = @field(math.intrinsics, @tagName(intrinsic));
+                const last: f64 = @floatCast(cpu.fpu.pop());
+                cpu.fpu.push(if (comptime math.isBinary(function)) function(@floatCast(cpu.fpu.pop()), last) else function(last));
             },
         }
     }
