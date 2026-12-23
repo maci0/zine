@@ -2,6 +2,8 @@
 
 const std = @import("std");
 const x86_memory = @import("../../x86/memory.zig");
+const builtin = @import("builtin");
+const platform = @import("../../platform.zig");
 const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
 const io = @import("io.zig");
@@ -14,6 +16,9 @@ const FILE = io.MSVCRT_FILE;
 /// raw-syscall layer collapsed to a generic error. EIO is the honest value:
 /// the operation did not land, and the guest must not read errno 0 beside -1.
 const ERRNO_EIO: i32 = 5;
+const ERRNO_ENOENT: i32 = 2;
+const ERRNO_EBADF: i32 = 9;
+const ERRNO_EINVAL: i32 = 22;
 /// EOVERFLOW: a 64-bit file offset/size that the 32-bit CRT return type
 /// (`long`) cannot name. The wrappers below report -1 here instead of a
 /// truncating `@intCast` (panic in safe builds, wrap to a negative or
@@ -30,10 +35,13 @@ fn i32FromI64(v: i128) ?i32 {
 }
 
 fn longOrOverflow(v: i128) i32 {
-    return i32FromI64(v) orelse {
-        state.setErrno(ERRNO_EOVERFLOW);
-        return -1;
-    };
+    return i32FromI64(v) orelse fail(ERRNO_EOVERFLOW);
+}
+
+/// The -1 a failed call returns beside errno.
+fn fail(errno: i32) i32 {
+    state.setErrno(errno);
+    return -1;
 }
 
 /// Low 32 bits of a host size for the 32-bit `struct stat` size field
@@ -44,21 +52,49 @@ fn statSize32(size: u64) u32 {
     return @truncate(size);
 }
 
-/// Fills the guest's 36-byte `struct _stat`: the st_mode type bits (high byte
-/// of the word at offset 4) and st_size; every other field reads zero.
-fn writeCrtStat(out: [*]u8, mode_type: u8, size: u64) void {
-    @memset(out[0..36], 0);
-    out[5] = mode_type;
-    std.mem.writeInt(u32, out[20..24], statSize32(size), .little);
-}
+/// The guest's `struct _stat`, whose C layout pads st_mode to offset 6.
+const CrtStat = extern struct {
+    dev: u32,
+    ino: u16 = 0,
+    mode: u16 align(2),
+    nlink: i16 = 1,
+    uid: i16 = 0,
+    gid: i16 = 0,
+    rdev: u32,
+    size: u32,
+    atime: i32,
+    mtime: i32,
+    ctime: i32,
+
+    fn init(dev: u32, st: std.Io.File.Stat, executable: bool) CrtStat {
+        // The type, then read and write (nothing is read-only here) for all.
+        const mode: u16 = 0o666 | @as(u16, switch (st.kind) {
+            .directory => 0x4000, // _S_IFDIR
+            .character_device => 0x2000, // _S_IFCHR
+            .named_pipe => 0x1000, // _S_IFIFO
+            else => 0x8000, // _S_IFREG
+        });
+        const seconds = struct {
+            fn of(stamp: std.Io.Timestamp) i32 {
+                return std.math.lossyCast(i32, @divFloor(stamp.nanoseconds, std.time.ns_per_s));
+            }
+        }.of;
+        return .{
+            .dev = dev,
+            .mode = if (executable or st.kind == .directory) mode | 0o111 else mode,
+            .rdev = dev,
+            .size = statSize32(st.size),
+            .atime = seconds(st.atime orelse st.mtime),
+            .mtime = seconds(st.mtime),
+            .ctime = seconds(st.ctime),
+        };
+    }
+};
 
 /// Determines if a file has the specified access permissions.
 /// Implementation status: Fully implemented
 pub fn access(path_ptr: usize, mode: i32) callconv(.c) i32 {
-    if (path_ptr == 0) {
-        state.setErrno(22); // EINVAL
-        return -1;
-    }
+    if (path_ptr == 0) return fail(ERRNO_EINVAL);
     const path = trace.c_span(path_ptr);
     const result = host_io.access(path, mode);
     if (result != 0) {
@@ -71,10 +107,7 @@ pub fn access(path_ptr: usize, mode: i32) callconv(.c) i32 {
 /// Deletes a file (`_unlink` and `remove`). Returns 0 on success, -1 on failure.
 /// Implementation status: Partially implemented
 pub fn unlink(path_ptr: usize) callconv(.c) i32 {
-    if (path_ptr == 0) {
-        state.setErrno(22); // EINVAL
-        return -1;
-    }
+    if (path_ptr == 0) return fail(ERRNO_EINVAL);
     const path = trace.c_span(path_ptr);
     const result = @import("../posix_fs.zig").unlink(path);
     if (result != 0) {
@@ -82,7 +115,7 @@ pub fn unlink(path_ptr: usize) callconv(.c) i32 {
         // common cause (missing file) and fall back to EIO otherwise, as
         // read/write do. posix_fs collapses the host errno, so ENOENT vs
         // EACCES cannot be distinguished past it without re-statting here.
-        state.setErrno(if (host_io.stat(path) == null) 2 else ERRNO_EIO); // ENOENT / EIO
+        state.setErrno(if (host_io.stat(path) == null) ERRNO_ENOENT else ERRNO_EIO);
     }
     if (trace.enable_tracing) trace.print("MSVCRT: _unlink('{s}') -> {d}\n", .{ path, result });
     return result;
@@ -91,10 +124,7 @@ pub fn unlink(path_ptr: usize) callconv(.c) i32 {
 /// Renames or moves a file. Returns 0 on success, -1 on failure.
 /// Implementation status: Partially implemented
 pub fn rename(old_ptr: usize, new_ptr: usize) callconv(.c) i32 {
-    if (old_ptr == 0 or new_ptr == 0) {
-        state.setErrno(22); // EINVAL
-        return -1;
-    }
+    if (old_ptr == 0 or new_ptr == 0) return fail(ERRNO_EINVAL);
     const old_path = trace.c_span(old_ptr);
     const new_path = trace.c_span(new_ptr);
     const result = @import("../posix_fs.zig").renameWin32(old_path, new_path);
@@ -112,12 +142,18 @@ pub fn rename(old_ptr: usize, new_ptr: usize) callconv(.c) i32 {
     return result;
 }
 
+/// Opens a file; `_open` is `_sopen` without the sharing argument.
+/// Implementation status: Partially implemented
+pub fn open(path_ptr: usize, oflag: i32, pmode: i32) callconv(.c) i32 {
+    return sopen(path_ptr, oflag, 0, pmode);
+}
+
 /// Opens a file with shared access.
 /// Implementation status: Partially implemented
 pub fn sopen(path_ptr: usize, oflag: i32, shflag: i32, pmode: i32) callconv(.c) i32 {
     _ = shflag;
     _ = pmode;
-    if (path_ptr == 0) return -1;
+    if (path_ptr == 0) return fail(ERRNO_EINVAL);
     const path = trace.c_span(path_ptr);
 
     if (trace.enable_tracing) trace.print("MSVCRT: _sopen('{s}', {x})\n", .{ path, oflag });
@@ -156,8 +192,6 @@ pub fn sopen(path_ptr: usize, oflag: i32, shflag: i32, pmode: i32) callconv(.c) 
         } else {
             state.setErrno(2); // ENOENT: missing file/dir is the common _open failure
         }
-        if (trace.enable_tracing) trace.print("  -> failed\n", .{});
-        return -1;
     }
     if (trace.enable_tracing) trace.print("  -> fd {d}\n", .{rc});
     return rc;
@@ -173,9 +207,8 @@ pub fn read(fd: i32, buffer: [*]u8, count: u32) callconv(.c) i32 {
     const read_bytes = host_io.readFromFile(file, buf[0..count]) catch |err| {
         // -1 is the documented failure return beside errno; returning it with
         // errno untouched made a failed read look like a clean -1/EOF.
-        state.setErrno(ERRNO_EIO);
         if (trace.enable_tracing) trace.print("MSVCRT: _read(fd={d}, count={d}) failed: {t}\n", .{ fd, count, err });
-        return -1;
+        return fail(ERRNO_EIO);
     };
     if (trace.enable_tracing) {
         trace.print("  -> read {d} bytes\n", .{read_bytes});
@@ -198,10 +231,7 @@ pub fn write(fd: i32, buffer_ptr: usize, count: u32) callconv(.c) i32 {
         const offset = @as(u32, @truncate(buffer_ptr)) -% gmem.base_addr;
         if (offset < gmem.base.len) {
             // A count past the end of guest memory names no buffer.
-            if (count > gmem.base.len - offset) {
-                state.setErrno(22); // EINVAL
-                return -1;
-            }
+            if (count > gmem.base.len - offset) return fail(ERRNO_EINVAL);
             break :blk gmem.base[offset..][0..count];
         }
         break :blk @as([*]const u8, @ptrFromInt(trace.addr(buffer_ptr)))[0..count];
@@ -211,9 +241,8 @@ pub fn write(fd: i32, buffer_ptr: usize, count: u32) callconv(.c) i32 {
         // _write's contract is -1 plus errno; a trace-only note left the
         // guest with errno 0 beside the failure, indistinguishable from a
         // clean zero-byte write.
-        state.setErrno(ERRNO_EIO);
         if (trace.enable_tracing) trace.print("MSVCRT: _write(fd={d}, count={d}) failed: {t}\n", .{ fd, count, err });
-        return -1;
+        return fail(ERRNO_EIO);
     };
     return @bitCast(count);
 }
@@ -221,10 +250,9 @@ pub fn write(fd: i32, buffer_ptr: usize, count: u32) callconv(.c) i32 {
 /// Moves the file pointer to the specified location.
 /// Implementation status: Fully implemented
 pub fn lseek(fd: i32, offset: i32, origin: i32) callconv(.c) i32 {
-    if (origin < 0 or origin > 2) return -1;
-    const file = host_io.fileFromFd(fd);
-    const pos = @import("../../platform.zig").lseek(file.handle, offset, @intCast(origin));
-    if (pos < 0) return -1;
+    if (origin < 0 or origin > 2) return fail(ERRNO_EINVAL);
+    const pos = platform.lseek(host_io.fileFromFd(fd).handle, offset, @intCast(origin));
+    if (pos < 0) return fail(if (host_io.statFile(host_io.fileFromFd(fd)) == null) ERRNO_EBADF else ERRNO_EINVAL);
     return longOrOverflow(pos);
 }
 
@@ -232,31 +260,16 @@ pub fn lseek(fd: i32, offset: i32, origin: i32) callconv(.c) i32 {
 /// Implementation status: Fully implemented
 pub fn close(fd: i32) callconv(.c) i32 {
     if (trace.enable_tracing) trace.print("MSVCRT: _close(fd={d})\n", .{fd});
-    if (comptime @import("../../platform.zig").is_wasm) {
+    if (comptime platform.is_wasm) {
         if (fd == 3) {
             if (trace.enable_tracing) trace.print("  -> ignored (WASI root dir)\n", .{});
             return 0;
         }
     }
-    if (fd >= 3) {
-        const file = host_io.fileFromFd(fd);
-        if (comptime @import("builtin").target.os.tag == .linux) {
-            // Raw close: std.Io.File.close goes through Io.Threaded (TLS),
-            // which faults inside the compat-mode SIGSEGV dispatch handler.
-            // A failed close is reported, not success: the fd stays open (or
-            // its state is unknown) and the guest must not reuse it blindly.
-            const rc = std.os.linux.close(file.handle);
-            if (@as(isize, @bitCast(rc)) < 0) {
-                state.setErrno(ERRNO_EIO);
-                if (trace.enable_tracing) trace.print("MSVCRT: _close(fd={d}) failed, errno {t}\n", .{ fd, std.os.linux.errno(rc) });
-                return -1;
-            }
-        } else {
-            file.close(runtime.io());
-        }
-        return 0;
-    }
-    return -1;
+    if (fd < 3) return fail(ERRNO_EBADF);
+    // A failed close is reported, not success: the fd stays open (or its state
+    // is unknown) and the guest must not reuse it blindly.
+    return if (host_io.closeFileChecked(host_io.fileFromFd(fd))) 0 else fail(ERRNO_EBADF);
 }
 
 /// Retrieves the file descriptor associated with a stream.
@@ -271,37 +284,16 @@ pub fn fileno(file_ptr: ?*FILE) callconv(.c) i32 {
 /// Gets the current position of the file pointer.
 /// Implementation status: Fully implemented
 pub fn tell(fd: i32) callconv(.c) i32 {
-    const file = host_io.fileFromFd(fd);
-    const pos = @import("../../platform.zig").lseek(file.handle, 0, 1);
-    if (pos < 0) return -1;
-    return longOrOverflow(pos);
+    return lseek(fd, 0, 1);
 }
 
 /// Changes the size of a file.
 /// Implementation status: Fully implemented
 pub fn chsize(fd: i32, size: i32) callconv(.c) i32 {
-    // A negative length is unrepresentable: reject it before either
-    // backend sees it (the non-Linux `@intCast(size)` to u64 trapped in
-    // safe builds / wrapped huge in ReleaseFast).
-    if (size < 0) {
-        state.setErrno(22); // EINVAL
-        return -1;
-    }
-    const file = host_io.fileFromFd(fd);
-    if (comptime @import("builtin").target.os.tag == .linux) {
-        // Raw ftruncate: std.Io.File.setLength touches TLS (see _close).
-        const rc = std.os.linux.ftruncate(file.handle, size);
-        if (@as(isize, @bitCast(rc)) < 0) {
-            state.setErrno(ERRNO_EIO);
-            if (trace.enable_tracing) trace.print("MSVCRT: _chsize(fd={d}, size={d}) failed, errno {t}\n", .{ fd, size, std.os.linux.errno(rc) });
-            return -1;
-        }
-        return 0;
-    }
-    file.setLength(runtime.io(), @intCast(size)) catch |err| {
-        state.setErrno(ERRNO_EIO);
-        if (trace.enable_tracing) trace.print("MSVCRT: _chsize(fd={d}, size={d}) failed: {t}\n", .{ fd, size, err });
-        return -1;
+    if (size < 0) return fail(ERRNO_EINVAL);
+    host_io.setLength(host_io.fileFromFd(fd), @intCast(size)) catch {
+        if (trace.enable_tracing) trace.print("MSVCRT: _chsize(fd={d}, size={d}) failed\n", .{ fd, size });
+        return fail(ERRNO_EIO);
     };
     return 0;
 }
@@ -309,54 +301,78 @@ pub fn chsize(fd: i32, size: i32) callconv(.c) i32 {
 /// Gets the length of a file.
 /// Implementation status: Fully implemented
 pub fn filelength(fd: i32) callconv(.c) i32 {
-    const file = host_io.fileFromFd(fd);
-    const size = if (comptime @import("builtin").target.os.tag == .linux)
-        (@import("../posix_fs.zig").fstatFdLinux(file.handle) orelse return -1).size
-    else
-        file.length(runtime.io()) catch {
-            if (trace.enable_tracing) trace.print("MSVCRT: _filelength(fd={d}) -> failed\n", .{fd});
-            return -1;
-        };
-    if (trace.enable_tracing) trace.print("MSVCRT: _filelength(fd={d}) -> {d}\n", .{ fd, size });
-    return longOrOverflow(size);
+    const st = host_io.statFile(host_io.fileFromFd(fd)) orelse return fail(ERRNO_EBADF);
+    if (trace.enable_tracing) trace.print("MSVCRT: _filelength(fd={d}) -> {d}\n", .{ fd, st.size });
+    return longOrOverflow(st.size);
 }
 
 /// Gets status information on a file.
 /// Implementation status: Partially implemented
-pub fn stat(path_str: [*:0]const u8, stat_out: [*]u8) callconv(.c) i32 {
+pub fn stat(path_str: [*:0]const u8, out: *align(1) CrtStat) callconv(.c) i32 {
     const path = std.mem.span(path_str);
-
-    if (host_io.stat(path)) |stat_buf| {
-        writeCrtStat(stat_out, if (stat_buf.kind == .directory) 0x40 else 0x80, stat_buf.size); // _S_IFDIR or _S_IFREG
-        if (trace.enable_tracing) trace.print("MSVCRT: _stat('{s}') -> 0 (size={d})\n", .{ path, stat_buf.size });
-        return 0;
-    }
-    if (trace.enable_tracing) trace.print("MSVCRT: _stat('{s}') -> -1\n", .{path});
-    return -1;
+    const st = host_io.stat(path) orelse {
+        if (trace.enable_tracing) trace.print("MSVCRT: _stat('{s}') -> -1\n", .{path});
+        return fail(ERRNO_ENOENT);
+    };
+    const extension = std.fs.path.extension(path);
+    const executable = for ([_][]const u8{ ".exe", ".com", ".bat", ".cmd" }) |name| {
+        if (std.ascii.eqlIgnoreCase(extension, name)) break true;
+    } else false;
+    out.* = .init(2, st, executable); // drive C
+    if (trace.enable_tracing) trace.print("MSVCRT: _stat('{s}') -> 0 (size={d})\n", .{ path, st.size });
+    return 0;
 }
 
 /// Gets status information on an open file.
 /// Implementation status: Partially implemented
-pub fn fstat(fd: i32, stat_out: [*]u8) callconv(.c) i32 {
-    const file = host_io.fileFromFd(fd);
-    const st = (if (comptime @import("builtin").target.os.tag == .linux)
-        @import("../posix_fs.zig").fstatFdLinux(file.handle)
-    else
-        file.stat(runtime.io()) catch null) orelse return -1;
-    writeCrtStat(stat_out, 0x80, st.size); // _S_IFREG
+pub fn fstat(fd: i32, out: *align(1) CrtStat) callconv(.c) i32 {
+    const st = host_io.statFile(host_io.fileFromFd(fd)) orelse return fail(ERRNO_EBADF);
+    out.* = .init(@bitCast(fd), st, false);
     if (trace.enable_tracing) trace.print("MSVCRT: _fstat(fd={d}) -> size {d}\n", .{ fd, st.size });
     return 0;
 }
 
+/// Whether a descriptor names a character device.
+/// Implementation status: Fully implemented
+pub fn isatty(fd: i32) callconv(.c) i32 {
+    const st = host_io.statFile(host_io.fileFromFd(fd)) orelse return fail(ERRNO_EBADF) + 1;
+    return if (st.kind == .character_device) 0x40 else 0; // FDEV
+}
+
+/// Returns a second descriptor for the open file.
+/// Implementation status: Fully implemented (fails on WASM)
+pub fn dup(fd: i32) callconv(.c) i32 {
+    return platform.dup(fd) catch fail(ERRNO_EBADF);
+}
+
+/// Makes `to` name `from`'s open file, closing what it named before.
+/// Implementation status: Fully implemented (fails on WASM)
+pub fn dup2(from: i32, to: i32) callconv(.c) i32 {
+    const done = switch (comptime builtin.target.os.tag) {
+        .linux => std.os.linux.errno(std.os.linux.dup2(from, to)) == .SUCCESS,
+        .macos => std.c.dup2(from, to) >= 0,
+        else => false,
+    };
+    return if (done) 0 else fail(ERRNO_EBADF);
+}
+
+/// Stores a pipe's read and write descriptors.
+/// Implementation status: Partially implemented (fails on WASM)
+pub fn pipe(fds: *align(1) [2]i32, size: u32, mode: i32) callconv(.c) i32 {
+    if (trace.enable_tracing) trace.print("MSVCRT: _pipe(size={d}, mode={x})\n", .{ size, mode });
+    fds.* = platform.pipe() catch return fail(24); // EMFILE
+    return 0;
+}
+
 /// Win32 `WIN32_FIND_DATAA` (320 bytes) translated into the MSVCRT
-/// `_finddata_t` the guest reads: unsigned attributes, three `__time64_t`
-/// stamps (seconds since the Unix epoch), 64-bit size, name.
+/// `_finddata_t` the guest reads: attributes, three 32-bit stamps (seconds
+/// since the Unix epoch), size, name.
 const CRT_FIND_DATA = extern struct {
     attrib: u32 = 0,
-    time_create: i64 = 0,
-    time_access: i64 = 0,
-    time_write: i64 = 0,
-    size: u64 = 0,
+    time_create: i32 = 0,
+    time_access: i32 = 0,
+    time_write: i32 = 0,
+    size: u32 = 0,
     name: [260]u8 = @as([260]u8, @splat(0)),
 };
 
@@ -372,28 +388,28 @@ fn fileTimeToUnixSeconds(ft: @import("../constants.zig").FILETIME) i64 {
     return @intCast(@divFloor(ticks, 10_000_000) - epoch_diff);
 }
 
+/// A `time_t` field of the find data: -1 for a stamp it cannot hold, as for
+/// one the file system does not keep.
+fn findTime(ft: @import("../constants.zig").FILETIME) i32 {
+    return i32FromI64(fileTimeToUnixSeconds(ft)) orelse -1;
+}
+
 fn stampCrtFindData(out: *align(1) CRT_FIND_DATA, fd: *align(1) @import("../constants.zig").WIN32_FIND_DATAA) void {
     out.* = .{};
     out.attrib = fd.dwFileAttributes;
-    out.time_create = fileTimeToUnixSeconds(fd.ftCreationTime);
-    out.time_access = fileTimeToUnixSeconds(fd.ftLastAccessTime);
-    out.time_write = fileTimeToUnixSeconds(fd.ftLastWriteTime);
-    out.size = (@as(u64, fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+    out.time_create = findTime(fd.ftCreationTime);
+    out.time_access = findTime(fd.ftLastAccessTime);
+    out.time_write = findTime(fd.ftLastWriteTime);
+    out.size = fd.nFileSizeLow;
     @memcpy(&out.name, &fd.cFileName);
 }
 
 /// Finds the first instance of a filename that matches the file specified in the argument.
 /// Implementation status: Partially implemented (delegates to FindFirstFileA)
 pub fn findfirst(path_ptr: usize, find_data_ptr: usize) callconv(.c) isize {
-    if (path_ptr == 0 or find_data_ptr == 0) {
-        state.setErrno(22); // EINVAL
-        return -1;
-    }
+    if (path_ptr == 0 or find_data_ptr == 0) return fail(ERRNO_EINVAL);
     const pattern = trace.c_span(path_ptr);
-    if (pattern.len == 0) {
-        state.setErrno(22); // EINVAL
-        return -1;
-    }
+    if (pattern.len == 0) return fail(ERRNO_EINVAL);
     const kernel32_file = @import("../kernel32/file.zig");
     const w32 = @import("../constants.zig");
     var fd: w32.WIN32_FIND_DATAA = .{};
@@ -402,9 +418,8 @@ pub fn findfirst(path_ptr: usize, find_data_ptr: usize) callconv(.c) isize {
         // Invalid parameter (bad pattern) vs no match: errno ENOENT covers
         // the missing-file case guests branch on; a null pattern was
         // already handled above.
-        state.setErrno(2); // ENOENT
         if (trace.enable_tracing) trace.print("MSVCRT: _findfirst('{s}') -> -1 (ENOENT)\n", .{pattern});
-        return -1;
+        return fail(ERRNO_ENOENT);
     }
     stampCrtFindData(@as(*align(1) CRT_FIND_DATA, @ptrFromInt(trace.addr(find_data_ptr))), &fd);
     if (trace.enable_tracing) trace.print("MSVCRT: _findfirst('{s}') -> handle {d}\n", .{ pattern, handle });
@@ -414,17 +429,13 @@ pub fn findfirst(path_ptr: usize, find_data_ptr: usize) callconv(.c) isize {
 /// Finds the next name, if any, that matches the argument specified in a previous call to _findfirst.
 /// Implementation status: Partially implemented (delegates to FindNextFileA)
 pub fn findnext(handle: isize, find_data_ptr: usize) callconv(.c) i32 {
-    if (handle < 0 or find_data_ptr == 0) {
-        state.setErrno(22); // EINVAL
-        return -1;
-    }
+    if (handle < 0 or find_data_ptr == 0) return fail(ERRNO_EINVAL);
     const kernel32_file = @import("../kernel32/file.zig");
     const w32 = @import("../constants.zig");
     var fd: w32.WIN32_FIND_DATAA = .{};
     if (kernel32_file.FindNextFileA(@intCast(handle), &fd) == 0) {
-        state.setErrno(2); // ENOENT: search exhausted (MSVCRT sets ENOENT)
         if (trace.enable_tracing) trace.print("MSVCRT: _findnext(handle={d}) -> -1 (exhausted)\n", .{handle});
-        return -1;
+        return fail(ERRNO_ENOENT);
     }
     stampCrtFindData(@as(*align(1) CRT_FIND_DATA, @ptrFromInt(trace.addr(find_data_ptr))), &fd);
     return 0;
@@ -433,12 +444,7 @@ pub fn findnext(handle: isize, find_data_ptr: usize) callconv(.c) i32 {
 /// Releases a `_findfirst` search handle (`_findclose`).
 /// Implementation status: Partially implemented (delegates to FindClose)
 pub fn findclose(handle: isize) callconv(.c) i32 {
-    if (handle < 0) return -1;
-    const kernel32_file = @import("../kernel32/file.zig");
-    if (kernel32_file.FindClose(@intCast(handle)) == 0) {
-        state.setErrno(9); // EBADF
-        return -1;
-    }
+    if (handle < 0 or @import("../kernel32/file.zig").FindClose(@intCast(handle)) == 0) return fail(ERRNO_EBADF);
     return 0;
 }
 
@@ -458,18 +464,11 @@ pub fn open_osfhandle(osfhandle: isize, flags: i32) callconv(.c) i32 {
 /// UCRT replacement for _iob array access.
 /// Implementation status: Fully implemented
 pub fn acrt_iob_func(index: u32) callconv(.c) usize {
-    if (index < 3) {
-        // On WASM, _iob is relocated to guest memory — return guest VA
-        if (io.iob_guest_addr != 0) {
-            return io.iob_guest_addr + index * @sizeOf(io.MSVCRT_FILE);
-        }
-        return @intFromPtr(&io.msvcrt_iob[index]);
-    }
-    return 0;
+    return if (index < 3) io.p_iob() + index * @sizeOf(FILE) else 0;
 }
 
 test "_unlink deletes the file and rename moves it" {
-    if (comptime !@import("../../platform.zig").is_native) return error.SkipZigTest;
+    if (comptime !platform.is_native) return error.SkipZigTest;
     const path_utils = @import("../../path_utils.zig");
     const saved_dir = path_utils.current_directory;
     const saved_len = path_utils.current_directory_len;
@@ -494,7 +493,7 @@ test "_unlink deletes the file and rename moves it" {
 }
 
 test "_sopen _O_CREAT|_O_EXCL refuses a rerun and preserves the first file" {
-    if (comptime !@import("../../platform.zig").is_native) return error.SkipZigTest;
+    if (comptime !platform.is_native) return error.SkipZigTest;
     const path_utils = @import("../../path_utils.zig");
     const saved_dir = path_utils.current_directory;
     const saved_len = path_utils.current_directory_len;
@@ -556,7 +555,7 @@ test "fileTimeToUnixSeconds keeps pre-1970 stamps negative, not epoch" {
 }
 
 test "_findfirst enumerates matches in sorted order and _findclose releases" {
-    if (comptime !@import("../../platform.zig").is_native) return error.SkipZigTest;
+    if (comptime !platform.is_native) return error.SkipZigTest;
     const path_utils = @import("../../path_utils.zig");
     const saved_dir = path_utils.current_directory;
     const saved_len = path_utils.current_directory_len;
@@ -589,7 +588,7 @@ test "_findfirst enumerates matches in sorted order and _findclose releases" {
     try std.testing.expect(handle >= 0);
     defer _ = findclose(handle);
     try std.testing.expectEqualStrings("alpha" ++ ext, std.mem.sliceTo(&out.name, 0));
-    try std.testing.expectEqual(@as(u64, 3), out.size);
+    try std.testing.expectEqual(3, out.size);
     try std.testing.expect(out.time_write > 0);
 
     try std.testing.expectEqual(@as(i32, 0), findnext(handle, out_ptr));
@@ -610,8 +609,56 @@ test "_findfirst enumerates matches in sorted order and _findclose releases" {
     try std.testing.expectEqual(@as(i32, 0), findclose(handle));
 }
 
+test "_stat and _fstat fill the CRT's struct" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    try std.testing.expectEqual(36, @sizeOf(CrtStat));
+    try std.testing.expectEqual(6, @offsetOf(CrtStat, "mode"));
+    try std.testing.expectEqual(20, @offsetOf(CrtStat, "size"));
+    try std.testing.expectEqual(280, @sizeOf(CRT_FIND_DATA));
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile(std.testing.io, "tool.EXE", .{ .read = true });
+    defer file.close(std.testing.io);
+    try host_io.writeAllToFile(file, "12345");
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var path: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = buf[0..try tmp.dir.realPath(std.testing.io, &buf)];
+    var st: CrtStat = undefined;
+    try std.testing.expectEqual(0, stat(try std.mem.printSentinel(&path, "Z:{s}/tool.EXE", .{dir}, 0), &st));
+    try std.testing.expectEqual(0o100777, st.mode);
+    try std.testing.expectEqual(5, st.size);
+    try std.testing.expect(st.mtime > 1_600_000_000);
+    try std.testing.expectEqual(0, stat(try std.mem.printSentinel(&path, "Z:{s}", .{dir}, 0), &st));
+    try std.testing.expectEqual(0o040777, st.mode);
+    try std.testing.expectEqual(-1, stat(try std.mem.printSentinel(&path, "Z:{s}/none", .{dir}, 0), &st));
+    try std.testing.expectEqual(ERRNO_ENOENT, state.getErrno());
+
+    const fd: i32 = @intCast(file.handle);
+    try std.testing.expectEqual(0, fstat(fd, &st));
+    try std.testing.expectEqual(0o100666, st.mode);
+    try std.testing.expectEqual(0, isatty(fd));
+
+    // Two descriptors of one open file share its position.
+    const second = dup(fd);
+    try std.testing.expect(second >= 3 and second != fd);
+    try std.testing.expectEqual(5, tell(second));
+    var fds: [2]i32 = undefined;
+    try std.testing.expectEqual(0, pipe(&fds, 512, 0));
+    try std.testing.expectEqual(0, fstat(fds[0], &st));
+    try std.testing.expectEqual(0o010666, st.mode);
+    try std.testing.expectEqual(0, dup2(fds[1], second));
+    try std.testing.expectEqual(2, write(second, @intFromPtr("ok"), 2));
+    var got: [4]u8 = undefined;
+    try std.testing.expectEqual(2, read(fds[0], &got, 4));
+    for ([_]i32{ second, fds[0], fds[1] }) |open_fd| try std.testing.expectEqual(0, close(open_fd));
+    for ([_]i32{ dup(second), dup2(second, fd), tell(second), filelength(second), fstat(second, &st), close(second) }) |result| {
+        try std.testing.expectEqual(-1, result);
+        try std.testing.expectEqual(ERRNO_EBADF, state.getErrno());
+    }
+}
+
 test "_lseek past 2 GiB fails instead of trapping" {
-    if (comptime !@import("../../platform.zig").is_native) return error.SkipZigTest;
+    if (comptime !platform.is_native) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const sparse = try tmp.dir.createFile(std.testing.io, "sparse", .{});
@@ -625,7 +672,7 @@ test "_lseek past 2 GiB fails instead of trapping" {
 }
 
 test "_write rejects a count past the end of guest memory" {
-    if (comptime !@import("../../platform.zig").is_native) return error.SkipZigTest;
+    if (comptime !platform.is_native) return error.SkipZigTest;
     const saved = x86_memory.guest_memory;
     defer x86_memory.guest_memory = saved;
     var bytes: [64]u8 = @splat('x');
