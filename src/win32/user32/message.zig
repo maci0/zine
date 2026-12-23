@@ -2789,6 +2789,8 @@ test "up-down range reaches the frontend" {
     try testing.expect(std.mem.endsWith(u8, renderer.cached_control_text_updates.getLast(), "\"min\":10,\"max\":20}"));
     _ = SendMessageA(hwnd, 0x046F, 30, 40);
     try testing.expect(std.mem.endsWith(u8, renderer.cached_control_text_updates.getLast(), "\"min\":30,\"max\":40}"));
+    _ = SendMessageA(hwnd, 0x0471, 0, 37); // UDM_SETPOS32
+    try testing.expect(std.mem.endsWith(u8, renderer.cached_control_text_updates.getLast(), "\"value\":37}"));
 }
 
 test "a status bar keeps its parts and the text of the first" {
