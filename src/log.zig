@@ -178,7 +178,7 @@ fn initHomeRedaction(env: *const std.process.Environ.Map) void {
     // a skipped form never leaks where forms 0/1 already matched the
     // literal bytes, it only misses the cross-form spelling.
     if (nfdPatternBytes(rel, &home_forms[2])) |nfd_len| {
-        if (nfd_len < rel.len) home_forms_len[2] = nfd_len;
+        if (nfd_len != rel.len) home_forms_len[2] = nfd_len;
     }
 }
 
@@ -216,11 +216,11 @@ fn nfdPatternBytes(utf8: []const u8, dst: *[max_home_len]u8) ?usize {
 /// overtakes the read cursor.
 fn redactHome(body: []u8) []const u8 {
     if (home_forms_len[0] == 0) return body;
-    // No first byte of either form in the record means no match can start:
-    // skip the copy loop (and its per-byte work) entirely.
-    const first0 = home_forms[0][0];
-    const first1 = if (home_forms_len[1] > 0) home_forms[1][0] else first0;
-    if (std.mem.findScalar(u8, body, first0) == null and std.mem.findScalar(u8, body, first1) == null) return body;
+    // No first byte of any form in the record means no match can start: skip
+    // the copy loop (and its per-byte work) entirely.
+    for (&home_forms, home_forms_len) |*form, len| {
+        if (len != 0 and std.mem.findScalar(u8, body, form[0]) != null) break;
+    } else return body;
     var read: usize = 0;
     var write: usize = 0;
     while (read < body.len) {
@@ -409,7 +409,26 @@ pub fn printSanitized(comptime fmt: []const u8, args: anytype) void {
     emit_mutex.lock();
     defer emit_mutex.unlock();
 
-    std.debug.print("{s}", .{formatRecord(fmt, args).sanitize()});
+    // Only the format's own newlines may reach the terminal, so each of its
+    // lines is sanitized apart from them.
+    comptime var rest: []const u8 = fmt;
+    comptime var arg: usize = 0;
+    inline while (rest.len != 0) {
+        const len = comptime std.mem.findScalar(u8, rest, '\n') orelse rest.len;
+        const line = rest[0..len];
+        const count = comptime std.mem.count(u8, line, "{") - 2 * std.mem.count(u8, line, "{{");
+        const line_args = switch (count) {
+            0 => .{},
+            1 => .{args[arg]},
+            2 => .{ args[arg], args[arg + 1] },
+            3 => .{ args[arg], args[arg + 1], args[arg + 2] },
+            else => @compileError("printSanitized: too many arguments on one line"),
+        };
+        std.debug.print("{s}" ++ if (len < rest.len) "\n" else "", .{formatRecord(line, line_args).sanitize()});
+        rest = rest[@min(len + 1, rest.len)..];
+        arg += count;
+    }
+    comptime if (arg != args.len) @compileError("printSanitized: unused arguments");
 }
 
 test "printSanitized neutralization primitives escape controls and interior newlines" {
@@ -585,6 +604,25 @@ test "diagnostics redact the host home path in both path forms" {
         var buf: [128]u8 = undefined;
         @memcpy(buf[0..case[0].len], case[0]);
         try std.testing.expectEqualStrings(case[1], redactHome(buf[0..case[0].len]));
+    }
+}
+
+test "diagnostics redact a home path whose name was decomposed" {
+    const saved_forms = home_forms;
+    const saved_lens = home_forms_len;
+    defer {
+        home_forms = saved_forms;
+        home_forms_len = saved_lens;
+    }
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("HOME", "/home/jos\u{e9}");
+    initHomeRedaction(&env);
+
+    var buf: [64]u8 = undefined;
+    inline for (.{ "open '/home/jos\u{e9}/a'", "open '/home/jose\u{301}/a'" }) |record| {
+        @memcpy(buf[0..record.len], record);
+        try std.testing.expectEqualStrings("open '/~/a'", redactHome(buf[0..record.len]));
     }
 }
 
