@@ -156,6 +156,8 @@
             block39();
             await settleControls();
             block40();
+            await settleControls();
+            block41();
             document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name, nested menu keyboard, hover expanded, disabled row inert, accelerator-marker drop, queued fills, canvas label halves, desktop icon selected state';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
@@ -1565,6 +1567,19 @@
                 'The Start menu must not depend on controls.css, got "' + withoutControls + '" without it and "' + withControls + '" with it');
             assert(color(menu.firstChild) !== color(menu.lastChild), 'A disabled menu row must look disabled');
             closeStartMenu();
+        }
+
+        // block41: the guest trackbar's track rule applies. A rule that also
+        // names another engine's pseudo-element is dropped whole, which left
+        // the browser's own slider. Without the 24px floor the input is as
+        // tall as its track.
+        function block41() {
+            receive({type: 'show_controls', cx: 120, cy: 60, items: [
+                {id: 410, class: 'msctls_trackbar32', x: 0, y: 0, cx: 100, cy: 24, style: 0, text: ''}]});
+            const range = document.querySelector('#controls-container [data-id="410"] input');
+            range.style.minHeight = '0';
+            assert(range.offsetHeight === 4, 'The guest slider must have the 4px track, got ' + range.offsetHeight);
+            document.getElementById('controls-container').remove();
         }
     </script>
 </body>

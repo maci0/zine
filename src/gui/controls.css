@@ -329,7 +329,8 @@ select.win2k-edit:disabled {
 }
 
 /* Guest trackbar: volume slider's track/thumb, so it reads as the era
-   control, not the browser's rounded stock one. */
+   control, not the browser's rounded stock one. Each engine drops a whole
+   rule that names the other's pseudo-element, so the two never share one. */
 .win2k-trackbar input[type="range"] {
     -webkit-appearance: none;
     appearance: none;
@@ -338,7 +339,14 @@ select.win2k-edit:disabled {
     min-height: 24px;
 }
 
-.win2k-trackbar input[type="range"]::-webkit-slider-runnable-track,
+.win2k-trackbar input[type="range"]::-webkit-slider-runnable-track {
+    height: 4px;
+    background-color: var(--sys-face);
+    border: 1px solid;
+    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+    box-shadow: inset 1px 1px 0 var(--sys-dk-shadow);
+}
+
 .win2k-trackbar input[type="range"]::-moz-range-track {
     height: 4px;
     background-color: var(--sys-face);
@@ -347,8 +355,10 @@ select.win2k-edit:disabled {
     box-shadow: inset 1px 1px 0 var(--sys-dk-shadow);
 }
 
-.win2k-trackbar input[type="range"]::-webkit-slider-thumb,
-.win2k-trackbar input[type="range"]::-moz-range-thumb {
+.win2k-trackbar input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    margin-top: -10px;
     /* Square like the volume slider's thumbs: WebKit rounds this
        pseudo by default, which read as a stock browser slider beside
        the era track. */
@@ -361,8 +371,12 @@ select.win2k-edit:disabled {
     box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
 }
 
-.win2k-trackbar input[type="range"]::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    appearance: none;
-    margin-top: -10px;
+.win2k-trackbar input[type="range"]::-moz-range-thumb {
+    border-radius: 0;
+    width: 11px;
+    height: 21px;
+    background-color: var(--sys-face);
+    border: 1px solid;
+    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
+    box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
 }

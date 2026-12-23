@@ -1414,8 +1414,10 @@ input[type="radio"]:focus-visible {
 
     /* Forced colors drop the thumb fill; give it a system edge. */
     .win2k-trackbar input[type="range"]::-webkit-slider-thumb,
+    .volume-range::-webkit-slider-thumb {
+        border: 1px solid CanvasText;
+    }
     .win2k-trackbar input[type="range"]::-moz-range-thumb,
-    .volume-range::-webkit-slider-thumb,
     .volume-range::-moz-range-thumb {
         border: 1px solid CanvasText;
     }
