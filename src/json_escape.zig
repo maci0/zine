@@ -8,11 +8,8 @@
 //! desktop icon listing) can escape names without importing the
 //! backend dispatcher `gui/renderer.zig`, which imports them: that
 //! edge would close a cycle (renderer -> desktop_icons -> renderer).
-//! Renderer re-exports both functions for its many existing callers.
 
 const std = @import("std");
-
-const EscapeError = error{ OutOfMemory, Truncated };
 
 /// Fixed-buffer sink: stops (Truncated) when fewer than 6 bytes remain,
 /// the worst-case escape width, so a short buffer never ends inside an
@@ -21,7 +18,7 @@ const FixedSink = struct {
     out: []u8,
     pos: usize = 0,
 
-    fn emit(self: *FixedSink, bytes: []const u8) EscapeError!void {
+    fn emit(self: *FixedSink, bytes: []const u8) error{Truncated}!void {
         if (self.out.len - self.pos < 6 or bytes.len > self.out.len - self.pos) return error.Truncated;
         @memcpy(self.out[self.pos .. self.pos + bytes.len], bytes);
         self.pos += bytes.len;
@@ -29,7 +26,7 @@ const FixedSink = struct {
 
     /// Emit a contiguous span of unescaped ASCII bytes while matching the
     /// per-byte boundary rule (stop as soon as fewer than 6 bytes remain).
-    fn emitSpan(self: *FixedSink, bytes: []const u8) EscapeError!void {
+    fn emitSpan(self: *FixedSink, bytes: []const u8) error{Truncated}!void {
         const rem = self.out.len - self.pos;
         if (rem < 6) return error.Truncated;
         const max_writable = rem - 5;
@@ -44,20 +41,6 @@ const FixedSink = struct {
     }
 };
 
-/// Builder sink: never truncates; capacity is reserved by the caller.
-const AppendSink = struct {
-    allocator: std.mem.Allocator,
-    list: *std.ArrayList(u8),
-
-    fn emit(self: *AppendSink, bytes: []const u8) EscapeError!void {
-        try self.list.appendSlice(self.allocator, bytes);
-    }
-
-    fn emitSpan(self: *AppendSink, bytes: []const u8) EscapeError!void {
-        try self.list.appendSlice(self.allocator, bytes);
-    }
-};
-
 inline fn isPlainJsonAscii(c: u8) bool {
     return c >= 0x20 and c < 0x80 and c != '"' and c != '\\';
 }
@@ -66,7 +49,7 @@ inline fn isPlainJsonAscii(c: u8) bool {
 /// forms: quotes/backslash and \n, \t, \b, \f take short escapes, CR is
 /// dropped (Windows CRLF arrives as LF), other control bytes take \u00XX,
 /// and bytes that form no valid UTF-8 sequence become one U+FFFD per byte.
-fn escapeInto(sink: anytype, text: []const u8) EscapeError!void {
+fn escapeInto(sink: anytype, text: []const u8) !void {
     var i: usize = 0;
     while (i < text.len) {
         const run_start = i;
@@ -122,15 +105,29 @@ pub fn jsonEscape(text: []const u8, out: []u8) usize {
     return sink.pos;
 }
 
+/// `text` for a `{f}` in a JSON string value, by the rules of `jsonEscape`.
+pub fn escaped(text: []const u8) Escaped {
+    return .{ .text = text };
+}
+pub const Escaped = struct {
+    text: []const u8,
+
+    pub fn format(self: Escaped, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try escapeInto(WriterSink{ .w = w }, self.text);
+    }
+};
+const WriterSink = struct {
+    w: *std.Io.Writer,
+
+    fn emit(self: WriterSink, bytes: []const u8) std.Io.Writer.Error!void {
+        try self.w.writeAll(bytes);
+    }
+    const emitSpan = emit;
+};
+
 /// Append a string to the JSON builder, escaping special JSON characters.
 pub fn jsonEscapeAppend(allocator: std.mem.Allocator, json: *std.ArrayList(u8), s: []const u8) error{OutOfMemory}!void {
-    // Reserve exact input length (common case: unescaped ASCII) instead of
-    // 6x worst-case over-allocation; ArrayList grows automatically if escapes
-    // expand the string.
+    // Reserve the unescaped length, the common case.
     try json.ensureUnusedCapacity(allocator, s.len);
-    var sink = AppendSink{ .allocator = allocator, .list = json };
-    escapeInto(&sink, s) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.Truncated => unreachable,
-    };
+    try json.print(allocator, "{f}", .{escaped(s)});
 }

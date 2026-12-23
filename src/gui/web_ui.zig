@@ -214,85 +214,42 @@ pub fn pushAudio(data: []const u8) void {
     broadcast(&.{ &prefix, data }, .binary);
 }
 
-/// Copies one cached JSON string out from under `renderer.cache_mutex` into
-/// the caller-owned `allocator`. The guest thread free-and-replaces these
-/// strings, so a copy is what keeps a client from observing freed memory; the
-/// copy also gets the send out of the spinlock's critical section.
-fn copyCached(allocator: std.mem.Allocator, field: *const ?[]const u8) ?[]const u8 {
-    renderer.cache_mutex.lock();
-    defer renderer.cache_mutex.unlock();
-    const json = field.* orelse return null;
-    return allocator.dupe(u8, json) catch null;
-}
-
 /// Replays the guest thread's cached UI state to `ws`, a client that just
 /// connected; the others have it already, and a second copy would reopen a
-/// dialog or clear their canvas. Each field is copied under `cache_mutex` and
+/// dialog or clear their canvas. Everything is copied under `cache_mutex` and
 /// sent after the lock is released: the send blocks on a socket write, and
 /// `cache_mutex` is a plain spinlock the guest thread also needs to refill
 /// these strings, so sending under it would stall the emulator on one slow
-/// browser.
-fn replayCachedState(ws: *std.http.Server.WebSocket, allocator: std.mem.Allocator) !void {
-    inline for (.{
-        &renderer.last_resolution_json,
-        &renderer.dynamic_menu_json,
-        &renderer.icon_json,
-        &renderer.desktop_icons_json,
-        &renderer.active_dialog,
-        &renderer.active_find_dialog,
-        &renderer.active_message_box,
-        &renderer.last_window_pos_json,
-        &renderer.last_title_json,
-        &renderer.last_edit_control_json,
-        &renderer.last_audio_format_json,
-        &renderer.last_controls_json,
-        &renderer.last_color_dialog_json,
-    }) |field| {
-        // copyCached dupes into the connection arena, which lives until
-        // disconnect; free each copy after sending or every reconnect
-        // strands one copy of every cached field for that connection's life.
-        if (copyCached(allocator, field)) |json| {
-            defer allocator.free(json);
-            try ws.writeMessage(json, .text);
-        }
+/// browser. `arena` holds the copies.
+fn replayCachedState(ws: *std.http.Server.WebSocket, arena: std.mem.Allocator) !void {
+    var records: std.ArrayList([]const u8) = .empty;
+    {
+        renderer.cache_mutex.lock();
+        defer renderer.cache_mutex.unlock();
+        inline for (.{
+            &renderer.last_resolution_json,
+            &renderer.dynamic_menu_json,
+            &renderer.icon_json,
+            &renderer.desktop_icons_json,
+            &renderer.active_dialog,
+            &renderer.active_find_dialog,
+            &renderer.active_message_box,
+            &renderer.last_window_pos_json,
+            &renderer.last_title_json,
+            &renderer.last_edit_control_json,
+            &renderer.last_audio_format_json,
+            &renderer.last_controls_json,
+            &renderer.last_color_dialog_json,
+        }) |field| if (field.*) |json| try records.append(arena, try arena.dupe(u8, json));
+        for (renderer.cached_control_text_updates.items) |json| try records.append(arena, try arena.dupe(u8, json));
     }
-
-    // The replay list is capped, so one lock for the whole batch costs less
-    // than one per entry and still leaves the sends outside the critical
-    // section.
-    var updates: std.ArrayList([]const u8) = .empty;
-    defer updates.deinit(allocator);
-    // The replay list is capped in renderer; reserve for it once instead of
-    // growing one append at a time. On failure the list has less capacity
-    // than the cap, so entries beyond it are dropped below rather than
-    // appended past the allocation.
-    if (updates.ensureUnusedCapacity(allocator, renderer.MAX_CACHED_CONTROL_UPDATES)) |_| {} else |err| {
-        log.warn("WebUI: replay cache reservation failed: {}", .{err});
+    // Without its text the user would type into an empty field, and the first
+    // text_sync would erase what the guest has.
+    if (renderer.last_edit_control_json != null) {
+        const text = json_escape.escaped(renderer.copyEditText(arena));
+        try records.append(arena, try arena.print("{{\"type\":\"set_edit_text\",\"text\":\"{f}\"}}", .{text}));
     }
-    renderer.cache_mutex.lock();
-    var dropped_replay: usize = 0;
-    for (renderer.cached_control_text_updates.items) |owned| {
-        const copy = allocator.dupe(u8, owned) catch {
-            dropped_replay += 1;
-            continue;
-        };
-        // The arena is out of room; drop this entry rather than send a
-        // truncated message. Likewise drop it when the reservation failed
-        // and the list is full: appendAssumeCapacity past capacity
-        // corrupts the heap.
-        if (updates.items.len >= updates.capacity) {
-            allocator.free(copy);
-            dropped_replay += 1;
-            continue;
-        }
-        updates.appendAssumeCapacity(copy);
-    }
-    renderer.cache_mutex.unlock();
-    if (dropped_replay > 0) {
-        log.warn("WebUI: replay dropped {d} cached control update(s)", .{dropped_replay});
-    }
-
-    for (updates.items) |json| try ws.writeMessage(json, .text);
+    for (records.items) |json| try ws.writeMessage(json, .text);
 }
 
 fn serverLoop() void {
@@ -383,33 +340,30 @@ fn acceptRetryDelayMs(consecutive_failures: u32) i64 {
 
 fn handleClient(stream: std.Io.net.Stream) void {
     defer _ = active_handlers.fetchSub(1, .monotonic);
-    const client_id = nextClientId();
+    current_client_id = nextClientId();
     // handleClientInner closes the stream on its success paths. On an error
     // return (failed respond, handshake, or file read) nothing else owns the
     // fd: close it here or every failed request leaks one until exit.
-    handleClientInner(stream, client_id) catch |err| {
-        log.err("WebUI: client {d}: request failed: {}", .{ client_id, err });
+    handleClientInner(stream) catch |err| {
+        log.err("WebUI: client {d}: request failed: {}", .{ current_client_id, err });
         stream.close(runtime.io());
     };
 }
 
-/// Upper bound on one error message. The longest is a static literal, so the
-/// escape buffer only has to hold a rejection reason, not client text.
+/// Upper bound on one error message: a rejection reason, never client text.
 const max_error_message_len = 256;
 
-/// Builds the `{"type":"error","message":...}` frame payload. A message names
-/// the field that failed, so it carries quotes and is escaped before it is
-/// embedded: an unescaped quote leaves the client with a frame it cannot
-/// parse, which is the one thing this envelope exists to prevent. Returns
-/// null when `buf` cannot hold the escaped form.
-fn errorFrame(msg: []const u8, buf: []u8) ?[]const u8 {
-    var escaped: [max_error_message_len]u8 = undefined;
-    const esc_len = json_escape.jsonEscape(msg, &escaped);
-    return std.mem.print(buf, "{{\"type\":\"error\",\"message\":\"{s}\"}}", .{escaped[0..esc_len]}) catch null;
+/// The `{"type":"error","message":...}` frame. A message names the field that
+/// failed, so it carries quotes and is escaped: an unescaped quote leaves the
+/// client with a frame it cannot parse, which is the one thing this envelope
+/// exists to prevent.
+fn errorFrame(msg: []const u8, buf: *[max_error_message_len * 6 + 64]u8) []const u8 {
+    std.debug.assert(msg.len <= max_error_message_len);
+    return std.mem.print(buf, "{{\"type\":\"error\",\"message\":\"{f}\"}}", .{json_escape.escaped(msg)}) catch unreachable;
 }
 
 /// The client a `sendError` warning names. Threadlocal: set by the
-/// connection handler for the life of one connection (`handleClientInner`),
+/// connection handler for the life of one connection (`handleClient`),
 /// so a rejection joins that client's handshake/read records instead of
 /// standing alone. Zero outside a connection (the fuzz entry point),
 /// where no id exists. One handler thread serves one connection, and
@@ -434,10 +388,7 @@ fn sendError(ws: *std.http.Server.WebSocket, msg: []const u8) void {
     // joins its `WebSocket connected`/`disconnected` records.
     warnClient("rejected client message: {s}", .{msg});
     var buf: [max_error_message_len * 6 + 64]u8 = undefined;
-    const json = errorFrame(msg, &buf) orelse {
-        warnClient("error frame for '{s}' did not fit its buffer", .{msg});
-        return;
-    };
+    const json = errorFrame(msg, &buf);
     ws_write_mutex.lock();
     defer ws_write_mutex.unlock();
     ws.writeMessage(json, .text) catch |err| warnClient("failed to send error frame ('{s}'): {}", .{ msg, err });
@@ -796,14 +747,18 @@ fn hostAllowed(req: *const std.http.Server.Request) bool {
     return false;
 }
 
-/// Answers a request the server will not serve and ends its connection.
+/// Answers a request the server will not serve, for the logged reason `why`, and
+/// ends its connection.
 fn refuse(
     stream: std.Io.net.Stream,
     req: *std.http.Server.Request,
+    comptime why: []const u8,
+    why_args: anytype,
     status: std.http.Status,
     body: []const u8,
     allow: ?[]const u8,
 ) !void {
+    warnClient(why, why_args);
     try respondStatus(req, status, body, allow);
     stream.close(runtime.io());
 }
@@ -819,17 +774,7 @@ fn deregister(stream: std.Io.net.Stream) bool {
     return false;
 }
 
-fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
-    // Name this connection's rejections in `sendError` (see its comment):
-    // one handler thread serves one connection, so the threadlocal holds
-    // exactly this client's id for every frame it dispatches.
-    current_client_id = client_id;
-    // Each client handler gets its own arena to avoid thread-safety issues
-    // with the shared ArenaAllocator from main.
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
+fn handleClientInner(stream: std.Io.net.Stream) !void {
     var in_buf: [max_ws_message_len]u8 = undefined;
     var out_buf: [8192]u8 = undefined;
     var r = std.Io.net.Stream.reader(stream, runtime.io(), &in_buf);
@@ -844,7 +789,7 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
     while (true) {
         var req = server.receiveHead() catch |err| {
             if (err != error.EndOfStream and err != error.ConnectionResetByPeer) {
-                log.warn("WebUI: client {d}: HTTP receiveHead error: {}", .{ client_id, err });
+                warnClient("HTTP receiveHead error: {}", .{err});
             }
             break;
         };
@@ -855,28 +800,23 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
 
         if (std.mem.eql(u8, req_path, "/ws")) {
             if (!hostAllowed(&req)) {
-                log.warn("WebUI: client {d}: WebSocket upgrade refused, host not allowed", .{client_id});
-                return refuse(stream, &req, .forbidden, "Forbidden", null);
+                return refuse(stream, &req, "WebSocket upgrade refused, host not allowed", .{}, .forbidden, "Forbidden", null);
             }
             if (!originAllowed(&req)) {
-                log.warn("WebUI: client {d}: WebSocket upgrade refused, origin not allowed", .{client_id});
-                return refuse(stream, &req, .forbidden, "Forbidden", null);
+                return refuse(stream, &req, "WebSocket upgrade refused, origin not allowed", .{}, .forbidden, "Forbidden", null);
             }
             if (!methodAllowed(req.head.method, websocket_allowed_methods)) {
-                log.warn("WebUI: client {d}: WebSocket upgrade refused, method {s} not allowed", .{ client_id, @tagName(req.head.method) });
-                return refuse(stream, &req, .method_not_allowed, "Method not allowed", websocket_allowed_methods);
+                return refuse(stream, &req, "WebSocket upgrade refused, method {s} not allowed", .{@tagName(req.head.method)}, .method_not_allowed, "Method not allowed", websocket_allowed_methods);
             }
             const upgrade = req.upgradeRequested();
             if (upgrade != .websocket) {
-                log.warn("WebUI: client {d}: WebSocket upgrade refused, no upgrade requested", .{client_id});
-                return refuse(stream, &req, .bad_request, "Expected websocket upgrade", null);
+                return refuse(stream, &req, "WebSocket upgrade refused, no upgrade requested", .{}, .bad_request, "Expected websocket upgrade", null);
             }
 
             clients_mutex.lock();
             if (clients.items.len >= max_ws_clients) {
                 clients_mutex.unlock();
-                log.warn("WebUI: client {d}: WebSocket upgrade refused, {d} clients already registered", .{ client_id, max_ws_clients });
-                return refuse(stream, &req, .service_unavailable, "Too many clients", null);
+                return refuse(stream, &req, "WebSocket upgrade refused, {d} clients already registered", .{max_ws_clients}, .service_unavailable, "Too many clients", null);
             }
             // Registered last, all under one lock: a broadcast before the 101
             // response would be read as the response. A record cached during
@@ -890,20 +830,24 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
                 // knows. The guest may be mid-paint, so this frame is sent
                 // without being remembered: its next push goes out even if the
                 // pixels match.
-                try replayCachedState(&ws, allocator);
+                {
+                    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+                    defer arena.deinit();
+                    try replayCachedState(&ws, arena.allocator());
+                }
                 sent_frame_len = 0;
                 try ws.writeMessage(visibleFrame(), .binary);
-                clients.append(g_allocator, .{ .stream = stream, .client_id = client_id }) catch |err| {
+                clients.append(g_allocator, .{ .stream = stream, .client_id = current_client_id }) catch |err| {
                     // Broadcasts will never reach this client; log it instead
                     // of silently leaving it on its first frame. Its handler
                     // thread still serves it, so this is a warn, not a close.
-                    log.warn("WebUI: client {d}: cannot register for broadcasts: {}", .{ client_id, err });
+                    warnClient("cannot register for broadcasts: {}", .{err});
                 };
                 break :blk ws;
             };
             // The connection is live for broadcasts now; this record is the
             // join point between the HTTP handshake and the frame records.
-            log.info("WebUI: client {d}: WebSocket connected", .{client_id});
+            log.info("WebUI: client {d}: WebSocket connected", .{current_client_id});
 
             // Per-message arena reset with retained capacity so long-lived
             // connections (mouse/key streams) never leak JSON parse trees.
@@ -918,17 +862,17 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
                         // either way; the client is told the limit first.
                         error.MessageOversize => sendError(&ws, "message exceeds the maximum frame size"),
                         error.ConnectionClose, error.EndOfStream => {},
-                        else => log.warn("WebUI: client {d}: WebSocket read error: {}", .{ client_id, err }),
+                        else => warnClient("WebSocket read error: {}", .{err}),
                     }
                     break;
                 };
                 // A frame the server cannot act on is answered with the error
                 // envelope, like a text frame it cannot read.
                 if (msg.opcode == .text) {
-                    dispatchSocketMessage(&ws, msg_arena.allocator(), msg, client_id);
+                    dispatchSocketMessage(&ws, msg_arena.allocator(), msg);
                     _ = msg_arena.reset(.retain_capacity);
                 } else {
-                    log.warn("WebUI: client {d}: rejected non-text WebSocket message (opcode={s})", .{ client_id, @tagName(msg.opcode) });
+                    warnClient("rejected non-text WebSocket message (opcode={s})", .{@tagName(msg.opcode)});
                     sendError(&ws, "only text messages are accepted");
                 }
             }
@@ -944,7 +888,7 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             clients_mutex.lock();
             if (deregister(stream)) stream.close(runtime.io());
             clients_mutex.unlock();
-            log.info("WebUI: client {d}: WebSocket disconnected", .{client_id});
+            log.info("WebUI: client {d}: WebSocket disconnected", .{current_client_id});
             // Not the next request: the descriptor is closed, and may already
             // belong to another connection or a guest file.
             return;
@@ -958,15 +902,12 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             // the rebound origin. Every real browser request carries Host
             // (HTTP/1.1), so refusing absence costs no legitimate client.
             if (!hostAllowed(&req)) {
-                log.warn("WebUI: client {d}: static request refused, host not allowed", .{client_id});
-                return refuse(stream, &req, .forbidden, "Forbidden", null);
+                return refuse(stream, &req, "static request refused, host not allowed", .{}, .forbidden, "Forbidden", null);
             }
             if (!methodAllowed(req.head.method, static_allowed_methods)) {
-                log.warn("WebUI: client {d}: static request refused, method {s} not allowed for {s}", .{ client_id, @tagName(req.head.method), req_path });
-                return refuse(stream, &req, .method_not_allowed, "Method not allowed", static_allowed_methods);
+                return refuse(stream, &req, "static request refused, method {s} not allowed for {s}", .{ @tagName(req.head.method), req_path }, .method_not_allowed, "Method not allowed", static_allowed_methods);
             }
 
-            var file_path_buf: [256]u8 = undefined;
             var asset_path = req_path;
             if (std.mem.eql(u8, asset_path, "/")) asset_path = "/index.html";
 
@@ -977,7 +918,7 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
                 std.mem.eql(u8, asset_path, "/assets/favicon.svg") or
                 std.mem.eql(u8, asset_path, "/assets/og.png"))
             {
-                try respondStaticContent(&req, embeddedByPath(asset_path).?, contentTypeForPath(asset_path).?);
+                try respondStaticContent(&req, assetByPath(asset_path).?.content, contentTypeForPath(asset_path).?);
                 continue;
             }
 
@@ -987,11 +928,10 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             // response's own digest check still holds and the client is told
             // the asset cannot change.
             if (urlDigest(asset_path)) |digest| {
-                const content = embeddedContent(digest) orelse {
-                    log.warn("WebUI: client {d}: digested asset not embedded: {s}", .{ client_id, asset_path });
-                    return refuse(stream, &req, .not_found, "Not found", null);
+                const asset = assetByDigest(digest) orelse {
+                    return refuse(stream, &req, "digested asset not embedded: {s}", .{asset_path}, .not_found, "Not found", null);
                 };
-                try respondStaticContent(&req, content, contentTypeForPath(asset_path).?);
+                try respondStaticContent(&req, asset.content, contentTypeForPath(asset_path).?);
                 continue;
             }
 
@@ -1002,60 +942,18 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             // than a read of whatever the directory happens to hold.
             switch (staticPathGate(asset_path)) {
                 .refused => {
-                    log.warn("WebUI: client {d}: static request refused, path escapes asset root: {s}", .{ client_id, asset_path });
-                    return refuse(stream, &req, .forbidden, "Forbidden", null);
+                    return refuse(stream, &req, "static request refused, path escapes asset root: {s}", .{asset_path}, .forbidden, "Forbidden", null);
                 },
                 .undeclared => {
-                    log.warn("WebUI: client {d}: static request refused, asset not declared: {s}", .{ client_id, asset_path });
-                    return refuse(stream, &req, .not_found, "Not found", null);
+                    return refuse(stream, &req, "static request refused, asset not declared: {s}", .{asset_path}, .not_found, "Not found", null);
                 },
                 .allowed => {},
             }
 
-            const full_path = std.mem.print(&file_path_buf, "src/gui{s}", .{asset_path}) catch {
-                // Buffer overflow on a 256-byte path: a 500, or the close
-                // alone leaves the operator unable to tell a client bug
-                // from a dead storage path. Named so a run of these is
-                // visible as one failure mode, not a dropped socket.
-                log.err("WebUI: client {d}: asset path too long for buffer: {s}", .{ client_id, asset_path });
-                return refuse(stream, &req, .internal_server_error, "Internal server error", null);
-            };
-
-            // A declared asset requested by its plain name is served from
-            // the build when the disk copy is the unedited source, so the
-            // plain URL negotiates the same precompressed variant the
-            // digested URL does instead of transferring the source
-            // uncompressed (~100 KiB for app.js against ~24 KiB gzip).
-            // The embedded copy is comment-stripped, so byte equality
-            // with the source never holds for a stripped asset: the
-            // comparison is the source digest the build embeds beside
-            // each asset, hashed over the disk bytes. An edited file
-            // (or a missing one) falls through to the disk read below
-            // and revalidates on its own bytes, exactly as before.
-            if (embeddedByPath(asset_path)) |embedded| {
-                if (diskCopyIsUnedited(asset_path, full_path)) {
-                    try respondStaticContent(&req, embedded, contentTypeForPath(asset_path) orelse "application/octet-stream");
-                    continue;
-                }
-            }
-
-            if (try respondAssetFromDisk(&req, asset_path, full_path, client_id) == .close_connection) {
-                return stream.close(runtime.io());
-            }
+            if (try respondAssetFromDisk(&req, assetByPath(asset_path).?) == .close_connection) break;
         }
     }
     stream.close(runtime.io());
-}
-
-/// Whether the file at `full_path` hashes to the source `asset_path` was
-/// embedded from.
-fn diskCopyIsUnedited(asset_path: []const u8, full_path: []const u8) bool {
-    const source_digest = sourceDigestForPath(asset_path) orelse return false;
-    const disk_bytes = std.Io.Dir.cwd().readFileAlloc(runtime.io(), full_path, std.heap.page_allocator, .limited(max_static_file_size)) catch return false;
-    defer std.heap.page_allocator.free(disk_bytes);
-    var disk_digest: [source_digest.len]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(disk_bytes, &disk_digest, .{});
-    return std.mem.eql(u8, &disk_digest, &source_digest);
 }
 
 /// What serving one request leaves for the connection.
@@ -1066,62 +964,26 @@ const ConnectionOutcome = enum {
     close_connection,
 };
 
-/// Serves one asset read from `src/gui/` on disk. The descriptor is opened
-/// here and closed before returning on every path: the caller's connection loop
-/// serves request after request, and a `defer` in that loop body would hold one
-/// descriptor per request until the client happened to disconnect.
-fn respondAssetFromDisk(
-    req: *std.http.Server.Request,
-    asset_path: []const u8,
-    full_path: []const u8,
-    client_id: u64,
-) !ConnectionOutcome {
-    var file = std.Io.Dir.cwd().openFile(runtime.io(), full_path, .{}) catch |err| {
-        if (err == error.FileNotFound) {
-            try respondStatus(req, .not_found, "Not found", null);
-        } else {
-            try respondStatus(req, .internal_server_error, "Internal server error", null);
-            log.err("WebUI: client {d}: cannot open {s}: {s}, ending the connection", .{ client_id, full_path, @errorName(err) });
+/// Serves a declared asset requested by its plain name: the copy in `src/gui/`
+/// when someone edited it, and otherwise the embedded one, which negotiates the
+/// same precompressed variant as the digested URL. The embedded copy is stripped
+/// of comments, so the digest of its source tells the two apart.
+fn respondAssetFromDisk(req: *std.http.Server.Request, asset: *const EmbeddedAsset) !ConnectionOutcome {
+    const bytes = std.Io.Dir.cwd().readFileAlloc(runtime.io(), asset.disk_path, std.heap.page_allocator, .limited(max_static_file_size)) catch |err| {
+        switch (err) {
+            // A directory is not an asset.
+            error.FileNotFound, error.IsDir => try respondStatus(req, .not_found, "Not found", null),
+            error.StreamTooLong => try respondStatus(req, .payload_too_large, "File too large", null),
+            else => {
+                log.err("WebUI: client {d}: cannot read {s}: {t}, ending the connection", .{ current_client_id, asset.disk_path, err });
+                try respondStatus(req, .internal_server_error, "Internal server error", null);
+            },
         }
         return .close_connection;
     };
-    defer file.close(runtime.io());
-
-    // Opening a directory succeeds on Linux, and reading it fails with
-    // IsDir, so the request would end in a dropped connection instead of
-    // a status the client can act on. A directory is not an asset.
-    const stat = file.stat(runtime.io()) catch |err| {
-        try respondStatus(req, .internal_server_error, "Internal server error", null);
-        log.err("WebUI: client {d}: cannot stat {s}: {s}, ending the connection", .{ client_id, full_path, @errorName(err) });
-        return .close_connection;
-    };
-    if (stat.kind != .file) {
-        try respondStatus(req, .not_found, "Not found", null);
-        return .close_connection;
-    }
-
-    const content_type = contentTypeForPath(asset_path) orelse "application/octet-stream";
-
-    const file_size = stat.size;
-    if (file_size > max_static_file_size) {
-        try respondStatus(req, .payload_too_large, "File too large", null);
-        return .close_connection;
-    }
-    // The connection arena lives for the socket, so a per-request page
-    // buffer must not come from it: one keep-alive connection serving
-    // asset after asset would retain every buffer until disconnect.
-    var buffer = std.heap.page_allocator.alloc(u8, @intCast(file_size)) catch {
-        log.err("WebUI: client {d}: cannot allocate {d} bytes for {s}", .{ client_id, file_size, full_path });
-        try respondStatus(req, .internal_server_error, "Out of memory", null);
-        return .close_connection;
-    };
-    defer std.heap.page_allocator.free(buffer);
-    const bytes_read = file.readPositionalAll(runtime.io(), buffer, 0) catch |err| {
-        try respondStatus(req, .internal_server_error, "Internal server error", null);
-        log.err("WebUI: client {d}: cannot read {s}: {s}, ending the connection", .{ client_id, full_path, @errorName(err) });
-        return .close_connection;
-    };
-    try respondStaticContent(req, buffer[0..bytes_read], content_type);
+    defer std.heap.page_allocator.free(bytes);
+    const content = if (std.mem.eql(u8, &sha256(bytes), &asset.source_digest)) asset.content else bytes;
+    try respondStaticContent(req, content, contentTypeForPath(asset.path) orelse "application/octet-stream");
     return .keep_serving;
 }
 
@@ -1142,7 +1004,7 @@ pub fn handleSocketMessageForFuzz(allocator: std.mem.Allocator, data: []const u8
     const copy = allocator.dupe(u8, data) catch return out[0..0];
     defer allocator.free(copy);
     const msg: std.http.Server.WebSocket.SmallMessage = .{ .data = copy, .opcode = .text };
-    dispatchSocketMessage(&ws, allocator, msg, 0);
+    dispatchSocketMessage(&ws, allocator, msg);
     return out[0..w.end];
 }
 
@@ -1151,9 +1013,9 @@ pub fn handleSocketMessageForFuzz(allocator: std.mem.Allocator, data: []const u8
 /// envelope and the frame is dropped, so a bad send never desynchronizes the
 /// connection. `allocator` is the connection arena, which owns the parse tree
 /// for the life of the connection.
-fn dispatchSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allocator, msg: std.http.Server.WebSocket.SmallMessage, client_id: u64) void {
+fn dispatchSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allocator, msg: std.http.Server.WebSocket.SmallMessage) void {
     const parsed = std.json.parseFromSlice(std.json.Value, allocator, msg.data, .{}) catch {
-        log.warn("WebSocket: client {d}: malformed JSON message (len={d})", .{ client_id, msg.data.len });
+        warnClient("malformed JSON message (len={d})", .{msg.data.len});
         sendError(ws, "malformed JSON message");
         return;
     };
@@ -1164,17 +1026,17 @@ fn dispatchSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allo
     // {"type":"error",...} envelope as a message whose fields fail
     // validation, so a client has one way to learn a send failed.
     if (root != .object) {
-        log.warn("WebUI: client {d}: message is not a JSON object (len={d})", .{ client_id, msg.data.len });
+        warnClient("message is not a JSON object (len={d})", .{msg.data.len});
         sendError(ws, "message must be a JSON object");
         return;
     }
     const type_val = root.object.get("type") orelse {
-        log.warn("WebUI: client {d}: message without a type field (len={d})", .{ client_id, msg.data.len });
+        warnClient("message without a type field (len={d})", .{msg.data.len});
         sendError(ws, "missing string field \"type\"");
         return;
     };
     if (type_val != .string) {
-        log.warn("WebUI: client {d}: message type field is not a string (len={d})", .{ client_id, msg.data.len });
+        warnClient("message type field is not a string (len={d})", .{msg.data.len});
         sendError(ws, "field \"type\" must be a string");
         return;
     }
@@ -1186,7 +1048,7 @@ fn dispatchSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allo
             // forward-versioned tab otherwise cannot see which type the
             // server refused. Quote the type prefix only: the frame is
             // client-controlled and log.emit neutralizes control characters.
-            log.warn("WebUI: client {d}: unknown message type '{s}' (len={d})", .{ client_id, type_val.string[0..text_utils.truncateUtf8(type_val.string, 64).len], msg.data.len });
+            warnClient("unknown message type '{s}' (len={d})", .{ type_val.string[0..text_utils.truncateUtf8(type_val.string, 64).len], msg.data.len });
             sendError(ws, "unknown message type");
         },
     };
@@ -1275,8 +1137,7 @@ fn handleMessage(object: std.json.ObjectMap, kind: []const u8, reason: []u8) err
     } else if (std.mem.eql(u8, kind, "message_box_select")) {
         const id = jsonInt(object, "id") orelse return reject(reason, "message_box_select requires an integer field \"id\"");
         // Result first, so a guest that observes chosen==true sees the id.
-        renderer.message_box_result.store(try narrow(i32, id, kind, "id", reason), .release);
-        renderer.message_box_chosen.store(true, .release);
+        renderer.answerMessageBox(try narrow(i32, id, kind, "id", reason));
     } else if (std.mem.eql(u8, kind, "find_action")) {
         // { action: "find_next"|"replace"|"replace_all"|"close",
         //   findText: "...", replaceText: "...",
@@ -1293,7 +1154,7 @@ fn handleMessage(object: std.json.ObjectMap, kind: []const u8, reason: []u8) err
         if (renderer.on_find_action) |cb| cb(action, find_text, replace_text, match_case, search_down);
     } else if (std.mem.eql(u8, kind, "text_sync")) {
         // Frontend syncs textarea content to backend cache
-        renderer.setEditTextFromSlice(try syncText(object, "text_sync", "Text payload exceeds maximum size", reason));
+        renderer.setEditTextFromUi(try syncText(object, "text_sync", "Text payload exceeds maximum size", reason));
     } else if (std.mem.eql(u8, kind, "clipboard_sync")) {
         // Browser clipboard → backend clipboard buffer
         renderer.setClipboard(try syncText(object, "clipboard_sync", "Clipboard payload exceeds maximum size", reason));
@@ -1422,17 +1283,62 @@ fn acceptsGzip(req: *const std.http.Server.Request) bool {
     return quality > 0 and quality >= identity_quality;
 }
 
-/// Whether `asset_path` ("/app.js") is one of the assets the build embeds.
-/// The disk branch reads out of `src/gui/`, which also holds the server's own
-/// source, so the request path has to be a lookup in that list.
+const Digest = [std.crypto.hash.sha2.Sha256.digest_length]u8;
+
+fn sha256(bytes: []const u8) Digest {
+    var digest: Digest = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+    return digest;
+}
+
+/// One asset the build embeds.
+const EmbeddedAsset = struct {
+    /// "/app.js"
+    path: []const u8,
+    disk_path: []const u8,
+    /// What the server sends: the source without its comments, with every asset
+    /// it names under the digested URL.
+    content: []const u8,
+    digest: Digest,
+    source_digest: Digest,
+    gzip: ?[]const u8,
+};
+
+const embedded_assets = blk: {
+    const built = @import("web_assets");
+    const list = @import("web_asset_paths.zig").assets;
+    var table: [list.len]EmbeddedAsset = undefined;
+    for (list, &table) |asset, *entry| entry.* = .{
+        .path = "/" ++ asset.path,
+        .disk_path = "src/gui/" ++ asset.path,
+        .content = @field(built, asset.path),
+        .digest = @field(built, asset.path ++ "_digest"),
+        .source_digest = @field(built, asset.path ++ "_source_digest"),
+        .gzip = if (asset.precompress) @field(built, asset.path ++ "_gzip") else null,
+    };
+    break :blk table;
+};
+
+/// The asset named by its plain path, or null. `src/gui/` also holds the
+/// server's own source, so what may be read there is a lookup in this table.
+fn assetByPath(path: []const u8) ?*const EmbeddedAsset {
+    for (&embedded_assets) |*asset| if (std.mem.eql(u8, path, asset.path)) return asset;
+    return null;
+}
+
+fn assetByDigest(digest: Digest) ?*const EmbeddedAsset {
+    for (&embedded_assets) |*asset| if (std.mem.eql(u8, &digest, &asset.digest)) return asset;
+    return null;
+}
+
+/// The asset whose embedded bytes `content` is, which spares hashing them.
+fn assetByContent(content: []const u8) ?*const EmbeddedAsset {
+    for (&embedded_assets) |*asset| if (content.ptr == asset.content.ptr and content.len == asset.content.len) return asset;
+    return null;
+}
+
 fn isDeclaredAsset(asset_path: []const u8) bool {
-    const list = @import("web_asset_paths.zig");
-    if (asset_path.len == 0 or asset_path[0] != '/') return false;
-    const name = asset_path[1..];
-    for (list.assets) |asset| {
-        if (std.mem.eql(u8, name, asset.path)) return true;
-    }
-    return false;
+    return assetByPath(asset_path) != null;
 }
 
 /// Verdict of the static-path gate on one request target (query already
@@ -1474,70 +1380,10 @@ pub const isDeclaredAssetForFuzz = isDeclaredAsset;
 /// Fuzz entry point: the digested-URL parse the handler tries first.
 pub const urlDigestForFuzz = urlDigest;
 
-/// The embedded content of the declared asset named by its plain path
-/// ("/app.js"), or null when no embedded asset carries that name. The
-/// document and favicon are already served this way by name; this is the
-/// same lookup keyed by path for the plain-name branch in the handler.
-fn embeddedByPath(asset_path: []const u8) ?[]const u8 {
-    const assets = @import("web_assets");
-    const list = @import("web_asset_paths.zig");
-    if (asset_path.len == 0 or asset_path[0] != '/') return null;
-    const name = asset_path[1..];
-    inline for (list.assets) |asset| {
-        if (std.mem.eql(u8, name, asset.path)) {
-            if (std.mem.eql(u8, asset.path, "index.html")) return assets.index_html;
-            return @field(assets, asset.path);
-        }
-    }
-    return null;
-}
-
-/// The digest of the on-disk source an asset was embedded from, keyed by
-/// plain path like `embeddedByPath`. The embedded bytes are the
-/// comment-stripped copy, so only this digest can tell the server that a
-/// disk file is the unedited source the embedded copy was stripped from.
-fn sourceDigestForPath(asset_path: []const u8) ?[std.crypto.hash.sha2.Sha256.digest_length]u8 {
-    const assets = @import("web_assets");
-    const list = @import("web_asset_paths.zig");
-    if (asset_path.len == 0 or asset_path[0] != '/') return null;
-    const name = asset_path[1..];
-    inline for (list.assets) |asset| {
-        if (std.mem.eql(u8, name, asset.path)) {
-            return @field(assets, asset.path ++ "_source_digest");
-        }
-    }
-    return null;
-}
-
-/// The content of the embedded asset `digest` names, or null when no embedded
-/// asset has that digest.
-fn embeddedContent(digest: [32]u8) ?[]const u8 {
-    const assets = @import("web_assets");
-    const list = @import("web_asset_paths.zig");
-    inline for (list.assets) |asset| {
-        if (std.mem.eql(u8, &digest, &@field(assets, asset.path ++ "_digest"))) return @field(assets, asset.path);
-    }
-    return null;
-}
-
-/// The gzip variant of the content `digest` names, or null when no embedded
-/// asset has that digest or none of them carries a compressed variant. Every
-/// embedded asset carries one; the icons are not embedded at all, but inlined
-/// as `data:` URIs in the document and script that draw them.
-fn precompressedContent(digest: [32]u8) ?[]const u8 {
-    const assets = @import("web_assets");
-    const list = @import("web_asset_paths.zig");
-    inline for (list.assets) |asset| {
-        if (!asset.precompress) continue;
-        if (std.mem.eql(u8, &digest, &@field(assets, asset.path ++ "_digest"))) return @field(assets, asset.path ++ "_gzip");
-    }
-    return null;
-}
-
 /// The digest an asset URL carries, as "/win2k-<64 hex>.css" is the name the
 /// build gives `/win2k.css`. Null for any other path, including an asset that
 /// is not embedded, so the digest never invents cacheability.
-fn urlDigest(target: []const u8) ?[std.crypto.hash.sha2.Sha256.digest_length]u8 {
+fn urlDigest(target: []const u8) ?Digest {
     const query_start = std.mem.findScalar(u8, target, '?') orelse target.len;
     const req_path = target[0..query_start];
     if (req_path.len == 0 or req_path[0] != '/') return null;
@@ -1546,22 +1392,13 @@ fn urlDigest(target: []const u8) ?[std.crypto.hash.sha2.Sha256.digest_length]u8 
     const dash = std.mem.findScalarLast(u8, name[0..dot], '-') orelse return null;
     const hex = name[dash + 1 .. dot];
     if (hex.len != 64) return null;
-    const stem = name[0..dash];
-    if (!isEmbeddedName(stem, name[dot..])) return null;
-    var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
+    for (embedded_assets) |asset| {
+        const ext = std.fs.path.extension(asset.path);
+        if (std.mem.eql(u8, name[dot..], ext) and std.mem.eql(u8, req_path[0 .. dash + 1], asset.path[0 .. asset.path.len - ext.len])) break;
+    } else return null;
+    var digest: Digest = undefined;
     _ = std.fmt.hexToBytes(&digest, hex) catch return null;
     return digest;
-}
-
-/// Whether `{s}{s}` names one of the embedded assets, with `stem` the path
-/// minus its extension.
-fn isEmbeddedName(stem: []const u8, ext: []const u8) bool {
-    const list = @import("web_asset_paths.zig");
-    inline for (list.assets) |asset| {
-        const asset_ext = std.fs.path.extension(asset.path);
-        if (std.mem.eql(u8, stem, asset.path[0 .. asset.path.len - asset_ext.len]) and std.mem.eql(u8, ext, asset_ext)) return true;
-    }
-    return false;
 }
 
 fn staticCsp(buf: []u8) []const u8 {
@@ -1569,31 +1406,9 @@ fn staticCsp(buf: []u8) []const u8 {
     return std.mem.print(buf, "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' {s}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'", .{config.web_server.wsUrl(&ws_buf)}) catch "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 }
 
-/// Returns the build-time SHA-256 digest when `content` is an embedded asset
-/// slice, avoiding per-request re-hashing of immutable assets.
-fn embeddedContentDigest(content: []const u8) ?[std.crypto.hash.sha2.Sha256.digest_length]u8 {
-    const assets = @import("web_assets");
-    const list = @import("web_asset_paths.zig");
-    inline for (list.assets) |asset| {
-        const bytes: []const u8 = if (std.mem.eql(u8, asset.path, "index.html"))
-            assets.index_html
-        else
-            @field(assets, asset.path);
-        if (content.ptr == bytes.ptr and content.len == bytes.len) {
-            return @field(assets, asset.path ++ "_digest");
-        }
-    }
-    return null;
-}
-
 fn respondStaticContent(req: *std.http.Server.Request, content: []const u8, content_type: []const u8) !void {
-    var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
-    if (embeddedContentDigest(content)) |known| {
-        digest = known;
-    } else {
-        std.crypto.hash.sha2.Sha256.hash(content, &digest, .{});
-    }
-    const content_digest = digest;
+    const asset = assetByContent(content);
+    const content_digest = if (asset) |a| a.digest else sha256(content);
     // A digested URL promises the bytes it names. One that does not match is a
     // stale name, and serving it would pin a different asset in a cache entry
     // the client is told never to revalidate.
@@ -1604,10 +1419,12 @@ fn respondStaticContent(req: *std.http.Server.Request, content: []const u8, cont
         }
         break :blk "public, max-age=31536000, immutable";
     } else "private, no-cache";
-    const candidate = if (acceptsGzip(req)) precompressedContent(content_digest) else null;
-    const compressed = if (candidate) |bytes| (if (bytes.len < content.len) bytes else null) else null;
+    var compressed: ?[]const u8 = null;
+    if (asset) |a| if (a.gzip) |gzip| if (gzip.len < content.len and acceptsGzip(req)) {
+        compressed = gzip;
+    };
     const body = compressed orelse content;
-    if (compressed != null) std.crypto.hash.sha2.Sha256.hash(body, &digest, .{});
+    const digest = if (compressed != null) sha256(body) else content_digest;
     var etag_buf: [digest.len * 2 + 2]u8 = undefined;
     const etag = try std.mem.print(&etag_buf, "\"{s}\"", .{std.fmt.bytesToHex(digest, .lower)});
 
@@ -1672,7 +1489,7 @@ test "the error envelope stays parseable when the message names a field" {
     };
     for (messages) |message| {
         var buf: [max_error_message_len * 6 + 64]u8 = undefined;
-        const frame = errorFrame(message, &buf).?;
+        const frame = errorFrame(message, &buf);
         const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, frame, .{});
         defer parsed.deinit();
         try std.testing.expectEqualStrings("error", parsed.value.object.get("type").?.string);
@@ -1916,9 +1733,16 @@ test "a rejected client message is logged with its client id, not only answered"
         .data = @constCast(body),
         .opcode = .text,
     };
-    dispatchSocketMessage(&ws, std.testing.allocator, msg, 4242);
+    dispatchSocketMessage(&ws, std.testing.allocator, msg);
     try std.testing.expect(w.end > 0);
     try std.testing.expect(std.mem.indexOf(u8, out_buf[0..w.end], "unknown message type") != null);
+}
+
+/// Drives one text frame through the real dispatch, with an in-memory writer for
+/// the error frame: writing a closed fd panics in the threaded Io backend.
+fn drive(body: []const u8) void {
+    var out: [8192]u8 = undefined;
+    _ = handleSocketMessageForFuzz(std.testing.allocator, body, &out);
 }
 
 const mouse_recorder = struct {
@@ -1937,33 +1761,6 @@ test "a mouse press with an unusable button is refused, not delivered as a left 
     renderer.on_mouse_event = &mouse_recorder.record;
 
     const w32 = @import("../win32/constants.zig");
-
-    // Drives one text frame through the real dispatch. The WebSocket is
-    // never opened: `dispatchSocketMessage` needs only a writer for the
-    // error frame, and the recorder is the assertion that matters.
-    const drive = struct {
-        fn drive(body_in: []const u8) void {
-            var body_buf: [128]u8 = undefined;
-            @memcpy(body_buf[0..body_in.len], body_in);
-            const body = body_buf[0..body_in.len];
-            var out_buf: [8192]u8 = undefined;
-            // An in-memory writer, not a socket with handle -1: `sendError`
-            // flushes through it, and writing a closed fd panics in the
-            // threaded Io backend instead of returning an error to drop.
-            // The recorder is the assertion; the frame bytes are discarded.
-            var w: std.Io.Writer = .fixed(&out_buf);
-            var ws: std.http.Server.WebSocket = .{
-                .input = undefined,
-                .output = &w,
-                .key = "",
-            };
-            const msg: std.http.Server.WebSocket.SmallMessage = .{
-                .data = body,
-                .opcode = .text,
-            };
-            dispatchSocketMessage(&ws, std.testing.allocator, msg, 0);
-        }
-    }.drive;
 
     const refused = [_][]const u8{
         "{\"type\":\"mousedown\",\"x\":1,\"y\":2,\"button\":\"2\"}",
@@ -2011,23 +1808,6 @@ test "a find action with a wrong-typed style flag is refused, not searched diffe
     const previous = renderer.on_find_action;
     defer renderer.on_find_action = previous;
     renderer.on_find_action = &find_recorder.record;
-
-    const drive = struct {
-        fn drive(body: []const u8) void {
-            var out_buf: [8192]u8 = undefined;
-            var w: std.Io.Writer = .fixed(&out_buf);
-            var ws: std.http.Server.WebSocket = .{
-                .input = undefined,
-                .output = &w,
-                .key = "",
-            };
-            const msg: std.http.Server.WebSocket.SmallMessage = .{
-                .data = @constCast(body),
-                .opcode = .text,
-            };
-            dispatchSocketMessage(&ws, std.testing.allocator, msg, 0);
-        }
-    }.drive;
 
     find_recorder.calls = 0;
     drive("{\"type\":\"find_action\",\"action\":\"find_next\",\"findText\":\"x\",\"matchCase\":\"yes\"}");
@@ -2093,23 +1873,6 @@ test "a present optional field of the wrong type is refused, not defaulted" {
     renderer.on_resize = &resize_recorder.record;
     renderer.on_wheel_event = &wheel_recorder.record;
     renderer.on_find_action = &find_recorder.record;
-
-    const drive = struct {
-        fn drive(body: []const u8) void {
-            var out_buf: [8192]u8 = undefined;
-            var w: std.Io.Writer = .fixed(&out_buf);
-            var ws: std.http.Server.WebSocket = .{
-                .input = undefined,
-                .output = &w,
-                .key = "",
-            };
-            const msg: std.http.Server.WebSocket.SmallMessage = .{
-                .data = @constCast(body),
-                .opcode = .text,
-            };
-            dispatchSocketMessage(&ws, std.testing.allocator, msg, 0);
-        }
-    }.drive;
 
     // `dir` present but not a string is refused instead of opening the
     // file from Desktop.
@@ -2216,7 +1979,8 @@ test "serving an asset from disk releases its descriptor" {
             defer output.deinit();
             var server = std.http.Server.init(&input, &output.writer);
             var req = try server.receiveHead();
-            const outcome = try respondAssetFromDisk(&req, "/menu.json", "src/gui/menu.json", 0);
+            const asset: EmbeddedAsset = .{ .path = "/menu.json", .disk_path = "src/gui/menu.json", .content = "", .digest = @splat(0), .source_digest = @splat(0), .gzip = null };
+            const outcome = try respondAssetFromDisk(&req, &asset);
             try std.testing.expectEqual(ConnectionOutcome.keep_serving, outcome);
             try std.testing.expect(std.mem.startsWith(u8, output.written(), "HTTP/1.1 200 OK\r\n"));
         }
@@ -2699,11 +2463,11 @@ test "the document and the script name the digested assets the build embedded" {
         // The digested URL has to resolve to the content its digest covers, or
         // the page would ask for bytes the server cannot send.
         try std.testing.expectEqual(digest, urlDigest(url).?);
-        try std.testing.expectEqualStrings(@field(assets, asset.path), embeddedContent(urlDigest(url).?).?);
+        try std.testing.expectEqualStrings(@field(assets, asset.path), assetByDigest(urlDigest(url).?).?.content);
         if (asset.precompress) {
-            try std.testing.expectEqualStrings(@field(assets, asset.path ++ "_gzip"), precompressedContent(digest).?);
+            try std.testing.expectEqualStrings(@field(assets, asset.path ++ "_gzip"), assetByDigest(digest).?.gzip.?);
         } else {
-            try std.testing.expect(precompressedContent(digest) == null);
+            try std.testing.expect(assetByDigest(digest).?.gzip == null);
         }
         // Whoever names the asset names the digested form. The document loads
         // the scripts and the stylesheet, and it is digested last of the two
@@ -2715,8 +2479,7 @@ test "the document and the script name the digested assets the build embedded" {
     // A digest no build produced resolves to nothing, so the request is a
     // miss rather than a 200 that would pin bytes under an immutable URL.
     const absent: [std.crypto.hash.sha2.Sha256.digest_length]u8 = @as([32]u8, @splat(0));
-    try std.testing.expect(embeddedContent(absent) == null);
-    try std.testing.expect(precompressedContent(absent) == null);
+    try std.testing.expect(assetByDigest(absent) == null);
     // The document itself keeps a stable URL: it is what names the assets.
     try std.testing.expect(urlDigest("/index.html") == null);
     try std.testing.expect(urlDigest("app.js") == null);
@@ -2728,11 +2491,11 @@ test "the document and the script name the digested assets the build embedded" {
         const plain = try std.testing.allocator.print("/{s}", .{asset.path});
         defer std.testing.allocator.free(plain);
         const expected = if (std.mem.eql(u8, asset.path, "index.html")) assets.index_html else @field(assets, asset.path);
-        try std.testing.expectEqualStrings(expected, embeddedByPath(plain).?);
+        try std.testing.expectEqualStrings(expected, assetByPath(plain).?.content);
     }
-    try std.testing.expect(embeddedByPath("/web_ui.zig") == null);
-    try std.testing.expect(embeddedByPath("app.js") == null);
-    try std.testing.expect(embeddedByPath("") == null);
+    try std.testing.expect(assetByPath("/web_ui.zig") == null);
+    try std.testing.expect(assetByPath("app.js") == null);
+    try std.testing.expect(assetByPath("") == null);
     // The source digest is what lets the plain-name branch recognize an
     // unedited disk file: the embedded copy is comment-stripped, so its
     // bytes differ from the source for every stripped asset, and a byte
@@ -2740,14 +2503,11 @@ test "the document and the script name the digested assets the build embedded" {
     inline for (list.assets) |asset| {
         const plain = try std.testing.allocator.print("/{s}", .{asset.path});
         defer std.testing.allocator.free(plain);
-        const source_digest = sourceDigestForPath(plain).?;
+        const source_digest = assetByPath(plain).?.source_digest;
         var disk_digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(@embedFile(asset.path), &disk_digest, .{});
         try std.testing.expectEqual(disk_digest, source_digest);
     }
-    try std.testing.expect(sourceDigestForPath("/web_ui.zig") == null);
-    try std.testing.expect(sourceDigestForPath("app.js") == null);
-    try std.testing.expect(sourceDigestForPath("") == null);
 }
 
 test "the disk branch serves the declared assets and nothing else" {
@@ -2860,41 +2620,44 @@ test "a static request without a Host header is refused by the same gate" {
     try std.testing.expect(!hostAllowed(&missing_req));
 }
 
-fn mapBrowserKey(key_str: []const u8) usize {
-    if (std.mem.eql(u8, key_str, "ArrowUp")) return 0x26;
-    if (std.mem.eql(u8, key_str, "ArrowDown")) return 0x28;
-    if (std.mem.eql(u8, key_str, "ArrowLeft")) return 0x25;
-    if (std.mem.eql(u8, key_str, "ArrowRight")) return 0x27;
-    if (std.mem.eql(u8, key_str, "KeyZ")) return 0x5A;
-    if (std.mem.eql(u8, key_str, "KeyX")) return 0x58;
-    if (std.mem.eql(u8, key_str, "KeyA")) return 0x41;
-    if (std.mem.eql(u8, key_str, "KeyS")) return 0x53;
-    if (std.mem.eql(u8, key_str, "Enter")) return 0x0D;
-    if (std.mem.eql(u8, key_str, "Space")) return 0x20;
-    if (std.mem.eql(u8, key_str, "ShiftRight") or std.mem.eql(u8, key_str, "ShiftLeft")) return 0x10;
-    if (std.mem.eql(u8, key_str, "AltLeft") or std.mem.eql(u8, key_str, "AltRight")) return 0x12; // VK_MENU
-    if (std.mem.eql(u8, key_str, "ControlLeft") or std.mem.eql(u8, key_str, "ControlRight")) return 0x11; // VK_CONTROL
-    if (std.mem.eql(u8, key_str, "Escape")) return 0x1B;
-    if (std.mem.eql(u8, key_str, "Tab")) return 0x09;
-    if (std.mem.eql(u8, key_str, "Backspace")) return 0x08;
-    if (std.mem.eql(u8, key_str, "Delete")) return 0x2E;
-    if (std.mem.eql(u8, key_str, "F1")) return 0x70;
-    if (std.mem.eql(u8, key_str, "F2")) return 0x71;
-    if (std.mem.eql(u8, key_str, "F3")) return 0x72;
-    if (std.mem.eql(u8, key_str, "F4")) return 0x73;
-    if (std.mem.eql(u8, key_str, "F5")) return 0x74;
-    if (std.mem.eql(u8, key_str, "F6")) return 0x75;
-    if (std.mem.eql(u8, key_str, "F7")) return 0x76;
-    if (std.mem.eql(u8, key_str, "F8")) return 0x77;
-    if (std.mem.eql(u8, key_str, "F9")) return 0x78;
-    if (std.mem.eql(u8, key_str, "F10")) return 0x79;
-    if (std.mem.eql(u8, key_str, "F11")) return 0x7A;
-    if (std.mem.eql(u8, key_str, "F12")) return 0x7B;
-    if (std.mem.eql(u8, key_str, "Digit1")) return 0x31;
-    if (std.mem.eql(u8, key_str, "Digit2")) return 0x32;
-    if (std.mem.eql(u8, key_str, "Digit3")) return 0x33;
-    if (std.mem.eql(u8, key_str, "Digit4")) return 0x34;
-    return 0;
+fn mapBrowserKey(code: []const u8) usize {
+    // The families whose virtual keys follow each other.
+    if (code.len == 4 and std.mem.startsWith(u8, code, "Key")) return if (std.ascii.isUpper(code[3])) code[3] else 0;
+    if (code.len == 6 and std.mem.startsWith(u8, code, "Digit")) return if (std.ascii.isDigit(code[5])) code[5] else 0;
+    if (code.len == 7 and std.mem.startsWith(u8, code, "Numpad")) return if (std.ascii.isDigit(code[6])) 0x60 + (code[6] - '0') else 0;
+    if (code.len <= 3 and std.mem.startsWith(u8, code, "F")) {
+        const n = std.fmt.parseInt(u8, code[1..], 10) catch return 0;
+        return if (n >= 1 and n <= 24) @as(usize, 0x70) + n - 1 else 0;
+    }
+    return browser_keys.get(code) orelse 0;
+}
+const browser_keys: std.StaticStringMap(u8) = .initComptime(.{
+    .{ "Backspace", 0x08 },     .{ "Tab", 0x09 },            .{ "Enter", 0x0D },       .{ "NumpadEnter", 0x0D },
+    .{ "ShiftLeft", 0x10 },     .{ "ShiftRight", 0x10 },     .{ "ControlLeft", 0x11 }, .{ "ControlRight", 0x11 },
+    .{ "AltLeft", 0x12 },       .{ "AltRight", 0x12 },       .{ "Pause", 0x13 },       .{ "CapsLock", 0x14 },
+    .{ "Escape", 0x1B },        .{ "Space", 0x20 },          .{ "PageUp", 0x21 },      .{ "PageDown", 0x22 },
+    .{ "End", 0x23 },           .{ "Home", 0x24 },           .{ "ArrowLeft", 0x25 },   .{ "ArrowUp", 0x26 },
+    .{ "ArrowRight", 0x27 },    .{ "ArrowDown", 0x28 },      .{ "Insert", 0x2D },      .{ "Delete", 0x2E },
+    .{ "ContextMenu", 0x5D },   .{ "NumpadMultiply", 0x6A }, .{ "NumpadAdd", 0x6B },   .{ "NumpadSubtract", 0x6D },
+    .{ "NumpadDecimal", 0x6E }, .{ "NumpadDivide", 0x6F },   .{ "NumLock", 0x90 },     .{ "ScrollLock", 0x91 },
+    // The VK_OEM_* keys of a US layout.
+    .{ "Semicolon", 0xBA },     .{ "Equal", 0xBB },          .{ "Comma", 0xBC },       .{ "Minus", 0xBD },
+    .{ "Period", 0xBE },        .{ "Slash", 0xBF },          .{ "Backquote", 0xC0 },   .{ "BracketLeft", 0xDB },
+    .{ "Backslash", 0xDC },     .{ "BracketRight", 0xDD },   .{ "Quote", 0xDE },
+});
+
+test "every key of a US keyboard has its Win32 virtual key" {
+    const cases = [_]struct { []const u8, usize }{
+        .{ "KeyA", 'A' },    .{ "KeyQ", 'Q' },   .{ "Digit0", '0' },   .{ "Digit9", '9' }, .{ "Numpad5", 0x65 },
+        .{ "F1", 0x70 },     .{ "F12", 0x7B },   .{ "F24", 0x87 },     .{ "Space", 0x20 }, .{ "Home", 0x24 },
+        .{ "Period", 0xBE }, .{ "Quote", 0xDE }, .{ "ArrowUp", 0x26 },
+        // No Win32 key, or no key at all.
+        .{ "F0", 0 },       .{ "F25", 0 },
+        .{ "Fn", 0 },
+        .{ "KeyÄ", 0 },
+        .{ "Keya", 0 },      .{ "NumpadX", 0 },  .{ "", 0 },
+    };
+    for (cases) |case| try std.testing.expectEqual(case[1], mapBrowserKey(case[0]));
 }
 
 /// One end of a socket pair as a client stream, the other as the browser's fd.
@@ -2911,13 +2674,13 @@ const TestClient = struct {
     }
 
     /// Sends the upgrade request, ends the connection, and serves it.
-    fn connect(client: TestClient, id: u64) !void {
+    fn connect(client: TestClient) !void {
         const linux = std.os.linux;
         const request = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:1995\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" ++
             "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
         _ = linux.write(client.peer, request, request.len);
         _ = linux.shutdown(client.peer, linux.SHUT.WR);
-        try handleClientInner(client.stream, id);
+        try handleClientInner(client.stream);
     }
 
     /// The bytes waiting on the browser's side.
@@ -2938,6 +2701,13 @@ test "a new client gets the cached state, and the others get no second copy" {
     const saved_title = renderer.last_title_json;
     defer renderer.last_title_json = saved_title;
     renderer.last_title_json = "{\"type\":\"set_title\",\"title\":\"cached\"}";
+    const saved_edit = renderer.last_edit_control_json;
+    defer renderer.last_edit_control_json = saved_edit;
+    renderer.last_edit_control_json = "{\"type\":\"show_edit_control\",\"multiline\":true}";
+    const saved_allocator = renderer.swapAllocatorForTest(std.testing.allocator);
+    defer renderer.restoreAllocatorForTest(saved_allocator);
+    defer renderer.clearEditText(std.testing.allocator);
+    renderer.setEditTextFromSlice("typed \"before\"");
 
     const old = try TestClient.open();
     defer _ = std.os.linux.close(old.peer);
@@ -2946,12 +2716,14 @@ test "a new client gets the cached state, and the others get no second copy" {
 
     const new = try TestClient.open();
     defer _ = std.os.linux.close(new.peer);
-    try new.connect(2);
+    try new.connect();
 
     var buf: [4096]u8 = undefined;
     const got = new.received(&buf);
     try std.testing.expect(std.mem.startsWith(u8, got, "HTTP/1.1 101 "));
     try std.testing.expect(std.mem.find(u8, got, "cached") != null);
+    const shown = std.mem.find(u8, got, "show_edit_control").?;
+    try std.testing.expect(std.mem.findPos(u8, got, shown, "typed \\\"before\\\"") != null);
     try std.testing.expectEqual(@as(usize, 0), old.received(&buf).len);
     try std.testing.expectEqual(@as(usize, 1), clients.items.len);
 }
@@ -2976,12 +2748,12 @@ test "no broadcast reaches a client before its 101 response" {
     defer pusher.join();
     defer stop.store(true, .release);
 
-    for (0..500) |id| {
+    for (0..500) |_| {
         const client = try TestClient.open();
         while (budget.load(.acquire) != 0) std.atomic.spinLoopHint();
         budget.store(100, .release);
         defer _ = std.os.linux.close(client.peer);
-        try client.connect(id + 1);
+        try client.connect();
         var buf: [64]u8 = undefined;
         try std.testing.expect(std.mem.startsWith(u8, client.received(&buf), "HTTP/1.1 101 "));
     }
