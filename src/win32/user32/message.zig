@@ -124,7 +124,7 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
     else
         input.peekDueTimer(now);
     if (due) |timer| {
-        lpMsg.* = user32.makeMsg(timer.hwnd, w32.WM_TIMER, timer.id, 0);
+        lpMsg.* = timer.message();
         return 1;
     }
 
@@ -235,6 +235,8 @@ pub fn DispatchMessageA(lpMsg: *user32.MSG) callconv(w32cc.WINAPI) isize {
                 }
             }
         }
+
+        if (user32.callTimerProc(msg.*)) return 0;
 
         // Look up per-hwnd WndProc first (for dialogs), then fall back to global
         const wndproc_addr = user32.windowProcOf(msg.hwnd);

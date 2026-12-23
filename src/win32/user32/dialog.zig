@@ -153,9 +153,9 @@ fn modalMessageLoop(dlgproc: usize) void {
             // IsDialogMessage does for modeless dialogs.
             if (handleDialogKey(DIALOG_HWND, msg.message, msg.wParam)) continue;
 
-            if (dlgproc != 0) {
+            if (!user32.callTimerProc(msg) and dlgproc != 0) {
                 var err_flag: u32 = 0;
-                _ = user32.callWndProcSafe(dlgproc, DIALOG_HWND, msg.message, msg.wParam, @as(isize, @intCast(msg.lParam)), &err_flag);
+                _ = user32.callWndProcSafe(dlgproc, DIALOG_HWND, msg.message, msg.wParam, @as(i32, @bitCast(msg.lParam)), &err_flag);
             }
         }
 

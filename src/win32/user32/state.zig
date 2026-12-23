@@ -14,6 +14,7 @@ const platform_mod = @import("../../platform.zig");
 const runtime_mod = @import("../../runtime.zig");
 const text_utils = @import("../../text_utils.zig");
 const trace = @import("../../trace.zig");
+const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const native_arch = @import("builtin").target.cpu.arch;
 
@@ -869,6 +870,15 @@ fn callWndProcSafe_zig(wndproc: usize, hwnd: usize, msg: u32, wParam: usize, lPa
         @as(u32, @truncate(@as(usize, @bitCast(lParam)))),
     });
     return @as(i32, @bitCast(result));
+}
+
+/// Calls the TimerProc a WM_TIMER carries in lParam: TimerProc(hwnd, WM_TIMER,
+/// id, tick count). False when the message has none.
+pub fn callTimerProc(msg: MSG) bool {
+    if (msg.message != w32.WM_TIMER or msg.lParam == 0) return false;
+    var err_flag: u32 = 0;
+    _ = callWndProcSafe(@intCast(msg.lParam), msg.hwnd, msg.message, msg.wParam, @bitCast(@as(usize, msg.time)), &err_flag);
+    return true;
 }
 
 // Faithful implementations — Tier 3
