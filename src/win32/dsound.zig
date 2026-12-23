@@ -285,127 +285,91 @@ var dsbuffer_vtbl: IDirectSoundBufferVtbl = undefined;
 
 /// Truncate a host pointer to a 32-bit address for COM vtable entries
 /// and register it as a native import with correct param count.
-const noop = @import("com.zig").noop;
-const method = @import("com.zig").method;
-const callGuest = @import("com.zig").callGuest;
+const com = @import("com.zig");
+const noop = com.noop;
+const method = com.method;
+const callGuest = com.callGuest;
 
 // --- IDirectSound Implementation ---
 
-fn dsound_QueryInterface(this: *anyopaque, riid: usize, ppvObj: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn dsound_QueryInterface(_: *anyopaque, riid: usize, ppvObj: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
     _ = riid;
     ppvObj.* = @ptrCast(&global_dsound);
     if (trace.enable_tracing) trace.print("DSOUND: IDirectSound::QueryInterface\n", .{});
     return 0; // S_OK
 }
 
-fn dsound_GetCaps(this: usize, pDSCaps: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    if (trace.enable_tracing) trace.print("DSOUND: IDirectSound::GetCaps(pDSCaps={x})\n", .{pDSCaps});
-    if (pDSCaps != 0) {
-        // DSCAPS structure (96 bytes)
-        const caps = @as([*]u8, @ptrFromInt(pDSCaps));
-        const declared_size = @as(*align(1) u32, @ptrFromInt(pDSCaps)).*;
-        @memset(caps[0..@min(declared_size, 96)], 0);
+/// DSCAPS, as dwords.
+const dsound_caps = [6]u32{
+    96, // dwSize
+    0xFF0, // dwFlags: 8 and 16 bit mono and stereo, primary and secondary
+    100, // dwMinSecondarySampleRate
+    200000, // dwMaxSecondarySampleRate
+    1, // dwPrimaryBuffers
+    32, // dwMaxHwMixingAllBuffers
+} ++ [5]u32{ 32, 32, 32, 32, 32 } // static, streaming and the free ones
+++ [3]u32{ 0, 0, 0 } // no 3D buffers
+++ [2]u32{ 16 * 1024 * 1024, 16 * 1024 * 1024 } // dwTotalHwMemBytes, dwFreeHwMemBytes
+++ @as([8]u32, @splat(0));
 
-        // dwSize
-        @as(*align(1) u32, @ptrFromInt(pDSCaps + 0)).* = @min(declared_size, 96);
-        // dwFlags: DSCAPS_PRIMARYMONO | DSCAPS_PRIMARYSTEREO | DSCAPS_PRIMARY8BIT | DSCAPS_PRIMARY16BIT |
-        //          DSCAPS_SECONDARYMONO | DSCAPS_SECONDARYSTEREO | DSCAPS_SECONDARY8BIT | DSCAPS_SECONDARY16BIT
-        @as(*align(1) u32, @ptrFromInt(pDSCaps + 4)).* = 0x00000FF0;
-        // dwMinSecondarySampleRate
-        @as(*align(1) u32, @ptrFromInt(pDSCaps + 8)).* = 100;
-        // dwMaxSecondarySampleRate
-        @as(*align(1) u32, @ptrFromInt(pDSCaps + 12)).* = 200000;
-        // dwPrimaryBuffers
-        @as(*align(1) u32, @ptrFromInt(pDSCaps + 16)).* = 1;
-        // dwMaxHwMixingAllBuffers
-        @as(*align(1) u32, @ptrFromInt(pDSCaps + 20)).* = 32;
-        // dwMaxHwMixingStaticBuffers
-        @as(*align(1) u32, @ptrFromInt(pDSCaps + 24)).* = 32;
-        // dwMaxHwMixingStreamingBuffers
-        @as(*align(1) u32, @ptrFromInt(pDSCaps + 28)).* = 32;
-        // dwFreeHwMixingAllBuffers = same as max
-        @as(*align(1) u32, @ptrFromInt(pDSCaps + 32)).* = 32;
-        @as(*align(1) u32, @ptrFromInt(pDSCaps + 36)).* = 32;
-        @as(*align(1) u32, @ptrFromInt(pDSCaps + 40)).* = 32;
-        // dwTotalHwMemBytes
-        @as(*align(1) u32, @ptrFromInt(pDSCaps + 56)).* = 16 * 1024 * 1024;
-        // dwFreeHwMemBytes
-        @as(*align(1) u32, @ptrFromInt(pDSCaps + 60)).* = 16 * 1024 * 1024;
-    }
+fn dsound_GetCaps(_: usize, pDSCaps: usize) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("DSOUND: IDirectSound::GetCaps(pDSCaps={x})\n", .{pDSCaps});
+    if (pDSCaps == 0) return 0;
+    const out: [*]align(1) u32 = @ptrFromInt(pDSCaps);
+    const declared_size = out[0];
+    const len = @min(declared_size / 4, dsound_caps.len);
+    if (len == 0) return DSERR_INVALIDPARAM;
+    @memcpy(out[0..len], dsound_caps[0..len]);
+    out[0] = @min(declared_size, 96);
     return 0;
 }
 
-fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usize, pUnkOuter: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    _ = pUnkOuter;
+const DSERR_INVALIDPARAM: i32 = @bitCast(@as(u32, 0x80070057));
+const DSERR_OUTOFMEMORY: i32 = @bitCast(@as(u32, 0x8007000E));
+const DSERR_BADFORMAT: i32 = @bitCast(@as(u32, 0x88780064));
+
+fn dsound_CreateSoundBuffer(_: usize, pcDSBufferDesc: usize, ppDSBuffer: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DSOUND: IDirectSound::CreateSoundBuffer\n", .{});
-
-    if (pcDSBufferDesc != 0) {
-        const desc = @as(*align(1) const w32.DSBUFFERDESC, @ptrFromInt(pcDSBufferDesc));
-        if (trace.enable_tracing) trace.print("DSOUND:   desc: size={d} flags={x} bytes={d} lpwfxFormat={x}\n", .{ desc.dwSize, desc.dwFlags, desc.dwBufferBytes, desc.lpwfxFormat });
-
-        // DSBCAPS_PRIMARYBUFFER
-        if (desc.dwFlags & w32.DSBCAPS_PRIMARYBUFFER != 0) {
-            if (trace.enable_tracing) trace.print("DSOUND:   -> primary buffer\n", .{});
-            if (ppDSBuffer != 0) {
-                @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = @truncate(@intFromPtr(&primary_buffer.com_obj));
-            }
-            return 0;
-        }
-
-        // DSBSIZE_MIN and DSBSIZE_MAX. A shorter buffer than the guest asked
-        // for would be written past its end.
-        if (desc.dwBufferBytes < 4 or desc.dwBufferBytes > 0x0FFFFFFF) {
-            if (ppDSBuffer != 0) @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = 0;
-            return @bitCast(@as(u32, 0x80070057)); // DSERR_INVALIDPARAM
-        }
-
-        // Secondary buffer: claimed under the lock, as guest threads race here.
-        dsound_mutex.lock();
-        const claimed = claimBufferLocked();
-        dsound_mutex.unlock();
-        if (claimed) |buf| {
-            // Set buffer size
-            const buf_size = desc.dwBufferBytes;
-            var data_ptr: ?[*]u8 = null;
-            if (@import("kernel32/state.zig").global_env != null) {
-                const data = @import("com.zig").allocLockable(buf_size) orelse {
-                    dsound_mutex.lock();
-                    buf.allocated = false;
-                    dsound_mutex.unlock();
-                    if (ppDSBuffer != 0) @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = 0;
-                    log.err("DSOUND: CreateSoundBuffer: cannot allocate {d} bytes for a secondary buffer", .{buf_size});
-                    return @bitCast(@as(u32, 0x8007000E)); // E_OUTOFMEMORY
-                };
-                @memset(data, 0);
-                data_ptr = data.ptr;
-            }
-            dsound_mutex.lock();
-            buf.com_obj.lpVtbl = @truncate(@intFromPtr(&dsbuffer_vtbl));
-            buf.size = buf_size;
-            if (data_ptr) |dp| {
-                buf.data = dp;
-                buf.has_data = true;
-            }
-            if (desc.lpwfxFormat != 0) {
-                parseWaveFormatInto(buf, desc.lpwfxFormat);
-            }
-            const com_addr = @intFromPtr(&buf.com_obj);
-            dsound_mutex.unlock();
-            if (trace.enable_tracing) trace.print("DSOUND:   -> secondary buffer #{d}, size={d}\n", .{ buf - &buffer_pool[0], buf_size });
-            if (ppDSBuffer != 0) {
-                @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = @truncate(com_addr);
-            }
-            return 0;
-        }
+    if (ppDSBuffer == 0) return DSERR_INVALIDPARAM;
+    const out: *align(1) u32 = @ptrFromInt(ppDSBuffer);
+    out.* = 0;
+    if (pcDSBufferDesc == 0) return DSERR_INVALIDPARAM;
+    const desc = @as(*align(1) const w32.DSBUFFERDESC, @ptrFromInt(pcDSBufferDesc));
+    if (trace.enable_tracing) trace.print("DSOUND:   desc: size={d} flags={x} bytes={d} lpwfxFormat={x}\n", .{ desc.dwSize, desc.dwFlags, desc.dwBufferBytes, desc.lpwfxFormat });
+    if (desc.dwFlags & w32.DSBCAPS_PRIMARYBUFFER != 0) {
+        if (trace.enable_tracing) trace.print("DSOUND:   -> primary buffer\n", .{});
+        out.* = @truncate(@intFromPtr(&primary_buffer.com_obj));
+        return 0;
     }
+    // DSBSIZE_MIN and DSBSIZE_MAX. A shorter buffer than the guest asked for would
+    // be written past its end.
+    if (desc.dwBufferBytes < 4 or desc.dwBufferBytes > 0x0FFFFFFF) return DSERR_INVALIDPARAM;
 
-    // No descriptor, or every slot is taken. Another caller's buffer is no
-    // substitute: its first Release would free it under that caller.
-    if (ppDSBuffer != 0) @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = 0;
-    return @bitCast(@as(u32, if (pcDSBufferDesc == 0) 0x80070057 else 0x8007000E)); // DSERR_INVALIDPARAM, DSERR_OUTOFMEMORY
+    var made: SoundBufferState = .{ .allocated = true, .com_obj = .{ .lpVtbl = @truncate(@intFromPtr(&dsbuffer_vtbl)) }, .size = desc.dwBufferBytes };
+    if (desc.lpwfxFormat != 0 and !parseWaveFormatInto(&made, desc.lpwfxFormat)) return DSERR_BADFORMAT;
+    if (@import("kernel32/state.zig").global_env != null) {
+        const data = com.allocLockable(made.size) orelse {
+            log.err("DSOUND: CreateSoundBuffer: cannot allocate {d} bytes for a secondary buffer", .{made.size});
+            return DSERR_OUTOFMEMORY;
+        };
+        @memset(data, 0);
+        made.data = data.ptr;
+        made.has_data = true;
+    }
+    // Claimed under the lock, as guest threads race here. Another caller's buffer
+    // is no substitute for a slot: its first Release would free it under that
+    // caller.
+    dsound_mutex.lock();
+    const claimed = claimBufferLocked();
+    if (claimed) |buf| buf.* = made;
+    dsound_mutex.unlock();
+    const buf = claimed orelse {
+        if (made.has_data) @import("shared.zig").raw_free(made.data);
+        return DSERR_OUTOFMEMORY;
+    };
+    if (trace.enable_tracing) trace.print("DSOUND:   -> secondary buffer #{d}, size={d}\n", .{ buf - &buffer_pool[0], made.size });
+    out.* = @truncate(@intFromPtr(&buf.com_obj));
+    return 0;
 }
 
 /// IDirectSound::DuplicateSoundBuffer — a buffer with a position of its own and the
@@ -413,14 +377,13 @@ fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usiz
 /// Implementation status: Fully implemented
 fn dsound_DuplicateSoundBuffer(_: usize, original: usize, ppDuplicate: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DSOUND: IDirectSound::DuplicateSoundBuffer\n", .{});
-    const invalid: i32 = @bitCast(@as(u32, 0x80070057)); // DSERR_INVALIDPARAM
-    if (ppDuplicate == 0) return invalid;
+    if (ppDuplicate == 0) return DSERR_INVALIDPARAM;
     const out: *align(1) u32 = @ptrFromInt(ppDuplicate);
     out.* = 0;
-    const source = acquire(original) orelse return invalid;
+    const source = acquire(original) orelse return DSERR_INVALIDPARAM;
     defer dsound_mutex.unlock();
-    if (source == &primary_buffer) return invalid;
-    const copy = claimBufferLocked() orelse return @bitCast(@as(u32, 0x8007000E)); // DSERR_OUTOFMEMORY
+    if (source == &primary_buffer) return DSERR_INVALIDPARAM;
+    const copy = claimBufferLocked() orelse return DSERR_OUTOFMEMORY;
     copy.* = source.*;
     copy.playing = false;
     copy.play_cursor = 0;
@@ -429,17 +392,20 @@ fn dsound_DuplicateSoundBuffer(_: usize, original: usize, ppDuplicate: usize) ca
     return 0;
 }
 
-fn parseWaveFormatInto(buf: *SoundBufferState, fmt_addr: u32) void {
-    if (fmt_addr == 0) return;
+/// Gives a buffer the format of a WAVEFORMATEX. Returns false, without a change,
+/// for one that cannot be mixed: only PCM can.
+fn parseWaveFormatInto(buf: *SoundBufferState, fmt_addr: usize) bool {
     const fmt = @as(*align(1) const w32.WAVEFORMATEX, @ptrFromInt(fmt_addr));
 
-    if (fmt.nChannels == 0 or fmt.nChannels > 8 or
+    const WAVE_FORMAT_PCM = 1;
+    const WAVE_FORMAT_EXTENSIBLE = 0xFFFE;
+    if ((fmt.wFormatTag != WAVE_FORMAT_PCM and fmt.wFormatTag != WAVE_FORMAT_EXTENSIBLE) or fmt.nChannels == 0 or fmt.nChannels > 8 or
         fmt.nSamplesPerSec == 0 or fmt.nSamplesPerSec > 200000 or
         (fmt.wBitsPerSample != 8 and fmt.wBitsPerSample != 16 and
             fmt.wBitsPerSample != 24 and fmt.wBitsPerSample != 32))
     {
-        if (trace.enable_tracing) trace.print("DSOUND:   format INVALID: {d}Hz {d}ch {d}bit — skipping\n", .{ fmt.nSamplesPerSec, fmt.nChannels, fmt.wBitsPerSample });
-        return;
+        if (trace.enable_tracing) trace.print("DSOUND:   format INVALID: {d}Hz {d}ch {d}bit\n", .{ fmt.nSamplesPerSec, fmt.nChannels, fmt.wBitsPerSample });
+        return false;
     }
 
     buf.channels = fmt.nChannels;
@@ -453,6 +419,7 @@ fn parseWaveFormatInto(buf: *SoundBufferState, fmt_addr: u32) void {
     buf.bytes_per_sec = buf.sample_rate * buf.block_align;
 
     if (trace.enable_tracing) trace.print("DSOUND:   format: {d}Hz {d}ch {d}bit\n", .{ buf.sample_rate, buf.channels, buf.bits_per_sample });
+    return true;
 }
 
 /// Format of the samples that go to the backend.
@@ -505,7 +472,7 @@ fn dsbuffer_SetFormat(this: usize, pcfxFormat: usize) callconv(w32cc.WINAPI) i32
     if (pcfxFormat != 0) {
         const buf = acquire(this) orelse return 0;
         defer dsound_mutex.unlock();
-        parseWaveFormatInto(buf, @intCast(pcfxFormat));
+        if (!parseWaveFormatInto(buf, pcfxFormat)) return DSERR_BADFORMAT;
     }
     return 0;
 }
@@ -1057,7 +1024,6 @@ test "QueryInterface of a buffer clears the pointer and fails" {
     var environment = env.Environment.init(std.testing.allocator);
     defer environment.deinit();
     try register(&environment);
-    const com = @import("com.zig");
     try std.testing.expectEqual(method(com.noInterface), dsbuffer_vtbl.QueryInterface);
     var object: u32 = 0x1234;
     try std.testing.expect(com.noInterface(0, 0, @intFromPtr(&object)) < 0);
@@ -1086,6 +1052,14 @@ test "a sound buffer has the size the guest asked for, or none" {
         try std.testing.expectEqual(@as(i32, @bitCast(@as(u32, 0x80070057))), dsound_CreateSoundBuffer(0, @intFromPtr(&desc), @intFromPtr(&none), 0));
         try std.testing.expectEqual(@as(u32, 0), none);
     }
+    // An ADPCM buffer would play as noise in any format it can have here.
+    var format: w32.WAVEFORMATEX = .{ .wFormatTag = 2, .nChannels = 2, .nSamplesPerSec = 22050, .wBitsPerSample = 16 };
+    var made: SoundBufferState = .{};
+    try std.testing.expect(!parseWaveFormatInto(&made, @intFromPtr(&format)));
+    try std.testing.expectEqual(@as(u32, 44100), made.sample_rate);
+    format.wFormatTag = 1;
+    try std.testing.expect(parseWaveFormatInto(&made, @intFromPtr(&format)));
+    try std.testing.expectEqual(@as(u32, 22050), made.sample_rate);
 }
 
 test "Play resumes where the buffer stopped, and starts over from its end" {
