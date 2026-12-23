@@ -1232,25 +1232,9 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
             }
         }
 
-        // Fall back to interpreter for one instruction. Track the linear
-        // continuation so a branch (discontinuous EIP change) marks its target
-        // as a block entry on the next iteration.
-        const start_eip = cpu.eip;
-        var insn_len: u8 = 1;
-        if (cpu.memory.readSlice(start_eip, 16)) |code| {
-            const code_ptr = code[0..16];
-            if (decode_cache.lookupInsn(start_eip, code_ptr)) |insn| {
-                insn_len = insn.length;
-            } else {
-                const decoded = x86_decoder.decode(code);
-                if (decoded.length > 0) {
-                    insn_len = decoded.length;
-                    _ = decode_cache.storeInsn(start_eip, code_ptr, decoded);
-                }
-            }
-        }
-        x86_execute.step(cpu, &decode_cache);
-        expected_next_eip = start_eip +% insn_len;
+        // Fall back to interpreter for one instruction. A branch then differs
+        // from the linear continuation and marks its target as a block entry.
+        expected_next_eip = runner.stepLinear(cpu, &decode_cache);
     }
 
     log.info("JIT: compiled {d} blocks, executed {d} block calls", .{ blocks_compiled, blocks_executed });

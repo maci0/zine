@@ -482,14 +482,44 @@ pub fn scanBlock(code: []const u8) usize {
 
 const jit_compiler = @import("jit/compiler.zig");
 
+/// Takes one interpreter step and returns the address right after the
+/// instruction at EIP, which is where EIP lands unless control was transferred
+/// or the step ran on into a conditional jump.
+pub fn stepLinear(cpu: *x86_cpu.Cpu, decode_cache: *x86_execute.DecodeCache) u32 {
+    const eip = cpu.eip;
+    var length: u8 = 1;
+    if (cpu.memory.readSlice(eip, 16)) |bytes| {
+        const code = bytes[0..16];
+        if (decode_cache.lookupInsn(eip, code)) |insn| {
+            length = insn.length;
+        } else {
+            const decoded = x86_decoder.decode(code);
+            if (decoded.length > 0) {
+                length = decoded.length;
+                _ = decode_cache.storeInsn(eip, code, decoded);
+            }
+        }
+    }
+    x86_execute.step(cpu, decode_cache);
+    return eip +% length;
+}
+
 /// JIT validation loop: compiles x86 blocks to WASM while executing via
 /// the software interpreter. Compiled blocks are validated but not executed
 /// — the interpreter handles all actual instruction execution.
 pub fn runWithJit(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator) void {
+    const blocks_compiled = validateBlocks(cpu, allocator);
+    log.info("JIT: compiled {d} basic blocks", .{blocks_compiled});
+}
+
+/// Runs the guest and compiles the block at every address control was
+/// transferred to. Returns how many compiled.
+fn validateBlocks(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator) u32 {
     var jit = jit_compiler.JitCompiler.init(allocator, 0);
     defer jit.deinit();
 
     var blocks_compiled: u32 = 0;
+    var blocks_refused: u32 = 0;
     var expected_next_eip: u32 = 0;
     var decode_cache: x86_execute.DecodeCache = undefined;
     decode_cache.reset();
@@ -512,19 +542,25 @@ pub fn runWithJit(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator) void {
                         }
                         allocator.free(wasm_bin);
                     } else |jit_err| {
-                        log.warn("JIT: failed to compile block at EIP=0x{X} ({d} bytes): {}", .{
-                            eip, block_len, jit_err,
-                        });
+                        // One verdict is enough: without the mark, a loop over
+                        // an untranslated opcode would retry and warn each pass.
+                        jit.markCached(eip);
+                        blocks_refused += 1;
+                        if (blocks_refused <= 10) {
+                            log.warn("JIT: failed to compile block at EIP=0x{X} ({d} bytes): {}", .{
+                                eip, block_len, jit_err,
+                            });
+                        } else if (blocks_refused == 11) {
+                            log.warn("JIT: (suppressing further refusal logs)", .{});
+                        }
                     }
                 }
             }
         }
 
-        x86_execute.step(cpu, &decode_cache);
-        expected_next_eip = cpu.eip;
+        expected_next_eip = stepLinear(cpu, &decode_cache);
     }
-
-    log.info("JIT: compiled {d} unique basic blocks", .{blocks_compiled});
+    return blocks_compiled;
 }
 
 // Tests
@@ -666,4 +702,24 @@ test "getWin32PathDirs: guest PATH entries translate to host paths" {
     var quoted = try getWin32PathDirs(testing.allocator, "\"C:\\Program Files\\app\";C:\\x");
     defer freeHostPathDirs(testing.allocator, &quoted);
     try expectPathEntries(quoted.items, &.{ "drive_c/Program Files/app", "drive_c/x" });
+}
+
+test "jit validation compiles every block entered, not just the first" {
+    var code: [512]u8 = @splat(0xF4); // HLT
+    const program = [_]u8{
+        0xB9, 0x02, 0x00, 0x00, 0x00, // 1000: MOV ECX, 2
+        0x49, // 1005: DEC ECX
+        0x75, 0xFD, // 1006: JNZ 1005
+        0xEB, 0x02, // 1008: JMP 100C
+        0x90, 0x90,
+        0x40, 0xF4, // 100C: INC EAX; HLT
+    };
+    @memcpy(code[0..program.len], &program);
+    var cpu = x86_cpu.Cpu{};
+    cpu.memory = .{ .base = &code, .base_addr = 0x1000 };
+    cpu.eip = 0x1000;
+    // The entry, the loop head, the loop's exit and the jump target. The exit
+    // counts because one step executes DEC and JNZ together.
+    try testing.expectEqual(@as(u32, 4), validateBlocks(&cpu, testing.allocator));
+    try testing.expectEqual(@as(u32, 1), cpu.eax);
 }
