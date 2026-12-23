@@ -1826,10 +1826,17 @@ test "compressed DIBs draw the pixels their codes describe" {
 test "BitBlt copies the screen, and a memory DC without a bitmap draws nowhere" {
     const saved: SavedTables = .take();
     defer saved.restore();
-    const screen = getFramebufferForDc(0) orelse return error.SkipZigTest;
-    if (screen.w < 2 or screen.h < 1) return error.SkipZigTest;
-    const old = screen.getPixel(1, 0);
-    defer screen.setPixel(1, 0, old);
+    const old = .{ renderer.global_framebuf, renderer.frameWidth(), renderer.frameHeight() };
+    defer {
+        renderer.global_framebuf = old[0];
+        renderer.setFrameWidth(old[1]);
+        renderer.setFrameHeight(old[2]);
+    }
+    var frame: [2]u32 = @splat(0);
+    renderer.global_framebuf = std.mem.sliceAsBytes(&frame);
+    renderer.setFrameWidth(2);
+    renderer.setFrameHeight(1);
+    const screen = getFramebufferForDc(0).?;
     screen.setPixel(1, 0, 0x0000C0FF);
     var px: [1]u32 = .{0};
     const dst = try testDc(&px, 1);
