@@ -1620,9 +1620,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         const isButton = cls === 'Button' || (cls === '' || cls === 'Unknown') && item.id !== 0;
         if (isButton) {
             const label = stripAccel(item.text);
-            return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => {
-                if (sendCommand(item.id)) closeDialog(true);
-            }}, label);
+            return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => sendCommand(item.id)}, label);
         }
         // Same strip as the classified Static above (WCAG 4.1.2).
         return div({style: absPos + ' white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;', dir: 'auto'}, stripAccel(item.text));
@@ -1863,6 +1861,8 @@ function connect() {
                             ...(msg.items || []).map(item => DialogControl(item, DIALOG_UNIT_X, DIALOG_UNIT_Y, msg.items))
                         );
                         showDialog(msg.title, container);
+                        // The guest may refuse, so its close_dialog hides this.
+                        dialogCancel = () => sendMessage({ type: 'cancel_dialog' }, 'The dialog was not closed.');
                         setDialogWidth(dlgW + 14);
                     });
                 } else if (msg.type === "show_controls") {
