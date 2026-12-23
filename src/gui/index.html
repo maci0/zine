@@ -28,9 +28,9 @@
     <!-- Warm the deferred scripts: they are discovered at the end of the
          body, execute in order (app.js needs van.min.js), and the build
          rewrites this URL to the same digested immutable entry. -->
-    <!-- app.js is 26 KB compressed (comments stripped at embed time) and
+    <!-- app.js is the largest script (web_ui.zig budgets each asset) and
          deferred: preload it low so the render-blocking stylesheet
-         (7 KB, high above) wins initial congestion-window bytes and
+         (high above) wins initial congestion-window bytes and
          first paint does not wait on code whose execution is deferred
          anyway. -->
     <link rel="preload" as="script" href="/van.min.js" fetchpriority="high">
