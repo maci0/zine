@@ -148,7 +148,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetSystemMenu", window.stub_GetSystemMenu);
     try environment.addBuiltinExportComptime(m, "GetMessageTime", message.GetMessageTime);
     try environment.addBuiltinExportComptime(m, "IsDialogMessageA", dialog.IsDialogMessageA);
-    try environment.addBuiltinExportComptime(m, "MsgWaitForMultipleObjects", message.stub_MsgWaitForMultipleObjects);
+    try environment.addBuiltinExportComptime(m, "MsgWaitForMultipleObjects", message.MsgWaitForMultipleObjects);
     try environment.addBuiltinExportComptime(m, "GetWindowPlacement", window.GetWindowPlacement);
     try environment.addBuiltinExportComptime(m, "SetWindowPlacement", window.stub_SetWindowPlacement);
     try environment.addBuiltinExportComptime(m, "WinHelpA", dialog.stub_WinHelpA);
@@ -250,11 +250,11 @@ pub fn register(environment: *env.Environment) !void {
     // --- Wide (W) variants for Unicode apps ---
     try environment.addBuiltinExportComptime(m, "RegisterClassExW", class.RegisterClassExW);
     try environment.addBuiltinExportComptime(m, "CreateWindowExW", window.CreateWindowExW);
-    try environment.addBuiltinExportComptime(m, "DefWindowProcW", window.stub_DefWindowProcA);
+    try environment.addBuiltinExportComptime(m, "DefWindowProcW", window.DefWindowProcW);
     try environment.addBuiltinExportComptime(m, "GetMessageW", message.GetMessageA);
     try environment.addBuiltinExportComptime(m, "PeekMessageW", message.PeekMessageA);
     try environment.addBuiltinExportComptime(m, "DispatchMessageW", message.DispatchMessageA);
-    try environment.addBuiltinExportComptime(m, "SendMessageW", message.SendMessageA);
+    try environment.addBuiltinExportComptime(m, "SendMessageW", message.SendMessageW);
     try environment.addBuiltinExportComptime(m, "PostMessageW", message.PostMessageA);
     try environment.addBuiltinExportComptime(m, "TranslateAcceleratorW", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "LoadAcceleratorsW", resource.stub_LoadAcceleratorsW);
@@ -306,7 +306,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "RegisterClipboardFormatW", class.RegisterClipboardFormatW);
     try environment.addBuiltinExportComptime(m, "RemoveMenu", menu.stub_DeleteMenu);
     try environment.addBuiltinExportComptime(m, "AppendMenuW", menu.AppendMenuW);
-    try environment.addBuiltinExportComptime(m, "TrackPopupMenuEx", stub_ret0_6);
+    try environment.addBuiltinExportComptime(m, "TrackPopupMenuEx", menu.TrackPopupMenuEx);
     try environment.addBuiltinExportComptime(m, "CountClipboardFormats", stub_ret0_0);
     try environment.addBuiltinExportComptime(m, "GetMessagePos", stub_ret0_0);
     try environment.addBuiltinExportComptime(m, "DrawIcon", stub_ret0_4);
@@ -318,8 +318,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "OpenWindowStationW", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "SetProcessWindowStation", stub_ret0_1);
     try environment.addBuiltinExportComptime(m, "GetUserObjectInformationW", stub_ret0_5);
-    try environment.addBuiltinExportComptime(m, "GrayStringW", stub_ret0_6);
-    try environment.addBuiltinExportComptime(m, "TabbedTextOutW", stub_ret0_6);
+    try environment.addBuiltinExportComptime(m, "GrayStringW", stub_ret0_9);
+    try environment.addBuiltinExportComptime(m, "TabbedTextOutW", stub_ret0_8);
     try environment.addBuiltinExportComptime(m, "GetWindowTextLengthW", window.GetWindowTextLengthW);
     try environment.addBuiltinExportComptime(m, "IsMenu", stub_ret0_1);
     try environment.addBuiltinExportComptime(m, "GetClassNameW", class.GetClassNameW);
@@ -328,7 +328,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CallWindowProcW", stub_CallWindowProcW);
     try environment.addBuiltinExportComptime(m, "GetMonitorInfoW", stub_GetMonitorInfoW);
     try environment.addBuiltinExportComptime(m, "SendMessageTimeoutA", message.SendMessageTimeoutA);
-    try environment.addBuiltinExportComptime(m, "SendMessageTimeoutW", stub_ret0_6);
+    try environment.addBuiltinExportComptime(m, "SendMessageTimeoutW", message.SendMessageTimeoutW);
     try environment.addBuiltinExportComptime(m, "DdeUninitialize", stub_ret0_1);
     try environment.addBuiltinExportComptime(m, "DdeFreeStringHandle", stub_ret0_2);
     try environment.addBuiltinExportComptime(m, "TranslateAcceleratorA", stub_ret0_3);
@@ -452,7 +452,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "wvsprintfA", format.wvsprintfA);
     try environment.addBuiltinExportComptime(m, "mouse_event", stub_ret0_5);
     try environment.addBuiltinExportComptime(m, "keybd_event", stub_ret0_4);
-    try environment.addBuiltinExportComptime(m, "ToUnicode", stub_ret0_7);
+    try environment.addBuiltinExportComptime(m, "ToUnicode", stub_ret0_6);
     try environment.addBuiltinExportComptime(m, "ToAscii", stub_ret0_5);
     try environment.addBuiltinExportComptime(m, "TabbedTextOutA", stub_ret0_8);
     try environment.addBuiltinExportComptime(m, "SetParent", stub_ret0_2);
@@ -468,7 +468,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "LoadKeyboardLayoutA", stub_ret0_2);
     try environment.addBuiltinExportComptime(m, "IsCharAlphaA", stub_IsCharAlphaA);
     try environment.addBuiltinExportComptime(m, "IsCharAlphaW", stub_IsCharAlphaW);
-    try environment.addBuiltinExportComptime(m, "InsertMenuItemW", stub_ret0_4);
+    try environment.addBuiltinExportComptime(m, "InsertMenuItemW", menu.InsertMenuItemW);
     try environment.addBuiltinExportComptime(m, "GetTabbedTextExtentW", stub_ret0_5);
     try environment.addBuiltinExportComptime(m, "GetTabbedTextExtentA", stub_ret0_5);
     try environment.addBuiltinExportComptime(m, "GetMenuItemInfoA", menu.GetMenuItemInfoA);
@@ -480,8 +480,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "DrawFrameControl", stub_ret0_4);
     try environment.addBuiltinExportComptime(m, "CreateIconFromResourceEx", stub_ret0_7);
     try environment.addBuiltinExportComptime(m, "CreateAcceleratorTableA", stub_ret0_2);
-    try environment.addBuiltinExportComptime(m, "CharPrevExA", stub_ret0_3);
-    try environment.addBuiltinExportComptime(m, "CharNextExA", stub_ret0_3);
+    try environment.addBuiltinExportComptime(m, "CharPrevExA", char.CharPrevExA);
+    try environment.addBuiltinExportComptime(m, "CharNextExA", char.CharNextExA);
     try environment.addBuiltinExportComptime(m, "AttachThreadInput", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "CharLowerBuffA", char.CharLowerBuffA);
     try environment.addBuiltinExportComptime(m, "CharUpperBuffA", char.CharUpperBuffA);
@@ -670,10 +670,10 @@ fn stub_GetMonitorInfoW(hMonitor: usize, lpmi: usize) callconv(w32cc.WINAPI) i32
     _ = hMonitor;
     if (lpmi == 0) return 0;
 
-    const cbSize = @as(*align(1) const u32, @ptrFromInt(lpmi)).*;
+    const cbSize = @as(*align(1) const u32, @ptrFromInt(trace.addr(lpmi))).*;
     if (cbSize < 40) return 0;
 
-    const mi = @as(*w32.MONITORINFO, @ptrFromInt(lpmi));
+    const mi = @as(*w32.MONITORINFO, @ptrFromInt(trace.addr(lpmi)));
     mi.rcMonitor = .{ .left = 0, .top = 0, .right = 800, .bottom = 600 };
     mi.rcWork = .{ .left = 0, .top = 0, .right = 800, .bottom = 600 };
     mi.dwFlags = w32.MONITORINFOF_PRIMARY;
@@ -987,4 +987,21 @@ test "removing a window text drops destroyed windows" {
 
     state.hwnd_texts.remove(0x4444); // unknown hwnd is a no-op
     try std.testing.expectEqual(@as(usize, 1), state.hwnd_texts.count);
+}
+
+test "exports pop the stack bytes their Win32 prototypes push" {
+    var environment = env.Environment.init(std.testing.allocator);
+    defer environment.deinit();
+    try register(&environment);
+    const exports = &environment.builtins.get("user32.dll").?.exports;
+    for ([_]struct { []const u8, u32 }{
+        .{ "CharNextExA", 12 },
+        .{ "CharPrevExA", 16 },
+        .{ "GrayStringW", 36 },
+        .{ "SendMessageTimeoutA", 28 },
+        .{ "SendMessageTimeoutW", 28 },
+        .{ "TabbedTextOutA", 32 },
+        .{ "TabbedTextOutW", 32 },
+        .{ "ToUnicode", 24 },
+    }) |case| try std.testing.expectEqual(case[1], exports.get(case[0]).?.param_bytes);
 }

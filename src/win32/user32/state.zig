@@ -14,9 +14,9 @@ const platform_mod = @import("../../platform.zig");
 const runtime_mod = @import("../../runtime.zig");
 const text_utils = @import("../../text_utils.zig");
 const trace = @import("../../trace.zig");
+const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const native_arch = @import("builtin").target.cpu.arch;
-const x86_memory = @import("../../x86/memory.zig");
 
 const MAX_WINDOWS = 128;
 pub const RECT = extern struct {
@@ -66,7 +66,9 @@ pub const WS_EX_STATICEDGE: u32 = 0x00020000;
 
 // --- Shared Mutable State ---
 
-pub var global_wndproc: std.atomic.Value(?*const fn (usize, u32, usize, isize) callconv(w32cc.WINAPI) isize) = std.atomic.Value(?*const fn (usize, u32, usize, isize) callconv(w32cc.WINAPI) isize).init(null);
+/// Guest address of the last registered class WndProc, 0 before the first.
+/// Only `callWndProcSafe` may call it: the host cannot run guest code directly.
+pub var global_wndproc: std.atomic.Value(usize) = std.atomic.Value(usize).init(0);
 pub var global_hwnd: std.atomic.Value(usize) = std.atomic.Value(usize).init(0);
 pub var main_form_created: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
 pub var needs_paint: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
@@ -138,6 +140,25 @@ pub fn copyWideToGuest(text: []const u8, lpString: usize, nMaxCount: i32) i32 {
     const len = text_utils.utf8ToWide(text, dst[0 .. @as(usize, @intCast(nMaxCount)) - 1]);
     dst[len] = 0;
     return @intCast(len);
+}
+
+/// A guest string as UTF-8 in `buf`: CP1252 from an `*A` API, UTF-16 from its
+/// `*W` twin. Cut on a character boundary when `buf` is too small.
+pub fn guestText(ptr: usize, wide: bool, buf: []u8) []const u8 {
+    return if (wide) text_utils.wideToUtf8(trace.c_span_w(ptr), buf) else ansi.toUtf8(trace.c_span(ptr), buf);
+}
+
+/// `guestText` without the length limit, for text an edit control keeps
+/// whole. The caller frees it. Null when the host is out of memory.
+pub fn dupGuestText(allocator: std.mem.Allocator, ptr: usize, wide: bool) ?[]u8 {
+    // No CP1252 byte or UTF-16 unit takes more than three UTF-8 bytes.
+    const units = if (wide) trace.c_span_w(ptr).len else trace.c_span(ptr).len;
+    const buf = allocator.alloc(u8, units * 3) catch return null;
+    const len = guestText(ptr, wide, buf).len;
+    return allocator.realloc(buf, len) catch {
+        allocator.free(buf);
+        return null;
+    };
 }
 
 /// Byte length a UTF-8 host string occupies once encoded as CP1252, the unit
@@ -315,7 +336,7 @@ pub fn getWndProc(hwnd: usize) ?usize {
 /// The window's own WndProc, else the class-wide one, else 0.
 pub fn windowProcOf(hwnd: usize) usize {
     if (getWndProc(hwnd)) |proc| return proc;
-    return if (getGlobalWndproc()) |proc| @intFromPtr(proc) else 0;
+    return getGlobalWndproc();
 }
 
 /// Sets one field of a window's info under the lock, allocating the entry
@@ -450,10 +471,10 @@ pub fn getEditSelEnd() i32 {
 pub fn setEditSelEnd(v: i32) void {
     edit_sel_end.store(v, .release);
 }
-pub fn getGlobalWndproc() ?*const fn (usize, u32, usize, isize) callconv(w32cc.WINAPI) isize {
+pub fn getGlobalWndproc() usize {
     return global_wndproc.load(.acquire);
 }
-pub fn setGlobalWndproc(v: ?*const fn (usize, u32, usize, isize) callconv(w32cc.WINAPI) isize) void {
+pub fn setGlobalWndproc(v: usize) void {
     global_wndproc.store(v, .release);
 }
 pub fn getGlobalHwnd() usize {
@@ -836,74 +857,28 @@ pub const callWndProcSafe = if (native_arch == .x86 and @import("builtin").targe
 
 extern fn callWndProcSafe_extern(wndproc: usize, hwnd: usize, msg: u32, wParam: usize, lParam: isize, err_out: *u32) callconv(.c) isize;
 
-/// x86_64: the guest WndProc is 32-bit code running in compatibility mode
-/// (CS=0x23). It must be entered through the compat transition — a direct
-/// call from 64-bit mode executes 32-bit bytes as 64-bit code and faults.
-/// WASM: the guest WndProc is x86 code at a guest VA — a guest function
-/// pointer is not a valid WASM indirect-call index, so it must run on a
-/// nested interpreter CPU (mirrors callComparator's WASM path).
+/// Hosts without the assembly above. `callGuest` enters the 32-bit code through
+/// the compat transition or an interpreter; a nested call (a WndProc that sends
+/// a message) gets a guest stack of its own.
 fn callWndProcSafe_zig(wndproc: usize, hwnd: usize, msg: u32, wParam: usize, lParam: isize, err_out: *u32) callconv(.c) isize {
     err_out.* = 0;
     if (wndproc == 0) return 0;
-    if (native_arch == .x86_64) {
-        const compat = @import("../../x86/compat_thunks.zig");
-        const result = compat.callCompat32_4(
-            @truncate(wndproc),
-            @truncate(hwnd),
-            msg,
-            @truncate(wParam),
-            @truncate(@as(u64, @bitCast(lParam))),
-        );
-        return @as(isize, @bitCast(@as(u64, result)));
-    }
-    if (comptime @import("../../platform.zig").is_wasm) {
-        const x86_cpu = @import("../../x86/cpu.zig");
-        const x86_execute = @import("../../x86/execute.zig");
-        const teb_mod = @import("../../teb_layout.zig");
-        const stack_size: u32 = 64 * 1024;
-        var cpu = x86_cpu.Cpu{};
-        if (x86_memory.guest_memory) |gm| cpu.memory = gm.*;
-        const teb_base = teb_mod.tebBaseAddr();
-        if (teb_base != 0) cpu.fs_base = @intCast(teb_base);
-        // Allocate on the process-wide GuestMemory (not the CPU copy, whose
-        // heap cursor is stale) and reuse it: see wndproc_stack_va below.
-        const owner = @as(?*const anyopaque, @ptrCast(x86_memory.guest_memory));
-        if (wndproc_stack_owner != owner) {
-            wndproc_stack_va = if (x86_memory.guest_memory) |gm| gm.guestAlloc(stack_size) else 0;
-            wndproc_stack_owner = owner;
-        }
-        const stack_va = wndproc_stack_va;
-        if (stack_va == 0) return 0;
-        // HLT byte as the return address so the interpreter halts cleanly.
-        // It lives at the bottom of the reused stack region; the stack grows
-        // down from the top, so no call frame reaches it.
-        const halt_va = stack_va;
-        cpu.memory.write8(halt_va, 0xF4); // HLT
-        cpu.esp = stack_va + stack_size - 16;
-        // stdcall: args pushed right-to-left, then the (halting) return addr.
-        cpu.push32(@truncate(@as(u64, @bitCast(@as(i64, lParam)))));
-        cpu.push32(@truncate(wParam));
-        cpu.push32(msg);
-        cpu.push32(@truncate(hwnd));
-        cpu.push32(halt_va);
-        cpu.eip = @truncate(wndproc);
-        x86_execute.run(&cpu);
-        return @as(i32, @bitCast(cpu.eax));
-    }
-    const WndProc = *const fn (usize, u32, usize, isize) callconv(w32cc.WINAPI) isize;
-    const func = @as(WndProc, @ptrFromInt(wndproc));
-    return func(hwnd, msg, wParam, lParam);
+    const result = @import("../com.zig").callGuest(wndproc, .{
+        @as(u32, @truncate(hwnd)),
+        msg,
+        @as(u32, @truncate(wParam)),
+        @as(u32, @truncate(@as(usize, @bitCast(lParam)))),
+    });
+    return @as(i32, @bitCast(result));
+}
+
+/// Calls the TimerProc a WM_TIMER carries in lParam: TimerProc(hwnd, WM_TIMER,
+/// id, tick count). False when the message has none.
+pub fn callTimerProc(msg: MSG) bool {
+    if (msg.message != w32.WM_TIMER or msg.lParam == 0) return false;
+    var err_flag: u32 = 0;
+    _ = callWndProcSafe(@intCast(msg.lParam), msg.hwnd, msg.message, msg.wParam, @bitCast(@as(usize, msg.time)), &err_flag);
+    return true;
 }
 
 // Faithful implementations — Tier 3
-
-/// Reused guest stack for the WASM WndProc runs in callWndProcSafe_zig. The
-/// runs are strictly sequential (a WndProc returns before the next message is
-/// dispatched), so one region serves every call. Allocating a fresh 64KB
-/// stack per message bumped the never-rewinding guest heap cursor on every
-/// dispatch - a GUI app posts hundreds of messages a second and exhausted
-/// the heap - and the per-call 1-byte halt allocation leaked the same way.
-/// Reuse bounds both to one allocation per guest-memory instance (mirrors
-/// callComparator).
-var wndproc_stack_va: u32 = 0;
-var wndproc_stack_owner: ?*const anyopaque = null;
