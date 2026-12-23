@@ -433,71 +433,45 @@ function openFontDialog(msg) {
     const fontListEl = fontList('font', 'Font', '160px', fonts, fontInput, (v) => { selFont = v; });
     const styleListEl = fontList('style', 'Font style', '100px', styles, styleInput, (v) => { selStyle = styles.indexOf(v); });
     const sizeListEl = fontList('size', 'Size', '50px', sizes, sizeInput, (v) => { selSize = parseInt(v); });
-    sizeInput.addEventListener('change', () => {
-        const v = parseWholeInt(sizeInput.value);
-        if (v >= 1 && v <= 72) {
-            selSize = v; hideFontError();
-            selectListItem(sizeListEl, String(v)); updatePreview();
-        } else {
-            // Name the fix instead of silently reverting:
-            // the typed text looked accepted until it vanished.
-            showFontError('Enter a size from 1 to 72.', sizeInput);
-            sizeInput.value = String(selSize);
-        }
-    });
-    sizeInput.addEventListener('input', hideFontError);
-    fontInput.addEventListener('change', () => {
-        if (!fontInput.value.trim()) {
-            fontInput.value = selFont;
-            showFontError('Type a font name.', fontInput);
-            return;
-        }
+    // Each box is read when it changes and again by OK, since Enter does not fire
+    // 'change' first. A bad entry is named and put back, never silently.
+    function refuse(inputEl, value, text) {
+        inputEl.value = String(value);
+        showFontError(text, inputEl);
+        return false;
+    }
+    function accept(listEl, value) {
         hideFontError();
-        selFont = fontInput.value.trim();
-        selectListItem(fontListEl, selFont);
+        selectListItem(listEl, value);
         updatePreview();
-    });
-    // The style box accepts the same four names the list offers;
-    // an unknown name reverts, and says so in the shared error
-    // region (WCAG 3.3.1, 4.1.3) instead of silently snapping back
-    // the way the font and size boxes used to.
-    styleInput.addEventListener('change', () => {
-        const i = styles.indexOf(styleInput.value.trim());
-        if (i < 0) {
-            styleInput.value = styles[selStyle];
-            showFontError('Choose a style: ' + styles.join(', ') + '. Restored ' + styles[selStyle] + '.', styleInput);
-            return;
-        }
-        hideFontError();
-        selStyle = i;
-        selectListItem(styleListEl, styles[i]);
-        updatePreview();
-    });
-    styleInput.addEventListener('input', hideFontError);
-    function onOK() {
-        // Re-read the typed boxes: Enter on OK does not fire
-        // 'change' first, so the selection variables alone
-        // used to submit the previous font/size the user
-        // believed they had replaced.
+        return true;
+    }
+    function readFont() {
         const face = fontInput.value.trim();
-        if (!face) { showFontError('Type a font name.', fontInput); return; }
+        if (!face) return refuse(fontInput, selFont, 'Type a font name.');
         selFont = face;
+        return accept(fontListEl, face);
+    }
+    function readSize() {
         const n = parseWholeInt(sizeInput.value);
-        if (!(n >= 1 && n <= 72)) {
-            sizeInput.value = String(selSize);
-            showFontError('Enter a size from 1 to 72.', sizeInput);
-            return;
-        }
+        if (!(n >= 1 && n <= 72)) return refuse(sizeInput, selSize, 'Enter a size from 1 to 72.');
         selSize = n;
-        hideFontError();
-        const si = styles.indexOf(styleInput.value.trim());
-        if (si < 0) {
-            showFontError('Choose a style: ' + styles.join(', ') + '.', styleInput);
-            return;
-        }
-        selStyle = si;
-        if (sendMessage({ type: 'font_chosen', face: selFont, size: selSize, bold: isBold(), italic: isItalic() },
-            'The font was not chosen.')) hideDialog();
+        return accept(sizeListEl, n);
+    }
+    function readStyle() {
+        const i = styles.indexOf(styleInput.value.trim());
+        if (i < 0) return refuse(styleInput, styles[selStyle], 'Choose a style: ' + styles.join(', ') + '. Restored ' + styles[selStyle] + '.');
+        selStyle = i;
+        return accept(styleListEl, styles[i]);
+    }
+    for (const [inputEl, read] of [[fontInput, readFont], [sizeInput, readSize], [styleInput, readStyle]]) {
+        inputEl.addEventListener('change', read);
+        inputEl.addEventListener('input', hideFontError);
+    }
+    function onOK() {
+        if (readFont() && readSize() && readStyle() &&
+            sendMessage({ type: 'font_chosen', face: selFont, size: selSize, bold: isBold(), italic: isItalic() },
+                'The font was not chosen.')) hideDialog();
     }
     updatePreview();
     showDialog('Font',
@@ -506,7 +480,7 @@ function openFontDialog(msg) {
                 div({class: 'fontdlg-col', style: 'flex:1;'},
                     label({for: 'fontdlg-font-input'}, 'Font:'), fontInput, fontListEl),
                 div({class: 'fontdlg-col'},
-                    label({for: 'fontdlg-style-input'}, 'Font st' + 'yle:'), styleInput, styleListEl),
+                    label({for: 'fontdlg-style-input'}, 'Font style:'), styleInput, styleListEl),
                 div({class: 'fontdlg-col'},
                     label({for: 'fontdlg-size-input'}, 'Size:'), sizeInput, sizeListEl)),
             fontErrorEl,
