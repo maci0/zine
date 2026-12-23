@@ -1326,7 +1326,7 @@ pub fn setListboxCursor(ctrl_id: u32, index: i32) void {
     }
 }
 
-const ProgressState = struct { hwnd: usize, min: i32 = 0, max: i32 = 100, pos: i32 = 0 };
+const ProgressState = struct { hwnd: usize, min: i32 = 0, max: i32 = 100, pos: i32 = 0, step: i32 = 10 };
 var progress_states: HwndTable(ProgressState, 32) = .{};
 
 fn progressStateOf(hwnd: usize) ?*ProgressState {
@@ -1373,31 +1373,25 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
         // rather than applied to another bar's state.
         const st = progressStateOf(hWnd) orelse return 0;
         return switch (Msg) {
-            0x0401 => { // PBM_SETRANGE: lParam = MAKELPARAM(min, max)
+            0x0401 => { // PBM_SETRANGE: lParam = MAKELPARAM(min, max), unsigned
                 if (lParam != 0) {
-                    const bits: u32 = @truncate(@as(u64, @bitCast(@as(i64, lParam))));
-                    st.min = @intCast(bits & 0xFFFF);
-                    st.max = @intCast((bits >> 16) & 0xFFFF);
-                    renderer.updateControlRange(@intCast(hWnd), st.min, st.max);
+                    const bits: u32 = @bitCast(l32val(lParam));
+                    setProgressRange(hWnd, st, @intCast(bits & 0xFFFF), @intCast(bits >> 16));
                 }
                 return 1;
             },
-            0x0402 => { // PBM_SETPOS: wParam = new position
-                st.pos = @intCast(wParam);
-                renderer.updateControlValue(@intCast(hWnd), st.pos);
-                return 1;
+            0x0402 => setProgress(hWnd, st, w32val(wParam)), // PBM_SETPOS: wParam = new position
+            0x0403 => setProgress(hWnd, st, st.pos +| w32val(wParam)), // PBM_DELTAPOS: wParam = delta
+            0x0404 => { // PBM_SETSTEP: wParam = step, returns the previous one
+                defer st.step = w32val(wParam);
+                return st.step;
             },
-            0x0403 => { // PBM_DELTAPOS: wParam = delta
-                st.pos += @intCast(wParam);
-                renderer.updateControlValue(@intCast(hWnd), st.pos);
-                return 1;
+            0x0405 => { // PBM_STEPIT: starts over from the minimum past the maximum
+                const next = st.pos +| st.step;
+                return setProgress(hWnd, st, if (next > st.max) st.min else next);
             },
-            0x0404 => 1, // PBM_SETSTEP
-            0x0405 => 1, // PBM_STEPIT
             0x0406 => { // PBM_SETRANGE32: wParam = min, lParam = max
-                st.min = @intCast(wParam);
-                st.max = @intCast(lParam);
-                renderer.updateControlRange(@intCast(hWnd), st.min, st.max);
+                setProgressRange(hWnd, st, w32val(wParam), l32val(lParam));
                 return 1;
             },
             0x0408 => st.pos, // PBM_GETPOS: current position
@@ -1411,29 +1405,25 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
     if (class != null and std.ascii.eqlIgnoreCase(class.?, "msctls_updown32")) {
         const st = upDownStateOf(hWnd) orelse return 0;
         return switch (Msg) {
-            0x0465 => { // UDM_SETRANGE: lParam = MAKELPARAM(lo, hi)
-                const bits: u32 = @truncate(@as(u64, @bitCast(@as(i64, lParam))));
-                st.min = @intCast(@as(i32, @bitCast(bits & 0xFFFF)));
-                st.max = @intCast(@as(i32, @bitCast((bits >> 16) & 0xFFFF)));
+            0x0465 => { // UDM_SETRANGE: lParam = MAKELONG(upper, lower), signed
+                setRange(hWnd, st, highShort(lParam), lowShort(lParam));
                 return 0;
             },
-            0x0466 => 0, // UDM_GETRANGE (callers usually use GETRANGE32)
-            0x0467 => { // UDM_SETPOS: lParam = new position
-                const prev = st.pos;
-                const bits: u32 = @truncate(@as(u64, @bitCast(@as(i64, lParam))));
-                st.pos = @as(i32, @bitCast(bits));
-                if (st.pos < st.min) st.pos = st.min;
-                if (st.pos > st.max) st.pos = st.max;
-                renderer.updateControlValue(@intCast(hWnd), st.pos);
-                return prev;
-            },
-            0x0468 => st.pos, // UDM_GETPOS
+            0x0466 => makeLong(st.max, st.min), // UDM_GETRANGE
+            // UDM_SETPOS: lParam = MAKELONG(position, 0). The 16-bit forms
+            // return the position in the low word; a high word is an error.
+            0x0467 => setUpDownPos(hWnd, st, lowShort(lParam)) & 0xFFFF,
+            0x0468 => st.pos & 0xFFFF, // UDM_GETPOS
             0x0469 => 0, // UDM_SETBUDDY
             0x046A => 0, // UDM_GETBUDDY
             0x046F => { // UDM_SETRANGE32: wParam = lo, lParam = hi
-                st.min = w32val(wParam);
-                st.max = l32val(lParam);
+                setRange(hWnd, st, w32val(wParam), l32val(lParam));
                 return 0;
+            },
+            0x0471 => setUpDownPos(hWnd, st, l32val(lParam)), // UDM_SETPOS32
+            0x0472 => { // UDM_GETPOS32: lParam = BOOL* set on error
+                if (lParam != 0) @as(*align(1) i32, @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))))).* = 0;
+                return st.pos;
             },
             0x0470 => { // UDM_GETRANGE32: wParam = lo*, lParam = hi*
                 if (wParam != 0) @as(*align(1) i32, @ptrFromInt(trace.addr(wParam))).* = st.min;
@@ -1453,15 +1443,12 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
             0x0402 => st.max, // TBM_GETRANGEMAX
             0x0404 => 1, // TBM_SETTIC
             0x0405 => { // TBM_SETPOS: lParam = position
-                st.pos = @intCast(lParam);
+                st.pos = l32val(lParam);
                 renderer.updateControlValue(@intCast(hWnd), st.pos);
                 return 1;
             },
-            0x0406 => { // TBM_SETRANGE: lParam = MAKELPARAM(min, max)
-                const bits: u32 = @truncate(@as(u64, @bitCast(@as(i64, lParam))));
-                st.min = @intCast(bits & 0xFFFF);
-                st.max = @intCast((bits >> 16) & 0xFFFF);
-                renderer.updateControlRange(@intCast(hWnd), st.min, st.max);
+            0x0406 => { // TBM_SETRANGE: lParam = MAKELPARAM(min, max), signed
+                setRange(hWnd, st, lowShort(lParam), highShort(lParam));
                 return 1;
             },
             0x0414 => 1, // TBM_SETTICFREQ
@@ -1647,6 +1634,44 @@ fn w32val(v: usize) i32 {
 /// Low 32 bits of an isize (lParam) reinterpreted as i32.
 fn l32val(v: isize) i32 {
     return @bitCast(@as(u32, @truncate(@as(u64, @bitCast(@as(i64, @intCast(v)))))));
+}
+
+fn lowShort(v: isize) i32 {
+    return @as(i16, @bitCast(@as(u16, @truncate(@as(usize, @bitCast(v))))));
+}
+
+fn highShort(v: isize) i32 {
+    return l32val(v) >> 16;
+}
+
+fn makeLong(low: i32, high: i32) i32 {
+    return high << 16 | (low & 0xFFFF);
+}
+
+fn setRange(hwnd: usize, st: anytype, min: i32, max: i32) void {
+    st.min = min;
+    st.max = max;
+    renderer.updateControlRange(@intCast(hwnd), min, max);
+}
+
+/// Moves an up-down control inside its range and returns the old position.
+/// A maximum below the minimum is a valid range that counts the other way.
+fn setUpDownPos(hwnd: usize, st: *UpDownState, pos: i32) i32 {
+    defer renderer.updateControlValue(@intCast(hwnd), st.pos);
+    defer st.pos = std.math.clamp(pos, @min(st.min, st.max), @max(st.min, st.max));
+    return st.pos;
+}
+
+/// Moves a progress bar inside its range and returns the old position.
+fn setProgress(hwnd: usize, st: *ProgressState, pos: i32) i32 {
+    defer renderer.updateControlValue(@intCast(hwnd), st.pos);
+    defer st.pos = @max(st.min, @min(pos, st.max));
+    return st.pos;
+}
+
+fn setProgressRange(hwnd: usize, st: *ProgressState, min: i32, max: i32) void {
+    setRange(hwnd, st, min, max);
+    st.pos = @max(min, @min(st.pos, max));
 }
 
 fn upDownStateOf(hwnd: usize) ?*UpDownState {
@@ -2641,4 +2666,62 @@ test "list box requests report LB_ERR and searches start after wParam" {
     try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0188, 0, 0));
     try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0182, 1, 0));
     try testing.expectEqual(@as(isize, -1), SendMessageA(hwnd, 0x0188, 0, 0));
+}
+
+test "up-down range takes the maximum from the low word, both signed" {
+    const hwnd: usize = 0x10019;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "msctls_updown32");
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x0465, 0, 100)); // MAKELONG(100, 0)
+    try testing.expectEqual(@as(isize, 100), SendMessageA(hwnd, 0x0466, 0, 0));
+    _ = SendMessageA(hwnd, 0x0467, 0, 5);
+    try testing.expectEqual(@as(isize, 5), SendMessageA(hwnd, 0x0468, 0, 0));
+    _ = SendMessageA(hwnd, 0x0467, 0, 500);
+    try testing.expectEqual(@as(isize, 100), SendMessageA(hwnd, 0x0468, 0, 0));
+    // MAKELONG(10, -10): both ends signed, and so is the position.
+    _ = SendMessageA(hwnd, 0x0465, 0, @as(i32, @bitCast(@as(u32, 0xFFF6000A))));
+    var min: i32 = 0;
+    var max: i32 = 0;
+    _ = SendMessageA(hwnd, 0x0470, @intFromPtr(&min), @bitCast(@intFromPtr(&max)));
+    try testing.expectEqual([2]i32{ -10, 10 }, [2]i32{ min, max });
+    _ = SendMessageA(hwnd, 0x0467, 0, 0xFFFB); // MAKELONG(-5, 0)
+    try testing.expectEqual(@as(isize, 0xFFFB), SendMessageA(hwnd, 0x0468, 0, 0));
+    try testing.expectEqual(@as(isize, -5), SendMessageA(hwnd, 0x0472, 0, 0));
+    // An upper end below the lower one counts the other way.
+    _ = SendMessageA(hwnd, 0x046F, 100, 0);
+    _ = SendMessageA(hwnd, 0x0471, 0, 40);
+    try testing.expectEqual(@as(isize, 40), SendMessageA(hwnd, 0x0472, 0, 0));
+}
+
+test "up-down range reaches the frontend" {
+    const saved_updates = renderer.cached_control_text_updates;
+    renderer.cached_control_text_updates = .empty;
+    const previous_allocator = renderer.swapAllocatorForTest(testing.allocator);
+    defer {
+        for (renderer.cached_control_text_updates.items) |update| testing.allocator.free(update);
+        renderer.cached_control_text_updates.deinit(testing.allocator);
+        renderer.cached_control_text_updates = saved_updates;
+        renderer.restoreAllocatorForTest(previous_allocator);
+    }
+    const hwnd: usize = 0x1001A;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "msctls_updown32");
+    _ = SendMessageA(hwnd, 0x0465, 0, 0x000A0014); // MAKELONG(20, 10)
+    try testing.expect(std.mem.endsWith(u8, renderer.cached_control_text_updates.getLast(), "\"min\":10,\"max\":20}"));
+    _ = SendMessageA(hwnd, 0x046F, 30, 40);
+    try testing.expect(std.mem.endsWith(u8, renderer.cached_control_text_updates.getLast(), "\"min\":30,\"max\":40}"));
+}
+
+test "progress bar positions stay in range and step" {
+    const hwnd: usize = 0x1001B;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "msctls_progress32");
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x0402, 95, 0)); // PBM_SETPOS
+    try testing.expectEqual(@as(isize, 95), SendMessageA(hwnd, 0x0403, 0xFFFFFFFB, 0)); // PBM_DELTAPOS, -5
+    try testing.expectEqual(@as(isize, 90), SendMessageA(hwnd, 0x0405, 0, 0)); // PBM_STEPIT, step 10
+    try testing.expectEqual(@as(isize, 100), SendMessageA(hwnd, 0x0405, 0, 0));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x0408, 0, 0));
+    try testing.expectEqual(@as(isize, 10), SendMessageA(hwnd, 0x0404, 7, 0)); // PBM_SETSTEP
+    _ = SendMessageA(hwnd, 0x0402, 500, 0);
+    try testing.expectEqual(@as(isize, 100), SendMessageA(hwnd, 0x0408, 0, 0));
 }
