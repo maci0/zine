@@ -1127,7 +1127,8 @@ function PopupItem(sub, onAfterClick) {
     const isDisabled = (sub.flags & 0x0003) !== 0; // MF_GRAYED | MF_DISABLED
     return div({class: 'popup-item' + (isChecked ? ' checked' : '') + (isDisabled ? ' disabled' : ''), role: 'menuitemcheckbox', dir: 'auto', tabindex: '-1', 'aria-checked': isChecked ? 'true' : 'false', 'aria-disabled': isDisabled ? 'true' : 'false', 'data-cmd-id': sub.id, onclick: (e) => {
         e.stopPropagation();
-        if (isDisabled) return;
+        // The guest may have changed the state since the row was built.
+        if (sub.popup || e.currentTarget.getAttribute('aria-disabled') === 'true') return;
         sendCommand(sub.id);
         if (onAfterClick) onAfterClick();
     }}, menuLabel(sub.name));
@@ -1238,8 +1239,18 @@ function onMenuKey(e) {
 function renderMenu(menuData) {
     currentMenuData = menuData;
     menuBar.innerHTML = '';
+    // A submenu has no command id: the guest's side names it by its number.
+    let submenus = 0;
+    const number = (items) => items.forEach(item => {
+        if (!item.popup) return;
+        item.id = 0x10000 + ++submenus;
+        number(item.popup);
+    });
+    number(menuData);
     menuData.forEach(item => {
         let menuItem;
+        const isDisabled = (item.flags & 0x0003) !== 0; // MF_GRAYED | MF_DISABLED
+        const state = {class: 'menu-item' + (isDisabled ? ' disabled' : ''), 'aria-disabled': isDisabled ? 'true' : 'false', 'data-cmd-id': item.id};
         if (item.popup) {
             const popup = div({class: 'popup-menu', role: 'menu'},
                 ...item.popup.map(sub => PopupItem(sub, () => {
@@ -1248,9 +1259,10 @@ function renderMenu(menuData) {
                     setTimeout(() => popup.style.display = '', 100);
                 }))
             );
-            menuItem = div({class: 'menu-item', role: 'menuitem', tabindex: '0', dir: 'auto',
+            menuItem = div({...state, role: 'menuitem', tabindex: '0', dir: 'auto',
                 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (e) => {
                 e.stopPropagation();
+                if (menuItem.getAttribute('aria-disabled') === 'true') return;
                 const showing = window.getComputedStyle(popup).display !== 'none';
                 closeOtherMenus(showing ? null : menuItem);
                 menuItem.classList.toggle('open', !showing);
@@ -1271,8 +1283,9 @@ function renderMenu(menuData) {
                 }
             });
         } else {
-            menuItem = div({class: 'menu-item', role: 'menuitem', tabindex: '0', dir: 'auto', onclick: (e) => {
+            menuItem = div({...state, role: 'menuitem', tabindex: '0', dir: 'auto', onclick: (e) => {
                 e.stopPropagation();
+                if (menuItem.getAttribute('aria-disabled') === 'true') return;
                 sendCommand(item.id);
             }}, menuLabel(item.name));
         }
@@ -2028,18 +2041,19 @@ function connect() {
                 } else if (msg.type === "enable_menu_item") {
                     setMenuItemState(msg.id, 'disabled', !msg.enabled, 0x0001, 0x0003);
                 } else if (msg.type === "set_statusbar_parts") {
-                    const sb = document.querySelector('.win2k-statusbar');
-                    if (sb) {
-                        sb.replaceChildren(...Array.from({ length: msg.count }, (_, i) =>
+                    queueControlsBuild(() => { // after the bar itself
+                        document.querySelector('.win2k-statusbar')?.replaceChildren(...Array.from({ length: msg.count }, (_, i) =>
                             div({class: 'win2k-statusbar-pane', 'data-pane-idx': i, ...(i < msg.count - 1 && {style: 'flex:none;'})})));
-                    }
+                    });
                 } else if (msg.type === "set_statusbar_text") {
-                    // Fallback: with no pane of that number, the first pane or the bar itself.
-                    const sb = document.querySelector('.win2k-statusbar');
-                    if (sb) {
-                        const pane = sb.querySelector(`[data-pane-idx="${msg.part}"]`);
-                        setGuestText(pane || sb.querySelector('.win2k-statusbar-pane') || sb, msg.text);
-                    }
+                    queueControlsBuild(() => {
+                        // Fallback: with no pane of that number, the first pane or the bar itself.
+                        const sb = document.querySelector('.win2k-statusbar');
+                        if (sb) {
+                            const pane = sb.querySelector(`[data-pane-idx="${msg.part}"]`);
+                            setGuestText(pane || sb.querySelector('.win2k-statusbar-pane') || sb, msg.text);
+                        }
+                    });
                 } else if (msg.type === "set_clipboard") {
                     // Backend → browser clipboard
                     if (navigator.clipboard && navigator.clipboard.writeText) {
