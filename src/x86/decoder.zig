@@ -188,8 +188,8 @@ pub fn decode(bytes: []const u8) Instruction {
         0x02, 0x03, 0x0A, 0x0B, 0x12, 0x13, 0x1A, 0x1B, 0x22, 0x23, 0x2A, 0x2B, 0x32, 0x33, 0x3A, 0x3B => pos = decodeModRM(bytes, pos, &insn, .reg_rm),
         // BOUND, IMUL, MOV, LEA, MOV Sreg, r/m16, LES, LDS
         0x62, 0x69, 0x6B, 0x8A, 0x8B, 0x8D, 0x8E, 0xC4, 0xC5 => pos = decodeModRM(bytes, pos, &insn, .reg_rm),
-        // LAR, LSL, CMOVcc, IMUL
-        0x0F02, 0x0F03, 0x0F40...0x0F4F, 0x0FAF => pos = decodeModRM(bytes, pos, &insn, .reg_rm),
+        // LAR, LSL, LSS, LFS, LGS, CMOVcc, IMUL
+        0x0F02, 0x0F03, 0x0FB2, 0x0FB4, 0x0FB5, 0x0F40...0x0F4F, 0x0FAF => pos = decodeModRM(bytes, pos, &insn, .reg_rm),
         // MOVZX, MOVSX, BSF, BSR
         0x0FB6, 0x0FB7, 0x0FBE, 0x0FBF, 0x0FBC, 0x0FBD => pos = decodeModRM(bytes, pos, &insn, .reg_rm),
         // SSE moves, conversions, compares

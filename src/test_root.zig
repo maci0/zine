@@ -23,6 +23,7 @@ comptime {
     _ = @import("x86/cpu.zig");
     _ = @import("x86/decoder.zig");
     _ = @import("x86/decode_cache.zig");
+    _ = @import("x86/exception.zig");
     _ = @import("x86/execute.zig");
     _ = @import("x86/sse.zig");
     _ = @import("x86/thunks.zig");

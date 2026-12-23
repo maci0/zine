@@ -12,7 +12,7 @@ const cpu_mod = @import("cpu.zig");
 const decoder = @import("decoder.zig");
 const flags_mod = @import("flags.zig");
 const fpu = @import("fpu.zig");
-const log = @import("../log.zig");
+const exception = @import("exception.zig");
 
 const Cpu = cpu_mod.Cpu;
 const Instruction = decoder.Instruction;
@@ -401,9 +401,7 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
 
         0x0FD0 => execAddsub(cpu, insn, pfx), // ADDSUBPD/ADDSUBPS
 
-        else => {
-            log.warn("sse: unhandled opcode 0x{X:0>4} (pfx={s})", .{ insn.opcode, @tagName(pfx) });
-        },
+        else => exception.raise(cpu, insn, exception.illegal_instruction),
     }
 }
 
