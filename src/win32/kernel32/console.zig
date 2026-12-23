@@ -4,7 +4,7 @@ const trace = @import("../../trace.zig");
 const w32cc = @import("../../calling_convention.zig");
 const host_io = @import("../host_io.zig");
 const log = @import("../../log.zig");
-const kernel32_error = @import("error.zig");
+const fail = @import("error.zig").fail;
 const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
 
@@ -41,37 +41,30 @@ pub fn ReadConsoleW(hConsoleInput: usize, lpBuffer: [*]u16, nNumberOfCharsToRead
     _ = hConsoleInput;
     _ = pInputControl;
     if (trace.enable_tracing) trace.print("KERNEL32: ReadConsoleW(max={d})\n", .{nNumberOfCharsToRead});
-    if (nNumberOfCharsToRead == 0) return 0;
 
     const stdin = host_io.fileFromFd(0);
     var narrow_buf: [4096]u8 = undefined;
     const max_read = @min(nNumberOfCharsToRead, narrow_buf.len);
     const bytes_read = host_io.readFromFile(stdin, narrow_buf[0..max_read]) catch |err| {
         log.err("ReadConsoleW: reading up to {d} characters from stdin failed: {t}", .{ max_read, err });
-        kernel32_error.SetLastError(ERROR_READ_FAULT);
         if (lpNumberOfCharsRead) |p| p.* = 0;
-        return 0;
+        return fail(ERROR_READ_FAULT);
     };
-    if (bytes_read == 0) return 0;
 
     // Host stdin is UTF-8; the guest buffer is UTF-16. Decoding through
     // utf8ToWide keeps multi-byte input (é, CJK, emoji) whole instead of
     // storing each UTF-8 byte as a separate code unit (mojibake).
-    const cap: usize = @intCast(@min(@as(usize, nNumberOfCharsToRead), bytes_read));
-    const wide_n = text_utils.utf8ToWide(narrow_buf[0..bytes_read], lpBuffer[0..cap]);
+    const wide_n = text_utils.utf8ToWide(narrow_buf[0..bytes_read], lpBuffer[0..nNumberOfCharsToRead]);
     if (lpNumberOfCharsRead) |p| p.* = @intCast(wide_n);
     return 1;
 }
 
-fn writeConsole(comptime api: []const u8, comptime unit: []const u8, hConsoleOutput: usize, bytes: []const u8, written: ?*u32) i32 {
+fn writeConsole(hConsoleOutput: usize, bytes: []const u8) i32 {
     const fd = @as(i32, @bitCast(@as(u32, @truncate(hConsoleOutput))));
     host_io.fileFromFd(fd).writeStreamingAll(runtime.io(), bytes) catch |err| {
-        log.err(api ++ ": writing {d} " ++ unit ++ " to fd {d} failed: {t}", .{ bytes.len, fd, err });
-        kernel32_error.SetLastError(ERROR_WRITE_FAULT);
-        if (written) |p| p.* = 0;
-        return 0;
+        log.err("WriteConsole: writing {d} bytes to fd {d} failed: {t}", .{ bytes.len, fd, err });
+        return fail(ERROR_WRITE_FAULT);
     };
-    if (written) |p| p.* = @intCast(bytes.len);
     return 1;
 }
 
@@ -81,19 +74,28 @@ pub fn WriteConsoleW(hConsoleOutput: usize, lpBuffer: [*]const u16, nNumberOfCha
     // CP1252 narrow form, surrogate pairs combined: taking the low byte
     // turned U+20AC into 0xAC and split astral characters into two bytes.
     var buf_a: [4096]u8 = undefined;
-    const want: usize = @intCast(@min(nNumberOfCharsToWrite, buf_a.len));
-    return writeConsole("WriteConsoleW", "characters", hConsoleOutput, ansi.wideToAnsi(lpBuffer[0..want], &buf_a), lpNumberOfCharsWritten);
+    var done: u32 = 0;
+    defer if (lpNumberOfCharsWritten) |p| {
+        p.* = done;
+    };
+    while (done < nNumberOfCharsToWrite) {
+        var part = lpBuffer[done..nNumberOfCharsToWrite];
+        if (part.len > buf_a.len) {
+            part = part[0..buf_a.len];
+            if (std.unicode.utf16IsHighSurrogate(part[part.len - 1])) part = part[0 .. part.len - 1];
+        }
+        if (writeConsole(hConsoleOutput, ansi.wideToAnsi(part, &buf_a)) == 0) return 0;
+        done += @intCast(part.len);
+    }
+    return 1;
 }
 
 /// Writes a narrow character string to a console screen buffer.
 pub fn WriteConsoleA(hConsoleOutput: usize, lpBuffer: [*]const u8, nNumberOfCharsToWrite: u32, lpNumberOfCharsWritten: ?*u32, lpReserved: usize) callconv(w32cc.WINAPI) i32 {
     _ = lpReserved;
-    return writeConsole("WriteConsoleA", "bytes", hConsoleOutput, lpBuffer[0..nNumberOfCharsToWrite], lpNumberOfCharsWritten);
-}
-
-/// Retrieves the output code page used by the console.
-pub fn stub_GetConsoleOutputCP() callconv(w32cc.WINAPI) u32 {
-    return 437;
+    const ok = writeConsole(hConsoleOutput, lpBuffer[0..nNumberOfCharsToWrite]);
+    if (lpNumberOfCharsWritten) |p| p.* = if (ok != 0) nNumberOfCharsToWrite else 0;
+    return ok;
 }
 
 /// Implementation status: Fully implemented (the file APIs never leave the ANSI code page)
@@ -101,15 +103,33 @@ pub fn AreFileApisANSI() callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
-/// Dummy helper that always returns TRUE (1).
+/// For functions with nothing to do. Implementation status: No-op fallback
 pub fn stub_ret_true_1(a: usize) callconv(w32cc.WINAPI) i32 {
     _ = a;
     return 1;
 }
 
-/// Dummy helper that always returns TRUE (1).
+/// For functions with nothing to do. Implementation status: No-op fallback
 pub fn stub_ret_true_2(a: usize, b: usize) callconv(w32cc.WINAPI) i32 {
     _ = a;
     _ = b;
     return 1;
+}
+
+test "WriteConsoleW counts characters and does not cut a long text" {
+    if (comptime !@import("../../platform.zig").is_native) return error.SkipZigTest;
+    var dir = try @import("file.zig").TestDir.init();
+    defer dir.deinit();
+    const file = try dir.tmp.dir.createFile(runtime.io(), "out", .{ .read = true });
+    defer file.close(runtime.io());
+    // A surrogate pair, which the code page has no character for, across the
+    // end of the first part.
+    var text: [5000]u16 = @splat('x');
+    text[4095..4097].* = .{ 0xD83D, 0xDE00 };
+    var written: u32 = 0;
+    try std.testing.expectEqual(1, WriteConsoleW(@intCast(file.handle), &text, text.len, &written, 0));
+    try std.testing.expectEqual(text.len, written);
+    var out: [5001]u8 = undefined;
+    try std.testing.expectEqual(text.len - 1, try file.readPositionalAll(runtime.io(), &out, 0));
+    try std.testing.expectEqualStrings("x?x", out[4094..4097]);
 }

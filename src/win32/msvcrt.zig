@@ -189,7 +189,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "_gmtime64", time_mod.gmtime64);
     try environment.addBuiltinExportComptime(m, "_mktime64", time_mod.mktime64);
     try environment.addBuiltinExportComptime(m, "_ftime64", time_mod.ftime64);
-    try environment.addBuiltinExportComptime(m, "pow", math.pow);
     try environment.addBuiltinExportComptime(m, "_strerror", misc.stub_ignore_ptr);
 
     // Wide String
@@ -341,7 +340,7 @@ pub fn register(environment: *env.Environment) !void {
 
     // Raw: outside native x86 the dispatchers serve these and _ftol by name
     // (RegisterHelper in x86/thunks.zig), since no host call can.
-    try environment.addBuiltinExport(m, "_EH_prolog", @intFromPtr(except.stub_EH_prolog));
+    try environment.addBuiltinExport(m, "_EH_prolog", @intFromPtr(except.EH_prolog));
     try environment.addBuiltinExport(m, "_setjmp3", @intFromPtr(except.setjmp3));
     try environment.addBuiltinExport(m, "longjmp", @intFromPtr(except.longjmp));
 
@@ -376,11 +375,16 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "srand", misc.srand);
     try environment.addBuiltinExportComptime(m, "ceil", math.ceil);
     try environment.addBuiltinExportComptime(m, "floor", math.floor);
-    try environment.addBuiltinExportComptime(m, "fmod", math.fmod);
     try environment.addBuiltinExportComptime(m, "modf", math.modf);
     try environment.addBuiltinExportComptime(m, "frexp", math.frexp);
     try environment.addBuiltinExportComptime(m, "ldexp", math.ldexp);
     try environment.addBuiltinExport(m, "_ftol", @intFromPtr(math.ftol));
+    // Each maths function under its own name and as MSVC's x87 intrinsic.
+    inline for (comptime std.meta.fieldNames(@TypeOf(math.intrinsics))) |name| {
+        const function = @field(math.intrinsics, name);
+        try environment.addBuiltinExport(m, name, math.intrinsicEntry(function));
+        try environment.addBuiltinExportComptime(m, name["_CI".len..], function);
+    }
     try environment.addBuiltinExportComptime(m, "_flsbuf", io.fputc);
     try environment.addBuiltinExportComptime(m, "_filbuf", io.fgetc);
     try environment.addBuiltinExportComptime(m, "_utime", time_mod.stub_utime);

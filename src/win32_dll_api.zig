@@ -20,11 +20,7 @@ pub const kernel32 = struct {
     pub const path = @import("win32/kernel32/path.zig");
 };
 
-pub const advapi32 = struct {
-    pub const registry = @import("win32/advapi32/registry.zig");
-    pub const security = @import("win32/advapi32/security.zig");
-    pub const services = @import("win32/advapi32/services.zig");
-};
+pub const advapi32 = @import("win32/advapi32.zig");
 
 pub const user32 = struct {
     pub const window = @import("win32/user32/window.zig");
@@ -38,40 +34,36 @@ pub const gdi32 = struct {
     pub const dc = @import("win32/gdi32/dc.zig");
 };
 
-pub const shell32 = struct {
-    pub const shell = @import("win32/shell32/shell.zig");
-};
+pub const shell32 = @import("win32/shell32.zig");
 
-pub const ole32 = struct {
-    pub const com = @import("win32/ole32/com.zig");
-};
+pub const ole32 = @import("win32/ole32.zig");
 
 pub const winmm = struct {
     pub const multimedia = @import("win32/winmm/multimedia.zig");
 };
 
-pub const comctl32 = struct {
-    pub const controls = @import("win32/comctl32/controls.zig");
-};
+pub const comctl32 = @import("win32/comctl32.zig");
 
-pub const comdlg32 = struct {
-    pub const dialogs = @import("win32/comdlg32/dialogs.zig");
-};
+pub const comdlg32 = @import("win32/comdlg32.zig");
 
-pub const ntdll = struct {
-    pub const ntapi = @import("win32/ntdll/ntapi.zig");
-};
+pub const ntdll = @import("win32/ntdll.zig");
 
 pub const mss32 = struct {
     pub const miles = @import("win32/mss32/miles.zig");
 };
 
+pub const cards = @import("win32/cards.zig");
+pub const icmp = @import("win32/icmp.zig");
 pub const imm32 = @import("win32/imm32.zig");
+pub const mag_hook = @import("win32/mag_hook.zig");
+pub const imagehlp = @import("win32/imagehlp.zig");
+pub const oleaut32 = @import("win32/oleaut32.zig");
 pub const mspdb60 = @import("win32/mspdb60.zig");
 pub const nddeapi = @import("win32/nddeapi.zig");
 pub const rpcrt4 = @import("win32/rpcrt4.zig");
 pub const setupapi = @import("win32/setupapi.zig");
 pub const shlwapi = @import("win32/shlwapi.zig");
+pub const vdmdbg = @import("win32/vdmdbg.zig");
 pub const version = @import("win32/version.zig");
 pub const winspool = @import("win32/winspool.zig");
 pub const winsock = @import("win32/ws2_32/winsock.zig");

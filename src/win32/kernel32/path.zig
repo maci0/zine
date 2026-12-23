@@ -6,12 +6,24 @@ const host_io = @import("../host_io.zig");
 const w32cc = @import("../../calling_convention.zig");
 const builtin = @import("builtin");
 const kernel32_error = @import("error.zig");
+const fail = kernel32_error.fail;
+const file_mod = @import("file.zig");
+const posix_fs = @import("../posix_fs.zig");
 const log = @import("../../log.zig");
 const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
 
 // The guest's virtual current directory is canonically stored in
 // path_utils so path translation and these stubs share one source of truth.
+
+const ERROR_PATH_NOT_FOUND = 3;
+const ERROR_ACCESS_DENIED = 5;
+const ERROR_INVALID_PARAMETER = 87;
+const ERROR_DIR_NOT_EMPTY = 145;
+const ERROR_BAD_PATHNAME = 161;
+const ERROR_ALREADY_EXISTS = 183;
+const ERROR_FILENAME_EXCED_RANGE = 206;
+const ERROR_DIRECTORY = 267;
 
 /// Retrieves the current directory for the current process.
 /// Implementation status: Partially implemented (returns C:\ by default)
@@ -37,50 +49,98 @@ fn currentDirectory(buf: *[1024]u8) []const u8 {
 pub fn GetCurrentDirectoryW(nBufferLength: u32, lpBuffer: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetCurrentDirectoryW(len={d})\n", .{nBufferLength});
     var snapshot: [1024]u8 = undefined;
-    const dir = currentDirectory(&snapshot);
-    // The store is UTF-8 (SetCurrentDirectoryA converts CP1252 in, the W
-    // twin converts CP1252 out), so the wide form needs a real UTF-8 ->
-    // UTF-16 conversion: one unit per byte splits every non-ASCII
-    // character, and the byte length is not the WCHAR count for the
-    // sizing call.
-    const need = text_utils.utf16Len(dir);
-    if (lpBuffer != 0 and nBufferLength > need) {
-        const host_buf = trace.addr(lpBuffer);
-        const buf = @as([*]u16, @ptrFromInt(host_buf));
-        const n = text_utils.utf8ToWide(dir, buf[0 .. @as(usize, nBufferLength) - 1]);
-        buf[n] = 0;
-        return @intCast(n);
-    }
-    return @intCast(need + 1);
+    return copyUtf8Wide(currentDirectory(&snapshot), lpBuffer, nBufferLength);
+}
+
+/// `copyAnsiString` to a wide buffer for text that is UTF-8.
+fn copyUtf8Wide(text: []const u8, lpBuffer: usize, size: u32) u32 {
+    const need = text_utils.utf16Len(text);
+    if (lpBuffer == 0 or size <= need) return @intCast(need + 1);
+    const out = @as([*]u16, @ptrFromInt(trace.addr(lpBuffer)));
+    out[text_utils.utf8ToWide(text, out[0..need])] = 0;
+    return @intCast(need);
 }
 
 /// Changes the current directory for the current process.
-/// Implementation status: Partially implemented
+/// Implementation status: Fully implemented
 pub fn SetCurrentDirectoryA(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpPathName == 0) return invalidPath();
-    const path = trace.c_span(lpPathName);
-    if (trace.enable_tracing) trace.print("KERNEL32: SetCurrentDirectoryA('{s}')\n", .{path});
-
-    const copy_len = @min(path.len, 1023);
-    path_utils.setCurrentDirectory(path[0..copy_len]);
-    return 1;
+    return setCurrentDirectory(trace.c_span(lpPathName));
 }
 
 /// Changes the current directory for the current process (Unicode version).
-/// Implementation status: Partially implemented (handles basic path conversion)
+/// Implementation status: Fully implemented
 pub fn SetCurrentDirectoryW(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpPathName == 0) return invalidPath();
-    // lpPathName is a guest VA (usize param, not auto-translated).
-    const wstr = @as([*]const u16, @ptrFromInt(trace.addr(lpPathName)));
-    // Convert wide to the CP1252 store the A form and setCurrentDirectory
-    // use, one code point at a time: &0xFF turned U+20AC into 0xAC and
-    // U+4F60 into 0x60, corrupting any non-Latin directory name.
-    const wlen = std.mem.findScalar(u16, wstr[0..1023], 0) orelse 1023;
     var narrow: [1024]u8 = undefined;
-    const converted = ansi.wideToAnsi(wstr[0..wlen], narrow[0..1023]);
-    if (trace.enable_tracing) trace.print("KERNEL32: SetCurrentDirectoryW('{s}')\n", .{converted});
-    path_utils.setCurrentDirectory(converted);
+    return setCurrentDirectory(ansi.narrowWide(trace.c_span_w(lpPathName), &narrow));
+}
+
+fn setCurrentDirectory(name: []const u8) i32 {
+    if (trace.enable_tracing) trace.print("KERNEL32: SetCurrentDirectory('{s}')\n", .{name});
+    if (name.len == 0) return fail(ERROR_INVALID_PARAMETER);
+    var buf: [1024]u8 = undefined;
+    const full = fullPath(name, &buf) orelse return fail(ERROR_FILENAME_EXCED_RANGE);
+    const dir = full[0..@max(std.mem.trimEnd(u8, full, "\\").len, "C:\\".len)];
+    // A drive is there even when the host has no directory for it yet.
+    if (dir.len > "C:\\".len) {
+        const stat = host_io.stat(dir) orelse return fail(missingCode(dir));
+        if (stat.kind != .directory) return fail(ERROR_DIRECTORY);
+    }
+    path_utils.setCurrentDirectory(dir);
     return 1;
+}
+
+/// Why the guest path `path` could not be used.
+fn missingCode(path: []const u8) u32 {
+    var host_buf: [1024]u8 = undefined;
+    return file_mod.openErrorCode(host_buf[0..path_utils.toHostPath(path, &host_buf)]);
+}
+
+/// Writes the absolute form of `name` into `out`, with `.` and `..` resolved
+/// against the guest's current directory. Null when it does not fit.
+/// A path without a drive that starts at the root is on Z:, as it is for
+/// `path_utils.toHostPath`. UNC and device paths stay as they are.
+fn fullPath(name: []const u8, out: []u8) ?[]const u8 {
+    if (std.mem.startsWith(u8, name, "\\\\")) {
+        if (name.len > out.len) return null;
+        @memcpy(out[0..name.len], name);
+        return out[0..name.len];
+    }
+    var pos: usize = 0;
+    var current_buf: [1024]u8 = undefined;
+    for ([_][]const u8{ if (isRooted(name)) "" else currentDirectory(&current_buf), name }) |part| {
+        var rest = part;
+        if (isRooted(part)) {
+            if (out.len < 2) return null;
+            const has_drive = part.len > 1 and part[1] == ':';
+            out[0..2].* = if (has_drive) part[0..2].* else "Z:".*;
+            pos = 2;
+            if (has_drive) rest = part[2..];
+        }
+        var components = std.mem.tokenizeAny(u8, rest, "\\/");
+        while (components.next()) |component| {
+            if (std.mem.eql(u8, component, ".")) continue;
+            if (std.mem.eql(u8, component, "..")) {
+                pos = std.mem.findScalarLast(u8, out[0..pos], '\\') orelse pos;
+                continue;
+            }
+            if (component.len >= out.len - pos) return null;
+            out[pos] = '\\';
+            @memcpy(out[pos + 1 ..][0..component.len], component);
+            pos += 1 + component.len;
+        }
+    }
+    if (pos == 2 or fileNameStart(u8, name) == name.len) {
+        if (pos == out.len) return null;
+        out[pos] = '\\';
+        pos += 1;
+    }
+    return out[0..pos];
+}
+
+/// Whether `path` starts with a drive or a separator.
+fn isRooted(path: []const u8) bool {
+    if (path.len == 0) return false;
+    return path[0] == '\\' or path[0] == '/' or (path.len > 1 and path[1] == ':' and std.ascii.isAlphabetic(path[0]));
 }
 
 /// Writes the CP1252 `text` and its NUL at guest address `lpBuffer` when both
@@ -118,80 +178,50 @@ pub fn GetWindowsDirectoryW(lpBuffer: usize, uSize: u32) callconv(w32cc.WINAPI) 
     return copyAnsiString(u16, windows_directory, lpBuffer, uSize);
 }
 
+/// The longest path GetFullPathName resolves.
+const max_full_path = 2048;
+
 /// Retrieves the full path and file name of the specified file.
-/// Implementation status: Partially implemented
+/// Implementation status: Partially implemented (`\x` is on Z:)
 pub fn GetFullPathNameA(lpFileName: usize, nBufferLength: u32, lpBuffer: usize, lpFilePart: usize) callconv(w32cc.WINAPI) u32 {
-    if (lpFileName == 0) return 0;
-    const name = trace.c_span(lpFileName);
-    if (trace.enable_tracing) trace.print("KERNEL32: GetFullPathNameA('{s}')\n", .{name});
-
-    if (lpBuffer == 0 or nBufferLength == 0) return @intCast(requiredLen(name));
-
-    const host_buf = trace.addr(lpBuffer);
-    const buf = @as([*]u8, @ptrFromInt(host_buf));
-    const result_len = host_io.getFullPath(name, buf[0..nBufferLength]);
-
-    // It did not fit: the answer is the size that would.
-    if (result_len == 0) return @intCast(requiredLen(name));
-    if (lpFilePart != 0) {
-        const host_fp = trace.addr(lpFilePart);
-        @as(*align(1) u32, @ptrFromInt(host_fp)).* = @truncate(lpBuffer + fileNameStart(u8, buf[0..result_len]));
-    }
-    return @intCast(result_len);
-}
-
-/// Buffer size a caller must pass to hold the resolved path, NUL included.
-/// This is what Win32 returns from the sizing call, so it has to measure the
-/// resolved path rather than the input name.
-fn requiredLen(name: []const u8) usize {
-    var scratch: [1024]u8 = undefined;
-    const resolved = host_io.getFullPath(name, &scratch);
-    if (resolved > 0) return resolved + 1;
-    return name.len + 1;
+    return fullPathName(u8, trace.c_span(lpFileName), nBufferLength, lpBuffer, lpFilePart);
 }
 
 /// Retrieves the full path and file name of the specified file (Unicode version).
-/// Implementation status: Partially implemented
+/// Implementation status: Partially implemented (`\x` is on Z:)
 pub fn GetFullPathNameW(lpFileName: usize, nBufferLength: u32, lpBuffer: usize, lpFilePart: usize) callconv(w32cc.WINAPI) u32 {
-    if (lpFileName == 0) return 0;
-    const src = @as([*]const u16, @ptrFromInt(trace.addr(lpFileName)));
-    var len: usize = 0;
-    // Bound in the condition, first: the in-body break tested len only
-    // after src[len] was already read, so an unterminated buffer read
-    // past the cap (to an unmapped page) before the break could fire.
-    while (len < 1024 and src[len] != 0) : (len += 1) {}
-    if (trace.enable_tracing) trace.print("KERNEL32: GetFullPathNameW(len={d})\n", .{len});
+    var narrow: [max_full_path]u8 = undefined;
+    return fullPathName(u16, text_utils.wideToUtf8(trace.c_span_w(lpFileName), &narrow), nBufferLength, lpBuffer, lpFilePart);
+}
 
-    // The A twin resolves a relative name against the current directory.
-    // Resolving here too keeps a program that calls both from seeing a relative
-    // path from one and an absolute path from the other.
-    var narrow: [1024]u8 = undefined;
-    const n_name = text_utils.wideToUtf8(src[0..len], &narrow);
-    var scratch: [1024]u8 = undefined;
-    const resolved = host_io.getFullPath(n_name, &scratch);
+fn fullPathName(comptime Unit: type, name: []const u8, size: u32, lpBuffer: usize, lpFilePart: usize) u32 {
+    if (trace.enable_tracing) trace.print("KERNEL32: GetFullPathName('{s}')\n", .{name});
+    if (name.len == 0) return fail(ERROR_INVALID_PARAMETER);
+    var buf: [max_full_path]u8 = undefined;
+    return copyPath(Unit, fullPath(name, &buf) orelse return fail(ERROR_FILENAME_EXCED_RANGE), size, lpBuffer, lpFilePart);
+}
 
-    var wide_need: [1024]u16 = undefined;
-    const need: u32 = if (resolved > 0)
-        @intCast(text_utils.utf8ToWide(scratch[0..resolved], &wide_need) + 1)
-    else
-        @intCast(len + 1);
-
-    if (lpBuffer == 0 or nBufferLength < need) return need;
-
-    const buf = @as([*]u16, @ptrFromInt(trace.addr(lpBuffer)));
-    const written: u32 = if (resolved > 0)
-        @intCast(text_utils.utf8ToWide(scratch[0..resolved], buf[0..nBufferLength]))
-    else blk: {
-        for (0..len) |i| buf[i] = src[i];
-        break :blk @intCast(len);
-    };
-    buf[written] = 0;
-
-    if (lpFilePart != 0) {
-        const host_fp = trace.addr(lpFilePart);
-        @as(*align(1) u32, @ptrFromInt(host_fp)).* = @truncate(lpBuffer + fileNameStart(u16, buf[0..written]) * 2);
+/// Copies a path as `copyAnsiString` does, and stores where its file name
+/// starts in the pointer at `lpFilePart`, null for a path that ends in a
+/// separator.
+pub fn copyPath(comptime Unit: type, path: []const u8, size: u32, lpBuffer: usize, lpFilePart: usize) u32 {
+    const len = if (Unit == u8) copyAnsiString(u8, path, lpBuffer, size) else copyUtf8Wide(path, lpBuffer, size);
+    if (lpFilePart != 0 and lpBuffer != 0 and len < size) {
+        const at = fileNameStart(Unit, @as([*]const Unit, @ptrFromInt(trace.addr(lpBuffer)))[0..len]);
+        const file_part: u32 = if (at == len) 0 else @truncate(lpBuffer + at * @sizeOf(Unit));
+        @as(*align(1) u32, @ptrFromInt(trace.addr(lpFilePart))).* = file_part;
     }
-    return written;
+    return len;
+}
+
+/// The string argument at guest address `ptr`, null for a null pointer.
+pub fn ansiArg(ptr: usize) ?[]const u8 {
+    return if (ptr == 0) null else trace.c_span(ptr);
+}
+
+/// `ansiArg` for a wide string, narrowed into `buf`.
+pub fn wideArg(ptr: usize, buf: []u8) ?[]const u8 {
+    return if (ptr == 0) null else ansi.narrowWide(trace.c_span_w(ptr), buf);
 }
 
 /// Creates a new directory.
@@ -204,8 +234,7 @@ pub fn GetFullPathNameW(lpFileName: usize, nBufferLength: u32, lpBuffer: usize, 
 /// apart from the first. Parent directories are not created implicitly.
 pub fn CreateDirectoryA(lpPathName: usize, lpSecurityAttributes: usize) callconv(w32cc.WINAPI) i32 {
     _ = lpSecurityAttributes;
-    if (lpPathName == 0) return invalidPath();
-    return createDirectory(trace.c_span(lpPathName));
+    return createDirectory(ansiArg(lpPathName));
 }
 
 /// Unicode twin of `CreateDirectoryA`: the path arrives wide, so it is
@@ -213,170 +242,75 @@ pub fn CreateDirectoryA(lpPathName: usize, lpSecurityAttributes: usize) callconv
 /// narrow bytes (the first character followed by a NUL).
 pub fn CreateDirectoryW(lpPathName: usize, lpSecurityAttributes: usize) callconv(w32cc.WINAPI) i32 {
     _ = lpSecurityAttributes;
-    if (lpPathName == 0) return invalidPath();
     var narrow: [1024]u8 = undefined;
-    return createDirectory(ansi.narrowWide(trace.c_span_w(lpPathName), &narrow));
+    return createDirectory(wideArg(lpPathName, &narrow));
 }
 
-fn invalidPath() i32 {
-    kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
-    return 0;
-}
-
-fn createDirectory(path: []const u8) i32 {
-    if (trace.enable_tracing) trace.print("KERNEL32: CreateDirectoryA('{s}')\n", .{path});
+fn createDirectory(path_name: ?[]const u8) i32 {
+    const path = path_name orelse return fail(ERROR_INVALID_PARAMETER);
+    if (trace.enable_tracing) trace.print("KERNEL32: CreateDirectory('{s}')\n", .{path});
     var host_buf: [1024]u8 = undefined;
     // toHostPath maps Win32 paths into drive_c/ and anchors ".." there, so a
     // guest cannot create directories outside the virtual drive.
-    const len = path_utils.toHostPath(path, &host_buf);
-    if (len == 0) {
-        log.err("CreateDirectoryA('{s}'): cannot resolve to a host path", .{path});
-        kernel32_error.SetLastError(3); // ERROR_PATH_NOT_FOUND
-        return 0;
-    }
-    const host_path = host_buf[0..len];
-    if (directoryNameTaken(host_path)) {
-        kernel32_error.SetLastError(183); // ERROR_ALREADY_EXISTS
-        return 0;
-    }
-    if (comptime builtin.target.os.tag == .linux) {
-        const nt = std.posix.toPosixPath(host_path) catch {
-            log.err("CreateDirectoryA('{s}'): host path too long ({d} bytes)", .{ path, host_path.len });
-            kernel32_error.SetLastError(3); // ERROR_PATH_NOT_FOUND
-            return 0;
-        };
-        const rc = std.os.linux.mkdir(&nt, 0o777);
-        if (@as(isize, @bitCast(rc)) < 0) {
-            const errno = std.os.linux.errno(rc);
-            log.err("CreateDirectoryA('{s}'): host mkdir failed: {t}", .{ path, errno });
-            kernel32_error.SetLastError(switch (errno) {
-                .EXIST => 183, // ERROR_ALREADY_EXISTS
-                .NOENT, .NOTDIR => 3, // ERROR_PATH_NOT_FOUND
-                else => 5, // ERROR_ACCESS_DENIED
-            });
-            return 0;
-        }
-        return 1;
-    }
-    std.Io.Dir.cwd().createDir(runtime.io(), host_path, .default_dir) catch |err| {
-        log.err("CreateDirectoryA('{s}'): host mkdir failed: {t}", .{ path, err });
-        kernel32_error.SetLastError(createDirErrorCode(err));
-        return 0;
+    const host_path = posix_fs.hostPath(path, false, &host_buf) orelse {
+        log.err("CreateDirectory('{s}'): cannot resolve to a host path", .{path});
+        return fail(ERROR_PATH_NOT_FOUND);
     };
-    return 1;
+    if (host_io.stat(path) != null) return fail(ERROR_ALREADY_EXISTS);
+    const code: u32 = if (comptime builtin.target.os.tag == .linux) switch (std.os.linux.errno(std.os.linux.mkdir(host_path, 0o777))) {
+        .SUCCESS => return 1,
+        .EXIST => ERROR_ALREADY_EXISTS,
+        .NOENT, .NOTDIR => ERROR_PATH_NOT_FOUND,
+        else => ERROR_ACCESS_DENIED,
+    } else if (std.Io.Dir.cwd().createDir(runtime.io(), host_path, .default_dir)) return 1 else |err| createDirErrorCode(err);
+    log.err("CreateDirectory('{s}'): host mkdir failed, error {d}", .{ path, code });
+    return fail(code);
 }
 
 fn createDirErrorCode(err: anyerror) u32 {
     return switch (err) {
-        error.PathAlreadyExists => 183, // ERROR_ALREADY_EXISTS
-        error.FileNotFound, error.NotDir => 3, // ERROR_PATH_NOT_FOUND
-        else => 5, // ERROR_ACCESS_DENIED
+        error.PathAlreadyExists => ERROR_ALREADY_EXISTS,
+        error.FileNotFound, error.NotDir => ERROR_PATH_NOT_FOUND,
+        else => ERROR_ACCESS_DENIED,
     };
 }
 
-/// Whether `host_path` names something already, under any case variant (and
-/// the folded spelling), so a rerun sees the directory its first run made.
-fn directoryNameTaken(host_path: []const u8) bool {
-    var buf: [1024]u8 = undefined;
-    @memcpy(buf[0..host_path.len], host_path);
-    const folded_len = path_utils.foldFilenameInPlace(&buf, host_path.len);
-    return hostDirExists(host_path) or hostDirExists(buf[0..folded_len]) or
-        path_utils.tryCaseInsensitiveResolve(host_path, &buf) != null;
-}
-
-fn hostDirExists(path: []const u8) bool {
-    if (comptime builtin.target.os.tag == .linux) {
-        const nt = std.posix.toPosixPath(path) catch return false;
-        var stx: std.os.linux.Statx = undefined;
-        const rc = std.os.linux.statx(std.os.linux.AT.FDCWD, &nt, std.os.linux.AT.NO_AUTOMOUNT, .{ .TYPE = true }, &stx);
-        if (@as(isize, @bitCast(rc)) != 0) return false;
-        return (stx.mode & std.os.linux.S.IFMT) == std.os.linux.S.IFDIR;
-    }
-    var file = std.Io.Dir.cwd().openDir(runtime.io(), path, .{}) catch return false;
-    file.close(runtime.io());
-    return true;
-}
-
-/// SHCreateDirectoryExW equivalent: creates `pszPath` including any
-/// missing parents, anchored at `pszDirectory` when given (else the guest
-/// current directory). Unlike CreateDirectory, already-existing is success:
-/// the shell API is the idempotent mkdir -p installers rely on, so a
-/// rerun converges on the same directory instead of failing setup that
-/// cannot tell "created by my first attempt" from an error.
-pub fn SHCreateDirectoryExW(hwnd: usize, pszDirectory: usize, pszPath: usize) callconv(w32cc.WINAPI) i32 {
+/// Creates the directory `pszPath`, which must be absolute, with any missing
+/// parents. Returns 0 or the error code, ERROR_ALREADY_EXISTS for one that is
+/// there, under any case.
+/// Implementation status: Partially implemented (ignores the security attributes)
+pub fn SHCreateDirectoryExW(hwnd: usize, pszPath: usize, psa: usize) callconv(w32cc.WINAPI) i32 {
     _ = hwnd;
-    if (pszPath == 0) {
-        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
-        return 0;
-    }
+    _ = psa;
     var narrow: [1024]u8 = undefined;
-    const converted = ansi.narrowWide(trace.c_span_w(pszPath), narrow[0..]);
-    var full_buf: [1024]u8 = undefined;
-    var path_slice: []const u8 = converted;
-    if (pszDirectory != 0) {
-        const dir_converted = ansi.narrowWide(trace.c_span_w(pszDirectory), full_buf[0..]);
-        const sep: u8 = if (dir_converted.len > 0 and (dir_converted[dir_converted.len - 1] == '\\' or dir_converted[dir_converted.len - 1] == '/')) 0 else '\\';
-        if (dir_converted.len + @as(usize, @intFromBool(sep != 0)) + converted.len >= full_buf.len) return 0;
-        var pos = dir_converted.len;
-        if (sep != 0) {
-            full_buf[pos] = sep;
-            pos += 1;
-        }
-        @memcpy(full_buf[pos..][0..converted.len], converted);
-        path_slice = full_buf[0 .. pos + converted.len];
-    }
-    return createDirectoryPathIdempotent(path_slice);
-}
-
-fn createDirectoryPathIdempotent(path: []const u8) i32 {
+    const path = ansi.narrowWide(trace.c_span_w(pszPath), &narrow);
+    if (!isRooted(path)) return ERROR_BAD_PATHNAME;
     var host_buf: [1024]u8 = undefined;
-    const len = path_utils.toHostPath(path, &host_buf);
-    if (len == 0) {
-        kernel32_error.SetLastError(3); // ERROR_PATH_NOT_FOUND
-        return 0;
-    }
-    const host_path = host_buf[0..len];
-    if (directoryNameTaken(host_path)) return 1;
+    const host_path = host_buf[0..path_utils.toHostPath(path, &host_buf)];
+    if (host_path.len == 0) return ERROR_FILENAME_EXCED_RANGE;
+    if (host_io.stat(path) != null) return ERROR_ALREADY_EXISTS;
     std.Io.Dir.cwd().createDirPath(runtime.io(), host_path) catch |err| {
-        // A concurrent/previous create landing between the checks above and
-        // mkdir is success, not failure: the directory is there.
-        var ci2: [1024]u8 = undefined;
-        if (path_utils.tryCaseInsensitiveResolve(host_path, &ci2) != null) return 1;
-        if (err == error.PathAlreadyExists and hostDirExists(host_path)) return 1;
         log.err("SHCreateDirectoryExW('{s}'): host mkdir failed: {t}", .{ path, err });
-        kernel32_error.SetLastError(createDirErrorCode(err));
-        return 0;
+        return @intCast(createDirErrorCode(err));
     };
-    return 1;
+    return 0;
 }
 
 /// Deletes an existing empty directory. Returns TRUE on success.
 /// Implementation status: Fully implemented
 pub fn RemoveDirectoryA(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpPathName == 0) return invalidPath();
-    return removeDirectory(trace.c_span(lpPathName));
+    return removeDirectory(ansiArg(lpPathName));
 }
 
-fn removeDirectory(path: []const u8) i32 {
-    if (trace.enable_tracing) trace.print("KERNEL32: RemoveDirectoryA('{s}')\n", .{path});
+fn removeDirectory(path_name: ?[]const u8) i32 {
+    const path = path_name orelse return fail(ERROR_INVALID_PARAMETER);
+    if (trace.enable_tracing) trace.print("KERNEL32: RemoveDirectory('{s}')\n", .{path});
     var host_buf: [1024]u8 = undefined;
-    const host_len = path_utils.toHostPath(path, &host_buf);
-    if (host_len == 0) {
-        log.err("RemoveDirectoryA('{s}'): cannot resolve to a host path", .{path});
-        kernel32_error.SetLastError(3); // ERROR_PATH_NOT_FOUND (also missing dir)
-        return 0;
-    }
-
-    if (!deleteDirHost(host_buf[0..host_len])) {
-        const folded_len = path_utils.foldFilenameInPlace(&host_buf, host_len);
-        if (!deleteDirHost(host_buf[0..folded_len])) {
-            log.err("RemoveDirectoryA('{s}'): host rmdir failed", .{path});
-            // Not there at all, or there and not empty.
-            kernel32_error.SetLastError(if (directoryNameTaken(host_buf[0..folded_len])) 145 else 2);
-            return 0;
-        }
-    }
-    return 1;
+    const host_path = posix_fs.hostPath(path, true, &host_buf) orelse return fail(ERROR_PATH_NOT_FOUND);
+    const code = deleteHostDirectory(host_path);
+    if (code == 0) return 1;
+    log.err("RemoveDirectory('{s}') failed, error {d}", .{ path, code });
+    return fail(code);
 }
 
 /// Wide twin of `RemoveDirectoryA`: narrows the UTF-16 path first, like
@@ -384,19 +318,24 @@ fn removeDirectory(path: []const u8) i32 {
 /// so "C:\d" arrived as "C" and the call failed (or removed the wrong
 /// directory) for every non-trivial wide path.
 pub fn RemoveDirectoryW(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpPathName == 0) return invalidPath();
     var narrow: [1024]u8 = undefined;
-    return removeDirectory(ansi.narrowWide(trace.c_span_w(lpPathName), &narrow));
+    return removeDirectory(wideArg(lpPathName, &narrow));
 }
 
-fn deleteDirHost(host_path: []const u8) bool {
-    if (comptime @import("builtin").target.os.tag == .linux) {
-        const nt = std.posix.toPosixPath(host_path) catch return false;
-        const rc = std.os.linux.rmdir(&nt);
-        return @as(isize, @bitCast(rc)) == 0;
-    }
-    std.Io.Dir.cwd().deleteDir(runtime.io(), host_path) catch return false;
-    return true;
+/// Returns 0 or the error code.
+fn deleteHostDirectory(host_path: [:0]const u8) u32 {
+    if (comptime builtin.target.os.tag == .linux) return switch (std.os.linux.errno(std.os.linux.rmdir(host_path))) {
+        .SUCCESS => 0,
+        .NOTEMPTY, .EXIST => ERROR_DIR_NOT_EMPTY,
+        .NOTDIR => ERROR_DIRECTORY,
+        else => file_mod.openErrorCode(host_path),
+    };
+    std.Io.Dir.cwd().deleteDir(runtime.io(), host_path) catch |err| return switch (err) {
+        error.DirNotEmpty => ERROR_DIR_NOT_EMPTY,
+        error.NotDir => ERROR_DIRECTORY,
+        else => file_mod.openErrorCode(host_path),
+    };
+    return 0;
 }
 
 /// Determines whether a disk drive is a removable, fixed, CD-ROM, RAM disk, or network drive.
@@ -410,24 +349,29 @@ pub fn stub_GetDriveTypeA(lpRootPathName: usize) callconv(w32cc.WINAPI) u32 {
 /// Implementation status: Stub (returns DRIVE_FIXED)
 pub const stub_GetDriveTypeW = stub_GetDriveTypeA;
 
-/// Converts the specified path to its long form (Unicode version).
-/// Implementation status: Partially implemented (currently performs identity mapping)
+/// Converts the path of an existing file to its long form (Unicode version).
+/// Implementation status: Partially implemented (see GetShortPathNameA)
 pub fn GetLongPathNameW(lpszShortPath: usize, lpszLongPath: usize, cchBuffer: u32) callconv(w32cc.WINAPI) u32 {
-    if (lpszShortPath == 0) return 0;
-    // lpszShortPath is a guest VA (usize param, not auto-translated).
-    const src = @as([*]const u16, @ptrFromInt(trace.addr(lpszShortPath)));
-    var len: usize = 0;
-    while (len < 4096 and src[len] != 0) len += 1;
-    // Sizing call (no destination) reports the size needed, NUL included. A
-    // destination too small is a failure, not a silent success that copied
-    // nothing, so the caller can tell the two apart.
-    if (lpszLongPath == 0) return @intCast(len + 1);
-    if (cchBuffer <= len) return 0;
-    const host_buf = trace.addr(lpszLongPath);
-    const dst = @as([*]u16, @ptrFromInt(host_buf));
-    for (0..len) |i| dst[i] = src[i];
-    dst[len] = 0;
-    return @intCast(len);
+    var narrow: [1024]u8 = undefined;
+    const path = trace.c_span_w(lpszShortPath);
+    return copyExistingPath(u16, path, ansi.narrowWide(path, &narrow), lpszLongPath, cchBuffer);
+}
+
+/// Converts the path of an existing file to its short form.
+/// Implementation status: Partially implemented (no file has a short name, as
+/// on a volume without them, so a path is its own short form and long form)
+pub fn GetShortPathNameA(lpszLongPath: usize, lpszShortPath: usize, cchBuffer: u32) callconv(w32cc.WINAPI) u32 {
+    const path = trace.c_span(lpszLongPath);
+    return copyExistingPath(u8, path, path, lpszShortPath, cchBuffer);
+}
+
+fn copyExistingPath(comptime Unit: type, path: []const Unit, name: []const u8, lpBuffer: usize, size: u32) u32 {
+    if (host_io.stat(name) == null) return fail(missingCode(name));
+    if (lpBuffer == 0 or size <= path.len) return @intCast(path.len + 1);
+    const out = @as([*]Unit, @ptrFromInt(trace.addr(lpBuffer)));
+    @memmove(out[0..path.len], path); // Both may be one buffer.
+    out[path.len] = 0;
+    return @intCast(path.len);
 }
 
 test "CreateDirectoryA fails on rerun and on a case variant, without creating parents" {
@@ -541,17 +485,17 @@ test "SHCreateDirectoryExW creates parents and converges on rerun" {
     var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
     const dir_len = try tmp.dir.realPath(runtime.io(), &dir_buf);
     path_utils.setCurrentDirectory(dir_buf[0..dir_len]);
-    // Wide "Sub\Deep" via the W entry, anchored at the guest current dir.
-    const wide = [_]u16{ 'S', 'u', 'b', '\\', 'D', 'e', 'e', 'p', 0 };
-    kernel32_error.SetLastError(0);
-    try std.testing.expectEqual(@as(i32, 1), SHCreateDirectoryExW(0, 0, @intFromPtr(&wide)));
+    var full: [1024]u16 = undefined;
+    const lit = std.unicode.utf8ToUtf16LeStringLiteral;
+    try std.testing.expectEqual(ERROR_BAD_PATHNAME, SHCreateDirectoryExW(0, @intFromPtr(lit("Sub\\Deep")), 0));
+    _ = GetFullPathNameW(@intFromPtr(lit("Sub\\Deep")), full.len, @intFromPtr(&full), 0);
+    try std.testing.expectEqual(0, SHCreateDirectoryExW(0, @intFromPtr(&full), 0));
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(runtime.io(), "SEdeep", .{}));
     var walked = try tmp.dir.openDir(runtime.io(), "Sub/Deep", .{});
     walked.close(runtime.io());
-    // Rerun: same path, different case spelling — still success, no second dir.
-    const wide2 = [_]u16{ 's', 'u', 'b', '\\', 'd', 'E', 'E', 'p', 0 };
-    kernel32_error.SetLastError(0);
-    try std.testing.expectEqual(@as(i32, 1), SHCreateDirectoryExW(0, 0, @intFromPtr(&wide2)));
+    // Rerun: same path, different case spelling: already there, no second dir.
+    _ = GetFullPathNameW(@intFromPtr(lit("sub\\dEEp")), full.len, @intFromPtr(&full), 0);
+    try std.testing.expectEqual(ERROR_ALREADY_EXISTS, SHCreateDirectoryExW(0, @intFromPtr(&full), 0));
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(runtime.io(), "sub", .{}));
     var walked2 = try tmp.dir.openDir(runtime.io(), "Sub", .{});
     walked2.close(runtime.io());
@@ -589,4 +533,66 @@ test "path calls that fail say why, and both twins start in one directory" {
         try std.testing.expectEqual(0, remove(0));
         try std.testing.expectEqual(87, kernel32_error.GetLastError());
     }
+}
+
+test "the guest's current directory is absolute, exists, and anchors GetFullPathName" {
+    if (comptime !@import("../../platform.zig").is_native) return error.SkipZigTest;
+    var dir = try file_mod.TestDir.init();
+    defer dir.deinit();
+    const io = runtime.io();
+    try dir.tmp.dir.createDirPath(io, "Sub/Deep");
+    try dir.tmp.dir.writeFile(io, .{ .sub_path = "Sub/file", .data = "" });
+    var buf: [max_full_path]u8 = undefined;
+    var root_buf: [1024]u8 = undefined;
+    // A directory that is not there, or no directory, leaves the current one.
+    const root = root_buf[0..GetFullPathNameA(@intFromPtr("."), root_buf.len, @intFromPtr(&root_buf), 0)];
+    for ([_]struct { [:0]const u8, u32 }{ .{ "none", 2 }, .{ "none\\x", 3 }, .{ "sub\\FILE", ERROR_DIRECTORY } }) |case| {
+        kernel32_error.SetLastError(0);
+        try std.testing.expectEqual(0, SetCurrentDirectoryA(@intFromPtr(case[0].ptr)));
+        try std.testing.expectEqual(case[1], kernel32_error.GetLastError());
+    }
+    // Relative steps add up.
+    try std.testing.expectEqual(1, SetCurrentDirectoryA(@intFromPtr("Sub")));
+    try std.testing.expectEqual(1, SetCurrentDirectoryW(@intFromPtr(std.unicode.utf8ToUtf16LeStringLiteral(".\\Deep\\"))));
+    const cases = [_]struct { [:0]const u8, []const u8, ?usize }{
+        .{ "a.txt", "\\Sub\\Deep\\a.txt", 10 },
+        .{ "..\\x/.\\y\\", "\\Sub\\x\\y\\", null },
+        .{ "..\\..", "", 0 },
+    };
+    for (cases) |case| {
+        var part: u32 = 1;
+        const len = GetFullPathNameA(@intFromPtr(case[0].ptr), buf.len, @intFromPtr(&buf), @intFromPtr(&part));
+        try std.testing.expect(std.mem.startsWith(u8, buf[0..len], root));
+        try std.testing.expectEqualStrings(case[1], buf[root.len..len]);
+        const at = case[2] orelse {
+            try std.testing.expectEqual(0, part);
+            continue;
+        };
+        if (at > 0) try std.testing.expectEqual(@as(u32, @truncate(@intFromPtr(&buf) + root.len + at)), part);
+    }
+    try std.testing.expectEqual(3, GetFullPathNameA(@intFromPtr("c:\\a\\..\\.."), buf.len, @intFromPtr(&buf), 0));
+    try std.testing.expectEqualStrings("c:\\", buf[0..3]);
+    try std.testing.expectEqual(11, GetFullPathNameA(@intFromPtr("\\\\host\\a\\.."), buf.len, @intFromPtr(&buf), 0));
+
+    // A long relative path, and a buffer that is one byte short of it.
+    const long = @as([1120]u8, @bitCast(@as([160][7]u8, @splat("folder/".*)))) ++ "file.txt";
+    @memcpy(buf[0 .. long.len + 1], long ++ "\x00");
+    const full_len = GetCurrentDirectoryA(0, 0) - 1 + 1 + long.len;
+    try std.testing.expectEqual(full_len + 1, GetFullPathNameA(@intFromPtr(&buf), @intCast(full_len), @intFromPtr(&buf), 0));
+    try std.testing.expectEqual(full_len, GetFullPathNameA(@intFromPtr(&buf), @intCast(full_len + 1), @intFromPtr(&buf), 0));
+    try std.testing.expect(std.mem.endsWith(u8, buf[0..full_len], "\\Sub\\Deep\\" ++ @as([1120]u8, @bitCast(@as([160][7]u8, @splat("folder\\".*)))) ++ "file.txt"));
+
+    // GetLongPathNameW asks for the room it needs and for a file that exists.
+    const lit = std.unicode.utf8ToUtf16LeStringLiteral;
+    var wide: [16]u16 = undefined;
+    try std.testing.expectEqual(8, GetLongPathNameW(@intFromPtr(lit("..\\file")), @intFromPtr(&wide), 7));
+    try std.testing.expectEqual(7, GetLongPathNameW(@intFromPtr(lit("..\\file")), @intFromPtr(&wide), 8));
+    try std.testing.expectEqual(0, GetLongPathNameW(@intFromPtr(lit("..\\nofile")), @intFromPtr(&wide), wide.len));
+    var short: [8]u8 = undefined;
+    try std.testing.expectEqual(7, GetShortPathNameA(@intFromPtr("..\\file"), @intFromPtr(&short), 8));
+    try std.testing.expectEqualStrings("..\\file", short[0..7]);
+    // A directory is removed under any spelling, but not with something in it.
+    try std.testing.expectEqual(0, RemoveDirectoryA(@intFromPtr("..\\..\\sub")));
+    try std.testing.expectEqual(ERROR_DIR_NOT_EMPTY, kernel32_error.GetLastError());
+    try std.testing.expectEqual(1, RemoveDirectoryA(@intFromPtr("..\\dEEp")));
 }

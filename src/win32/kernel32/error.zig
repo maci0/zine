@@ -24,7 +24,7 @@ pub const CONTEXT = teb_layout.CONTEXT;
 /// Read a u32 the guest can see: on WASM the address is a guest VA (read via
 /// guest memory); on native, guest == host (direct pointer read).
 pub fn readGuestU32(va: u32) u32 {
-    if (comptime platform.is_wasm) {
+    if (comptime platform.uses_guest_memory) {
         if (x86_memory.guest_memory) |gmem| return gmem.read32(va);
         return 0;
     }
@@ -32,7 +32,7 @@ pub fn readGuestU32(va: u32) u32 {
 }
 
 pub fn writeGuestU32(va: u32, value: u32) void {
-    if (comptime platform.is_wasm) {
+    if (comptime platform.uses_guest_memory) {
         if (x86_memory.guest_memory) |gmem| gmem.write32(va, value);
         return;
     }
@@ -46,8 +46,6 @@ fn exceptionList() u32 {
     return if (teb != 0) readGuestU32(@truncate(teb)) else 0xFFFFFFFF;
 }
 
-/// Raises an exception in the calling thread.
-/// Implementation status: Partially implemented
 /// When true, suppress ACCESS_VIOLATION exceptions during form initialization.
 /// This prevents Delphi's exception dialog loop from aborting CreateForm.
 /// Atomic: written by the window-creating guest thread, cleared by the
@@ -93,6 +91,9 @@ fn traceThrow(args: u32) void {
     }
 }
 
+/// Raises an exception in the calling thread.
+/// Implementation status: Partially implemented (what no handler takes is
+/// fatal only for a hardware exception that is no access violation)
 pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArguments: u32, lpArguments: usize) callconv(w32cc.WINAPI) void {
     // During Delphi form creation, suppress access violations caused by
     // uninitialized object pointers. This allows CreateForm to complete
@@ -178,7 +179,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
             }
             // On WASM, a host-side _except_handler3 that accepted sets the
             // redirect for the suspended interpreter — stop the walk.
-            if (comptime platform.is_wasm) {
+            if (comptime platform.uses_guest_memory) {
                 if (seh_state.wasm_seh_redirect != null) {
                     if (trace.enable_tracing) trace.print("  WASM SEH redirect set — stopping walk\n", .{});
                     return;
@@ -196,7 +197,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
                     if (trace.enable_tracing) trace.print("  ExceptionContinueExecution: EIP unchanged ({x}), treating as ContinueSearch\n", .{ctx.Eip});
                 } else {
                     if (trace.enable_tracing) trace.print("  ExceptionContinueExecution: resuming at EIP={x}\n", .{ctx.Eip});
-                    if (comptime platform.is_native) {
+                    if (comptime !platform.uses_guest_memory) {
                         resumeAt(ctx);
                     }
                     return;
@@ -298,7 +299,7 @@ pub fn RtlUnwind(targetFrame: u32, targetIp: u32, pExceptionRecord: usize, retur
 /// itself on the guest's stack, or for the WASM interpreter, which gives stubs
 /// a stack of their own, space below the guest's.
 pub fn guestLocal(comptime T: type, local: *T) *T {
-    if (comptime !platform.is_wasm) return local;
+    if (comptime !platform.uses_guest_memory) return local;
     seh_state.seh_current_guest_esp = (seh_state.seh_current_guest_esp -% @sizeOf(T)) & ~@as(u32, 15);
     return @ptrFromInt(trace.addr(seh_state.seh_current_guest_esp));
 }
@@ -348,7 +349,7 @@ noinline fn callHandler(handler: u32, record: u32, frame: u32, context: u32) ?u3
         }
         return @import("../../x86/compat_thunks.zig").callCompat32_4(handler, record, frame, context, 0);
     }
-    if (comptime platform.is_wasm) return interpret(handler, seh_state.seh_current_guest_ebp, 0, &.{ record, frame, context, 0 });
+    if (comptime platform.uses_guest_memory) return interpret(handler, seh_state.seh_current_guest_ebp, 0, &.{ record, frame, context, 0 });
     return 1; // ExceptionContinueSearch
 }
 
@@ -385,7 +386,7 @@ pub noinline fn callGuestCode(target: u32, ebp: u32, this: u32, args: []const u3
         @memcpy(frame[3..][0..args.len], args);
         return compat_thunks.callCompat32Args(compat_thunks.register_call_stub, frame[0 .. 3 + args.len]);
     }
-    if (comptime platform.is_wasm) return interpret(target, ebp, this, args);
+    if (comptime platform.uses_guest_memory) return interpret(target, ebp, this, args);
     return 0;
 }
 
@@ -450,7 +451,7 @@ fn resumeAt(ctx: *const CONTEXT) noreturn {
 /// Continues the guest at `eip` with the stack of a frame that took an
 /// exception. On WASM the stub's caller is redirected once the stub returns.
 pub fn jumpToGuest(eip: u32, esp: u32, ebp: u32) void {
-    if (comptime platform.is_wasm) {
+    if (comptime platform.uses_guest_memory) {
         seh_state.wasm_seh_redirect = .{ .eip = eip, .esp = esp, .ebp = ebp };
         return;
     }
@@ -512,6 +513,20 @@ pub fn SetLastError(dwErrCode: u32) callconv(w32cc.WINAPI) void {
     lastErrorSlot().* = dwErrCode;
 }
 
+/// Fails a call: sets the last error and returns 0, which fits FALSE, a null
+/// handle and a length alike.
+pub fn fail(code: u32) u0 {
+    SetLastError(code);
+    return 0;
+}
+
+/// Fails a call whose failure value is all ones, such as INVALID_HANDLE_VALUE
+/// and INVALID_FILE_SIZE.
+pub fn failOnes(code: u32) u32 {
+    SetLastError(code);
+    return 0xFFFFFFFF;
+}
+
 /// Retrieves the calling thread's last-error code value.
 /// Implementation status: Partially implemented
 pub fn GetLastError() callconv(w32cc.WINAPI) u32 {
@@ -520,32 +535,29 @@ pub fn GetLastError() callconv(w32cc.WINAPI) u32 {
     return lastErrorSlot().*;
 }
 
-/// Top-level exception filter.
-pub var unhandled_exception_filter: usize = 0;
+var unhandled_exception_filter: usize = 0;
 
 /// Enables an application to supersede the top-level exception handler of each thread and process.
-/// Implementation status: Partially implemented
+/// Implementation status: Partially implemented (stores the filter, never calls it)
 pub fn SetUnhandledExceptionFilter(lpTopLevelExceptionFilter: usize) callconv(w32cc.WINAPI) usize {
     const prev = unhandled_exception_filter;
     unhandled_exception_filter = lpTopLevelExceptionFilter;
     return prev;
 }
 
-/// Controls whether the system will handle the specified types of serious errors or whether the process will handle them.
-/// Implementation status: Stub
-pub fn stub_SetErrorMode(uMode: u32) callconv(w32cc.WINAPI) u32 {
-    _ = uMode;
-    return 0; // Return old mode
+var error_mode: std.atomic.Value(u32) = .init(0);
+
+/// Sets the error mode of the process and returns the previous one.
+/// Implementation status: Partially implemented (there are no system error boxes)
+pub fn SetErrorMode(uMode: u32) callconv(w32cc.WINAPI) u32 {
+    return error_mode.swap(uMode, .monotonic);
 }
 
-/// Displays a message box and terminates the application.
-/// Implementation status: Partially implemented
+/// Displays a message and terminates the application.
+/// Implementation status: Partially implemented (logs the message)
 pub fn FatalAppExitA(uAction: u32, lpMessageText: usize) callconv(w32cc.WINAPI) void {
     _ = uAction;
-    if (lpMessageText != 0) {
-        const msg = trace.c_span(lpMessageText);
-        trace.print("KERNEL32: FatalAppExitA: {s}\n", .{msg});
-    }
+    log.fatal("FatalAppExit: {s}", .{trace.c_span(lpMessageText)});
     platform.exitProcess(1);
 }
 
@@ -577,7 +589,7 @@ pub const TestGuest = struct {
     pub const base = 0x20000000;
     const size = 0x10000;
     pub const stack = base + size - 256;
-    pub const runs = platform.is_x86 or platform.is_wasm;
+    pub const runs = platform.is_x86 or platform.uses_guest_memory;
 
     memory: x86_memory.GuestMemory,
     saved_memory: ?*x86_memory.GuestMemory,
@@ -587,7 +599,7 @@ pub const TestGuest = struct {
     pub fn start(self: *TestGuest) !void {
         self.saved_memory = x86_memory.guest_memory;
         self.saved_teb = teb_layout.tebBaseAddr();
-        if (comptime platform.is_wasm) {
+        if (comptime platform.uses_guest_memory) {
             self.bytes = try std.testing.allocator.alignedAlloc(u8, .fromByteUnits(4096), size);
             @memset(self.bytes, 0);
             self.memory = .{ .base = self.bytes, .base_addr = base };
@@ -601,7 +613,7 @@ pub const TestGuest = struct {
     pub fn stop(self: *TestGuest) void {
         teb_layout.setTebBaseAddr(self.saved_teb);
         x86_memory.guest_memory = self.saved_memory;
-        if (comptime platform.is_wasm) std.testing.allocator.free(self.bytes) else platform.munmap(self.bytes);
+        if (comptime platform.uses_guest_memory) std.testing.allocator.free(self.bytes) else platform.munmap(self.bytes);
     }
 
     pub fn put(self: *TestGuest, offset: u32, comptime T: type, items: []const T) void {
@@ -652,4 +664,11 @@ test "RaiseException returns when a handler continues the execution" {
     // What a debugger is told a thread's name with. Unhandled it is fatal.
     RaiseException(0x406D1388, 0, 0, 0);
     try std.testing.expectEqual(0, seh_state.raise_exception_depth);
+}
+
+test "SetErrorMode returns the previous mode" {
+    const saved = SetErrorMode(1);
+    defer _ = SetErrorMode(saved);
+    try std.testing.expectEqual(1, SetErrorMode(0x8000));
+    try std.testing.expectEqual(0x8000, SetErrorMode(0));
 }

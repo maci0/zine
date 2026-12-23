@@ -2,19 +2,57 @@ const std = @import("std");
 const trace = @import("../../trace.zig");
 const unicase = @import("../../unicase.zig");
 const text_utils = @import("../../text_utils.zig");
+const ansi = @import("../../ansi.zig");
+const shared = @import("../shared.zig");
+const kernel32_error = @import("error.zig");
+const fail = kernel32_error.fail;
+const kernel32_path = @import("path.zig");
+const kernel32_time = @import("time.zig");
+const w32 = @import("../constants.zig");
+const w32cc = @import("../../calling_convention.zig");
+
+const ERROR_INVALID_PARAMETER = 87;
+const ERROR_INSUFFICIENT_BUFFER = 122;
+const ERROR_INVALID_FLAGS = 1004;
+const ERROR_NO_UNICODE_TRANSLATION = 1113;
 
 /// The locale Zine emulates. Every locale-answering stub reports it, so it is
 /// named once here rather than spelled as 1033, 0x0409 and "0409" at each use.
 const default_lcid: u32 = 0x0409;
 
+/// The string at guest address `ptr`: `count` units, or those up to its NUL
+/// and `nul` more when `count` is negative.
+fn guestText(comptime Unit: type, ptr: usize, count: i32, nul: usize) []const Unit {
+    if (count >= 0) return @as([*]const Unit, @ptrFromInt(trace.addr(ptr)))[0..@intCast(count)];
+    if (ptr < 0x10000) return @as(*const [1]Unit, &.{0})[0..nul]; // As trace.c_span: no string.
+    const text = if (Unit == u8) trace.c_span(ptr) else trace.c_span_w(ptr);
+    return text.ptr[0 .. text.len + nul];
+}
+
+/// `CP_ACP`, `CP_OEMCP`, `CP_THREAD_ACP` and `CP_UTF8`.
+const CP_ACP = 0;
+const CP_OEMCP = 1;
+const CP_THREAD_ACP = 3;
+const CP_UTF8 = 65001;
+
+/// Whether `CodePage` is UTF-8 or names the ANSI code page; null for one this
+/// file cannot convert.
+fn isUtf8Page(CodePage: u32) ?bool {
+    return switch (CodePage) {
+        CP_ACP, CP_OEMCP, CP_THREAD_ACP, ansi.code_page => false,
+        CP_UTF8 => true,
+        else => null,
+    };
+}
+
 /// Retrieves information about any valid installed or available code page.
-/// Implementation status: Partially implemented
+/// Implementation status: Fully implemented
 pub fn GetCPInfo(CodePage: u32, lpCPInfo: *anyopaque) callconv(w32cc.WINAPI) i32 {
-    _ = CodePage;
+    const utf8 = isUtf8Page(CodePage) orelse return fail(ERROR_INVALID_PARAMETER);
     const cpinfo = @as([*]u8, @ptrCast(lpCPInfo));
-    @memset(cpinfo[0..18], 0);
-    const max_char_size = @as(*align(1) u32, @ptrCast(cpinfo));
-    max_char_size.* = 1;
+    @memset(cpinfo[0..18], 0); // No lead byte ranges.
+    cpinfo[0] = if (utf8) 4 else 1; // MaxCharSize
+    cpinfo[4] = ansi.default_char; // DefaultChar
     return 1;
 }
 
@@ -25,10 +63,9 @@ pub fn GetACP() callconv(w32cc.WINAPI) u32 {
 }
 
 /// Determines whether a specified code page is valid.
-/// Implementation status: Partially implemented
+/// Implementation status: Fully implemented
 pub fn IsValidCodePage(CodePage: u32) callconv(w32cc.WINAPI) i32 {
-    _ = CodePage;
-    return 1;
+    return @intFromBool(CodePage > CP_THREAD_ACP and isUtf8Page(CodePage) != null);
 }
 
 /// Determines whether a specified character is a lead byte for the specified code page.
@@ -47,14 +84,6 @@ pub fn IsDBCSLeadByte(testChar: u8) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
 
-/// --- Conversion functions ---
-/// CP1252 (0 and GetACP()): a single byte maps to one code point, so a
-/// surrogate pair encodes to `ansi.default_char` ('?'). CP_UTF8 (65001):
-/// strict UTF-8 both ways; invalid sequences decode to U+FFFD per byte
-/// (MB_TO_WIDECHAR semantics without MB_ERR_INVALID_CHARS checking).
-/// Implementation status: Fully implemented
-const CP_UTF8: u32 = 65001;
-
 fn decodeWideAt(wide: []const u16, i: usize) struct { cp: u21, next: usize } {
     const unit = wide[i];
     if (unit >= 0xD800 and unit < 0xDC00 and i + 1 < wide.len and wide[i + 1] >= 0xDC00 and wide[i + 1] < 0xE000) {
@@ -62,18 +91,6 @@ fn decodeWideAt(wide: []const u16, i: usize) struct { cp: u21, next: usize } {
     }
     if (unit >= 0xD800 and unit < 0xE000) return .{ .cp = 0xFFFD, .next = i + 1 };
     return .{ .cp = unit, .next = i + 1 };
-}
-
-/// Decode one UTF-8 step at `i`: a well-formed sequence of length `seq_len`
-/// wholly inside `len` decodes; anything else is U+FFFD advancing one byte.
-fn decodeUtf8At(mb_str: [*]const u8, len: usize, i: usize) struct { cp: u21, adv: usize } {
-    const seq_len = std.unicode.utf8ByteSequenceLength(mb_str[i]) catch 0;
-    if (seq_len > 0 and i + seq_len <= len) {
-        if (std.unicode.utf8Decode(mb_str[i .. i + seq_len])) |cp| {
-            return .{ .cp = cp, .adv = seq_len };
-        } else |_| {}
-    }
-    return .{ .cp = 0xFFFD, .adv = 1 };
 }
 
 /// Encodes `cp` at `out`; returns the units written.
@@ -92,244 +109,138 @@ fn putWide(out: [*]u16, cp: u21) usize {
 /// fits at `out_ptr`.
 fn sizeOnlyResult(required: usize, out_ptr: usize, capacity: i32) ?i32 {
     if (capacity == 0 or out_ptr < 0x10000) return @intCast(required);
-    if (capacity < 0 or @as(usize, @intCast(capacity)) < required) {
-        kernel32_error.SetLastError(122);
-        return 0;
-    }
-    return null;
+    return if (capacity < 0 or @as(usize, @intCast(capacity)) < required) fail(ERROR_INSUFFICIENT_BUFFER) else null;
 }
 
-pub fn MultiByteToWideChar(CodePage: u32, dwFlags: u32, lpMultiByteStr_ptr: usize, cbMultiByte: i32, lpWideCharStr_ptr: usize, cchWideChar: i32) callconv(w32cc.WINAPI) i32 {
-    _ = dwFlags;
-    const is_utf8 = CodePage == CP_UTF8;
-    if (CodePage != 0 and CodePage != ansi.code_page and !is_utf8) {
-        kernel32_error.SetLastError(1);
-        return 0;
+/// Decodes `text` to `out`, or only counts the units when that is null. A byte
+/// that starts no well-formed sequence is U+FFFD.
+fn decodeUtf8(text: []const u8, out: ?[*]u16) usize {
+    var units: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) {
+        var cp: u21 = 0xFFFD;
+        const len = std.unicode.utf8ByteSequenceLength(text[i]) catch 0;
+        const valid = if (len > 0 and i + len <= text.len) std.unicode.utf8Decode(text[i..][0..len]) else error.Utf8ExpectedContinuation;
+        i += if (valid) |decoded| blk: {
+            cp = decoded;
+            break :blk len;
+        } else |_| 1;
+        if (out) |o| _ = putWide(o + units, cp);
+        units += if (cp >= 0x10000) 2 else 1;
     }
+    return units;
+}
 
-    if (lpMultiByteStr_ptr == 0) return 0;
-    const mb_str = @as([*]const u8, @ptrFromInt(trace.addr(lpMultiByteStr_ptr)));
+/// CP1252 maps every byte to one code point.
+/// Implementation status: Fully implemented
+pub fn MultiByteToWideChar(CodePage: u32, dwFlags: u32, lpMultiByteStr_ptr: usize, cbMultiByte: i32, lpWideCharStr_ptr: usize, cchWideChar: i32) callconv(w32cc.WINAPI) i32 {
+    const utf8 = isUtf8Page(CodePage) orelse return fail(ERROR_INVALID_PARAMETER);
+    if (lpMultiByteStr_ptr == 0 or cbMultiByte == 0) return fail(ERROR_INVALID_PARAMETER);
+    const text = guestText(u8, lpMultiByteStr_ptr, cbMultiByte, 1);
 
-    const len: usize = if (cbMultiByte == -1)
-        trace.c_span(lpMultiByteStr_ptr).len + 1
-    else
-        @intCast(cbMultiByte);
-
-    if (trace.enable_tracing and len > 0 and len < 1024) {
+    if (trace.enable_tracing and text.len < 1024) {
         trace.print("MB2WC: ptr=0x{x} ", .{lpMultiByteStr_ptr});
-        for (0..@min(len, 16)) |i| trace.print("{x:0>2} ", .{mb_str[i]});
+        for (text[0..@min(text.len, 16)]) |b| trace.print("{x:0>2} ", .{b});
         trace.print(" (cbMultiByte={d}, cchWideChar={d})\n", .{ cbMultiByte, cchWideChar });
     }
 
-    if (!is_utf8) {
-        if (sizeOnlyResult(len, lpWideCharStr_ptr, cchWideChar)) |result| return result;
-        const wc_str = @as([*]u16, @ptrFromInt(trace.addr(lpWideCharStr_ptr)));
-        for (0..len) |i| wc_str[i] = @intCast(ansi.byteToCodepoint(mb_str[i]));
-        return @intCast(len);
+    const MB_ERR_INVALID_CHARS = 8;
+    if (utf8 and dwFlags & MB_ERR_INVALID_CHARS != 0 and !std.unicode.utf8ValidateSlice(text)) return fail(ERROR_NO_UNICODE_TRANSLATION);
+    const required = if (utf8) decodeUtf8(text, null) else text.len;
+    if (sizeOnlyResult(required, lpWideCharStr_ptr, cchWideChar)) |result| return result;
+    const out = @as([*]u16, @ptrFromInt(trace.addr(lpWideCharStr_ptr)));
+    if (utf8) {
+        _ = decodeUtf8(text, out);
+    } else for (out[0..text.len], text) |*unit, b| {
+        unit.* = @intCast(ansi.byteToCodepoint(b));
     }
+    return @intCast(required);
+}
 
-    // UTF-8: decode whole code points; invalid byte -> U+FFFD, advance 1.
-    // Required wide count counts UTF-16 units (astral = 2).
+/// Maps a UTF-16 (wide character) string to a character string. A buffer too
+/// small for the whole string fails with ERROR_INSUFFICIENT_BUFFER, instead of
+/// reporting a truncated success the caller reads as the full string.
+/// Implementation status: Fully implemented
+pub fn WideCharToMultiByte(CodePage: u32, dwFlags: u32, lpWideCharStr_ptr: usize, cchWideChar: i32, lpMultiByteStr_ptr: usize, cbMultiByte: i32, lpDefaultChar: ?*const u8, lpUsedDefaultChar: ?*align(1) i32) callconv(w32cc.WINAPI) i32 {
+    _ = dwFlags;
+    const utf8 = isUtf8Page(CodePage) orelse return fail(ERROR_INVALID_PARAMETER);
+    if (lpWideCharStr_ptr == 0 or cchWideChar == 0) return fail(ERROR_INVALID_PARAMETER);
+    const text = guestText(u16, lpWideCharStr_ptr, cchWideChar, 1);
+
+    // A CP1252 character is one byte, a surrogate pair included.
     var required: usize = 0;
     var i: usize = 0;
-    while (i < len) {
-        const step = decodeUtf8At(mb_str, len, i);
-        required += if (step.cp >= 0x10000) @as(usize, 2) else 1;
-        i += step.adv;
+    while (i < text.len) {
+        const char = decodeWideAt(text, i);
+        required += if (utf8) std.unicode.utf8CodepointSequenceLength(char.cp) catch unreachable else 1;
+        i = char.next;
     }
-    if (sizeOnlyResult(required, lpWideCharStr_ptr, cchWideChar)) |result| return result;
-    const wc_str = @as([*]u16, @ptrFromInt(trace.addr(lpWideCharStr_ptr)));
-    var pos: usize = 0;
-    i = 0;
-    while (i < len) {
-        const step = decodeUtf8At(mb_str, len, i);
-        pos += putWide(wc_str + pos, step.cp);
-        i += step.adv;
-    }
-    return @intCast(pos);
-}
-
-/// Maps a UTF-16 (wide character) string to a character string.
-/// Implementation status: Partially implemented. lpDefaultChar is ignored
-/// (unmappable code points always become ansi.default_char) and the output
-/// is never NUL-terminated. A buffer too small for the whole string fails
-/// with ERROR_INSUFFICIENT_BUFFER, as Win32 does, instead of reporting a
-/// truncated success the caller reads as the full string.
-pub fn WideCharToMultiByte(CodePage: u32, dwFlags: u32, lpWideCharStr_ptr: usize, cchWideChar: i32, lpMultiByteStr_ptr: usize, cbMultiByte: i32, lpDefaultChar: ?*const u8, lpUsedDefaultChar: ?*i32) callconv(w32cc.WINAPI) i32 {
-    _ = dwFlags;
-    _ = lpDefaultChar;
-    const is_utf8 = CodePage == CP_UTF8;
-    if (CodePage != 0 and CodePage != ansi.code_page and !is_utf8) {
-        kernel32_error.SetLastError(1);
-        return 0;
-    }
-
-    if (lpWideCharStr_ptr == 0) return 0;
-    const wc_str = @as([*]const u16, @ptrFromInt(trace.addr(lpWideCharStr_ptr)));
-
-    const len: usize = if (cchWideChar < 0)
-        trace.c_span_w(lpWideCharStr_ptr).len + 1
-    else
-        @intCast(cchWideChar);
-
-    if (is_utf8) {
-        var required: usize = 0;
-        var i: usize = 0;
-        while (i < len) {
-            const d = decodeWideAt(wc_str[0..len], i);
-            required += std.unicode.utf8CodepointSequenceLength(d.cp) catch 3;
-            i = d.next;
-        }
-        if (lpUsedDefaultChar) |used| used.* = 0;
-        if (required == 0) return 0; // Even for a negative capacity.
-        if (sizeOnlyResult(required, lpMultiByteStr_ptr, cbMultiByte)) |result| return result;
-        const mb_str = @as([*]u8, @ptrFromInt(trace.addr(lpMultiByteStr_ptr)));
-        var pos: usize = 0;
-        i = 0;
-        while (i < len) {
-            const d = decodeWideAt(wc_str[0..len], i);
-            var enc: [4]u8 = undefined;
-            const enc_len = std.unicode.utf8Encode(d.cp, &enc) catch 3;
-            @memcpy(mb_str[pos..][0..enc_len], enc[0..enc_len]);
-            pos += enc_len;
-            i = d.next;
-        }
-        return @intCast(pos);
-    }
-
-    // CP1252: one byte per code point, so a surrogate pair is one byte
-    // (the default character), not one per code unit. The size query
-    // counts code points, and a short buffer fails rather than freeing
-    // the caller from noticing the string was cut.
-    var required: usize = 0;
-    {
-        var i: usize = 0;
-        while (i < len) {
-            required += 1;
-            i = decodeWideAt(wc_str[0..len], i).next;
-        }
-    }
+    if (utf8) if (lpUsedDefaultChar) |used| {
+        used.* = 0;
+    };
     if (sizeOnlyResult(required, lpMultiByteStr_ptr, cbMultiByte)) |result| return result;
 
-    const mb_str = @as([*]u8, @ptrFromInt(trace.addr(lpMultiByteStr_ptr)));
-    const result = ansi.wideToAnsiReport(wc_str[0..len], mb_str[0..required]);
-    if (lpUsedDefaultChar) |used| used.* = @intFromBool(result.used_default);
-    return @intCast(result.bytes.len);
+    const out = @as([*]u8, @ptrFromInt(trace.addr(lpMultiByteStr_ptr)))[0..required];
+    if (utf8) {
+        _ = text_utils.wideToUtf8(text, out);
+        return @intCast(required);
+    }
+    const used_default = ansi.wideToAnsiReport(text, out).used_default;
+    if (lpUsedDefaultChar) |used| used.* = @intFromBool(used_default);
+    if (used_default) if (lpDefaultChar) |default| {
+        i = 0;
+        for (out) |*b| {
+            const char = decodeWideAt(text, i);
+            if (ansi.codepointToByte(char.cp) == null) b.* = default.*;
+            i = char.next;
+        }
+    };
+    return @intCast(required);
 }
-
-const ansi = @import("../../ansi.zig");
-const kernel32_error = @import("error.zig");
-
-const kernel32_mem = @import("mem.zig");
-const w32cc = @import("../../calling_convention.zig");
 
 const FORMAT_MESSAGE_ALLOCATE_BUFFER = 0x0100;
 const FORMAT_MESSAGE_FROM_STRING = 0x0400;
 
 /// Formats a message string.
-/// Implementation status: Partially implemented
+/// Implementation status: Partially implemented (inserts stay as they are, and
+/// there is no system message table)
 pub fn FormatMessageA(dwFlags: u32, lpSource: ?*anyopaque, dwMessageId: u32, dwLanguageId: u32, lpBuffer: [*]u8, nSize: u32, Arguments: ?*anyopaque) callconv(w32cc.WINAPI) u32 {
     _ = dwLanguageId;
-
-    if (trace.enable_tracing) {
-        trace.print("KERNEL32: FormatMessageA(id={d}, flags={x})\n", .{ dwMessageId, dwFlags });
-        if (Arguments != null) {
-            // Guest varargs are DWORD_PTR-sized for a 32-bit guest: 4-byte
-            // slots whatever the host word size. Reading them as `usize`
-            // on a 64-bit host walked off-stride from the second argument.
-            const args = @as([*]align(1) const u32, @ptrCast(Arguments.?));
-            const arg1 = args[0];
-            if (arg1 != 0 and arg1 > 0x10000) {
-                const wc_str = trace.c_span(arg1);
-                trace.print("  Arg1 (ws): {s}\n", .{wc_str[0..@min(wc_str.len, 1023)]});
-            }
-        }
-    }
-
-    var msg: []const u8 = "Error message not available.\n";
-
-    if ((dwFlags & FORMAT_MESSAGE_FROM_STRING) != 0 and lpSource != null) {
-        msg = trace.c_span(@intFromPtr(@as([*:0]const u8, @ptrCast(lpSource.?))));
-    } else if (dwMessageId == 2101) {
-        msg = "invalid directive in preprocessed RC file\n";
-    }
-
-    if ((dwFlags & FORMAT_MESSAGE_ALLOCATE_BUFFER) != 0) {
-        // The buffer must hold the message the caller supplied: with
-        // FROM_STRING its length is theirs, so the allocation follows msg.len
-        // instead of a fixed size that a long string would overrun.
-        const ptr = kernel32_mem.raw_alloc(msg.len + 1);
-        if (ptr) |p| {
-            const out_buf = @as([*]u8, @ptrCast(p));
-            @memcpy(out_buf[0..msg.len], msg);
-            out_buf[msg.len] = 0;
-
-            // lpBuffer is a typed pointer (auto-translated to host). The slot
-            // must receive the GUEST VA of the message so the x86 code can
-            // read it back through the interpreter.
-            const shared = @import("../shared.zig");
-            // It is 4 bytes wide whatever the host's pointers are.
-            @as(*align(1) u32, @ptrCast(lpBuffer)).* = @intCast(shared.hostToGuest(@intFromPtr(p)));
-            if (trace.enable_tracing) trace.print("  -> returning {d}\n", .{msg.len});
-            return @intCast(msg.len);
-        }
-        if (trace.enable_tracing) trace.print("  -> returning 0 (alloc failed)\n", .{});
-        return 0;
-    } else {
-        if (nSize > 0) {
-            const copy_len = @min(nSize - 1, msg.len);
-            @memcpy(lpBuffer[0..copy_len], msg[0..copy_len]);
-            lpBuffer[copy_len] = 0;
-            if (trace.enable_tracing) trace.print("  -> returning {d}\n", .{copy_len});
-            return @intCast(copy_len);
-        }
-    }
-    if (trace.enable_tracing) trace.print("  -> returning 0 (nSize 0)\n", .{});
-    return 0;
+    _ = Arguments;
+    return formatMessage(u8, dwFlags, lpSource, dwMessageId, lpBuffer, nSize);
 }
 
-/// Wide form of FormatMessageA: same flags and message selection, with the
-/// ANSI text widened to UTF-16. FROM_STRING reads a wide source string.
+/// Wide form of FormatMessageA.
 /// Implementation status: Partially implemented
 pub fn FormatMessageW(dwFlags: u32, lpSource: ?*anyopaque, dwMessageId: u32, _: u32, lpBuffer: [*]u16, nSize: u32, _: ?*anyopaque) callconv(w32cc.WINAPI) u32 {
-    var narrow_buf: [4096]u8 = undefined;
-    var msg: []const u8 = "Error message not available.\n";
-    if ((dwFlags & FORMAT_MESSAGE_FROM_STRING) != 0 and lpSource != null) {
-        const wide = trace.c_span_w(@intFromPtr(lpSource.?));
-        msg = ansi.narrowWide(wide, &narrow_buf);
-    } else if (dwMessageId == 2101) {
-        msg = "invalid directive in preprocessed RC file\n";
-    }
-    // `msg` is ANSI/CP1252 here (the W twin narrows its wide source through
-    // `ansi.narrowWide` above, and the built-in text is ASCII), so decode it
-    // through the code page before widening. Feeding the bytes to the UTF-8
-    // wideners turned every byte >= 0x80 into U+FFFD: a CP1252 "é" (0xE9)
-    // reached the wide guest as U+FFFD, and "€" (0x80) as well.
-    var utf8_buf: [8192]u8 = undefined;
-    const utf8_msg = ansi.toUtf8(msg, &utf8_buf);
-    const wide_len = text_utils.utf16Len(utf8_msg);
-    if ((dwFlags & FORMAT_MESSAGE_ALLOCATE_BUFFER) != 0) {
-        const ptr = kernel32_mem.raw_alloc((wide_len + 1) * 2) orelse return 0;
-        const out_w = @as([*]u16, @ptrCast(@alignCast(ptr)));
-        const n = text_utils.utf8ToWide(utf8_msg, out_w[0 .. wide_len + 1]);
-        out_w[n] = 0;
-        const shared = @import("../shared.zig");
-        @as(*align(1) u32, @ptrCast(lpBuffer)).* = @intCast(shared.hostToGuest(@intFromPtr(ptr)));
-        return @intCast(n);
-    }
-    if (nSize == 0) return 0;
-    const capacity: usize = @intCast(nSize);
-    const copy_units = @min(wide_len, capacity - 1);
-    var tmp: [4096]u16 = undefined;
-    const avail = @min(tmp.len, wide_len + 1);
-    const n = text_utils.utf8ToWide(utf8_msg, tmp[0..avail]);
-    var units = @min(copy_units, n);
-    // A cap landing between a surrogate pair must not emit the lone high
-    // half: back off one unit so the guest never sees half a character.
-    if (units > 0 and tmp[units - 1] >= 0xD800 and tmp[units - 1] < 0xDC00) units -= 1;
-    @memcpy(lpBuffer[0..units], tmp[0..units]);
-    lpBuffer[units] = 0;
-    return @intCast(units);
+    return formatMessage(u16, dwFlags, lpSource, dwMessageId, lpBuffer, nSize);
+}
+
+fn formatMessage(comptime Unit: type, dwFlags: u32, lpSource: ?*anyopaque, dwMessageId: u32, lpBuffer: [*]Unit, nSize: u32) u32 {
+    const msg: []const Unit = if (dwFlags & FORMAT_MESSAGE_FROM_STRING != 0 and lpSource != null)
+        guestText(Unit, shared.hostToGuest(@intFromPtr(lpSource.?)), -1, 0)
+    else if (dwMessageId == 2101)
+        asciiText(Unit, "invalid directive in preprocessed RC file\n")
+    else
+        asciiText(Unit, "Error message not available.\n");
+    if (trace.enable_tracing) trace.print("KERNEL32: FormatMessage(id={d}, flags={x}) -> {d}\n", .{ dwMessageId, dwFlags, msg.len });
+
+    var out = lpBuffer;
+    if (dwFlags & FORMAT_MESSAGE_ALLOCATE_BUFFER != 0) {
+        // `nSize` is the least to allocate.
+        const buf = shared.raw_alloc(@max(msg.len + 1, nSize) * @sizeOf(Unit)) orelse return fail(8); // ERROR_NOT_ENOUGH_MEMORY
+        // lpBuffer is the guest's pointer variable: 4 bytes wide whatever the
+        // host's are, and for a guest address.
+        @as(*align(1) u32, @ptrCast(lpBuffer)).* = @intCast(shared.hostToGuest(@intFromPtr(buf)));
+        out = @ptrCast(@alignCast(buf));
+    } else if (nSize <= msg.len) return fail(ERROR_INSUFFICIENT_BUFFER);
+    @memcpy(out[0..msg.len], msg);
+    out[msg.len] = 0;
+    return @intCast(msg.len);
+}
+
+fn asciiText(comptime Unit: type, comptime text: []const u8) [:0]const Unit {
+    return if (Unit == u8) text ++ "" else std.unicode.utf8ToUtf16LeStringLiteral(text);
 }
 
 // --- String type/comparison functions ---
@@ -375,16 +286,18 @@ fn isDecimalDigit(cp: u21) bool {
     };
 }
 
-/// CT_CTYPE2 bidi classes (winnls.h C2_*). White space folds onto ES.
+/// CT_CTYPE2 bidi classes (winnls.h C2_*); 0 is C2_NOTAPPLICABLE.
 const C2_LEFTTORIGHT: u16 = 0x0001;
 const C2_RIGHTTOLEFT: u16 = 0x0002;
 const C2_EUROPENUMBER: u16 = 0x0003;
 const C2_EUROPESEPARATOR: u16 = 0x0004;
-const C2_EUROPESEPARATOR_TERMINATOR: u16 = 0x0005;
+const C2_EUROPETERMINATOR: u16 = 0x0005;
 const C2_ARABICNUMBER: u16 = 0x0006;
-const C2_COMMONNUMBERSEPARATOR: u16 = 0x0007;
-const C2_NONSPACINGMARK: u16 = 0x0008;
-const C2_POPDIRFORMAT: u16 = 0x0009;
+const C2_COMMONSEPARATOR: u16 = 0x0007;
+const C2_BLOCKSEPARATOR: u16 = 0x0008;
+const C2_SEGMENTSEPARATOR: u16 = 0x0009;
+const C2_WHITESPACE: u16 = 0x000A;
+const C2_OTHERNEUTRAL: u16 = 0x000B;
 
 fn getCharBidiClass(ch: u16) u16 {
     if (ch >= 0xD800 and ch < 0xE000) return 0;
@@ -392,34 +305,42 @@ fn getCharBidiClass(ch: u16) u16 {
         if ((ch >= 0x0590 and ch <= 0x05FF) or (ch >= 0x0600 and ch <= 0x06FF) or (ch >= 0x0750 and ch <= 0x077F) or (ch >= 0x08A0 and ch <= 0x08FF) or (ch >= 0xFB1D and ch <= 0xFDFF) or (ch >= 0xFE70 and ch <= 0xFEFF)) return C2_RIGHTTOLEFT;
         return C2_LEFTTORIGHT;
     }
-    if (ch >= '0' and ch <= '9') return C2_EUROPENUMBER;
     if (ch >= 0x0660 and ch <= 0x0669) return C2_ARABICNUMBER;
     if (isDecimalDigit(ch)) return C2_EUROPENUMBER;
-    if (isUnicodeSpace(ch)) return C2_EUROPESEPARATOR;
     return switch (ch) {
+        '\n', '\r', 0x1C...0x1E, 0x85, 0x2029 => C2_BLOCKSEPARATOR,
+        '\t', 0x0B, 0x1F => C2_SEGMENTSEPARATOR,
+        0x00...0x08, 0x0E...0x1B, 0x7F...0x84, 0x86...0x9F => 0,
         '+', '-' => C2_EUROPESEPARATOR,
-        '.', ',' => C2_COMMONNUMBERSEPARATOR,
-        '#', '$', '%', '@', 0x00A2...0x00A5, 0x20A0...0x20BF => C2_EUROPESEPARATOR_TERMINATOR,
-        0x0300...0x036F, 0x0483...0x0489, 0x0591...0x05BD, 0x05BF, 0x05C1...0x05C2, 0x05C4...0x05C7, 0x0610...0x061A, 0x064B...0x065F, 0x0670, 0x06D6...0x06DC, 0x06DF...0x06E4, 0x06E7...0x06E8, 0x06EA...0x06ED => C2_NONSPACINGMARK,
-        0x202A...0x202E => C2_POPDIRFORMAT,
-        else => C2_LEFTTORIGHT,
+        '.', ',', ':', '/', 0x00A0 => C2_COMMONSEPARATOR,
+        '#', '$', '%', 0x00A2...0x00A5, 0x20A0...0x20BF => C2_EUROPETERMINATOR,
+        // Marks take the direction of their letter, formatting codes have none.
+        0x0300...0x036F, 0x0483...0x0489, 0x0591...0x05BD, 0x05BF, 0x05C1...0x05C2, 0x05C4...0x05C7, 0x0610...0x061A, 0x064B...0x065F, 0x0670, 0x06D6...0x06DC, 0x06DF...0x06E4, 0x06E7...0x06E8, 0x06EA...0x06ED => 0,
+        0x202A...0x202E => 0,
+        else => if (isUnicodeSpace(ch)) C2_WHITESPACE else C2_OTHERNEUTRAL,
     };
 }
 
-/// CT_CTYPE3 layers a category flag (winnls.h C3_*) over the CT_CTYPE1 bits.
-const C3_KATAKANA: u32 = 0x00010000;
-const C3_HIRAGANA: u32 = 0x00020000;
-const C3_HALFWIDTHKATAKANA: u32 = 0x00040000;
-const C3_FULLWIDTH: u32 = 0x00080000;
+/// CT_CTYPE3 text-processing flags (winnls.h C3_*).
+const C3_SYMBOL: u16 = 0x0008;
+const C3_KATAKANA: u16 = 0x0010;
+const C3_HIRAGANA: u16 = 0x0020;
+const C3_HALFWIDTH: u16 = 0x0040;
+const C3_FULLWIDTH: u16 = 0x0080;
+const C3_IDEOGRAPH: u16 = 0x0100;
+const C3_ALPHA: u16 = 0x8000;
 
-fn getCharType3(ch: u16) u32 {
-    const base: u32 = getCharTypeW(ch);
-    if (ch >= 0xD800 and ch < 0xE000) return base;
-    if (ch >= 0x30A1 and ch <= 0x30FA) return base | C3_KATAKANA;
-    if (ch >= 0x3041 and ch <= 0x3096) return base | C3_HIRAGANA;
-    if (ch >= 0xFF66 and ch <= 0xFF9D) return base | C3_HALFWIDTHKATAKANA;
-    if ((ch >= 0xFF01 and ch <= 0xFF60) or (ch >= 0xFFE0 and ch <= 0xFFE6)) return base | C3_FULLWIDTH;
-    return base;
+fn getCharType3(ch: u16) u16 {
+    const c1 = getCharTypeW(ch);
+    const base = (if (c1 & C1_ALPHA != 0) C3_ALPHA else 0) | (if (c1 & C1_PUNCT != 0) C3_SYMBOL else 0);
+    return base | switch (ch) {
+        0x30A1...0x30FA => C3_KATAKANA | C3_FULLWIDTH,
+        0x3041...0x3096 => C3_HIRAGANA | C3_FULLWIDTH,
+        0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF => C3_IDEOGRAPH | C3_FULLWIDTH,
+        0xFF66...0xFF9D => C3_KATAKANA | C3_HALFWIDTH,
+        0xFF01...0xFF60, 0xFFE0...0xFFE6 => C3_FULLWIDTH,
+        else => 0,
+    };
 }
 
 fn getCharTypeW(ch: u16) u16 {
@@ -483,154 +404,84 @@ test "GetStringTypeW classifies beyond the Latin-1 assumption" {
     try testing.expectEqual(@as(u16, C1_SPACE | C1_BLANK | C1_DEFINED), getCharTypeW(' '));
 }
 
-/// The WORD GetStringType reports for `ch`: CT_CTYPE1 = 1, CT_CTYPE2 = 2,
-/// CT_CTYPE3 = 4. Type 3's flags exceed a u16, so its value truncates to the
-/// low word exactly as the guest's WORD buffer does; the full classification
-/// is in `getCharType3`.
-fn charTypeWord(dwInfoType: u32, ch: u16) u16 {
-    return switch (dwInfoType) {
-        1 => getCharTypeW(ch),
-        2 => getCharBidiClass(ch),
-        4 => @truncate(getCharType3(ch)),
-        else => 0,
-    };
-}
-
 /// Retrieves character-type information for the characters in the specified Unicode source string.
 /// Implementation status: Partially implemented
 pub fn GetStringTypeW(dwInfoType: u32, lpSrcStr: usize, cchSrc: i32, lpCharType: usize) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("KERNEL32: GetStringTypeW(type={d}, src={x}, len={d})\n", .{ dwInfoType, lpSrcStr, cchSrc });
-
-    if (lpCharType == 0 or lpSrcStr == 0) return 0;
-    const len: usize = if (cchSrc < 0) trace.c_span_w(lpSrcStr).len else @intCast(cchSrc);
-    if (len == 0) return 0;
-
-    // lpSrcStr/lpCharType are guest VAs (usize params — not auto-translated).
-    const src = @as([*]const u16, @ptrFromInt(trace.addr(lpSrcStr)));
-    const out = @as([*]u16, @ptrFromInt(trace.addr(lpCharType)));
-    for (0..len) |i| out[i] = charTypeWord(dwInfoType, src[i]);
-    return 1;
+    return stringType(u16, dwInfoType, lpSrcStr, cchSrc, lpCharType);
 }
 
 /// Retrieves character-type information for the characters in the specified ANSI source string.
 /// Implementation status: Partially implemented
 pub fn GetStringTypeA(Locale: u32, dwInfoType: u32, lpSrcStr: usize, cchSrc: i32, lpCharType: usize) callconv(w32cc.WINAPI) i32 {
-    // The A string decodes through CP1252 whatever the locale (see LCMapStringA).
-    _ = Locale;
-    if (trace.enable_tracing) trace.print("KERNEL32: GetStringTypeA(type={d}, src={x}, len={d})\n", .{ dwInfoType, lpSrcStr, cchSrc });
+    _ = Locale; // The A string decodes through CP1252 whatever the locale (see LCMapStringA).
+    return stringType(u8, dwInfoType, lpSrcStr, cchSrc, lpCharType);
+}
 
-    if (lpCharType == 0 or lpSrcStr == 0) return 0;
-    const len: usize = if (cchSrc < 0) trace.c_span(lpSrcStr).len else @intCast(cchSrc);
-    if (len == 0) return 0;
-
-    // lpSrcStr/lpCharType are guest VAs (usize params — not auto-translated).
-    const src = @as([*]const u8, @ptrFromInt(trace.addr(lpSrcStr)));
-    const out = @as([*]u16, @ptrFromInt(trace.addr(lpCharType)));
-
-    // The A string is CP1252 bytes, not code points: byte 0x93 is a
-    // quotation mark (U+201C) and 0xA0 is a no-break space, neither of
-    // which the byte value names. Decode through the code page first,
-    // as MultiByteToWideChar does.
-    for (0..len) |i| out[i] = charTypeWord(dwInfoType, @truncate(ansi.byteToCodepoint(src[i])));
+fn stringType(comptime Unit: type, dwInfoType: u32, lpSrcStr: usize, cchSrc: i32, lpCharType: usize) i32 {
+    if (trace.enable_tracing) trace.print("KERNEL32: GetStringType{s}(type={d}, src={x}, len={d})\n", .{ if (Unit == u8) "A" else "W", dwInfoType, lpSrcStr, cchSrc });
+    if (lpCharType == 0 or lpSrcStr == 0 or cchSrc == 0) return fail(ERROR_INVALID_PARAMETER);
+    const typeOf = switch (dwInfoType) {
+        1 => &getCharTypeW, // CT_CTYPE1
+        2 => &getCharBidiClass, // CT_CTYPE2
+        4 => &getCharType3, // CT_CTYPE3
+        else => return fail(ERROR_INVALID_FLAGS),
+    };
+    // A negative count takes in the NUL.
+    const src = guestText(Unit, lpSrcStr, cchSrc, 1);
+    const out = @as([*]align(1) u16, @ptrFromInt(trace.addr(lpCharType)));
+    // An A string is CP1252 bytes: 0x93 is a quotation mark (U+201C).
+    for (out[0..src.len], src) |*char_type, c| char_type.* = typeOf(if (Unit == u8) @intCast(ansi.byteToCodepoint(c)) else c);
     return 1;
 }
 
 /// --- LCMapString functions ---
-const LCMAP_UPPERCASE: u32 = 0x00000200;
 const LCMAP_LOWERCASE: u32 = 0x00000100;
+const LCMAP_UPPERCASE: u32 = 0x00000200;
+const LCMAP_SORTKEY: u32 = 0x00000400;
 
-/// Implementation status: Partially implemented
+/// Implementation status: Partially implemented (case mapping; no sort keys)
 pub fn LCMapStringA(Locale: u32, dwMapFlags: u32, lpSrcStr: usize, cchSrc: i32, lpDestStr: usize, cchDest: i32) callconv(w32cc.WINAPI) i32 {
     // CP1252 encodes neither 0x130 nor 0x131, so the byte mapping has no
     // locale-dependent case to apply and `Locale` selects nothing here.
-    _ = Locale;
-    if (trace.enable_tracing) trace.print("KERNEL32: LCMapStringA(flags=0x{X})\n", .{dwMapFlags});
-
-    if (lpSrcStr == 0) return 0;
-    const counted = countForMap(cchSrc, if (cchSrc < 0) trace.c_span(lpSrcStr).len else 0);
-    if (cchDest == 0 or lpDestStr == 0) return @intCast(counted.reported);
-
-    // lpSrcStr/lpDestStr are guest VAs (usize params — not auto-translated).
-    const src = @as([*]const u8, @ptrFromInt(trace.addr(lpSrcStr)));
-    const dst = @as([*]u8, @ptrFromInt(trace.addr(lpDestStr)));
-    const copy_len = @min(counted.src_len, @as(usize, @intCast(cchDest)));
-
-    for (0..copy_len) |i| {
-        if ((dwMapFlags & LCMAP_UPPERCASE) != 0) {
-            dst[i] = unicase.toUpperAnsiByte(src[i]);
-        } else if ((dwMapFlags & LCMAP_LOWERCASE) != 0) {
-            dst[i] = unicase.toLowerAnsiByte(src[i]);
-        } else {
-            dst[i] = src[i];
-        }
-    }
-    return @intCast(counted.report(copy_len));
+    return mapString(u8, Locale, dwMapFlags, lpSrcStr, cchSrc, lpDestStr, cchDest);
 }
 
-/// Win32 length convention shared by the LCMapString family: a negative
-/// `cchSrc` measures a NUL-terminated string and the return value excludes
-/// the terminator, a non-negative one counts the terminator as a character.
-const MappedLen = struct {
-    /// Bytes or code units copied, terminator included.
-    src_len: usize,
-    /// What a sizing call (cchDest == 0) reports.
-    reported: usize,
-    /// What a completed call reports for `copy_len` units written.
-    fn report(self: MappedLen, copy_len: usize) usize {
-        return copy_len - @min(copy_len, self.src_len - self.reported);
-    }
-};
-
-/// `text_len_excl_nul` is the string length without its terminator, and is
-/// read only for a NUL-terminated source: a counted one needs no scan, and
-/// scanning it would read past a buffer that has none.
-fn countForMap(cchSrc: i32, text_len_excl_nul: usize) MappedLen {
-    if (cchSrc < 0) return .{ .src_len = text_len_excl_nul + 1, .reported = text_len_excl_nul };
-    const n: usize = @intCast(cchSrc);
-    return .{ .src_len = n, .reported = n };
+/// Maps one Unicode character string to another.
+/// Implementation status: Partially implemented (case mapping; no sort keys)
+pub fn LCMapStringW(Locale: u32, dwMapFlags: u32, lpSrcStr: usize, cchSrc: i32, lpDestStr: usize, cchDest: i32) callconv(w32cc.WINAPI) i32 {
+    return mapString(u16, Locale, dwMapFlags, lpSrcStr, cchSrc, lpDestStr, cchDest);
 }
 
-/// LCMapStringW past its locale argument, which LCMapStringEx takes by name.
-fn mapWideString(lcid: u32, dwMapFlags: u32, lpSrcStr: usize, cchSrc: i32, lpDestStr: usize, cchDest: i32) i32 {
-    if (lpSrcStr == 0) return 0;
-    const counted = countForMap(cchSrc, if (cchSrc < 0) trace.c_span_w(lpSrcStr).len else 0);
-    if (cchDest == 0 or lpDestStr == 0) return @intCast(counted.reported);
-
-    // lpSrcStr/lpDestStr are guest VAs (usize params — not auto-translated).
-    const src = @as([*]const u16, @ptrFromInt(trace.addr(lpSrcStr)));
-    const dst = @as([*]u16, @ptrFromInt(trace.addr(lpDestStr)));
-    const copy_len = @min(counted.src_len, @as(usize, @intCast(cchDest)));
-    const upper = (dwMapFlags & LCMAP_UPPERCASE) != 0;
-    const lower = (dwMapFlags & LCMAP_LOWERCASE) != 0;
+/// A negative `cchSrc` takes in the NUL, which is then mapped and counted.
+fn mapString(comptime Unit: type, lcid: u32, dwMapFlags: u32, lpSrcStr: usize, cchSrc: i32, lpDestStr: usize, cchDest: i32) i32 {
+    if (trace.enable_tracing) trace.print("KERNEL32: LCMapString{s}(flags=0x{X}, locale={x})\n", .{ if (Unit == u8) "A" else "W", dwMapFlags, lcid });
+    if (lpSrcStr == 0 or cchSrc == 0) return fail(ERROR_INVALID_PARAMETER);
+    if (dwMapFlags & LCMAP_SORTKEY != 0) return fail(ERROR_INVALID_FLAGS);
+    const src = guestText(Unit, lpSrcStr, cchSrc, 1);
+    if (sizeOnlyResult(src.len, lpDestStr, cchDest)) |result| return result;
+    const dst = @as([*]Unit, @ptrFromInt(trace.addr(lpDestStr)));
+    const upper = dwMapFlags & LCMAP_UPPERCASE != 0;
+    const lower = dwMapFlags & LCMAP_LOWERCASE != 0;
 
     // Map whole code points: an astral letter is a surrogate pair, and
     // mapping either half alone would leave Deseret capitals unfolded. Case
     // partners share a plane, so the text keeps its length. Astral letters
     // have no Turkish case partner, so the locale fold stays BMP-only.
     var i: usize = 0;
-    while (i < copy_len) {
+    while (i < src.len) {
         const ch = src[i];
-        const step = decodeWideAt(src[0..copy_len], i);
+        if (Unit == u8) {
+            dst[i] = if (upper) unicase.toUpperAnsiByte(ch) else if (lower) unicase.toLowerAnsiByte(ch) else ch;
+            i += 1;
+            continue;
+        }
+        const step = decodeWideAt(src, i);
         if (step.cp >= 0x10000) {
             _ = putWide(dst + i, if (upper) text_utils.upperCodepoint(step.cp) else if (lower) text_utils.lowerCodepoint(step.cp) else step.cp);
-        } else {
-            // A high surrogate at the copy boundary has its low half past
-            // cchDest (or past a counted source): emitting it alone hands the
-            // guest an unpaired surrogate, so stop before it, as lstrcpynW does.
-            if (ch >= 0xD800 and ch < 0xDC00 and i + 1 >= copy_len) break;
-            dst[i] = if (upper) unicase.toUpperForLocale(ch, lcid) else if (lower) unicase.toLowerForLocale(ch, lcid) else ch;
-        }
+        } else dst[i] = if (upper) unicase.toUpperForLocale(ch, lcid) else if (lower) unicase.toLowerForLocale(ch, lcid) else ch;
         i = step.next;
     }
-    return @intCast(counted.report(i));
-}
-
-/// Maps one Unicode character string to another.
-/// Implementation status: Partially implemented
-pub fn LCMapStringW(Locale: u32, dwMapFlags: u32, lpSrcStr: usize, cchSrc: i32, lpDestStr: usize, cchDest: i32) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("KERNEL32: LCMapStringW(flags=0x{X}, locale={x})\n", .{ dwMapFlags, Locale });
-
-    return mapWideString(Locale, dwMapFlags, lpSrcStr, cchSrc, lpDestStr, cchDest);
+    return @intCast(src.len);
 }
 
 const NORM_IGNORECASE = 0x00000001;
@@ -656,54 +507,29 @@ fn compareAnsiFolded(s1: []const u8, s2: []const u8) i32 {
 /// Implementation status: Partially implemented
 pub fn CompareStringA(Locale: u32, dwCmpFlags: u32, lpString1: usize, cchCount1: i32, lpString2: usize, cchCount2: i32) callconv(w32cc.WINAPI) i32 {
     // CP1252 has no 0x130 or 0x131, so the byte folding is locale-independent.
-    _ = Locale;
-    // A counted length compares exactly that many bytes, embedded NULs
-    // included; clamping to the NUL-terminated span made "a\\0b" and "a\\0c"
-    // compare equal. A negative count measures to the terminator.
-    const sl1 = if (lpString1 == 0) "" else blk: {
-        const p = @as([*]const u8, @ptrFromInt(trace.addr(lpString1)));
-        const n: usize = if (cchCount1 < 0) trace.c_span(lpString1).len else @intCast(cchCount1);
-        break :blk p[0..n];
-    };
-    const sl2 = if (lpString2 == 0) "" else blk: {
-        const p = @as([*]const u8, @ptrFromInt(trace.addr(lpString2)));
-        const n: usize = if (cchCount2 < 0) trace.c_span(lpString2).len else @intCast(cchCount2);
-        break :blk p[0..n];
-    };
-    if (trace.enable_tracing) trace.print("KERNEL32: CompareStringA('{s}', '{s}', flags={x})\n", .{ sl1, sl2, dwCmpFlags });
-
-    const cmp = if ((dwCmpFlags & NORM_IGNORECASE) != 0) compareAnsiFolded(sl1, sl2) else orderSign(std.mem.order(u8, sl1, sl2));
-    // CSTR_LESS_THAN, CSTR_EQUAL, CSTR_GREATER_THAN
-    return cmp + 2;
+    return compareString(u8, Locale, dwCmpFlags, lpString1, cchCount1, lpString2, cchCount2);
 }
 
 /// Compares two Unicode character strings.
 /// Implementation status: Partially implemented
 pub fn CompareStringW(Locale: u32, dwCmpFlags: u32, lpString1: usize, cchCount1: i32, lpString2: usize, cchCount2: i32) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("KERNEL32: CompareStringW(flags={x}, locale={x})\n", .{ dwCmpFlags, Locale });
-
-    if (lpString1 == 0 or lpString2 == 0) {
-        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
-        return 0;
-    }
-    // lpString1/lpString2 are guest VAs (usize params — not auto-translated).
-    const s1 = @as([*]const u16, @ptrFromInt(trace.addr(lpString1)));
-    const s2 = @as([*]const u16, @ptrFromInt(trace.addr(lpString2)));
-
-    const len1: usize = if (cchCount1 < 0) trace.c_span_w(lpString1).len else @intCast(cchCount1);
-    const len2: usize = if (cchCount2 < 0) trace.c_span_w(lpString2).len else @intCast(cchCount2);
-
-    // Fold whole code points (astral-aware). The Turkish dotless-i
-    // distinction lives in foldKeyForLocale for BMP units; astral
-    // letters have no Turkish case partner.
-    const cmp = if ((dwCmpFlags & NORM_IGNORECASE) != 0)
-        compareWideFolded(s1[0..len1], s2[0..len2], Locale)
-    else
-        orderSign(std.mem.order(u16, s1[0..len1], s2[0..len2]));
-    // CSTR_LESS_THAN, CSTR_EQUAL, CSTR_GREATER_THAN
-    return cmp + 2;
+    return compareString(u16, Locale, dwCmpFlags, lpString1, cchCount1, lpString2, cchCount2);
 }
 
+/// Returns CSTR_LESS_THAN (1), CSTR_EQUAL (2) or CSTR_GREATER_THAN (3). A
+/// counted length compares exactly that many units, embedded NULs included.
+fn compareString(comptime Unit: type, lcid: u32, dwCmpFlags: u32, lpString1: usize, cchCount1: i32, lpString2: usize, cchCount2: i32) i32 {
+    if (trace.enable_tracing) trace.print("KERNEL32: CompareString{s}(flags={x}, locale={x})\n", .{ if (Unit == u8) "A" else "W", dwCmpFlags, lcid });
+    if (lpString1 == 0 or lpString2 == 0) return fail(ERROR_INVALID_PARAMETER);
+    const s1 = guestText(Unit, lpString1, cchCount1, 0);
+    const s2 = guestText(Unit, lpString2, cchCount2, 0);
+    return 2 + if (dwCmpFlags & NORM_IGNORECASE == 0)
+        orderSign(std.mem.order(Unit, s1, s2))
+    else if (Unit == u8) compareAnsiFolded(s1, s2) else compareWideFolded(s1, s2, lcid);
+}
+
+/// Folds whole code points. The Turkish dotless-i distinction is one of BMP
+/// units; astral letters have no Turkish case partner.
 fn compareWideFolded(s1: []const u16, s2: []const u16, locale: u32) i32 {
     if (!unicase.usesDotlessI(locale)) return text_utils.eqlWideIgnoreCase(s1, s2);
     var pos1: usize = 0;
@@ -769,123 +595,100 @@ fn enumLocales(comptime Unit: type, callback: usize) i32 {
 pub fn LCMapStringEx(lpLocaleName: usize, dwMapFlags: u32, lpSrcStr: usize, cchSrc: i32, lpDestStr: usize, cchDest: i32, lpVersionInformation: usize, lpReserved: usize, sortHandle: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: LCMapStringEx(flags=0x{X}, localeName={X}, ver={X}, reserved={X}, sort={X})\n", .{ dwMapFlags, lpLocaleName, lpVersionInformation, lpReserved, sortHandle });
 
-    if (lpSrcStr == 0) return 0;
-
     // A null locale name means the system default, the locale every other
     // stub here reports.
-    const lcid = if (lpLocaleName == 0) default_lcid else unicase.lcidFromLocaleName(trace.c_span(lpLocaleName));
-
-    return mapWideString(lcid, dwMapFlags, lpSrcStr, cchSrc, lpDestStr, cchDest);
+    var name: [85]u8 = undefined; // LOCALE_NAME_MAX_LENGTH
+    const lcid = if (lpLocaleName == 0) default_lcid else unicase.lcidFromLocaleName(ansi.narrowWide(trace.c_span_w(lpLocaleName), &name));
+    return mapString(u16, lcid, dwMapFlags, lpSrcStr, cchSrc, lpDestStr, cchDest);
 }
 
+/// The en-US values of the LCTYPEs from LOCALE_ILANGUAGE (1) on.
+const locale_values = [_][]const u8{
+    // ILANGUAGE, SLANGUAGE, SABBREVLANGNAME, SNATIVELANGNAME, ICOUNTRY, SCOUNTRY, SABBREVCTRYNAME, SNATIVECTRYNAME
+    "0409",     "English (United States)", "ENU",        "English",   "1",        "United States", "USA",      "United States",
+    // IDEFAULTLANGUAGE, IDEFAULTCOUNTRY, IDEFAULTCODEPAGE (OEM), SLIST, IMEASURE, SDECIMAL, STHOUSAND, SGROUPING
+    "0409",     "1",                       "1252",       ",",         "1",        ".",             ",",        "3;0",
+    // IDIGITS, ILZERO, SNATIVEDIGITS, SCURRENCY, SINTLSYMBOL, SMONDECIMALSEP, SMONTHOUSANDSEP, SMONGROUPING
+    "2",        "1",                       "0123456789", "$",         "USD",      ".",             ",",        "3;0",
+    // ICURRDIGITS, IINTLCURRDIGITS, ICURRENCY, INEGCURR, SDATE, STIME, SSHORTDATE, SLONGDATE
+    "2",        "2",                       "0",          "0",         "/",        ":",             "M/d/yyyy", "dddd, MMMM dd, yyyy",
+    // 0x21: IDATE, ILDATE, ITIME, ICENTURY, ITLZERO, IDAYLZERO, IMONLZERO, S1159, S2359
+    "0",        "0",                       "0",          "1",         "0",        "0",             "0",        "AM",
+    "PM",
+    // 0x2A: SDAYNAME1 to 7, then SABBREVDAYNAME1 to 7
+          "Monday",                  "Tuesday",    "Wednesday", "Thursday", "Friday",        "Saturday", "Sunday",
+    "Mon",      "Tue",                     "Wed",        "Thu",       "Fri",      "Sat",           "Sun",
+    // 0x38: SMONTHNAME1 to 12, then SABBREVMONTHNAME1 to 12
+         "January",
+    "February", "March",                   "April",      "May",       "June",     "July",          "August",   "September",
+    "October",  "November",                "December",   "Jan",       "Feb",      "Mar",           "Apr",      "May",
+    "Jun",      "Jul",                     "Aug",        "Sep",       "Oct",      "Nov",           "Dec",
+    // 0x50: SPOSITIVESIGN, SNEGATIVESIGN, IPOSSIGNPOSN, INEGSIGNPOSN, IPOSSYMPRECEDES, IPOSSEPBYSPACE, INEGSYMPRECEDES, INEGSEPBYSPACE
+         "",
+    "-",        "3",                       "0",          "1",         "0",        "1",             "0",
+};
+const day_names = locale_values[0x2A - 1 ..][0..7];
+const month_names = locale_values[0x38 - 1 ..][0..12];
+
 /// The emulated en-US locale string for `LCType`, or null when the code is
-/// not one the emulator knows. Both GetLocaleInfoA and GetLocaleInfoW read
-/// this table so the two cannot drift apart.
+/// not one the emulator knows.
 fn localeInfoValue(LCType: u32) ?[]const u8 {
-    return switch (LCType & 0xFFFF) { // mask off flags
-        0x0001 => "0409", // LOCALE_ILANGUAGE, the primary language ID of default_lcid
-        0x0002 => "English (United States)", // LOCALE_SLANGUAGE
-        0x0003 => "ENU", // LOCALE_SABBREVLANGNAME
-        0x000B => "1252", // LOCALE_IDEFAULTANSICODEPAGE
-        0x000C => "437", // LOCALE_IDEFAULTCODEPAGE (OEM)
-        0x000D => "-", // LOCALE_SNEGATIVESIGN
-        0x000E => "dddd, MMMM dd, yyyy", // LOCALE_SLONGDATE
-        0x000F => "USD", // LOCALE_SINTLSYMBOL
-        0x0014 => "Monday", // LOCALE_SDAYNAME1
-        0x0015 => "Tuesday", // LOCALE_SDAYNAME2
-        0x0016 => "Wednesday", // LOCALE_SDAYNAME3
-        0x0017 => "Thursday", // LOCALE_SDAYNAME4
-        0x0018 => "Friday", // LOCALE_SDAYNAME5
-        0x0019 => "Saturday", // LOCALE_SDAYNAME6
-        0x001A => "Sunday", // LOCALE_SDAYNAME7
-        0x001B => "1", // LOCALE_IFIRSTDAYOFWEEK (0=Mon)
-        0x001C => "M/d/yyyy", // LOCALE_SSHORTDATE
-        0x001D => ".", // LOCALE_SDECIMAL
-        0x001E => ",", // LOCALE_STHOUSAND
-        0x001F => "3;0", // LOCALE_SGROUPING
-        0x0020 => "2", // LOCALE_IDIGITS
-        0x0025 => "/", // LOCALE_SDATE
-        0x0026 => ":", // LOCALE_STIME
-        0x0027 => "h:mm:ss tt", // LOCALE_STIMEFORMAT
-        0x0028 => "M/d/yyyy", // LOCALE_SSHORTDATE (alt)
-        0x0029 => "AM", // LOCALE_S1159
-        0x002A => "PM", // LOCALE_S2359
-        0x002D => "Mon", // LOCALE_SABBREVDAYNAME1
-        0x002E => "Tue", // LOCALE_SABBREVDAYNAME2
-        0x002F => "Wed", // LOCALE_SABBREVDAYNAME3
-        0x0030 => "Thu", // LOCALE_SABBREVDAYNAME4
-        0x0031 => "Fri", // LOCALE_SABBREVDAYNAME5
-        0x0032 => "Sat", // LOCALE_SABBREVDAYNAME6
-        0x0033 => "Sun", // LOCALE_SABBREVDAYNAME7
-        0x0034 => "January", // LOCALE_SMONTHNAME1 (alt position used by some apps)
-        0x0035 => "February",
-        0x0036 => "March",
-        0x0038 => "Jan", // LOCALE_SABBREVMONTHNAME1
-        0x0039 => "Feb",
-        0x003A => "Mar",
-        0x003B => "Apr",
-        0x003C => "May",
-        0x003D => "Jun",
-        0x003E => "Jul",
-        0x003F => "Aug",
-        0x0040 => "Sep",
-        0x0041 => "Oct",
-        0x0042 => "Nov",
-        0x0043 => "Dec",
-        0x0044 => "January", // LOCALE_SMONTHNAME1
-        0x0045 => "February",
-        0x0046 => "March",
-        0x0047 => "April",
-        0x0048 => "May",
-        0x0049 => "June",
-        0x004A => "July",
-        0x004B => "August",
-        0x004C => "September",
-        0x004D => "October",
-        0x004E => "November",
-        0x004F => "December",
-        0x0050 => "$", // LOCALE_SCURRENCY
-        0x1003 => "ENU", // LOCALE_SABBREVLANGNAME
-        0x1004 => "English", // LOCALE_SNATIVELANGNAME
+    const id = LCType & 0xFFFF; // mask off flags
+    if (id -% 1 < locale_values.len) return locale_values[id - 1];
+    return switch (id) {
+        0x0059 => "en", // LOCALE_SISO639LANGNAME
+        0x005A => "US", // LOCALE_SISO3166CTRYNAME
+        0x1001 => "English", // LOCALE_SENGLANGUAGE
+        0x1002 => "United States", // LOCALE_SENGCOUNTRY
+        0x1003 => "h:mm:ss tt", // LOCALE_STIMEFORMAT
+        0x1004 => "1252", // LOCALE_IDEFAULTANSICODEPAGE
+        0x1005 => "0", // LOCALE_ITIMEMARKPOSN
+        0x1006 => "MMMM yyyy", // LOCALE_SYEARMONTH
+        0x1007, 0x1008 => "US Dollar", // LOCALE_SENGCURRNAME, LOCALE_SNATIVECURRNAME
+        0x1009 => "1", // LOCALE_ICALENDARTYPE
+        0x100A => "1", // LOCALE_IPAPERSIZE
+        0x100B => "0", // LOCALE_IOPTIONALCALENDAR
+        0x100C => "6", // LOCALE_IFIRSTDAYOFWEEK (0=Mon)
+        0x100D => "0", // LOCALE_IFIRSTWEEKOFYEAR
+        0x100E, 0x100F => "", // LOCALE_SMONTHNAME13, LOCALE_SABBREVMONTHNAME13
+        0x1010 => "1", // LOCALE_INEGNUMBER
         else => null, // unknown LCType
     };
 }
 
-/// The GetLocaleInfo contract over `localeInfoValue`: a cut value still
-/// succeeds, with the units written incl. NUL.
-fn copyLocaleInfo(comptime Unit: type, LCType: u32, lpLCData: usize, cchData: i32) i32 {
-    const val = localeInfoValue(LCType) orelse return 0;
-
-    // A negative buffer size is a caller error; it must fail rather than be
-    // cast to a huge unsigned capacity.
-    if (cchData < 0) return 0;
-    if (cchData == 0) return @intCast(val.len + 1);
-    if (lpLCData == 0) return 0;
-    return writeAsciiOut(Unit, lpLCData, val[0..@min(val.len, @as(usize, @intCast(cchData)) - 1)]);
-}
-
-/// Writes ASCII `text` and its NUL to the guest; returns the units written.
-fn writeAsciiOut(comptime Unit: type, out_ptr: usize, text: []const u8) i32 {
-    const out = @as([*]Unit, @ptrFromInt(trace.addr(out_ptr)));
-    for (text, 0..) |c, i| out[i] = c;
-    out[text.len] = 0;
-    return @intCast(text.len + 1);
-}
-
 /// Retrieves information about a locale specified by identifier.
-/// Implementation status: Partially implemented
+/// Implementation status: Partially implemented (en-US for every locale)
 pub fn GetLocaleInfoA(Locale: u32, LCType: u32, lpLCData: usize, cchData: i32) callconv(w32cc.WINAPI) i32 {
     _ = Locale;
-    if (trace.enable_tracing) trace.print("KERNEL32: GetLocaleInfoA(LCType={x})\n", .{LCType});
-    return copyLocaleInfo(u8, LCType, lpLCData, cchData);
+    return localeInfo(u8, LCType, lpLCData, cchData);
 }
 
 /// Retrieves Unicode information about a locale specified by identifier.
-/// Implementation status: Partially implemented
+/// Implementation status: Partially implemented (en-US for every locale)
 pub fn GetLocaleInfoW(Locale: u32, LCType: u32, lpLCData: usize, cchData: i32) callconv(w32cc.WINAPI) i32 {
     _ = Locale;
-    if (trace.enable_tracing) trace.print("KERNEL32: GetLocaleInfoW(LCType={x})\n", .{LCType});
-    return copyLocaleInfo(u16, LCType, lpLCData, cchData);
+    return localeInfo(u16, LCType, lpLCData, cchData);
+}
+
+fn localeInfo(comptime Unit: type, LCType: u32, lpLCData: usize, cchData: i32) i32 {
+    if (trace.enable_tracing) trace.print("KERNEL32: GetLocaleInfo{s}(LCType={x})\n", .{ if (Unit == u8) "A" else "W", LCType });
+    const value = localeInfoValue(LCType) orelse return fail(ERROR_INVALID_FLAGS);
+    const LOCALE_RETURN_NUMBER = 0x20000000;
+    if (LCType & LOCALE_RETURN_NUMBER == 0) return giveText(Unit, value, lpLCData, cchData);
+    // The two language identifiers are hexadecimal.
+    const number = std.fmt.parseInt(u32, value, if (value.len == 4 and value[0] == '0') 16 else 10) catch return fail(ERROR_INVALID_FLAGS);
+    if (sizeOnlyResult(4 / @sizeOf(Unit), lpLCData, cchData)) |result| return result;
+    @as(*align(1) u32, @ptrFromInt(trace.addr(lpLCData))).* = number;
+    return 4 / @sizeOf(Unit);
+}
+
+/// Writes the CP1252 `text` and its NUL at guest address `out_ptr` and returns
+/// the units written, or only returns those a `capacity` of 0 asks for. One too
+/// small fails.
+fn giveText(comptime Unit: type, text: []const u8, out_ptr: usize, capacity: i32) i32 {
+    if (capacity < 0 or (capacity != 0 and out_ptr == 0)) return fail(ERROR_INVALID_PARAMETER);
+    if (sizeOnlyResult(text.len + 1, out_ptr, capacity)) |result| return result;
+    return @intCast(kernel32_path.copyAnsiString(Unit, text, out_ptr, @intCast(capacity)) + 1);
 }
 
 /// Retrieves the locale identifier for the current thread.
@@ -893,15 +696,6 @@ pub fn GetLocaleInfoW(Locale: u32, LCType: u32, lpLCData: usize, cchData: i32) c
 pub fn GetThreadLocale() callconv(w32cc.WINAPI) u32 {
     return default_lcid;
 }
-
-const kernel32_time = @import("time.zig");
-const w32 = @import("../constants.zig");
-
-const full_day_names = [_][]const u8{ "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
-const full_month_names = [_][]const u8{
-    "January", "February", "March",     "April",   "May",      "June",
-    "July",    "August",   "September", "October", "November", "December",
-};
 
 /// SYSTEMTIME the caller asked to format; null lpDate means "now" on the UTC
 /// guest clock (same policy as GetLocalTime).
@@ -914,11 +708,9 @@ fn formatInputSystemTime(lpSystemTime: usize) w32.SYSTEMTIME {
     return now;
 }
 
-/// Month/day indices folded into range so guest garbage cannot index out of
-/// bounds. Windows validates and fails; zine folds like mktime/asctime do.
-fn monthIndex(st: *const w32.SYSTEMTIME) usize {
-    return @intCast(@mod(@as(i64, st.wMonth) - 1, 12));
-}
+/// The day of the week, 0 for Monday, and month index, folded into range so
+/// guest garbage cannot index out of bounds. Windows validates and fails; zine
+/// folds like mktime/asctime do.
 fn dayOfWeekIndex(st: *const w32.SYSTEMTIME) usize {
     // The weekday is a function of the date, not a free field: real
     // Windows recomputes it (the parameter is ignored), so a caller that
@@ -928,277 +720,237 @@ fn dayOfWeekIndex(st: *const w32.SYSTEMTIME) usize {
     if (st.wYear >= 1601 and st.wYear <= 30827 and st.wMonth >= 1 and st.wMonth <= 12 and
         st.wDay >= 1 and st.wDay <= std.time.epoch.getDaysInMonth(st.wYear, @fromBackingInt(@intCast(st.wMonth))))
     {
-        const civil_time = @import("../civil_time.zig");
-        return @intCast(@mod(civil_time.daysFromCivil(st.wYear, st.wMonth, st.wDay) + 4, 7));
+        return @intCast(@mod(@import("../civil_time.zig").daysFromCivil(st.wYear, st.wMonth, st.wDay) + 3, 7));
     }
-    return @intCast(@mod(@as(i64, st.wDayOfWeek), 7));
+    return (st.wDayOfWeek % 7 + 6) % 7;
+}
+fn monthIndex(st: *const w32.SYSTEMTIME) usize {
+    return @intCast(@mod(@as(i64, st.wMonth) - 1, 12));
 }
 
-/// Copy `formatted` into the guest NUL-terminated output buffer with Win32
-/// buffer semantics: cch==0 queries the size, a too-small buffer fails with 0,
-/// success returns units written including the NUL. The text is ASCII by
-/// construction (fixed en-US names and digits), so for GetDateFormatW and
-/// GetTimeFormatW each byte widens to one UTF-16 unit.
-fn writeFormattedOut(comptime Unit: type, out_ptr: usize, cch: i32, formatted: []const u8) i32 {
-    if (cch == 0) return @intCast(formatted.len + 1);
-    if (out_ptr == 0 or cch <= 0 or @as(usize, @intCast(cch)) <= formatted.len) return 0;
-    return writeAsciiOut(Unit, out_ptr, formatted);
+const TIME_NOMINUTESORSECONDS = 1;
+const TIME_NOSECONDS = 2;
+const TIME_NOTIMEMARKER = 4;
+const TIME_FORCE24HOURFORMAT = 8;
+
+/// Writes `st` by a picture of GetDateFormat ("dMyg") or GetTimeFormat
+/// ("hHmst"), whose fields `fields` lists. A field that the TIME_* `flags`
+/// leave out takes the separator before it along.
+fn formatPicture(writer: *std.Io.Writer, picture: []const u8, fields: []const u8, st: *const w32.SYSTEMTIME, flags: u32) !void {
+    var field_end: usize = 0;
+    var i: usize = 0;
+    while (i < picture.len) {
+        const c = picture[i];
+        if (c == '\'') { // Quoted text, in which '' is a quote.
+            i += 1;
+            while (i < picture.len) : (i += 1) {
+                if (picture[i] == '\'') {
+                    i += 1;
+                    if (i == picture.len or picture[i] != '\'') break;
+                }
+                try writer.writeByte(picture[i]);
+            }
+            continue;
+        }
+        if (std.mem.findScalar(u8, fields, c) == null) {
+            try writer.writeByte(c);
+            i += 1;
+            continue;
+        }
+        const run = std.mem.findNonePos(u8, picture, i, &.{c}) orelse picture.len;
+        const len = run - i;
+        i = run;
+        const left_out: u32 = switch (c) {
+            'm' => TIME_NOMINUTESORSECONDS,
+            's' => TIME_NOMINUTESORSECONDS | TIME_NOSECONDS,
+            't' => TIME_NOTIMEMARKER,
+            else => 0,
+        };
+        if (flags & left_out != 0) {
+            writer.end = field_end;
+            continue;
+        }
+        const number: u16 = switch (c) {
+            'd' => st.wDay,
+            'M' => st.wMonth,
+            'y' => if (len > 2) st.wYear else st.wYear % 100,
+            'h' => if (flags & TIME_FORCE24HOURFORMAT != 0) st.wHour else (st.wHour % 12 + 11) % 12 + 1,
+            'H' => st.wHour,
+            'm' => st.wMinute,
+            's' => st.wSecond,
+            else => 0,
+        };
+        switch (c) {
+            'g' => {}, // The era, which en-US dates do not show.
+            't' => {
+                const marker = if (st.wHour < 12) "AM" else "PM";
+                try writer.writeAll(marker[0..@min(len, 2)]);
+            },
+            'd', 'M' => if (len > 2) {
+                const name = if (c == 'd') day_names[dayOfWeekIndex(st)] else month_names[monthIndex(st)];
+                try writer.writeAll(if (len == 3) name[0..3] else name);
+            } else try writer.printInt(number, 10, .lower, .{ .width = len, .fill = '0' }),
+            else => try writer.printInt(number, 10, .lower, .{ .width = if (c == 'y') len else @min(len, 2), .fill = '0' }),
+        }
+        field_end = writer.end;
+    }
 }
 
-/// Formats a date as a date string for the fixed en-US locale
-/// (short "M/d/yyyy", long "dddd, MMMM dd, yyyy"). A custom lpFormat picture
-/// string is not interpreted and falls back to the default short format.
-/// Implementation status: Partially implemented
+fn formatDateTime(comptime Unit: type, picture_ptr: usize, default: []const u8, fields: []const u8, flags: u32, lpSystemTime: usize, out_ptr: usize, capacity: i32) i32 {
+    const st = formatInputSystemTime(lpSystemTime);
+    var narrow: [256]u8 = undefined;
+    const picture = if (picture_ptr == 0) default else if (Unit == u8) trace.c_span(picture_ptr) else ansi.narrowWide(trace.c_span_w(picture_ptr), &narrow);
+    if (trace.enable_tracing) trace.print("KERNEL32: Get{s}Format{s}('{s}', flags={x})\n", .{ if (fields[0] == 'd') "Date" else "Time", if (Unit == u8) "A" else "W", picture, flags });
+    var buf: [512]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    formatPicture(&writer, picture, fields, &st, flags) catch return fail(ERROR_INVALID_PARAMETER);
+    return giveText(Unit, writer.buffered(), out_ptr, capacity);
+}
+
+/// Formats a date by `lpFormat`, or the picture that the DATE_* flags choose.
+/// Implementation status: Partially implemented (en-US for every locale)
 pub fn stub_GetDateFormatA(Locale: u32, dwFlags: u32, lpDate: usize, lpFormat: usize, lpDateStr: usize, cchDate: i32) callconv(w32cc.WINAPI) i32 {
     _ = Locale;
-    _ = lpFormat;
-    return writeDate(u8, dwFlags, lpDate, lpDateStr, cchDate);
-}
-
-fn writeDate(comptime Unit: type, dwFlags: u32, lpDate: usize, lpDateStr: usize, cchDate: i32) i32 {
-    if (trace.enable_tracing) trace.print("KERNEL32: GetDateFormat{s}(flags={x})\n", .{ if (Unit == u8) "A" else "W", dwFlags });
-    const st = formatInputSystemTime(lpDate);
-
-    var buf: [64]u8 = undefined;
-    // DATE_LONGDATE 0x2, DATE_YEARMONTH 0x8; anything else is the default
-    // short date (DATE_SHORTDATE).
-    const formatted = (if (dwFlags & 0x2 != 0)
-        // LOCALE_SLONGDATE is "dddd, MMMM dd, yyyy": the day is zero-padded.
-        std.mem.print(&buf, "{s}, {s} {d:0>2}, {d:0>4}", .{
-            full_day_names[dayOfWeekIndex(&st)],
-            full_month_names[monthIndex(&st)],
-            st.wDay,
-            st.wYear,
-        })
-    else if (dwFlags & 0x8 != 0)
-        std.mem.print(&buf, "{s} {d:0>4}", .{ full_month_names[monthIndex(&st)], st.wYear })
-    else
-        std.mem.print(&buf, "{d}/{d}/{d:0>4}", .{ st.wMonth, st.wDay, st.wYear })) catch {
-        kernel32_error.SetLastError(122); // ERROR_INSUFFICIENT_BUFFER
-        return 0;
-    };
-    return writeFormattedOut(Unit, lpDateStr, cchDate, formatted);
-}
-
-/// Formats time as a time string for the fixed en-US locale ("h:mm:ss tt").
-/// Honors TIME_NOMINUTESORSECONDS, TIME_NOSECONDS, TIME_NOTIMEMARKER and
-/// TIME_FORCE24HOURFORMAT; a custom lpFormat picture string falls back to the
-/// default format.
-/// Implementation status: Partially implemented
-pub fn stub_GetTimeFormatA(Locale: u32, dwFlags: u32, lpTime: usize, lpFormat: usize, lpTimeStr: usize, cchTime: i32) callconv(w32cc.WINAPI) i32 {
-    _ = Locale;
-    _ = lpFormat;
-    return writeTime(u8, dwFlags, lpTime, lpTimeStr, cchTime);
-}
-
-fn writeTime(comptime Unit: type, dwFlags: u32, lpTime: usize, lpTimeStr: usize, cchTime: i32) i32 {
-    if (trace.enable_tracing) trace.print("KERNEL32: GetTimeFormat{s}(flags={x})\n", .{ if (Unit == u8) "A" else "W", dwFlags });
-    const st = formatInputSystemTime(lpTime);
-
-    // TIME_FORCE24HOURFORMAT 0x8 implies no AM/PM marker on real Windows.
-    const force24 = dwFlags & 0x8 != 0;
-    const marker = if (force24 or dwFlags & 0x4 != 0) "" else if (st.wHour < 12) " AM" else " PM"; // TIME_NOTIMEMARKER 0x4
-    const h12 = if (st.wHour % 12 == 0) 12 else st.wHour % 12;
-
-    var buf: [64]u8 = undefined;
-    const formatted = (if (dwFlags & 0x1 != 0) // TIME_NOMINUTESORSECONDS
-        (if (force24) std.mem.print(&buf, "{d:0>2}", .{st.wHour}) else std.mem.print(&buf, "{d}{s}", .{ h12, marker }))
-    else if (dwFlags & 0x2 != 0) // TIME_NOSECONDS
-        (if (force24)
-            std.mem.print(&buf, "{d:0>2}:{d:0>2}", .{ st.wHour, st.wMinute })
-        else
-            std.mem.print(&buf, "{d}:{d:0>2}{s}", .{ h12, st.wMinute, marker }))
-    else if (force24)
-        std.mem.print(&buf, "{d:0>2}:{d:0>2}:{d:0>2}", .{ st.wHour, st.wMinute, st.wSecond })
-    else
-        std.mem.print(&buf, "{d}:{d:0>2}:{d:0>2}{s}", .{ h12, st.wMinute, st.wSecond, marker })) catch {
-        kernel32_error.SetLastError(122); // ERROR_INSUFFICIENT_BUFFER
-        return 0;
-    };
-    return writeFormattedOut(Unit, lpTimeStr, cchTime, formatted);
+    return formatDateTime(u8, lpFormat, defaultDatePicture(dwFlags), "dMyg", 0, lpDate, lpDateStr, cchDate);
 }
 
 /// Wide GetDateFormat.
-/// Implementation status: Partially implemented
+/// Implementation status: Partially implemented (en-US for every locale)
 pub fn stub_GetDateFormatW(Locale: u32, dwFlags: u32, lpDate: usize, lpFormat: usize, lpDateStr: usize, cchDate: i32) callconv(w32cc.WINAPI) i32 {
     _ = Locale;
-    _ = lpFormat;
-    return writeDate(u16, dwFlags, lpDate, lpDateStr, cchDate);
+    return formatDateTime(u16, lpFormat, defaultDatePicture(dwFlags), "dMyg", 0, lpDate, lpDateStr, cchDate);
+}
+
+/// The picture of DATE_LONGDATE, of DATE_YEARMONTH, else of DATE_SHORTDATE.
+fn defaultDatePicture(flags: u32) []const u8 {
+    return localeInfoValue(if (flags & 0x2 != 0) 0x20 else if (flags & 0x8 != 0) 0x1006 else 0x1F).?;
+}
+
+/// Formats a time by `lpFormat`, else as "h:mm:ss tt", or as "HH:mm:ss" with
+/// TIME_FORCE24HOURFORMAT.
+/// Implementation status: Partially implemented (en-US for every locale)
+pub fn stub_GetTimeFormatA(Locale: u32, dwFlags: u32, lpTime: usize, lpFormat: usize, lpTimeStr: usize, cchTime: i32) callconv(w32cc.WINAPI) i32 {
+    _ = Locale;
+    return formatDateTime(u8, lpFormat, defaultTimePicture(dwFlags), "hHmst", dwFlags, lpTime, lpTimeStr, cchTime);
 }
 
 /// Wide GetTimeFormat.
-/// Implementation status: Partially implemented
+/// Implementation status: Partially implemented (en-US for every locale)
 pub fn stub_GetTimeFormatW(Locale: u32, dwFlags: u32, lpTime: usize, lpFormat: usize, lpTimeStr: usize, cchTime: i32) callconv(w32cc.WINAPI) i32 {
     _ = Locale;
-    _ = lpFormat;
-    return writeTime(u16, dwFlags, lpTime, lpTimeStr, cchTime);
+    return formatDateTime(u16, lpFormat, defaultTimePicture(dwFlags), "hHmst", dwFlags, lpTime, lpTimeStr, cchTime);
+}
+
+fn defaultTimePicture(flags: u32) []const u8 {
+    return if (flags & TIME_FORCE24HOURFORMAT != 0) "HH:mm:ss" else localeInfoValue(0x1003).?;
 }
 
 /// --- String functions (lstr*) ---
+/// Copies `src` and its NUL to guest address `dst`, after the string there when
+/// `append`, and returns `dst`: null for a null source or destination.
+fn copyString(comptime Unit: type, dst: usize, src: usize, append: bool) usize {
+    if (dst == 0 or src == 0) return 0;
+    const text = guestText(Unit, src, -1, 0);
+    const out = @as([*]Unit, @ptrFromInt(trace.addr(dst))) + if (append) guestText(Unit, dst, -1, 0).len else 0;
+    // The source may lie in the destination.
+    @memmove(out[0..text.len], text);
+    out[text.len] = 0;
+    return dst;
+}
+
+/// Copies at most `max` units of `src`, a NUL included, to `dst`; a null source
+/// yields an empty string.
+fn copyStringN(comptime Unit: type, dst: usize, src: usize, max: i32) usize {
+    if (dst == 0 or max <= 0) return dst;
+    const text = guestText(Unit, src, -1, 0);
+    var len = @min(text.len, @as(usize, @intCast(max)) - 1);
+    // Never split a surrogate pair: a cut after a high half would hand the
+    // guest an unpaired surrogate.
+    if (Unit == u16 and len > 0 and len < text.len and text[len - 1] & 0xFC00 == 0xD800) len -= 1;
+    const out = @as([*]Unit, @ptrFromInt(trace.addr(dst)));
+    @memmove(out[0..len], text[0..len]);
+    out[len] = 0;
+    return dst;
+}
+
+/// Copies a string to a buffer.
+/// Implementation status: Fully implemented
+pub fn lstrcpyA(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) usize {
+    return copyString(u8, lpString1, lpString2, false);
+}
+
+/// Copies a Unicode string to a buffer.
+/// Implementation status: Fully implemented
+pub fn lstrcpyW(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) usize {
+    return copyString(u16, lpString1, lpString2, false);
+}
+
+/// Appends one string to another.
+/// Implementation status: Fully implemented
+pub fn lstrcatA(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) usize {
+    return copyString(u8, lpString1, lpString2, true);
+}
+
+/// Appends one Unicode string to another.
+/// Implementation status: Fully implemented
+pub fn lstrcatW(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) usize {
+    return copyString(u16, lpString1, lpString2, true);
+}
+
 /// Copies a specified number of characters from a source string into a buffer.
-/// Implementation status: Partially implemented
+/// Implementation status: Fully implemented
 pub fn lstrcpynA(lpString1: usize, lpString2: usize, iMaxLength: i32) callconv(w32cc.WINAPI) usize {
-    if (lpString1 == 0 or iMaxLength <= 0) return lpString1;
-    const dst = @as([*]u8, @ptrFromInt(trace.addr(lpString1)));
-    if (lpString2 == 0) {
-        // Match lstrcpynW: a null source still yields an empty,
-        // NUL-terminated destination instead of untouched buffer bytes.
-        dst[0] = 0;
-        return lpString1;
-    }
-    const src = trace.c_span(lpString2);
-    const max_len: usize = @intCast(iMaxLength);
-    const copy_len = @min(src.len, max_len - 1);
-    @memcpy(dst[0..copy_len], src[0..copy_len]);
-    dst[copy_len] = 0;
-    return lpString1;
+    return copyStringN(u8, lpString1, lpString2, iMaxLength);
+}
+
+/// Copies a specified number of characters from a source Unicode string into a buffer.
+/// Implementation status: Fully implemented
+pub fn lstrcpynW(lpString1: usize, lpString2: usize, iMaxLength: i32) callconv(w32cc.WINAPI) usize {
+    return copyStringN(u16, lpString1, lpString2, iMaxLength);
+}
+
+/// Returns the length of the specified string (not including the terminating null character).
+/// Implementation status: Fully implemented
+pub fn lstrlenA(lpString: usize) callconv(w32cc.WINAPI) i32 {
+    return @intCast(guestText(u8, lpString, -1, 0).len);
+}
+
+/// Returns the length of the specified Unicode string.
+/// Implementation status: Fully implemented
+pub fn lstrlenW(lpString: usize) callconv(w32cc.WINAPI) i32 {
+    return @intCast(guestText(u16, lpString, -1, 0).len);
 }
 
 /// Compares two character strings.
 /// Implementation status: Partially implemented
 pub fn lstrcmpA(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) i32 {
-    const s1 = if (lpString1 != 0) trace.c_span(lpString1) else "";
-    const s2 = if (lpString2 != 0) trace.c_span(lpString2) else "";
-    return orderSign(std.mem.order(u8, s1, s2));
-}
-
-/// Copies a string to a buffer.
-/// Implementation status: Partially implemented
-pub fn lstrcpyA(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) usize {
-    if (lpString1 == 0 or lpString2 == 0) return lpString1;
-    const src = trace.c_span(lpString2);
-    const dst = @as([*]u8, @ptrFromInt(trace.addr(lpString1)));
-    @memcpy(dst[0..src.len], src);
-    dst[src.len] = 0;
-    return lpString1;
-}
-
-/// Returns the length of the specified string (not including the terminating null character).
-/// Implementation status: Partially implemented
-pub fn lstrlenA(lpString: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpString == 0) return 0;
-    const s = trace.c_span(lpString);
-    return @intCast(s.len);
-}
-
-/// Appends one string to another.
-/// Implementation status: Partially implemented
-pub fn lstrcatA(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) usize {
-    if (lpString1 == 0) return 0;
-    if (lpString2 == 0) return lpString1;
-    const dst = @as([*]u8, @ptrFromInt(trace.addr(lpString1)));
-    const src = trace.c_span(lpString2);
-    // Bounded like c_span (64 KiB window) instead of scanning the
-    // destination to its terminator without a cap.
-    const len = std.mem.findScalarPos(u8, dst[0..65536], 0, 0) orelse 65536;
-    @memcpy(dst[len .. len + src.len], src);
-    dst[len + src.len] = 0;
-    return lpString1;
+    return orderSign(std.mem.order(u8, trace.c_span(lpString1), trace.c_span(lpString2)));
 }
 
 /// Compares two character strings. The comparison is not case-sensitive.
 /// Implementation status: Partially implemented
 pub fn lstrcmpiA(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpString1 == 0 or lpString2 == 0) return 0;
     return compareAnsiFolded(trace.c_span(lpString1), trace.c_span(lpString2));
+}
+
+/// Compares two Unicode character strings.
+/// Implementation status: Partially implemented
+pub fn lstrcmpW(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) i32 {
+    return orderSign(std.mem.order(u16, trace.c_span_w(lpString1), trace.c_span_w(lpString2)));
+}
+
+/// Compares two Unicode character strings. The comparison is not case-sensitive
+/// and folds whole code points, so an astral capital (Deseret U+10400) meets
+/// its small (U+10428).
+/// Implementation status: Partially implemented
+pub fn lstrcmpiW(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) i32 {
+    return text_utils.eqlWideIgnoreCase(trace.c_span_w(lpString1), trace.c_span_w(lpString2));
 }
 
 /// Returns the language identifier of the user default locale.
 /// Implementation status: Partially implemented
 pub fn GetUserDefaultLangID() callconv(w32cc.WINAPI) u16 {
     return default_lcid;
-}
-
-// --- Wide string (W) lstr* functions ---
-
-fn wlen(ptr: [*]const u16) usize {
-    // Bounded like trace.c_span_w (32768 units = 64 KiB): the ANSI twins
-    // go through c_span's 64 KiB window, so an unterminated wide buffer
-    // scans only that window here too instead of to an unmapped page.
-    return std.mem.findScalarPos(u16, ptr[0..32768], 0, 0) orelse 32768;
-}
-
-/// Returns the length of the specified Unicode string.
-/// Implementation status: Partially implemented
-pub fn lstrlenW(lpString: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpString == 0) return 0;
-    return @intCast(wlen(@ptrFromInt(trace.addr(lpString))));
-}
-
-/// Copies a Unicode string to a buffer.
-/// Implementation status: Partially implemented
-pub fn lstrcpyW(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) usize {
-    if (lpString1 == 0) return 0;
-    if (lpString2 == 0) return lpString1;
-    const dst = @as([*]u16, @ptrFromInt(trace.addr(lpString1)));
-    const src = @as([*]const u16, @ptrFromInt(trace.addr(lpString2)));
-    const len = wlen(src);
-    for (0..len) |i| dst[i] = src[i];
-    dst[len] = 0;
-    return lpString1;
-}
-
-/// Copies a specified number of characters from a source Unicode string into a buffer.
-/// Implementation status: Partially implemented
-pub fn lstrcpynW(lpString1: usize, lpString2: usize, iMaxLength: i32) callconv(w32cc.WINAPI) usize {
-    if (lpString1 == 0 or iMaxLength <= 0) return lpString1;
-    const dst = @as([*]u16, @ptrFromInt(trace.addr(lpString1)));
-    if (lpString2 == 0) {
-        dst[0] = 0;
-        return lpString1;
-    }
-    const src = @as([*]const u16, @ptrFromInt(trace.addr(lpString2)));
-    const max: usize = @intCast(iMaxLength);
-    const src_len = wlen(src);
-    var copy_len = @min(src_len, max - 1);
-    // Never split a surrogate pair: a cut between a high half at
-    // copy_len-1 and its low half would hand the guest an unpaired
-    // surrogate. Drop the high half so the result stays decodable.
-    if (copy_len > 0 and copy_len < src_len) {
-        const last = src[copy_len - 1];
-        if (last >= 0xD800 and last < 0xDC00) copy_len -= 1;
-    }
-    for (0..copy_len) |i| dst[i] = src[i];
-    dst[copy_len] = 0;
-    return lpString1;
-}
-
-/// Appends one Unicode string to another.
-/// Implementation status: Partially implemented
-pub fn lstrcatW(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) usize {
-    if (lpString1 == 0) return 0;
-    if (lpString2 == 0) return lpString1;
-    const dst = @as([*]u16, @ptrFromInt(trace.addr(lpString1)));
-    const src = @as([*]const u16, @ptrFromInt(trace.addr(lpString2)));
-    const dst_len = wlen(dst);
-    const src_len = wlen(src);
-    for (0..src_len) |i| dst[dst_len + i] = src[i];
-    dst[dst_len + src_len] = 0;
-    return lpString1;
-}
-
-fn lstrcmpWImpl(lpString1: usize, lpString2: usize, case_insensitive: bool) i32 {
-    if (lpString1 == 0 or lpString2 == 0) return 0;
-    const s1 = @as([*]const u16, @ptrFromInt(trace.addr(lpString1)));
-    const s2 = @as([*]const u16, @ptrFromInt(trace.addr(lpString2)));
-    const text1 = s1[0..wlen(s1)];
-    const text2 = s2[0..wlen(s2)];
-    // Case-insensitive wide comparison folds whole code points, so an
-    // astral capital (Deseret U+10400) meets its small (U+10428) instead
-    // of comparing surrogate halves one unit at a time.
-    return if (case_insensitive) text_utils.eqlWideIgnoreCase(text1, text2) else orderSign(std.mem.order(u16, text1, text2));
-}
-
-/// Compares two Unicode character strings.
-/// Implementation status: Partially implemented
-pub fn lstrcmpW(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) i32 {
-    return lstrcmpWImpl(lpString1, lpString2, false);
-}
-
-/// Compares two Unicode character strings. The comparison is not case-sensitive.
-/// Implementation status: Partially implemented
-pub fn lstrcmpiW(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) i32 {
-    return lstrcmpWImpl(lpString1, lpString2, true);
 }
 
 // Tests
@@ -1363,15 +1115,16 @@ test "LCMapStringEx maps case and reports Win32 lengths" {
     const src_va = @intFromPtr(&src);
     var dst: [16]u16 = undefined;
 
-    try testing.expectEqual(@as(i32, 5), LCMapStringEx(0, LCMAP_UPPERCASE, src_va, -1, @intFromPtr(&dst), dst.len, 0, 0, 0));
+    try testing.expectEqual(@as(i32, 6), LCMapStringEx(0, LCMAP_UPPERCASE, src_va, -1, @intFromPtr(&dst), dst.len, 0, 0, 0));
     try testing.expectEqualSlices(u16, &.{ 0x0416, 0x0410, 0x00C9, 'A', 0x00DF, 0 }, dst[0..6]);
 
-    try testing.expectEqual(@as(i32, 5), LCMapStringEx(0, LCMAP_LOWERCASE, src_va, -1, @intFromPtr(&dst), dst.len, 0, 0, 0));
+    try testing.expectEqual(@as(i32, 6), LCMapStringEx(0, LCMAP_LOWERCASE, src_va, -1, @intFromPtr(&dst), dst.len, 0, 0, 0));
     try testing.expectEqualSlices(u16, &.{ 0x0436, 0x0430, 0x00E9, 'a', 0x00DF, 0 }, dst[0..6]);
 
-    // A counted source reports the terminator, a NUL-terminated one does not.
+    // Counted or not, the terminator is a character of the source: a guest
+    // that sizes its buffer with -1 needs room for it.
     try testing.expectEqual(@as(i32, 6), LCMapStringEx(0, 0, src_va, 6, 0, 0, 0, 0, 0));
-    try testing.expectEqual(@as(i32, 5), LCMapStringEx(0, 0, src_va, -1, 0, 0, 0, 0, 0));
+    try testing.expectEqual(@as(i32, 6), LCMapStringEx(0, 0, src_va, -1, 0, 0, 0, 0, 0));
 }
 
 test "LCMapStringEx and LCMapStringW fold astral letters as code points" {
@@ -1382,10 +1135,10 @@ test "LCMapStringEx and LCMapStringW fold astral letters as code points" {
     const src_va = @intFromPtr(&src);
     var dst: [8]u16 = @splat(0xFFFF);
 
-    try testing.expectEqual(@as(i32, 3), LCMapStringEx(0, LCMAP_LOWERCASE, src_va, -1, @intFromPtr(&dst), dst.len, 0, 0, 0));
+    try testing.expectEqual(@as(i32, 4), LCMapStringEx(0, LCMAP_LOWERCASE, src_va, -1, @intFromPtr(&dst), dst.len, 0, 0, 0));
     try testing.expectEqualSlices(u16, &.{ 0xD801, 0xDC28, 'a', 0 }, dst[0..4]);
 
-    try testing.expectEqual(@as(i32, 3), LCMapStringW(default_lcid, LCMAP_LOWERCASE, src_va, -1, @intFromPtr(&dst), dst.len));
+    try testing.expectEqual(@as(i32, 4), LCMapStringW(default_lcid, LCMAP_LOWERCASE, src_va, -1, @intFromPtr(&dst), dst.len));
     try testing.expectEqualSlices(u16, &.{ 0xD801, 0xDC28, 'a', 0 }, dst[0..4]);
 
     var one: [1]u16 = .{0xFFFF};
@@ -1484,14 +1237,14 @@ test "LCMapStringEx resolves the locale name it is given" {
     var src = [_:0]u16{ 'I', 'R', 'A', 'N' };
     const src_va = @intFromPtr(&src);
     var dst: [8]u16 = undefined;
-    const name = "tr-TR";
+    const name = std.unicode.utf8ToUtf16LeStringLiteral("tr-TR"); // LPCWSTR
 
     const n = LCMapStringEx(@intFromPtr(name), LCMAP_LOWERCASE, src_va, -1, @intFromPtr(&dst), dst.len, 0, 0, 0);
-    try testing.expectEqualSlices(u16, &[_]u16{ 0x131, 'r', 'a', 'n' }, dst[0..@intCast(n)]);
+    try testing.expectEqualSlices(u16, &[_]u16{ 0x131, 'r', 'a', 'n', 0 }, dst[0..@intCast(n)]);
 
     // A null locale name means the system default, not the guest's language.
     const en = LCMapStringEx(0, LCMAP_LOWERCASE, src_va, -1, @intFromPtr(&dst), dst.len, 0, 0, 0);
-    try testing.expectEqualSlices(u16, &[_]u16{ 'i', 'r', 'a', 'n' }, dst[0..@intCast(en)]);
+    try testing.expectEqualSlices(u16, &[_]u16{ 'i', 'r', 'a', 'n', 0 }, dst[0..@intCast(en)]);
 }
 
 test "an unknown locale name falls back to the default mapping" {
@@ -1504,8 +1257,8 @@ test "an unknown locale name falls back to the default mapping" {
 
 test "GetLocaleInfoW returns the same locale data as GetLocaleInfoA" {
     const LCType_ILANGUAGE: u32 = 0x0001;
-    const LCType_SDECIMAL: u32 = 0x001D;
-    const LCType_IDEFAULTANSICODEPAGE: u32 = 0x000B;
+    const LCType_SDECIMAL: u32 = 0x000E;
+    const LCType_IDEFAULTANSICODEPAGE: u32 = 0x1004;
 
     var narrow: [64]u8 = undefined;
     var wide: [64]u16 = undefined;
@@ -1627,7 +1380,7 @@ test "GetStringTypeA takes the locale before the info type" {
     try testing.expect(types[1] & C1_DIGIT != 0);
 }
 
-test "GetStringType CT_CTYPE2 and CT_CTYPE3 classify from the CT_CTYPE1 tables" {
+test "GetStringType answers CT_CTYPE2 and CT_CTYPE3 with the winnls.h values" {
     try testing.expectEqual(C2_LEFTTORIGHT, getCharBidiClass('A'));
     try testing.expectEqual(C2_LEFTTORIGHT, getCharBidiClass(0x0061));
     try testing.expectEqual(C2_RIGHTTOLEFT, getCharBidiClass(0x05D0));
@@ -1636,14 +1389,27 @@ test "GetStringType CT_CTYPE2 and CT_CTYPE3 classify from the CT_CTYPE1 tables" 
     try testing.expectEqual(C2_ARABICNUMBER, getCharBidiClass(0x0660));
     try testing.expectEqual(C2_EUROPENUMBER, getCharBidiClass(0x06F0));
     try testing.expectEqual(C2_EUROPESEPARATOR, getCharBidiClass('+'));
-    try testing.expectEqual(C2_COMMONNUMBERSEPARATOR, getCharBidiClass('.'));
-    try testing.expectEqual(C2_EUROPESEPARATOR_TERMINATOR, getCharBidiClass('$'));
+    try testing.expectEqual(C2_COMMONSEPARATOR, getCharBidiClass('.'));
+    try testing.expectEqual(C2_EUROPETERMINATOR, getCharBidiClass('$'));
     try testing.expectEqual(@as(u16, 0), getCharBidiClass(0xD83D));
     try testing.expect((getCharType3(0x30A2) & C3_KATAKANA) != 0);
     try testing.expect((getCharType3(0x3042) & C3_HIRAGANA) != 0);
-    try testing.expect((getCharType3(0xFF66) & C3_HALFWIDTHKATAKANA) != 0);
+    try testing.expectEqual(C3_KATAKANA | C3_HALFWIDTH | C3_ALPHA, getCharType3(0xFF66));
     try testing.expect((getCharType3(0xFF21) & C3_FULLWIDTH) != 0);
-    try testing.expectEqual(@as(u32, C1_UPPER | C1_XDIGIT | C1_ALPHA | C1_DEFINED), getCharType3('A'));
+    try testing.expectEqual(C3_ALPHA, getCharType3('A'));
+    try testing.expectEqual(C3_SYMBOL, getCharType3('!'));
+    try testing.expectEqual(0, getCharType3('1'));
+    try testing.expectEqual(C2_WHITESPACE, getCharBidiClass(' '));
+    try testing.expectEqual(C2_SEGMENTSEPARATOR, getCharBidiClass('\t'));
+    try testing.expectEqual(C2_BLOCKSEPARATOR, getCharBidiClass('\n'));
+    try testing.expectEqual(C2_OTHERNEUTRAL, getCharBidiClass('!'));
+    try testing.expectEqual(0, getCharBidiClass(0x0301)); // C2_NOTAPPLICABLE
+    // The NUL that a negative count takes in has its entry too.
+    var types: [2]u16 = @splat(0xAAAA);
+    try testing.expectEqual(1, GetStringTypeW(4, @intFromPtr(&[_:0]u16{0x3042}), -1, @intFromPtr(&types)));
+    try testing.expectEqualSlices(u16, &.{ C3_HIRAGANA | C3_FULLWIDTH | C3_ALPHA, 0 }, &types);
+    try testing.expectEqual(0, GetStringTypeA(0, 3, @intFromPtr("a"), 1, @intFromPtr(&types)));
+    try testing.expectEqual(ERROR_INVALID_FLAGS, kernel32_error.GetLastError());
 }
 
 test "GetDateFormatW and GetTimeFormatW widen the narrow formatters" {
@@ -1683,10 +1449,9 @@ test "FormatMessageW widens FormatMessageA text" {
     const m = FormatMessageW(0x0400, @ptrCast(@constCast(&src_w)), 0, 0, &buf, @intCast(buf.len), null);
     try testing.expectEqual(@as(u32, 5), m);
     try testing.expectEqualSlices(u16, &.{ 'h', 'e', 'l', 'l', 'o', 0 }, buf[0..6]);
-    // Truncation: a 3-unit buffer gets 2 chars plus NUL.
-    const k = FormatMessageW(0, null, 2101, 0, &buf, 3, null);
-    try testing.expectEqual(@as(u32, 2), k);
-    try testing.expectEqualSlices(u16, &.{ 'i', 'n', 0 }, buf[0..3]);
+    // A buffer that is too small fails the call.
+    try testing.expectEqual(0, FormatMessageW(0, null, 2101, 0, &buf, 3, null));
+    try testing.expectEqual(ERROR_INSUFFICIENT_BUFFER, kernel32_error.GetLastError());
 }
 
 test "FormatMessageW decodes CP1252 bytes, not UTF-8, and keeps pairs whole" {
@@ -1725,9 +1490,103 @@ test "FormatMessageA returns a caller's string whole and terminated" {
         try std.testing.expectEqual(0xAAAAAAAA, slot[1]);
         const message: [*:0]const u8 = @ptrFromInt(trace.addr(slot[0]));
         try std.testing.expectEqualStrings(text, std.mem.span(message));
-        kernel32_mem.raw_free(@constCast(message));
+        shared.raw_free(@constCast(message));
     }
     var short: [4]u8 = undefined;
-    try std.testing.expectEqual(3, FormatMessageA(FORMAT_MESSAGE_FROM_STRING, @ptrCast(@constCast("hello")), 0, 0, &short, short.len, null));
-    try std.testing.expectEqualStrings("hel", std.mem.sliceTo(&short, 0));
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(0, FormatMessageA(FORMAT_MESSAGE_FROM_STRING, @ptrCast(@constCast("hello")), 0, 0, &short, short.len, null));
+    try std.testing.expectEqual(ERROR_INSUFFICIENT_BUFFER, kernel32_error.GetLastError());
+}
+
+test "the LCTYPEs have their winnls.h values" {
+    const st: w32.SYSTEMTIME = .{ .wYear = 2024, .wMonth = 9, .wDay = 1 }; // A Sunday.
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("Sunday, September 01, 2024", formatDate(&st, 0x2, &buf));
+    const expected = [_]struct { u32, []const u8 }{
+        .{ 0x0C, "," },         .{ 0x0F, "," },   .{ 0x14, "$" },       .{ 0x1D, "/" },        .{ 0x1E, ":" },
+        .{ 0x1F, "M/d/yyyy" },  .{ 0x28, "AM" },  .{ 0x29, "PM" },      .{ 0x2A, "Monday" },   .{ 0x30, "Sunday" },
+        .{ 0x31, "Mon" },       .{ 0x37, "Sun" }, .{ 0x38, "January" }, .{ 0x43, "December" }, .{ 0x44, "Jan" },
+        .{ 0x4F, "Dec" },       .{ 0x50, "" },    .{ 0x51, "-" },       .{ 0x57, "0" },        .{ 0x5A, "US" },
+        .{ 0x1001, "English" }, .{ 0x100C, "6" },
+    };
+    for (expected) |e| {
+        try testing.expectEqual(@as(i32, @intCast(e[1].len + 1)), GetLocaleInfoA(0, e[0], @intFromPtr(&buf), buf.len));
+        try testing.expectEqualStrings(e[1], std.mem.sliceTo(&buf, 0));
+    }
+    try testing.expectEqual(null, localeInfoValue(0x58)); // LOCALE_FONTSIGNATURE is no text.
+
+    // LOCALE_RETURN_NUMBER: a DWORD in the place of the text.
+    var number: u32 = 0;
+    try testing.expectEqual(4, GetLocaleInfoA(0, 0x2000_1004, @intFromPtr(&number), 4));
+    try testing.expectEqual(1252, number);
+    try testing.expectEqual(2, GetLocaleInfoW(0, 0x2000_0001, @intFromPtr(&number), 2));
+    try testing.expectEqual(0x409, number);
+
+    // A buffer too small fails instead of cutting the value.
+    kernel32_error.SetLastError(0);
+    try testing.expectEqual(0, GetLocaleInfoA(0, 0x2A, @intFromPtr(&buf), 6));
+    try testing.expectEqual(ERROR_INSUFFICIENT_BUFFER, kernel32_error.GetLastError());
+}
+
+test "GetDateFormat and GetTimeFormat follow the caller's picture" {
+    const st: w32.SYSTEMTIME = .{ .wYear = 2024, .wMonth = 2, .wDay = 9, .wHour = 0, .wMinute = 5, .wSecond = 7 };
+    const dates = [_][2][:0]const u8{
+        .{ "yyyy-MM-dd", "2024-02-09" },
+        .{ "ddd',' MMM dd yy", "Fri, Feb 09 24" },
+        .{ "dddd d 'o''clock' h", "Friday 9 o'clock h" },
+    };
+    const times = [_]struct { u32, [:0]const u8, []const u8 }{
+        .{ 0, "HH.mm.ss", "00.05.07" },
+        .{ 0, "h:m t d", "12:5 A d" },
+        .{ TIME_NOSECONDS, "hh:mm:ss tt", "12:05 AM" },
+        .{ TIME_NOTIMEMARKER, "h:mm tt", "12:05" },
+    };
+    var buf: [64]u8 = undefined;
+    for (dates) |case| {
+        try testing.expectEqual(@as(i32, @intCast(case[1].len + 1)), stub_GetDateFormatA(0, 0, @intFromPtr(&st), @intFromPtr(case[0].ptr), @intFromPtr(&buf), buf.len));
+        try testing.expectEqualStrings(case[1], std.mem.sliceTo(&buf, 0));
+    }
+    for (times) |case| {
+        try testing.expectEqual(@as(i32, @intCast(case[2].len + 1)), stub_GetTimeFormatA(0, case[0], @intFromPtr(&st), @intFromPtr(case[1].ptr), @intFromPtr(&buf), buf.len));
+        try testing.expectEqualStrings(case[2], std.mem.sliceTo(&buf, 0));
+    }
+    var wide: [16]u16 = undefined;
+    try testing.expectEqual(5, stub_GetTimeFormatW(0, 0, @intFromPtr(&st), @intFromPtr(std.unicode.utf8ToUtf16LeStringLiteral("mmss")), @intFromPtr(&wide), wide.len));
+    try testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("0507"), wide[0..4]);
+}
+
+test "code page functions agree on the pages they convert" {
+    var info: [18]u8 = undefined;
+    for ([_]u32{ 437, 932, 1251 }) |page| {
+        try testing.expectEqual(0, IsValidCodePage(page));
+        try testing.expectEqual(0, GetCPInfo(page, &info));
+        try testing.expectEqual(0, MultiByteToWideChar(page, 0, @intFromPtr("a"), 1, 0, 0));
+        try testing.expectEqual(ERROR_INVALID_PARAMETER, kernel32_error.GetLastError());
+    }
+    try testing.expectEqual(1, IsValidCodePage(CP_UTF8));
+    try testing.expectEqual(1, GetCPInfo(CP_UTF8, &info));
+    try testing.expectEqualSlices(u8, &.{ 4, 0, 0, 0, '?', 0 }, info[0..6]);
+    try testing.expectEqual(1, MultiByteToWideChar(CP_OEMCP, 0, @intFromPtr("a"), 1, 0, 0));
+
+    // MB_ERR_INVALID_CHARS is how a guest tells UTF-8 text from ANSI text.
+    kernel32_error.SetLastError(0);
+    try testing.expectEqual(0, MultiByteToWideChar(CP_UTF8, 8, @intFromPtr("caf\xE9"), -1, 0, 0));
+    try testing.expectEqual(ERROR_NO_UNICODE_TRANSLATION, kernel32_error.GetLastError());
+
+    // The caller's default character takes the place of what has no byte.
+    var out: [4]u8 = undefined;
+    const src = [_]u16{ '?', 0xD83D, 0xDE00, 0x4F60, 'a' };
+    try testing.expectEqual(4, WideCharToMultiByte(CP_ACP, 0, @intFromPtr(&src), src.len, @intFromPtr(&out), out.len, &'_', null));
+    try testing.expectEqualStrings("?__a", &out);
+}
+
+test "LCMapString fails on a buffer that is too small and on a sort key" {
+    var out: [3]u8 = undefined;
+    kernel32_error.SetLastError(0);
+    try testing.expectEqual(0, LCMapStringA(0, LCMAP_UPPERCASE, @intFromPtr("abc"), -1, @intFromPtr(&out), out.len));
+    try testing.expectEqual(ERROR_INSUFFICIENT_BUFFER, kernel32_error.GetLastError());
+    try testing.expectEqual(3, LCMapStringA(0, LCMAP_UPPERCASE, @intFromPtr("abc"), 3, @intFromPtr(&out), out.len));
+    try testing.expectEqualStrings("ABC", &out);
+    try testing.expectEqual(0, LCMapStringA(0, LCMAP_SORTKEY, @intFromPtr("abc"), -1, 0, 0));
+    try testing.expectEqual(ERROR_INVALID_FLAGS, kernel32_error.GetLastError());
 }

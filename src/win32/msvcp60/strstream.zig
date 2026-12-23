@@ -77,7 +77,7 @@ var tables: Tables = .{};
 var tables_va: u32 = 0;
 
 fn tablesVa() u32 {
-    if (comptime platform.is_wasm) {
+    if (comptime platform.uses_guest_memory) {
         if (tables_va == 0) {
             const gmem = x86_memory.guest_memory orelse return 0;
             const va = gmem.guestAlloc(@sizeOf(Tables));
@@ -311,7 +311,7 @@ fn resolveSetWidth() u32 {
     const loader = @import("../../loader/loader.zig");
     const genv = state.global_env orelse return 0;
     const exp = genv.resolveExport("msvcp60.dll", setw_fn_name) orelse return 0;
-    return @intCast(loader.allocThunkForExport(exp, "msvcp60.dll", setw_fn_name));
+    return loader.importAddress(exp, "msvcp60.dll", setw_fn_name);
 }
 
 // Tests

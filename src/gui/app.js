@@ -258,7 +258,7 @@ const SVG_PRE = 'data:image/svg+xml;utf8,';
 const fileIconSrc = SVG_PRE + "<svg viewBox='0 0 16 16' xmlns='http://www.w3.org/2000/svg' shape-rendering='crispEdges' stroke-width='1'>  <path d='M4 1h5l3 3v11H4z' fill='white' stroke='%23404040'/> <path d='M9 1v3h3z' fill='%23D4D0C8' stroke='%23404040'/> <path d='M6 7h4M6 9h4M6 11h3' stroke='%23404040'/> <path d='M6 12h4v1H6z' fill='gray'/></svg>";
 const folderIconSrc = SVG_PRE + "<svg viewBox='0 0 16 16' xmlns='http://www.w3.org/2000/svg' shape-rendering='crispEdges' stroke-width='1'>  <path d='M1 2h5l2 2h7v9H1z' fill='%23D4D0C8' stroke='%23404040'/> <path d='M1 5h14v1H1z' fill='white'/> <path d='M2 6h12v6H2z' fill='white' stroke='gray'/> <path d='M2 6h12v1H2z' fill='%23D4D0C8'/> <path d='M1 12h14v1H1z' fill='gray'/></svg>";
 const hasEditControl = van.state(false);
-// Progress-bar state per control id: {value, min, max} -> fill width.
+// Position and range of the progress, trackbar and up-down controls, by id.
 const controlRanges = {};
 // Controls the guest addresses by id, so a message finds its element instead
 // of scanning every data-id in the document. A checkbox keeps its id on the
@@ -639,32 +639,33 @@ function inertBackground(on) {
     }
 }
 
-// Fourth argument: id of the content element that states the dialog's
-// question, so the dialog announces it as its description (WCAG 4.1.2)
-// instead of making the reader hunt the body after the title. When it
-// names a real description the box is an alertdialog: a message box is a
-// prompt the reader must hear before answering, which plain dialog does
-// not convey (WCAG 4.1.2).
-function showDialog(title, content, host = false, describedById = null) {
-    dialogOverlay.setAttribute('role', describedById ? 'alertdialog' : 'dialog');
-    dialogReturnFocus = document.activeElement;
-    inertBackground(true);
-    const dialogContent = gid('dialog-content');
-    // The empty alert slot for reportDisconnected: created and left hidden
-    // before focus moves in, so filling it later is a live-region change
-    // that announces without moving focus off the control that failed.
-    const hostAlert = div({id: 'dialog-host-alert', class: 'dlg-error',
-        'data-host-alert': '', role: 'alert', style: 'display:none;'});
+// Dialogs under the one on screen: a guest dialog can open a message box or a
+// common dialog, and comes back as it was when that one closes. A dialog's
+// kind says which host message closes it: 'modal' close_dialog, 'find'
+// close_find_dialog, and 'box' (a message box) none.
+const coveredDialogs = [];
+let dialogKind = 'modal';
+// The host confirms the end of a modal dialog with close_dialog. When the
+// answer already closed it here, that message is not for the dialog below.
+let closeEchoDue = false;
+function dialogShown() {
+    return dialogOverlay.style.display === 'flex';
+}
+function coverDialog() {
+    coveredDialogs.push({kind: dialogKind, title: gid('dialog-title').textContent,
+        host: dialogOverlay.classList.contains('host'), describedBy: dialogOverlay.getAttribute('aria-describedby'),
+        nodes: [...gid('dialog-content').childNodes], width: dialogPreferredWidth, cancel: dialogCancel,
+        focus: document.activeElement});
+}
+function placeDialog({kind, title, host, describedBy, nodes, width, cancel}) {
+    dialogKind = kind;
+    dialogOverlay.setAttribute('role', kind === 'box' ? 'alertdialog' : 'dialog');
+    dialogOverlay.setAttribute('aria-describedby', describedBy);
     setGuestText(gid('dialog-title'), title);
-    // A dialog with no description of its own (every host dialog except a
-    // message box) describes itself by the alert slot, so a failed send is
-    // part of what a reader hears about the dialog, not a stray line.
-    dialogOverlay.setAttribute('aria-describedby', describedById || 'dialog-host-alert');
-    gid('dialog-titlebar').classList.toggle('host', !!host);
-    dialogOverlay.classList.toggle('host', !!host);
-
-    // A string becomes a text node, never innerHTML: guest text must not parse as markup.
-    dialogContent.replaceChildren(content, hostAlert);
+    gid('dialog-titlebar').classList.toggle('host', host);
+    dialogOverlay.classList.toggle('host', host);
+    const dialogContent = gid('dialog-content');
+    dialogContent.replaceChildren(...nodes);
     indexControls(dialogContent);
     dialogOverlay.style.display = 'flex';
     dialogOverlay.style.transform = 'translate(-50%, -50%)';
@@ -672,17 +673,43 @@ function showDialog(title, content, host = false, describedById = null) {
     dialogOverlay.style.top = '50%';
     dialogOverlay.style.width = '';
     dialogPreferredWidth = 0;
-    dialogCancel = null;
+    if (width > 0) setDialogWidth(width);
+    dialogCancel = cancel;
     dialogOverlay.style.zIndex = 3000;
+}
+
+// Fourth argument: id of the content element that states the dialog's
+// question, so the dialog announces it as its description (WCAG 4.1.2)
+// instead of making the reader hunt the body after the title. When it
+// names a real description the box is an alertdialog: a message box is a
+// prompt the reader must hear before answering, which plain dialog does
+// not convey (WCAG 4.1.2).
+function showDialog(title, content, host = false, describedById = null) {
+    if (dialogShown()) coverDialog();
+    else dialogReturnFocus = document.activeElement;
+    inertBackground(true);
+    // The empty alert slot for reportDisconnected: created and left hidden
+    // before focus moves in, so filling it later is a live-region change
+    // that announces without moving focus off the control that failed.
+    const hostAlert = div({id: 'dialog-host-alert', class: 'dlg-error',
+        'data-host-alert': '', role: 'alert', style: 'display:none;'});
+    closeEchoDue = false;
+    // A dialog with no description of its own (every host dialog except a
+    // message box) describes itself by the alert slot, so a failed send is
+    // part of what a reader hears about the dialog, not a stray line.
+    placeDialog({kind: describedById ? 'box' : 'modal', title, host, describedBy: describedById || 'dialog-host-alert',
+        // A string becomes a text node, never innerHTML: guest text must not parse as markup.
+        nodes: [content, hostAlert], width: 0, cancel: null});
     gid('main-titlebar').classList.add('inactive');
     // Trap focus, and let Enter in a text field run the dialog's action
     // button, the way a Win32 dialog does. The button marks itself with
-    // data-dialog-default; a dialog without one ignores Enter.
+    // data-dialog-default; a dialog without one ignores Enter. A focused
+    // button or list row takes Enter itself.
     dialogOverlay.onkeydown = (e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey &&
-            !e.target.closest('textarea')) {
+            !e.target.closest('textarea, button, [role="option"]')) {
             const def = dialogOverlay.querySelector('[data-dialog-default]');
-            if (def && !def.contains(e.target)) {
+            if (def) {
                 e.preventDefault();
                 def.click();
                 return;
@@ -705,15 +732,16 @@ function showDialog(title, content, host = false, describedById = null) {
             }
         }
     };
-    requestAnimationFrame(() => {
-        // Land on the default button (WCAG 2.4.3), not the titlebar close
-        // button that leads the trap: Enter must answer the prompt asked.
-        const def = dialogOverlay.querySelector('[data-dialog-default]:not([disabled])');
-        if (def) { def.focus(); return; }
-        const focusables = dialogFocusables().filter(el => el !== gid('dialog-close-button'));
-        if (focusables.length > 0) focusables[0].focus();
-        else gid('dialog-close-button').focus();
-    });
+    requestAnimationFrame(focusDialog);
+}
+/** Land on the default button (WCAG 2.4.3), not the titlebar close button that
+ * leads the trap: Enter must answer the prompt asked. */
+function focusDialog() {
+    const def = dialogOverlay.querySelector('[data-dialog-default]:not([disabled])');
+    if (def) { def.focus(); return; }
+    const focusables = dialogFocusables().filter(el => el !== gid('dialog-close-button'));
+    if (focusables.length > 0) focusables[0].focus();
+    else gid('dialog-close-button').focus();
 }
 // What Tab cycles through while a dialog is up. A disabled control and a
 // control the author took out of the tab order are not among them, and the
@@ -721,22 +749,42 @@ function showDialog(title, content, host = false, describedById = null) {
 function dialogFocusables() {
     return [...dialogOverlay.querySelectorAll(
         'button, input, select, textarea, [tabindex]:not([tabindex="-1"])')]
-        .filter(el => !el.disabled && el.getAttribute('aria-disabled') !== 'true' &&
+        .filter(el => !el.disabled && !isDisabledRow(el) &&
             el.tabIndex >= 0);
 }
 function hideDialog() {
+    closeEchoDue = dialogKind === 'modal';
+    window._fileDialogUpdate = null; // Clean up file dialog navigation handler
+    const below = coveredDialogs.pop();
+    if (below) {
+        placeDialog(below);
+        if (dialogOverlay.contains(below.focus)) below.focus.focus();
+        else focusDialog();
+        return;
+    }
     dialogOverlay.style.display = 'none';
     dialogOverlay.classList.remove('host');
     dialogOverlay.removeAttribute('aria-describedby');
     dialogOverlay.onkeydown = null;
     inertBackground(false);
     gid('main-titlebar').classList.remove('inactive');
-    window._fileDialogUpdate = null; // Clean up file dialog navigation handler
     dialogCancel = null;
     // Focus left the dialog when it closed; put it back where it was taken from.
     const restore = dialogReturnFocus;
     dialogReturnFocus = null;
     if (restore && document.body.contains(restore)) restore.focus();
+}
+/** Close the newest dialog of this kind because the host says so. */
+function closeDialogFromHost(kind) {
+    if (kind === 'modal' && closeEchoDue) {
+        closeEchoDue = false;
+    } else if (dialogShown() && dialogKind === kind) {
+        hideDialog();
+        closeEchoDue = false;
+    } else {
+        const at = coveredDialogs.findLastIndex(dialog => dialog.kind === kind);
+        if (at >= 0) coveredDialogs.splice(at, 1);
+    }
 }
 function closeDialog(suppressBackend = false) {
     // Offline, keep the dialog up: hiding first made Cancel/Escape/X look
@@ -1118,6 +1166,10 @@ function setMenuItemState(id, state, on, setFlags, clearFlags) {
     });
     if (currentMenuData) update(currentMenuData);
 }
+/** The guest enables and disables commands while their rows are up. */
+function isDisabledRow(row) {
+    return row.getAttribute('aria-disabled') === 'true';
+}
 /** Build a single popup menu item (VanJS node) */
 function PopupItem(sub, onAfterClick) {
     if (!sub.name || sub.name === '') {
@@ -1125,17 +1177,53 @@ function PopupItem(sub, onAfterClick) {
     }
     const isChecked = (sub.flags & 0x0008) !== 0; // MF_CHECKED
     const isDisabled = (sub.flags & 0x0003) !== 0; // MF_GRAYED | MF_DISABLED
-    return div({class: 'popup-item' + (isChecked ? ' checked' : '') + (isDisabled ? ' disabled' : ''), role: 'menuitemcheckbox', dir: 'auto', tabindex: '-1', 'aria-checked': isChecked ? 'true' : 'false', 'aria-disabled': isDisabled ? 'true' : 'false', 'data-cmd-id': sub.id, onclick: (e) => {
+    const attrs = {class: 'popup-item' + (isChecked ? ' checked' : '') + (isDisabled ? ' disabled' : ''), dir: 'auto', tabindex: '-1', 'aria-disabled': isDisabled ? 'true' : 'false', 'data-cmd-id': sub.id};
+    if (sub.popup) {
+        const row = div({...attrs, role: 'menuitem', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (e) => {
+            e.stopPropagation();
+            if (!isDisabledRow(row)) openSubmenu(row);
+        }, onmouseenter: () => openSubmenu(row)}, menuLabel(sub.name),
+            div({class: 'popup-menu', role: 'menu', onclick: (e) => e.stopPropagation()},
+                ...sub.popup.map(item => PopupItem(item, onAfterClick))));
+        return row;
+    }
+    return div({...attrs, role: 'menuitemcheckbox', 'aria-checked': isChecked ? 'true' : 'false', onclick: (e) => {
         e.stopPropagation();
-        if (isDisabled) return;
+        if (isDisabledRow(e.currentTarget)) return;
         sendCommand(sub.id);
         if (onAfterClick) onAfterClick();
-    }}, menuLabel(sub.name));
+    }, onmouseenter: (e) => closeSubmenus(e.currentTarget.parentElement)}, menuLabel(sub.name));
+}
+/** Close the submenus open under `menu`, but not `except`. */
+function closeSubmenus(menu, except = null) {
+    menu.querySelectorAll('.popup-item.open').forEach(row => {
+        if (row === except) return;
+        row.classList.remove('open');
+        row.setAttribute('aria-expanded', 'false');
+    });
+}
+/** Open the submenu of `row` beside it, on the side with room for it. */
+function openSubmenu(row) {
+    closeSubmenus(row.parentElement, row);
+    row.classList.add('open');
+    row.setAttribute('aria-expanded', 'true');
+    const popup = row.lastElementChild;
+    popup.classList.remove('flipped');
+    popup.classList.toggle('flipped', popup.getBoundingClientRect().right > window.innerWidth);
+}
+/** Close the submenu focus is in and land on the row that opened it. */
+function leaveSubmenu() {
+    const row = document.activeElement.parentElement?.closest('.popup-item.open');
+    if (!row) return false;
+    closeSubmenus(row.parentElement);
+    row.focus();
+    return true;
 }
 // A dropdown opens on :hover, which a finger never produces, so a tap opens
 // it too and keeps it open once the finger lifts.
 function closeOtherMenus(except) {
     let closed = 0;
+    closeSubmenus(menuBar);
     menuBar.querySelectorAll('.menu-item.open').forEach(el => {
         if (el === except) return;
         el.classList.remove('open');
@@ -1159,7 +1247,7 @@ function menuRows(menu) {
  * submenu and are walked by its own handler. */
 function menuKeyTarget(key, menu) {
     const rows = menuRows(menu);
-    const enabled = rows.filter(r => r.getAttribute('aria-disabled') !== 'true');
+    const enabled = rows.filter(r => !isDisabledRow(r));
     if (key === 'Home') return enabled[0] || rows[0] || null;
     if (key === 'End') return enabled[enabled.length - 1] || rows[rows.length - 1] || null;
     if (enabled.length === 0 || key !== 'ArrowDown' && key !== 'ArrowUp') return null;
@@ -1170,10 +1258,18 @@ function focusFirstItem(menu) {
     const row = menuKeyTarget('Home', menu);
     if (row) row.focus();
 }
-/** Move focus along an open menu, or activate the row under focus. */
+/** Move focus along an open menu, enter or leave a submenu, or activate the
+ * row under focus. */
 function walkMenu(e, menu) {
+    menu = e.target.closest('.popup-menu') || menu;
     const next = menuKeyTarget(e.key, menu);
-    if (next) {
+    if (['Enter', ' ', 'ArrowRight'].includes(e.key) && e.target.matches('.popup-item[aria-haspopup]')) {
+        e.preventDefault();
+        openSubmenu(e.target);
+        focusFirstItem(e.target.lastElementChild);
+    } else if (e.key === 'ArrowLeft' && leaveSubmenu()) {
+        e.preventDefault();
+    } else if (next) {
         e.preventDefault();
         next.focus();
     } else if ((e.key === 'Enter' || e.key === ' ') && menu.contains(e.target)) {
@@ -1223,7 +1319,8 @@ function onMenuKey(e) {
         } else if (e.key !== 'ArrowDown') {
             top.click();
         }
-    } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+    } else if ((e.key === 'ArrowRight' && !e.target.matches('.popup-item[aria-haspopup]')) ||
+        (e.key === 'ArrowLeft' && !e.target.closest('.popup-item.open .popup-menu'))) {
         e.preventDefault();
         if (tops.length === 0 || !top) return;
         const at = Math.max(0, tops.indexOf(top));
@@ -1231,26 +1328,37 @@ function onMenuKey(e) {
         closeAllMenus();
         next.focus();
         if (open && next.querySelector(':scope > .popup-menu')) next.click();
-    } else if (popup && (open || e.key === 'Enter' || e.key === ' ')) {
+    } else if (popup && (open || popup.contains(e.target))) {
         walkMenu(e, popup);
     }
 }
 function renderMenu(menuData) {
     currentMenuData = menuData;
     menuBar.innerHTML = '';
+    // A submenu has no command id: the guest's side names it by its number.
+    let submenus = 0;
+    const number = (items) => items.forEach(item => {
+        if (!item.popup) return;
+        item.id = 0x10000 + ++submenus;
+        number(item.popup);
+    });
+    number(menuData);
     menuData.forEach(item => {
         let menuItem;
+        const isDisabled = (item.flags & 0x0003) !== 0; // MF_GRAYED | MF_DISABLED
+        const state = {class: 'menu-item' + (isDisabled ? ' disabled' : ''), 'aria-disabled': isDisabled ? 'true' : 'false', 'data-cmd-id': item.id};
         if (item.popup) {
-            const popup = div({class: 'popup-menu', role: 'menu'},
+            const popup = div({class: 'popup-menu', role: 'menu', onclick: (e) => e.stopPropagation()},
                 ...item.popup.map(sub => PopupItem(sub, () => {
                     closeAllMenus();
                     popup.style.display = 'none';
                     setTimeout(() => popup.style.display = '', 100);
                 }))
             );
-            menuItem = div({class: 'menu-item', role: 'menuitem', tabindex: '0', dir: 'auto',
+            menuItem = div({...state, role: 'menuitem', tabindex: '0', dir: 'auto',
                 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (e) => {
                 e.stopPropagation();
+                if (isDisabledRow(menuItem)) return;
                 const showing = window.getComputedStyle(popup).display !== 'none';
                 closeOtherMenus(showing ? null : menuItem);
                 menuItem.classList.toggle('open', !showing);
@@ -1271,8 +1379,9 @@ function renderMenu(menuData) {
                 }
             });
         } else {
-            menuItem = div({class: 'menu-item', role: 'menuitem', tabindex: '0', dir: 'auto', onclick: (e) => {
+            menuItem = div({...state, role: 'menuitem', tabindex: '0', dir: 'auto', onclick: (e) => {
                 e.stopPropagation();
+                if (isDisabledRow(menuItem)) return;
                 sendCommand(item.id);
             }}, menuLabel(item.name));
         }
@@ -1293,10 +1402,7 @@ gid('taskbar-app-btn').addEventListener('contextmenu', (e) => {
                 van.add(ctxMenu, PopupItem(sub, () => ctxMenu.style.display = 'none'));
             });
         } else {
-            van.add(ctxMenu, div({class: 'popup-item', role: 'menuitem', tabindex: '-1', onclick: () => {
-                ctxMenu.style.display = 'none';
-                sendCommand(topItem.id);
-            }}, menuLabel(topItem.name)));
+            van.add(ctxMenu, PopupItem(topItem, () => ctxMenu.style.display = 'none'));
         }
     });
     ctxMenu.style.display = 'block';
@@ -1355,6 +1461,7 @@ document.addEventListener('keydown', (e) => {
         gid('tray-volume').focus();
         return;
     }
+    if (leaveSubmenu()) return;
     const ctxMenu = gid('taskbar-context-menu');
     if (ctxMenu && ctxMenu.style.display === 'block') {
         ctxMenu.style.display = 'none';
@@ -1383,8 +1490,8 @@ document.addEventListener('keydown', (e) => {
         dismissDialog();
     }
 });
-// The name shared by the radio buttons of one group box. A button inside a
-// group box joins that box; one inside none joins the dialog-wide group.
+// The name shared by the radio buttons of one group: the smallest group box
+// around them, split where a control with WS_GROUP starts a new group.
 function radioGroupName(item, allItems) {
     const cx = item.cx || 0, cy = item.cy || 0;
     const midX = item.x + cx / 2, midY = item.y + cy / 2;
@@ -1396,7 +1503,8 @@ function radioGroupName(item, allItems) {
         const area = gw * gh;
         if (!group || area < group.area) group = {id: other.id, area};
     }
-    return group ? 'radio-group-' + group.id : 'radio-group';
+    const start = allItems.slice(0, allItems.indexOf(item) + 1).findLast(other => other.style & 0x20000); // WS_GROUP
+    return `radio-group-${group ? group.id : ''}-${start ? start.id : ''}`;
 }
 // Pixels per dialog unit of the 8pt MS Sans Serif dialog font.
 const DIALOG_UNIT_X = 1.75;
@@ -1464,6 +1572,10 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         // too, as Win32 draws the underlined letter without the '&'.
         return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => sendCommand(item.id)}, stripAccel(item.text));
     }
+    // Strip '&' like the update path and the FLTK twin: Win32 draws a static's
+    // marker as the underlined letter, never the '&', so the raw caption showed
+    // (and spoke, where a caption names a field) "&Name:" (WCAG 4.1.2).
+    const caption = (align = '') => div({style: absPos + ` ${align} white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;`, dir: 'auto', "data-id": item.id}, stripAccel(item.text));
     // Static
     if (cls === 'Static') {
         const ssType = sty & 0x1F;
@@ -1477,11 +1589,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             return div({style: absPos + ' border-top:1px solid var(--sys-shadow); border-left:1px solid var(--sys-shadow); border-right:1px solid var(--sys-hilight); border-bottom:1px solid var(--sys-hilight);'});
         }
         const align = (ssType === 1) ? 'text-align:center;' : '';
-        // Strip '&' like the update path and the FLTK twin: Win32 draws a
-        // static's marker as the underlined letter, never the '&', so the
-        // raw caption showed (and spoke, where a caption names a field)
-        // "&Name:" instead of "Name:" (WCAG 4.1.2).
-        return div({style: absPos + ` ${align} white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;`, dir: 'auto', "data-id": item.id}, stripAccel(item.text));
+        return caption(align);
     }
     // Edit
     if (cls === 'Edit') {
@@ -1494,9 +1602,10 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             'aria-label': nameOr('List'), style: absPos, "data-id": item.id});
     }
     // ComboBox. A bare select has no accessible name, so it borrows the caption
-    // of the Static drawn beside it, the same way an edit box does.
+    // of the Static drawn beside it, the same way an edit box does. Its height
+    // includes the closed list, except for CBS_SIMPLE, whose list stays open.
     if (cls === 'ComboBox') {
-        return select({class: 'win2k-combo', style: absPos, "data-id": item.id,
+        return select({class: 'win2k-combo', style: absPos + ((sty & 3) === 1 ? '' : ' height:24px;'), "data-id": item.id,
             'aria-label': nameOr('List')});
     }
     // SysHeader32. Each column is a named, focusable header (WCAG 1.3.1,
@@ -1576,7 +1685,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             'aria-label': label + ' ' + spinName, title: label,
             style: 'min-width:24px; min-height:24px; padding:0 4px; font-size:11px; line-height:1;',
             onclick: (e) => { e.stopPropagation(); stepSpin(delta); }}, glyph);
-        return div({"data-id": item.id, class: 'win2k-updown', style: absPos + ' display:flex; align-items:center; justify-content:center; gap:2px; ' + SUNKEN_BORDER + ' background:var(--sys-window);'},
+        return div({"data-id": item.id, class: 'win2k-updown', style: absPos + ` flex-direction:${pcx < pcy ? 'column' : 'row'};` + ' display:flex; align-items:center; justify-content:center; gap:2px; ' + SUNKEN_BORDER + ' background:var(--sys-window);'},
             stepBtn('\u25B2', 'Increase', 1), spinEl, stepBtn('\u25BC', 'Decrease', -1));
     }
     // SysDateTimePick32. A native date input replaces the inert
@@ -1606,13 +1715,9 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         // left every localized dialog without clickable buttons.
         const isButton = cls === 'Button' || (cls === '' || cls === 'Unknown') && item.id !== 0;
         if (isButton) {
-            const label = stripAccel(item.text);
-            return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => {
-                if (sendCommand(item.id)) closeDialog(true);
-            }}, label);
+            return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => sendCommand(item.id)}, stripAccel(item.text));
         }
-        // Same strip as the classified Static above (WCAG 4.1.2).
-        return div({style: absPos + ' white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;', dir: 'auto'}, stripAccel(item.text));
+        return caption();
     }
     return div({style: absPos + SUNKEN_BORDER, "data-id": item.id});
 }
@@ -1678,16 +1783,27 @@ function updateControl(id, update) {
         if (el) update(el);
     });
 }
+/** `updateControl` for the status bar, which its messages do not name. */
+function updateStatusBar(update) {
+    queueControlsBuild(() => {
+        const sb = document.querySelector('.win2k-statusbar');
+        if (sb) update(sb);
+    });
+}
 // Send the edit control's text to the guest once typing pauses.
 let textSyncTimer = null;
 editControl.addEventListener('input', () => {
     clearTimeout(textSyncTimer);
     textSyncTimer = setTimeout(() => sendMessage({ type: 'text_sync', text: editControl.value }), 150);
 });
+// The controls the guest created one by one, in order: a caption or a group
+// box names the controls that came with it, as in a dialog.
+let windowItems = [];
 function getOrCreateControlsContainer() {
     canvas.style.display = 'none';
     let c = gid('controls-container');
     if (!c) {
+        windowItems = [];
         c = div({id: 'controls-container',
             style: 'position:relative; width:100%; height:100%; background-color:var(--sys-face); overflow:hidden;'});
         canvas.parentElement.appendChild(c);
@@ -1714,7 +1830,9 @@ function connect() {
         reconnectAttempts = 0;
         if (reconnected) setStatus('Reconnected.', false, 3000);
         else clearStatus();
+        coveredDialogs.length = 0;
         closeDialog(true);
+        closeEchoDue = false;
         closeStartMenu();
         menuBar.innerHTML = '';
         currentMenuData = null;
@@ -1850,6 +1968,8 @@ function connect() {
                             ...(msg.items || []).map(item => DialogControl(item, DIALOG_UNIT_X, DIALOG_UNIT_Y, msg.items))
                         );
                         showDialog(msg.title, container);
+                        // The guest may refuse, so its close_dialog hides this.
+                        dialogCancel = () => sendMessage({ type: 'cancel_dialog' }, 'The dialog was not closed.');
                         setDialogWidth(dlgW + 14);
                     });
                 } else if (msg.type === "show_controls") {
@@ -1859,6 +1979,7 @@ function connect() {
                         const ctrlContainer = getOrCreateControlsContainer();
                         setSize(ctrlContainer, dlgW, dlgH);
                         ctrlContainer.innerHTML = '';
+                        windowItems = [];
                         (msg.items || []).forEach(item => {
                             van.add(ctrlContainer, DialogControl(item, DIALOG_UNIT_X, DIALOG_UNIT_Y, msg.items));
                         });
@@ -1867,15 +1988,16 @@ function connect() {
                         if (msg.title) setWindowTitle(msg.title);
                     });
                 } else if (msg.type === "add_control") {
+                    // The next program counts its controls from the same ids.
+                    delete controlRanges[msg.id];
                     queueControlsBuild(() => {
                         const ctrlContainer = getOrCreateControlsContainer();
                         // Replays stack a duplicate per id; drop the live one.
                         const prior = controlById(msg.id);
                         if (prior) prior.remove();
-                        const added = DialogControl({
-                            id: msg.id, x: msg.x, y: msg.y, cx: msg.cx, cy: msg.cy,
-                            style: msg.style, class: msg.class, text: msg.text || ''
-                        }, 1, 1);
+                        windowItems = windowItems.filter(item => item.id !== msg.id);
+                        windowItems.push(msg);
+                        const added = DialogControl(msg, 1, 1, windowItems);
                         van.add(ctrlContainer, added);
                         rememberControl(added);
                     });
@@ -1918,12 +2040,10 @@ function connect() {
                             // Win32 keeps the window text of a list, a header
                             // or a tab control but never draws it. Their
                             // rows live here, so writing it removed them.
-                        } else if (displayText) {
-                            // Caption controls (button/static/label): the
-                            // text is the visible caption. An empty update
-                            // keeps the caption: blanking textContent left
-                            // the control unnamed for AT (WCAG 4.1.2), the
-                            // same guard setGuestText applies to titles.
+                        } else if (displayText || el.tagName !== 'BUTTON') {
+                            // An empty update keeps the caption of a button,
+                            // which AT would have no name for without it
+                            // (WCAG 4.1.2), but does clear a label.
                             el.textContent = displayText;
                         }
                     });
@@ -1998,8 +2118,10 @@ function connect() {
                     if (window._fileDialogUpdate) {
                         window._fileDialogUpdate(msg.folders, msg.files, msg.path);
                     }
-                } else if (msg.type === "close_dialog" || msg.type === "close_find_dialog") {
-                    hideDialog();
+                } else if (msg.type === "close_dialog") {
+                    closeDialogFromHost('modal');
+                } else if (msg.type === "close_find_dialog") {
+                    closeDialogFromHost('find');
                 } else if (msg.type === "set_edit_font") {
                     editControl.style.fontFamily = "'" + msg.face + "', monospace";
                     editControl.style.fontSize = msg.size + 'pt';
@@ -2028,18 +2150,14 @@ function connect() {
                 } else if (msg.type === "enable_menu_item") {
                     setMenuItemState(msg.id, 'disabled', !msg.enabled, 0x0001, 0x0003);
                 } else if (msg.type === "set_statusbar_parts") {
-                    const sb = document.querySelector('.win2k-statusbar');
-                    if (sb) {
-                        sb.replaceChildren(...Array.from({ length: msg.count }, (_, i) =>
-                            div({class: 'win2k-statusbar-pane', 'data-pane-idx': i, ...(i < msg.count - 1 && {style: 'flex:none;'})})));
-                    }
+                    updateStatusBar((sb) => sb.replaceChildren(...Array.from({ length: msg.count }, (_, i) =>
+                        div({class: 'win2k-statusbar-pane', 'data-pane-idx': i}))));
                 } else if (msg.type === "set_statusbar_text") {
                     // Fallback: with no pane of that number, the first pane or the bar itself.
-                    const sb = document.querySelector('.win2k-statusbar');
-                    if (sb) {
+                    updateStatusBar((sb) => {
                         const pane = sb.querySelector(`[data-pane-idx="${msg.part}"]`);
                         setGuestText(pane || sb.querySelector('.win2k-statusbar-pane') || sb, msg.text);
-                    }
+                    });
                 } else if (msg.type === "set_clipboard") {
                     // Backend → browser clipboard
                     if (navigator.clipboard && navigator.clipboard.writeText) {

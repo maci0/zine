@@ -14,10 +14,29 @@ const w32cc = @import("../../calling_convention.zig");
 const ansi = @import("../../ansi.zig");
 const kernel32_file = @import("file.zig");
 const kernel32_error = @import("error.zig");
+const fail = kernel32_error.fail;
 const kernel32_path = @import("path.zig");
+const ansiArg = kernel32_path.ansiArg;
+const wideArg = kernel32_path.wideArg;
 const path_utils = @import("../../path_utils.zig");
 const host_io = @import("../host_io.zig");
 const msvcrt = @import("../msvcrt/state.zig");
+const x86_cpu = @import("../../x86/cpu.zig");
+
+const ERROR_FILE_NOT_FOUND = 2;
+const ERROR_PATH_NOT_FOUND = 3;
+const ERROR_ACCESS_DENIED = 5;
+const ERROR_INVALID_HANDLE = 6;
+const ERROR_NOT_ENOUGH_MEMORY = 8;
+const ERROR_NOT_SUPPORTED = 50;
+const ERROR_INVALID_PARAMETER = 87;
+const ERROR_BUFFER_OVERFLOW = 111;
+const ERROR_INSUFFICIENT_BUFFER = 122;
+const ERROR_MOD_NOT_FOUND = 126;
+const ERROR_PROC_NOT_FOUND = 127;
+const ERROR_ENVVAR_NOT_FOUND = 203;
+const ERROR_DIRECTORY = 267;
+const STILL_ACTIVE = 259;
 
 /// Signal a tracked child and, when it leads its own process group
 /// (`CreateProcessA` spawns with `pgid = 0`), its whole group. Killing
@@ -80,20 +99,12 @@ fn pollChildExit(pid: i32, options: u32) ChildPoll {
 /// Matches patterns like C:\Windows\System32\*, C:\WINDOWS\system32\*
 /// (case-insensitive).
 fn isSystemDirPath(path: []const u8) bool {
-    // Look for \Windows\System32\ (case-insensitive, handles both \ and /)
-    const pattern = "windows";
-    const sys32 = "system32";
-    var i: usize = 0;
-    while (i + pattern.len + 1 + sys32.len < path.len) : (i += 1) {
-        const sep1 = (path[i] == '\\' or path[i] == '/');
-        if (sep1 and std.ascii.startsWithIgnoreCase(path[i + 1 ..], pattern)) {
-            const after_win = i + 1 + pattern.len;
-            if (after_win < path.len and (path[after_win] == '\\' or path[after_win] == '/')) {
-                if (std.ascii.startsWithIgnoreCase(path[after_win + 1 ..], sys32)) {
-                    return true;
-                }
-            }
-        }
+    var rest = path;
+    while (std.mem.findAny(u8, rest, "\\/")) |separator| {
+        rest = rest[separator + 1 ..];
+        if (!std.ascii.startsWithIgnoreCase(rest, "windows")) continue;
+        const under = rest["windows".len..];
+        if (under.len > "\\system32".len and (under[0] == '\\' or under[0] == '/') and std.ascii.startsWithIgnoreCase(under[1..], "system32")) return true;
     }
     return false;
 }
@@ -133,7 +144,7 @@ pub fn UnhandledExceptionFilter(ExceptionInfo: ?*align(1) const [2]u32) callconv
 /// `ExitProcess` used `_exit`/`exit_group` at once here: tracked children
 /// were orphaned (reparented, still running) and unreaped grandchildren
 /// outlived the owner. Terminate each live child (SIGTERM, short grace,
-/// SIGKILL escalate like `stub_TerminateProcess`) and reap it before exit.
+/// SIGKILL escalate like `TerminateProcess`) and reap it before exit.
 /// No-op on non-native/WASM-nested runs, where the host owns the children.
 pub fn reapAllChildrenOnExit() void {
     if (comptime !platform.is_native) return;
@@ -190,111 +201,99 @@ pub fn stub_DisableThreadLibraryCalls(hLibModule: ?*anyopaque) callconv(w32cc.WI
 /// Loads the specified module into the address space of the calling process.
 /// Implementation status: Partially implemented (supports DLL loading and builtin stubs)
 pub fn LoadLibraryA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
-    if (lpFileName_ptr == 0) return 0;
-    return loadLibrary(trace.c_span(lpFileName_ptr));
+    return loadLibrary(ansiArg(lpFileName_ptr));
 }
 
-fn loadLibrary(name: []const u8) usize {
-    if (trace.enable_tracing) trace.print("KERNEL32: LoadLibraryA('{s}')\n", .{name});
+/// Implementation status: Partially implemented
+pub fn LoadLibraryW(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
+    var narrow_buf: [1024]u8 = undefined;
+    return loadLibrary(wideArg(lpFileName_ptr, &narrow_buf));
+}
 
-    if (state.global_env) |genv| {
-        // Convert Win32 path (e.g. C:\Desktop\Guild\MP3DEC.ASI) to POSIX.
-        // toHostPath anchors ".." inside drive_c/ so LoadLibrary cannot point
-        // the PE loader at arbitrary host files outside the virtual drive.
-        var posix_buf: [1024]u8 = undefined;
-        // A bare name ("MSDIS110.DLL") goes through the DLL search path, as
-        // on Windows; toHostPath would pin it to the current directory.
-        const has_dir = std.mem.findAny(u8, name, "/\\:") != null;
-        const posix_len = if (has_dir) path_utils.toHostPath(name, &posix_buf) else 0;
-        var load_name = if (posix_len > 0) posix_buf[0..posix_len] else name;
+/// Implementation status: Partially implemented (ignores the flags)
+pub fn LoadLibraryExA(lpLibFileName: usize, hFile: usize, dwFlags: u32) callconv(w32cc.WINAPI) usize {
+    _ = hFile;
+    _ = dwFlags;
+    return LoadLibraryA(lpLibFileName);
+}
 
-        // Strip "./" or ".\" prefix — Windows apps use ".\foo.dll" meaning "same dir as me"
-        // but loadModule will search registered paths, so just use the basename
-        if (load_name.len > 2 and load_name[0] == '.' and (load_name[1] == '/' or load_name[1] == '\\')) {
-            load_name = load_name[2..];
-        }
+/// Implementation status: Partially implemented (ignores the flags)
+pub fn LoadLibraryExW(lpLibFileName: usize, hFile: usize, dwFlags: u32) callconv(w32cc.WINAPI) usize {
+    _ = hFile;
+    _ = dwFlags;
+    return LoadLibraryW(lpLibFileName);
+}
 
-        // If path references a system directory (e.g. C:\Windows\System32\ddraw.dll),
-        // check builtins FIRST. This is critical for proxy DLLs like dxwrapper that
-        // try to LoadLibrary the "real" system DLL — they should get our builtin stubs.
-        if (isSystemDirPath(name)) {
-            const basename = name[kernel32_path.fileNameStart(u8, name)..];
-            if (genv.getBuiltinHandle(basename)) |handle| {
-                if (trace.enable_tracing) trace.print("KERNEL32: LoadLibraryA found builtin '{s}' for system path '{s}', returning handle {x}\n", .{ basename, name, handle });
-                return handle;
-            }
-        }
+fn loadLibrary(file_name: ?[]const u8) usize {
+    const name = file_name orelse return fail(ERROR_INVALID_PARAMETER);
+    const genv = state.global_env orelse return fail(ERROR_MOD_NOT_FOUND);
+    // Convert Win32 path (e.g. C:\Desktop\Guild\MP3DEC.ASI) to POSIX.
+    // toHostPath anchors ".." inside drive_c/ so LoadLibrary cannot point
+    // the PE loader at arbitrary host files outside the virtual drive.
+    var posix_buf: [1024]u8 = undefined;
+    // A bare name ("MSDIS110.DLL") goes through the DLL search path, as
+    // on Windows; toHostPath would pin it to the current directory.
+    const has_dir = std.mem.findAny(u8, name, "/\\:") != null;
+    const posix_len = if (has_dir) path_utils.toHostPath(name, &posix_buf) else 0;
+    var load_name = if (posix_len > 0) posix_buf[0..posix_len] else name;
 
-        if (genv.registry.loadModule(load_name)) |mod| {
-            if (!mod.imports_resolved.load(.acquire)) {
-                loader.resolveImports(genv, mod) catch |err| {
-                    if (trace.enable_tracing) trace.print("KERNEL32: LoadLibraryA failed to resolve imports: {}\n", .{err});
-                    return 0;
-                };
-            }
+    // Strip "./" or ".\" prefix — Windows apps use ".\foo.dll" meaning "same dir as me"
+    // but loadModule will search registered paths, so just use the basename
+    if (load_name.len > 2 and load_name[0] == '.' and (load_name[1] == '/' or load_name[1] == '\\')) {
+        load_name = load_name[2..];
+    }
 
-            if (comptime platform.is_wasm) {
-                loader.copyModuleToGuest(mod);
-            }
-
-            // Claim the attach atomically: two guest threads loading one DLL
-            // concurrently both passed the old check-then-set and ran
-            // DllMain(PROCESS_ATTACH) twice on the same module state.
-            if (mod.attached.cmpxchgStrong(false, true, .acq_rel, .acquire) == null) {
-                const opt_header = &mod.parser.getNtHeaders().OptionalHeader;
-                if (opt_header.AddressOfEntryPoint != 0) {
-                    if (trace.enable_tracing) trace.print("KERNEL32: Executing DllMain for {s} at {x}\n", .{ load_name, mod.image_base + opt_header.AddressOfEntryPoint });
-                    const DLL_PROCESS_ATTACH = 1;
-                    const ret = @import("../com.zig").callGuest(mod.image_base + opt_header.AddressOfEntryPoint, .{ mod.image_base, DLL_PROCESS_ATTACH, 0 });
-                    if (trace.enable_tracing) trace.print("KERNEL32: DllMain returned {d}\n", .{ret});
-                }
-            }
-
-            return mod.image_base;
-        } else |err| {
-            // Windows API set DLLs (api-ms-win-core-*) redirect to kernel32/ntdll
-            if (std.ascii.startsWithIgnoreCase(name, "api-ms-win-")) {
-                if (genv.getBuiltinHandle("kernel32.dll")) |handle| {
-                    if (trace.enable_tracing) trace.print("KERNEL32: LoadLibraryA redirecting API set '{s}' -> kernel32.dll handle {x}\n", .{ name, handle });
-                    return handle;
-                }
-            }
-
-            // Try full name first
-            if (genv.getBuiltinHandle(name)) |handle| {
-                if (trace.enable_tracing) trace.print("KERNEL32: LoadLibraryA found builtin '{s}', returning handle {x}\n", .{ name, handle });
-                return handle;
-            }
-
-            // Strip path (e.g. "C:\WINDOWS\SYSTEM32\advapi32.dll" -> "advapi32.dll")
-            const basename = name[kernel32_path.fileNameStart(u8, name)..];
-            if (basename.len != name.len) {
-                if (genv.getBuiltinHandle(basename)) |handle| {
-                    if (trace.enable_tracing) trace.print("KERNEL32: LoadLibraryA found builtin '{s}' (from '{s}'), returning handle {x}\n", .{ basename, name, handle });
-                    return handle;
-                }
-            }
-
-            // Try with .dll extension appended (e.g. "kernel32" -> "kernel32.dll")
-            // MSVC CRT loads DLLs without extension
-            if (std.mem.findScalar(u8, basename, '.') == null) {
-                if (builtinHandleForStem(genv, basename)) |handle| {
-                    if (trace.enable_tracing) trace.print("KERNEL32: LoadLibraryA found builtin '{s}.dll' (from '{s}'), returning handle {x}\n", .{ basename, name, handle });
-                    return handle;
-                }
-            }
-
-            if (trace.enable_tracing) trace.print("KERNEL32: LoadLibraryA failed with error: {}\n", .{err});
-            return 0;
+    // If path references a system directory (e.g. C:\Windows\System32\ddraw.dll),
+    // check builtins FIRST. This is critical for proxy DLLs like dxwrapper that
+    // try to LoadLibrary the "real" system DLL — they should get our builtin stubs.
+    if (isSystemDirPath(name)) {
+        if (genv.getBuiltinHandle(name[kernel32_path.fileNameStart(u8, name)..])) |handle| {
+            if (trace.enable_tracing) trace.print("KERNEL32: LoadLibrary found builtin for system path '{s}', returning handle {x}\n", .{ name, handle });
+            return handle;
         }
     }
-    return 0;
+
+    const mod = genv.registry.loadModule(load_name) catch |err| {
+        // Windows API set DLLs (api-ms-win-core-*) redirect to kernel32/ntdll
+        const wanted = if (std.ascii.startsWithIgnoreCase(name, "api-ms-win-")) "kernel32.dll" else name;
+        const handle = builtinHandle(genv, wanted);
+        if (trace.enable_tracing) trace.print("KERNEL32: LoadLibrary('{s}') -> builtin {x} ({t})\n", .{ name, handle orelse 0, err });
+        return handle orelse fail(ERROR_MOD_NOT_FOUND);
+    };
+    if (!mod.imports_resolved.load(.acquire)) {
+        loader.resolveImports(genv, mod) catch |err| {
+            log.err("LoadLibrary('{s}'): resolving its imports failed: {t}", .{ name, err });
+            return fail(ERROR_PROC_NOT_FOUND);
+        };
+    }
+
+    if (comptime platform.uses_guest_memory) {
+        loader.copyModuleToGuest(mod);
+    }
+
+    // Claim the attach atomically: two guest threads loading one DLL
+    // concurrently both passed the old check-then-set and ran
+    // DllMain(PROCESS_ATTACH) twice on the same module state.
+    if (mod.attached.cmpxchgStrong(false, true, .acq_rel, .acquire) == null) {
+        const opt_header = &mod.parser.getNtHeaders().OptionalHeader;
+        if (opt_header.AddressOfEntryPoint != 0) {
+            const DLL_PROCESS_ATTACH = 1;
+            const ret = @import("../com.zig").callGuest(mod.image_base + opt_header.AddressOfEntryPoint, .{ mod.image_base, DLL_PROCESS_ATTACH, 0 });
+            if (trace.enable_tracing) trace.print("KERNEL32: DllMain of {s} returned {d}\n", .{ load_name, ret });
+        }
+    }
+
+    return mod.image_base;
 }
 
-/// Handle of the built-in module named `stem` plus ".dll".
-fn builtinHandleForStem(genv: *env.Environment, stem: []const u8) ?usize {
+/// Handle of the built-in module `name`, which may have a path and lack its
+/// ".dll".
+fn builtinHandle(genv: *env.Environment, name: []const u8) ?usize {
+    const basename = name[kernel32_path.fileNameStart(u8, name)..];
+    if (genv.getBuiltinHandle(name) orelse genv.getBuiltinHandle(basename)) |handle| return handle;
+    if (std.ascii.endsWithIgnoreCase(basename, ".dll")) return null;
     var buf: [256]u8 = undefined;
-    return genv.getBuiltinHandle(std.mem.print(&buf, "{s}.dll", .{stem}) catch return null);
+    return genv.getBuiltinHandle(std.mem.print(&buf, "{s}.dll", .{basename}) catch return null);
 }
 
 /// Cache of resolved builtin-export lookups, keyed by (module handle, name).
@@ -371,7 +370,6 @@ pub fn resetProcCache() void {
 /// Retrieves the address of an exported function or variable from the specified DLL.
 /// Implementation status: Partially implemented (supports builtin exports and mapped modules)
 pub fn GetProcAddress(hModule: usize, lpProcName_ptr: usize) callconv(w32cc.WINAPI) usize {
-    if (hModule == 0 or lpProcName_ptr == 0) return 0;
 
     // Ordinal lookup: builtins key exports by the same ordinal_N spelling
     // import resolution uses, and so does the cache; PE modules resolve
@@ -395,7 +393,7 @@ pub fn GetProcAddress(hModule: usize, lpProcName_ptr: usize) callconv(w32cc.WINA
         // registration, recovered from the handle index's module.
         if (genv.builtins_by_handle.get(hModule)) |indexed| {
             if (indexed.module.exports.get(name)) |exp| {
-                const result = loader.allocThunkForExport(exp, indexed.dll_name, name);
+                const result = loader.importAddress(exp, indexed.dll_name, name);
                 // Cache successful results; names must be duped because
                 // c_span points into mutable guest memory.
                 if (result != 0) cacheProcAddress(genv.allocator, hModule, name, result);
@@ -426,7 +424,7 @@ pub fn GetProcAddress(hModule: usize, lpProcName_ptr: usize) callconv(w32cc.WINA
         }
     }
     if (tracing) trace.print("KERNEL32: GetProcAddress('{s}') -> NOT FOUND\n", .{name});
-    return 0;
+    return fail(ERROR_PROC_NOT_FOUND);
 }
 
 /// Implementation status: Partially implemented
@@ -437,57 +435,48 @@ pub fn GetStartupInfoA(si: *w32.STARTUPINFOA) callconv(w32cc.WINAPI) void {
 
 /// Implementation status: Partially implemented
 pub fn GetModuleHandleA(lpModuleName_ptr: usize) callconv(w32cc.WINAPI) usize {
-    @setRuntimeSafety(false);
-    const frame_addr = @frameAddress();
-    if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleA esp={x}\n", .{frame_addr});
+    return moduleHandle(ansiArg(lpModuleName_ptr));
+}
 
-    return moduleHandle(if (lpModuleName_ptr == 0) null else trace.c_span(lpModuleName_ptr));
+/// Implementation status: Partially implemented
+pub fn GetModuleHandleW(lpModuleName_ptr: usize) callconv(w32cc.WINAPI) usize {
+    var narrow_buf: [1024]u8 = undefined;
+    return moduleHandle(wideArg(lpModuleName_ptr, &narrow_buf));
+}
+
+/// Implementation status: Partially implemented (modules are never unloaded, so
+/// the reference count flags do nothing)
+pub fn GetModuleHandleExW(dwFlags: u32, lpModuleName: usize, phModule: ?*align(1) u32) callconv(w32cc.WINAPI) i32 {
+    const out = phModule orelse return fail(ERROR_INVALID_PARAMETER);
+    const from_address = dwFlags & 4 != 0; // GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+    const handle = if (from_address and lpModuleName != 0) moduleHandleAt(lpModuleName) else GetModuleHandleW(lpModuleName);
+    out.* = @truncate(handle);
+    return @intFromBool(handle != 0);
 }
 
 /// Handle of the loaded or built-in module `module_name`, 0 when there is
 /// none; null names the main module.
 fn moduleHandle(module_name: ?[]const u8) usize {
     const name = module_name orelse return state.main_module_handle;
-    if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleA('{s}')\n", .{name});
-
-    if (state.global_env) |genv| {
-        // Basename form, for the built-in modules the guest may also name by
-        // path.
-        const basename = name[kernel32_path.fileNameStart(u8, name)..];
-
-        if (genv.registry.findModuleByName(name)) |found| {
-            // As LoadLibrary returns it: the image's guest address.
-            const handle = found.image_base;
-            if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleA -> {x}\n", .{handle});
-            return handle;
-        }
-
-        if (genv.getBuiltinHandle(name)) |handle| {
-            if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleA -> {x}\n", .{handle});
-            return handle;
-        }
-
-        if (genv.getBuiltinHandle(basename)) |handle| {
-            if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleA('{s}' basename) -> {x}\n", .{ basename, handle });
-            return handle;
-        }
-
-        // Try with ".dll" suffix appended (games often pass "KERNEL32" without extension)
-        if (!std.ascii.endsWithIgnoreCase(basename, ".dll")) {
-            if (builtinHandleForStem(genv, basename)) |handle| {
-                if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleA('{s}' + .dll) -> {x}\n", .{ basename, handle });
-                return handle;
-            }
-        }
-    }
-    if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleA -> 0 (not found)\n", .{});
-    return 0;
+    const handle = find: {
+        const genv = state.global_env orelse break :find 0;
+        // As LoadLibrary returns it: the image's guest address.
+        if (genv.registry.findModuleByName(name)) |found| break :find found.image_base;
+        break :find builtinHandle(genv, name) orelse 0;
+    };
+    if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandle('{s}') -> {x}\n", .{ name, handle });
+    return if (handle != 0) handle else fail(ERROR_MOD_NOT_FOUND);
 }
 
-/// Implementation status: Partially implemented
-pub fn GetModuleHandleW(lpModuleName_ptr: usize) callconv(w32cc.WINAPI) usize {
-    var narrow_buf: [1024]u8 = undefined;
-    return moduleHandle(if (lpModuleName_ptr == 0) null else ansi.narrowWide(trace.c_span_w(lpModuleName_ptr), &narrow_buf));
+/// Handle of the loaded module that holds `address`, 0 when none does.
+fn moduleHandleAt(address: usize) usize {
+    if (state.main_module) |m| if (address -% state.main_module_handle < m.mapped_memory.len) return state.main_module_handle;
+    const genv = state.global_env orelse return fail(ERROR_MOD_NOT_FOUND);
+    genv.registry.mutex.lock();
+    defer genv.registry.mutex.unlock();
+    return for (genv.registry.load_order.items) |m| {
+        if (address -% m.image_base < m.mapped_memory.len) break m.image_base;
+    } else fail(ERROR_MOD_NOT_FOUND);
 }
 
 /// Guest VAs of the command-line strings handed back to the x86 code, 0
@@ -516,6 +505,9 @@ pub fn GetCommandLineA() callconv(w32cc.WINAPI) usize {
     return ensureCommandLineA();
 }
 
+/// The longest command line CreateProcess takes, NUL included.
+const max_command_line = 32768;
+
 /// Build the narrow command line on first use and return its guest VA.
 ///
 /// Any guest thread can reach this, so the check-then-build runs under
@@ -528,8 +520,8 @@ fn ensureCommandLineA() usize {
         // raw_alloc returns a HOST pointer from the shared guest heap;
         // writes below use it directly and hostToGuest() derives the guest
         // VA that x86 code sees in EAX.
-        const raw = kernel32_mem.raw_alloc(4096) orelse return 0;
-        const buf = @as([*]u8, @ptrCast(raw))[0..4096];
+        const raw = kernel32_mem.raw_alloc(max_command_line) orelse return 0;
+        const buf = @as([*]u8, @ptrCast(raw))[0..max_command_line];
 
         // global_argv entries are HOST pointers — read without translation.
         const argc: usize = @intCast(@max(0, msvcrt.global_argc));
@@ -537,7 +529,7 @@ fn ensureCommandLineA() usize {
             writeCommandLine(buf, msvcrt.global_argv[0..argc])
         else
             writeCommandLine(buf, &.{@constCast("C:\\program.exe")});
-        cmdline_guest_addr = @import("../shared.zig").hostToGuest(@intFromPtr(raw));
+        cmdline_guest_addr = x86_memory.hostToGuest(@intFromPtr(raw));
     }
 
     if (trace.enable_tracing) trace.print("KERNEL32: GetCommandLineA -> '{s}'\n", .{trace.c_span(cmdline_guest_addr)});
@@ -593,21 +585,27 @@ pub fn GetCurrentThreadId() callconv(w32cc.WINAPI) u32 {
 
 /// Implementation status: Partially implemented
 pub fn SetEnvironmentVariableA(lpName: usize, lpValue: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpName == 0) return 0;
-    return setEnvironmentVariable(trace.c_span(lpName), if (lpValue == 0) null else trace.c_span(lpValue));
+    return setEnvironmentVariable(trace.c_span(lpName), ansiArg(lpValue));
+}
+
+/// Wide twin of `SetEnvironmentVariableA`: narrows name/value through the
+/// A twin's store, so a variable set through either entry reads back
+/// through both. A null value deletes.
+pub fn SetEnvironmentVariableW(lpName: usize, lpValue: usize) callconv(w32cc.WINAPI) i32 {
+    var name_buf: [512]u8 = undefined;
+    // Values run up to 32767 characters.
+    var value_buf: [32768]u8 = undefined;
+    return setEnvironmentVariable(ansi.narrowWide(trace.c_span_w(lpName), &name_buf), wideArg(lpValue, &value_buf));
 }
 
 fn setEnvironmentVariable(name: []const u8, new_value: ?[]const u8) i32 {
+    if (name.len == 0 or std.mem.findScalar(u8, name, '=') != null) return fail(ERROR_INVALID_PARAMETER);
     // The name may be cached from the inherited block; drop that copy before
     // the override below replaces it.
     @import("../shared.zig").invalidateEnvCache(name);
     // Win32 contract: lpValue == NULL deletes the variable.
-    if (new_value) |value| {
-        if (trace.enable_tracing) trace.print("KERNEL32: SetEnvironmentVariableA('{s}', '{s}')\n", .{ name, log.redactEnvValue(name, value) });
-        return if (msvcrt.setEnvVar(name, value)) 1 else 0;
-    }
-    if (trace.enable_tracing) trace.print("KERNEL32: SetEnvironmentVariableA('{s}', DELETE)\n", .{name});
-    return if (msvcrt.setEnvVar(name, null)) 1 else 0;
+    if (trace.enable_tracing) trace.print("KERNEL32: SetEnvironmentVariable('{s}', '{s}')\n", .{ name, if (new_value) |value| log.redactEnvValue(name, value) else "(delete)" });
+    return if (msvcrt.setEnvVar(name, new_value)) 1 else fail(ERROR_NOT_ENOUGH_MEMORY);
 }
 
 /// Look up an environment variable by narrow name as a caller-owned copy in
@@ -676,49 +674,76 @@ fn envValueForTest(name: []const u8, out: []u8) []const u8 {
 
 /// Implementation status: Partially implemented
 pub fn GetEnvironmentVariableA(lpName: usize, lpBuffer: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
-    const name = trace.c_span(lpName);
-    if (trace.enable_tracing) trace.print("KERNEL32: GetEnvironmentVariableA('{s}')\n", .{name});
+    return copyEnvValue(u8, trace.c_span(lpName), lpBuffer, nSize);
+}
 
-    return copyEnvValue(u8, name, lpBuffer, nSize);
+/// GetEnvironmentVariableW — retrieves the value of an environment variable (wide).
+pub fn GetEnvironmentVariableW(lpName: usize, lpBuffer: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
+    var narrow_buf: [512]u8 = undefined;
+    return copyEnvValue(u16, ansi.narrowWide(trace.c_span_w(lpName), &narrow_buf), lpBuffer, nSize);
 }
 
 /// The guest variable `name` copied to `lpBuffer`: its length, or the size
 /// required incl. NUL when it does not fit. 0 when the variable is unset.
 fn copyEnvValue(comptime Unit: type, name: []const u8, lpBuffer: usize, nSize: u32) u32 {
-    const value = getEnvValue(name) orelse return 0;
+    if (trace.enable_tracing) trace.print("KERNEL32: GetEnvironmentVariable('{s}')\n", .{name});
+    const value = getEnvValue(name) orelse return fail(ERROR_ENVVAR_NOT_FOUND);
     defer std.heap.page_allocator.free(value);
+    // The length of an empty value reads as a failure unless the last error
+    // says otherwise.
+    if (value.len == 0) kernel32_error.SetLastError(0);
     return kernel32_path.copyAnsiString(Unit, value, lpBuffer, nSize);
 }
 
-/// GetEnvironmentVariableW — retrieves the value of an environment variable (wide).
-pub fn GetEnvironmentVariableW(lpName: usize, lpBuffer: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
-    const name_w = trace.c_span_w(lpName);
-    if (name_w.len == 0) return 0;
-    if (trace.enable_tracing) trace.print("KERNEL32: GetEnvironmentVariableW(len={d})\n", .{name_w.len});
-
-    // Narrow the name to the code page the A twin takes and look up through
-    // the shared helper.
-    var narrow_buf: [512]u8 = undefined;
-    const name = ansi.narrowWide(name_w, &narrow_buf);
-
-    return copyEnvValue(u16, name, lpBuffer, nSize);
+/// The path of the module `hModule`, 0 being the main one, in `buf`, UTF-8.
+/// Null when it names none.
+pub fn moduleFileName(hModule: usize, buf: *[1024]u8) ?[]const u8 {
+    const is_main = hModule == 0 or hModule == state.main_module_handle;
+    if (is_main and msvcrt.global_argc > 0) if (msvcrt.global_argv[0]) |exe| {
+        const path = text_utils.truncateUtf8(std.mem.span(exe), buf.len);
+        @memcpy(buf[0..path.len], path);
+        std.mem.replaceScalar(u8, buf[0..path.len], '/', '\\');
+        return buf[0..path.len];
+    };
+    var dir: []const u8 = if (runtime.main_exe_dir.len > 0) runtime.main_exe_dir else "C:\\";
+    const name = if (is_main) "program.exe" else name: {
+        const genv = state.global_env orelse return null;
+        if (genv.registry.moduleForImageBase(hModule)) |module| break :name module.name;
+        const builtin = genv.builtins_by_handle.get(hModule) orelse return null;
+        dir = "C:\\WINDOWS\\SYSTEM32\\";
+        break :name builtin.dll_name;
+    };
+    return std.mem.print(buf, "{s}{s}", .{ dir, name }) catch null;
 }
 
-/// Implementation status: Partially implemented
+/// Implementation status: Fully implemented
 pub fn GetModuleFileNameA(hModule: usize, lpFilename: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
-    _ = hModule;
-    if (lpFilename == 0 or nSize == 0 or state.global_env == null or msvcrt.global_argc <= 0) return 0;
-    const exe_path = std.mem.span(msvcrt.global_argv[0] orelse return 0);
-    const buf = @as([*]u8, @ptrFromInt(trace.addr(lpFilename)));
-    // exe_path is host UTF-8: cut on a code point boundary, or
-    // nSize-1 landing inside a multi-byte sequence (caf\xC3\xA9
-    // at nSize=8) hands the guest a lone lead byte.
-    const copy_len = text_utils.truncateUtf8(exe_path, @as(usize, nSize) - 1).len;
-    @memcpy(buf[0..copy_len], exe_path[0..copy_len]);
-    buf[copy_len] = 0;
-    std.mem.replaceScalar(u8, buf[0..copy_len], '/', '\\');
-    if (trace.enable_tracing) trace.print("KERNEL32: GetModuleFileNameA -> '{s}'\n", .{buf[0..copy_len]});
-    return @intCast(copy_len);
+    return copyModuleFileName(u8, hModule, lpFilename, nSize);
+}
+
+/// Implementation status: Fully implemented
+pub fn GetModuleFileNameW(hModule: usize, lpFilename: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
+    return copyModuleFileName(u16, hModule, lpFilename, nSize);
+}
+
+fn copyModuleFileName(comptime Unit: type, hModule: usize, lpFilename: usize, nSize: u32) u32 {
+    var path_buf: [1024]u8 = undefined;
+    const path = moduleFileName(hModule, &path_buf) orelse return fail(ERROR_MOD_NOT_FOUND);
+    if (trace.enable_tracing) trace.print("KERNEL32: GetModuleFileName({x}) -> '{s}'\n", .{ hModule, path });
+    if (lpFilename == 0 or nSize == 0) return fail(ERROR_INSUFFICIENT_BUFFER);
+    const out = @as([*]Unit, @ptrFromInt(trace.addr(lpFilename)))[0..nSize];
+    // The path is UTF-8: it is cut on a code point boundary, or a guest gets a
+    // lone lead byte.
+    const len = if (Unit == u16) text_utils.utf8ToWide(path, out[0 .. nSize - 1]) else len: {
+        const fits = text_utils.truncateUtf8(path, nSize - 1);
+        @memcpy(out[0..fits.len], fits);
+        break :len fits.len;
+    };
+    out[len] = 0;
+    if ((if (Unit == u16) text_utils.utf16Len(path) else path.len) < nSize) return @intCast(len);
+    // The path was cut.
+    kernel32_error.SetLastError(ERROR_INSUFFICIENT_BUFFER);
+    return nSize;
 }
 
 // --- Child process tracking ---
@@ -787,6 +812,14 @@ fn allocChildProc(child: if (platform.is_native) std.process.Child else void) ?u
     return adoptReservedChild(reserveChildSlot() orelse return null, child);
 }
 
+/// A handle for slot `i` of a table. The low 16 bits are the guest id, so the
+/// index is what makes both unique among the live entries: a process-lifetime
+/// counter alone would wrap onto a live one.
+fn slotHandle(counter: *usize, i: usize) usize {
+    const seq = @atomicRmw(usize, counter, .Add, 1, .monotonic);
+    return (seq & ~@as(usize, 0xFFFF)) | (i + 1);
+}
+
 /// Find a free or evictable table slot and mark it reserved. Callers hold
 /// `child_procs_mutex` and must pass the slot to `adoptReservedChild` (or
 /// `releaseChildSlot` on a failed spawn) before unlocking.
@@ -814,25 +847,16 @@ fn reserveChildSlot() ?*ChildProc {
 
 /// Give a reserved slot back after a failed spawn, so it does not stay
 /// claimed for the life of the process.
-pub fn releaseChildSlot(cp: *ChildProc) void {
+fn releaseChildSlot(cp: *ChildProc) void {
     child_procs_mutex.lock();
     defer child_procs_mutex.unlock();
     cp.reserved = false;
 }
 
 fn adoptReservedChild(cp: *ChildProc, child: if (platform.is_native) std.process.Child else void) usize {
-    // Handle derives from the slot index, not a process-lifetime counter:
-    // a guest looping CreateProcess/CloseHandle would otherwise march
-    // `next_process_handle` toward a wrap that aliases a still-live slot,
-    // and its `& 0xFFFF` guest id already repeats every 64K spawns today.
-    // The slot bounds the handle by construction (16 values); the counter
-    // stays only as a tie-breaker so sequential spawns differ. Callers
-    // hold `child_procs_mutex` (allocChildProc/reserve+adopt), so no two
-    // live slots share an index.
-    const slot_index: usize = @intFromPtr(cp) - @intFromPtr(&child_procs[0]);
-    const idx: usize = slot_index / @sizeOf(ChildProc);
-    const seq = @atomicRmw(usize, &next_process_handle, .Add, 1, .monotonic);
-    const h = (seq & ~@as(usize, 0xFFFF)) | @as(usize, @intCast(idx + 1));
+    // The low half names the slot, so no two live children share a handle or
+    // an id, whatever the counter does. Callers hold `child_procs_mutex`.
+    const h = slotHandle(&next_process_handle, cp - &child_procs[0]);
     cp.reserved = false;
     cp.handle_closed = false;
     cp.handle = h;
@@ -1028,25 +1052,6 @@ fn putEnvironmentBlock(comptime Unit: type, child_env: *std.process.Environ.Map,
     }
 }
 
-/// The documented fallback where no child can be spawned: TRUE with handles
-/// that name nothing.
-fn reportFakeChild(lpProcessInformation: ?*align(1) w32.PROCESS_INFORMATION) i32 {
-    if (lpProcessInformation) |info| {
-        info.* = .{
-            .hProcess = 0x1234,
-            .hThread = 0x5678,
-            .dwProcessId = 1337,
-            .dwThreadId = 1338,
-        };
-    }
-    return 1;
-}
-
-fn outOfMemory() i32 {
-    kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
-    return 0;
-}
-
 fn putChildSetting(child_env: *std.process.Environ.Map, name: []const u8, value: []const u8) void {
     child_env.put(name, value) catch |err| log.warn("CreateProcessA: cannot set {s} for child: {}", .{ name, err });
 }
@@ -1056,81 +1061,42 @@ fn putChildNumber(child_env: *std.process.Environ.Map, name: []const u8, value: 
     putChildSetting(child_env, name, std.mem.print(&buf, "{d}", .{value}) catch unreachable);
 }
 
+const GuestVariable = struct { name: []const u8, value: []const u8, inherited: bool };
+
+/// The variables the guest has, sorted by name as in a Windows environment
+/// block: the inherited ones it did not change and the ones it set. The copies
+/// are in `arena`, since a concurrent change frees the old value.
+fn guestEnvironment(arena: std.mem.Allocator) error{OutOfMemory}![]GuestVariable {
+    var list: std.ArrayList(GuestVariable) = .empty;
+    msvcrt.env_vars_mutex.lock();
+    defer msvcrt.env_vars_mutex.unlock();
+    const changed = msvcrt.msvcrt_env_vars.items;
+    var i: usize = 0;
+    inherited: while (msvcrt.global_envp[i]) |entry| : (i += 1) {
+        const name, const value = std.mem.cutScalar(u8, std.mem.span(entry), '=') orelse continue;
+        // Operator settings are not guest variables (see getEnvValue).
+        if (std.ascii.startsWithIgnoreCase(name, "ZINE_")) continue;
+        for (changed) |v| if (text_utils.eqlIgnoreCaseName(v.key, name)) continue :inherited;
+        try list.append(arena, .{ .name = name, .value = value, .inherited = true });
+    }
+    for (changed) |v| {
+        if (v.deleted) continue;
+        try list.append(arena, .{ .name = try arena.dupe(u8, v.key), .value = try arena.dupe(u8, v.val), .inherited = false });
+    }
+    std.mem.sort(GuestVariable, list.items, {}, struct {
+        fn lessThan(_: void, a: GuestVariable, b: GuestVariable) bool {
+            return std.ascii.lessThanIgnoreCase(a.name, b.name);
+        }
+    }.lessThan);
+    return list.items;
+}
+
 /// Gives a child emulator the environment a NULL lpEnvironment stands for: the
-/// host block with the guest's overrides applied, minus every `ZINE_*` and
-/// loader variable.
-fn inheritEnvironment(child_env: *std.process.Environ.Map) void {
-    var host_map = runtime.environ().createMap(std.heap.page_allocator) catch |err| blk: {
-        log.warn("CreateProcessA: host environment unreadable ({}); child starts with a bare environment", .{err});
-        break :blk null;
-    };
-    if (host_map) |*hm| {
-        defer hm.deinit();
-        const shared_mod = @import("../shared.zig");
-        // Guest overrides (putenv/SetEnvironmentVariable) shadow the
-        // host block below, tombstones included: a name the guest set
-        // or deleted must not re-resolve to its inherited value in the
-        // child, and a guest override is what the loader filter must
-        // judge. Snapshot under the lock; copies outlive the lock.
-        const override_snapshot: []msvcrt.EnvVar = blk: {
-            msvcrt.env_vars_mutex.lock();
-            defer msvcrt.env_vars_mutex.unlock();
-            const snap = std.heap.page_allocator.dupe(msvcrt.EnvVar, msvcrt.msvcrt_env_vars.items) catch |snap_err| {
-                // Empty snapshot: every guest override is invisible to
-                // the child build below (host values leak through,
-                // deletes resurrect). Name it; the child still starts.
-                log.warn("CreateProcessA: snapshotting guest env overrides failed: {t} (child built from host env only)", .{snap_err});
-                break :blk &[_]msvcrt.EnvVar{};
-            };
-            for (snap) |*v| {
-                // A failed dupe keeps the table slice, which the table
-                // still owns: blank it so the deferred free below does
-                // not free the table's copy a second time.
-                if (std.heap.page_allocator.dupe(u8, v.key)) |kd| v.key = kd else |_| v.key = "";
-                if (std.heap.page_allocator.dupe(u8, v.val)) |vd| v.val = vd else |_| v.val = "";
-            }
-            break :blk snap;
-        };
-        defer {
-            for (override_snapshot) |v| {
-                std.heap.page_allocator.free(v.key);
-                std.heap.page_allocator.free(v.val);
-            }
-            std.heap.page_allocator.free(override_snapshot);
-        }
-        const guestShadows = struct {
-            fn f(vars: []const msvcrt.EnvVar, key: []const u8) bool {
-                for (vars) |v| {
-                    // Fold like getEnvValue, or an accented guest
-                    // override fails to shadow the inherited entry
-                    // and the child gets the stale value too.
-                    if (text_utils.eqlIgnoreCaseName(v.key, key)) return true;
-                }
-                return false;
-            }
-        }.f;
-        var it = hm.iterator();
-        while (it.next()) |entry| {
-            const key = entry.key_ptr.*;
-            // Fold case like the guest-visible filter (getEnvValue):
-            // a differently-cased guest `ZINE_` name must not ride
-            // along to the child either.
-            if (std.ascii.startsWithIgnoreCase(key, "ZINE_")) continue;
-            if (shared_mod.isHostLoaderVar(key)) continue;
-            if (guestShadows(override_snapshot, key)) continue;
-            child_env.put(key, entry.value_ptr.*) catch |err| {
-                log.warn("CreateProcessA: dropping environment variable '{s}' for child: {}", .{ key, err });
-                break;
-            };
-        }
-        for (override_snapshot) |v| {
-            if (v.deleted) continue;
-            if (std.ascii.startsWithIgnoreCase(v.key, "ZINE_")) continue;
-            if (shared_mod.isHostLoaderVar(v.key)) continue;
-            child_env.put(v.key, v.val) catch |err| {
-                log.warn("CreateProcessA: dropping environment variable '{s}' for child: {}", .{ v.key, err });
-            };
-        }
+/// guest's, minus every `ZINE_*` and loader variable.
+fn inheritEnvironment(arena: std.mem.Allocator, child_env: *std.process.Environ.Map) error{OutOfMemory}!void {
+    for (try guestEnvironment(arena)) |v| {
+        if (std.ascii.startsWithIgnoreCase(v.name, "ZINE_") or @import("../shared.zig").isHostLoaderVar(v.name)) continue;
+        try child_env.put(v.name, v.value);
     }
 }
 
@@ -1222,12 +1188,12 @@ pub fn CreateProcessA(
     _ = lpProcessAttributes;
     _ = lpThreadAttributes;
     return createProcess(
-        if (lpApplicationName != 0) trace.c_span(lpApplicationName) else "",
-        if (lpCommandLine != 0) trace.c_span(lpCommandLine) else "",
+        trace.c_span(lpApplicationName),
+        trace.c_span(lpCommandLine),
         bInheritHandles != 0,
         dwCreationFlags,
         lpEnvironment,
-        if (lpCurrentDirectory != 0) trace.c_span(lpCurrentDirectory) else null,
+        ansiArg(lpCurrentDirectory),
         lpStartupInfo,
         lpProcessInformation,
     );
@@ -1246,8 +1212,8 @@ fn createProcess(
     if (trace.enable_tracing) trace.print("KERNEL32: CreateProcessA(app='{s}', cmd='{s}')\n", .{ app_name, cmd_line });
 
     if (comptime !platform.is_native) {
-        // WASM: can't spawn processes, return fake handles
-        return reportFakeChild(lpProcessInformation);
+        log.warn("CreateProcess('{s}', '{s}'): child processes are not supported here", .{ app_name, cmd_line });
+        return fail(ERROR_NOT_SUPPORTED);
     }
 
     // Determine the target PE path from either app_name or cmd_line
@@ -1257,8 +1223,7 @@ fn createProcess(
 
     if (target_path.len == 0) {
         log.warn("CreateProcessA: no target executable specified", .{});
-        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
-        return 0;
+        return fail(ERROR_INVALID_PARAMETER);
     }
 
     // Convert Win32 path to POSIX. toHostPath anchors ".." inside drive_c/
@@ -1270,8 +1235,7 @@ fn createProcess(
         // Cannot be distinguished from a missing file by the guest, so
         // name the offending path for the operator instead of a silent 0.
         log.warn("CreateProcessA: cannot resolve target '{s}' to a host path", .{target_path});
-        kernel32_error.SetLastError(3); // ERROR_PATH_NOT_FOUND
-        return 0;
+        return fail(ERROR_PATH_NOT_FOUND);
     }
 
     if (trace.enable_tracing) trace.print("KERNEL32: CreateProcessA -> spawning '{s}'\n", .{posix_buf[0..posix_len]});
@@ -1282,25 +1246,18 @@ fn createProcess(
     // executablePath wraps /proc/self/exe on Linux; on a host without
     // /proc it fails and the spawn below cannot re-invoke the emulator.
     // Name the API, not the procfs path, in the diagnosis.
-    const self_exe_len = std.process.executablePath(rt_io, &self_exe_buf) catch |exe_err| blk: {
+    const self_exe_len = std.process.executablePath(rt_io, &self_exe_buf) catch |exe_err| {
         log.warn("CreateProcessA('{s}'): failed to determine own executable path: {t}", .{ target_path, exe_err });
-        break :blk @as(usize, 0);
+        return fail(ERROR_NOT_SUPPORTED);
     };
-    if (self_exe_len == 0) {
-        // Fake handles with a TRUE return: the guest must not chase a
-        // spawn that never happened, so keep the documented fallback but
-        // record why a real child does not exist.
-        kernel32_error.SetLastError(50); // ERROR_NOT_SUPPORTED
-        return reportFakeChild(lpProcessInformation);
-    }
     const self_exe = self_exe_buf[0..self_exe_len];
 
     // Build argv: [zine, "--", <posix_path>] and the arguments of cmd_line
     var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer arena.deinit();
     var argv: std.ArrayList([]const u8) = .empty;
-    argv.appendSlice(arena.allocator(), &.{ self_exe, "--", posix_buf[0..posix_len] }) catch return outOfMemory();
-    @import("../msvcrt/process.zig").appendCrtArgs(arena.allocator(), &argv, cmd.args) catch return outOfMemory();
+    argv.appendSlice(arena.allocator(), &.{ self_exe, "--", posix_buf[0..posix_len] }) catch return fail(ERROR_NOT_ENOUGH_MEMORY);
+    @import("../msvcrt/process.zig").appendCrtArgs(arena.allocator(), &argv, cmd.args) catch return fail(ERROR_NOT_ENOUGH_MEMORY);
 
     if (trace.enable_tracing) {
         trace.print("KERNEL32: CreateProcessA -> exec:", .{});
@@ -1318,7 +1275,7 @@ fn createProcess(
     var child_env = std.process.Environ.Map.init(std.heap.page_allocator);
     defer child_env.deinit();
     if (lpEnvironment == 0) {
-        inheritEnvironment(&child_env);
+        inheritEnvironment(arena.allocator(), &child_env) catch return fail(ERROR_NOT_ENOUGH_MEMORY);
     } else if (dwCreationFlags & 0x400 != 0) { // CREATE_UNICODE_ENVIRONMENT
         putEnvironmentBlock(u16, &child_env, @ptrFromInt(lpEnvironment));
     } else {
@@ -1329,8 +1286,7 @@ fn createProcess(
     if (create_suspended) putChildSetting(&child_env, "ZINE_SUSPENDED", "");
     if (!putChildDirectory(&child_env, current_directory)) {
         log.warn("CreateProcessA('{s}'): current directory '{s}' unusable", .{ target_path, current_directory.? });
-        kernel32_error.SetLastError(267); // ERROR_DIRECTORY
-        return 0;
+        return fail(ERROR_DIRECTORY);
     }
 
     var stream_copies: [3]?i32 = @splat(null);
@@ -1352,8 +1308,7 @@ fn createProcess(
     const reserved_slot = reserveChildSlot() orelse {
         child_procs_mutex.unlock();
         log.warn("CreateProcessA('{s}'): child process table full ({d} live children)", .{ target_path, max_child_procs });
-        kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
-        return 0; // FALSE
+        return fail(ERROR_NOT_ENOUGH_MEMORY);
     };
     child_procs_mutex.unlock();
     // `pgid = 0`: the child leads its own process group (setpgid(0, 0) in
@@ -1374,13 +1329,12 @@ fn createProcess(
     }) catch |err| {
         releaseChildSlot(reserved_slot);
         log.warn("CreateProcessA('{s}'): spawn failed: {t}", .{ target_path, err });
-        kernel32_error.SetLastError(switch (err) {
-            error.FileNotFound => 2, // ERROR_FILE_NOT_FOUND
-            error.AccessDenied => 5, // ERROR_ACCESS_DENIED
-            error.OutOfMemory => 8, // ERROR_NOT_ENOUGH_MEMORY
-            else => 50, // ERROR_NOT_SUPPORTED
+        return fail(switch (err) {
+            error.FileNotFound => ERROR_FILE_NOT_FOUND,
+            error.AccessDenied => ERROR_ACCESS_DENIED,
+            error.OutOfMemory => ERROR_NOT_ENOUGH_MEMORY,
+            else => ERROR_NOT_SUPPORTED,
         });
-        return 0; // FALSE
     };
 
     child_procs_mutex.lock();
@@ -1427,48 +1381,58 @@ pub fn CreateProcessW(
     _ = lpThreadAttributes;
     var narrow_app: [1024]u8 = undefined;
     // CreateProcess takes command lines up to 32767 characters.
-    var narrow_cmd: [32768]u8 = undefined;
+    var narrow_cmd: [max_command_line]u8 = undefined;
     var narrow_dir: [1024]u8 = undefined;
     return createProcess(
-        if (lpApplicationName != 0) ansi.narrowWide(trace.c_span_w(lpApplicationName), &narrow_app) else "",
-        if (lpCommandLine != 0) ansi.narrowWide(trace.c_span_w(lpCommandLine), &narrow_cmd) else "",
+        ansi.narrowWide(trace.c_span_w(lpApplicationName), &narrow_app),
+        ansi.narrowWide(trace.c_span_w(lpCommandLine), &narrow_cmd),
         bInheritHandles != 0,
         dwCreationFlags,
         lpEnvironment,
-        if (lpCurrentDirectory != 0) ansi.narrowWide(trace.c_span_w(lpCurrentDirectory), &narrow_dir) else null,
+        wideArg(lpCurrentDirectory, &narrow_dir),
         lpStartupInfo,
         lpProcessInformation,
     );
 }
 
-/// Entry `i` of the inherited block, null past its end or before main has
-/// built it. Entries are HOST pointers.
-fn inheritedEnvEntry(i: usize) ?[]const u8 {
-    if (!msvcrt.global_env_initialized) return null;
-    return trace.host_c_span(@intFromPtr(msvcrt.global_envp[i] orelse return null));
+/// Implementation status: Fully implemented
+pub fn GetEnvironmentStringsA() callconv(w32cc.WINAPI) ?*anyopaque {
+    return environmentStrings(u8) catch {
+        kernel32_error.SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return null;
+    };
 }
 
-/// Implementation status: Partially implemented
-pub fn GetEnvironmentStringsA() callconv(w32cc.WINAPI) ?*anyopaque {
-    if (trace.enable_tracing) trace.print("KERNEL32: GetEnvironmentStringsA()\n", .{});
-    var total_len: usize = 1; // Final null
-    var i: usize = 0;
-    while (inheritedEnvEntry(i)) |entry| : (i += 1) total_len += entry.len + 1;
+/// Implementation status: Fully implemented
+pub fn GetEnvironmentStringsW() callconv(w32cc.WINAPI) ?*anyopaque {
+    return environmentStrings(u16) catch {
+        kernel32_error.SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return null;
+    };
+}
 
-    const ptr = kernel32_mem.raw_alloc(total_len) orelse return null;
-    const buf = @as([*]u8, @ptrCast(ptr));
-    var pos: usize = 0;
-    i = 0;
-    while (inheritedEnvEntry(i)) |entry| : (i += 1) {
-        // Operator ZINE_* settings are not guest variables (see getEnvValue).
-        if (std.ascii.startsWithIgnoreCase(entry, "ZINE_")) continue;
-        @memcpy(buf[pos .. pos + entry.len], entry);
-        pos += entry.len;
-        buf[pos] = 0;
-        pos += 1;
+/// A block of NAME=VALUE strings that an empty one ends, for
+/// FreeEnvironmentStrings.
+fn environmentStrings(comptime Unit: type) error{OutOfMemory}!*anyopaque {
+    if (trace.enable_tracing) trace.print("KERNEL32: GetEnvironmentStrings()\n", .{});
+    var arena_state: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var block: std.ArrayList(Unit) = .empty;
+    for (try guestEnvironment(arena)) |v| {
+        for ([_][]const u8{ v.name, "=", v.value, "\x00" }) |text| {
+            if (Unit == u8) {
+                try block.appendSlice(arena, text);
+            } else if (v.inherited) {
+                // UTF-8 from the host.
+                _ = text_utils.utf8ToWide(text, try block.addManyAsSlice(arena, text_utils.utf16Len(text)));
+            } else for (text) |c| try block.append(arena, @intCast(ansi.byteToCodepoint(c)));
+        }
     }
-    buf[pos] = 0;
-    return ptr;
+    try block.append(arena, 0);
+    const copy = kernel32_mem.raw_alloc(block.items.len * @sizeOf(Unit)) orelse return error.OutOfMemory;
+    @memcpy(@as([*]Unit, @ptrCast(@alignCast(copy))), block.items);
+    return copy;
 }
 
 /// Implementation status: Partially implemented (recycles via raw_free)
@@ -1478,34 +1442,6 @@ pub fn FreeEnvironmentStringsA(penv: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 pub const FreeEnvironmentStringsW = FreeEnvironmentStringsA;
-
-/// Implementation status: Partially implemented
-pub fn GetEnvironmentStringsW() callconv(w32cc.WINAPI) ?*anyopaque {
-    if (trace.enable_tracing) trace.print("KERNEL32: GetEnvironmentStringsW()\n", .{});
-    // The inherited block is host UTF-8 (see getEnvValue), so its wide
-    // length is UTF-16 code units, not bytes: "CAF\u{00E9}=v" is 8 UTF-8
-    // bytes but 7 WCHARs. Counting/widening per byte handed the guest
-    // U+00C3 U+00A9 for "e-acute" and astral characters as broken halves.
-    var total_chars: usize = 1; // Final null
-    // The size pass counts hidden ZINE_* entries the copy pass
-    // skips; the slack is harmless (the block is NUL-padded).
-    var i: usize = 0;
-    while (inheritedEnvEntry(i)) |entry| : (i += 1) total_chars += text_utils.utf16Len(entry) + 1;
-
-    const ptr = kernel32_mem.raw_alloc(total_chars * 2) orelse return null;
-    const buf = @as([*]u16, @ptrCast(@alignCast(ptr)));
-    var pos: usize = 0;
-    i = 0;
-    while (inheritedEnvEntry(i)) |entry| : (i += 1) {
-        // Operator ZINE_* settings are not guest variables (see getEnvValue).
-        if (std.ascii.startsWithIgnoreCase(entry, "ZINE_")) continue;
-        pos += text_utils.utf8ToWide(entry, buf[pos..total_chars]);
-        buf[pos] = 0;
-        pos += 1;
-    }
-    buf[pos] = 0;
-    return ptr;
-}
 
 var next_thread_handle: usize = 0xA0010001;
 
@@ -1612,19 +1548,6 @@ var thread_registry_mutex: if (platform.is_native) runtime.Mutex else struct {
     pub fn unlock(_: *@This()) void {}
 } = .{};
 
-/// Claims a registry slot for `handle` and publishes it in the same critical
-/// section. Claiming and publishing in separate steps let two guest threads
-/// calling CreateThread at once walk away with the same slot: both scan for
-/// `handle == 0` and both spawn a guest thread into it.
-fn handleForSlot(i: usize) usize {
-    // Slot-derived handle (`guestThreadId` reads the low 16 bits, so the
-    // index *is* the guest id): a process-lifetime counter marches to a
-    // 64K wrap that aliases a live thread's id, then to a full wrap that
-    // hands two live threads one handle. Bounded by registry size.
-    const seq = @atomicRmw(usize, &next_thread_handle, .Add, 1, .monotonic);
-    return (seq & ~@as(usize, 0xFFFF)) | @as(usize, @intCast(i + 1));
-}
-
 /// Explicit-handle claim for tests that must name the slot they claimed.
 /// Production derives the handle from the slot (claimThreadInfo).
 fn claimThreadInfoForTest(handle: usize) ?*ThreadInfo {
@@ -1633,11 +1556,15 @@ fn claimThreadInfoForTest(handle: usize) ?*ThreadInfo {
     return ti;
 }
 
+/// Claims a registry slot and publishes its handle in the same critical
+/// section. Claiming and publishing in separate steps let two guest threads
+/// calling CreateThread at once walk away with the same slot: both scan for
+/// `handle == 0` and both spawn a guest thread into it.
 fn claimThreadInfo() ?*ThreadInfo {
     thread_registry_mutex.lock();
     defer thread_registry_mutex.unlock();
     for (&thread_registry, 0..) |*ti, i| {
-        if (ti.handle == 0 and ti.users == 0) return claim(ti, handleForSlot(i));
+        if (ti.handle == 0 and ti.users == 0) return claim(ti, slotHandle(&next_thread_handle, i));
     }
     // Recycle a finished thread's slot so sequential CreateThread cycles
     // don't exhaust the registry with exited entries. A closed handle joins
@@ -1650,7 +1577,7 @@ fn claimThreadInfo() ?*ThreadInfo {
                 if (ti.thread) |t| t.detach();
                 ti.thread = null;
             }
-            return claim(ti, handleForSlot(i));
+            return claim(ti, slotHandle(&next_thread_handle, i));
         }
     }
     return null;
@@ -1678,7 +1605,7 @@ fn releaseThreadInfo(ti: *ThreadInfo) void {
 
 /// Publishes the spawned OS thread for a claimed slot, so the joiner in
 /// WaitForSingleObject and CloseHandle read it under the same lock.
-pub fn setThreadHandle(ti: *ThreadInfo, thread: std.Thread) void {
+fn setThreadHandle(ti: *ThreadInfo, thread: std.Thread) void {
     if (comptime !platform.is_native) return;
     thread_registry_mutex.lock();
     defer thread_registry_mutex.unlock();
@@ -1896,7 +1823,7 @@ fn leaveGuestThread(host_esp: usize, exit_code: u32) noreturn {
 /// The guest thread the interpreter is running on this host thread.
 /// ExitThread halts its CPU even when called from a nested callback's.
 const InterpretedThread = struct {
-    cpu: @import("../../x86/cpu.zig").Cpu = .{},
+    cpu: x86_cpu.Cpu = .{},
     info: *ThreadInfo,
     exited: bool = false,
 };
@@ -1964,8 +1891,7 @@ pub fn CreateThread(lpThreadAttributes: usize, dwStackSize: usize, lpStartAddres
     // handle comes from the claimed slot (see claimThreadInfo).
     const ti = claimThreadInfo() orelse {
         if (trace.enable_tracing) trace.print("KERNEL32: CreateThread failed — thread registry full\n", .{});
-        kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
-        return 0;
+        return fail(ERROR_NOT_ENOUGH_MEMORY);
     };
     const handle = ti.handle;
     ti.start_address = lpStartAddress;
@@ -2038,41 +1964,9 @@ pub fn ExitThread(dwExitCode: u32) callconv(w32cc.WINAPI) void {
 
 /// ExitThread as the interpreter dispatches it: the CPU that made the call
 /// stops too, when that is a callback's and not the thread's own.
-pub fn exitThreadHandler(cpu: *@import("../../x86/cpu.zig").Cpu) void {
+pub fn exitThreadHandler(cpu: *x86_cpu.Cpu) void {
     ExitThread(cpu.memory.read32(cpu.esp +% 4));
     cpu.halted = true;
-}
-
-/// Implementation status: Partially implemented
-pub fn GetModuleFileNameW(hModule: usize, lpFilename: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
-    _ = hModule;
-    if (trace.enable_tracing) trace.print("KERNEL32: GetModuleFileNameW\n", .{});
-    if (lpFilename == 0 or nSize == 0) return 0;
-
-    if (msvcrt.global_argc > 0 and msvcrt.global_argv[0] != null) {
-        // global_argv[0] is the host UTF-8 path (see GetModuleFileNameA).
-        // Convert UTF-8 -> UTF-16 code points, never one unit per byte, or
-        // a non-ASCII byte (0xC3 0xA9 for \u{00E9}) reaches the guest as two
-        // characters and the copied count claims nSize units were written.
-        const exe_path = trace.host_c_span(@intFromPtr(msvcrt.global_argv[0].?));
-        // Replace '/' with '\\' in a scratch copy on code-point boundaries:
-        // '/' is ASCII, so a byte-wise replace over valid UTF-8 is safe.
-        var scratch: [1024]u8 = undefined;
-        const path = blk: {
-            // Cut on a code point boundary: a split tail would convert to
-            // U+FFFD pairs in utf8ToWide instead of ending the path cleanly.
-            const n = text_utils.truncateUtf8(exe_path, scratch.len).len;
-            @memcpy(scratch[0..n], exe_path[0..n]);
-            std.mem.replaceScalar(u8, scratch[0..n], '/', '\\');
-            break :blk scratch[0..n];
-        };
-        const wbuf = @as([*]u16, @ptrFromInt(trace.addr(lpFilename)));
-        const cap: usize = @as(usize, nSize) - 1;
-        const n = text_utils.utf8ToWide(path, wbuf[0..cap]);
-        wbuf[n] = 0;
-        return @intCast(n);
-    }
-    return 0;
 }
 
 /// Implementation status: Partially implemented
@@ -2080,35 +1974,16 @@ pub fn GetCommandLineW() callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("KERNEL32: GetCommandLineW\n", .{});
     // ensureCommandLineA releases `cmdline_mutex` before returning, so taking
     // it again here is a separate section rather than a recursive acquisition.
-    const narrow_ptr = ensureCommandLineA();
+    const narrow = trace.c_span(ensureCommandLineA());
 
     cmdline_mutex.lock();
     defer cmdline_mutex.unlock();
     if (cmdline_w_guest_addr == 0) {
-        const narrow = trace.c_span(narrow_ptr);
-        const raw = kernel32_mem.raw_alloc(8192) orelse return 0;
-        const wbuf = @as([*]u16, @ptrCast(@alignCast(raw)));
-        const copy_len = @min(narrow.len, 4095);
-        for (0..copy_len) |i| {
-            // Widen through CP1252 (see GetEnvironmentVariableW): a byte in
-            // 0x80..0x9F is its code page character, not a C1 control.
-            wbuf[i] = @intCast(ansi.byteToCodepoint(narrow[i]));
-        }
-        wbuf[copy_len] = 0;
-        cmdline_w_guest_addr = @import("../shared.zig").hostToGuest(@intFromPtr(raw));
+        const raw = kernel32_mem.raw_alloc((narrow.len + 1) * 2) orelse return 0;
+        cmdline_w_guest_addr = x86_memory.hostToGuest(@intFromPtr(raw));
+        _ = kernel32_path.copyAnsiString(u16, narrow, cmdline_w_guest_addr, @intCast(narrow.len + 1));
     }
     return cmdline_w_guest_addr;
-}
-
-/// Implementation status: Partially implemented
-pub fn LoadLibraryW(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
-    if (lpFileName_ptr == 0) return 0;
-    const wstr = trace.c_span_w(lpFileName_ptr);
-    if (trace.enable_tracing) trace.print("KERNEL32: LoadLibraryW (len={d})\n", .{wstr.len});
-    // Convert wide to narrow
-    var narrow_buf: [1024]u8 = undefined;
-    const name = ansi.narrowWide(wstr, &narrow_buf);
-    return loadLibrary(name);
 }
 
 /// Implementation status: Stub
@@ -2116,8 +1991,7 @@ pub fn stub_OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: 
     _ = dwDesiredAccess;
     _ = bInheritHandle;
     _ = dwProcessId;
-    if (trace.enable_tracing) trace.print("KERNEL32: OpenProcess -> 0 (fail)\n", .{});
-    return 0;
+    return fail(ERROR_ACCESS_DENIED);
 }
 
 /// Implementation status: Partially implemented (HANDLE_FLAG_INHERIT of files
@@ -2127,23 +2001,17 @@ pub fn SetHandleInformation(hObject: usize, dwMask: u32, dwFlags: u32) callconv(
     return 1;
 }
 
-fn missingParameter() i32 {
-    kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
-    return 0;
-}
-
 /// Implementation status: Partially implemented
 pub fn CreatePipe(hReadPipe: ?*align(1) u32, hWritePipe: ?*align(1) u32, lpPipeAttributes: usize, nSize: u32) callconv(w32cc.WINAPI) i32 {
     _ = nSize;
     if (trace.enable_tracing) trace.print("KERNEL32: CreatePipe()\n", .{});
 
-    const read = hReadPipe orelse return missingParameter();
-    const write = hWritePipe orelse return missingParameter();
+    const read = hReadPipe orelse return fail(ERROR_INVALID_PARAMETER);
+    const write = hWritePipe orelse return fail(ERROR_INVALID_PARAMETER);
 
     if (comptime !platform.is_native) {
         // WASM: can't create pipes
-        kernel32_error.SetLastError(50); // ERROR_NOT_SUPPORTED
-        return 0;
+        return fail(ERROR_NOT_SUPPORTED);
     }
 
     const fds = platform.pipe() catch |err| {
@@ -2151,8 +2019,7 @@ pub fn CreatePipe(hReadPipe: ?*align(1) u32, hWritePipe: ?*align(1) u32, lpPipeA
         // reads GetLastError after FALSE, and a recycled code misdirects
         // its recovery (e.g. retrying a parameter error that is really EMFILE).
         log.err("KERNEL32: CreatePipe pipe() failed: {t}", .{err});
-        kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
-        return 0;
+        return fail(ERROR_NOT_ENOUGH_MEMORY);
     };
     read.* = @bitCast(fds[0]);
     write.* = @bitCast(fds[1]);
@@ -2169,36 +2036,11 @@ pub fn stub_GetPriorityClass(hProcess: usize) callconv(w32cc.WINAPI) u32 {
     return 0x20; // NORMAL_PRIORITY_CLASS
 }
 
-/// --- DxWrapper / MSVC CRT stubs ---
-/// Implementation status: Partially implemented
-pub fn LoadLibraryExA(lpLibFileName: usize, hFile: usize, dwFlags: u32) callconv(w32cc.WINAPI) usize {
-    _ = hFile;
-    _ = dwFlags;
-    return LoadLibraryA(lpLibFileName);
-}
-
-/// Implementation status: Partially implemented
-pub fn LoadLibraryExW(lpLibFileName: usize, hFile: usize, dwFlags: u32) callconv(w32cc.WINAPI) usize {
-    if (trace.enable_tracing) trace.print("KERNEL32: LoadLibraryExW(hFile={X}, flags=0x{X})\n", .{ hFile, dwFlags });
-    // Delegate to LoadLibraryW which handles wide-to-narrow conversion
-    return LoadLibraryW(lpLibFileName);
-}
-
-/// Implementation status: Partially implemented
-pub fn GetModuleHandleExW(dwFlags: u32, lpModuleName: usize, phModule: ?*align(1) u32) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleExW(flags=0x{X})\n", .{dwFlags});
-
-    const handle = GetModuleHandleW(lpModuleName);
-    if (phModule) |out| out.* = @truncate(handle);
-    return if (handle != 0) 1 else 0;
-}
-
 /// Implementation status: Partially implemented
 pub fn IsDebuggerPresent() callconv(w32cc.WINAPI) i32 {
     return 0; // Not being debugged
 }
 
-/// --- Additional process stubs ---
 /// Implementation status: Partially implemented
 pub fn GetCurrentThread() callconv(w32cc.WINAPI) usize {
     return 0xFFFFFFFE; // Pseudo-handle for current thread
@@ -2226,14 +2068,6 @@ pub fn stub_SetThreadPriority(hThread: usize, nPriority: i32) callconv(w32cc.WIN
 
 const CREATE_SUSPENDED = 4;
 const MAXIMUM_SUSPEND_COUNT = 127;
-/// What SuspendThread and ResumeThread return for a failure.
-const suspend_failed: u32 = 0xFFFFFFFF;
-
-fn suspendFailure(last_error: u32) u32 {
-    kernel32_error.SetLastError(last_error);
-    return suspend_failed;
-}
-
 /// Pins the slot of the thread `hThread`, a handle or GetCurrentThread's.
 fn getThreadToSuspend(hThread: usize) ?*ThreadInfo {
     if (hThread != GetCurrentThread()) return getThreadInfo(hThread);
@@ -2248,7 +2082,7 @@ fn getThreadToSuspend(hThread: usize) ?*ThreadInfo {
 /// thread runs on when it reaches 0.
 /// Implementation status: Fully implemented
 pub fn ResumeThread(hThread: usize) callconv(w32cc.WINAPI) u32 {
-    const ti = getThreadToSuspend(hThread) orelse return changeChildSuspension(hThread, false) orelse suspendFailure(6); // ERROR_INVALID_HANDLE
+    const ti = getThreadToSuspend(hThread) orelse return changeChildSuspension(hThread, false) orelse kernel32_error.failOnes(ERROR_INVALID_HANDLE);
     defer releaseThreadInfoRef(ti);
     const previous = blk: {
         thread_registry_mutex.lock();
@@ -2266,17 +2100,17 @@ pub fn ResumeThread(hThread: usize) callconv(w32cc.WINAPI) u32 {
 /// is suspended already, and the thread of a child process; stopping another
 /// running thread could leave it holding an emulator lock, so that fails)
 pub fn SuspendThread(hThread: usize) callconv(w32cc.WINAPI) u32 {
-    const ti = getThreadToSuspend(hThread) orelse return changeChildSuspension(hThread, true) orelse suspendFailure(6); // ERROR_INVALID_HANDLE
+    const ti = getThreadToSuspend(hThread) orelse return changeChildSuspension(hThread, true) orelse kernel32_error.failOnes(ERROR_INVALID_HANDLE);
     defer releaseThreadInfoRef(ti);
     thread_registry_mutex.lock();
     defer thread_registry_mutex.unlock();
     const previous = ti.suspend_count;
-    if (previous == MAXIMUM_SUSPEND_COUNT) return suspendFailure(156); // ERROR_SIGNAL_REFUSED
+    if (previous == MAXIMUM_SUSPEND_COUNT) return kernel32_error.failOnes(156); // ERROR_SIGNAL_REFUSED
     // A suspended WASM thread is one that has not started yet.
     const calling = platform.is_native and callingThreadInfoLocked() == ti;
     if (previous == 0 and !calling) {
         log.warn("SuspendThread({x}): stopping a running thread is not supported", .{hThread});
-        return suspendFailure(50); // ERROR_NOT_SUPPORTED
+        return kernel32_error.failOnes(ERROR_NOT_SUPPORTED);
     }
     ti.suspend_count += 1;
     if (calling) waitWhileSuspended(ti);
@@ -2294,7 +2128,7 @@ fn changeChildSuspension(hThread: usize, suspend_it: bool) ?u32 {
         // The process handle may be closed: this one outlives it.
         if (cp.handle == 0 or cp.handle + child_thread_offset != hThread) continue;
         const previous = cp.suspend_count;
-        if (suspend_it and previous == MAXIMUM_SUSPEND_COUNT) return suspendFailure(156); // ERROR_SIGNAL_REFUSED
+        if (suspend_it and previous == MAXIMUM_SUSPEND_COUNT) return kernel32_error.failOnes(156); // ERROR_SIGNAL_REFUSED
         cp.suspend_count = if (suspend_it) previous + 1 else previous -| 1;
         const child = cp.child orelse return previous;
         if ((previous == 0) != (cp.suspend_count == 0)) signalChildGroup(child.id orelse return previous, if (suspend_it) .STOP else .CONT);
@@ -2303,109 +2137,56 @@ fn changeChildSuspension(hThread: usize, suspend_it: bool) ?u32 {
     return null;
 }
 
-/// Implementation status: Partially implemented (tracked native children)
-pub fn stub_TerminateProcess(hProcess: usize, uExitCode: u32) callconv(w32cc.WINAPI) i32 {
+/// Ends a process: a child, or with GetCurrentProcess's handle this one.
+/// Implementation status: Fully implemented
+pub fn TerminateProcess(hProcess: usize, uExitCode: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: TerminateProcess({x}, {d})\n", .{ hProcess, uExitCode });
-    // Kill the tracked child and record its exit code, so the slot becomes
-    // evictable. A no-op left a guest that spawns and terminates helpers
-    // accumulating live processes until the table filled.
-    if (comptime platform.is_native) {
-        if (getChildProc(hProcess)) |cp| {
-            defer releaseChildProc(cp);
-            if (cp.exitCode() == null) {
-                if (cp.child) |*child| {
-                    const pid = child.id;
-                    // A failure here leaves a zombie and the slot evictable
-                    // beside a live process. Report it instead of recording
-                    // a clean exit over it.
-                    terminateChild(child) catch |err| {
-                        log.err("TerminateProcess({x}): SIGKILLed child {?d} could not be reaped: {t}", .{ hProcess, pid, err });
-                        return 0;
-                    };
-                }
-                cp.setExitCode(uExitCode);
-            }
-            return 1;
-        }
-    }
-    return 1; // TRUE
-}
-
-/// Implementation status: Partially implemented
-pub fn GetExitCodeProcess(hProcess: usize, lpExitCode: ?*align(1) u32) callconv(w32cc.WINAPI) i32 {
-    const out = lpExitCode orelse return 1;
-
-    if (getChildProc(hProcess)) |cp| {
-        defer releaseChildProc(cp);
-        out.* = cp.exitCode() orelse 259; // STILL_ACTIVE
+    if (hProcess == GetCurrentProcess()) {
+        ExitProcess(uExitCode);
         return 1;
     }
+    const cp = getChildProc(hProcess) orelse return fail(ERROR_INVALID_HANDLE);
+    defer releaseChildProc(cp);
+    if (cp.exitCode() != null) return fail(ERROR_ACCESS_DENIED);
+    if (comptime platform.is_native) if (cp.child) |*child| {
+        const pid = child.id;
+        // A failure here leaves a zombie and the slot evictable
+        // beside a live process. Report it instead of recording
+        // a clean exit over it.
+        terminateChild(child) catch |err| {
+            log.err("TerminateProcess({x}): SIGKILLed child {?d} could not be reaped: {t}", .{ hProcess, pid, err });
+            return fail(ERROR_ACCESS_DENIED);
+        };
+    };
+    // Recorded, so the slot becomes evictable.
+    cp.setExitCode(uExitCode);
+    return 1;
+}
 
-    out.* = 0;
-    return 1; // TRUE
+/// Implementation status: Fully implemented
+pub fn GetExitCodeProcess(hProcess: usize, lpExitCode: ?*align(1) u32) callconv(w32cc.WINAPI) i32 {
+    const out = lpExitCode orelse return fail(ERROR_INVALID_PARAMETER);
+    if (hProcess == GetCurrentProcess()) {
+        out.* = STILL_ACTIVE;
+        return 1;
+    }
+    const cp = getChildProc(hProcess) orelse return fail(ERROR_INVALID_HANDLE);
+    defer releaseChildProc(cp);
+    out.* = cp.exitCode() orelse STILL_ACTIVE;
+    return 1;
 }
 
 /// Retrieves the termination status of the specified thread.
 /// Implementation status: Partially implemented
-pub fn GetExitCodeThread(hThread: usize, lpExitCode: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpExitCode == 0) {
-        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
-        return 0;
-    }
-    if (getThreadInfo(hThread)) |ti| {
-        defer releaseThreadInfoRef(ti);
-        const code: u32 = if (ti.isRunning()) 259 else ti.exitCode(); // STILL_ACTIVE
-        @as(*align(1) u32, @ptrFromInt(trace.addr(lpExitCode))).* = code;
-        return 1;
-    }
-    kernel32_error.SetLastError(6); // ERROR_INVALID_HANDLE
-    return 0;
+pub fn GetExitCodeThread(hThread: usize, lpExitCode: ?*align(1) u32) callconv(w32cc.WINAPI) i32 {
+    const out = lpExitCode orelse return fail(ERROR_INVALID_PARAMETER);
+    const ti = getThreadInfo(hThread) orelse return fail(ERROR_INVALID_HANDLE);
+    defer releaseThreadInfoRef(ti);
+    out.* = if (ti.isRunning()) STILL_ACTIVE else ti.exitCode();
+    return 1;
 }
 
-// Module / atom / env-string
-
-/// Writes `file_name` under the main executable's directory. Null, leaving
-/// `buf` alone, when it and its NUL do not fit in `size`.
-fn copyExeDirPath(buf: [*]u8, size: u32, file_name: []const u8) ?u32 {
-    const dir = runtime.main_exe_dir;
-    const total = dir.len + file_name.len;
-    if (total >= size) return null;
-    @memcpy(buf[0..dir.len], dir);
-    @memcpy(buf[dir.len..total], file_name);
-    buf[total] = 0;
-    return @intCast(total);
-}
-
-/// Returns the path of the executable file of the current process.
-pub fn GetModuleFileNameA_Full(hModule: usize, lpFilename: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
-    if (trace.enable_tracing) trace.print("KERNEL32: GetModuleFileNameA(hModule={x})\n", .{hModule});
-    if (lpFilename == 0 or nSize == 0) return 0;
-    const buf = @as([*]u8, @ptrFromInt(trace.addr(lpFilename)));
-
-    // For the main module (hModule == 0 or matches main_module_handle), return real exe path
-    if (hModule == 0 or hModule == state.main_module_handle) {
-        const result = GetModuleFileNameA(hModule, lpFilename, nSize);
-        if (result > 0) return result;
-
-        // Fallback to exe dir + generic name
-        if (copyExeDirPath(buf, nSize, "program.exe")) |len| return len;
-    }
-
-    // Fallback: try to find module name from registry
-    if (state.moduleForInstance(hModule)) |m| {
-        if (copyExeDirPath(buf, nSize, m.name)) |len| return len;
-    }
-
-    // Last resort fallback: use main_exe_dir if available
-    if (runtime.main_exe_dir.len > 0) {
-        if (copyExeDirPath(buf, nSize, "program.exe")) |len| return len;
-    }
-    const name = "C:\\program.exe";
-    const copy_len = @min(name.len, @as(usize, nSize) - 1);
-    @memcpy(buf[0..copy_len], name[0..copy_len]);
-    buf[copy_len] = 0;
-    return @intCast(copy_len);
-}
+// Atoms, computer name, %NAME% expansion
 
 /// Highest atom `GlobalAddAtomA` hands out before it saturates.
 const max_global_atom: u16 = 0xFFFE;
@@ -2457,7 +2238,6 @@ fn addGlobalAtom(label: []const u8, name: []const u8) u16 {
 /// Implementation status: Partially implemented (string atoms are remembered;
 /// integer atoms and `GlobalDeleteAtom` are not)
 pub fn GlobalAddAtomA(lpString: usize) callconv(w32cc.WINAPI) u16 {
-    if (lpString == 0) return 0;
     // An integer atom (the MAKEINTATOM form, a value below 0xC000) is already
     // its own id. Only a pointer names a string.
     if (lpString < 0xC000) return @truncate(lpString);
@@ -2468,7 +2248,6 @@ pub fn GlobalAddAtomA(lpString: usize) callconv(w32cc.WINAPI) u16 {
 /// string added through either entry is the same atom.
 /// Implementation status: Partially implemented
 pub fn GlobalAddAtomW(lpString: usize) callconv(w32cc.WINAPI) u16 {
-    if (lpString == 0) return 0;
     if (lpString < 0xC000) return @truncate(lpString);
     var narrow_buf: [256]u8 = undefined;
     const name = ansi.narrowWide(trace.c_span_w(lpString), &narrow_buf);
@@ -2479,89 +2258,50 @@ pub fn GlobalAddAtomW(lpString: usize) callconv(w32cc.WINAPI) u16 {
 /// guest comparing A and W results sees the same machine.
 /// Implementation status: Partially implemented (fixed name, no host lookup)
 pub const computer_name = "ZINE";
-const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 
 fn copyComputerName(comptime Unit: type, lpBuffer: usize, nSize: *u32) i32 {
     const capacity = nSize.*;
-    nSize.* = computer_name.len + 1;
-    if (kernel32_path.copyAnsiString(Unit, computer_name, lpBuffer, capacity) > computer_name.len) {
-        kernel32_error.SetLastError(ERROR_INSUFFICIENT_BUFFER);
-        return 0;
-    }
-    return 1;
+    nSize.* = kernel32_path.copyAnsiString(Unit, computer_name, lpBuffer, capacity);
+    return if (nSize.* > computer_name.len) fail(ERROR_BUFFER_OVERFLOW) else 1;
 }
 
-/// Identifies the local computer. On too-small buffer (or a null/in-size
-/// probe) reports the required size in characters incl. NUL via
-/// `nSize` and fails, per the Win32 contract.
+/// Identifies the local computer. `nSize` takes the length of the name, or
+/// for a buffer too small the size required, in characters incl. NUL.
 pub fn GetComputerNameA(lpBuffer: usize, nSize: *u32) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("KERNEL32: GetComputerNameA\n", .{});
     return copyComputerName(u8, lpBuffer, nSize);
 }
 
 /// Wide twin of `GetComputerNameA`, reporting the same name.
 pub fn GetComputerNameW(lpBuffer: usize, nSize: *u32) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("KERNEL32: GetComputerNameW\n", .{});
     return copyComputerName(u16, lpBuffer, nSize);
-}
-
-/// Wide twin of `SetEnvironmentVariableA`: narrows name/value through the
-/// A twin's store, so a variable set through either entry reads back
-/// through both. A null value deletes.
-pub fn SetEnvironmentVariableW(lpName: usize, lpValue: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpName == 0) return 0;
-    const name_w = trace.c_span_w(lpName);
-    if (name_w.len == 0) return 0;
-    var name_buf: [512]u8 = undefined;
-    const name = ansi.narrowWide(name_w, &name_buf);
-    // Values run up to 32767 characters.
-    var value_buf: [32768]u8 = undefined;
-    return setEnvironmentVariable(name, if (lpValue == 0) null else ansi.narrowWide(trace.c_span_w(lpValue), &value_buf));
 }
 
 /// Expands every `%NAME%` in `src` through the guest environment (guest
 /// overrides, then the inherited block; an unknown name stays literal),
 /// appending to `out`. An unterminated `%` stays literal, as does `%%`.
-/// Returns false only on allocation failure.
-fn expandEnvironmentInto(alloc: std.mem.Allocator, src: []const u8, out: *std.ArrayList(u8)) bool {
-    var i: usize = 0;
-    while (i < src.len) {
-        if (src[i] != '%') {
-            // Copy the whole literal run in one append: expanding a path
-            // with several %VARS% used to grow the buffer a byte at a time.
-            const next = std.mem.indexOfScalarPos(u8, src, i, '%') orelse src.len;
-            out.appendSlice(alloc, src[i..next]) catch return false;
-            i = next;
-            continue;
-        }
-        const end = std.mem.indexOfScalarPos(u8, src, i + 1, '%') orelse {
-            out.appendSlice(alloc, src[i..]) catch return false;
-            return true;
-        };
-        if (end == i + 1) {
-            out.appendSlice(alloc, "%%") catch return false;
-            i = end + 1;
-            continue;
-        }
-        const name = src[i + 1 .. end];
-        if (getEnvValue(name)) |value| {
-            defer std.heap.page_allocator.free(value);
-            out.appendSlice(alloc, value) catch return false;
-        } else {
-            out.appendSlice(alloc, src[i .. end + 1]) catch return false;
-        }
-        i = end + 1;
+fn expandEnvironmentInto(alloc: std.mem.Allocator, src: []const u8, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
+    var rest = src;
+    while (std.mem.findScalar(u8, rest, '%')) |at| {
+        const len = std.mem.findScalar(u8, rest[at + 1 ..], '%') orelse break;
+        const end = at + len + 2;
+        const value = if (len == 0) null else getEnvValue(rest[at + 1 ..][0..len]);
+        defer if (value) |v| std.heap.page_allocator.free(v);
+        try out.appendSlice(alloc, rest[0..if (value == null) end else at]);
+        if (value) |v| try out.appendSlice(alloc, v);
+        rest = rest[end..];
     }
-    return true;
+    try out.appendSlice(alloc, rest);
 }
 
 /// Writes the expansion of `src` when the buffer holds the whole string plus
 /// NUL; a null/short buffer just reports the size. Returns the required size
 /// incl. NUL either way, 0 when out of memory.
-fn copyExpanded(comptime Unit: type, src: []const u8, lpDst: usize, nSize: u32) u32 {
+fn copyExpanded(comptime Unit: type, source: ?[]const u8, lpDst: usize, nSize: u32) u32 {
+    const src = source orelse return fail(ERROR_INVALID_PARAMETER);
+    if (trace.enable_tracing) trace.print("KERNEL32: ExpandEnvironmentStrings('{s}')\n", .{src});
     var expanded: std.ArrayList(u8) = .empty;
     defer expanded.deinit(std.heap.page_allocator);
-    if (!expandEnvironmentInto(std.heap.page_allocator, src, &expanded)) return 0;
+    expandEnvironmentInto(std.heap.page_allocator, src, &expanded) catch return fail(ERROR_NOT_ENOUGH_MEMORY);
     _ = kernel32_path.copyAnsiString(Unit, expanded.items, lpDst, nSize);
     return @intCast(expanded.items.len + 1);
 }
@@ -2572,24 +2312,15 @@ fn copyExpanded(comptime Unit: type, src: []const u8, lpDst: usize, nSize: u32) 
 /// Implementation status: Partially implemented (unknown names stay literal;
 /// an allocation failure returns 0)
 pub fn ExpandEnvironmentStringsA(lpSrc: usize, lpDst: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
-    if (lpSrc == 0) {
-        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
-        return 0;
-    }
-    const src = trace.c_span(lpSrc);
-    if (trace.enable_tracing) trace.print("KERNEL32: ExpandEnvironmentStringsA('{s}')\n", .{src});
-    return copyExpanded(u8, src, lpDst, nSize);
+    return copyExpanded(u8, ansiArg(lpSrc), lpDst, nSize);
 }
 
 /// Wide twin of `ExpandEnvironmentStringsA`: expands in the narrow store,
 /// then widens. The return value is the required size in WCHARs incl. NUL.
 pub fn ExpandEnvironmentStringsW(lpSrc: usize, lpDst: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
-    if (lpSrc == 0) {
-        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
-        return 0;
-    }
-    var narrow_src: [2048]u8 = undefined;
-    return copyExpanded(u16, ansi.narrowWide(trace.c_span_w(lpSrc), &narrow_src), lpDst, nSize);
+    // The limit of the function itself.
+    var narrow_src: [32768]u8 = undefined;
+    return copyExpanded(u16, wideArg(lpSrc, &narrow_src), lpDst, nSize);
 }
 
 test "GetComputerNameA/W report the same name and size contract" {
@@ -2597,18 +2328,19 @@ test "GetComputerNameA/W report the same name and size contract" {
     var size_a: u32 = @intCast(buf_a.len);
     try std.testing.expectEqual(@as(i32, 1), GetComputerNameA(@intFromPtr(&buf_a), &size_a));
     try std.testing.expectEqualStrings(computer_name, std.mem.span(@as([*:0]u8, @ptrCast(&buf_a))));
-    try std.testing.expectEqual(@as(u32, @intCast(computer_name.len + 1)), size_a);
+    try std.testing.expectEqual(computer_name.len, size_a);
 
     var buf_w: [16]u16 = @splat(0);
     var size_w: u32 = @intCast(buf_w.len);
     try std.testing.expectEqual(@as(i32, 1), GetComputerNameW(@intFromPtr(&buf_w), &size_w));
-    try std.testing.expectEqual(@as(u32, @intCast(computer_name.len + 1)), size_w);
+    try std.testing.expectEqual(computer_name.len, size_w);
     for (computer_name, 0..) |c, i| try std.testing.expectEqual(@as(u16, c), buf_w[i]);
     try std.testing.expectEqual(@as(u16, 0), buf_w[computer_name.len]);
 
     // Too-small and null-buffer probes report the required size and fail.
     var small: u32 = 2;
     try std.testing.expectEqual(@as(i32, 0), GetComputerNameA(@intFromPtr(&buf_a), &small));
+    try std.testing.expectEqual(ERROR_BUFFER_OVERFLOW, kernel32_error.GetLastError());
     try std.testing.expectEqual(@as(u32, @intCast(computer_name.len + 1)), small);
     try std.testing.expectEqual(@as(i32, 0), GetComputerNameW(0, &small));
     try std.testing.expectEqual(@as(u32, @intCast(computer_name.len + 1)), small);
@@ -2936,14 +2668,14 @@ test "ExitThread ends the thread from any depth and frees its compat calls" {
             defer _ = closeThreadHandle(thread);
             try std.testing.expectEqual(0, sync.WaitForSingleObject(thread, 0xFFFFFFFF));
             var exit_code: u32 = 0;
-            _ = GetExitCodeThread(thread, @intFromPtr(&exit_code));
+            _ = GetExitCodeThread(thread, &exit_code);
             try std.testing.expectEqual(case[2], exit_code);
         }
     }
 }
 
 test "interpreted threads and callbacks run on guest addresses" {
-    if (comptime !platform.is_wasm) return error.SkipZigTest;
+    if (comptime !platform.uses_guest_memory) return error.SkipZigTest;
     const thunks = @import("../../x86/thunks.zig");
     const base = try std.testing.allocator.alloc(u8, 12 * 1024 * 1024);
     defer std.testing.allocator.free(base);
@@ -2968,17 +2700,17 @@ test "interpreted threads and callbacks run on guest addresses" {
         const thread = CreateThread(0, 0, case[0], case[1], 0, 0x402010);
         defer _ = closeThreadHandle(thread);
         try std.testing.expect(memory.read32(0x402010) != 0);
-        try std.testing.expectEqual(1, GetExitCodeThread(thread, 0x402020));
+        try std.testing.expectEqual(1, GetExitCodeThread(thread, @ptrFromInt(trace.addr(0x402020))));
         try std.testing.expectEqual(case[2], memory.read32(0x402020));
     }
 
     // A suspended thread runs in the ResumeThread that starts it.
     const thread = CreateThread(0, 0, 0x401040, 7, CREATE_SUSPENDED, 0);
     defer _ = closeThreadHandle(thread);
-    try std.testing.expectEqual(1, GetExitCodeThread(thread, 0x402020));
+    try std.testing.expectEqual(1, GetExitCodeThread(thread, @ptrFromInt(trace.addr(0x402020))));
     try std.testing.expectEqual(259, memory.read32(0x402020)); // STILL_ACTIVE
     try std.testing.expectEqual(1, ResumeThread(thread));
-    try std.testing.expectEqual(1, GetExitCodeThread(thread, 0x402020));
+    try std.testing.expectEqual(1, GetExitCodeThread(thread, @ptrFromInt(trace.addr(0x402020))));
     try std.testing.expectEqual(8, memory.read32(0x402020));
 }
 
@@ -2996,7 +2728,7 @@ test "a thread created suspended waits for its last ResumeThread" {
     try std.testing.expectEqual(0, ResumeThread(thread));
     // Neither a thread nor a child process.
     for ([_]*const fn (usize) callconv(w32cc.WINAPI) u32{ &SuspendThread, &ResumeThread }) |call| {
-        try std.testing.expectEqual(suspend_failed, call(0xDEAD));
+        try std.testing.expectEqual(0xFFFFFFFF, call(0xDEAD));
         try std.testing.expectEqual(6, kernel32_error.GetLastError()); // ERROR_INVALID_HANDLE
     }
 }
@@ -3028,7 +2760,7 @@ test "the thread handle of a child suspends and resumes the process" {
     const stat_path = try std.mem.print(&path_buf, "/proc/{d}/stat", .{child.id.?});
     const process = allocChildProc(child) orelse return error.TestUnexpectedResult;
     defer _ = closeChildProcHandle(process);
-    defer _ = stub_TerminateProcess(process, 0);
+    defer _ = TerminateProcess(process, 0);
     const thread = process + child_thread_offset;
     try std.testing.expectEqual(0, SuspendThread(thread));
     try std.testing.expectEqual(1, SuspendThread(thread));
@@ -3416,7 +3148,7 @@ test "TerminateProcess kills a child that ignores SIGTERM" {
     var ready_buf: [1]u8 = undefined;
     try std.testing.expectEqual(@as(usize, 1), std.posix.read(pipe_fds[0], &ready_buf) catch 0);
     try std.testing.expectEqual(@as(u8, 'r'), ready_buf[0]);
-    try std.testing.expectEqual(@as(i32, 1), stub_TerminateProcess(0xCA000002, 42));
+    try std.testing.expectEqual(@as(i32, 1), TerminateProcess(0xCA000002, 42));
     try std.testing.expectEqual(@as(?u32, 42), child_procs[0].exitCode());
 
     // The child must be gone (reaped), not merely signalled: waitpid from
@@ -3603,14 +3335,14 @@ test "GetExitCodeThread reports running, finished, and invalid handles" {
     const ti = claimThreadInfoForTest(0xA0010777) orelse return error.TestUnexpectedResult;
     ti.setExitCode(42);
     var code: u32 = 0;
-    try std.testing.expectEqual(@as(i32, 1), GetExitCodeThread(0xA0010777, @intFromPtr(&code)));
+    try std.testing.expectEqual(@as(i32, 1), GetExitCodeThread(0xA0010777, &code));
     try std.testing.expectEqual(@as(u32, 259), code);
     ti.setRunning(false);
     code = 0;
-    try std.testing.expectEqual(@as(i32, 1), GetExitCodeThread(0xA0010777, @intFromPtr(&code)));
+    try std.testing.expectEqual(@as(i32, 1), GetExitCodeThread(0xA0010777, &code));
     try std.testing.expectEqual(@as(u32, 42), code);
-    try std.testing.expectEqual(@as(i32, 0), GetExitCodeThread(0xDEADBEEF, @intFromPtr(&code)));
-    try std.testing.expectEqual(@as(i32, 0), GetExitCodeThread(0xA0010777, 0));
+    try std.testing.expectEqual(@as(i32, 0), GetExitCodeThread(0xDEADBEEF, &code));
+    try std.testing.expectEqual(@as(i32, 0), GetExitCodeThread(0xA0010777, null));
 }
 
 test "deleting an absent environment variable twice keeps one tombstone" {
@@ -3755,20 +3487,35 @@ test "GetEnvironmentStringsW widens host UTF-8, not bytes" {
     const saved_init = msvcrt.global_env_initialized;
     msvcrt.msvcrt_env_vars = .empty;
     // Host block is UTF-8: U+00E9 is C3 A9, U+1F600 is F0 9F 98 80.
-    const block = [_]?[*:0]const u8{ "CAF\u{00E9}=\u{1F600}", null };
+    const block = [_]?[*:0]const u8{ "CAF\u{00E9}=\u{1F600}", "gone=1", "OLD=1", null };
     msvcrt.global_envp = &block;
     msvcrt.global_env_initialized = true;
     defer {
+        for (msvcrt.msvcrt_env_vars.items) |entry| {
+            std.heap.page_allocator.free(entry.key);
+            std.heap.page_allocator.free(entry.val);
+        }
+        msvcrt.msvcrt_env_vars.deinit(std.heap.page_allocator);
         msvcrt.msvcrt_env_vars = saved_vars;
         msvcrt.global_envp = saved_envp;
         msvcrt.global_env_initialized = saved_init;
     }
+    // What the guest changed shows, the euro sign (CP1252 80) as itself.
+    try std.testing.expectEqual(1, SetEnvironmentVariableA(@intFromPtr("old"), @intFromPtr("\x80")));
+    try std.testing.expectEqual(1, SetEnvironmentVariableA(@intFromPtr("GONE"), 0));
     const ptr = GetEnvironmentStringsW().?;
     defer kernel32_mem.raw_free(ptr);
     const buf = @as([*]u16, @ptrCast(@alignCast(ptr)));
     // One unit per byte would give U+00C3 U+00A9 and four broken units
     // for the astral character; UTF-8 widening gives the characters.
-    try std.testing.expectEqualSlices(u16, &.{ 'C', 'A', 'F', 0xE9, '=', 0xD83D, 0xDE00, 0, 0 }, buf[0..9]);
+    try std.testing.expectEqualSlices(u16, &.{ 'C', 'A', 'F', 0xE9, '=', 0xD83D, 0xDE00, 0, 'o', 'l', 'd', '=', 0x20AC, 0, 0 }, buf[0..15]);
+    const narrow = GetEnvironmentStringsA().?;
+    defer kernel32_mem.raw_free(narrow);
+    const expected = "CAF\u{00E9}=\u{1F600}\x00old=\x80\x00\x00";
+    try std.testing.expectEqualStrings(expected, @as([*]u8, @ptrCast(narrow))[0..expected.len]);
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(0, GetEnvironmentVariableA(@intFromPtr("gone"), 0, 0));
+    try std.testing.expectEqual(ERROR_ENVVAR_NOT_FOUND, kernel32_error.GetLastError());
 }
 
 test "GetModuleFileNameA/W cut a UTF-8 host path on a code point boundary" {
@@ -3791,13 +3538,39 @@ test "GetModuleFileNameA/W cut a UTF-8 host path on a code point boundary" {
     state.global_env = &environment;
 
     var buf: [16]u8 = @splat(0xFF);
-    try std.testing.expectEqual(@as(u32, 6), GetModuleFileNameA(0, @intFromPtr(&buf), 8));
+    // A cut path returns nSize, which tells the guest to try a larger buffer.
+    try std.testing.expectEqual(8, GetModuleFileNameA(0, @intFromPtr(&buf), 8));
+    try std.testing.expectEqual(ERROR_INSUFFICIENT_BUFFER, kernel32_error.GetLastError());
     try std.testing.expectEqualStrings("C:\\caf", buf[0..6]);
     try std.testing.expectEqual(@as(u8, 0), buf[6]);
 
     var wbuf: [16]u16 = @splat(0xFFFF);
-    try std.testing.expectEqual(@as(u32, 7), GetModuleFileNameW(0, @intFromPtr(&wbuf), 8));
+    try std.testing.expectEqual(8, GetModuleFileNameW(0, @intFromPtr(&wbuf), 8));
     try std.testing.expectEqualSlices(u16, &.{ 'C', ':', '\\', 'c', 'a', 'f', 0xE9, 0 }, wbuf[0..8]);
+    try std.testing.expectEqual(11, GetModuleFileNameW(0, @intFromPtr(&wbuf), 12));
+
+    // Another module has a path of its own, and no module has none.
+    try environment.addBuiltinExport("TEST.dll", "x", 1);
+    var path: [64]u8 = undefined;
+    const len = GetModuleFileNameA(environment.getBuiltinHandle("test.dll").?, @intFromPtr(&path), path.len);
+    try std.testing.expectEqualStrings("C:\\WINDOWS\\SYSTEM32\\test.dll", path[0..len]);
+    try std.testing.expectEqual(0, GetModuleFileNameA(0x999, @intFromPtr(&path), path.len));
+    try std.testing.expectEqual(ERROR_MOD_NOT_FOUND, kernel32_error.GetLastError());
+    try std.testing.expectEqual(0, GetModuleHandleA(@intFromPtr("nosuch")));
+    try std.testing.expect(GetModuleHandleA(@intFromPtr("C:\\x\\TEST")) != 0);
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(0, LoadLibraryA(@intFromPtr("nosuch.dll")));
+    try std.testing.expectEqual(ERROR_MOD_NOT_FOUND, kernel32_error.GetLastError());
+}
+
+test "process handles that name no child fail, and this process is running" {
+    var code: u32 = 0;
+    try std.testing.expectEqual(1, GetExitCodeProcess(GetCurrentProcess(), &code));
+    try std.testing.expectEqual(STILL_ACTIVE, code);
+    for ([_]i32{ GetExitCodeProcess(0x1234, &code), TerminateProcess(0x1234, 1) }) |result| try std.testing.expectEqual(0, result);
+    try std.testing.expectEqual(ERROR_INVALID_HANDLE, kernel32_error.GetLastError());
+    try std.testing.expectEqual(0, stub_OpenProcess(0, 0, 1));
+    try std.testing.expectEqual(ERROR_ACCESS_DENIED, kernel32_error.GetLastError());
 }
 
 test "environment override table is bounded" {

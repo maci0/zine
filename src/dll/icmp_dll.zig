@@ -1,11 +1,8 @@
 //! ICMP.dll export definitions
 
-const stub_args = @import("win32").shared.stub_args;
+const exports = @import("win32").icmp.exports;
 
 comptime {
     _ = @import("dll_common.zig");
-
-    @export(stub_args(0), .{ .name = "IcmpCreateFile" });
-    @export(stub_args(1), .{ .name = "IcmpCloseHandle" });
-    @export(stub_args(8), .{ .name = "IcmpSendEcho2" });
+    for (exports) |e| @export(e[1], .{ .name = e[0] });
 }

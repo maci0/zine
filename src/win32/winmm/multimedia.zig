@@ -191,7 +191,9 @@ fn mmTimerThread(idx: usize, generation: u32) void {
     // The callback reads a TEB through FS. A killed timer's thread can still
     // be inside one when its slot is reissued, so the thread owns it.
     var teb_mem: ?[]align(4096) u8 = null;
-    if ((comptime !platform.uses_guest_memory) and @import("../../teb_layout.zig").tebBaseAddr() != 0) {
+    // The x86-windows stub DLL has the TEB that Windows gave the thread.
+    const own_teb = comptime !platform.uses_guest_memory and builtin.target.os.tag != .windows;
+    if (own_teb and @import("../../teb_layout.zig").tebBaseAddr() != 0) {
         if (teb.allocNativeTeb()) |mem| {
             teb_mem = mem;
             teb.startThread(mem, generation, @frameAddress()) catch return;

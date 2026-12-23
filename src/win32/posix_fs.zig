@@ -178,7 +178,7 @@ fn hostDir(path: []const u8) ?path_utils.ResolvedPath {
     return .{ .dir = std.Io.Dir.cwd(), .rel_path = path };
 }
 
-fn fsStat(path: []const u8) ?std.Io.File.Stat {
+pub fn fsStat(path: []const u8) ?std.Io.File.Stat {
     if (comptime builtin.target.os.tag == .linux) return fsStatLinux(path);
     const at = hostDir(path) orelse return null;
     return at.dir.statFile(runtime.io(), at.rel_path, .{}) catch null;
@@ -273,6 +273,25 @@ const Spellings = struct {
     }
 };
 
+/// The entry that host path `path` names: itself when it is there, else under
+/// another case, in `buf`.
+fn existingEntry(path: []const u8, buf: []u8) ?[]const u8 {
+    return if (fsStat(path) != null) path else path_utils.tryCaseInsensitiveResolve(path, buf);
+}
+
+/// Where the path `name` is on the host: the entry it names, under any case,
+/// else (or when not `existing`) the name as given in the directory it is in,
+/// found the same way. Null when it has no host spelling.
+pub fn hostPath(name: []const u8, existing: bool, out: *[1024]u8) ?[:0]const u8 {
+    var given_buf: [1024]u8 = undefined;
+    var found_buf: [1024]u8 = undefined;
+    const given = toHost(name, &given_buf) orelse return null;
+    const found = if (existing) existingEntry(given, &found_buf) else null;
+    const slash = std.mem.findScalarLast(u8, given, '/') orelse 0;
+    const dir = if (found != null or slash == 0) "" else existingEntry(given[0..slash], &found_buf) orelse given[0..slash];
+    return std.mem.printSentinel(out, "{s}{s}", .{ dir, found orelse given[slash..] }, 0) catch null;
+}
+
 /// Get status information on a file.
 /// Implementation status: Partially implemented
 pub fn stat(path: [*:0]const u8) ?std.Io.File.Stat {
@@ -355,13 +374,15 @@ pub fn open(path: [*:0]const u8, flags: u32, mode: u32) i32 {
     const trace = @import("../trace.zig");
     if (trace.enable_tracing) trace.print("POSIX_FS OPEN: {s} (flags {d})\n", .{ host, flags });
 
-    // O_CREAT|O_EXCL is the guest's create-only-if-absent guard. The Win32
-    // namespace is case-insensitive, so a variant spelling of an existing
-    // file must fail here, not create a second file the guest cannot tell
-    // apart from the first. Host O_EXCL only sees the exact spelling.
-    if ((flags & O_CREAT) != 0 and (flags & O_EXCL) != 0) {
-        var existing = Spellings{ .path = host };
-        while (existing.next()) |p| if (fsStat(p) != null) return -1;
+    // The Win32 namespace is case-insensitive, so a creating open must find an
+    // existing file under any spelling, and fail for O_EXCL, instead of
+    // creating a second file the guest cannot tell apart from the first. A new
+    // file goes into the directory its path names, whatever the case.
+    if (flags & O_CREAT != 0) {
+        var target_buf: [1024]u8 = undefined;
+        const target = hostPath(host, true, &target_buf) orelse return -1;
+        if (flags & O_EXCL != 0 and fsStat(target) != null) return -1;
+        return openOnePath(target, flags) orelse -1;
     }
 
     // The exact path comes first: folding or scanning the directory only when

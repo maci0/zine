@@ -973,6 +973,46 @@ test "blits match a per-pixel reference for every format, mirroring and row orde
     }
 }
 
+test "a copy between surfaces of one format is the one of the raster operation's code" {
+    var prng = std.Random.DefaultPrng.init(0xC0B1);
+    const r = prng.random();
+    const formats = comptime std.enums.values(surface.Format);
+    var palette: [256]u32 = undefined;
+    r.bytes(std.mem.asBytes(&palette));
+    const size = 24 * 4 * 16;
+    for (0..3000) |round| {
+        // The operation SRCCOPY by its code takes the general path. Both draw from
+        // a surface of its own, or from the one drawn on.
+        var bufs: [2][2 * size]u8 = undefined;
+        r.bytes(&bufs[0]);
+        for (&bufs[0]) |*byte| byte.* &= 0x83; // so that a key is found
+        bufs[1] = bufs[0];
+        const same_buffer = r.boolean();
+        const w = r.intRangeAtMost(u32, 1, 24);
+        const h = r.intRangeAtMost(u32, 1, 16);
+        const same_size = r.boolean();
+        var axes: [2]Axis = undefined;
+        for (&axes) |*axis| {
+            axis.dst_len = r.intRangeAtMost(i64, if (same_buffer) 1 else -30, 30);
+            axis.src_len = if (same_size or same_buffer) axis.dst_len else r.intRangeAtMost(i64, -25, 25);
+            axis.dst = r.intRangeAtMost(i64, -10, 30);
+            axis.src = r.intRangeAtMost(i64, -10, 25);
+        }
+        const key: ?u32 = if (r.boolean()) r.int(u32) & 0x838383 else null;
+        for (&bufs, [2]?u8{ null, 0xCC }) |*buf, code| {
+            const dst: Surface = .{ .buf = buf[0..size], .w = w, .h = h, .is_screen = false, .format = formats[round % formats.len], .palette = &palette };
+            var src = dst;
+            if (!same_buffer) src.buf = buf[size..];
+            _ = surface.blit(&dst, &src, axes[0], axes[1], .{ .key = key, .ternary = code });
+            // The code's result is opaque at 32bpp, a copy with a key as it is stored.
+            if (dst.format == .bgr32) for (0..size / 4) |i| {
+                buf[i * 4 + 3] = 0;
+            };
+        }
+        try testing.expectEqualSlices(u8, bufs[1][0..size], bufs[0][0..size]);
+    }
+}
+
 test "pixel formats store the bits a DIB documents" {
     var buf: [8]u8 = undefined;
     const red = 0x000000FF; // COLORREF

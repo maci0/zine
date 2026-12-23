@@ -1,47 +1,61 @@
 //! OLE32.dll registration.
 
 const env = @import("../loader/env.zig");
+const trace = @import("../trace.zig");
+const w32cc = @import("../calling_convention.zig");
+const shared = @import("shared.zig");
 const stubs = @import("ole32/com.zig");
+
+/// A function without an implementation. It returns E_NOTIMPL: 0 is S_OK, after
+/// which the caller uses the output that was never set.
+fn missing(comptime argc: usize) @TypeOf(shared.stub_args(argc)) {
+    return shared.failing(argc, 0x80004001);
+}
+
+/// Every export by name, shared with the standalone DLL.
+pub const exports = .{
+    .{ "CoInitialize", &stubs.stub_CoInitialize },
+    .{ "CoInitializeEx", &stubs.stub_CoInitializeEx },
+    .{ "CoUninitialize", &stubs.stub_CoUninitialize },
+    .{ "CoCreateInstance", &stubs.stub_CoCreateInstance },
+    .{ "CoCreateGuid", &stubs.stub_CoCreateGuid },
+    .{ "CoTaskMemAlloc", &stubs.CoTaskMemAlloc },
+    .{ "CoTaskMemFree", &stubs.stub_CoTaskMemFree },
+    .{ "DoDragDrop", &stubs.stub_DoDragDrop },
+    .{ "OleUninitialize", &stubs.stub_CoUninitialize },
+    .{ "ReleaseStgMedium", shared.stub_args(1) },
+    .{ "OleInitialize", &stubs.stub_CoInitialize },
+    .{ "RegisterDragDrop", shared.stub_args(2) },
+    .{ "RevokeDragDrop", shared.stub_args(1) },
+    .{ "CoInitializeSecurity", shared.stub_args(9) },
+    .{ "CoSetProxyBlanket", shared.stub_args(8) },
+    .{ "IsEqualGUID", &IsEqualGUID },
+    .{ "StringFromCLSID", missing(2) },
+    .{ "WriteFmtUserTypeStg", missing(3) },
+    .{ "WriteClassStg", missing(2) },
+    .{ "StgOpenStorage", missing(6) },
+    .{ "OleRegGetUserType", missing(3) },
+    .{ "ReadClassStg", missing(2) },
+    .{ "StgCreateDocfileOnILockBytes", missing(4) },
+    .{ "CreateILockBytesOnHGlobal", missing(3) },
+    .{ "CreateStreamOnHGlobal", missing(3) },
+    .{ "CreateItemMoniker", missing(3) },
+    .{ "StgCreateDocfile", missing(4) },
+    .{ "CLSIDFromString", missing(2) },
+    .{ "CoGetInterfaceAndReleaseStream", missing(3) },
+    .{ "CoMarshalInterThreadInterfaceInStream", missing(3) },
+    .{ "CoGetMalloc", missing(2) },
+};
 
 /// Registers OLE32.dll functions with the environment.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
     @import("ole32/wmi.zig").registerVtables();
-    // ole32.dll
-    const m = "ole32.dll";
-    try environment.addBuiltinExportComptime(m, "CoInitialize", stubs.stub_CoInitialize);
-    try environment.addBuiltinExportComptime(m, "CoInitializeEx", stubs.stub_CoInitializeEx);
-    try environment.addBuiltinExportComptime(m, "CoUninitialize", stubs.stub_CoUninitialize);
-    try environment.addBuiltinExportComptime(m, "CoCreateInstance", stubs.stub_CoCreateInstance);
-    try environment.addBuiltinExportComptime(m, "CoCreateGuid", stubs.stub_CoCreateGuid);
-    try environment.addBuiltinExportComptime(m, "CoTaskMemAlloc", stubs.CoTaskMemAlloc);
-    try environment.addBuiltinExportComptime(m, "CoTaskMemFree", stubs.stub_CoTaskMemFree);
-    try environment.addBuiltinExportComptime(m, "DoDragDrop", stubs.stub_DoDragDrop);
+    try environment.addBuiltinExports("ole32.dll", exports);
+}
 
-    const kernel32 = @import("kernel32.zig");
-    try environment.addBuiltinExportComptime(m, "StringFromCLSID", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, "WriteFmtUserTypeStg", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "WriteClassStg", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, "OleUninitialize", stubs.stub_CoUninitialize);
-    try environment.addBuiltinExportComptime(m, "StgOpenStorage", kernel32.stub_args6);
-    try environment.addBuiltinExportComptime(m, "OleRegGetUserType", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "ReadClassStg", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, "StgCreateDocfileOnILockBytes", kernel32.stub_args4);
-    try environment.addBuiltinExportComptime(m, "CreateILockBytesOnHGlobal", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "ReleaseStgMedium", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "OleInitialize", stubs.stub_CoInitialize);
-
-    try environment.addBuiltinExportComptime(m, "RegisterDragDrop", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, "RevokeDragDrop", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "CoInitializeSecurity", kernel32.stub_args9);
-    try environment.addBuiltinExportComptime(m, "CoSetProxyBlanket", kernel32.stub_args8);
-
-    try environment.addBuiltinExportComptime(m, "CreateStreamOnHGlobal", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "CreateItemMoniker", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "StgCreateDocfile", kernel32.stub_args4);
-    try environment.addBuiltinExportComptime(m, "CLSIDFromString", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, "CoGetInterfaceAndReleaseStream", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "CoMarshalInterThreadInterfaceInStream", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "CoGetMalloc", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, "IsEqualGUID", kernel32.stub_args2);
+/// Implementation status: Fully implemented
+fn IsEqualGUID(a: usize, b: usize) callconv(w32cc.WINAPI) i32 {
+    const Guid = *align(1) const u128;
+    return @intFromBool(@as(Guid, @ptrFromInt(trace.addr(a))).* == @as(Guid, @ptrFromInt(trace.addr(b))).*);
 }

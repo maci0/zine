@@ -254,12 +254,14 @@ const known_env_vars = [_][]const u8{
     "ZINE_CLOCK_STEP_NS",
     "ZINE_CWD",
     "ZINE_SEED",
+    // Not an operator's setting: CreateProcess gives it to a suspended child.
+    "ZINE_SUSPENDED",
 };
 
 /// The `ZINE_*` variables in `env` that name no setting. A misspelled knob is
 /// the one misconfiguration the run cannot detect by behaving differently: the
 /// value is never read, so the default holds and nothing else goes wrong.
-pub fn findUnknownVars(env: *const std.process.Environ.Map, allocator: std.mem.Allocator) ![][]const u8 {
+pub fn findUnknownVars(env: *const std.process.Environ.Map, allocator: std.mem.Allocator) std.mem.Allocator.Error![][]const u8 {
     var unknown: std.ArrayList([]const u8) = .empty;
     var it = env.iterator();
     while (it.next()) |entry| {
@@ -281,7 +283,7 @@ const web_only_vars = [_][]const u8{
 };
 
 /// The web-only variables present in `env`.
-pub fn findWebOnlyVars(env: *const std.process.Environ.Map, allocator: std.mem.Allocator) ![][]const u8 {
+pub fn findWebOnlyVars(env: *const std.process.Environ.Map, allocator: std.mem.Allocator) std.mem.Allocator.Error![][]const u8 {
     var found: std.ArrayList([]const u8) = .empty;
     for (web_only_vars) |name| {
         if (env.get(name) != null) try found.append(allocator, name);
@@ -289,31 +291,15 @@ pub fn findWebOnlyVars(env: *const std.process.Environ.Map, allocator: std.mem.A
     return found.toOwnedSlice(allocator);
 }
 
-/// Reports each unknown variable once, after the settings are validated.
-fn warnUnknownVars(env: *const std.process.Environ.Map) void {
-    const unknown = findUnknownVars(env, std.heap.page_allocator) catch |err| {
-        log.warn("ignoring unknown-variable check: could not list ZINE_* settings: {t}", .{err});
-        return;
-    };
-    defer std.heap.page_allocator.free(unknown);
-    for (unknown) |name| {
-        log.warn("ignoring {s}: no such setting, the default stands", .{name});
-    }
+/// Reports each of `names`, once, after the settings are validated.
+fn warnIgnored(names: std.mem.Allocator.Error![][]const u8, comptime reason: []const u8) void {
+    const list = names catch |err| return log.warn("could not list the ignored ZINE_* settings: {t}", .{err});
+    defer std.heap.page_allocator.free(list);
+    for (list) |name| log.warn("ignoring {s}: " ++ reason, .{name});
 }
 
-/// Reports each web-only variable once, for a build with no web server. The
-/// name is a known one, so the unknown-variable pass stays quiet about it, and
-/// an operator who exported it for a native run would otherwise get a WASI run
-/// with no UI and no explanation.
-fn warnWebOnlyVars(env: *const std.process.Environ.Map) void {
-    const set = findWebOnlyVars(env, std.heap.page_allocator) catch |err| {
-        log.warn("ignoring web-variable check: could not list set variables: {t}", .{err});
-        return;
-    };
-    defer std.heap.page_allocator.free(set);
-    for (set) |name| {
-        log.warn("ignoring {s}: this build has no web server", .{name});
-    }
+fn warnUnknownVars(env: *const std.process.Environ.Map) void {
+    warnIgnored(findUnknownVars(env, std.heap.page_allocator), "no such setting, the default stands");
 }
 
 /// Parses `ZINE_CWD`. A relative or empty path is rejected rather than run
@@ -334,20 +320,14 @@ pub fn parseGuestCwd(env: *const std.process.Environ.Map) InitError!Guest {
 /// and where to read more. Both entry points print this text, so one setting is
 /// reported the same way from the native and the WASI build.
 pub fn initErrorMessage(err: InitError) []const u8 {
+    const hint = ".\nTry 'zine --help' for more information.\n";
     return switch (err) {
-        error.InvalidWebHost => "Error: ZINE_WEB_HOST must be an IPv4 or IPv6 literal, e.g. 127.0.0.1.\n" ++
-            "Try 'zine --help' for more information.\n",
-        error.InvalidWebPort => "Error: ZINE_WEB_PORT must be a number from 1 to 65535.\n" ++
-            "Try 'zine --help' for more information.\n",
-        error.InvalidVirtualClock => "Error: ZINE_VIRTUAL_CLOCK_NS must be a non-negative nanosecond count since the Unix epoch.\n" ++
-            "Try 'zine --help' for more information.\n",
-        error.InvalidClockStep => "Error: ZINE_CLOCK_STEP_NS must be a non-negative nanosecond count and requires ZINE_VIRTUAL_CLOCK_NS.\n" ++
-            "Try 'zine --help' for more information.\n",
-        error.InvalidGuestCwd => "Error: ZINE_CWD must be an absolute POSIX path of at most " ++
-            std.fmt.comptimePrint("{d}", .{max_guest_cwd_len}) ++ " bytes.\n" ++
-            "Try 'zine --help' for more information.\n",
-        error.InvalidGuestSeed => "Error: ZINE_SEED must be an unsigned integer seed (decimal or 0x-prefixed) for guest randomness.\n" ++
-            "Try 'zine --help' for more information.\n",
+        error.InvalidWebHost => "Error: ZINE_WEB_HOST must be an IPv4 or IPv6 literal, e.g. 127.0.0.1" ++ hint,
+        error.InvalidWebPort => "Error: ZINE_WEB_PORT must be a number from 1 to 65535" ++ hint,
+        error.InvalidVirtualClock => "Error: ZINE_VIRTUAL_CLOCK_NS must be a non-negative nanosecond count since the Unix epoch" ++ hint,
+        error.InvalidClockStep => "Error: ZINE_CLOCK_STEP_NS must be a non-negative nanosecond count and requires ZINE_VIRTUAL_CLOCK_NS" ++ hint,
+        error.InvalidGuestCwd => std.fmt.comptimePrint("Error: ZINE_CWD must be an absolute POSIX path of at most {d} bytes", .{max_guest_cwd_len}) ++ hint,
+        error.InvalidGuestSeed => "Error: ZINE_SEED must be an unsigned integer seed (decimal or 0x-prefixed) for guest randomness" ++ hint,
     };
 }
 
@@ -397,7 +377,10 @@ fn parseGuestSeed(env: *const std.process.Environ.Map) InitError!?u64 {
 pub fn initClockFromEnv(env: *const std.process.Environ.Map) InitError!void {
     const shared = try parseShared(env);
     warnUnknownVars(env);
-    warnWebOnlyVars(env);
+    // These names are known ones, so the check above stays quiet about them, and
+    // an operator who exported them for a native run would get no UI and no
+    // explanation.
+    warnIgnored(findWebOnlyVars(env, std.heap.page_allocator), "this build has no web server");
     applyShared(shared);
 }
 
@@ -719,6 +702,7 @@ test "only unknown ZINE_ variables are collected" {
     try env.put("ZINE_WEB_PRT", "3000");
     try env.put("ZINE_TRACE", "");
     try env.put("NO_COLOR", "1");
+    try env.put("ZINE_SUSPENDED", "");
     for (known_env_vars) |name| try env.put(name, "x");
 
     const unknown = try findUnknownVars(&env, allocator);

@@ -261,18 +261,16 @@ fn runHelper(uctx: *@import("../platform/signal_context.zig").ucontext_t, helper
     var cpu: @import("cpu.zig").Cpu = .{ .memory = .{ .base = &.{}, .native_linear = true } };
     for (cpu.gprs(), registers) |*value, register| value.* = @truncate(gregs[register]);
     cpu.esp = guest_esp;
-    switch (helper) {
-        ._ftol => {
-            cpu.fpu.push(popSt0(uctx.mcontext.fpregs));
-            helper.run(&cpu, ret_addr);
-        },
-        ._EH_prolog => {
-            // The TEB's own address, the base of the guest's FS.
-            cpu.fs_base = @intCast(@import("../teb_layout.zig").currentTebAddr());
-            helper.run(&cpu, ret_addr);
-        },
-        else => helper.run(&cpu, ret_addr),
+    if (helper == ._EH_prolog) {
+        // The TEB's own address, the base of the guest's FS.
+        cpu.fs_base = @intCast(@import("../teb_layout.zig").currentTebAddr());
     }
+    const fp = uctx.mcontext.fpregs;
+    var operands: [2]f80 = undefined;
+    for (operands[0..helper.x87Operands()]) |*operand| operand.* = popSt0(fp);
+    for (0..helper.x87Operands()) |i| cpu.fpu.push(operands[helper.x87Operands() - 1 - i]);
+    helper.run(&cpu, ret_addr);
+    if (cpu.fpu.top != 0) pushSt0(fp, cpu.fpu.pop()); // a result
     for (cpu.gprs(), registers) |value, register| gregs[register] = value;
     gregs[REG.RIP] = cpu.eip;
 }

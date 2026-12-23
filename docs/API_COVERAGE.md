@@ -1,6 +1,6 @@
 # Win32 DLL API Coverage
 
-> **Interactive Explorer:** Search, filter, and inspect all 37 DLLs and 2,021 exported Win32 symbols in the Windows 2000-themed web explorer at [maci0.github.io/zine](https://maci0.github.io/zine/) ([`docs/index.html`](index.html)).
+> **Interactive Explorer:** Search, filter, and inspect all 37 DLLs and 2,075 exported Win32 symbols in the Windows 2000-themed web explorer at [maci0.github.io/zine](https://maci0.github.io/zine/) ([`docs/index.html`](index.html)).
 
 This document indexes the 37 embedded Win32 stub modules under `src/win32/` and their standalone x86-windows DLL counterparts under `src/dll/`. Each DLL row links to its per-DLL reference under `docs/dlls/`, listing every exported function and its implementation status.
 
@@ -15,36 +15,36 @@ Counts below are measured directly from `addBuiltinExport*` / `addBuiltinDataExp
 
 - **Embedded DLL modules:** 37 (36 on native Linux & macOS, 37 on WASM)
 - **Standalone DLL builds (`-Ddll=all`):** 36 (all except `mpr`)
-- **Total exported symbols:** 2021 (Full: 78, Partial: 1183, Stub / No-op: 746, Data: 14; includes 10 variadic `VA` and 9 `__thiscall` exports)
+- **Total exported symbols:** 2075 (Full: 163, Partial: 1042, Stub / No-op: 855, Data: 15; includes 12 variadic `VA` and 9 `__thiscall` exports)
 
 ## Per-DLL Coverage
 
 | DLL | Category | Exports | Data | VA | Thiscall | Full | Partial | Stub / No-op | Standalone DLL | Notes |
 |-----|----------|--------:|-----:|---:|---------:|-----:|--------:|-------------:|:--------------:|-------|
-| [`user32.dll`](dlls/user32.md) | UI | 406 | 0 | 2 | 0 | 2 | 346 | 58 | Yes | Windows, messages, menus, dialogs, controls, clipboard, timers, `wsprintfA/W` |
+| [`user32.dll`](dlls/user32.md) | UI | 409 | 0 | 2 | 0 | 2 | 235 | 172 | Yes | Windows, messages, menus, dialogs, controls, clipboard, timers, `wsprintfA/W` |
 | [`kernel32.dll`](dlls/kernel32.md) | Kernel | 391 | 0 | 0 | 0 | 20 | 252 | 119 | Yes | Files, heap, VirtualAlloc, threads, sync, modules, console, time, NLS |
-| [`msvcrt.dll`](dlls/msvcrt.md) | CRT | 307 | 12 | 8 | 0 | 21 | 227 | 47 | Yes | stdio, printf/scanf, malloc/free, string, math, process/spawn, `_iob`/`__pioinfo` |
+| [`msvcrt.dll`](dlls/msvcrt.md) | CRT | 358 | 13 | 10 | 0 | 71 | 230 | 44 | Yes | stdio, printf/scanf, malloc/free, string, math, process/spawn, `_iob`/`__pioinfo` |
 | [`gdi32.dll`](dlls/gdi32.md) | Graphics | 151 | 0 | 0 | 0 | 18 | 64 | 69 | Yes | DCs, bitmaps, pens, brushes, fonts, text metrics, Blt, palettes |
-| [`advapi32.dll`](dlls/advapi32.md) | Security / Reg | 83 | 0 | 0 | 0 | 0 | 35 | 48 | Yes | Registry (`Reg*`, TOML-backed config), Crypto/RNG, security descriptors |
-| [`ws2_32.dll`](dlls/ws2_32.md) | Networking | 76 | 0 | 0 | 0 | 4 | 56 | 16 | Yes | Winsock 2 (raw Linux sockets on Linux; stubbed on WASM/macOS) |
+| [`advapi32.dll`](dlls/advapi32.md) | Security / Reg | 83 | 0 | 0 | 0 | 1 | 42 | 40 | Yes | Registry (`Reg*`, TOML-backed config), Crypto/RNG, security descriptors |
+| [`ws2_32.dll`](dlls/ws2_32.md) | Networking | 76 | 0 | 0 | 0 | 8 | 54 | 14 | Yes | Winsock 2 (raw Linux sockets on Linux; stubbed on WASM/macOS) |
 | [`winmm.dll`](dlls/winmm.md) | Multimedia | 60 | 0 | 0 | 0 | 0 | 10 | 50 | Yes | `timeGetTime`, waveOut, MIDI, joystick, mmio |
-| [`wsock32.dll`](dlls/wsock32.md) | Networking | 62 | 0 | 0 | 0 | 4 | 56 | 2 | Yes | Winsock 1.1 forwarding to `ws2_32` |
+| [`wsock32.dll`](dlls/wsock32.md) | Networking | 62 | 0 | 0 | 0 | 8 | 54 | 0 | Yes | Winsock 1.1 forwarding to `ws2_32` |
 | [`mss32.dll`](dlls/mss32.md) | Audio | 51 | 0 | 0 | 0 | 0 | 1 | 50 | Yes | Miles Sound System (AIL) |
-| [`shlwapi.dll`](dlls/shlwapi.md) | Shell Utils | 50 | 0 | 0 | 0 | 0 | 50 | 0 | Yes | Path and string helpers |
+| [`shlwapi.dll`](dlls/shlwapi.md) | Shell Utils | 50 | 0 | 0 | 0 | 17 | 15 | 18 | Yes | Path and string helpers |
 | [`mfc42.dll`](dlls/mfc42.md) | MFC 4.2 | 41 | 0 | 0 | 0 | 0 | 0 | 41 | Yes | 41 ordinal stubs registered dynamically |
 | [`msvcp60.dll`](dlls/msvcp60.md) | C++6 CRT | 39 | 2 | 0 | 9 | 0 | 15 | 22 | Yes | `ostrstream` inserters (thiscall members + cdecl free inserters) |
-| [`comctl32.dll`](dlls/comctl32.md) | UI Controls | 39 | 0 | 0 | 0 | 0 | 7 | 32 | Yes | ListView, TreeView, Tab, Header, Toolbar, ImageList |
-| [`shell32.dll`](dlls/shell32.md) | Shell | 38 | 0 | 0 | 0 | 0 | 6 | 32 | Yes | `ShellExecute`, `SHGetSpecialFolderPath`, drag-and-drop |
-| [`ole32.dll`](dlls/ole32.md) | OLE / COM | 31 | 0 | 0 | 0 | 0 | 3 | 28 | Yes | `CoInitialize`, `CoCreateInstance`, `CoTaskMem*`, structured storage |
+| [`comctl32.dll`](dlls/comctl32.md) | UI Controls | 39 | 0 | 0 | 0 | 0 | 11 | 28 | Yes | ListView, TreeView, Tab, Header, Toolbar, ImageList |
+| [`shell32.dll`](dlls/shell32.md) | Shell | 38 | 0 | 0 | 0 | 1 | 6 | 31 | Yes | `ShellExecute`, `SHGetSpecialFolderPath`, drag-and-drop |
+| [`ole32.dll`](dlls/ole32.md) | OLE / COM | 31 | 0 | 0 | 0 | 1 | 3 | 27 | Yes | `CoInitialize`, `CoCreateInstance`, `CoTaskMem*`, structured storage |
 | [`mpr.dll`](dlls/mpr.md) | Networking | 25 | 0 | 0 | 0 | 0 | 0 | 25 | No | WNet stubs |
-| [`ntdll.dll`](dlls/ntdll.md) | Kernel | 25 | 0 | 0 | 0 | 2 | 12 | 11 | Yes | `NtQuerySystemInformation`, `Rtl*` helpers |
+| [`ntdll.dll`](dlls/ntdll.md) | Kernel | 25 | 0 | 0 | 0 | 9 | 10 | 6 | Yes | `NtQuerySystemInformation`, `Rtl*` helpers |
 | [`oleaut32.dll`](dlls/oleaut32.md) | OLE Automation | 22 | 0 | 0 | 0 | 7 | 9 | 6 | Yes | `SysAllocString`, `Variant*`, `SafeArray*` |
 | [`mspdb60.dll`](dlls/mspdb60.md) | MSVC PDB | 18 | 0 | 0 | 0 | 0 | 0 | 18 | Yes | WASM-only PDB stub for MSVC 6.0 |
 | [`comdlg32.dll`](dlls/comdlg32.md) | Common Dialogs | 17 | 0 | 0 | 0 | 0 | 14 | 3 | Yes | File open/save, font, color, print, find dialogs |
 | [`nddeapi.dll`](dlls/nddeapi.md) | NetDDE | 26 | 0 | 0 | 0 | 0 | 0 | 26 | Yes | NetDDE stubs |
-| [`winspool.drv`](dlls/winspool.md) | Printing | 11 | 0 | 0 | 0 | 0 | 2 | 9 | Yes | Printer enumeration and spooler stubs |
+| [`winspool.drv`](dlls/winspool.md) | Printing | 11 | 0 | 0 | 0 | 0 | 1 | 10 | Yes | Printer enumeration and spooler stubs |
 | [`imm32.dll`](dlls/imm32.md) | IME | 10 | 0 | 0 | 0 | 0 | 0 | 10 | Yes | Input Method Editor stubs |
-| [`setupapi.dll`](dlls/setupapi.md) | Devices | 8 | 0 | 0 | 0 | 0 | 2 | 6 | Yes | Device info set stubs |
+| [`setupapi.dll`](dlls/setupapi.md) | Devices | 8 | 0 | 0 | 0 | 0 | 0 | 8 | Yes | Device info set stubs |
 | [`version.dll`](dlls/version.md) | Version Info | 6 | 0 | 0 | 0 | 0 | 4 | 2 | Yes | `GetFileVersionInfo*`, `VerQueryValue*` |
 | [`cards.dll`](dlls/cards.md) | Games | 5 | 0 | 0 | 0 | 0 | 0 | 5 | Yes | Solitaire card drawing (`cdtInit`, `cdtDraw`, etc.) |
 | [`ddraw.dll`](dlls/ddraw.md) | DirectX | 3 | 0 | 0 | 0 | 0 | 3 | 0 | Yes | DirectDraw 1-7 + D3D 3/7 software rasterizer via COM vtables |
