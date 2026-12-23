@@ -1027,21 +1027,27 @@ pub fn initterm(pfbegin: [*]const ?*const fn () callconv(.c) void, pfend: [*]con
         return;
     }
     if (comptime platform.is_x86_64) {
-        const compat_thunks = @import("../../x86/compat_thunks.zig");
-        var current: usize = @intFromPtr(pfbegin);
-        const end: usize = @intFromPtr(pfend);
-        while (current < end) : (current += 4) {
-            const func_addr = @as(*const u32, @ptrFromInt(current)).*;
-            if (func_addr != 0) {
-                _ = compat_thunks.callCompat32(func_addr, 0, 0, 0);
-            }
-        }
+        _ = callCompatInits(@intFromPtr(pfbegin), @intFromPtr(pfend), false);
         return;
     }
     var p = pfbegin;
     while (@intFromPtr(p) < @intFromPtr(pfend)) : (p += 1) {
         if (p[0]) |func| func();
     }
+}
+
+/// Calls every non-null 4-byte guest function pointer in `begin..end`. With
+/// `stop_on_error` the first nonzero result ends the walk and is returned.
+fn callCompatInits(begin: usize, end: usize, stop_on_error: bool) i32 {
+    const compat_thunks = @import("../../x86/compat_thunks.zig");
+    var current = begin;
+    while (current < end) : (current += 4) {
+        const func_addr = @as(*const u32, @ptrFromInt(current)).*;
+        if (func_addr == 0) continue;
+        const result = compat_thunks.callCompat32(func_addr, 0, 0, 0);
+        if (stop_on_error and result != 0) return @bitCast(result);
+    }
+    return 0;
 }
 
 /// Enqueues every non-null 4-byte guest function pointer in `begin..end`.
@@ -1066,6 +1072,7 @@ pub fn initterm_e(pfbegin: [*]const ?*const fn () callconv(.c) i32, pfend: [*]co
         queueInitCallbacks(begin_addr, end_addr, false);
         return 0;
     }
+    if (comptime platform.is_x86_64) return callCompatInits(@intFromPtr(pfbegin), @intFromPtr(pfend), true);
     var p = pfbegin;
     while (@intFromPtr(p) < @intFromPtr(pfend)) : (p += 1) {
         if (p[0]) |func| {
