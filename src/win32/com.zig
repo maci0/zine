@@ -61,12 +61,22 @@ fn interpretGuest(target: u32, args: []const u32) u32 {
 /// ignores them and returns 0 (S_OK). The callee pops the arguments, so `argc`
 /// is ABI: see docs/DX_VTABLES.md. `message` is traced on every call when given.
 pub fn noop(comptime argc: usize, comptime message: ?[]const u8) u32 {
+    return stub(argc, 0, message);
+}
+
+/// The same for a method that answers `hresult`, so a caller does not read an
+/// output the stub left unset.
+pub fn failing(comptime argc: usize, comptime hresult: u32) u32 {
+    return stub(argc, hresult, null);
+}
+
+fn stub(comptime argc: usize, comptime result: u32, comptime message: ?[]const u8) u32 {
     const by_argc = struct {
         inline fn ok() usize {
             if (message) |text| {
                 if (trace.enable_tracing) trace.print(text ++ "\n", .{});
             }
-            return 0;
+            return result;
         }
         fn @"1"(_: usize) callconv(w32cc.WINAPI) usize {
             return ok();

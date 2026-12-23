@@ -308,15 +308,22 @@ fn registerNativeEntry(exp: BuiltinExport, dll_name: []const u8, func_name: []co
     return exp.addr;
 }
 
+/// The name a thunk keeps for the life of the process: dispatch compares it
+/// and the profiler reports it, while `func_name` may be a stack buffer or
+/// guest memory.
+fn thunkName(exp: BuiltinExport, func_name: []const u8) []const u8 {
+    return if (exp.name.len != 0) exp.name else func_name;
+}
+
 /// Registers a WASM thunk for a function export and returns its id. A comptime
 /// handler calls the stub with its exact signature (avoids WASM type
 /// mismatch); anything else (e.g. _EH_prolog, _ftol) gets a generic thunk
 /// dispatching to the host function.
 fn registerGuestThunk(exp: BuiltinExport, dll_name: []const u8, func_name: []const u8) u32 {
     const handler = exp.thunk_handler orelse
-        return x86_thunks.registerNativeThunk(func_name, exp.addr, exp.param_bytes, w32cc.registeredConvention(exp.conv, dll_name, func_name));
+        return x86_thunks.registerNativeThunk(thunkName(exp, func_name), exp.addr, exp.param_bytes, w32cc.registeredConvention(exp.conv, dll_name, func_name));
     return x86_thunks.registerThunk(.{
-        .name = func_name,
+        .name = thunkName(exp, func_name),
         .param_count = null, // handler manages ESP itself
         .handler = handler,
     });
@@ -333,7 +340,7 @@ pub fn allocThunkForExport(exp: BuiltinExport, dll_name: []const u8, func_name: 
             // On x86_64 compat mode, allocate an INT 0xFE stub in the low 4GB pool
             const compat_thunks = @import("../x86/compat_thunks.zig");
             const conv = w32cc.registeredConvention(exp.conv, dll_name, func_name);
-            const thunk_id = x86_thunks.registerNativeThunkVA(func_name, exp.addr, exp.param_bytes, conv, exp.va_fixed);
+            const thunk_id = x86_thunks.registerNativeThunkVA(thunkName(exp, func_name), exp.addr, exp.param_bytes, conv, exp.va_fixed);
             if (compat_thunks.allocThunk(thunk_id)) |addr32| {
                 return @as(usize, addr32);
             }
@@ -349,7 +356,7 @@ pub fn allocThunkForExport(exp: BuiltinExport, dll_name: []const u8, func_name: 
 /// Patches a single Import Address Table (IAT) slot with the address of a resolved export.
 ///
 /// On WASM targets, this is a complex operation:
-/// - If the export is data, the guest address of the data is written directly.
+/// - If the export is data or guest code, its guest address is written directly.
 /// - If the export is a function with a comptime handler, a thunk is allocated that
 ///   calls that specific handler (avoiding WASM indirect call type mismatches).
 /// - Otherwise, a generic native thunk is created to dispatch to the host function.
@@ -363,13 +370,12 @@ fn patchImport(
     func_name: []const u8,
 ) void {
     if (comptime platform.uses_guest_memory) {
-        if (exp.is_data) {
-            // Data export (e.g., _iob, _adjust_fdiv) —
-            // write the data address directly to the IAT. Do NOT create
-            // a thunk; the PE code dereferences this address as data.
+        if (exp.is_data or !exp.is_native) {
+            // Data export (e.g., _iob, _adjust_fdiv), or guest code in a
+            // loaded DLL: the address goes in the IAT as is, without a thunk.
             first_thunk.* = @intCast(exp.addr);
             if (trace.enable_tracing) {
-                trace.print("loader: {s} -> {s} at {X} (data export)\n", .{ dll_name, func_name, exp.addr });
+                trace.print("loader: {s} -> {s} at {X} (direct)\n", .{ dll_name, func_name, exp.addr });
             }
         } else {
             const thunk_id = registerGuestThunk(exp, dll_name, func_name);
@@ -405,7 +411,7 @@ fn patchImport(
         } else if (exp.is_native) {
             // Function export: register as a native thunk for signal dispatch.
             const conv = w32cc.registeredConvention(exp.conv, dll_name, func_name);
-            const thunk_id = x86_thunks.registerNativeThunkVA(func_name, exp.addr, exp.param_bytes, conv, exp.va_fixed);
+            const thunk_id = x86_thunks.registerNativeThunkVA(thunkName(exp, func_name), exp.addr, exp.param_bytes, conv, exp.va_fixed);
             if (compat_thunks.allocThunk(thunk_id)) |addr32| {
                 first_thunk.* = addr32;
             } else {
@@ -549,7 +555,9 @@ fn resolveImportsIndexed(env: *Environment, mod: *Module, index: *DllIndex) !voi
                 continue;
             }
             if (env.resolveExport("builtin", "not_implemented")) |ni| {
-                patchImport(first_thunk, ni, dll_name, func_name);
+                var missing = ni;
+                if (!by_ordinal) missing.name = func_name;
+                patchImport(first_thunk, missing, dll_name, func_name);
             } else {
                 first_thunk.* = 0;
             }
@@ -579,6 +587,18 @@ fn makeNtHeaders() pe.IMAGE_NT_HEADERS32 {
     var nt = std.mem.zeroes(pe.IMAGE_NT_HEADERS32);
     nt.OptionalHeader.Magic = 0x10b;
     return nt;
+}
+
+test "a thunk keeps the registered name, not the importer's buffer" {
+    var env = Environment.init(testing.allocator);
+    defer env.deinit();
+    try env.addBuiltinExport("names.dll", "ordinal_7", 0x1234);
+
+    var buf = "ordinal_7".*;
+    const exp = env.resolveExport("names.dll", &buf).?;
+    @memset(&buf, 'x');
+    try testing.expectEqualStrings("ordinal_7", thunkName(exp, &buf));
+    try testing.expectEqualStrings("guest", thunkName(.{ .addr = 1, .param_bytes = 0, .is_native = false }, "guest"));
 }
 
 test "applyReverseRelocations: patches HIGHLOW entries" {

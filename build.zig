@@ -58,6 +58,24 @@ fn findFltk(b: *std.Build) ?FltkLayout {
     return null;
 }
 
+const wasmer_header = usr_include ++ std.fs.path.sep_str ++ "wasmer.h";
+
+/// Fails configure with the missing -Dhost dependency named, before the SBOM
+/// reads the header's version or translate-c its declarations.
+fn requireWasmer(b: *std.Build) void {
+    std.Io.Dir.accessAbsolute(b.graph.io, wasmer_header, .{}) catch {
+        std.log.err("Wasmer C API header not found at {s}. Install the Wasmer C API headers and library (provides -lwasmer), or drop -Dhost.", .{wasmer_header});
+        @panic("Wasmer headers not installed");
+    };
+    const cc_found = std.process.run(b.allocator, b.graph.io, .{
+        .argv = &.{ "cc", "--version" },
+    }) catch std.process.RunResult{ .term = .{ .exited = 1 }, .stdout = "", .stderr = "" };
+    if (!cc_found.term.success()) {
+        std.log.err("system cc not found on PATH; zine-host links with cc, not Zig's linker. Install a C compiler, or drop -Dhost.", .{});
+        @panic("cc not found");
+    }
+}
+
 /// The version the header's <prefix>_MAJOR_VERSION/_MINOR_/_PATCH_ (FLTK) or
 /// <prefix>_VERSION_MAJOR/_MINOR/_PATCH (Wasmer) macros declare, as
 /// "major.minor.patch", or null when the header does not parse. The SBOM names
@@ -1112,6 +1130,7 @@ pub fn build(b: *std.Build) void {
 
     const use_fltk = b.option(bool, "fltk", "Enable FLTK native GUI backend (Linux x86/x86_64 and macOS)") orelse false;
     const build_host = b.option(bool, "host", "Build zine-host (wasmer wrapper with JIT support; needs /usr/include/wasmer.h, -lwasmer, and cc on PATH)") orelse false;
+    if (build_host) requireWasmer(b);
     const embed_stubs = !(b.option(bool, "external-stubs", "Load Win32 stubs from external DLLs instead of embedding them") orelse false);
     const enable_jit_host = b.option(bool, "jit_host", "Enable JIT host imports (requires zine-host or browser)") orelse false;
     const enable_browser_ui = b.option(bool, "browser_ui", "Enable browser WASM canvas/input/audio host imports (wasm32/wasm64)") orelse false;
@@ -1190,9 +1209,8 @@ pub fn build(b: *std.Build) void {
                 .consumer = "src/gui/fltk_bridge.cpp (only under -Dfltk)",
             }) catch @panic("OOM");
             if (build_host) {
-                const wasmer_header_path = b.pathJoin(&.{ usr_include, "wasmer.h" });
-                const version = declaredVersion(b, wasmer_header_path, "WASMER") orelse {
-                    std.log.err("{s} did not declare WASMER_VERSION_MAJOR/WASMER_VERSION_MINOR/WASMER_VERSION_PATCH; cannot record the linked version in the SBOM", .{wasmer_header_path});
+                const version = declaredVersion(b, wasmer_header, "WASMER") orelse {
+                    std.log.err("{s} did not declare WASMER_VERSION_MAJOR/WASMER_VERSION_MINOR/WASMER_VERSION_PATCH; cannot record the linked version in the SBOM", .{wasmer_header});
                     @panic("Wasmer version unreadable");
                 };
                 system_libraries.append(b.allocator, .{
@@ -1374,20 +1392,6 @@ pub fn build(b: *std.Build) void {
     // Uses the wasmer C API for WASI + custom JIT imports.
     // -----------------------------------------------------------------------
     if (build_host) {
-        // Fail configure with the dependency named, not translate-c's raw
-        // FileNotFound. This is the same preflight the FLTK path does.
-        const wasmer_header = b.pathJoin(&.{ usr_include, "wasmer.h" });
-        std.Io.Dir.accessAbsolute(b.graph.io, wasmer_header, .{}) catch {
-            std.log.err("Wasmer C API header not found at {s}. Install the Wasmer C API headers and library (provides -lwasmer), or drop -Dhost.", .{wasmer_header});
-            @panic("Wasmer headers not installed");
-        };
-        const cc_found = std.process.run(b.allocator, b.graph.io, .{
-            .argv = &.{ "cc", "--version" },
-        }) catch std.process.RunResult{ .term = .{ .exited = 1 }, .stdout = "", .stderr = "" };
-        if (!cc_found.term.success()) {
-            std.log.err("system cc not found on PATH; zine-host links with cc, not Zig's linker. Install a C compiler, or drop -Dhost.", .{});
-            @panic("cc not found");
-        }
         // Zig 0.16's lld rejects the .sframe relocations in GCC 16's crt1.o
         // ("unhandled relocation type R_X86_64_PC64"), so compile host_main.zig
         // to an object with Zig and do the final link with the system cc.

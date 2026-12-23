@@ -3,7 +3,7 @@
 - **Registration module:** `src/win32/shell32.zig`
 - **Standalone DLL (`-Ddll=all`):** `src/dll/shell32_dll.zig`
 - **Target availability:** Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
-- **Total exports:** 37 (Full: 0, Partial: 6, Stub / No-op: 31, Data: 0)
+- **Total exports:** 38 (Full: 0, Partial: 6, Stub / No-op: 32, Data: 0)
 
 Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
@@ -23,13 +23,13 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `Shell_NotifyIconA` | stdcall | No-op fallback | `src/win32/shell32/shell.zig:190` (`stubs.stub_Shell_NotifyIconA`) |
 | `ShellAboutW` | stdcall | Partially implemented | `src/win32/shell32/shell.zig:198` (`stubs.ShellAboutW`) |
 | `SHAppBarMessage` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args2`) |
-| `ord.SHGetSpecialFolderPathA` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args2`) |
+| `ord.SHGetSpecialFolderPath` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args4`) |
 | `ShellExecuteW` | stdcall | Stub | `src/win32/shell32/shell.zig:7` (`stubs.stub_ShellExecuteA`) |
 | `ExtractIconW` | stdcall | Stub | `src/win32/shell32/shell.zig:177` (`stubs.stub_ExtractIconA`) |
 | `CommandLineToArgvW` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args2`) |
 | `Shell_NotifyIconW` | stdcall | No-op fallback | `src/win32/shell32/shell.zig:190` (`stubs.stub_Shell_NotifyIconA`) |
-| `ord.SHFreeNameMappings` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args0`) |
-| `ord.RunFileDlg` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args5`) |
+| `ord.SHRestricted` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args1`) |
+| `ord.RunFileDlg` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args6`) |
 | `SHGetSpecialFolderPathW` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args4`) |
 | `SHGetPathFromIDList` | stdcall | Partially implemented | `src/win32/shell32/shell.zig:138` (`stubs.stub_SHGetPathFromIDListA`) |
 | `SHGetSpecialFolderLocation` | stdcall | Partially implemented | `src/win32/shell32/shell.zig:117` (`stubs.SHGetSpecialFolderLocation`) |
@@ -47,4 +47,5 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `SHGetFileInfoW` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args5`) |
 | `SHGetFolderPathW` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args5`) |
 | `SHGetPathFromIDListW` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args2`) |
-| `ord.SHBrowseForFolder` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args5`) |
+| `ord.SHGetNewLinkInfoW` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args5`) |
+| `ord.LinkWindow_RegisterClass` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args0`) |

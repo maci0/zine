@@ -28,17 +28,17 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "RtlInitUnicodeString", stubs.RtlInitUnicodeString);
     try environment.addBuiltinExportComptime(m, "RtlUnicodeStringToInteger", kernel32.stub_args3);
     try environment.addBuiltinExportComptime(m, "RtlLargeIntegerToChar", kernel32.stub_args4);
-    try environment.addBuiltinExportComptime(m, "RtlAnsiStringToUnicodeString", stubs.stub_RtlUnicodeStringToAnsiString);
+    try environment.addBuiltinExportComptime(m, "RtlAnsiStringToUnicodeString", stubs.stub_RtlAnsiStringToUnicodeString);
     try environment.addBuiltinExportComptime(m, "NtOpenThread", kernel32.stub_args4);
 
     // CRT intrinsics
     try environment.addBuiltinExport(m, "_chkstk", @intFromPtr(stubs.stub_chkstk));
-    try environment.addBuiltinExport(m, "_allmul", @intFromPtr(stubs.stub_allmul));
-    try environment.addBuiltinExport(m, "_alldiv", @intFromPtr(stubs.stub_alldiv));
+    try environment.addBuiltinExportComptime(m, "_allmul", stubs.allmul);
+    try environment.addBuiltinExportComptime(m, "_alldiv", stubs.alldiv);
 
     // String/memory functions
     try environment.addBuiltinExportComptime(m, "RtlUnwind", stubs.stub_RtlUnwind);
-    try environment.addBuiltinExportComptime(m, "strrchr", stubs.strrchr);
-    try environment.addBuiltinExportComptime(m, "_wcsicmp", stubs.wcsicmp);
-    try environment.addBuiltinExportComptime(m, "memmove", stubs.memmove);
+    try environment.addBuiltinExportComptimeCC(m, "strrchr", stubs.strrchr, .cdecl);
+    try environment.addBuiltinExportComptimeCC(m, "_wcsicmp", stubs.wcsicmp, .cdecl);
+    try environment.addBuiltinExportComptimeCC(m, "memmove", stubs.memmove, .cdecl);
 }

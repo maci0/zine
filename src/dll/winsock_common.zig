@@ -1,5 +1,5 @@
 //! Exports common to WS2_32.dll and WSOCK32.dll: standalone stubs that fail
-//! every socket call. `inet_addr` differs, so each DLL exports its own.
+//! every socket call.
 
 const w32cc = @import("win32").calling_convention;
 
@@ -31,6 +31,8 @@ comptime {
     @export(&htons, .{ .name = "htons" });
     @export(&ntohl, .{ .name = "ntohl" });
     @export(&ntohs, .{ .name = "ntohs" });
+    @export(&@import("win32").winsock.inet_addr, .{ .name = "inet_addr" });
+    @export(&@import("win32").winsock.__WSAFDIsSet, .{ .name = "__WSAFDIsSet" });
     @export(&stub1_ret_usize, .{ .name = "inet_ntoa" });
     @export(&stub1_ret_usize, .{ .name = "gethostbyname" });
     @export(&stub3_ret_usize, .{ .name = "gethostbyaddr" });
@@ -66,7 +68,7 @@ fn stub1_ret(a: usize) callconv(w32cc.WINAPI) i32 {
     _ = a;
     return SOCKET_ERROR;
 }
-pub fn stub1_ret_usize(a: usize) callconv(w32cc.WINAPI) usize {
+fn stub1_ret_usize(a: usize) callconv(w32cc.WINAPI) usize {
     _ = a;
     return 0;
 }

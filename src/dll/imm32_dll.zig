@@ -14,5 +14,5 @@ comptime {
     @export(&imm32.stub_ImmGetVirtualKey, .{ .name = "ImmGetVirtualKey" });
     @export(stub_args(2), .{ .name = "ImmGetCompositionWindow" });
     @export(stub_args(2), .{ .name = "ImmAssociateContext" });
-    @export(stub_args(3), .{ .name = "ImmNotifyIME" });
+    @export(stub_args(4), .{ .name = "ImmNotifyIME" });
 }
