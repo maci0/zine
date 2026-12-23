@@ -1222,10 +1222,8 @@ fn collectFindEntries(state: *FindHandleState) void {
     var count: usize = 0;
     var worst_idx: usize = 0;
     const pattern = state.pattern[0..state.pattern_len];
-    // Fold the pattern once for the whole scan: matchWildcard used to fold
-    // its extension again for every directory entry.
-    var ext_key_buf: [768]u8 = undefined;
-    const wildcard = prepWildcard(pattern, &ext_key_buf);
+    var key_buf: [FIND_KEY_LEN]u8 = undefined;
+    const wildcard = prepWildcard(pattern, &key_buf);
 
     if (comptime builtin.target.os.tag == .linux) {
         const linux = std.os.linux;
@@ -1314,54 +1312,84 @@ fn collectFindEntry(count: usize, entry: *const FindEntry, worst_idx: *usize) us
     return count;
 }
 
-/// A guest pattern prepared once for a whole directory scan, so the
-/// extension fold is not repeated for every entry matchWildcard sees.
-const WildcardMatch = struct {
-    kind: enum { all, extension, literal },
-    ext_key: []const u8 = &.{},
-    literal: []const u8 = &.{},
+/// A guest pattern prepared once for a whole directory scan, so its fold is not
+/// repeated for every entry matchWildcard sees. Names and patterns compare in
+/// folded, decomposed form: "CAFÉ.TXT" matches "*.txt", and an NFD stored name
+/// an NFC pattern.
+const WildcardMatch = union(enum) {
+    all,
+    /// "*" and a literal tail, the usual "*.ext".
+    suffix: []const u8,
+    glob: []const u8,
 };
 
-fn prepWildcard(pattern: []const u8, ext_key_buf: []u8) WildcardMatch {
-    if (pattern.len == 1 and pattern[0] == '*') return .{ .kind = .all };
-    // Simple *.ext matching (case-insensitive). The suffix test folds both
-    // sides, so "CAFÉ.TXT" matches "*.txt" and an NFD stored name matches
-    // an NFC pattern suffix despite differing byte lengths.
-    if (pattern.len >= 2 and pattern[0] == '*' and pattern[1] == '.') {
-        return .{ .kind = .extension, .ext_key = text_utils.foldKeyUtf8(pattern[1..], ext_key_buf) };
-    }
-    return .{ .kind = .literal, .literal = pattern };
+fn prepWildcard(pattern: []const u8, key_buf: []u8) WildcardMatch {
+    // "*.*" is every name, one without a dot included.
+    if (std.mem.eql(u8, pattern, "*") or std.mem.eql(u8, pattern, "*.*")) return .all;
+    const key = text_utils.foldKeyUtf8(pattern, key_buf);
+    if (key.len > 1 and key[0] == '*' and std.mem.findAny(u8, key[1..], "*?") == null) return .{ .suffix = key[1..] };
+    return .{ .glob = key };
 }
 
 fn matchWildcard(name: []const u8, wildcard: WildcardMatch) bool {
-    if (wildcard.kind == .all) return true;
-    if (wildcard.kind == .extension) {
-        // A name longer than the fold scratch would compare by a
-        // truncated key: its tail (where the extension lives) is cut
-        // off, so every long name ends with the same prefix and the
-        // suffix test misfires. Long names compare the folded suffix
-        // directly: the extension key is already folded, and the name
-        // tail of the same folded length is folded by streaming
-        // compare. A name component is at most 255 bytes on a real
-        // filesystem, so this is the defensive path, not the hot one.
-        if (name.len > 255) {
-            if (name.len < 2) return false;
-            const tail = name[name.len - @min(name.len, wildcard.ext_key.len * 3 + 16) ..];
-            // Fold the tail alone: the extension begins after a '.',
-            // an ASCII starter no combining mark crosses, so folding
-            // the tail cannot split a decomposed accent at the seam
-            // unless the tail cut lands mid-character, which the
-            // folded compare then rejects as invalid UTF-8.
-            var tail_key_buf: [768]u8 = undefined;
-            const tail_key = text_utils.foldKeyUtf8(tail, &tail_key_buf);
-            return std.mem.endsWith(u8, tail_key, wildcard.ext_key);
+    if (wildcard == .all) return true;
+    // Host names are at most 255 bytes, whose fold always fits. A longer one
+    // still folds its end whole, where an extension is.
+    var key_buf: [FIND_KEY_LEN]u8 = undefined;
+    const key = text_utils.foldKeyUtf8(name[name.len -| 255..], &key_buf);
+    return switch (wildcard) {
+        .all => unreachable,
+        .suffix => |suffix| std.mem.endsWith(u8, key, suffix),
+        .glob => |glob| name.len <= 255 and matchGlob(key, glob),
+    };
+}
+
+/// `*` matches any run and `?` one character, or none at the end of the name.
+fn matchGlob(name: []const u8, glob: []const u8) bool {
+    var n: usize = 0;
+    var g: usize = 0;
+    // Where to resume when a later part does not match: the last `*` takes one
+    // more byte.
+    var retry: ?struct { n: usize, g: usize } = null;
+    while (n < name.len or g < glob.len) {
+        if (g < glob.len) {
+            switch (glob[g]) {
+                '*' => {
+                    g += 1;
+                    retry = .{ .n = n, .g = g };
+                    continue;
+                },
+                '?' => {
+                    if (n < name.len) n += 1;
+                    // The rest of the character, and the combining accents
+                    // (U+0300 up, lead bytes CC and CD) the fold split off.
+                    while (n < name.len and (name[n] & 0xC0 == 0x80 or name[n] == 0xCC or name[n] == 0xCD)) n += 1;
+                    g += 1;
+                    continue;
+                },
+                // As in DOS, "name.*" takes a name without the dot too.
+                '.' => if (n == name.len and g + 1 < glob.len and std.mem.findAny(u8, glob[g + 1 ..][0..1], "*?") != null) {
+                    g += 1;
+                    continue;
+                } else if (n < name.len and name[n] == '.') {
+                    n += 1;
+                    g += 1;
+                    continue;
+                },
+                else => |c| if (n < name.len and name[n] == c) {
+                    n += 1;
+                    g += 1;
+                    continue;
+                },
+            }
         }
-        var name_key_buf: [768]u8 = undefined;
-        const name_key = text_utils.foldKeyUtf8(name, &name_key_buf);
-        return std.mem.endsWith(u8, name_key, wildcard.ext_key);
+        const from = if (retry) |*r| r else return false;
+        if (from.n >= name.len) return false;
+        from.n += 1;
+        n = from.n;
+        g = from.g;
     }
-    // Literal comparison (case-insensitive, NFC/NFD-insensitive)
-    return text_utils.eqlIgnoreCaseName(name, wildcard.literal);
+    return true;
 }
 
 /// Raw statx of one entry name relative to the open search directory
@@ -1443,7 +1471,8 @@ pub fn FindFirstFileA(lpFileName_ptr: usize, lpFindFileData_ptr: *align(1) w32.W
     // Split into directory and file pattern at last slash
     const last_slash = std.mem.findScalarLast(u8, fixed_slice, '/');
     const pattern = if (last_slash) |at| fixed_slice[at + 1 ..] else fixed_slice;
-    const dir_path = if (last_slash) |at| fixed_slice[0..at] else ".";
+    // "/x" is in the root, whose name is the slash itself.
+    const dir_path = if (last_slash) |at| fixed_slice[0..@max(at, 1)] else ".";
 
     if (std.mem.findAny(u8, pattern, "*?") != null) {
         // No host name is long enough to match, and the pool cannot hold it.
@@ -2815,6 +2844,73 @@ test "matchWildcard extension does not alias long names on a truncated fold" {
     try std.testing.expect(matchWildcard("CAF\u{00C9}.DLL", dll));
 }
 
+test "find patterns take wildcards anywhere" {
+    const cases = [_]struct { []const u8, []const u8, bool }{
+        .{ "*.*", "readme", true },               .{ "*", "", true },
+        .{ "foo*.txt", "FOObar.TXT", true },      .{ "foo*.txt", "xfoo.txt", false },
+        .{ "a?c", "abc", true },                  .{ "a?c", "ac", false },
+        .{ "caf?.txt", "CAF\u{00C9}.TXT", true }, .{ "???", "ab", true },
+        .{ "a*b*c", "a1b2b3c", true },            .{ "a*b*c", "a1c2b", false },
+        .{ "setup.*", "setup", true },            .{ "setup.*", "setup.exe", true },
+        .{ "setup.*", "setups", false },          .{ "*.ht*", "index.HTML", true },
+        .{ "a.txt", "A.TXT", true },              .{ "a.txt", "a.txt2", false },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("pattern {s} name {s}\n", .{ case[0], case[1] });
+        var key_buf: [FIND_KEY_LEN]u8 = undefined;
+        try std.testing.expectEqual(case[2], matchWildcard(case[1], prepWildcard(case[0], &key_buf)));
+    }
+}
+
+/// A fresh host directory as the guest's current directory.
+const TestDir = struct {
+    tmp: std.testing.TmpDir,
+    saved_dir: @TypeOf(path_utils.current_directory),
+    saved_len: usize,
+    saved_error: u32,
+    path_buf: [std.fs.max_path_bytes]u8,
+    path_len: usize,
+
+    fn init() !TestDir {
+        var dir: TestDir = .{
+            .tmp = std.testing.tmpDir(.{}),
+            .saved_dir = path_utils.current_directory,
+            .saved_len = path_utils.current_directory_len,
+            .saved_error = kernel32_error.GetLastError(),
+            .path_buf = undefined,
+            .path_len = 0,
+        };
+        errdefer dir.tmp.cleanup();
+        dir.path_len = try dir.tmp.dir.realPath(runtime.io(), &dir.path_buf);
+        path_utils.setCurrentDirectory(dir.path());
+        return dir;
+    }
+
+    fn path(self: *const TestDir) []const u8 {
+        return self.path_buf[0..self.path_len];
+    }
+
+    fn deinit(self: *TestDir) void {
+        path_utils.current_directory = self.saved_dir;
+        path_utils.current_directory_len = self.saved_len;
+        kernel32_error.SetLastError(self.saved_error);
+        self.tmp.cleanup();
+    }
+};
+
+fn expectFailure(code: u32, failure: usize, result: usize) !void {
+    try std.testing.expectEqual(failure, result);
+    try std.testing.expectEqual(code, kernel32_error.GetLastError());
+    kernel32_error.SetLastError(0);
+}
+
+test "the root of a drive can be searched" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    var find_data: w32.WIN32_FIND_DATAA = .{};
+    const search = FindFirstFileA(@intFromPtr("Z:\\*"), &find_data);
+    try std.testing.expect(search != w32.INVALID_HANDLE_VALUE);
+    try std.testing.expectEqual(1, FindClose(search));
+}
 test "FindFirstFile enumerates matching names in sorted order twice" {
     if (comptime !platform.is_native) return error.SkipZigTest;
     const saved_dir = path_utils.current_directory;
