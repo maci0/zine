@@ -186,9 +186,11 @@ fn fireTimer(timer: MmTimer) void {
 fn mmTimerThread(idx: usize, generation: u32) void {
     const teb = @import("../teb.zig");
     // The callback reads a TEB through FS. A killed timer's thread can still
-    // be inside one when its slot is reissued, so the thread owns it.
+    // be inside one when its slot is reissued, so the thread owns it. Windows
+    // gives the thread of a stub DLL its own.
     var teb_mem: ?[]align(4096) u8 = null;
-    if ((comptime !platform.uses_guest_memory) and @import("../../teb_layout.zig").tebBaseAddr() != 0) {
+    const needs_teb = comptime (!platform.uses_guest_memory and @import("builtin").os.tag != .windows);
+    if (needs_teb and @import("../../teb_layout.zig").tebBaseAddr() != 0) {
         if (teb.allocNativeTeb()) |mem| {
             teb_mem = mem;
             teb.startThread(mem, generation, @frameAddress()) catch return;
