@@ -22,6 +22,7 @@
   let audioChannels = 2;
   let audioBits = 16;
   let audioNextTime = 0;
+  let audioIdleTimer = 0;
   const userVfsFiles = new Map();
   let selectedCustomExe = null;
   let selectedCustomRom = null;
@@ -545,9 +546,19 @@
       audioCtx = new AudioContext();
       audioNextTime = audioCtx.currentTime;
     }
-    if (audioCtx && audioCtx.state === "suspended") {
+    if (audioCtx) {
+      clearTimeout(audioIdleTimer);
       audioCtx.resume().catch(() => {});
     }
+  }
+
+  // A running AudioContext wakes the audio threads for every render quantum,
+  // even with nothing to play. Suspend it once the queued samples are out.
+  function suspendAudioWhenDrained() {
+    if (!audioCtx) return;
+    clearTimeout(audioIdleTimer);
+    const queuedMs = Math.max(0, audioNextTime - audioCtx.currentTime) * 1000;
+    audioIdleTimer = setTimeout(() => audioCtx.suspend().catch(() => {}), queuedMs);
   }
 
   function playPcmChunk(arrayBuffer) {
@@ -590,6 +601,7 @@
     if (activeWorker === worker) {
       activeWorker = null;
       activeInputView = null;
+      suspendAudioWhenDrained();
     }
     $("demo-stop").disabled = true;
   }
