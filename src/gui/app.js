@@ -1975,7 +1975,11 @@ function connect() {
                             el.setAttribute('aria-valuetext', Math.round(pct) + ' percent');
                         }
                         const rangeEl = el.querySelector('input[type=range]');
-                        if (rangeEl) setTrackbarValue(rangeEl, st.value);
+                        if (rangeEl) {
+                            rangeEl.min = st.min;
+                            rangeEl.max = st.max;
+                            setTrackbarValue(rangeEl, st.value);
+                        }
                         const spinEl = el.querySelector('.win2k-updown-val');
                         if (spinEl) {
                             // The guest range is the spinbutton's range too:
