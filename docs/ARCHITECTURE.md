@@ -118,10 +118,11 @@ The software interpreter is the WASM default (with `--jit` through a supporting 
 | [cpu.zig](../src/x86/cpu.zig) | CPU state: 8 GPRs (General Purpose Registers: EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI), EIP (Extended Instruction Pointer), segment registers, lazy EFLAGS (CPU status flags register), FPU (Floating Point Unit) state, and guest memory reference. Provides inline typed accessors for 8/16/32-bit register operations and stack push/pop. |
 | [decoder.zig](../src/x86/decoder.zig) | Instruction decoder. Reads opcode bytes, prefixes, ModR/M (addressing mode byte), SIB (Scale-Index-Base byte), displacement, and immediates from the code stream. Produces a compact `Instruction` struct (~28 bytes) using flat `OpKind`/register/memory fields instead of tagged unions, optimized for cache-friendly decode caching. |
 | [decode_cache.zig](../src/x86/decode_cache.zig) | Instruction decode cache (inspired by Blink's `OpCache`). A 1024-entry hash-indexed cache that maps guest EIP addresses to previously decoded instructions, eliminating redundant decoding in loops. Validated by EIP tag, fetch length, and every fetched byte. |
-| [execute.zig](../src/x86/execute.zig) | The main interpreter loop. Fetches, decodes (via decode cache), and executes x86 instructions. Features branch fusion — short Jcc (0x70–0x7F) and near Jcc (0F 80–8F) instructions following flag-setting ops are executed inline, saving a full decode/dispatch cycle. All hot-path helper functions (readOperand, writeOperand, computeEffectiveAddress) are marked `inline`. Dispatches `INT 0xFE` to the thunk table. Delegates FPU operations to `fpu.zig`. |
+| [execute.zig](../src/x86/execute.zig) | The main interpreter loop. Fetches, decodes (via decode cache), and executes x86 instructions. Features branch fusion — short Jcc (0x70–0x7F) and near Jcc (0F 80–8F) instructions following flag-setting ops are executed inline, saving a full decode/dispatch cycle. All hot-path helper functions (readOperand, writeOperand, `Cpu.effectiveAddress`) are marked `inline`. Dispatches `INT 0xFE` to the thunk table. Delegates FPU operations to `fpu.zig`. |
 | [sse.zig](../src/x86/sse.zig) | SSE/SSE2/MMX instruction execution. Handles all SIMD instructions dispatched from `execute.zig`. Prefix byte determines variant (none=PS/MMX, 66=PD/XMM integer, F3=SS, F2=SD). |
 | [flags.zig](../src/x86/flags.zig) | Lazy EFLAGS computation. Defers CF (Carry), ZF (Zero), SF (Sign), OF (Overflow), PF (Parity) flag calculations until read, recording the operation type and operands. |
-| [fpu.zig](../src/x86/fpu.zig) | x87 FPU state (ST(0)–ST(7) floating-point register stack, control/status words). |
+| [fpu.zig](../src/x86/fpu.zig) | x87 FPU state (ST(0)–ST(7) floating-point register stack, control/status words) and arithmetic, with the control word's rounding and precision and the status word's exception flags. |
+| [exception.zig](../src/x86/exception.zig) | Exceptions that guest instructions raise under the interpreter (`#DE`, `#UD`, `#BP`, `#BR`, `#MF`, jumps to unmapped addresses). Builds `EXCEPTION_RECORD` + `CONTEXT` on the guest stack and runs the handlers of the `FS:[0]` chain as guest code; `INT 0xFD` at their return address brings the disposition back. |
 | [memory.zig](../src/x86/memory.zig) | `GuestMemory` struct — translates guest virtual addresses to host buffer offsets. Provides inline `read8/16/32`, `write8/16/32`, and `readSlice`/`writeSlice`. Supports `native_linear` mode for direct host memory access when using `--interpret` on native targets. |
 | [thunks.zig](../src/x86/thunks.zig) | Thunk dispatch table. Maps thunk IDs to handlers. On `INT 0xFE`, reads the 4-byte thunk ID from the code stream and calls the registered handler with the CPU state. Also manages the native import registry for stdcall (callee-cleans-stack calling convention) parameter cleanup. |
 | [compat_thunks.zig](../src/x86/compat_thunks.zig) | x86_64 compatibility mode thunk pool. Allocates `INT 0xFE` stubs in a 256KB executable pool in the low 4GB (`MAP_32BIT`). When the SIGSEGV handler detects `CD FE`, `dispatchFromSignal()` reads 32-bit args from the guest stack, calls 64-bit Zig stubs, and writes results back via ucontext. Also provides `enterCompatMode()` which uses `iretq` to switch CS to 0x23 and start the PE. |
@@ -393,7 +394,7 @@ The build system includes a `test` step that runs embedded unit tests across the
 zig build test
 ```
 
-Tested modules (see `src/test_root.zig` for the authoritative list): `x86/{compat_abi,flags,memory,fpu,cpu,decoder,decode_cache,execute,sse,thunks}.zig`, `jit/{compiler,host}.zig`, `loader/{json_utils,menu_parser,module,registry,loader,env}.zig`, `fuzz/{replay,seed}.zig`, `profiler.zig`, `clispec.zig`, `config.zig`, `runtime.zig`, `log.zig`, `path_utils.zig`, `text_utils.zig`, `nfd.zig`, `bat.zig`, `pe.zig`, `runner.zig`, `ansi.zig`, `unicase.zig`, `gui/web_ui.zig`, and the `win32/` modules listed there.
+Tested modules (see `src/test_root.zig` for the authoritative list): `x86/{compat_abi,compat_thunks,flags,memory,fpu,host_math,cpu,decoder,decode_cache,exception,execute,sse,thunks}.zig`, `jit/{compiler,host}.zig`, `loader/{json_utils,menu_parser,module,registry,loader,env}.zig`, `fuzz/{replay,seed}.zig`, `profiler.zig`, `clispec.zig`, `config.zig`, `runtime.zig`, `log.zig`, `path_utils.zig`, `text_utils.zig`, `nfd.zig`, `bat.zig`, `pe.zig`, `runner.zig`, `ansi.zig`, `unicase.zig`, `gui/web_ui.zig`, and the `win32/` modules listed there.
 
 ---
 
@@ -464,9 +465,11 @@ zine/
 │   │   ├── compat_thunks.zig # x86_64 compat mode thunk pool & signal dispatcher
 │   │   ├── decode_cache.zig # Instruction decode cache (1024-entry, hash-indexed)
 │   │   ├── decoder.zig      # Instruction decoder (compact Instruction struct)
+│   │   ├── exception.zig    # Interpreter exceptions on the guest's SEH chain
 │   │   ├── execute.zig      # Interpreter main loop (with branch fusion)
 │   │   ├── flags.zig        # Lazy EFLAGS
 │   │   ├── fpu.zig          # x87 FPU
+│   │   ├── host_math.zig    # Math functions of the x86 host, in place of compiler_rt's
 │   │   ├── memory.zig       # Guest memory abstraction
 │   │   ├── sse.zig          # SSE/SSE2/MMX instruction execution
 │   │   └── thunks.zig       # INT 0xFE thunk dispatch

@@ -139,14 +139,10 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
         // MOVLPS/MOVLPD store (m64, xmm)
         0x0F13 => writeXmm(u64, cpu, insn, @truncate(cpu.xmm[src])),
         // UNPCKLPS/UNPCKLPD, UNPCKHPS/UNPCKHPD: XMM in both forms
-        0x0F14 => if (pfx == .p66)
-            execPacked(cpu, insn, .p66, interleave, .{ 8, false })
+        0x0F14, 0x0F15 => if (pfx == .p66)
+            execPacked(cpu, insn, .p66, interleave, .{ 8, insn.opcode == 0x0F15 })
         else
-            execPacked(cpu, insn, .p66, interleave, .{ 4, false }),
-        0x0F15 => if (pfx == .p66)
-            execPacked(cpu, insn, .p66, interleave, .{ 8, true })
-        else
-            execPacked(cpu, insn, .p66, interleave, .{ 4, true }),
+            execPacked(cpu, insn, .p66, interleave, .{ 4, insn.opcode == 0x0F15 }),
         0x0F16 => switch (pfx) {
             .none, .p66 => { // MOVHPS/MOVHPD xmm, m64; MOVLHPS xmm, xmm
                 const val: u64 = if (insn.op1_kind == .mem) readXmm(u64, cpu, insn, 1) else @truncate(cpu.xmm[src]);
@@ -231,20 +227,16 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
 
         // Integer SIMD (0F 60-6F, 70-7F, D0-FF)
 
-        0x0F60 => execPacked(cpu, insn, pfx, interleave, .{ 1, false }), // PUNPCKLBW
-        0x0F61 => execPacked(cpu, insn, pfx, interleave, .{ 2, false }), // PUNPCKLWD
-        0x0F62 => execPacked(cpu, insn, pfx, interleave, .{ 4, false }), // PUNPCKLDQ
+        0x0F60, 0x0F68 => execPacked(cpu, insn, pfx, interleave, .{ 1, insn.opcode == 0x0F68 }), // PUNPCKLBW, PUNPCKHBW
+        0x0F61, 0x0F69 => execPacked(cpu, insn, pfx, interleave, .{ 2, insn.opcode == 0x0F69 }), // PUNPCKLWD, PUNPCKHWD
+        0x0F62, 0x0F6A => execPacked(cpu, insn, pfx, interleave, .{ 4, insn.opcode == 0x0F6A }), // PUNPCKLDQ, PUNPCKHDQ
+        0x0F6C, 0x0F6D => execPacked(cpu, insn, pfx, interleave, .{ 8, insn.opcode == 0x0F6D }), // PUNPCKLQDQ, PUNPCKHQDQ
         0x0F63 => execPacked(cpu, insn, pfx, narrow, .{ i16, i8 }), // PACKSSWB
         0x0F64 => execPacked(cpu, insn, pfx, intBinOp, .{ 1, .gt }), // PCMPGTB
         0x0F65 => execPacked(cpu, insn, pfx, intBinOp, .{ 2, .gt }), // PCMPGTW
         0x0F66 => execPacked(cpu, insn, pfx, intBinOp, .{ 4, .gt }), // PCMPGTD
         0x0F67 => execPacked(cpu, insn, pfx, narrow, .{ i16, u8 }), // PACKUSWB
-        0x0F68 => execPacked(cpu, insn, pfx, interleave, .{ 1, true }), // PUNPCKHBW
-        0x0F69 => execPacked(cpu, insn, pfx, interleave, .{ 2, true }), // PUNPCKHWD
-        0x0F6A => execPacked(cpu, insn, pfx, interleave, .{ 4, true }), // PUNPCKHDQ
         0x0F6B => execPacked(cpu, insn, pfx, narrow, .{ i32, i16 }), // PACKSSDW
-        0x0F6C => execPacked(cpu, insn, pfx, interleave, .{ 8, false }), // PUNPCKLQDQ
-        0x0F6D => execPacked(cpu, insn, pfx, interleave, .{ 8, true }), // PUNPCKHQDQ
 
         0x0F6E => { // MOVD xmm/mm, r/m32
             const val = readGpr(u32, cpu, insn);
@@ -696,9 +688,9 @@ fn narrow(comptime total: comptime_int, a: [total]u8, b: [total]u8, comptime Fro
 }
 
 /// PUNPCKL/PUNPCKH: alternates `elem`-byte lanes from the low or high halves.
-fn interleave(comptime total: comptime_int, a: [total]u8, b: [total]u8, comptime elem: comptime_int, comptime high: bool) [total]u8 {
+fn interleave(comptime total: comptime_int, a: [total]u8, b: [total]u8, comptime elem: comptime_int, high: bool) [total]u8 {
     const pairs = total / (elem * 2);
-    const offset = if (high) pairs * elem else 0;
+    const offset: usize = if (high) pairs * elem else 0;
     var result: [total]u8 = undefined;
     for (0..pairs) |i| {
         const dst_off = i * elem * 2;
