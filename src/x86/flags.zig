@@ -100,12 +100,15 @@ pub const LazyFlags = struct {
                 const bit_pos: u5 = @truncate(width - shift);
                 break :blk ((self.operand1 >> bit_pos) & 1) != 0;
             },
-            .shr, .sar => blk: {
+            .shr => blk: {
                 const width = self.size.bits();
                 const shift: u6 = @as(u6, @truncate(self.operand2)) & (width - 1);
                 if (shift == 0) break :blk false;
                 break :blk ((self.operand1 >> @as(u5, @truncate(shift - 1))) & 1) != 0;
             },
+            // The operand is sign-extended, so a count past its width shifts
+            // out copies of the sign.
+            .sar => (self.operand1 >> @truncate(self.operand2 -% 1)) & 1 != 0,
             .logic => false,
             .inc, .dec => false, // `updateIncDec` forces the CF they keep
             .none => unreachable,

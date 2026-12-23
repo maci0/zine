@@ -1331,24 +1331,25 @@ fn execBitTestOperand(cpu: *Cpu, insn: *const Instruction, op: u2, index: u32) v
 fn execDoubleShift(cpu: *Cpu, insn: *const Instruction, left: bool, count: u32) void {
     const size = insn.op_size;
     const width = size.bits();
-    // A 16-bit form counts in 0 to 15.
-    const n: u5 = @truncate(count & (width - 1));
+    // Counts of 17 to 31 are undefined for a 16-bit form and wrap to 1 to 15.
+    const masked: u5 = @truncate(count);
+    const n = if (size == .word and masked > 16) masked - 16 else masked;
     if (n == 0) return;
     const dst = readOperand(cpu, insn, 0);
     const src = readOperand(cpu, insn, 1);
+    // CF is the last bit to leave the destination.
     if (left) {
         const pair = (@as(u64, dst) << width) | src;
         const result: u32 = @as(u32, @truncate((pair << n) >> width)) & size.mask();
         writeOperand(cpu, insn, 0, result);
-        // The word form takes CF from the last bit to leave the destination,
-        // the dword form from the last bit to leave the source.
-        const cf = ((if (size == .word) dst else src) >> @intCast(width - n)) & 1 != 0;
-        cpu.flags.updateWithCF(.shl, size, result, dst, n, cf);
+        cpu.flags.updateWithCF(.shl, size, result, dst, n, dst >> @intCast(width - n) & 1 != 0);
     } else {
         const pair = (@as(u64, src) << width) | dst;
         const result: u32 = @as(u32, @truncate(pair >> n)) & size.mask();
         writeOperand(cpu, insn, 0, result);
-        cpu.flags.update(.shr, size, result, dst, n);
+        cpu.flags.updateWithCF(.shr, size, result, dst, n, dst >> (n - 1) & 1 != 0);
+        // A count of 1 sets OF when the bit shifted in changed the sign.
+        if (n == 1) cpu.flags.forceCarryOverflow(dst & 1 != 0, (dst ^ result) & size.signBit() != 0);
     }
 }
 
@@ -1391,7 +1392,7 @@ fn execGroup3(cpu: *Cpu, insn: *const Instruction) void {
         3 => { // NEG
             const result = 0 -% val;
             writeOperand(cpu, insn, 0, result);
-            cpu.flags.update(.neg, size, result, 0, val);
+            cpu.flags.update(.neg, size, result, val, 0);
         },
         4 => { // MUL
             const product = @as(u64, readAccumulator(cpu, size)) * val;
@@ -1491,10 +1492,12 @@ fn execShift(cpu: *Cpu, insn: *const Instruction) void {
 
     const op: FlagOp, const result: u32 = switch (sub_op) {
         5 => .{ .shr, val >> count },
-        // Known bug: a byte or word operand moves to the top of the register
-        // but not back, so those forms keep the wrong bits.
-        // `signExtend(val, insn.op_size) >> count` is the correct shift.
-        7 => .{ .sar, @as(u32, @bitCast(@as(i32, @bitCast(val << @intCast(32 - insn.op_size.bits()))) >> count)) & insn.op_size.mask() },
+        7 => {
+            const wide = signExtend(val, insn.op_size);
+            const result: u32 = @as(u32, @bitCast(wide >> count));
+            writeOperand(cpu, insn, 0, result);
+            return cpu.flags.update(.sar, insn.op_size, result, @bitCast(wide), count);
+        },
         else => .{ .shl, val << count }, // /6 is the undocumented SAL alias of /4.
     };
     writeOperand(cpu, insn, 0, result);
@@ -1545,23 +1548,24 @@ fn execRotate(cpu: *Cpu, insn: *const Instruction, sub_op: u3, val: u32, count: 
 
     // CF is the last bit rotated out: bit width-n of the source for a left
     // rotate, bit n-1 for a right one. A count that is a whole number of
-    // rotations moves nothing and leaves CF alone.
-    const cf: bool = if (n == 0)
-        carry_in
-    else if (sub_op == 0 or sub_op == 2)
+    // rotations moves nothing: ROL and ROR still copy the bit that would have
+    // wrapped last, and the carry is back in place for RCL and RCR.
+    const cf: bool = if (n == 0) switch (sub_op) {
+        0 => src & 1 != 0,
+        1 => src & size.signBit() != 0,
+        else => carry_in,
+    } else if (sub_op == 0 or sub_op == 2)
         ((@as(u64, src) << n) >> width) & 1 != 0
     else
         ((@as(u64, src) >> (n - 1)) & 1) != 0;
     // OF is only architecturally defined for a count of one: the new MSB xor
-    // the carry the rotation took in (RCL) or the bit rotated out (ROL), and
-    // the original MSB for the right rotates.
+    // the bit rotated out for a left rotate, and xor the original MSB for a
+    // right one.
     const of: ?bool = if (n == 1) switch (sub_op) {
-        0 => ((result & size.signBit()) != 0) != cf,
-        2 => ((result & size.signBit()) != 0) != carry_in,
+        0, 2 => ((result & size.signBit()) != 0) != cf,
         else => ((result & size.signBit()) != 0) != ((src & size.signBit()) != 0),
     } else null;
 
-    cpu.flags.update(.logic, size, result, src, 0);
     cpu.flags.forceCarryOverflow(cf, of orelse prev_of);
 }
 
@@ -1861,11 +1865,11 @@ test "execute: SHL alias /6 and SHLD carry" {
         try testing.expectEqual(@as(u32, 0x06), cpu.eax & 0xFF);
     }
 
-    // 0F A4 C8 02 = SHL EAX, ECX, 2. CF is bit 30 of the source.
+    // 0F A4 C8 02 = SHLD EAX, ECX, 2. CF is bit 30 of the destination.
     @memcpy(mem[0..5], &[_]u8{ 0x0F, 0xA4, 0xC8, 0x02, 0xF4 });
     {
         var cpu = makeCpu(&mem);
-        cpu.eax = 0x00000001;
+        cpu.eax = 0x40000001;
         cpu.ecx = 0x40000000;
         run(&cpu);
         try testing.expectEqual(@as(u32, 0x00000005), cpu.eax);
@@ -1873,10 +1877,10 @@ test "execute: SHL alias /6 and SHLD carry" {
     }
     {
         var cpu = makeCpu(&mem);
-        cpu.eax = 0x00000001;
-        cpu.ecx = 0x00000003; // bit 30 clear: CF comes out of the source
+        cpu.eax = 0x00000001; // bit 30 clear
+        cpu.ecx = 0x40000003;
         run(&cpu);
-        try testing.expectEqual(@as(u32, 0x00000004), cpu.eax);
+        try testing.expectEqual(@as(u32, 0x00000005), cpu.eax);
         try testing.expect(!cpu.flags.getCF());
     }
 }
@@ -2077,8 +2081,9 @@ test "execute: BT r/m16, imm8 masks the bit index to 16" {
     try testing.expectEqual(@as(u32, 0x0000FFFD), cpu.eax);
 }
 
-test "execute: SHLD word form counts in 0 to 15" {
-    // 66 0F A4 C8 14 = SHLD AX, CX, 20. A 16-bit form masks the count to 4.
+test "execute: SHLD word form wraps an undefined count" {
+    // 66 0F A4 C8 14 = SHLD AX, CX, 20. Counts past 16 are undefined for a
+    // 16-bit form; they act as the count less 16.
     var mem: [256]u8 = @splat(0);
     @memcpy(mem[0..6], &[_]u8{ 0x66, 0x0F, 0xA4, 0xC8, 0x14, 0xF4 });
     var cpu = makeCpu(&mem);
@@ -2463,5 +2468,52 @@ test "execute: INC and DEC leave CF as it was" {
         // A borrow left by SUB reaches the SBB past a DEC: the loop of a
         // multi-word subtraction. SUB EAX, 1; DEC ECX; SBB EDX, 0.
         .{ .code = &.{ 0x83, 0xE8, 0x01, 0x49, 0x83, 0xDA, 0x00 }, .ecx = 5, .edx = 9, .out = .{ 0xFFFFFFFF, 4, 8 } },
+    });
+}
+
+test "execute: byte and word shifts, SAR above all, shift within the operand" {
+    try expectHardware(&.{
+        // SAR AL, 1; SAR AL, 3; SAR AX, 1; SAR AX, CL
+        .{ .code = &.{ 0xD0, 0xF8 }, .eax = 0x81, .out = .{ 0xC0, 0, 0 }, .ef_out = 0x085, .mask = status_flags },
+        .{ .code = &.{ 0xC0, 0xF8, 3 }, .eax = 0x80, .out = .{ 0xF0, 0, 0 }, .ef_out = 0x84, .mask = 0xC5 },
+        .{ .code = &.{ 0x66, 0xD1, 0xF8 }, .eax = 0x12348002, .out = .{ 0x1234C001, 0, 0 }, .ef_out = 0x080, .mask = status_flags },
+        .{ .code = &.{ 0x66, 0xD3, 0xF8 }, .eax = 0x4000, .ecx = 4, .out = .{ 0x0400, 4, 0 }, .ef_out = 0x04, .mask = 0xC5 },
+        // A count past the width leaves the sign everywhere, CF included.
+        .{ .code = &.{ 0xC0, 0xF8, 9 }, .eax = 0x80, .out = .{ 0xFF, 0, 0 }, .ef_out = 0x85, .mask = 0xC5 },
+        .{ .code = &.{ 0x66, 0xC1, 0xF8, 20 }, .eax = 0x7FFF, .out = .{ 0, 0, 0 }, .ef_out = 0x44, .mask = 0xC5 },
+    });
+}
+
+test "execute: rotates change CF and OF alone" {
+    const kept = 0xD4; // SF, ZF, AF, PF
+    try expectHardware(&.{
+        .{ .code = &.{ 0xD1, 0xC0 }, .eax = 0x40000000, .ef = kept, .out = .{ 0x80000000, 0, 0 }, .ef_out = 0x800 | kept, .mask = status_flags },
+        .{ .code = &.{ 0xD1, 0xC8 }, .eax = 2, .ef = kept, .out = .{ 1, 0, 0 }, .ef_out = kept, .mask = status_flags },
+        // RCL takes OF from the carry it leaves, not the one it consumed.
+        .{ .code = &.{ 0xD1, 0xD0 }, .eax = 0x80000000, .ef = 1, .out = .{ 1, 0, 0 }, .ef_out = 0x801, .mask = status_flags },
+        .{ .code = &.{ 0xD1, 0xD0 }, .eax = 0x20, .ef = 1, .out = .{ 0x41, 0, 0 }, .ef_out = 0, .mask = status_flags },
+        // A whole turn still sets CF from the bit at the end.
+        .{ .code = &.{ 0xC0, 0xC0, 8 }, .eax = 0x01, .out = .{ 0x01, 0, 0 }, .ef_out = 1, .mask = 1 },
+        .{ .code = &.{ 0xC0, 0xC8, 8 }, .eax = 0x7F, .ef = 1, .out = .{ 0x7F, 0, 0 }, .ef_out = 0, .mask = 1 },
+    });
+}
+
+test "execute: SHLD and SHRD take CF from the destination and count to 16" {
+    try expectHardware(&.{
+        // SHLD EAX, ECX, 1; SHRD EAX, ECX, 1
+        .{ .code = &.{ 0x0F, 0xA4, 0xC8, 1 }, .eax = 0x80000000, .out = .{ 0, 0, 0 }, .ef_out = 0x845, .mask = 0x8C5 },
+        .{ .code = &.{ 0x0F, 0xAC, 0xC8, 1 }, .eax = 0x80000000, .ecx = 1, .out = .{ 0xC0000000, 1, 0 }, .ef_out = 0x084, .mask = 0x8C5 },
+        .{ .code = &.{ 0x0F, 0xAC, 0xC8, 1 }, .eax = 1, .ecx = 1, .out = .{ 0x80000000, 1, 0 }, .ef_out = 0x885, .mask = 0x8C5 },
+        // SHLD AX, CX, 16; SHRD AX, CX, 16
+        .{ .code = &.{ 0x66, 0x0F, 0xA4, 0xC8, 16 }, .eax = 0x1235, .ecx = 0xABCD, .out = .{ 0xABCD, 0xABCD, 0 }, .ef_out = 0x81, .mask = 0xC5 },
+        .{ .code = &.{ 0x66, 0x0F, 0xAC, 0xC8, 16 }, .eax = 0x8235, .ecx = 0x2BCD, .out = .{ 0x2BCD, 0x2BCD, 0 }, .ef_out = 0x01, .mask = 0xC5 },
+    });
+}
+
+test "execute: NEG overflows on the most negative value" {
+    try expectHardware(&.{
+        .{ .code = &.{ 0xF7, 0xD8 }, .eax = 0x80000000, .out = .{ 0x80000000, 0, 0 }, .ef_out = 0x885, .mask = status_flags },
+        .{ .code = &.{ 0xF6, 0xD8 }, .eax = 0x80, .out = .{ 0x80, 0, 0 }, .ef_out = 0x881, .mask = status_flags },
+        .{ .code = &.{ 0xF7, 0xD8 }, .eax = 5, .out = .{ 0xFFFFFFFB, 0, 0 }, .ef_out = 0x91, .mask = status_flags },
     });
 }
