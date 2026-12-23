@@ -345,15 +345,14 @@ const O_BINARY: i32 = 0x8000;
 const O_TEXT: i32 = 0x4000;
 const O_NOINHERIT: i32 = 0x0080;
 
-/// Per-fd translation mode selected by _setmode, keyed by fd (0..63
-/// covers the table fopen uses; fds past it read back as text, the CRT
-/// default). Set only on a successful _setmode: a failed call must not
+/// Per-fd translation mode selected by _setmode, keyed by fd (fds past the
+/// table read back as text, the CRT default). Set only on a successful _setmode: a failed call must not
 /// change what a later _setmode reports as the previous mode.
 var fd_translation_mode: [64]i32 = @as([64]i32, @splat(O_TEXT));
 
 /// Guards the check-and-set in _setmode: two threads setting the same fd
 /// both read the same previous mode, corrupting saved-mode logic. Leaf
-/// lock: wraps only the fd-validity read and table RMW, never a syscall,
+/// lock: wraps only the table RMW, never a syscall,
 /// never held while taking file_table_mutex (fopen takes only the latter).
 var fd_mode_mutex: runtime.Mutex = .{};
 
@@ -368,8 +367,8 @@ pub fn setmode(fd: i32, mode: i32) callconv(.c) i32 {
     // silently reporting success (previous mode 0) made the guest's
     // mode check pass on a bad fd, and every later read assumed a
     // translation that was never established.
-    const fd_valid = (fd >= 0 and fd < 3) or (fd >= 3 and fd < 3 + max_files and file_handles[@intCast(fd - 3)] != null);
-    if (!fd_valid) {
+    // Guest descriptors are host descriptors, from _open as from fopen.
+    if (fd < 0 or host_io.statFile(host_io.fileFromFd(fd)) == null) {
         state.setErrno(9); // EBADF
         return -1;
     }
@@ -385,7 +384,8 @@ pub fn setmode(fd: i32, mode: i32) callconv(.c) i32 {
         state.setErrno(22); // EINVAL
         return -1;
     }
-    const slot: usize = if (fd >= 0 and fd < 64) @intCast(fd) else 63;
+    if (fd >= fd_translation_mode.len) return O_TEXT;
+    const slot: usize = @intCast(fd);
     fd_mode_mutex.lock();
     defer fd_mode_mutex.unlock();
     const prev = fd_translation_mode[slot];
@@ -1222,4 +1222,19 @@ test "fgets keeps a carriage return no line feed follows" {
         try std.testing.expectEqualStrings(want, std.mem.sliceTo(&line, 0));
     }
     try std.testing.expectEqual(@as(usize, 0), fgets(@intFromPtr(&line), line.len, stdin));
+}
+
+test "_setmode accepts any open descriptor and no closed one" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile(std.testing.io, "mode", .{});
+    // As _open returns it: no FILE names this descriptor.
+    const fd: i32 = @intCast(file.handle);
+    _ = setmode(fd, O_TEXT);
+    try std.testing.expectEqual(@as(i32, O_TEXT), setmode(fd, O_BINARY));
+    try std.testing.expectEqual(@as(i32, O_BINARY), setmode(fd, O_TEXT));
+    file.close(std.testing.io);
+    try std.testing.expectEqual(@as(i32, -1), setmode(fd, O_BINARY));
+    try std.testing.expectEqual(@as(i32, 9), state.getErrno());
 }
