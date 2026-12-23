@@ -150,6 +150,8 @@
             block36();
             await settleControls();
             block37();
+            await settleControls();
+            block38();
             document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name, nested menu keyboard, hover expanded, disabled row inert, accelerator-marker drop, queued fills, canvas label halves, desktop icon selected state';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
@@ -1498,6 +1500,26 @@
             dismissDialog();
             assert(sent.length === 1 && sent[0].type === 'message_box_select' && sent[0].id === 7,
                 'The retry must send the typed answer, got ' + JSON.stringify(sent));
+        }
+
+        // block38: the window text of a list, a header or a tab control is
+        // not drawn, so setting it keeps the rows and later fills still land.
+        function block38() {
+            const rowsOf = {ListBox: '.win2k-listbox-item', SysListView32: '.win2k-listview-row',
+                SysTreeView32: '.win2k-treeview-row', SysHeader32: '.win2k-header-item', SysTabControl32: '.win2k-tab'};
+            const classes = Object.keys(rowsOf);
+            receive({type: 'show_controls', cx: 200, cy: 200, items: classes.map((cls, i) => (
+                {id: 380 + i, class: cls, x: 0, y: i * 30, cx: 120, cy: 28, style: 0, text: ''}))});
+            classes.forEach((cls, i) => {
+                const rows = () => [...document.querySelectorAll(`#controls-container [data-id="${380 + i}"] ${rowsOf[cls]}`)]
+                    .map(el => el.textContent).join();
+                receive({type: 'set_listbox_items', id: 380 + i, items: 'One\nTwo'});
+                receive({type: 'update_control_text', id: 380 + i, text: 'Caption'});
+                assert(rows() === 'One,Two', cls + ' must keep its rows when its text is set, got "' + rows() + '"');
+                receive({type: 'set_listbox_items', id: 380 + i, items: 'Three'});
+                assert(rows() === 'Three', cls + ' must take a fill after its text is set, got "' + rows() + '"');
+            });
+            document.getElementById('controls-container').remove();
         }
     </script>
 </body>
