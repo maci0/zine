@@ -5,6 +5,7 @@ const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
 const nfd = @import("../../nfd.zig");
 const user32 = @import("state.zig");
+const hook = @import("hook.zig");
 const window = @import("window.zig");
 const dialog = @import("dialog.zig");
 const renderer = @import("../../gui/renderer.zig");
@@ -19,7 +20,16 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
     _ = hWnd;
     _ = wMsgFilterMin;
     _ = wMsgFilterMax;
+    const removed = (wRemoveMsg & w32.PM_REMOVE) != 0;
+    while (true) {
+        const found = peekMessage(lpMsg, wRemoveMsg);
+        if (found == 0 or hook.filterMessage(lpMsg, removed)) return found;
+        // A keystroke the hook discards leaves the queue even after a peek.
+        if (!removed) _ = peekMessage(lpMsg, w32.PM_REMOVE);
+    }
+}
 
+fn peekMessage(lpMsg: *user32.MSG, wRemoveMsg: u32) i32 {
     {
         renderer.pollHostEvents();
     }
@@ -696,6 +706,13 @@ pub fn setControlClass(hwnd: usize, class: []const u8) void {
     entry.len = @intCast(text_utils.copyCString(&entry.class, class));
 }
 
+/// Whether CreateWindowEx made this window from a system control class.
+pub fn hasControlClass(hwnd: usize) bool {
+    control_class_mutex.lock();
+    defer control_class_mutex.unlock();
+    return control_classes.find(hwnd) != null;
+}
+
 /// Copies the class name out under `control_class_mutex` into `buf`:
 /// no live slice escapes the lock (entries swap-remove on destroy).
 pub fn copyControlClass(hwnd: usize, buf: []u8) ?[]const u8 {
@@ -1336,33 +1353,70 @@ fn progressStateOf(hwnd: usize) ?*ProgressState {
     return progress_states.findOrAdd(hwnd);
 }
 
+/// The parts of a status bar and their right edges (-1 = the bar's own).
+const StatusState = struct {
+    const max_parts = 256;
+    hwnd: usize,
+    parts: u16 = 1,
+    edges: [max_parts]i32 = @splat(-1),
+};
+var status_states: HwndTable(StatusState, 8) = .{};
+
+fn statusStateOf(hwnd: usize) ?*StatusState {
+    control_state_mutex.lock();
+    defer control_state_mutex.unlock();
+    return status_states.findOrAdd(hwnd);
+}
+
+/// SB_SETTEXT: the low byte of wParam is the part, the next one the style. An
+/// owner-drawn part has no text: lParam is the application's own value.
+fn setStatusText(hwnd: usize, wParam: usize, text_ptr: usize, wide: bool) isize {
+    const SBT_OWNERDRAW: usize = 0x1000;
+    if (text_ptr == 0 or (wParam & SBT_OWNERDRAW) != 0) return 1;
+    const part = wParam & 0xFF;
+    const parts = if (statusStateOf(hwnd)) |st| st.parts else 1;
+    if (part >= parts and part != 0xFF) return 0; // 0xFF: SB_SIMPLEID
+    var buf: [512]u8 = undefined;
+    const text = user32.guestText(text_ptr, wide, &buf);
+    if (part == 0) user32.hwnd_texts.set(hwnd, text);
+    // An undivided bar goes through the control's own text, which is replayed
+    // to a client that connects later.
+    if (parts == 1) renderer.updateControlText(@intCast(hwnd), text) else renderer.setStatusBarText(part, text);
+    return 1;
+}
+
 /// Handle common control messages (ListView, TabControl, StatusBar, ProgressBar, etc.)
 /// Returns sensible default values so apps don't loop or crash.
 pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) isize {
     var class_buf: [max_control_class_len]u8 = undefined;
     const class = copyControlClass(hWnd, &class_buf);
     if (class != null and std.ascii.eqlIgnoreCase(class.?, "msctls_statusbar32")) {
-        // Status bar: SB_* (WM_USER+0..15). Text updates are forwarded to the
-        // renderer so the web/FLTK status bar actually shows the new string.
         return switch (Msg) {
-            0x0401 => { // SB_SETTEXTA: lParam = LPCSTR text
-                if (lParam != 0) {
-                    var buf: [512]u8 = undefined;
-                    renderer.updateControlText(@intCast(hWnd), ansi.toUtf8(trace.c_span(@as(usize, @bitCast(lParam))), &buf));
-                }
-                return 1;
+            0x0401, 0x040B => setStatusText(hWnd, wParam, @bitCast(lParam), Msg == 0x040B), // SB_SETTEXTA/W
+            0x0404 => blk: { // SB_SETPARTS: wParam = count, lParam = right edges
+                if (wParam == 0 or wParam > StatusState.max_parts or lParam == 0) break :blk 0;
+                const st = statusStateOf(hWnd) orelse break :blk 0;
+                const edges: [*]align(1) const i32 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))));
+                @memcpy(st.edges[0..wParam], edges[0..wParam]);
+                // The frontend empties the parts it makes, and guests send this
+                // on every resize: same count, same texts.
+                if (st.parts == wParam) break :blk 1;
+                st.parts = @intCast(wParam);
+                renderer.setStatusBarParts(wParam);
+                var buf: [512]u8 = undefined;
+                const text = user32.hwnd_texts.copy(hWnd, &buf);
+                if (text.len > 0) renderer.setStatusBarText(0, text);
+                break :blk 1;
             },
-            0x040B => { // SB_SETTEXTW: lParam = LPCWSTR text
+            0x0406 => blk: { // SB_GETPARTS: wParam = capacity, lParam = right edges
+                const st = statusStateOf(hWnd) orelse break :blk 1;
+                const n = @min(wParam, st.parts);
                 if (lParam != 0) {
-                    const w = trace.c_span_w(@as(usize, @bitCast(lParam)));
-                    var buf: [512]u8 = undefined;
-                    renderer.updateControlText(@intCast(hWnd), text_utils.wideToUtf8(w, &buf));
+                    const edges: [*]align(1) i32 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))));
+                    @memcpy(edges[0..n], st.edges[0..n]);
                 }
-                return 1;
+                break :blk st.parts;
             },
-            0x0404 => 1, // SB_SETPARTS: TRUE
-            0x0409 => 0, // SB_GETPARTS: 0 parts
-            0x040D => 0, // SB_GETTEXTLENGTHW: 0
             else => 0,
         };
     }
@@ -1375,11 +1429,9 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
         const st = progressStateOf(hWnd) orelse return 0;
         return switch (Msg) {
             0x0401 => { // PBM_SETRANGE: lParam = MAKELPARAM(min, max), unsigned
-                if (lParam != 0) {
-                    const bits: u32 = @bitCast(l32val(lParam));
-                    setProgressRange(hWnd, st, @intCast(bits & 0xFFFF), @intCast(bits >> 16));
-                }
-                return 1;
+                if (lParam == 0) return 0;
+                const bits: u32 = @bitCast(l32val(lParam));
+                return setProgressRange(hWnd, st, @intCast(bits & 0xFFFF), @intCast(bits >> 16));
             },
             0x0402 => setProgress(hWnd, st, w32val(wParam)), // PBM_SETPOS: wParam = new position
             0x0403 => setProgress(hWnd, st, st.pos +| w32val(wParam)), // PBM_DELTAPOS: wParam = delta
@@ -1391,10 +1443,7 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
                 const next = st.pos +| st.step;
                 return setProgress(hWnd, st, if (next > st.max) st.min else next);
             },
-            0x0406 => { // PBM_SETRANGE32: wParam = min, lParam = max
-                setProgressRange(hWnd, st, w32val(wParam), l32val(lParam));
-                return 1;
-            },
+            0x0406 => setProgressRange(hWnd, st, w32val(wParam), l32val(lParam)), // PBM_SETRANGE32: wParam = min, lParam = max
             0x0408 => st.pos, // PBM_GETPOS: current position
             0x0409 => 1, // PBM_SETBARCOLOR
             0x040D => 1, // PBM_SETBKCOLOR
@@ -1589,9 +1638,8 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
         return switch (Msg) {
             0x0404 => 1, // SB_SETPARTS: TRUE
             0x0401 => 1, // SB_SETTEXTA: TRUE
-            0x0409 => 0, // SB_GETPARTS: 0 parts
+            0x0406 => 0, // SB_GETPARTS: 0 parts
             0x040B => 1, // SB_SETTEXTW: TRUE
-            0x040D => 0, // SB_GETTEXTLENGTHW: 0
             else => 0,
         };
     }
@@ -1618,6 +1666,7 @@ pub fn releaseControlState(hwnd: usize) void {
     }
     button_states.remove(hwnd);
     progress_states.remove(hwnd);
+    status_states.remove(hwnd);
     updown_states.remove(hwnd);
     dtp_states.remove(hwnd);
     tooltip_states.remove(hwnd);
@@ -1670,9 +1719,12 @@ fn setProgress(hwnd: usize, st: *ProgressState, pos: i32) i32 {
     return st.pos;
 }
 
-fn setProgressRange(hwnd: usize, st: *ProgressState, min: i32, max: i32) void {
+/// Returns the old range as MAKELONG(min, max), like both messages.
+fn setProgressRange(hwnd: usize, st: *ProgressState, min: i32, max: i32) i32 {
+    defer st.pos = @max(min, @min(st.pos, max));
+    const previous = makeLong(st.min, st.max);
     setRange(hwnd, st, min, max);
-    st.pos = @max(min, @min(st.pos, max));
+    return previous;
 }
 
 fn upDownStateOf(hwnd: usize) ?*UpDownState {
@@ -1857,27 +1909,6 @@ pub fn MsgWaitForMultipleObjects(nCount: u32, pHandles: usize, fWaitAll: i32, dw
             poll_ms * std.time.ns_per_ms,
         );
     }
-}
-
-pub fn stub_CallNextHookEx(hhk: usize, nCode: i32, wParam: usize, lParam: usize) callconv(w32cc.WINAPI) usize {
-    _ = hhk;
-    _ = nCode;
-    _ = wParam;
-    _ = lParam;
-    return 0;
-}
-
-pub fn stub_SetWindowsHookExA(idHook: i32, lpfn: usize, hmod: usize, dwThreadId: u32) callconv(w32cc.WINAPI) usize {
-    _ = idHook;
-    _ = lpfn;
-    _ = hmod;
-    _ = dwThreadId;
-    return 0xBEEF0010; // Fake hook handle
-}
-
-pub fn stub_UnhookWindowsHookEx(hhk: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hhk;
-    return 1;
 }
 
 // Tests
@@ -2743,6 +2774,59 @@ test "up-down range reaches the frontend" {
     try testing.expect(std.mem.endsWith(u8, renderer.cached_control_text_updates.getLast(), "\"min\":10,\"max\":20}"));
     _ = SendMessageA(hwnd, 0x046F, 30, 40);
     try testing.expect(std.mem.endsWith(u8, renderer.cached_control_text_updates.getLast(), "\"min\":30,\"max\":40}"));
+    _ = SendMessageA(hwnd, 0x0471, 0, 37); // UDM_SETPOS32
+    try testing.expect(std.mem.endsWith(u8, renderer.cached_control_text_updates.getLast(), "\"value\":37}"));
+}
+
+test "a status bar keeps its parts and the text of the first" {
+    const saved_texts = user32.hwnd_texts;
+    defer user32.hwnd_texts = saved_texts;
+    const hwnd: usize = 0x1001C;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "msctls_statusbar32");
+    const guest = struct {
+        var edges = [_]i32{ 100, 200, -1 };
+        var got = [_]i32{ 7, 7, 7, 7 };
+        const text: [:0]const u8 = "Ready";
+    };
+    const edges_ptr: isize = @bitCast(@intFromPtr(&guest.edges));
+    const got_ptr: isize = @bitCast(@intFromPtr(&guest.got));
+    const text_ptr: isize = @bitCast(@intFromPtr(guest.text.ptr));
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0406, 0, 0)); // SB_GETPARTS
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0401, 0, text_ptr)); // SB_SETTEXTA
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x0401, 1, text_ptr)); // no such part yet
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0404, 3, edges_ptr)); // SB_SETPARTS
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0401, 0x0202, text_ptr)); // part 2, SBT_POPOUT
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0401, 0x1001, 0x1234)); // owner-drawn: not a string
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x0404, 257, edges_ptr));
+    try testing.expectEqual(@as(isize, 3), SendMessageA(hwnd, 0x0406, 4, got_ptr));
+    try testing.expectEqual([4]i32{ 100, 200, -1, 7 }, guest.got);
+    var buf: [512]u8 = undefined;
+    try testing.expectEqualStrings("Ready", user32.hwnd_texts.copy(hwnd, &buf));
+}
+
+test "hooks are kept by handle and refused with the documented error" {
+    const first = hook.SetWindowsHookEx(3, 0x401000, 0, 7); // WH_GETMESSAGE
+    const second = hook.SetWindowsHookEx(3, 0x402000, 0, 7);
+    try testing.expect(first != 0 and second != 0 and first != second);
+    // Neither watches this thread, so no guest code runs.
+    var msg = user32.makeMsg(1, w32.WM_KEYDOWN, 'A', 0);
+    try testing.expect(hook.filterMessage(&msg, true));
+    try testing.expect(hook.allows(hook.HCBT_SETFOCUS, 1, 0));
+    try testing.expectEqual(@as(usize, 0), hook.CallNextHookEx(second, 0, 1, 0));
+    for ([_]struct { i32, usize, usize, u32, u32 }{
+        .{ 15, 0x401000, 0, 7, 1426 }, // ERROR_INVALID_HOOK_FILTER
+        .{ 3, 0, 0, 7, 1427 }, // ERROR_INVALID_FILTER_PROC
+        .{ 3, 0x401000, 0, 0, 1428 }, // ERROR_HOOK_NEEDS_HMOD
+        .{ 7, 0x401000, 0, 7, 120 }, // WH_MOUSE: ERROR_CALL_NOT_IMPLEMENTED
+    }) |case| {
+        try testing.expectEqual(@as(usize, 0), hook.SetWindowsHookEx(case[0], case[1], case[2], case[3]));
+        try testing.expectEqual(case[4], kernel32_error.GetLastError());
+    }
+    try testing.expectEqual(@as(i32, 1), hook.UnhookWindowsHookEx(first));
+    try testing.expectEqual(@as(i32, 0), hook.UnhookWindowsHookEx(first));
+    try testing.expectEqual(@as(u32, 1404), kernel32_error.GetLastError()); // ERROR_INVALID_HOOK_HANDLE
+    try testing.expectEqual(@as(i32, 1), hook.UnhookWindowsHookEx(second));
 }
 
 test "progress bar positions stay in range and step" {
@@ -2757,6 +2841,9 @@ test "progress bar positions stay in range and step" {
     try testing.expectEqual(@as(isize, 10), SendMessageA(hwnd, 0x0404, 7, 0)); // PBM_SETSTEP
     _ = SendMessageA(hwnd, 0x0402, 500, 0);
     try testing.expectEqual(@as(isize, 100), SendMessageA(hwnd, 0x0408, 0, 0));
+    try testing.expectEqual(@as(isize, 100 << 16), SendMessageA(hwnd, 0x0406, 5, 50)); // PBM_SETRANGE32
+    try testing.expectEqual(@as(isize, 50 << 16 | 5), SendMessageA(hwnd, 0x0401, 0, 90 << 16 | 2)); // PBM_SETRANGE
+    try testing.expectEqual(@as(isize, 90 << 16 | 2), SendMessageA(hwnd, 0x0406, 0, 100));
 }
 
 test "an event ends an infinite MsgWaitForMultipleObjects without a poll" {
