@@ -64,7 +64,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetFileAttributesW", kernel32_file.GetFileAttributesW);
     try environment.addBuiltinExportComptime(m, "SetFileAttributesA", kernel32_file.stub_SetFileAttributesA);
     try environment.addBuiltinExportComptime(m, "GetStdHandle", kernel32_file.GetStdHandle);
-    try environment.addBuiltinExportComptime(m, "SetStdHandle", kernel32_file.stub_SetStdHandle);
+    try environment.addBuiltinExportComptime(m, "SetStdHandle", kernel32_file.SetStdHandle);
     try environment.addBuiltinExportComptime(m, "FlushFileBuffers", kernel32_file.FlushFileBuffers);
     try environment.addBuiltinExportComptime(m, "DeleteFileA", kernel32_file.DeleteFileA);
     try environment.addBuiltinExportComptime(m, "FindFirstFileA", kernel32_file.FindFirstFileA);
@@ -149,13 +149,13 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "TerminateProcess", kernel32_process.stub_TerminateProcess);
     try environment.addBuiltinExportComptime(m, "SetPriorityClass", kernel32_process.stub_SetPriorityClass);
     try environment.addBuiltinExportComptime(m, "SetThreadPriority", kernel32_process.stub_SetThreadPriority);
-    try environment.addBuiltinExportComptime(m, "ResumeThread", kernel32_process.stub_ResumeThread);
-    try environment.addBuiltinExportComptime(m, "SuspendThread", kernel32_process.stub_SuspendThread);
+    try environment.addBuiltinExportComptime(m, "ResumeThread", kernel32_process.ResumeThread);
+    try environment.addBuiltinExportComptime(m, "SuspendThread", kernel32_process.SuspendThread);
     try environment.addBuiltinExportComptime(m, "GetProcessTimes", stub_args5);
     try environment.addBuiltinExportComptime(m, "GetThreadTimes", stub_args5);
     try environment.addBuiltinExportComptime(m, "GetExitCodeProcess", kernel32_process.GetExitCodeProcess);
     try environment.addBuiltinExportComptime(m, "DebugBreak", stub_args0);
-    try environment.addBuiltinExportComptime(m, "SetHandleInformation", kernel32_process.stub_SetHandleInformation);
+    try environment.addBuiltinExportComptime(m, "SetHandleInformation", kernel32_process.SetHandleInformation);
     try environment.addBuiltinExportComptime(m, "CreatePipe", kernel32_process.CreatePipe);
     try environment.addBuiltinExportComptime(m, "PeekNamedPipe", stub_args6); // stub — returns 0 (no data)
     try environment.addBuiltinExportComptime(m, "SetNamedPipeHandleState", stub_args4); // stub — returns 0

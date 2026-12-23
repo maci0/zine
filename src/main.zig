@@ -204,10 +204,8 @@ pub fn main(init: std.process.Init) !void {
                     \\  ZINE_LOG_LEVEL      fatal, error, err, warn, info, trace (default: trace)
                     \\  ZINE_WEB_HOST       Web UI bind address, IP literal (default: 127.0.0.1)
                     \\  ZINE_WEB_PORT       Web UI port, 1-65535 (default: 1995)
-                    \\  ZINE_CWD            Absolute POSIX path validated at startup;
-                    \\                      the native build resolves relative guest
-                    \\                      paths against its own working directory,
-                    \\                      so only the WASI build consults it
+                    \\  ZINE_CWD            Absolute POSIX path used as the guest working
+                    \\                      directory (default: the current directory)
                     \\  ZINE_VIRTUAL_CLOCK_NS
                     \\                      Guest clock start in ns since the Unix
                     \\                      epoch; unset uses the host clock
@@ -409,11 +407,14 @@ pub fn main(init: std.process.Init) !void {
                 runtime.setMainExeDir(with_slash[0 .. runtime.main_exe_dir.len + 1]);
             }
 
-            // Set virtual CWD to the actual host process CWD (not exe dir)
-            // This ensures relative file opens (e.g. "hello.c") resolve against where the user invoked zine
+            // Set virtual CWD to ZINE_CWD, which a guest's CreateProcess names
+            // the child's directory with, or the actual host process CWD (not
+            // exe dir). This ensures relative file opens (e.g. "hello.c")
+            // resolve against where the user invoked zine
             if (std.Io.Dir.cwd().realPathFileAlloc(io, ".", allocator)) |real_cwd| {
                 var cwd_win_buf: [1024]u8 = undefined;
-                const cwd_win_len = try path_utils.posixToWin32(real_cwd, &cwd_win_buf);
+                const cwd = if (config.guest.cwd()) |guest_cwd| path_utils.preferDriveC(guest_cwd, real_cwd) else real_cwd;
+                const cwd_win_len = try path_utils.posixToWin32(cwd, &cwd_win_buf);
                 setGuestCwd(cwd_win_buf[0..cwd_win_len]);
             } else |err| {
                 // Fallback: use exe dir if we can't get the real cwd. The

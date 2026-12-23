@@ -1537,7 +1537,7 @@ pub fn build(b: *std.Build) void {
     // form but is deliberately not a leg here: its 64-bit WASI imports
     // need a custom runtime (see the `test-cli` note in README), so
     // Node's WASI preview1 cannot instantiate its test binary.
-    const shipped_test_step = b.step("test-shipped", "Run D3D7 lane and fuzz-pool exactness tests at shipped x86_64-baseline, pentium, and wasm32 levels");
+    const shipped_test_step = b.step("test-shipped", "Run D3D7 lane, fuzz-pool exactness and guest code tests at shipped x86_64-baseline, pentium, and wasm32 levels");
     // The lane/pool exactness these filters pin holds only in the shipped
     // mode: run in debug the pentium leg's scalar form fuses/reassociates
     // differently and the filters fail for a mode nobody ships, so an
@@ -1550,20 +1550,26 @@ pub fn build(b: *std.Build) void {
         "Optimize mode for test-shipped (default: safe, the shipped mode)",
     ) orelse .safe;
     shipped_test_step.dependOn(&fmt_check.step);
+    const shipped_filters = [_][]const u8{
+        "mat4x4Multiply",  "transformVec4",          "transformDotSequential", "dotSequential",              "getWVPMatrix",
+        // These call guest code, which the x86_64 `zig build test` cannot.
+        "RtlUnwind calls", "RaiseException returns", "_except_handler3 runs",  "__CxxFrameHandler destroys",
+    };
     for ([_]std.Target.Query{
         .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu },
         queryForArch(.x86, null),
     }) |lvl_query| {
-        const lvl_test = addRootTest(b, b.resolveTargetQuery(lvl_query), shipped_optimize, &.{ "mat4x4Multiply", "transformVec4", "transformDotSequential", "dotSequential", "getWVPMatrix", "pool claim" }, test_options, web_assets);
+        const lvl_test = addRootTest(b, b.resolveTargetQuery(lvl_query), shipped_optimize, &(shipped_filters ++ [_][]const u8{"pool claim"}), test_options, web_assets);
         shipped_test_step.dependOn(&b.addRunArtifact(lvl_test).step);
     }
     {
         // wasm32 ships the same @Vector form (see the step comment above):
-        // run its lane filters under Node's WASI. The pool-claim filter is
+        // run its lane filters under Node's WASI, and what only the
+        // interpreter runs. The pool-claim filter is
         // native-only: wasm32 here is single-threaded, so its threads
         // cannot spawn and the every-job-once claim is already pinned by
         // the two native levels above.
-        const wasm_test = addRootTest(b, b.resolveTargetQuery(queryForArch(.wasm32, null)), shipped_optimize, &.{ "mat4x4Multiply", "transformVec4", "transformDotSequential", "dotSequential", "getWVPMatrix" }, test_options, web_assets);
+        const wasm_test = addRootTest(b, b.resolveTargetQuery(queryForArch(.wasm32, null)), shipped_optimize, &(shipped_filters ++ [_][]const u8{"interpreted threads and callbacks"}), test_options, web_assets);
         const wasm_run = b.addSystemCommand(&.{"bun"});
         wasm_run.addFileArg(b.path("tests/wasm_test_runner.mjs"));
         wasm_run.addArtifactArg(wasm_test);

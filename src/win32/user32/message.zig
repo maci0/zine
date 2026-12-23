@@ -1811,17 +1811,6 @@ pub fn GetMessageTime() callconv(w32cc.WINAPI) i32 {
     return @bitCast(user32.msgTime());
 }
 
-/// Whether `handle` names a thread or a child process.
-fn signaledByExit(handle: usize) bool {
-    const process = @import("../kernel32/process.zig");
-    if (process.getThreadInfo(handle)) |thread| {
-        process.releaseThreadInfoRef(thread);
-        return true;
-    }
-    process.releaseChildProc(process.getChildProc(handle) orelse return false);
-    return true;
-}
-
 /// Waits for any of the handles (its index is returned) or for input of a kind
 /// in `dwWakeMask` (`nCount`), or with `fWaitAll` for all handles and input
 /// together (0). Implementation status: Partially implemented (input a
@@ -1837,11 +1826,11 @@ pub fn MsgWaitForMultipleObjects(nCount: u32, pHandles: usize, fWaitAll: i32, dw
         std.math.maxInt(i64)
     else
         runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
-    // The exit of a thread or process reaches no event, so a set naming one is
-    // looked at again every millisecond.
+    // A set naming a process whose exit reaches no event is looked at again
+    // every millisecond.
     const handles: [*]align(1) const u32 = @ptrFromInt(if (nCount != 0) trace.addr(pHandles) else 1);
     const poll_handles = !user32.WakeEvent.has_futex or for (handles[0..nCount]) |h| {
-        if (signaledByExit(h)) break true;
+        if (@import("../kernel32/process.zig").exitNeedsPolling(h)) break true;
     } else false;
     while (true) {
         const epoch = user32.queue_event.epoch();
@@ -2775,7 +2764,7 @@ test "an event ends an infinite MsgWaitForMultipleObjects without a poll" {
     defer saved.restore();
     const event: u32 = @intCast(kernel32_sync.CreateEventA(0, 1, 0, 0));
     defer _ = @import("../kernel32/file.zig").CloseHandle(event);
-    try testing.expect(!signaledByExit(event));
+    try testing.expect(!@import("../kernel32/process.zig").exitNeedsPolling(event));
     const setter = try std.Thread.spawn(.{}, struct {
         fn run(handle: usize) void {
             runtime.pauseOrAdvance(20 * std.time.ns_per_ms);

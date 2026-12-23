@@ -347,6 +347,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "_errno", misc.errno);
     try environment.addBuiltinExportComptime(m, "__doserrno", misc.errno);
     try environment.addBuiltinExportComptime(m, "_except_handler3", except.except_handler3);
+    try environment.addBuiltinExportComptime(m, "_local_unwind2", except.local_unwind2);
+    try environment.addBuiltinExportComptime(m, "_global_unwind2", except.global_unwind2);
     try environment.addBuiltinExportComptime(m, "_ftime", time_mod.ftime);
     try environment.addBuiltinExportComptime(m, "time", time_mod.time);
     try environment.addBuiltinExportComptime(m, "localtime", time_mod.localtime);
@@ -440,8 +442,11 @@ fn CxxThrowException(pExceptionObject: usize, pThrowInfo: usize) callconv(.c) vo
     // MSVC C++ exception: code = 0xE06D7363, 3 parameters:
     // [0] = magic (0x19930520), [1] = pExceptionObject, [2] = pThrowInfo
     const kernel32_error = @import("kernel32/error.zig");
-    var args = [3]u32{ 0x19930520, @truncate(pExceptionObject), @truncate(pThrowInfo) };
-    kernel32_error.RaiseException(0xE06D7363, 1, 3, @intFromPtr(&args));
+    const cxxeh = @import("msvcrt/cxxeh.zig");
+    var local_args: [3]u32 = undefined;
+    const args = kernel32_error.guestLocal([3]u32, &local_args);
+    args.* = cxxeh.throwArguments(pExceptionObject, pThrowInfo);
+    kernel32_error.RaiseException(cxxeh.cxx_exception, 1, 3, kernel32_error.guestAddress(args));
     // If RaiseException returns, the SEH handler handled it via RtlUnwind+longjmp.
     // The handler already transferred control to the catch block.
     // This return path is a no-op — the caller's code is no longer on the real

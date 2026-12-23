@@ -903,9 +903,7 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
         if (trace.enable_tracing) new_env_map.put("ZINE_TRACE", "") catch return -1;
         if (trace.enable_instructions) new_env_map.put("ZINE_TRACE_INSN", "") catch return -1;
         if (prof.enabled.load(.acquire)) new_env_map.put("ZINE_PROFILE", "") catch return -1;
-        if (cfg.guest.cwd()) |cwd| {
-            new_env_map.put("ZINE_CWD", cwd) catch return -1;
-        }
+        _ = @import("../kernel32/process.zig").putChildDirectory(&new_env_map, null);
         // Only a non-default bind needs telling: the child defaults to
         // loopback:1995 itself, and re-sending the default would look
         // configured on a run that happens to bind elsewhere by default.

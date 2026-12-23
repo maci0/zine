@@ -30,6 +30,11 @@ var pool_base_addr: u32 = 0; // virtual address of pool start
 /// Exit thunk ID — registered during init().
 var exit_thunk_id: u32 = 0;
 
+/// Called with (EBP, ECX, target, args...), calls the target with those.
+pub var register_call_stub: u32 = 0;
+/// Entered with ESP at EFLAGS, a PUSHAD block and EIP, loads them.
+pub var register_load_stub: u32 = 0;
+
 /// Returns the pool address range [start, end) for range checks.
 pub fn getPoolRange() ?[2]usize {
     if (pool_base) |base| {
@@ -69,6 +74,10 @@ pub fn init() !void {
         }.handler,
     });
     return_stub = allocThunk(return_thunk_id) orelse return error.OutOfMemory;
+    // pop eax; pop ebp; pop ecx; pop edx; push eax; jmp edx
+    register_call_stub = allocData("\x58\x5D\x59\x5A\x50\xFF\xE2", 7) orelse return error.OutOfMemory;
+    // popfd; popad; ret
+    register_load_stub = allocData("\x9D\x61\xC3", 3) orelse return error.OutOfMemory;
     call_stacks = try platform.mmap(null, MAX_COMPAT_CALLS * CALL_STACK_SIZE, true, -1, 0, false, false);
 }
 
