@@ -14,6 +14,7 @@ const w32 = @import("constants.zig");
 const w32cc = @import("../calling_convention.zig");
 const d3d7 = @import("d3d7/d3d7.zig");
 const display_surface = @import("display_surface.zig");
+const noop = @import("com_noop.zig").noop;
 const runtime = @import("../runtime.zig");
 
 // --- COM VTables ---
@@ -52,9 +53,9 @@ const IDirectDrawVtbl = extern struct {
     GetVerticalBlankStatus: usize,
     Initialize: usize,
     RestoreDisplayMode: *const fn (*IDirectDraw) callconv(w32cc.WINAPI) i32,
-    SetCooperativeLevel: *const fn (*IDirectDraw, usize, u32) callconv(w32cc.WINAPI) i32,
+    SetCooperativeLevel: usize,
     SetDisplayMode: *const fn (*IDirectDraw, u32, u32, u32, u32, u32) callconv(w32cc.WINAPI) i32,
-    WaitForVerticalBlank: *const fn (*IDirectDraw, u32, usize) callconv(w32cc.WINAPI) i32,
+    WaitForVerticalBlank: usize,
     // IDirectDraw7 additions (indices 23-29):
     GetAvailableVidMem: usize,
     GetSurfaceFromDC: usize,
@@ -80,7 +81,7 @@ const IDirectDrawClipperVtbl = extern struct {
     Initialize: usize,
     IsClipListChanged: usize,
     SetClipList: usize,
-    SetHWnd: *const fn (*IDirectDrawClipper, u32, usize) callconv(w32cc.WINAPI) i32,
+    SetHWnd: usize,
 };
 
 /// IDirectDrawSurface7 vtable (superset of IDirectDrawSurface — 40+ entries).
@@ -109,11 +110,11 @@ const IDirectDrawSurfaceVtbl = extern struct {
     GetPixelFormat: *const fn (*IDirectDrawSurface, usize) callconv(w32cc.WINAPI) i32,
     GetSurfaceDesc: *const fn (*IDirectDrawSurface, usize) callconv(w32cc.WINAPI) i32,
     Initialize: usize,
-    IsLost: *const fn (*IDirectDrawSurface) callconv(w32cc.WINAPI) i32,
+    IsLost: usize,
     Lock: *const fn (*IDirectDrawSurface, usize, usize, u32, usize) callconv(w32cc.WINAPI) i32,
     ReleaseDC: *const fn (*IDirectDrawSurface, u32) callconv(w32cc.WINAPI) i32,
-    Restore: *const fn (*IDirectDrawSurface) callconv(w32cc.WINAPI) i32,
-    SetClipper: *const fn (*IDirectDrawSurface, usize) callconv(w32cc.WINAPI) i32,
+    Restore: usize,
+    SetClipper: usize,
     SetColorKey: usize,
     SetOverlayPosition: usize,
     SetPalette: usize,
@@ -170,8 +171,23 @@ var sbuf_count: u32 = 0;
 
 // The backbuffer surface (largest offscreen) — set during CreateSurface
 var backbuffer_surface: ?*IDirectDrawSurface = null;
-var backbuffer_w: u32 = 0;
-var backbuffer_h: u32 = 0;
+
+/// Claims a pool slot for a surface of the given size, or null when all are
+/// taken. Caller holds ddraw_mutex.
+fn claimSurfaceLocked(w: u32, h: u32) ?*IDirectDrawSurface {
+    if (surface_count >= MAX_SURFACES) return null;
+    const idx = surface_count;
+    surface_pool[idx].lpVtbl = &surface_vtbl;
+    surface_widths[idx] = w;
+    surface_heights[idx] = h;
+    surface_count += 1;
+    return &surface_pool[idx];
+}
+
+/// Entry of `this_addr` in the per-surface buffer map. Caller holds ddraw_mutex.
+fn findSurfaceBufferLocked(this_addr: usize) ?usize {
+    return std.mem.findScalar(usize, sbuf_keys[0..sbuf_count], this_addr);
+}
 
 /// Look up the dimensions for a given surface pointer.
 fn getSurfaceDims(surf: *IDirectDrawSurface) struct { w: u32, h: u32 } {
@@ -195,10 +211,7 @@ fn getSurfaceDims(surf: *IDirectDrawSurface) struct { w: u32, h: u32 } {
 fn getOrAllocSurfaceBuffer(this_addr: usize) ?[*]u8 {
     ddraw_mutex.lock();
     defer ddraw_mutex.unlock();
-    // Look up existing entry
-    for (0..sbuf_count) |i| {
-        if (sbuf_keys[i] == this_addr) return sbuf_ptrs[i];
-    }
+    if (findSurfaceBufferLocked(this_addr)) |i| return sbuf_ptrs[i];
     // Allocate new buffer
     if (sbuf_count >= MAX_SURFACE_BUFS) return null;
     const w = renderer.frameWidth();
@@ -227,10 +240,7 @@ fn getOrAllocSurfaceBuffer(this_addr: usize) ?[*]u8 {
 fn getSurfaceBufSize(this_addr: usize) usize {
     ddraw_mutex.lock();
     defer ddraw_mutex.unlock();
-    for (0..sbuf_count) |i| {
-        if (sbuf_keys[i] == this_addr) return sbuf_sizes[i];
-    }
-    return 0;
+    return sbuf_sizes[findSurfaceBufferLocked(this_addr) orelse return 0];
 }
 
 /// Length of a surface buffer identified by its pointer, for the paths that
@@ -341,23 +351,20 @@ fn ddraw_QueryInterface(this: *anyopaque, riid: usize, ppvObj: *?*anyopaque) cal
 fn releaseSurfaceBuffer(this_addr: usize) ?usize {
     ddraw_mutex.lock();
     defer ddraw_mutex.unlock();
-    for (0..sbuf_count) |i| {
-        if (sbuf_keys[i] != this_addr) continue;
-        const size = sbuf_sizes[i];
-        if (@import("kernel32/state.zig").global_env) |genv| {
-            if (sbuf_ptrs[i]) |p| genv.allocator.free(p[0..size]);
-        }
-        sbuf_count -= 1;
-        if (i != sbuf_count) {
-            sbuf_keys[i] = sbuf_keys[sbuf_count];
-            sbuf_ptrs[i] = sbuf_ptrs[sbuf_count];
-            sbuf_sizes[i] = sbuf_sizes[sbuf_count];
-        }
-        sbuf_keys[sbuf_count] = 0;
-        sbuf_ptrs[sbuf_count] = null;
-        return size;
+    const i = findSurfaceBufferLocked(this_addr) orelse return null;
+    const size = sbuf_sizes[i];
+    if (@import("kernel32/state.zig").global_env) |genv| {
+        if (sbuf_ptrs[i]) |p| genv.allocator.free(p[0..size]);
     }
-    return null;
+    sbuf_count -= 1;
+    if (i != sbuf_count) {
+        sbuf_keys[i] = sbuf_keys[sbuf_count];
+        sbuf_ptrs[i] = sbuf_ptrs[sbuf_count];
+        sbuf_sizes[i] = sbuf_sizes[sbuf_count];
+    }
+    sbuf_keys[sbuf_count] = 0;
+    sbuf_ptrs[sbuf_count] = null;
+    return size;
 }
 
 /// IDirectDraw::Release — decrements the reference count.
@@ -378,18 +385,9 @@ fn ddraw_Dummy(this: *anyopaque) callconv(w32cc.WINAPI) i32 {
 }
 
 // Dummy stubs for different argument counts (stdcall requires callee cleanup)
-fn ddraw_Dum2(_: usize, _: usize) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("DDRAW: Dummy2\n", .{});
-    return w32.DD_OK;
-}
 
 fn ddraw_Dum3(a: usize, b: usize, c: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: Dummy3(this=0x{x}, 0x{x}, 0x{x})\n", .{ a, b, c });
-    return w32.DD_OK;
-}
-
-fn ddraw_Dum4(_: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("DDRAW: Dummy4\n", .{});
     return w32.DD_OK;
 }
 
@@ -398,35 +396,11 @@ fn ddraw_Dum5(a: usize, b: usize, c: usize, d: usize, e: usize) callconv(w32cc.W
     return w32.DD_OK;
 }
 
-// Comptime-generic traced stubs for DDraw surface methods
-fn surf_tn1(comptime name: []const u8) fn (usize) callconv(w32cc.WINAPI) i32 {
-    return struct {
-        fn func(_: usize) callconv(w32cc.WINAPI) i32 {
-            if (trace.enable_tracing) trace.print("DDRAW.Surf: " ++ name ++ "\n", .{});
-            return 0;
-        }
-    }.func;
-}
-fn surf_tn2(comptime name: []const u8) fn (usize, usize) callconv(w32cc.WINAPI) i32 {
-    return struct {
-        fn func(_: usize, _: usize) callconv(w32cc.WINAPI) i32 {
-            if (trace.enable_tracing) trace.print("DDRAW.Surf: " ++ name ++ "\n", .{});
-            return 0;
-        }
-    }.func;
-}
+// Comptime-generic stubs for DDraw surface methods that trace their arguments
 fn surf_tn3(comptime name: []const u8) fn (usize, usize, usize) callconv(w32cc.WINAPI) i32 {
     return struct {
         fn func(a: usize, b: usize, c: usize) callconv(w32cc.WINAPI) i32 {
             if (trace.enable_tracing) trace.print("DDRAW.Surf: " ++ name ++ "(0x{x}, 0x{x}, 0x{x})\n", .{ a, b, c });
-            return 0;
-        }
-    }.func;
-}
-fn surf_tn4(comptime name: []const u8) fn (usize, usize, usize, usize) callconv(w32cc.WINAPI) i32 {
-    return struct {
-        fn func(_: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
-            if (trace.enable_tracing) trace.print("DDRAW.Surf: " ++ name ++ "\n", .{});
             return 0;
         }
     }.func;
@@ -438,24 +412,6 @@ fn surf_tn5(comptime name: []const u8) fn (usize, usize, usize, usize, usize) ca
             return 0;
         }
     }.func;
-}
-fn surf_tn6(comptime name: []const u8) fn (usize, usize, usize, usize, usize, usize) callconv(w32cc.WINAPI) i32 {
-    return struct {
-        fn func(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
-            if (trace.enable_tracing) trace.print("DDRAW.Surf: " ++ name ++ "\n", .{});
-            return 0;
-        }
-    }.func;
-}
-
-/// IDirectDrawClipper::SetHWnd — sets the window handle to be used for clipping.
-/// Implementation status: Stub
-fn clipper_SetHWnd(this: *IDirectDrawClipper, dwFlags: u32, hWnd: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    _ = dwFlags;
-    _ = hWnd;
-    if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawClipper::SetHWnd\n", .{});
-    return w32.DD_OK;
 }
 
 /// IDirectDraw::CreateClipper — creates a DirectDrawClipper object.
@@ -516,20 +472,13 @@ fn ddraw_CreateSurface(this: *IDirectDraw, lpDDSurfaceDesc: usize, lplpDDSurface
         // at once must not claim the same pool slot.
         ddraw_mutex.lock();
         defer ddraw_mutex.unlock();
-        if (surface_count < MAX_SURFACES) {
-            const idx = surface_count;
-            surface_pool[idx].lpVtbl = &surface_vtbl;
-            surface_widths[idx] = w;
-            surface_heights[idx] = h;
-            surface_count += 1;
-            lplpDDSurface.* = &surface_pool[idx];
+        if (claimSurfaceLocked(w, h)) |surface| {
+            lplpDDSurface.* = surface;
 
             // Track as backbuffer only if it matches the display mode dimensions
             // (don't let offscreen sprite/texture surfaces override the resolution)
             if (w == display_surface.width and h == display_surface.height and backbuffer_surface == null) {
-                backbuffer_surface = &surface_pool[idx];
-                backbuffer_w = w;
-                backbuffer_h = h;
+                backbuffer_surface = surface;
             }
         } else {
             lplpDDSurface.* = &global_primary_surface;
@@ -546,28 +495,9 @@ fn ddraw_CreateSurface(this: *IDirectDraw, lpDDSurfaceDesc: usize, lplpDDSurface
             // Create an implicit backbuffer in the pool
             ddraw_mutex.lock();
             defer ddraw_mutex.unlock();
-            if (surface_count < MAX_SURFACES) {
-                const idx = surface_count;
-                surface_pool[idx].lpVtbl = &surface_vtbl;
-                surface_widths[idx] = display_surface.width;
-                surface_heights[idx] = display_surface.height;
-                surface_count += 1;
-                backbuffer_surface = &surface_pool[idx];
-                backbuffer_w = display_surface.width;
-                backbuffer_h = display_surface.height;
-            }
+            if (claimSurfaceLocked(display_surface.width, display_surface.height)) |surface| backbuffer_surface = surface;
         }
     }
-    return w32.DD_OK;
-}
-
-/// IDirectDraw::SetCooperativeLevel — determines how the application interacts with the display.
-/// Implementation status: Stub
-fn ddraw_SetCooperativeLevel(this: *IDirectDraw, hWnd: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    _ = hWnd;
-    _ = dwFlags;
-    if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::SetCooperativeLevel\n", .{});
     return w32.DD_OK;
 }
 
@@ -598,8 +528,6 @@ fn ddraw_SetDisplayMode(this: *IDirectDraw, dwWidth: u32, dwHeight: u32, dwBPP: 
     defer ddraw_mutex.unlock();
     surface_count = 0;
     backbuffer_surface = null;
-    backbuffer_w = 0;
-    backbuffer_h = 0;
     return w32.DD_OK;
 }
 
@@ -614,13 +542,15 @@ fn ddraw_RestoreDisplayMode(this: *IDirectDraw) callconv(w32cc.WINAPI) i32 {
     return w32.DD_OK;
 }
 
-/// IDirectDraw::WaitForVerticalBlank — waits for the vertical blank interval.
-/// Implementation status: Stub
-fn ddraw_WaitForVerticalBlank(this: *IDirectDraw, dwFlags: u32, hEvent: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    _ = dwFlags;
-    _ = hEvent;
-    return w32.DD_OK;
+/// RGB565 for a 16-bit format, else RGB888 in 32 bits with the given alpha mask.
+fn setPixelFormat(pf: *w32.DDPIXELFORMAT, bit_count: u32, alpha_mask: u32) void {
+    pf.dwSize = 32;
+    pf.dwFlags = w32.DDPF_RGB;
+    pf.dwRGBBitCount = bit_count;
+    pf.dwRBitMask, pf.dwGBitMask, pf.dwBBitMask, pf.dwRGBAlphaBitMask = if (bit_count == 16)
+        [4]u32{ 0xF800, 0x07E0, 0x001F, 0 }
+    else
+        [4]u32{ 0x00FF0000, 0x0000FF00, 0x000000FF, alpha_mask };
 }
 
 /// IDirectDraw::GetDisplayMode — retrieves the current display mode.
@@ -637,21 +567,8 @@ fn ddraw_GetDisplayMode(this: *IDirectDraw, lpDDSurfaceDesc: usize) callconv(w32
         desc.dwHeight = display_surface.height;
         desc.dwWidth = display_surface.width;
 
-        desc.ddpfPixelFormat.dwSize = 32;
-        desc.ddpfPixelFormat.dwFlags = w32.DDPF_RGB;
+        setPixelFormat(&desc.ddpfPixelFormat, display_surface.bpp, 0xFF000000);
         desc.ddpfPixelFormat.dwFourCC = 0;
-        desc.ddpfPixelFormat.dwRGBBitCount = display_surface.bpp;
-        if (display_surface.bpp == 16) {
-            desc.ddpfPixelFormat.dwRBitMask = 0xF800; // RGB565
-            desc.ddpfPixelFormat.dwGBitMask = 0x07E0;
-            desc.ddpfPixelFormat.dwBBitMask = 0x001F;
-            desc.ddpfPixelFormat.dwRGBAlphaBitMask = 0;
-        } else {
-            desc.ddpfPixelFormat.dwRBitMask = 0x00FF0000; // BGRA8888
-            desc.ddpfPixelFormat.dwGBitMask = 0x0000FF00;
-            desc.ddpfPixelFormat.dwBBitMask = 0x000000FF;
-            desc.ddpfPixelFormat.dwRGBAlphaBitMask = 0xFF000000;
-        }
     }
     return w32.DD_OK;
 }
@@ -683,20 +600,7 @@ fn ddraw_EnumDisplayModes(this: *IDirectDraw, dwFlags: u32, lpDDSurfaceDesc: usi
             desc.lPitch = mode.w * (mode.bpp / 8);
             desc.dwRefreshRate = 60;
 
-            desc.ddpfPixelFormat.dwSize = 32;
-            desc.ddpfPixelFormat.dwFlags = w32.DDPF_RGB;
-            desc.ddpfPixelFormat.dwRGBBitCount = mode.bpp;
-            if (mode.bpp == 16) {
-                desc.ddpfPixelFormat.dwRBitMask = 0xF800;
-                desc.ddpfPixelFormat.dwGBitMask = 0x07E0;
-                desc.ddpfPixelFormat.dwBBitMask = 0x001F;
-                desc.ddpfPixelFormat.dwRGBAlphaBitMask = 0;
-            } else {
-                desc.ddpfPixelFormat.dwRBitMask = 0x00FF0000;
-                desc.ddpfPixelFormat.dwGBitMask = 0x0000FF00;
-                desc.ddpfPixelFormat.dwBBitMask = 0x000000FF;
-                desc.ddpfPixelFormat.dwRGBAlphaBitMask = 0x00000000;
-            }
+            setPixelFormat(&desc.ddpfPixelFormat, mode.bpp, 0);
 
             const cont = ddrawCallEnumCallback(lpEnumCallback, @intFromPtr(&desc), lpContext);
             if (cont == 0) break; // DDENUMRET_CANCEL
@@ -760,31 +664,19 @@ fn surface_Blt(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSrcSurface_raw:
             const h = renderer.frameHeight();
             const pixels = @as(usize, w) * @as(usize, h);
             if (pixels == 0) return w32.DD_OK;
-            if (display_surface.bpp == 16) {
-                // In 16bpp mode, fill_color is a raw 16-bit value. Seed one
-                // word, then double the written prefix with memcpy (as
-                // renderer.fillBtnface does): log2 vectorized block copies
-                // instead of a per-pixel loop over the whole surface.
-                const fill16: u16 = @truncate(fill_color);
-                const words = buf[0 .. pixels * 2];
-                std.mem.writeInt(u16, words[0..2], fill16, .little);
-                var filled: usize = 2;
-                while (filled < words.len) {
-                    const n = @min(filled, words.len - filled);
-                    @memcpy(words[filled..][0..n], words[0..n]);
-                    filled += n;
-                }
-            } else {
-                // 32bpp: seed one BGRA word, double the prefix the same way.
-                const px: u32 = (fill_color & 0x00FFFFFF) | 0xFF000000;
-                const words = buf[0 .. pixels * 4];
-                std.mem.writeInt(u32, words[0..4], px, .little);
-                var filled: usize = 4;
-                while (filled < words.len) {
-                    const n = @min(filled, words.len - filled);
-                    @memcpy(words[filled..][0..n], words[0..n]);
-                    filled += n;
-                }
+            // In 16bpp mode, fill_color is a raw 16-bit value; otherwise it is
+            // a BGRX word made opaque. Seed one pixel, then double the written
+            // prefix with memcpy (as renderer.fillBtnface does): log2 vectorized
+            // block copies instead of a per-pixel loop over the whole surface.
+            const px_bytes: usize = if (display_surface.bpp == 16) 2 else 4;
+            const px: u32 = if (px_bytes == 2) fill_color else fill_color | 0xFF000000;
+            const words = buf[0 .. pixels * px_bytes];
+            @memcpy(words[0..px_bytes], std.mem.asBytes(&std.mem.nativeToLittle(u32, px))[0..px_bytes]);
+            var filled: usize = px_bytes;
+            while (filled < words.len) {
+                const n = @min(filled, words.len - filled);
+                @memcpy(words[filled..][0..n], words[0..n]);
+                filled += n;
             }
             // Don't push frame here — the game will call Flip() to present.
             // Pushing on every Blt color-fill causes flickering (black frames).
@@ -878,18 +770,11 @@ fn pushSurfaceFrameFrom(src: [*]u8, declared_w: u32, declared_h: u32, src_len: u
             for (0..vw_z) |dx| {
                 const si = src_row + sx;
                 const di = dst_row + dx;
-                if (bpp == 2) {
-                    const px = display_surface.unpack16Pixel(std.mem.readInt(u16, src[si * 2 ..][0..2], .little));
-                    dst[di * 4 + 0] = @truncate(px);
-                    dst[di * 4 + 1] = @truncate(px >> 8);
-                    dst[di * 4 + 2] = @truncate(px >> 16);
-                    dst[di * 4 + 3] = 255;
-                } else {
-                    dst[di * 4 + 0] = src[si * 4 + 0];
-                    dst[di * 4 + 1] = src[si * 4 + 1];
-                    dst[di * 4 + 2] = src[si * 4 + 2];
-                    dst[di * 4 + 3] = 255;
-                }
+                const px: u32 = if (bpp == 2)
+                    display_surface.unpack16Pixel(std.mem.readInt(u16, src[si * 2 ..][0..2], .little))
+                else
+                    std.mem.readInt(u32, src[si * 4 ..][0..4], .little);
+                std.mem.writeInt(u32, dst[di * 4 ..][0..4], px | 0xFF000000, .little);
                 err_x += w_z;
                 while (err_x >= vw_z) {
                     err_x -= vw_z;
@@ -1063,23 +948,7 @@ fn surface_GetSurfaceDesc(this: *IDirectDrawSurface, lpDDSurfaceDesc: usize) cal
         desc.dwHeight = dims.h;
         desc.dwWidth = dims.w;
         desc.lPitch = dims.w * bytes_per_pixel;
-        // Pixel format
-        desc.ddpfPixelFormat.dwSize = 32;
-        if (display_surface.bpp == 16) {
-            desc.ddpfPixelFormat.dwFlags = 0x40; // DDPF_RGB
-            desc.ddpfPixelFormat.dwRGBBitCount = 16;
-            desc.ddpfPixelFormat.dwRBitMask = 0xF800;
-            desc.ddpfPixelFormat.dwGBitMask = 0x07E0;
-            desc.ddpfPixelFormat.dwBBitMask = 0x001F;
-            desc.ddpfPixelFormat.dwRGBAlphaBitMask = 0;
-        } else {
-            desc.ddpfPixelFormat.dwFlags = 0x40; // DDPF_RGB
-            desc.ddpfPixelFormat.dwRGBBitCount = 32;
-            desc.ddpfPixelFormat.dwRBitMask = 0x00FF0000;
-            desc.ddpfPixelFormat.dwGBitMask = 0x0000FF00;
-            desc.ddpfPixelFormat.dwBBitMask = 0x000000FF;
-            desc.ddpfPixelFormat.dwRGBAlphaBitMask = 0xFF000000;
-        }
+        setPixelFormat(&desc.ddpfPixelFormat, bytes_per_pixel * 8, 0xFF000000);
         // Caps
         desc.ddsCaps.dwCaps = 0x40; // DDSCAPS_OFFSCREENPLAIN
     }
@@ -1092,46 +961,8 @@ fn surface_GetPixelFormat(this: *IDirectDrawSurface, lpDDPixelFormat: usize) cal
     _ = this;
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawSurface::GetPixelFormat\n", .{});
     if (lpDDPixelFormat != 0) {
-        const pf = @as(*w32.DDPIXELFORMAT, @ptrFromInt(lpDDPixelFormat));
-        pf.dwSize = 32;
-        if (display_surface.bpp == 16) {
-            pf.dwFlags = 0x40; // DDPF_RGB
-            pf.dwRGBBitCount = 16;
-            pf.dwRBitMask = 0xF800;
-            pf.dwGBitMask = 0x07E0;
-            pf.dwBBitMask = 0x001F;
-            pf.dwRGBAlphaBitMask = 0;
-        } else {
-            pf.dwFlags = 0x40; // DDPF_RGB
-            pf.dwRGBBitCount = 32;
-            pf.dwRBitMask = 0x00FF0000;
-            pf.dwGBitMask = 0x0000FF00;
-            pf.dwBBitMask = 0x000000FF;
-            pf.dwRGBAlphaBitMask = 0xFF000000;
-        }
+        setPixelFormat(@ptrFromInt(lpDDPixelFormat), if (display_surface.bpp == 16) 16 else 32, 0xFF000000);
     }
-    return w32.DD_OK;
-}
-
-/// IDirectDrawSurface::IsLost — determines whether the surface memory has been freed.
-/// Implementation status: Stub (always returns DD_OK)
-fn surface_IsLost(this: *IDirectDrawSurface) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    return w32.DD_OK; // not lost
-}
-
-/// IDirectDrawSurface::Restore — restores a surface that has been lost.
-/// Implementation status: Stub
-fn surface_Restore(this: *IDirectDrawSurface) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    return w32.DD_OK;
-}
-
-/// IDirectDrawSurface::SetClipper — attaches a clipper object to the surface.
-/// Implementation status: Stub
-fn surface_SetClipper(this: *IDirectDrawSurface, lpDDClipper: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    _ = lpDDClipper;
     return w32.DD_OK;
 }
 
@@ -1144,9 +975,9 @@ var surface_vtbl: IDirectDrawSurfaceVtbl = undefined;
 pub fn register(environment: *env.Environment) !void {
     const comPtr = @import("../x86/thunks.zig").comPtr;
     const D1: usize = comPtr(ddraw_Dummy, "IDirectDraw::Dummy1");
-    const D2: usize = comPtr(ddraw_Dum2, "IDirectDraw::Dummy2");
+    const D2: usize = noop(2, "DDRAW: Dummy2");
     const D3: usize = comPtr(ddraw_Dum3, "IDirectDraw::Dummy3");
-    const D4: usize = comPtr(ddraw_Dum4, "IDirectDraw::Dummy4");
+    const D4: usize = noop(4, "DDRAW: Dummy4");
     const D5: usize = comPtr(ddraw_Dum5, "IDirectDraw::Dummy5");
 
     clipper_vtbl = .{
@@ -1158,7 +989,7 @@ pub fn register(environment: *env.Environment) !void {
         .Initialize = D2, // this,dd
         .IsClipListChanged = D2, // this,changed
         .SetClipList = D3, // this,rgn,flags
-        .SetHWnd = clipper_SetHWnd,
+        .SetHWnd = noop(3, "DDRAW: IDirectDrawClipper::SetHWnd"),
     };
 
     ddraw_vtbl = .{
@@ -1182,9 +1013,9 @@ pub fn register(environment: *env.Environment) !void {
         .GetVerticalBlankStatus = D2, // this,status
         .Initialize = D2, // this,guid
         .RestoreDisplayMode = @ptrCast(&ddraw_RestoreDisplayMode),
-        .SetCooperativeLevel = ddraw_SetCooperativeLevel,
+        .SetCooperativeLevel = noop(3, "DDRAW: IDirectDraw::SetCooperativeLevel"),
         .SetDisplayMode = ddraw_SetDisplayMode,
-        .WaitForVerticalBlank = @ptrCast(&ddraw_WaitForVerticalBlank),
+        .WaitForVerticalBlank = noop(3, null),
         // IDirectDraw7 extras:
         .GetAvailableVidMem = D4, // this,caps,total,free
         .GetSurfaceFromDC = D3, // this,dc,surf
@@ -1197,55 +1028,55 @@ pub fn register(environment: *env.Environment) !void {
 
     surface_vtbl = .{
         .QueryInterface = @ptrCast(&ddraw_QueryInterface),
-        .AddRef = comPtr(surf_tn1("AddRef"), "IDirectDrawSurface::AddRef"),
+        .AddRef = noop(1, "DDRAW.Surf: AddRef"),
         .Release = ddraw_Release,
-        .AddAttachedSurface = comPtr(surf_tn2("AddAttachedSurface"), "IDirectDrawSurface::AddAttachedSurface"),
-        .AddOverlay = comPtr(surf_tn6("AddOverlayDirtyRect"), "IDirectDrawSurface::AddOverlayDirtyRect"),
+        .AddAttachedSurface = noop(2, "DDRAW.Surf: AddAttachedSurface"),
+        .AddOverlay = noop(6, "DDRAW.Surf: AddOverlayDirtyRect"),
         .Blt = surface_Blt,
-        .BltBatch = comPtr(surf_tn4("BltBatch"), "IDirectDrawSurface::BltBatch"),
+        .BltBatch = noop(4, "DDRAW.Surf: BltBatch"),
         .BltFast = surface_BltFast,
         .DeleteAttachedSurface = comPtr(surf_tn3("DeleteAttachedSurface"), "IDirectDrawSurface::DeleteAttachedSurface"),
         .EnumAttachedSurfaces = comPtr(surf_tn3("EnumAttachedSurfaces"), "IDirectDrawSurface::EnumAttachedSurfaces"),
-        .EnumOverlayZOrders = comPtr(surf_tn4("EnumOverlayZOrders"), "IDirectDrawSurface::EnumOverlayZOrders"),
+        .EnumOverlayZOrders = noop(4, "DDRAW.Surf: EnumOverlayZOrders"),
         .Flip = surface_Flip,
         .GetAttachedSurface = surface_GetAttachedSurface,
-        .GetBltStatus = comPtr(surf_tn2("GetBltStatus"), "IDirectDrawSurface::GetBltStatus"),
+        .GetBltStatus = noop(2, "DDRAW.Surf: GetBltStatus"),
         .GetCaps = @ptrCast(&surface_GetCaps),
-        .GetClipper = comPtr(surf_tn2("GetClipper"), "IDirectDrawSurface::GetClipper"),
+        .GetClipper = noop(2, "DDRAW.Surf: GetClipper"),
         .GetColorKey = comPtr(surf_tn3("GetColorKey"), "IDirectDrawSurface::GetColorKey"),
         .GetDC = surface_GetDC,
-        .GetFlipStatus = comPtr(surf_tn2("GetFlipStatus"), "IDirectDrawSurface::GetFlipStatus"),
+        .GetFlipStatus = noop(2, "DDRAW.Surf: GetFlipStatus"),
         .GetOverlayPosition = comPtr(surf_tn3("GetOverlayPosition"), "IDirectDrawSurface::GetOverlayPosition"),
-        .GetPalette = comPtr(surf_tn2("GetPalette"), "IDirectDrawSurface::GetPalette"),
+        .GetPalette = noop(2, "DDRAW.Surf: GetPalette"),
         .GetPixelFormat = @ptrCast(&surface_GetPixelFormat),
         .GetSurfaceDesc = @ptrCast(&surface_GetSurfaceDesc),
         .Initialize = comPtr(surf_tn3("Initialize"), "IDirectDrawSurface::Initialize"),
-        .IsLost = surface_IsLost,
+        .IsLost = noop(1, null),
         .Lock = surface_Lock,
         .ReleaseDC = surface_ReleaseDC,
-        .Restore = surface_Restore,
-        .SetClipper = surface_SetClipper,
+        .Restore = noop(1, null),
+        .SetClipper = noop(2, null),
         .SetColorKey = comPtr(surf_tn3("SetColorKey"), "IDirectDrawSurface::SetColorKey"),
         .SetOverlayPosition = comPtr(surf_tn3("SetOverlayPosition"), "IDirectDrawSurface::SetOverlayPosition"),
-        .SetPalette = comPtr(surf_tn2("SetPalette"), "IDirectDrawSurface::SetPalette"),
+        .SetPalette = noop(2, "DDRAW.Surf: SetPalette"),
         .Unlock = surface_Unlock,
-        .UpdateOverlay = comPtr(surf_tn6("UpdateOverlay"), "IDirectDrawSurface::UpdateOverlay"),
-        .UpdateOverlayDisplay = comPtr(surf_tn2("UpdateOverlayDisplay"), "IDirectDrawSurface::UpdateOverlayDisplay"),
+        .UpdateOverlay = noop(6, "DDRAW.Surf: UpdateOverlay"),
+        .UpdateOverlayDisplay = noop(2, "DDRAW.Surf: UpdateOverlayDisplay"),
         .UpdateOverlayZOrder = comPtr(surf_tn3("UpdateOverlayZOrder"), "IDirectDrawSurface::UpdateOverlayZOrder"),
         // IDirectDrawSurface2+ extras:
-        .GetDDInterface = comPtr(surf_tn2("GetDDInterface"), "IDirectDrawSurface::GetDDInterface"),
-        .PageLock = comPtr(surf_tn2("PageLock"), "IDirectDrawSurface::PageLock"),
-        .PageUnlock = comPtr(surf_tn2("PageUnlock"), "IDirectDrawSurface::PageUnlock"),
+        .GetDDInterface = noop(2, "DDRAW.Surf: GetDDInterface"),
+        .PageLock = noop(2, "DDRAW.Surf: PageLock"),
+        .PageUnlock = noop(2, "DDRAW.Surf: PageUnlock"),
         .SetSurfaceDesc = comPtr(surf_tn3("SetSurfaceDesc"), "IDirectDrawSurface::SetSurfaceDesc"),
         .SetPrivateData = comPtr(surf_tn5("SetPrivateData"), "IDirectDrawSurface::SetPrivateData"),
-        .GetPrivateData = comPtr(surf_tn4("GetPrivateData"), "IDirectDrawSurface::GetPrivateData"),
-        .FreePrivateData = comPtr(surf_tn2("FreePrivateData"), "IDirectDrawSurface::FreePrivateData"),
-        .GetUniquenessValue = comPtr(surf_tn2("GetUniquenessValue"), "IDirectDrawSurface::GetUniquenessValue"),
-        .ChangeUniquenessValue = comPtr(surf_tn1("ChangeUniquenessValue"), "IDirectDrawSurface::ChangeUniquenessValue"),
-        .SetPriority = comPtr(surf_tn2("SetPriority"), "IDirectDrawSurface::SetPriority"),
-        .GetPriority = comPtr(surf_tn2("GetPriority"), "IDirectDrawSurface::GetPriority"),
-        .SetLOD = comPtr(surf_tn2("SetLOD"), "IDirectDrawSurface::SetLOD"),
-        .GetLOD = comPtr(surf_tn2("GetLOD"), "IDirectDrawSurface::GetLOD"),
+        .GetPrivateData = noop(4, "DDRAW.Surf: GetPrivateData"),
+        .FreePrivateData = noop(2, "DDRAW.Surf: FreePrivateData"),
+        .GetUniquenessValue = noop(2, "DDRAW.Surf: GetUniquenessValue"),
+        .ChangeUniquenessValue = noop(1, "DDRAW.Surf: ChangeUniquenessValue"),
+        .SetPriority = noop(2, "DDRAW.Surf: SetPriority"),
+        .GetPriority = noop(2, "DDRAW.Surf: GetPriority"),
+        .SetLOD = noop(2, "DDRAW.Surf: SetLOD"),
+        .GetLOD = noop(2, "DDRAW.Surf: GetLOD"),
     };
 
     global_ddraw.lpVtbl = &ddraw_vtbl;
