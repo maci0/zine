@@ -933,7 +933,7 @@ startButton.addEventListener('click', (e) => {
     renderStartMenu();
     startMenu.style.display = 'block';
     startButton.setAttribute('aria-expanded', 'true');
-    focusMenuItem(startMenu, 0);
+    focusFirstItem(startMenu);
 });
 // Placeholder for an escaped "&&" while the accelerator markers are split out.
 const AMPERSAND = '\u0000';
@@ -1009,6 +1009,19 @@ function chooseListRow(row, id, index) {
     sendCommand(id);
     sendMessage({type: 'listbox_select', id, index});
 }
+/** Row index that an arrow, Home or End key asks for from row `at` (-1: none),
+ * before the list clamps or wraps it; undefined for any other key. */
+function listKeyTarget(key, at, count) {
+    switch (key) {
+        case 'ArrowDown': case 'ArrowRight': return at + 1;
+        case 'ArrowUp': case 'ArrowLeft': return Math.max(at, 0) - 1;
+        case 'Home': return 0;
+        case 'End': return count - 1;
+    }
+}
+function clampRow(index, count) {
+    return Math.max(0, Math.min(count - 1, index));
+}
 /** Arrow keys walk the rows of a list, tree or tab strip, and Enter or Space
  * chooses the row under focus. The rows sit at tabindex -1, so without this a
  * keyboard can reach the list and no further. */
@@ -1022,30 +1035,17 @@ function onListKey(e) {
     // with aria-activedescendant (the font dialog lists) are driven by
     // makeListboxKey; this roving-focus path owns the rest.
     if (list.hasAttribute('aria-activedescendant')) return;
-    const at = rows.indexOf(document.activeElement);
-    if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
-        e.preventDefault();
-        const down = e.key === 'ArrowDown' || e.key === 'ArrowRight';
-        // APG tabs wrap; listboxes clamp at the ends. JS % keeps the sign of
-        // the dividend, so a negative index (no focus yet) with ArrowUp
-        // wrapped to rows[1] instead of the last row; normalize first.
-        const tabIndex = at < 0 ? (down ? 0 : rows.length - 1) : (((at + (down ? 1 : -1)) % rows.length) + rows.length) % rows.length;
-        const next = list.getAttribute('role') === 'tablist'
-            ? rows[tabIndex]
-            : (at < 0 ? rows[0] : rows[Math.max(0, Math.min(rows.length - 1, at + (down ? 1 : -1)))]);
-        if (list.getAttribute('role') === 'tablist') next.click();
-        else next.focus();
-    } else if ((e.key === 'Enter' || e.key === ' ') && rows.includes(e.target)) {
+    if ((e.key === 'Enter' || e.key === ' ') && rows.includes(e.target)) {
         e.preventDefault();
         e.target.click();
-    } else if (e.key === 'Home' || e.key === 'End') {
-        // APG listbox/tab pattern: Home and End jump to the ends. Without
-        // them a long list (font names, files) is one arrow press per row.
-        e.preventDefault();
-        const next = e.key === 'Home' ? rows[0] : rows[rows.length - 1];
-        if (list.getAttribute('role') === 'tablist') next.click();
-        else next.focus();
+        return;
     }
+    const target = listKeyTarget(e.key, rows.indexOf(document.activeElement), rows.length);
+    if (target === undefined) return;
+    e.preventDefault();
+    // APG tabs wrap and activate as focus moves; listboxes clamp at the ends.
+    if (list.getAttribute('role') === 'tablist') rows[(target + rows.length) % rows.length].click();
+    else rows[clampRow(target, rows.length)].focus();
 }
 /** Send a WM_COMMAND; while disconnected say so, not a dead click. */
 function sendCommand(id) {
@@ -1065,26 +1065,15 @@ function makeListboxKey(listEl, onPick) {
         const curId = listEl.getAttribute('aria-activedescendant');
         let at = rows.findIndex(el => el.id && el.id === curId);
         if (at < 0) at = rows.findIndex(el => el.classList.contains('selected'));
-        if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
-            e.preventDefault();
-            at = at < 0 ? 0 : Math.min(rows.length - 1, at + 1);
-        } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
-            e.preventDefault();
-            at = at < 0 ? 0 : Math.max(0, at - 1);
-        } else if (e.key === 'Home') {
-            e.preventDefault();
-            at = 0;
-        } else if (e.key === 'End') {
-            e.preventDefault();
-            at = rows.length - 1;
-        } else if ((e.key === 'Enter' || e.key === ' ') && at >= 0) {
+        if ((e.key === 'Enter' || e.key === ' ') && at >= 0) {
             e.preventDefault();
             onPick(rows[at]);
             return;
-        } else {
-            return;
         }
-        const next = rows[at];
+        const target = listKeyTarget(e.key, at, rows.length);
+        if (target === undefined) return;
+        e.preventDefault();
+        const next = rows[clampRow(target, rows.length)];
         listEl.setAttribute('aria-activedescendant', next.id);
         // Selection must move with the active descendant: the file list
         // keeps aria-selected on the neighbour row while painting the
@@ -1098,6 +1087,21 @@ function makeListboxKey(listEl, onPick) {
         });
         next.scrollIntoView({block: 'nearest'});
     };
+}
+/** Show a command's checked or disabled state on its rows, and keep it in the
+ * menu data the taskbar menu is built from. aria-<state> moves with the class:
+ * the painted cue alone is invisible to AT (WCAG 4.1.2). */
+function setMenuItemState(id, state, on, setFlags, clearFlags) {
+    document.querySelectorAll('[data-cmd-id]').forEach(row => {
+        if (row.dataset.cmdId != id) return;
+        row.classList.toggle(state, on);
+        row.setAttribute('aria-' + state, on ? 'true' : 'false');
+    });
+    const update = (items) => items.forEach(item => {
+        if (item.id === id) item.flags = on ? item.flags | setFlags : item.flags & ~clearFlags;
+        if (item.popup) update(item.popup);
+    });
+    if (currentMenuData) update(currentMenuData);
 }
 /** Build a single popup menu item (VanJS node) */
 function PopupItem(sub, onAfterClick) {
@@ -1135,97 +1139,61 @@ function closeAllMenus() {
 function menuRows(menu) {
     return [...menu.querySelectorAll(':scope > [role^="menuitem"]')];
 }
-function focusMenuItem(menu, index) {
+/** The row of `menu` that Home, End, ArrowUp or ArrowDown lands on from the row
+ * under focus, or null. Direct rows only: a submenu's rows belong to that
+ * submenu and are walked by its own handler. */
+function menuKeyTarget(key, menu) {
     const rows = menuRows(menu);
-    if (rows.length === 0) return;
     const enabled = rows.filter(r => r.getAttribute('aria-disabled') !== 'true');
-    const pool = enabled.length > 0 ? enabled : rows;
-    pool[((index % pool.length) + pool.length) % pool.length].focus();
+    if (key === 'Home') return enabled[0] || rows[0] || null;
+    if (key === 'End') return enabled[enabled.length - 1] || rows[rows.length - 1] || null;
+    if (enabled.length === 0 || key !== 'ArrowDown' && key !== 'ArrowUp') return null;
+    const at = Math.max(0, enabled.indexOf(document.activeElement));
+    return enabled[(at + (key === 'ArrowDown' ? 1 : -1) + enabled.length) % enabled.length];
 }
-function moveMenuFocus(menu, delta) {
-    const enabled = menuRows(menu).filter(r => r.getAttribute('aria-disabled') !== 'true');
-    if (enabled.length === 0) return;
-    const at = enabled.indexOf(document.activeElement);
-    focusMenuItem(menu, (at < 0 ? 0 : at) + delta);
+function focusFirstItem(menu) {
+    const row = menuKeyTarget('Home', menu);
+    if (row) row.focus();
+}
+/** Move focus along an open menu, or activate the row under focus. */
+function walkMenu(e, menu) {
+    const next = menuKeyTarget(e.key, menu);
+    if (next) {
+        e.preventDefault();
+        next.focus();
+    } else if ((e.key === 'Enter' || e.key === ' ') && menu.contains(e.target)) {
+        e.preventDefault();
+        e.target.click();
+    }
 }
 // Arrow keys walk a menu, Enter and Space activate the row under focus, and
 // Left and Right move between the menus of the menu bar. A menu that only
 // opens on hover has no keyboard equivalent otherwise.
-// One row of a menu for ArrowUp/ArrowDown/Home/End, honouring the row
-// under focus, or null when no row can take focus. Direct rows only: a
-// submenu's rows belong to that submenu and are walked by its own handler.
-function menuKeyTarget(e, menu) {
-    const rows = menuRows(menu);
-    if (rows.length === 0) return null;
-    if (e.key === 'Home') return rows.find(r => r.getAttribute('aria-disabled') !== 'true') || rows[0];
-    if (e.key === 'End') {
-        const enabled = rows.filter(r => r.getAttribute('aria-disabled') !== 'true');
-        return enabled[enabled.length - 1] || rows[rows.length - 1];
-    }
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        const enabled = rows.filter(r => r.getAttribute('aria-disabled') !== 'true');
-        if (enabled.length === 0) return null;
-        const at = enabled.indexOf(document.activeElement);
-        const delta = e.key === 'ArrowDown' ? 1 : -1;
-        return enabled[((at < 0 ? 0 : at) + delta + enabled.length) % enabled.length];
-    }
-    return null;
-}
 function onMenuKey(e) {
-    const inBar = menuBar.contains(e.target);
-    const inStart = startMenu.style.display === 'block' &&
-        (startMenu.contains(e.target) || e.target === startButton);
     // The taskbar context menu opens from the same button as Start; give its
     // rows the same arrow/Enter handling or they are mouse-only.
-    const inCtx = gid('taskbar-context-menu').style.display === 'block' && gid('taskbar-context-menu').contains(e.target);
-    if (!inBar && !inStart && !inCtx) return;
-    if (inCtx) {
-        const ctx = gid('taskbar-context-menu');
-        // A nested guest submenu (a group header followed by its rows) is
-        // a flat list to the keyboard: arrows walk its rows in document
-        // order, and Enter on a header opens the group it names. Without
-        // this only a mouse could reach those commands (WCAG 2.1.1).
-        const header = e.target.closest ? e.target.closest('.popup-header') : null;
+    const ctx = gid('taskbar-context-menu');
+    if (ctx.style.display === 'block' && ctx.contains(e.target)) {
+        // A guest submenu is a group header followed by its rows, a flat
+        // list to the keyboard: arrows walk the rows in document order, and
+        // Enter on a header moves into the group it names. Without this only
+        // a mouse could reach those commands (WCAG 2.1.1).
+        const header = e.target.closest('.popup-header');
         if (header && (e.key === 'Enter' || e.key === ' ')) {
             e.preventDefault();
             const next = header.nextElementSibling;
             if (next) next.focus();
-            return;
-        }
-        if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
-            // Walk every focusable row in document order (grouped rows
-            // included), not just the top-level ones.
-            const rows = [...ctx.querySelectorAll('[role^="menuitem"]')]
-                .filter(r => r.getAttribute('aria-disabled') !== 'true');
-            if (rows.length === 0) return;
-            e.preventDefault();
-            let next;
-            if (e.key === 'Home') next = rows[0];
-            else if (e.key === 'End') next = rows[rows.length - 1];
-            else {
-                const at = rows.indexOf(document.activeElement);
-                const delta = e.key === 'ArrowDown' ? 1 : -1;
-                next = rows[((at < 0 ? 0 : at) + delta + rows.length) % rows.length];
-            }
-            next.focus();
-        }
-        else if ((e.key === 'Enter' || e.key === ' ') && ctx.contains(e.target)) {
-            e.preventDefault();
-            e.target.click();
-        }
+        } else walkMenu(e, ctx);
         return;
     }
-    if (inStart) {
-        if (e.key === 'ArrowDown') { e.preventDefault(); moveMenuFocus(startMenu, e.target === startButton ? 0 : 1); }
-        else if (e.key === 'ArrowUp') { e.preventDefault(); moveMenuFocus(startMenu, -1); }
-        else if (e.key === 'Home') { e.preventDefault(); focusMenuItem(startMenu, 0); }
-        else if (e.key === 'End') { e.preventDefault(); focusMenuItem(startMenu, -1); }
-        else if ((e.key === 'Enter' || e.key === ' ') && startMenu.contains(e.target)) {
+    if (startMenu.style.display === 'block' && (startMenu.contains(e.target) || e.target === startButton)) {
+        if (e.target === startButton && e.key === 'ArrowDown') {
             e.preventDefault();
-            e.target.click();
-        }
+            focusFirstItem(startMenu);
+        } else walkMenu(e, startMenu);
         return;
     }
+    if (!menuBar.contains(e.target)) return;
     const top = e.target.closest('.menu-item');
     const tops = [...menuBar.querySelectorAll(':scope > .menu-item')];
     const popup = top ? top.querySelector(':scope > .popup-menu') : null;
@@ -1236,15 +1204,10 @@ function onMenuKey(e) {
             closeOtherMenus(top);
             top.classList.add('open');
             top.setAttribute('aria-expanded', 'true');
-            focusMenuItem(popup, 0);
+            focusFirstItem(popup);
         } else if (e.key !== 'ArrowDown') {
             top.click();
         }
-    } else if (open && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End')) {
-        // Hover can open a dropdown the pointer is inside; walk its rows
-        // even while the .open class (and aria-expanded) is not set.
-        const next = menuKeyTarget(e, popup);
-        if (next) { e.preventDefault(); next.focus(); }
     } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
         e.preventDefault();
         if (tops.length === 0 || !top) return;
@@ -1253,9 +1216,8 @@ function onMenuKey(e) {
         closeAllMenus();
         next.focus();
         if (open && next.querySelector(':scope > .popup-menu')) next.click();
-    } else if ((e.key === 'Enter' || e.key === ' ') && popup && popup.contains(e.target)) {
-        e.preventDefault();
-        e.target.click();
+    } else if (popup && (open || e.key === 'Enter' || e.key === ' ')) {
+        walkMenu(e, popup);
     }
 }
 function renderMenu(menuData) {
@@ -1334,7 +1296,7 @@ gid('taskbar-app-btn').addEventListener('contextmenu', (e) => {
     ctxMenu.style.top = 'auto';
     // Keyboard focus follows the menu it opened, as Start and the menu bar
     // do; Escape already returns focus to the taskbar button.
-    focusMenuItem(ctxMenu, 0);
+    focusFirstItem(ctxMenu);
 });
 // Dismiss context menus on outside clicks
 document.addEventListener('click', (e) => {
@@ -1373,12 +1335,9 @@ document.addEventListener('keydown', (e) => {
         closeStartMenu();
         return;
     }
-    const volumePopup = gid('volume-popup');
-    if (volumePopup && volumePopup.style.display === 'flex') {
-        volumePopup.style.display = 'none';
-        const tray = gid('tray-volume');
-        tray.setAttribute('aria-expanded', 'false');
-        tray.focus();
+    if (gid('volume-popup').style.display === 'flex') {
+        showVolumePopup(false);
+        gid('tray-volume').focus();
         return;
     }
     const ctxMenu = gid('taskbar-context-menu');
@@ -1646,19 +1605,19 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
 }
 function toggleVolumePopup(e) {
     e.stopPropagation();
-    var popup = gid('volume-popup');
-    var open = popup.style.display !== 'flex';
-    popup.style.display = open ? 'flex' : 'none';
+    const open = gid('volume-popup').style.display !== 'flex';
+    showVolumePopup(open);
+    gid(open ? 'volume-slider' : 'tray-volume').focus();
+}
+function showVolumePopup(open) {
+    gid('volume-popup').style.display = open ? 'flex' : 'none';
     gid('tray-volume').setAttribute('aria-expanded', open ? 'true' : 'false');
-    if (open) gid('volume-slider').focus();
-    else gid('tray-volume').focus();
 }
 document.addEventListener('click', function(e) {
-    var popup = gid('volume-popup');
+    const popup = gid('volume-popup');
     if (popup.style.display === 'flex' && !popup.contains(e.target) &&
         !gid('tray-volume').contains(e.target)) {
-        popup.style.display = 'none';
-        gid('tray-volume').setAttribute('aria-expanded', 'false');
+        showVolumePopup(false);
         if (popup.contains(document.activeElement)) gid('tray-volume').focus();
     }
 });
@@ -1837,28 +1796,7 @@ function connect() {
                 } else if (msg.type === "menu") {
                     renderMenu(msg.menu);
                 } else if (msg.type === "check_menu_item") {
-                    // Toggle checkmark on a menu item by command ID
-                    document.querySelectorAll('.popup-item').forEach(el => {
-                        if (el.dataset.cmdId == msg.id) {
-                            el.classList.toggle('checked', msg.checked);
-                            // The painted tick alone is invisible to AT; the
-                            // pressed state must move with it (WCAG 4.1.2).
-                            el.setAttribute('aria-checked', msg.checked ? 'true' : 'false');
-                        }
-                    });
-                    // Also update currentMenuData so reconnects show correct state
-                    if (currentMenuData) {
-                        currentMenuData.forEach(top => {
-                            if (top.popup) {
-                                top.popup.forEach(sub => {
-                                    if (sub.id === msg.id) {
-                                        if (msg.checked) sub.flags |= 0x0008;
-                                        else sub.flags &= ~0x0008;
-                                    }
-                                });
-                            }
-                        });
-                    }
+                    setMenuItemState(msg.id, 'checked', !!msg.checked, 0x0008, 0x0008);
                 } else if (msg.type === "message_box") {
                     // A long guest message used to grow the dialog past the
                     // viewport, buttons included and unreachable. Cap the
@@ -2221,33 +2159,7 @@ function connect() {
                         el.setSelectionRange(pos, pos);
                     }
                 } else if (msg.type === "enable_menu_item") {
-                    // EnableMenuItem: add/remove .disabled class from menu items
-                    document.querySelectorAll('[data-cmd-id]').forEach(item => {
-                        if (item.dataset.cmdId != msg.id) return;
-                        if (msg.enabled) {
-                            item.classList.remove('disabled');
-                            item.setAttribute('aria-disabled', 'false');
-                        } else {
-                            item.classList.add('disabled');
-                            item.setAttribute('aria-disabled', 'true');
-                        }
-                    });
-                    // Also update currentMenuData for persistence
-                    if (currentMenuData) {
-                        function updateMenuEnabled(items, id, enabled) {
-                            for (const item of items) {
-                                if (item.id === id) {
-                                    if (enabled) {
-                                        item.flags = (item.flags || 0) & ~0x0003;
-                                    } else {
-                                        item.flags = (item.flags || 0) | 0x0001;
-                                    }
-                                }
-                                if (item.popup) updateMenuEnabled(item.popup, id, enabled);
-                            }
-                        }
-                        updateMenuEnabled(currentMenuData, msg.id, msg.enabled);
-                    }
+                    setMenuItemState(msg.id, 'disabled', !msg.enabled, 0x0001, 0x0003);
                 } else if (msg.type === "set_statusbar_parts") {
                     // Create status bar panes
                     const sb = document.querySelector('.win2k-statusbar');
@@ -2309,101 +2221,43 @@ function connect() {
                     // bar and Start menu already have all three (WCAG 2.1.1).
                     let ctxOverlay = gid('context-menu-overlay');
                     if (!ctxOverlay) {
-                        ctxOverlay = document.createElement('div');
-                        ctxOverlay.id = 'context-menu-overlay';
-                        ctxOverlay.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;z-index:9999;';
+                        ctxOverlay = div({id: 'context-menu-overlay', style: 'position:fixed;top:0;left:0;width:100%;height:100%;z-index:9999;'});
+                        ctxOverlay.addEventListener('click', (e) => {
+                            if (e.target === ctxOverlay) chooseContextItem(0);
+                        });
                         document.body.appendChild(ctxOverlay);
                     }
-                    const menuDiv = document.createElement('div');
-                    menuDiv.className = 'popup-menu';
-                    menuDiv.setAttribute('role', 'menu');
-                    menuDiv.setAttribute('aria-label', 'Context menu');
-                    menuDiv.style.display = 'block';
-                    menuDiv.style.position = 'absolute';
-                    menuDiv.style.left = msg.x + 'px';
-                    menuDiv.style.top = msg.y + 'px';
-                    menuDiv.style.zIndex = '10000';
-                    // A right-click near the right or bottom edge put the
-                    // menu mostly off-screen with its items unreachable;
-                    // clamp it back inside the viewport. The overlay is
-                    // appended below and this div measured after attachment,
-                    // there.
-                    menuDiv._clampToViewport = () => {
-                        const pad = 4;
-                        const r = menuDiv.getBoundingClientRect();
-                        const maxLeft = Math.max(pad, window.innerWidth - r.width - pad);
-                        const maxTop = Math.max(pad, window.innerHeight - r.height - pad);
-                        const left = Math.min(Math.max(msg.x, pad), maxLeft);
-                        const top = Math.min(Math.max(msg.y, pad), maxTop);
-                        if (left !== msg.x || top !== msg.y) {
-                            menuDiv.style.left = left + 'px';
-                            menuDiv.style.top = top + 'px';
-                        }
-                    };
-                    const items = msg.items || [];
-                    const ctxItems = [];
-                    items.forEach(item => {
-                        if (item.separator) {
-                            const sep = document.createElement('div');
-                            sep.className = 'popup-separator';
-                            sep.setAttribute('role', 'separator');
-                            menuDiv.appendChild(sep);
-                        } else {
-                            const mi = document.createElement('div');
-                            mi.className = 'popup-item';
-                            mi.setAttribute('role', 'menuitem');
-                            mi.tabIndex = -1;
+                    const menuDiv = div({class: 'popup-menu', role: 'menu', 'aria-label': 'Context menu',
+                        style: `display:block; position:absolute; left:${msg.x}px; top:${msg.y}px; z-index:10000;`},
+                        ...(msg.items || []).map(item => {
+                            if (item.separator) return div({class: 'popup-separator', role: 'separator'});
+                            const mi = div({class: 'popup-item', role: item.checked ? 'menuitemcheckbox' : 'menuitem', tabindex: '-1',
+                                onclick: () => chooseContextItem(item.id)});
                             if (item.disabled) {
                                 mi.classList.add('disabled');
                                 mi.setAttribute('aria-disabled', 'true');
                             }
                             if (item.checked) {
                                 mi.classList.add('checked');
-                                mi.setAttribute('role', 'menuitemcheckbox');
                                 mi.setAttribute('aria-checked', 'true');
                             }
                             setGuestText(mi, item.text || '');
-                            mi.addEventListener('click', () => chooseContextItem(item.id));
-                            menuDiv.appendChild(mi);
-                            ctxItems.push(mi);
-                        }
-                    });
-                    ctxOverlay.innerHTML = '';
-                    ctxOverlay.appendChild(menuDiv);
-                    if (menuDiv._clampToViewport) menuDiv._clampToViewport();
-                    ctxOverlay.addEventListener('click', (e) => {
-                        if (e.target === ctxOverlay) chooseContextItem(0);
-                    });
+                            return mi;
+                        }));
+                    ctxOverlay.replaceChildren(menuDiv);
+                    // A right-click near the right or bottom edge put the
+                    // menu mostly off-screen with its items unreachable;
+                    // clamp it back inside the viewport.
+                    const pad = 4;
+                    const r = menuDiv.getBoundingClientRect();
+                    const maxLeft = Math.max(pad, window.innerWidth - r.width - pad);
+                    const maxTop = Math.max(pad, window.innerHeight - r.height - pad);
+                    moveTo(menuDiv, Math.min(Math.max(msg.x, pad), maxLeft), Math.min(Math.max(msg.y, pad), maxTop));
                     // Arrow keys and Enter/Space walk the menu; Escape is
-                    // handled by the document-level dismiss above. Replace
-                    // any keyboard handler from a previous menu so a second
-                    // context menu does not stack handlers.
-                    if (menuDiv._ctxKeyHandler) menuDiv.removeEventListener('keydown', menuDiv._ctxKeyHandler);
-                    menuDiv._ctxKeyHandler = (e) => {
-                        const enabled = ctxItems.filter(el => el.getAttribute('aria-disabled') !== 'true');
-                        if (enabled.length === 0) return;
-                        const at = enabled.indexOf(document.activeElement);
-                        if (e.key === 'ArrowDown') {
-                            e.preventDefault();
-                            enabled[(at + 1) % enabled.length].focus();
-                        } else if (e.key === 'ArrowUp') {
-                            e.preventDefault();
-                            enabled[(at - 1 + enabled.length) % enabled.length].focus();
-                        } else if (e.key === 'Home') {
-                            e.preventDefault();
-                            enabled[0].focus();
-                        } else if (e.key === 'End') {
-                            e.preventDefault();
-                            enabled[enabled.length - 1].focus();
-                        } else if ((e.key === 'Enter' || e.key === ' ') &&
-                            enabled.includes(document.activeElement)) {
-                            e.preventDefault();
-                            document.activeElement.click();
-                        }
-                    };
-                    menuDiv.addEventListener('keydown', menuDiv._ctxKeyHandler);
-                    const firstEnabled = ctxItems.find(el => el.getAttribute('aria-disabled') !== 'true');
-                    if (firstEnabled) firstEnabled.focus();
+                    // handled by the document-level dismiss above.
+                    menuDiv.addEventListener('keydown', (e) => walkMenu(e, menuDiv));
+                    const first = menuDiv.querySelector('.popup-item:not(.disabled)');
+                    if (first) first.focus();
                 } else if (msg.type === "set_title") {
                     document.title = msg.title;
                     setGuestText(gid('window-title'), msg.title);
@@ -2487,7 +2341,7 @@ function connect() {
                     if (startMenu.style.display === 'block') {
                         const hadFocus = startMenu.contains(document.activeElement);
                         renderStartMenu();
-                        if (hadFocus) focusMenuItem(startMenu, 0);
+                        if (hadFocus) focusFirstItem(startMenu);
                     }
                     // The desktop shows the same small icons the file dialog and
                     // the Places bar use, so a folder looks like one folder.
