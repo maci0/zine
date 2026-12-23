@@ -1006,7 +1006,7 @@ function fillControl(el, id, items) {
     const refill = (parent, build) => { parent.innerHTML = ''; van.add(parent, items.map(build)); };
     const fillRows = (attrs) => refill(el, (it, idx) => ChooserRow(id, idx, it, attrs));
     if (el.classList.contains('win2k-listbox')) {
-        fillRows({class: 'win2k-listbox-item', role: 'option', style: 'padding:1px 4px; font-size:11px; cursor:default; white-space:nowrap; overflow:hidden;'});
+        fillRows({class: 'win2k-listbox-item', role: 'option'});
     } else if (el.classList.contains('win2k-header')) {
         refill(el, HeaderItem);
     } else if (el.classList.contains('win2k-treeview')) {

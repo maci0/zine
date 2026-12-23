@@ -30,20 +30,10 @@ html                        { cursor: url("data:image/svg+xml,%3Csvg xmlns='http
 :any-link { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M5,0h2v1h-2zM4,1h1v1h-1zM7,1h1v1h-1zM4,2h1v1h-1zM7,2h1v1h-1zM4,3h1v1h-1zM7,3h1v1h-1zM4,4h1v1h-1zM7,4h1v1h-1zM4,5h1v1h-1zM7,5h3v1h-3zM4,6h1v1h-1zM7,6h1v1h-1zM10,6h3v1h-3zM4,7h1v1h-1zM7,7h1v1h-1zM10,7h1v1h-1zM13,7h1v1h-1zM1,8h2v1h-2zM4,8h1v1h-1zM7,8h1v1h-1zM10,8h1v1h-1zM13,8h3v1h-3zM0,9h1v1h-1zM3,9h2v1h-2zM7,9h1v1h-1zM10,9h1v1h-1zM13,9h1v1h-1zM16,9h1v1h-1zM0,10h1v1h-1zM4,10h1v1h-1zM7,10h1v1h-1zM10,10h1v1h-1zM13,10h1v1h-1zM16,10h1v1h-1zM1,11h1v1h-1zM4,11h1v1h-1zM16,11h1v1h-1zM2,12h1v1h-1zM16,12h1v1h-1zM2,13h1v1h-1zM16,13h1v1h-1zM3,14h1v1h-1zM15,14h1v1h-1zM3,15h1v1h-1zM15,15h1v1h-1zM4,16h1v1h-1zM14,16h1v1h-1zM4,17h1v1h-1zM14,17h1v1h-1zM5,18h1v1h-1zM13,18h1v1h-1zM5,19h1v1h-1zM13,19h1v1h-1zM5,20h9v1h-9z'/%3E%3Cpath fill='%23fff' d='M5,1h2v1h-2zM5,2h2v1h-2zM5,3h2v1h-2zM5,4h2v1h-2zM5,5h2v1h-2zM5,6h2v1h-2zM8,6h2v1h-2zM5,7h2v1h-2zM8,7h2v1h-2zM11,7h2v1h-2zM5,8h2v1h-2zM8,8h2v1h-2zM11,8h2v1h-2zM1,9h2v1h-2zM5,9h2v1h-2zM8,9h2v1h-2zM11,9h2v1h-2zM14,9h2v1h-2zM1,10h3v1h-3zM5,10h2v1h-2zM8,10h2v1h-2zM11,10h2v1h-2zM14,10h2v1h-2zM2,11h2v1h-2zM5,11h11v1h-11zM3,12h13v1h-13zM3,13h13v1h-13zM4,14h11v1h-11zM4,15h11v1h-11zM5,16h9v1h-9zM5,17h9v1h-9zM6,18h7v1h-7zM6,19h7v1h-7z'/%3E%3C/svg%3E") 5 0, pointer !important; }
 
 /* IDC_IBEAM (7×16, hotspot 3 8) */
-[contenteditable="true"],
 input[type="text"],
-input[type="password"],
-input[type="email"],
-input[type="number"],
-input[type="search"],
-input[type="url"],
-input[type="tel"],
 textarea,
 .win2k-edit,
 #edit-control   { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M0,0h2v1h-2zM5,0h2v1h-2zM2,1h1v1h-1zM4,1h1v1h-1zM3,2h1v1h-1zM3,3h1v1h-1zM3,4h1v1h-1zM3,5h1v1h-1zM3,6h1v1h-1zM3,7h1v1h-1zM3,8h1v1h-1zM3,9h1v1h-1zM3,10h1v1h-1zM3,11h1v1h-1zM3,12h1v1h-1zM3,13h1v1h-1zM2,14h1v1h-1zM4,14h1v1h-1zM0,15h2v1h-2zM5,15h2v1h-2z'/%3E%3C/svg%3E") 3 8, text !important; }
-
-/* IDC_SIZEALL (21×21, hotspot 10 10) */
-[style*="cursor: move"]  { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M10,0h1v1h-1zM9,1h1v1h-1zM11,1h1v1h-1zM8,2h1v1h-1zM12,2h1v1h-1zM7,3h1v1h-1zM13,3h1v1h-1zM6,4h1v1h-1zM14,4h1v1h-1zM7,5h3v1h-3zM11,5h3v1h-3zM4,6h1v1h-1zM9,6h1v1h-1zM11,6h1v1h-1zM16,6h1v1h-1zM3,7h1v1h-1zM5,7h1v1h-1zM9,7h1v1h-1zM11,7h1v1h-1zM15,7h1v1h-1zM17,7h1v1h-1zM2,8h1v1h-1zM5,8h1v1h-1zM9,8h1v1h-1zM11,8h1v1h-1zM15,8h1v1h-1zM18,8h1v1h-1zM1,9h1v1h-1zM5,9h5v1h-5zM11,9h5v1h-5zM19,9h1v1h-1zM0,10h1v1h-1zM20,10h1v1h-1zM1,11h1v1h-1zM5,11h5v1h-5zM11,11h5v1h-5zM19,11h1v1h-1zM2,12h1v1h-1zM5,12h1v1h-1zM9,12h1v1h-1zM11,12h1v1h-1zM15,12h1v1h-1zM18,12h1v1h-1zM3,13h1v1h-1zM5,13h1v1h-1zM9,13h1v1h-1zM11,13h1v1h-1zM15,13h1v1h-1zM17,13h1v1h-1zM4,14h1v1h-1zM9,14h1v1h-1zM11,14h1v1h-1zM16,14h1v1h-1zM7,15h3v1h-3zM11,15h3v1h-3zM6,16h1v1h-1zM14,16h1v1h-1zM7,17h1v1h-1zM13,17h1v1h-1zM8,18h1v1h-1zM12,18h1v1h-1zM9,19h1v1h-1zM11,19h1v1h-1zM10,20h1v1h-1z'/%3E%3Cpath fill='%23fff' d='M10,1h1v1h-1zM9,2h3v1h-3zM8,3h5v1h-5zM7,4h7v1h-7zM10,5h1v1h-1zM10,6h1v1h-1zM4,7h1v1h-1zM10,7h1v1h-1zM16,7h1v1h-1zM3,8h2v1h-2zM10,8h1v1h-1zM16,8h2v1h-2zM2,9h3v1h-3zM10,9h1v1h-1zM16,9h3v1h-3zM1,10h19v1h-19zM2,11h3v1h-3zM10,11h1v1h-1zM16,11h3v1h-3zM3,12h2v1h-2zM10,12h1v1h-1zM16,12h2v1h-2zM4,13h1v1h-1zM10,13h1v1h-1zM16,13h1v1h-1zM10,14h1v1h-1zM10,15h1v1h-1zM7,16h7v1h-7zM8,17h5v1h-5zM9,18h3v1h-3zM10,19h1v1h-1z'/%3E%3C/svg%3E") 10 10, move !important; }
 
 /* IDC_SIZENS (9×21, hotspot 4 10) */
 .resize-n,
@@ -55,8 +45,7 @@ textarea,
 
 /* IDC_SIZENWSE (15×15, hotspot 7 7) */
 .resize-nw,
-.resize-se,
-.win2k-statusbar-grip { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M0,0h5v1h-5zM0,1h1v1h-1zM5,1h1v1h-1zM0,2h1v1h-1zM4,2h1v1h-1zM0,3h1v1h-1zM4,3h1v1h-1zM0,4h1v1h-1zM2,4h2v1h-2zM5,4h1v1h-1zM1,5h1v1h-1zM4,5h1v1h-1zM6,5h1v1h-1zM5,6h1v1h-1zM7,6h1v1h-1zM6,7h1v1h-1zM8,7h1v1h-1zM7,8h1v1h-1zM9,8h1v1h-1zM8,9h1v1h-1zM10,9h1v1h-1zM13,9h1v1h-1zM9,10h1v1h-1zM11,10h2v1h-2zM14,10h1v1h-1zM10,11h1v1h-1zM14,11h1v1h-1zM10,12h1v1h-1zM14,12h1v1h-1zM9,13h1v1h-1zM14,13h1v1h-1zM10,14h5v1h-5z'/%3E%3Cpath fill='%23fff' d='M1,1h4v1h-4zM1,2h3v1h-3zM1,3h3v1h-3zM1,4h1v1h-1zM4,4h1v1h-1zM5,5h1v1h-1zM6,6h1v1h-1zM7,7h1v1h-1zM8,8h1v1h-1zM9,9h1v1h-1zM10,10h1v1h-1zM13,10h1v1h-1zM11,11h3v1h-3zM11,12h3v1h-3zM10,13h4v1h-4z'/%3E%3C/svg%3E") 7 7, nwse-resize !important; }
+.resize-se { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M0,0h5v1h-5zM0,1h1v1h-1zM5,1h1v1h-1zM0,2h1v1h-1zM4,2h1v1h-1zM0,3h1v1h-1zM4,3h1v1h-1zM0,4h1v1h-1zM2,4h2v1h-2zM5,4h1v1h-1zM1,5h1v1h-1zM4,5h1v1h-1zM6,5h1v1h-1zM5,6h1v1h-1zM7,6h1v1h-1zM6,7h1v1h-1zM8,7h1v1h-1zM7,8h1v1h-1zM9,8h1v1h-1zM8,9h1v1h-1zM10,9h1v1h-1zM13,9h1v1h-1zM9,10h1v1h-1zM11,10h2v1h-2zM14,10h1v1h-1zM10,11h1v1h-1zM14,11h1v1h-1zM10,12h1v1h-1zM14,12h1v1h-1zM9,13h1v1h-1zM14,13h1v1h-1zM10,14h5v1h-5z'/%3E%3Cpath fill='%23fff' d='M1,1h4v1h-4zM1,2h3v1h-3zM1,3h3v1h-3zM1,4h1v1h-1zM4,4h1v1h-1zM5,5h1v1h-1zM6,6h1v1h-1zM7,7h1v1h-1zM8,8h1v1h-1zM9,9h1v1h-1zM10,10h1v1h-1zM13,10h1v1h-1zM11,11h3v1h-3zM11,12h3v1h-3zM10,13h4v1h-4z'/%3E%3C/svg%3E") 7 7, nwse-resize !important; }
 
 /* IDC_SIZENESW (15×15, hotspot 7 7) */
 .resize-ne,
@@ -251,6 +240,7 @@ body {
     align-items: center;
     height: 18px;
     min-height: 18px;
+    touch-action: none;    /* a drag, as on the resize handles below */
 }
 
 .win2k-titlebar.inactive {
@@ -317,11 +307,6 @@ body {
     bottom: -5px;
 }
 
-.win2k-titlebar-btn:focus-visible {
-    outline: 2px dotted var(--sys-text);
-    outline-offset: -3px;
-}
-
 /* Programmatic focus (dialog landings, Esc returns) does not always
    match :focus-visible; the ring must still show (WCAG 2.4.7). */
 .win2k-titlebar-btn:focus {
@@ -357,7 +342,6 @@ body {
     position: absolute;
     top: 1px;
     left: 3px;
-    box-sizing: border-box;
 }
 
 /* Restore glyph — two overlapping rectangles, the maximized window's way back */
@@ -368,7 +352,6 @@ body {
     width: 7px;
     height: 6px;
     border: 1px solid var(--sys-text);
-    box-sizing: border-box;
 }
 
 .btn-restore::after {
@@ -581,11 +564,6 @@ body {
     padding: 7px;          /* dialog outer margin */
 }
 
-.win2k-content p {
-    margin: 0 0 8px 0;
-    white-space: pre-wrap;
-}
-
 /* Inline validation inside a dialog; hidden until a field is wrong */
 .dlg-error {
     color: var(--sys-error);
@@ -617,17 +595,14 @@ body {
     touch-action: none;
 }
 
-.win2k-titlebar {
-    touch-action: none;
-}
-.resize-n  { top: -4px;    left: 6px;   right: 6px;  height: 6px;  cursor: n-resize;  }
-.resize-s  { bottom: -4px; left: 6px;   right: 6px;  height: 6px;  cursor: s-resize;  }
-.resize-w  { left: -4px;   top: 6px;    bottom: 6px; width: 6px;   cursor: w-resize;  }
-.resize-e  { right: -4px;  top: 6px;    bottom: 6px; width: 6px;   cursor: e-resize;  }
-.resize-nw { top: -4px;    left: -4px;  width: 10px; height: 10px; cursor: nw-resize; }
-.resize-ne { top: -4px;    right: -4px; width: 10px; height: 10px; cursor: ne-resize; }
-.resize-sw { bottom: -4px; left: -4px;  width: 10px; height: 10px; cursor: sw-resize; }
-.resize-se { bottom: -4px; right: -4px; width: 10px; height: 10px; cursor: se-resize; }
+.resize-n  { top: -4px;    left: 6px;   right: 6px;  height: 6px; }
+.resize-s  { bottom: -4px; left: 6px;   right: 6px;  height: 6px; }
+.resize-w  { left: -4px;   top: 6px;    bottom: 6px; width: 6px; }
+.resize-e  { right: -4px;  top: 6px;    bottom: 6px; width: 6px; }
+.resize-nw { top: -4px;    left: -4px;  width: 10px; height: 10px; }
+.resize-ne { top: -4px;    right: -4px; width: 10px; height: 10px; }
+.resize-sw { bottom: -4px; left: -4px;  width: 10px; height: 10px; }
+.resize-se { bottom: -4px; right: -4px; width: 10px; height: 10px; }
 
 /* ===================================================================
  * Canvas / Game Area
@@ -691,7 +666,6 @@ canvas {
     outline: none;
     resize: none;
     padding: 2px 3px;
-    box-sizing: border-box;
     overflow: auto;
     white-space: pre;
     tab-size: 8;
@@ -771,6 +745,9 @@ canvas {
     /* WCAG 2.5.8: was 22px inside the 30px bar. */
     min-height: 24px;
     letter-spacing: 0.2px;
+    font-family: inherit;
+    color: var(--sys-text);
+    cursor: default;
 }
 
 .taskbar-start:active,
@@ -778,12 +755,6 @@ canvas {
     border-color: var(--sys-dk-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-dk-shadow);
     box-shadow: inset 4px 0 0 var(--zine-accent), inset 1px 1px 0 var(--sys-shadow);
     padding: 3px 4px 1px 8px;
-}
-
-button.taskbar-start {
-    font-family: inherit;
-    color: var(--sys-text);
-    cursor: default;
 }
 
 /* Visible focus for widgets that carry a listbox role or hold their own
@@ -797,7 +768,6 @@ button.taskbar-start {
 .win2k-listbox:focus-visible,
 .win2k-listview:focus-visible,
 .win2k-treeview:focus-visible,
-select.win2k-edit:focus-visible,
 input[type="range"]:focus-visible {
     outline: 1px dotted var(--sys-text);
     outline-offset: -2px;
@@ -854,7 +824,6 @@ input[type="radio"]:focus-visible {
 
 /* Task window buttons */
 
-button.taskbar-window-btn,
 .taskbar-window-btn {
     font-family: inherit;
     color: var(--sys-text);
@@ -985,15 +954,13 @@ button.taskbar-window-btn,
     width: 80px;
     height: 24px;
     background: transparent;
-    margin: 0;
+    margin: -12px 0 0 -40px;
     /* Rotate to make vertical — most reliable cross-browser method */
     transform: rotate(-90deg);
     transform-origin: center center;
     position: absolute;
     top: 50%;
     left: 50%;
-    margin-left: -40px;
-    margin-top: -12px;
 }
 
 /* Track (channel) */
@@ -1088,6 +1055,8 @@ button.taskbar-window-btn,
     border: 1px solid;
     border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
     box-shadow: inset -1px -1px var(--sys-shadow), inset 1px 1px var(--sys-light);
+    background-position: center;
+    background-repeat: no-repeat;
     display: block;
     width: 16px;
     height: 16px;
@@ -1101,23 +1070,15 @@ button.taskbar-window-btn,
 /* Scrollbar Arrows */
 ::-webkit-scrollbar-button:vertical:decrement {
     background-image: url('data:image/svg+xml;utf8,<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><path d="M4 9 L8 5 L12 9 Z" fill="black"/></svg>');
-    background-position: center;
-    background-repeat: no-repeat;
 }
 ::-webkit-scrollbar-button:vertical:increment {
     background-image: url('data:image/svg+xml;utf8,<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><path d="M4 7 L8 11 L12 7 Z" fill="black"/></svg>');
-    background-position: center;
-    background-repeat: no-repeat;
 }
 ::-webkit-scrollbar-button:horizontal:decrement {
     background-image: url('data:image/svg+xml;utf8,<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><path d="M9 4 L5 8 L9 12 Z" fill="black"/></svg>');
-    background-position: center;
-    background-repeat: no-repeat;
 }
 ::-webkit-scrollbar-button:horizontal:increment {
     background-image: url('data:image/svg+xml;utf8,<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><path d="M7 4 L11 8 L7 12 Z" fill="black"/></svg>');
-    background-position: center;
-    background-repeat: no-repeat;
 }
 
 ::-webkit-scrollbar-button:vertical:decrement:active { background-position: center 1px; }
@@ -1159,7 +1120,6 @@ button.taskbar-window-btn,
     padding: 4px 2px;
 }
 
-.win2k-desktop-icon svg,
 .win2k-desktop-icon img {
     width: 32px;
     height: 32px;
@@ -1191,7 +1151,6 @@ button.taskbar-window-btn,
     text-shadow: none;
 }
 
-.win2k-desktop-icon.selected svg,
 .win2k-desktop-icon.selected img {
     /* Dim only: brightness keeps the icon's own colors beside the navy
        label; a saturation lift would repaint them. */
@@ -1256,12 +1215,11 @@ button.taskbar-window-btn,
     }
 
     .win2k-content {
-        overflow-y: auto;
         /* A guest custom dialog wider than the phone (its controls are
            absolutely positioned inside a guest-sized container, so they
            cannot shrink) must not push its right edge off-screen
            unreachable: scroll sideways inside the clamped dialog. */
-        overflow-x: auto;
+        overflow: auto;
         min-height: 0;
     }
 
@@ -1308,15 +1266,9 @@ button.taskbar-window-btn,
 
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
-        animation-duration: 0.01ms !important;
-        animation-iteration-count: 1 !important;
+        animation: none !important;
         transition-duration: 0.01ms !important;
         scroll-behavior: auto !important;
-    }
-    /* A 0.01ms duration still runs one iteration of a blink; make the
-       end state instant instead (WCAG 2.3.3). */
-    *, *::before, *::after {
-        animation: none !important;
     }
 }
 
@@ -1334,7 +1286,6 @@ button.taskbar-window-btn,
     .win2k-listbox:focus-visible,
     .win2k-listview:focus-visible,
     .win2k-treeview:focus-visible,
-    select.win2k-edit:focus-visible,
     input[type="range"]:focus-visible,
     input[type="checkbox"]:focus-visible,
     input[type="radio"]:focus-visible,
@@ -1374,7 +1325,7 @@ button.taskbar-window-btn,
     /* Raised and sunken bevels are box-shadow pairs, which forced colors
        drops: without a real border the buttons, dialog, menus and header
        columns merge into the canvas background (WCAG 1.4.11). */
-    .win2k-window, .win2k-dialog {
+    .win2k-window {
         border: 1px solid CanvasText;
     }
 
@@ -1387,12 +1338,12 @@ button.taskbar-window-btn,
 
     .win2k-edit, .comdlg-file-list, .fontdlg-list,
     .win2k-listbox, .win2k-listview, .win2k-treeview,
-    .win2k-updown, .win2k-dtp {
+    .win2k-updown, .win2k-dtp, .win2k-progress {
         border: 1px solid CanvasText;
     }
 
-    .popup-menu, .menu-item .popup-menu, #start-menu,
-    #taskbar-context-menu, .volume-popup, .context-menu-overlay .popup-menu {
+    .popup-menu, #start-menu,
+    #taskbar-context-menu, .volume-popup {
         border: 1px solid CanvasText;
         background-color: Canvas;
         color: CanvasText;
@@ -1400,10 +1351,6 @@ button.taskbar-window-btn,
 
     .win2k-header-item {
         border-right: 1px solid CanvasText;
-    }
-
-    .win2k-progress {
-        border: 1px solid CanvasText;
     }
 
     .win2k-progress-fill {
