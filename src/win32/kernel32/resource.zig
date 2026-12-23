@@ -5,6 +5,7 @@ const hostToGuest = @import("../../x86/memory.zig").hostToGuest;
 const runtime = @import("../../runtime.zig");
 
 const state = @import("state.zig");
+const ResourceKey = @import("../../loader/module.zig").ResourceKey;
 const w32cc = @import("../../calling_convention.zig");
 const fail = @import("error.zig").fail;
 
@@ -43,51 +44,37 @@ fn lookupResourceSize(ptr: usize) ?u32 {
     return null;
 }
 
-/// A resource name or type: a number, or a string in the resource directory.
-const ResourceName = union(enum) {
-    id: u32,
-    text: []const u8,
-
-    /// `from` reads the string at a guest address that is no number.
-    fn from(value: usize, comptime Unit: type, buf: []u8) ResourceName {
-        if (value <= 0xFFFF) return .{ .id = @intCast(value) };
-        const text = if (Unit == u8) trace.c_span(value) else ansi.narrowWide(trace.c_span_w(value), buf);
-        if (std.mem.cutPrefix(u8, text, "#")) |number| {
-            if (std.fmt.parseInt(u16, number, 10)) |id| return .{ .id = id } else |_| {}
-        }
-        return .{ .text = text };
-    }
-};
-
 /// Determines the location of a resource with the specified type and name in the specified module.
-/// Implementation status: Fully implemented
+/// Implementation status: Partially implemented (returns the first language)
 pub fn FindResourceA(hModule: usize, lpName: usize, lpType: usize) callconv(w32cc.WINAPI) usize {
     return findResource(u8, hModule, lpName, lpType);
 }
 
 /// Determines the location of a resource with the specified type and name in the specified module (Unicode version).
-/// Implementation status: Fully implemented
+/// Implementation status: Partially implemented (returns the first language)
 pub fn FindResourceW(hModule: usize, lpName: usize, lpType: usize) callconv(w32cc.WINAPI) usize {
     return findResource(u16, hModule, lpName, lpType);
 }
 
-fn findResource(comptime Unit: type, hModule: usize, lpName: usize, lpType: usize) usize {
+/// What `value` names: an id below 64K, else a string, where "#123" is the id
+/// 123 too.
+fn resourceKey(comptime Char: type, value: usize) ResourceKey {
+    if (value <= 0xFFFF) return .{ .id = @intCast(value) };
+    const name = if (Char == u8) trace.c_span(value) else trace.c_span_w(value);
+    if (name.len > 1 and name.len <= 6 and name[0] == '#') {
+        var id: u32 = 0;
+        for (name[1..]) |c| {
+            if (c < '0' or c > '9') break;
+            id = id * 10 + (c - '0');
+        } else return .{ .id = id };
+    }
+    return if (Char == u8) .{ .name = name } else .{ .wide_name = name };
+}
+
+fn findResource(comptime Char: type, hModule: usize, lpName: usize, lpType: usize) usize {
     if (trace.enable_tracing) trace.print("KERNEL32: FindResource(hMod={x}, name={x}, type={x})\n", .{ hModule, lpName, lpType });
-    var name_buf: [256]u8 = undefined;
-    var type_buf: [256]u8 = undefined;
-    const name = ResourceName.from(lpName, Unit, &name_buf);
     const m = state.moduleForInstance(if (hModule == 0) state.main_module_handle else hModule) orelse return fail(ERROR_RESOURCE_NAME_NOT_FOUND);
-    const found = switch (ResourceName.from(lpType, Unit, &type_buf)) {
-        .id => |type_id| switch (name) {
-            .id => |id| m.getResource(type_id, id),
-            .text => |text| m.getResourceByName(type_id, text),
-        },
-        .text => |type_name| switch (name) {
-            .id => |id| m.getResourceByTypeName(id, type_name),
-            .text => |text| m.getResourceByTypeAndName(type_name, text),
-        },
-    };
-    const data = found orelse return fail(ERROR_RESOURCE_NAME_NOT_FOUND);
+    const data = m.getResourceByKeys(resourceKey(Char, lpType), resourceKey(Char, lpName)) orelse return fail(ERROR_RESOURCE_NAME_NOT_FOUND);
     if (trace.enable_tracing) trace.print("  -> {x} (size={d})\n", .{ @intFromPtr(data.ptr), data.len });
     return cacheResourceSize(data);
 }
@@ -150,4 +137,15 @@ test "a resource name is a number, text of either width, or a number as text" {
     @import("error.zig").SetLastError(0);
     try std.testing.expectEqual(0, FindResourceW(0x999, 1, 2));
     try std.testing.expectEqual(ERROR_RESOURCE_NAME_NOT_FOUND, @import("error.zig").GetLastError());
+}
+
+test "FindResource keys: ids, #ids and names in both widths" {
+    const std = @import("std");
+    try std.testing.expectEqual(7, resourceKey(u8, 7).id);
+    if (comptime @import("../../platform.zig").uses_guest_memory) return error.SkipZigTest;
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+    try std.testing.expectEqual(123, resourceKey(u8, @intFromPtr("#123")).id);
+    try std.testing.expectEqual(123, resourceKey(u16, @intFromPtr(wide("#123"))).id);
+    try std.testing.expectEqualStrings("#1x", resourceKey(u8, @intFromPtr("#1x")).name);
+    try std.testing.expectEqualSlices(u16, wide("ICO"), resourceKey(u16, @intFromPtr(wide("ICO"))).wide_name);
 }

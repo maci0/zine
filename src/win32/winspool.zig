@@ -1,33 +1,31 @@
-//! WINSPOOL.drv registration.
+//! WINSPOOL.drv registration. There are no printers: OpenPrinter fails, and so does every call that needs its handle.
 
 const env = @import("../loader/env.zig");
 const trace = @import("../trace.zig");
 const w32cc = @import("../calling_convention.zig");
-const kernel32 = @import("kernel32.zig");
+const stub_args = @import("shared.zig").stub_args;
 
-/// Registers WINSPOOL.dll functions with the environment.
+/// Every export, shared with the standalone DLL.
+pub const exports = .{
+    .{ "OpenPrinterA", stub_args(3) },
+    .{ "ClosePrinter", stub_args(1) },
+    .{ "StartDocPrinterA", stub_args(3) },
+    .{ "EndDocPrinter", stub_args(1) },
+    .{ "StartPagePrinter", stub_args(1) },
+    .{ "EndPagePrinter", stub_args(1) },
+    .{ "WritePrinter", stub_args(4) },
+    .{ "EnumPrintersA", &stub_EnumPrintersA },
+    .{ "DocumentPropertiesA", stub_args(6) },
+    .{ "OpenPrinterW", stub_args(3) },
+    .{ "GetPrinterDriverW", stub_args(6) },
+};
+
+/// Registers WINSPOOL.drv functions with the environment.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
-    const m = "WINSPOOL.DRV";
-    try environment.addBuiltinExportComptime(m, "OpenPrinterA", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "ClosePrinter", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "StartDocPrinterA", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "EndDocPrinter", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "StartPagePrinter", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "EndPagePrinter", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "WritePrinter", stub_WritePrinter);
-    try environment.addBuiltinExportComptime(m, "EnumPrintersA", stub_EnumPrintersA);
-    try environment.addBuiltinExportComptime(m, "DocumentPropertiesA", kernel32.stub_args6);
-    try environment.addBuiltinExportComptime(m, "OpenPrinterW", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "GetPrinterDriverW", kernel32.stub_args6);
+    try environment.addBuiltinExports("WINSPOOL.DRV", exports);
 }
 
-pub fn stub_WritePrinter(hPrinter: usize, pBuf: usize, cbBuf: u32, pcWritten: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hPrinter;
-    _ = pBuf;
-    if (pcWritten != 0) trace.writeGuestPtr(pcWritten, cbBuf);
-    return 1;
-}
 pub fn stub_EnumPrintersA(_: u32, _: usize, _: u32, _: usize, _: u32, pcbNeeded: usize, pcReturned: usize) callconv(w32cc.WINAPI) i32 {
     if (pcbNeeded != 0) trace.writeGuestPtr(pcbNeeded, 0);
     if (pcReturned != 0) trace.writeGuestPtr(pcReturned, 0);

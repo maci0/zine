@@ -5,11 +5,15 @@ const env = @import("../loader/env.zig");
 const trace = @import("../trace.zig");
 const w32cc = @import("../calling_convention.zig");
 
+/// Every export, shared with the standalone DLL.
+pub const exports = .{
+    .{ "UnDecorateSymbolName", &stub_UnDecorateSymbolName },
+};
+
 /// Registers IMAGEHLP.dll functions with the environment.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
-    const imagehlp = "IMAGEHLP.dll";
-    try environment.addBuiltinExportComptime(imagehlp, "UnDecorateSymbolName", stub_UnDecorateSymbolName);
+    try environment.addBuiltinExports("IMAGEHLP.dll", exports);
 }
 
 /// Fuzz entry point: the demangler over caller-supplied scratch, so the
@@ -66,49 +70,64 @@ fn msTypeName(code: u8) ?[]const u8 {
         'M' => "float",
         'N' => "double",
         'O' => "long double",
-        'A' => "int",
         else => null,
     };
 }
 
-/// Minimal MSVC name demangler for the common "?name@@..." form emitted by
-/// MSVC 6-era tools. Handles the function signature alphabet (calling
-/// convention + return type + parameter list terminated by "@Z"). Anything
-/// unrecognized is returned verbatim so callers still get the decorated text.
+/// Demangles a global function, `?name@Inner@Outer@@Y<convention><return
+/// type><parameter types>`, whose list is `X` for none or ends with `@`, or with
+/// `Z` for an ellipsis; a last `Z` stands for no exception specification.
+/// Anything else is returned verbatim.
 fn demangleMsName(name: []const u8, out: *[1024]u8) []const u8 {
     if (name.len < 4 or name[0] != '?') return name;
     const sep = std.mem.findPos(u8, name, 1, "@@") orelse return name;
-    const qualified = name[1..sep];
     const sig = name[sep + 2 ..];
-    if (sig.len < 2) return name;
-
-    const cc: []const u8 = switch (sig[0]) {
-        'Y' => "__cdecl",
-        'G' => "__stdcall",
-        'Q' => "__pascal",
-        'S' => "__thiscall",
-        'J' => "__fastcall",
+    if (sig.len < 5 or sig[0] != 'Y') return name;
+    // The second letter of each pair is the exported (__saveregs) variant.
+    const convention = switch (sig[1]) {
+        'A', 'B' => "__cdecl",
+        'C', 'D' => "__pascal",
+        'E', 'F' => "__thiscall",
+        'G', 'H' => "__stdcall",
+        'I', 'J' => "__fastcall",
         else => return name,
     };
-
-    // Leaf component of a qualified name (last '@'-separated piece).
-    const leaf = if (std.mem.findScalarLast(u8, qualified, '@')) |at| qualified[at + 1 ..] else qualified;
-
-    const ret = msTypeName(sig[1]) orelse return name;
-
-    var params_buf: [511]u8 = undefined;
-    var params: std.Io.Writer = .fixed(&params_buf);
-    // Up to the "@Z" terminator or an explicit void parameter.
-    for (sig[2..], 2..) |code, pos| {
-        if (std.mem.startsWith(u8, sig[pos..], "@Z")) break;
-        if (code == 'X') {
-            params.writeAll("void") catch return name;
+    var writer: std.Io.Writer = .fixed(out[0 .. out.len - 1]);
+    writer.print("{s} {s} ", .{ msTypeName(sig[2]) orelse return name, convention }) catch return name;
+    // The innermost name comes first.
+    var pieces = std.mem.splitBackwardsScalar(u8, name[1..sep], '@');
+    while (pieces.next()) |piece| {
+        // Operators and back references are spelled with `?` and digits.
+        if (piece.len == 0 or !(std.ascii.isAlphabetic(piece[0]) or piece[0] == '_')) return name;
+        writer.print("{s}{s}", .{ piece, if (pieces.index == null) "(" else "::" }) catch return name;
+    }
+    const params = sig[3..];
+    if (std.mem.eql(u8, params, "XZ")) {
+        writer.writeAll("void") catch return name;
+    } else for (params, 0..) |code, i| {
+        if (i > 0 and code == '@' and std.mem.eql(u8, params[i..], "@Z")) break;
+        if (i > 0) writer.writeByte(',') catch return name;
+        if (std.mem.eql(u8, params[i..], "ZZ")) {
+            writer.writeAll("...") catch return name;
             break;
         }
-        if (params.end > 0) params.writeAll(", ") catch return name;
-        params.writeAll(msTypeName(code) orelse return name) catch return name;
-    }
-    if (params.end == 0) params.writeAll("void") catch unreachable;
+        if (code == 'X') return name;
+        writer.writeAll(msTypeName(code) orelse return name) catch return name;
+    } else return name;
+    writer.writeByte(')') catch return name;
+    return writer.buffered();
+}
 
-    return std.mem.print(out[0 .. out.len - 1], "{s} {s} {s}({s})", .{ ret, cc, leaf, params.buffered() }) catch name;
+test "UnDecorateSymbolName spells global functions as undname does" {
+    var out: [1024]u8 = undefined;
+    for ([_][2][]const u8{
+        .{ "?foo@@YGHH@Z", "int __stdcall foo(int)" },
+        .{ "?foo@@YAXXZ", "void __cdecl foo(void)" },
+        .{ "?f@Bar@ns@@YIGDN@Z", "unsigned short __fastcall ns::Bar::f(char,double)" },
+        .{ "?log@@YAHHZZ", "int __cdecl log(int,...)" },
+        .{ "?get@Bar@@QAEHXZ", "?get@Bar@@QAEHXZ" }, // a member function
+        .{ "??0Bar@@YAHXZ", "??0Bar@@YAHXZ" },
+        .{ "?foo@@YAHHX@Z", "?foo@@YAHHX@Z" },
+        .{ "?foo@@YAHH", "?foo@@YAHH" },
+    }) |case| try std.testing.expectEqualStrings(case[1], demangleMsName(case[0], &out));
 }

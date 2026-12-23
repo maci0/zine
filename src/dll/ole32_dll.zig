@@ -1,15 +1,8 @@
 //! OLE32.dll export definitions
 
-const com = @import("win32").ole32.com;
+const exports = @import("win32").ole32.exports;
 
 comptime {
     _ = @import("dll_common.zig");
-
-    @export(&com.stub_CoInitialize, .{ .name = "CoInitialize" });
-    @export(&com.stub_CoInitializeEx, .{ .name = "CoInitializeEx" });
-    @export(&com.stub_CoUninitialize, .{ .name = "CoUninitialize" });
-    @export(&com.stub_CoCreateInstance, .{ .name = "CoCreateInstance" });
-    @export(&com.CoTaskMemAlloc, .{ .name = "CoTaskMemAlloc" });
-    @export(&com.stub_CoTaskMemFree, .{ .name = "CoTaskMemFree" });
-    @export(&com.stub_DoDragDrop, .{ .name = "DoDragDrop" });
+    for (exports) |e| @export(e[1], .{ .name = e[0] });
 }

@@ -103,49 +103,16 @@ fn pathsEqualCi(a: []const u8, b: []const u8) bool {
     return text_utils.eqlIgnoreCaseName(norm_a[0..a.len], norm_b[0..b.len]);
 }
 
-/// Case-insensitive exact filename match.
-fn nameEqualsCi(name: []const u8, base: []const u8) bool {
-    // No byte-length gate: NFC and NFD spellings differ in length.
-    return text_utils.eqlIgnoreCaseName(name, base);
-}
-
 /// Case-insensitive filename match against `base`, `base.exe`, or `base.dll`
 /// (Windows module-search semantics).
 fn nameMatchesModuleCi(name: []const u8, base: []const u8) bool {
-    // Compare folded keys so the split point is in folded code points,
-    // not bytes: an NFD base is longer in bytes than its NFC twin, so
-    // slicing the entry at base.len would cut mid-name. Both keys fold
-    // once, before the suffix loop, instead of once per suffix.
-    // A name whose fold outgrows the scratch buffers compares by the
-    // streaming fold instead: comparing truncated keys aliased two long
-    // names sharing a 768-byte folded prefix onto one module.
-    if (name.len > 255 or base.len > 255) {
-        if (!text_utils.eqlIgnoreCaseName(name, base)) {
-            if (!nameMatchesModuleExact(name, base, ".exe")) return nameMatchesModuleExact(name, base, ".dll");
-        }
-        return true;
-    }
-    var name_key_buf: [768]u8 = undefined;
-    var base_key_buf: [768]u8 = undefined;
-    const name_key = text_utils.foldKeyUtf8(name, &name_key_buf);
-    const base_key = text_utils.foldKeyUtf8(base, &base_key_buf);
-    if (!std.mem.startsWith(u8, name_key, base_key)) return false;
-    const rest = name_key[base_key.len..];
-    const suffixes = [_][]const u8{ "", ".exe", ".dll" };
-    for (suffixes) |sfx| {
-        if (text_utils.eqlIgnoreCaseName(rest, sfx)) return true;
+    // The suffixes are ASCII, so each splits at a byte offset; the stems may
+    // differ in length (an NFD spelling is longer than its NFC twin).
+    for ([_][]const u8{ "", ".exe", ".dll" }) |suffix| {
+        if (std.ascii.endsWithIgnoreCase(name, suffix) and
+            text_utils.eqlIgnoreCaseName(name[0 .. name.len - suffix.len], base)) return true;
     }
     return false;
-}
-
-/// `name` equals `base`+`suffix` under the folded compare, for names too
-/// long for the scratch fold keys above. The suffix is ASCII, so the
-/// split is at the byte offset `name.len - suffix.len` and the folded
-/// compare decides both halves.
-fn nameMatchesModuleExact(name: []const u8, base: []const u8, suffix: []const u8) bool {
-    if (name.len != base.len + suffix.len) return false;
-    if (!text_utils.eqlIgnoreCaseName(name[0..base.len], base)) return false;
-    return text_utils.eqlIgnoreCaseName(name[base.len..], suffix);
 }
 
 fn openDirLinux(dir_path: []const u8) error{ Absent, Unreadable }!i32 {
@@ -196,7 +163,7 @@ fn scanDirEntriesCi(dir_path: []const u8, base: []const u8, out: []u8, comptime 
 /// Returns a "dir/Name" path in `out`, or null. std.Io.Dir iteration goes
 /// through Io.Threaded (TLS), which faults in the compat signal context.
 fn findDirEntryCiLinux(dir_path: []const u8, base: []const u8, out: []u8) ?[]const u8 {
-    return scanDirEntriesCi(dir_path, base, out, nameEqualsCi);
+    return scanDirEntriesCi(dir_path, base, out, text_utils.eqlIgnoreCaseName);
 }
 
 /// Raw getdents64 scan of `dir_path` for a module entry matching `base`
@@ -424,7 +391,7 @@ pub const Registry = struct {
                     const found = if (comptime builtin.target.os.tag == .linux) findDirEntryCiLinux(dir, base, &ci_buf) else found: {
                         const d = openDirPortable(dir, .{ .iterate = true }) catch return error.ModuleNotFound;
                         defer d.close(runtime.io());
-                        break :found findInDir(d, dir, base, null, &ci_buf, nameEqualsCi);
+                        break :found findInDir(d, dir, base, null, &ci_buf, text_utils.eqlIgnoreCaseName);
                     };
                     if (found) |ci_path| file_path = try self.allocator.dupe(u8, ci_path);
                 }
@@ -481,7 +448,7 @@ pub const Registry = struct {
                         const parent = std.fs.path.dirname(path) orelse continue;
                         const parent_dir = openDirPortable(parent, .{ .iterate = true }) catch continue;
                         defer parent_dir.close(runtime.io());
-                        const real_path = findInDir(parent_dir, parent, std.fs.path.basename(path), .directory, &parent_buf, nameEqualsCi) orelse continue;
+                        const real_path = findInDir(parent_dir, parent, std.fs.path.basename(path), .directory, &parent_buf, text_utils.eqlIgnoreCaseName) orelse continue;
                         const real_dir = openDirPortable(real_path, .{ .iterate = true }) catch continue;
                         defer real_dir.close(runtime.io());
                         const found = findInDir(real_dir, real_path, name, null, &scan_buf, nameMatchesModuleCi) orelse continue;
@@ -491,7 +458,7 @@ pub const Registry = struct {
                     defer dir.close(runtime.io());
                     const found = findInDir(dir, path, name, null, &scan_buf, nameMatchesModuleCi) orelse continue;
                     file_path = try self.allocator.dupe(u8, found);
-                    if (std.ascii.endsWithIgnoreCase(found, ".dll") and !nameEqualsCi(std.fs.path.basename(found), name)) {
+                    if (std.ascii.endsWithIgnoreCase(found, ".dll") and !text_utils.eqlIgnoreCaseName(std.fs.path.basename(found), name)) {
                         log.info("Found match for {s} -> {s}", .{ name, found });
                     }
                     break;
@@ -519,13 +486,9 @@ pub const Registry = struct {
             const mod = try Module.load(self.allocator, path);
             errdefer mod.deinit();
 
-            // Same stack-first scratch as the lookup above: ordinary module
-            // names fold on the stack, and the map `put` below reuses the
-            // heap fold when there is one, else copies the short key, so the
-            // scratch never outlives the call except as the stored key.
             var mod_key_stack: [256]u8 = undefined;
             const folded_mod = try foldKeyScratch(self.allocator, mod.name, &mod_key_stack);
-            errdefer if (folded_mod.heap) |b| self.allocator.free(b);
+            defer if (folded_mod.heap) |b| self.allocator.free(b);
             const mod_key = folded_mod.key;
 
             // A different file already owns this basename. Windows keeps one
@@ -545,11 +508,8 @@ pub const Registry = struct {
                     mod.deinit();
                     return existing;
                 }
-                // The map key must outlive the scratch: `modules.get` above
-                // borrowed the caller's folded key, so reuse the heap fold
-                // buffer when there is one, otherwise copy the short key.
-                const owned_key: []const u8 = if (folded_mod.heap) |b| b else try self.allocator.dupe(u8, mod_key);
-                errdefer if (folded_mod.heap == null) self.allocator.free(owned_key);
+                const owned_key = try self.allocator.dupe(u8, mod_key);
+                errdefer self.allocator.free(owned_key);
                 try self.modules.put(owned_key, mod);
                 errdefer _ = self.modules.remove(owned_key);
                 try self.load_order.append(self.allocator, mod);
@@ -798,8 +758,8 @@ test "registry: module search matches a non-ASCII name in any case" {
     try testing.expect(nameMatchesModuleCi("CAFÉ.DLL", "café"));
     try testing.expect(nameMatchesModuleCi("café.exe", "CAFÉ"));
     try testing.expect(!nameMatchesModuleCi("café.txt", "café"));
-    try testing.expect(nameEqualsCi("Café.Dll", "café.dll"));
-    try testing.expect(!nameEqualsCi("cafe.dll", "café.dll"));
+    try testing.expect(text_utils.eqlIgnoreCaseName("Café.Dll", "café.dll"));
+    try testing.expect(!text_utils.eqlIgnoreCaseName("cafe.dll", "café.dll"));
 }
 
 test "registry: long module names do not alias on a truncated fold" {
@@ -817,6 +777,37 @@ test "registry: long module names do not alias on a truncated fold" {
     other_buf[799] = 'b';
     try testing.expect(nameMatchesModuleCi(&name_dll, &base_buf));
     try testing.expect(!nameMatchesModuleCi(&name_dll, &other_buf));
+}
+
+test "registry: a loaded module with a long name is found again" {
+    // Its folded key outgrows the 256-byte stack scratch.
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const name = &(@as([100]u8, @splat('m')) ++ ".dll".*);
+    var image: [1024]u8 = @splat(0);
+    image[0..2].* = "MZ".*;
+    std.mem.writeInt(u32, image[60..64], 64, .little);
+    const nt: *align(1) pe.IMAGE_NT_HEADERS32 = @ptrCast(image[64..]);
+    nt.Signature = pe.IMAGE_NT_SIGNATURE;
+    nt.FileHeader.Machine = 0x14C;
+    nt.FileHeader.SizeOfOptionalHeader = @sizeOf(pe.IMAGE_OPTIONAL_HEADER32);
+    nt.OptionalHeader.Magic = 0x10B;
+    nt.OptionalHeader.ImageBase = 0x1000_0000;
+    nt.OptionalHeader.SizeOfImage = 4096;
+    nt.OptionalHeader.SizeOfHeaders = 512;
+    // Relocatable, so the mapping may land anywhere.
+    nt.OptionalHeader.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_BASERELOC].Size = 8;
+    try tmp.dir.writeFile(io, .{ .sub_path = name, .data = &image });
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = dir_buf[0..try tmp.dir.realPathFile(io, ".", &dir_buf)];
+
+    var reg = Registry.init(testing.allocator);
+    defer reg.deinit();
+    try reg.addSearchPath(dir);
+    const mod = try reg.loadModule(name);
+    try testing.expectEqual(mod, reg.findModuleByName(name).?);
+    try testing.expectEqual(mod, try reg.loadModule(name));
 }
 
 test "registry: path equality folds non-ASCII case and separators" {

@@ -11,8 +11,8 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|
-| `cdtInit` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args2`) |
-| `cdtTerm` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args0`) |
-| `cdtDraw` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args6`) |
-| `cdtDrawExt` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args8`) |
-| `cdtAnimate` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args4`) |
+| `cdtInit` | stdcall | Stub | `src/win32/cards.zig:8` (`stub_args(2)`) |
+| `cdtTerm` | stdcall | Stub | `src/win32/cards.zig:9` (`stub_args(0)`) |
+| `cdtDraw` | stdcall | Stub | `src/win32/cards.zig:10` (`stub_args(6)`) |
+| `cdtDrawExt` | stdcall | Stub | `src/win32/cards.zig:11` (`stub_args(8)`) |
+| `cdtAnimate` | stdcall | Stub | `src/win32/cards.zig:12` (`stub_args(4)`) |

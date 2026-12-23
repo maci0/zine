@@ -57,8 +57,7 @@ fn buildImage() [image_len]u8 {
 
     // Root: RT_ICON(3) -> id dir, RT_DIALOG(5) -> a dir holding the named
     // entry "MAINICON", and a named type "MYTYPE" -> id-1 dir. The named
-    // type is what findResourceByTypeNameInImage / ByTypeAndNameInImage
-    // resolve; without it those walks return at the first entry.
+    // type is what the walks with a string type resolve; without it those walks return at the first entry.
     dir.write(&buf, seed_res_rva, &.{ pe_resources.RT_ICON, pe_resources.RT_DIALOG, 0x80000000 | 0x380 }, &.{ 0x80, 0x40, 0x340 }, true);
     // "MYTYPE" name string for the third root entry.
     std.mem.writeInt(u16, buf[seed_res_rva + 0x380 ..][0..2], 6, .little);
@@ -143,11 +142,11 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
 
     for (checked_types) |resource_type| {
         for (checked_ids) |resource_id| {
-            const found = module.findResourceInImage(data, res_dir_rva, resource_type, resource_id);
+            const found = module.findResourceInImage(data, res_dir_rva, .{ .id = resource_type }, .{ .id = resource_id });
             try checkResult(data, found);
             // The walk reads nothing but `data`, so the same lookup must
             // resolve to the same bytes every time.
-            const again = module.findResourceInImage(data, res_dir_rva, resource_type, resource_id);
+            const again = module.findResourceInImage(data, res_dir_rva, .{ .id = resource_type }, .{ .id = resource_id });
             if (found == null and again == null) continue;
             if (found == null or again == null or !std.mem.eql(u8, found.?, again.?)) {
                 return error.LookupNotRepeatable;
@@ -156,22 +155,22 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
         try checkResult(data, module.findFirstResourceInImage(data, res_dir_rva, resource_type));
 
         for (checked_names) |name| {
-            try checkResult(data, module.findResourceByNameInImage(data, res_dir_rva, resource_type, name));
+            try checkResult(data, module.findResourceInImage(data, res_dir_rva, .{ .id = resource_type }, .{ .name = name }));
         }
     }
 
     for (checked_type_names) |type_name| {
         for (checked_type_ids) |resource_id| {
-            const found = module.findResourceByTypeNameInImage(data, res_dir_rva, type_name, resource_id);
+            const found = module.findResourceInImage(data, res_dir_rva, .{ .name = type_name }, .{ .id = resource_id });
             try checkResult(data, found);
-            const again = module.findResourceByTypeNameInImage(data, res_dir_rva, type_name, resource_id);
+            const again = module.findResourceInImage(data, res_dir_rva, .{ .name = type_name }, .{ .id = resource_id });
             if (found == null and again == null) continue;
             if (found == null or again == null or !std.mem.eql(u8, found.?, again.?)) {
                 return error.LookupNotRepeatable;
             }
         }
         for (checked_names) |name| {
-            try checkResult(data, module.findResourceByTypeAndNameInImage(data, res_dir_rva, type_name, name));
+            try checkResult(data, module.findResourceInImage(data, res_dir_rva, .{ .name = type_name }, .{ .name = name }));
         }
     }
 }

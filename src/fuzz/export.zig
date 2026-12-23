@@ -115,42 +115,26 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
     const export_dir_rva = std.mem.readInt(u32, data[0..4], .little);
     const export_dir_size = std.mem.readInt(u32, data[4..8], .little);
 
-    for (checked_names) |name| {
-        const found = module.findExportRvaInImage(data, export_dir_rva, export_dir_size, name);
-        // Forwarder capture: a forwarded name returns null here but must
-        // hand back a string inside the image through findExportInImage.
-        var fwd: ?[]const u8 = null;
-        const found_fwd = module.findExportInImage(data, export_dir_rva, export_dir_size, name, &fwd);
-        if (found_fwd != found) return error.LookupNotRepeatable;
-        if (fwd) |str| {
-            const start = @intFromPtr(str.ptr) - @intFromPtr(data.ptr);
-            if (start > data.len or data.len - start < str.len) return error.ExportRvaOutOfImage;
-            if (found != null) return error.LookupNotRepeatable;
-        }
-        if (found) |func_rva| {
-            if (func_rva >= data.len) return error.ExportRvaOutOfImage;
-        }
-        // The walk reads nothing but `data`, so the same lookup must resolve
-        // to the same address every time.
-        if (module.findExportRvaInImage(data, export_dir_rva, export_dir_size, name) != found) {
-            return error.LookupNotRepeatable;
-        }
-    }
+    for (checked_names) |name| try check(data, export_dir_rva, export_dir_size, .{ .name = name });
+    for (checked_ordinals) |ordinal| try check(data, export_dir_rva, export_dir_size, .{ .ordinal = ordinal });
+}
 
-    for (checked_ordinals) |ordinal| {
-        var fwd: ?[]const u8 = null;
-        const found = module.findExportRvaByOrdinalInImage(data, export_dir_rva, export_dir_size, ordinal, &fwd);
-        if (found) |func_rva| {
-            if (func_rva >= data.len) return error.ExportRvaOutOfImage;
-            if (fwd != null) return error.LookupNotRepeatable;
-        }
-        if (fwd) |str| {
-            const start = @intFromPtr(str.ptr) - @intFromPtr(data.ptr);
-            if (start > data.len or data.len - start < str.len) return error.ExportRvaOutOfImage;
-        }
-        var fwd2: ?[]const u8 = null;
-        if (module.findExportRvaByOrdinalInImage(data, export_dir_rva, export_dir_size, ordinal, &fwd2) != found) {
-            return error.LookupNotRepeatable;
-        }
+fn check(data: []const u8, export_dir_rva: u32, export_dir_size: u32, wanted: module.ExportRef) Failure!void {
+    var fwd: ?[]const u8 = null;
+    const found = module.findExportInImage(data, export_dir_rva, export_dir_size, wanted, &fwd);
+    if (found) |func_rva| {
+        if (func_rva == 0 or func_rva >= data.len) return error.ExportRvaOutOfImage;
+        if (fwd != null) return error.LookupNotRepeatable;
+    }
+    // A forwarded export hands back a string inside the image.
+    if (fwd) |str| {
+        const start = @intFromPtr(str.ptr) - @intFromPtr(data.ptr);
+        if (start > data.len or data.len - start < str.len) return error.ExportRvaOutOfImage;
+    }
+    // The walk reads nothing but `data`, so the same lookup must resolve
+    // to the same address every time.
+    var again: ?[]const u8 = null;
+    if (module.findExportInImage(data, export_dir_rva, export_dir_size, wanted, &again) != found) {
+        return error.LookupNotRepeatable;
     }
 }

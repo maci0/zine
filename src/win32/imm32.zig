@@ -1,53 +1,24 @@
-//! IMM32.dll registration.
+//! IMM32.dll registration. There is no input method: no window has a context.
 
 const env = @import("../loader/env.zig");
-const trace = @import("../trace.zig");
-const w32cc = @import("../calling_convention.zig");
+const shared = @import("shared.zig");
 
-/// Registers IMM32.dll functions with the environment.
+/// Every export, shared with the standalone DLL.
+pub const exports = .{
+    .{ "ImmGetContext", shared.stub_args(1) },
+    .{ "ImmReleaseContext", shared.answering(2, 1, .{}) }, // TRUE
+    .{ "ImmGetCompositionStringW", shared.stub_args(4) },
+    .{ "ImmSetCompositionWindow", shared.stub_args(2) },
+    .{ "ImmSetCompositionFontA", shared.stub_args(2) },
+    .{ "ImmGetVirtualKey", shared.stub_args(1) },
+    .{ "ImmNotifyIME", shared.stub_args(4) },
+    .{ "ImmGetCompositionWindow", shared.stub_args(2) },
+    .{ "ImmAssociateContext", shared.stub_args(2) },
+    .{ "ImmGetDefaultIMEWnd", shared.stub_args(1) },
+};
+
+/// Registers imm32.dll functions with the environment.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
-    const m = "imm32.dll";
-    try environment.addBuiltinExportComptime(m, "ImmGetContext", stub_ImmGetContext);
-    try environment.addBuiltinExportComptime(m, "ImmReleaseContext", stub_ImmReleaseContext);
-    try environment.addBuiltinExportComptime(m, "ImmGetCompositionStringW", stub_ImmGetCompositionStringW);
-    try environment.addBuiltinExportComptime(m, "ImmSetCompositionWindow", stub_ImmSetCompositionWindow);
-    try environment.addBuiltinExportComptime(m, "ImmSetCompositionFontA", stub_ImmSetCompositionFontA);
-    try environment.addBuiltinExportComptime(m, "ImmGetVirtualKey", stub_ImmGetVirtualKey);
-
-    const kernel32 = @import("kernel32.zig");
-    try environment.addBuiltinExportComptime(m, "ImmNotifyIME", kernel32.stub_args4);
-    try environment.addBuiltinExportComptime(m, "ImmGetCompositionWindow", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, "ImmAssociateContext", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, "ImmGetDefaultIMEWnd", kernel32.stub_args1);
-}
-
-pub fn stub_ImmGetContext(_: usize) callconv(w32cc.WINAPI) usize {
-    if (trace.enable_tracing) trace.print("IMM32: ImmGetContext\n", .{});
-    return 0;
-}
-
-pub fn stub_ImmReleaseContext(_: usize, _: usize) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("IMM32: ImmReleaseContext\n", .{});
-    return 1;
-}
-
-pub fn stub_ImmGetCompositionStringW(_: usize, _: u32, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("IMM32: ImmGetCompositionStringW\n", .{});
-    return 0;
-}
-
-pub fn stub_ImmSetCompositionWindow(_: usize, _: usize) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("IMM32: ImmSetCompositionWindow\n", .{});
-    return 0;
-}
-
-pub fn stub_ImmSetCompositionFontA(_: usize, _: usize) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("IMM32: ImmSetCompositionFontA\n", .{});
-    return 0;
-}
-
-pub fn stub_ImmGetVirtualKey(_: usize) callconv(w32cc.WINAPI) u32 {
-    if (trace.enable_tracing) trace.print("IMM32: ImmGetVirtualKey\n", .{});
-    return 0;
+    try environment.addBuiltinExports("imm32.dll", exports);
 }

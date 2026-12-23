@@ -1,59 +1,34 @@
-//! VERSION.dll registration.
+//! VERSION.dll registration. No file has a version resource here, so the A and W functions agree.
 
 const env = @import("../loader/env.zig");
 const trace = @import("../trace.zig");
 const w32cc = @import("../calling_convention.zig");
+const stub_args = @import("shared.zig").stub_args;
+
+/// Every export, shared with the standalone DLL.
+pub const exports = .{
+    .{ "GetFileVersionInfoSizeA", &stub_GetFileVersionInfoSize },
+    .{ "GetFileVersionInfoSizeW", &stub_GetFileVersionInfoSize },
+    .{ "GetFileVersionInfoA", stub_args(4) },
+    .{ "GetFileVersionInfoW", stub_args(4) },
+    .{ "VerQueryValueA", &stub_VerQueryValue },
+    .{ "VerQueryValueW", &stub_VerQueryValue },
+};
 
 /// Registers VERSION.dll functions with the environment.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
-    const m = "VERSION.dll";
-    try environment.addBuiltinExportComptime(m, "GetFileVersionInfoSizeA", stub_GetFileVersionInfoSizeA);
-    try environment.addBuiltinExportComptime(m, "GetFileVersionInfoA", stub_GetFileVersionInfoA);
-    try environment.addBuiltinExportComptime(m, "VerQueryValueA", stub_VerQueryValueA);
-    try environment.addBuiltinExportComptime(m, "GetFileVersionInfoSizeW", stub_GetFileVersionInfoSizeW);
-    try environment.addBuiltinExportComptime(m, "GetFileVersionInfoW", stub_GetFileVersionInfoW);
-    try environment.addBuiltinExportComptime(m, "VerQueryValueW", stub_VerQueryValueW);
+    try environment.addBuiltinExports("VERSION.dll", exports);
 }
 
-pub fn stub_GetFileVersionInfoSizeA(_: usize, lpdwHandle: usize) callconv(w32cc.WINAPI) u32 {
-    if (lpdwHandle != 0) {
-        trace.writeGuestPtr(lpdwHandle, 0);
-    }
-    if (trace.enable_tracing) trace.print("VERSION: GetFileVersionInfoSizeA -> 0\n", .{});
+pub fn stub_GetFileVersionInfoSize(_: usize, lpdwHandle: usize) callconv(w32cc.WINAPI) u32 {
+    if (lpdwHandle != 0) trace.writeGuestPtr(lpdwHandle, 0);
+    if (trace.enable_tracing) trace.print("VERSION: GetFileVersionInfoSize -> 0\n", .{});
     return 0;
 }
 
-pub fn stub_GetFileVersionInfoA(_: usize, _: u32, _: u32, _: usize) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("VERSION: GetFileVersionInfoA -> 0\n", .{});
-    return 0;
-}
-
-pub fn stub_VerQueryValueA(_: usize, _: usize, _: usize, puLen: usize) callconv(w32cc.WINAPI) i32 {
-    if (puLen != 0) {
-        trace.writeGuestPtr(puLen, 0);
-    }
-    if (trace.enable_tracing) trace.print("VERSION: VerQueryValueA -> 0\n", .{});
-    return 0;
-}
-
-pub fn stub_GetFileVersionInfoSizeW(_: usize, lpdwHandle: usize) callconv(w32cc.WINAPI) u32 {
-    if (lpdwHandle != 0) {
-        trace.writeGuestPtr(lpdwHandle, 0);
-    }
-    if (trace.enable_tracing) trace.print("VERSION: GetFileVersionInfoSizeW -> 0\n", .{});
-    return 0;
-}
-
-pub fn stub_GetFileVersionInfoW(_: usize, _: u32, _: u32, _: usize) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("VERSION: GetFileVersionInfoW -> 0\n", .{});
-    return 0;
-}
-
-pub fn stub_VerQueryValueW(_: usize, _: usize, _: usize, puLen: usize) callconv(w32cc.WINAPI) i32 {
-    if (puLen != 0) {
-        trace.writeGuestPtr(puLen, 0);
-    }
-    if (trace.enable_tracing) trace.print("VERSION: VerQueryValueW -> 0\n", .{});
+pub fn stub_VerQueryValue(_: usize, _: usize, _: usize, puLen: usize) callconv(w32cc.WINAPI) i32 {
+    if (puLen != 0) trace.writeGuestPtr(puLen, 0);
+    if (trace.enable_tracing) trace.print("VERSION: VerQueryValue -> 0\n", .{});
     return 0;
 }
