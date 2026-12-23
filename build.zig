@@ -1844,6 +1844,7 @@ pub fn build(b: *std.Build) void {
     const fuzz_build_options = b.addOptions();
     fuzz_build_options.addOption(u32, "fuzz_seconds", fuzz_seconds);
     fuzz_exe.root_module.addOptions("fuzz_options", fuzz_build_options);
+    fuzz_exe.root_module.addOptions("web_assets", web_assets);
     fuzz_step.dependOn(&fmt_check.step);
     fuzz_step.dependOn(&b.addRunArtifact(fuzz_exe).step);
 }
