@@ -34,21 +34,14 @@ static void write_str(HANDLE h, const char *s) {
 }
 
 static void write_u32(HANDLE h, DWORD v) {
-    char buf[16];
-    int i = 0;
-    if (v == 0) {
-        write_str(h, "0");
-        return;
-    }
-    while (v > 0 && i < 15) {
-        buf[i++] = (char)('0' + (v % 10));
+    char buf[11];
+    int i = 10;
+    buf[i] = '\0';
+    do {
+        buf[--i] = (char)('0' + (v % 10));
         v /= 10;
-    }
-    while (i > 0) {
-        char c = buf[--i];
-        DWORD written = 0;
-        WriteFile(h, &c, 1, &written, (void *)0);
-    }
+    } while (v > 0);
+    write_str(h, buf + i);
 }
 
 void mainCRTStartup(void);
