@@ -19,7 +19,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "PathAppendW", s2);
     try environment.addBuiltinExportComptime(m, "PathCanonicalizeW", s2);
     try environment.addBuiltinExportComptime(m, "PathCommonPrefixW", s3);
-    try environment.addBuiltinExportComptime(m, "PathCompactPathExW", s3);
+    try environment.addBuiltinExportComptime(m, "PathCompactPathExW", s4);
     try environment.addBuiltinExportComptime(m, "PathFileExistsW", s1);
     try environment.addBuiltinExportComptime(m, "PathFindExtensionW", stub_PathFindExtensionW);
     try environment.addBuiltinExportComptime(m, "PathFindFileNameW", stub_PathFindFileNameW);
@@ -54,11 +54,11 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "StrCmpW", s2);
     try environment.addBuiltinExportComptime(m, "StrCpyNW", s3);
     try environment.addBuiltinExportComptime(m, "StrCpyW", s2);
-    try environment.addBuiltinExportComptime(m, "StrDupA", stub_identity);
-    try environment.addBuiltinExportComptime(m, "StrDupW", stub_identity);
-    try environment.addBuiltinExportComptime(m, "StrFormatByteSizeW", s3);
+    try environment.addBuiltinExportComptime(m, "StrDupA", StrDupA);
+    try environment.addBuiltinExportComptime(m, "StrDupW", StrDupW);
+    try environment.addBuiltinExportComptime(m, "StrFormatByteSizeW", s4); // LONGLONG by value takes two slots
     try environment.addBuiltinExportComptime(m, "StrNCatW", s3);
-    try environment.addBuiltinExportComptime(m, "StrRChrW", s2);
+    try environment.addBuiltinExportComptime(m, "StrRChrW", s3);
     try environment.addBuiltinExportComptime(m, "StrRetToBufW", s4);
     try environment.addBuiltinExportComptime(m, "StrStrA", s2);
     try environment.addBuiltinExportComptime(m, "StrStrIA", s2);
@@ -70,18 +70,38 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "UrlUnescapeW", s4);
 }
 
-pub fn stub_identity(ptr: usize) callconv(.c) usize {
-    return ptr;
-}
-
 const w32cc = @import("../calling_convention.zig");
 
 const separators = [_]u16{ '\\', '/' };
 
+/// A LocalAlloc copy of the string, which the caller passes to LocalFree.
+fn duplicate(comptime C: type, source: []const C) ?*anyopaque {
+    // The standalone DLL shares a heap with whichever kernel32 is loaded.
+    const LocalAlloc = if (@import("builtin").target.os.tag == .windows)
+        @extern(*const fn (u32, usize) callconv(w32cc.WINAPI) ?*anyopaque, .{ .name = "LocalAlloc", .library_name = "kernel32" })
+    else
+        @import("kernel32/mem.zig").LocalAlloc;
+    const memory = LocalAlloc(0, (source.len + 1) * @sizeOf(C)) orelse return null;
+    const copy: [*]C = @ptrCast(@alignCast(memory));
+    @memcpy(copy, source);
+    copy[source.len] = 0;
+    return memory;
+}
+
+/// Implementation status: Fully implemented
+pub fn StrDupA(pszSrch: usize) callconv(w32cc.WINAPI) ?*anyopaque {
+    return if (pszSrch == 0) null else duplicate(u8, trace.c_span(pszSrch));
+}
+
+/// Implementation status: Fully implemented
+pub fn StrDupW(pszSrch: usize) callconv(w32cc.WINAPI) ?*anyopaque {
+    return if (pszSrch == 0) null else duplicate(u16, trace.c_span_w(pszSrch));
+}
+
 /// The guest wide string at `ptr`; null reads as empty.
 fn wideSpan(ptr: usize) []u16 {
     if (ptr == 0) return &.{};
-    const s = @as([*]u16, @ptrFromInt(ptr));
+    const s = @as([*]u16, @ptrFromInt(trace.addr(ptr)));
     var len: usize = 0;
     while (len < 32768 and s[len] != 0) len += 1;
     return s[0..len];
@@ -124,7 +144,7 @@ pub fn stub_PathFindExtensionW(pszPath: usize) callconv(w32cc.WINAPI) usize {
 /// Drive number (0=A, 1=B, 2=C, ...) or -1.
 pub fn stub_PathGetDriveNumberW(pszPath: usize) callconv(w32cc.WINAPI) i32 {
     if (pszPath == 0) return -1;
-    const path = @as([*]const u16, @ptrFromInt(pszPath));
+    const path = @as([*]const u16, @ptrFromInt(trace.addr(pszPath)));
     if (path[1] == ':') {
         const c = path[0];
         if (c >= 'A' and c <= 'Z') return @intCast(c - 'A');
@@ -135,10 +155,19 @@ pub fn stub_PathGetDriveNumberW(pszPath: usize) callconv(w32cc.WINAPI) i32 {
 
 pub fn stub_PathIsRelativeW(pszPath: usize) callconv(w32cc.WINAPI) i32 {
     if (pszPath == 0) return 1; // null = relative
-    const path = @as([*]const u16, @ptrFromInt(pszPath));
+    const path = @as([*]const u16, @ptrFromInt(trace.addr(pszPath)));
     // Check for "X:\" pattern
     if (path[0] != 0 and path[1] == ':' and (path[2] == '\\' or path[2] == '/')) return 0;
     // Check for "\\" UNC
     if (path[0] == '\\' and path[1] == '\\') return 0;
     return 1;
+}
+
+test "StrDup returns a copy the caller frees" {
+    var original = "copy".*;
+    const copy = StrDupA(@intFromPtr(&original)).?;
+    defer _ = @import("kernel32/mem.zig").LocalFree(copy);
+    original[0] = 'X';
+    try std.testing.expectEqualStrings("copy", std.mem.span(@as([*:0]const u8, @ptrCast(copy))));
+    try std.testing.expect(StrDupW(0) == null);
 }

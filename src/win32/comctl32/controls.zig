@@ -172,8 +172,8 @@ pub fn CreateStatusWindowA(style: u32, lpszText: usize, hwndParent: usize, wID: 
 pub fn ImageList_GetIconSize(himl: usize, cx: usize, cy: usize) callconv(w32cc.WINAPI) i32 {
     _ = himl;
     if (trace.enable_tracing) trace.print("COMCTL32: ImageList_GetIconSize(cx={x}, cy={x}) -> 16x16\n", .{ cx, cy });
-    if (cx != 0) @as(*align(1) i32, @ptrFromInt(cx)).* = 16;
-    if (cy != 0) @as(*align(1) i32, @ptrFromInt(cy)).* = 16;
+    if (cx != 0) trace.writeGuestPtr(cx, 16);
+    if (cy != 0) trace.writeGuestPtr(cy, 16);
     return 1;
 }
 

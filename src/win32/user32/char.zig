@@ -16,6 +16,18 @@ pub fn CharPrevA(lpszStart: usize, lpszCurrent: usize) callconv(w32cc.WINAPI) us
     return lpszCurrent - 1;
 }
 
+/// The ExA forms name a code page. Every ANSI string here is single-byte
+/// CP1252, so they step exactly like CharNextA and CharPrevA.
+pub fn CharNextExA(CodePage: u32, lpCurrentChar: [*:0]const u8, dwFlags: u32) callconv(w32cc.WINAPI) [*:0]const u8 {
+    _ = .{ CodePage, dwFlags };
+    return CharNextA(lpCurrentChar);
+}
+
+pub fn CharPrevExA(CodePage: u32, lpStart: usize, lpCurrentChar: usize, dwFlags: u32) callconv(w32cc.WINAPI) usize {
+    _ = .{ CodePage, dwFlags };
+    return CharPrevA(lpStart, lpCurrentChar);
+}
+
 pub fn CharPrevW(lpszStart: usize, lpszCurrent: usize) callconv(w32cc.WINAPI) usize {
     if (lpszCurrent <= lpszStart) return lpszStart;
     const back = @divTrunc(lpszCurrent - lpszStart, 2);
@@ -207,4 +219,12 @@ test "CharLowerW string form folds astral capitals" {
     var buf = [_:0]u16{ 0xD801, 0xDC00, 'A', 0 };
     _ = CharLowerW(@intFromPtr(&buf));
     try testing.expectEqualSlices(u16, &.{ 0xD801, 0xDC28, 'a', 0 }, &buf);
+}
+
+test "CharNextExA and CharPrevExA read the string after the code page" {
+    const s = "ab";
+    const at: usize = @intFromPtr(s.ptr);
+    try std.testing.expectEqual(at + 1, @intFromPtr(CharNextExA(1252, s, 0)));
+    try std.testing.expectEqual(at + 1, CharPrevExA(1252, at, at + 2, 0));
+    try std.testing.expectEqual(at, CharPrevExA(1252, at, at, 0));
 }

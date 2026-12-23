@@ -15,12 +15,41 @@ const ERROR_ALREADY_EXISTS: u32 = 183;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_INVALID_HANDLE: u32 = 6;
 const ERROR_INVALID_PARAMETER: u32 = 87;
+const ERROR_NOT_OWNER: u32 = 288;
+const ERROR_TOO_MANY_POSTS: u32 = 298;
 
 /// Gap between polls of an object that may be signaled by another thread.
 /// Charged to the virtual clock when one is installed, so a simulated run
 /// spends no host time and its guest clock advances by the amount the guest
 /// asked to wait.
 const wait_poll_ns: u64 = std.time.ns_per_ms;
+
+const INFINITE: u32 = 0xFFFFFFFF;
+const WAIT_ABANDONED: u32 = 0x80;
+const WAIT_TIMEOUT: u32 = 258;
+
+/// When a guest wait gives up.
+const Deadline = struct {
+    /// Null for INFINITE, which has no deadline: now + 0xFFFFFFFF would be a
+    /// finite ~49.7-day one instead.
+    at_ns: ?i128,
+
+    fn init(milliseconds: u32) Deadline {
+        if (milliseconds == INFINITE) return .{ .at_ns = null };
+        const now = runtime.monoNanoTimestamp();
+        // A simulated wait counts whole milliseconds, so the number of polls
+        // it takes (and the clock a guest reads afterwards) depends only on
+        // the timeout.
+        const start = if (runtime.useVirtualClock()) now - @mod(now, std.time.ns_per_ms) else now;
+        return .{ .at_ns = start + @as(i128, milliseconds) * std.time.ns_per_ms };
+    }
+
+    /// Time left to block, zero once expired, null for INFINITE.
+    fn left(self: Deadline) ?u64 {
+        const at = self.at_ns orelse return null;
+        return @intCast(@max(0, at - runtime.monoNanoTimestamp()));
+    }
+};
 
 /// --- Interlocked operations ---
 /// Implementation status: Partially implemented
@@ -48,8 +77,8 @@ const CriticalSection = struct {
     /// `MutexData.recursion` in this file.
     recursion: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     addr: usize = 0,
-    /// Threads between lookup and finishing with the slot. `getOrCreateCS`
-    /// returns the pointer and drops `cs_table_mutex`, so DeleteCriticalSection
+    /// Threads blocked on `mutex`. They dropped `cs_table_mutex` with the
+    /// slot pointer in hand, so DeleteCriticalSection
     /// must not `cs.* = .{}` while one of them still uses it: that zeroes the
     /// slot mutex under a holder, whose unlock then releases a different
     /// mutex than it acquired and the next enter walks in beside it.
@@ -58,37 +87,35 @@ const CriticalSection = struct {
     /// Set when a delete arrived while `users` was nonzero. The last user out
     /// resets the slot, so the address is not reusable until then.
     deleted: bool = false,
+
+    /// Records `tid` as the owner. It holds `mutex`.
+    fn own(self: *CriticalSection, tid: std.Thread.Id) void {
+        self.owner.store(tid, .monotonic);
+        self.recursion.store(1, .release);
+    }
 };
 
-var cs_table: [MAX_CRITICAL_SECTIONS]CriticalSection = init_cs: {
-    var arr: [MAX_CRITICAL_SECTIONS]CriticalSection = undefined;
-    for (&arr) |*cs| cs.* = .{};
-    break :init_cs arr;
-};
+var cs_table: [MAX_CRITICAL_SECTIONS]CriticalSection = @splat(.{});
 
 var cs_table_mutex: runtime.Mutex = .{};
 
-fn getOrCreateCS(addr: usize) ?*CriticalSection {
-    cs_table_mutex.lock();
-    defer cs_table_mutex.unlock();
+/// The slot of the section at `addr`, claimed on first use. The caller holds
+/// `cs_table_mutex` and pins the slot (`users`) before dropping it.
+fn findOrCreateCSLocked(addr: usize) ?*CriticalSection {
     for (&cs_table) |*cs| {
-        if (cs.addr == addr and !cs.deleted) {
-            cs.users += 1;
-            return cs;
-        }
+        if (cs.addr == addr and !cs.deleted) return cs;
     }
     for (&cs_table) |*cs| {
         if (cs.addr == 0) {
-            cs.* = .{ .addr = addr, .users = 1 };
+            cs.* = .{ .addr = addr };
             return cs;
         }
     }
     return null;
 }
 
-/// Drops one reference taken by `getOrCreateCS`. The last user of a slot that
-/// was deleted while in use frees it, which is the reset `DeleteCriticalSection`
-/// deferred.
+/// Drops one pin (`users`). The last user of a slot that was deleted while in
+/// use frees it, which is the reset `DeleteCriticalSection` deferred.
 fn releaseCS(cs: *CriticalSection) void {
     cs_table_mutex.lock();
     defer cs_table_mutex.unlock();
@@ -100,34 +127,45 @@ fn releaseCS(cs: *CriticalSection) void {
 pub fn InitializeCriticalSection(lpCriticalSection: usize) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("KERNEL32: InitializeCriticalSection({x})\n", .{lpCriticalSection});
     if (lpCriticalSection != 0) {
-        if (getOrCreateCS(lpCriticalSection)) |cs| releaseCS(cs);
+        cs_table_mutex.lock();
+        defer cs_table_mutex.unlock();
+        _ = findOrCreateCSLocked(lpCriticalSection);
     }
 }
 
 /// Implementation status: Partially implemented
 pub fn EnterCriticalSection(lpCriticalSection: usize) callconv(w32cc.WINAPI) void {
     if (lpCriticalSection == 0) return;
-    const cs = getOrCreateCS(lpCriticalSection) orelse return;
-    defer releaseCS(cs);
     const tid = runtime.currentThreadId();
+    cs_table_mutex.lock();
+    const cs = findOrCreateCSLocked(lpCriticalSection) orelse return cs_table_mutex.unlock();
     if (cs.owner.load(.monotonic) == tid) {
         // Recursive entry — same thread, just bump count. Only the owner
         // touches this counter on this path, but Leave's release path
         // stores 0 under no lock after the final decrement, so atomic
         // ops keep the pair race-free.
         _ = cs.recursion.fetchAdd(1, .acq_rel);
-        return;
+        return cs_table_mutex.unlock();
     }
+    // A free section is taken without leaving the table lock; only a thread
+    // that has to block pins the slot.
+    if (cs.mutex.tryLock()) {
+        cs.own(tid);
+        return cs_table_mutex.unlock();
+    }
+    cs.users += 1;
+    cs_table_mutex.unlock();
     cs.mutex.lock();
-    cs.owner.store(tid, .monotonic);
-    cs.recursion.store(1, .release);
+    cs.own(tid);
+    releaseCS(cs);
 }
 
 /// Implementation status: Partially implemented
 pub fn LeaveCriticalSection(lpCriticalSection: usize) callconv(w32cc.WINAPI) void {
     if (lpCriticalSection == 0) return;
-    const cs = getOrCreateCS(lpCriticalSection) orelse return;
-    defer releaseCS(cs);
+    cs_table_mutex.lock();
+    defer cs_table_mutex.unlock();
+    const cs = findOrCreateCSLocked(lpCriticalSection) orelse return;
     if (cs.recursion.load(.acquire) > 1) {
         _ = cs.recursion.fetchSub(1, .acq_rel);
         return;
@@ -145,8 +183,8 @@ pub fn DeleteCriticalSection(lpCriticalSection: usize) callconv(w32cc.WINAPI) vo
     defer cs_table_mutex.unlock();
     for (&cs_table) |*cs| {
         if (cs.addr == lpCriticalSection and !cs.deleted) {
-            // A thread looked this slot up and has not finished with it. Zeroing
-            // it now would reset the mutex it is about to lock or unlock, so
+            // A thread is blocked on this slot. Zeroing it now would reset the
+            // mutex that thread is about to lock, so
             // mark it and let the last releaseCS reset it.
             if (cs.users > 0) {
                 cs.deleted = true;
@@ -171,8 +209,13 @@ const EventData = struct {
     signaled: bool = false,
     mutex: runtime.Mutex = .{},
     cond: runtime.Condition = .{},
-    name: [128]u8 = @as([128]u8, @splat(0)),
-    name_len: u8 = 0,
+
+    fn ready(self: *const EventData) bool {
+        return self.signaled;
+    }
+    fn consume(self: *EventData) void {
+        if (!self.manual_reset) self.signaled = false; // Auto-reset
+    }
 };
 
 const MutexData = struct {
@@ -182,8 +225,31 @@ const MutexData = struct {
     /// borrowing the lock the recursive path does not hold.
     owner: std.atomic.Value(std.Thread.Id) = std.atomic.Value(std.Thread.Id).init(0),
     recursion: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
-    name: [128]u8 = @as([128]u8, @splat(0)),
-    name_len: u8 = 0,
+    /// Set when the owning thread exited; the next owner is told and clears
+    /// it. Guarded by `inner`.
+    abandoned: bool = false,
+
+    /// Bumps the recursion count when the calling thread already owns it.
+    fn reenter(self: *MutexData) bool {
+        if (self.owner.load(.acquire) != runtime.currentThreadId()) return false;
+        _ = self.recursion.fetchAdd(1, .acq_rel);
+        return true;
+    }
+    /// Records the calling thread as owner, after it took `inner`.
+    fn own(self: *MutexData) void {
+        self.owner.store(runtime.currentThreadId(), .release);
+        self.recursion.store(1, .release);
+    }
+    fn release(self: *MutexData) void {
+        if (self.recursion.load(.acquire) > 1) {
+            _ = self.recursion.fetchSub(1, .acq_rel);
+            return;
+        }
+        self.owner.store(0, .release);
+        self.recursion.store(0, .release);
+        self.inner.unlock();
+        runtime.object_signaled.broadcast();
+    }
 };
 
 const SemaphoreData = struct {
@@ -191,8 +257,19 @@ const SemaphoreData = struct {
     cond: runtime.Condition = .{},
     count: i32 = 0,
     max_count: i32 = 1,
-    name: [128]u8 = @as([128]u8, @splat(0)),
-    name_len: u8 = 0,
+
+    fn ready(self: *const SemaphoreData) bool {
+        return self.count > 0;
+    }
+    fn consume(self: *SemaphoreData) void {
+        self.count -= 1;
+    }
+    /// Wakes waiters for `units` just added, once `mutex` is released.
+    fn wake(self: *SemaphoreData, units: i32) void {
+        if (units <= 0) return;
+        if (units == 1) self.cond.signal() else self.cond.broadcast();
+        runtime.object_signaled.broadcast();
+    }
 };
 
 const KernelObject = struct {
@@ -213,6 +290,8 @@ const KernelObject = struct {
     /// open: the second close is the one that releases it. Counted under
     /// `kernel_objects_mutex` like `users`.
     refs: u32 = 0,
+    name: [128]u8 = @splat(0),
+    name_len: u8 = 0,
     event: EventData = .{},
     mutex_obj: MutexData = .{},
     semaphore: SemaphoreData = .{},
@@ -240,19 +319,37 @@ fn kernelHandleForSlot(i: usize) usize {
 /// inside the other's object) and both hand out the same synthetic handle.
 var kernel_objects_mutex: runtime.Mutex = .{};
 
-fn allocKernelObject(obj_type: KernelObjectType) ?*KernelObject {
-    kernel_objects_mutex.lock();
-    defer kernel_objects_mutex.unlock();
+/// Creation parameters, applied under `kernel_objects_mutex`, so a concurrent
+/// opener of the same name never sees a half-initialized object.
+const KernelObjectInit = union(KernelObjectType) {
+    event: struct { manual_reset: bool, signaled: bool },
+    mutex: struct { owned: bool },
+    semaphore: struct { count: i32, max_count: i32 },
+};
+
+/// Claims a free slot. The caller holds `kernel_objects_mutex`.
+fn claimSlotLocked(params: KernelObjectInit) ?*KernelObject {
     for (&kernel_objects, 0..) |*ko, i| {
         // A closed slot (`handle == 0`) with users still pinned is not
         // free: resetting it would hand its storage to the new object
         // while the old waiter is still blocked on it.
-        if (ko.handle == 0 and ko.users == 0) {
-            ko.* = .{ .obj_type = obj_type };
-            ko.handle = kernelHandleForSlot(i);
-            ko.refs = 1;
-            return ko;
+        if (ko.handle != 0 or ko.users != 0) continue;
+        ko.* = .{ .obj_type = params, .handle = kernelHandleForSlot(i), .refs = 1 };
+        switch (params) {
+            .event => |event| {
+                ko.event.manual_reset = event.manual_reset;
+                ko.event.signaled = event.signaled;
+            },
+            .mutex => |mutex| if (mutex.owned) {
+                ko.mutex_obj.inner.lock();
+                ko.mutex_obj.own();
+            },
+            .semaphore => |semaphore| {
+                ko.semaphore.count = semaphore.count;
+                ko.semaphore.max_count = semaphore.max_count;
+            },
         }
+        return ko;
     }
     return null;
 }
@@ -263,6 +360,7 @@ fn allocKernelObject(obj_type: KernelObjectType) ?*KernelObject {
 /// valid until then even if a concurrent thread closes the handle.
 /// Used by WaitForSingleObject/WaitForMultipleObjects.
 pub fn getKernelObject(handle: usize) ?*KernelObject {
+    if (handle == 0) return null; // Free slots carry it.
     kernel_objects_mutex.lock();
     defer kernel_objects_mutex.unlock();
     for (&kernel_objects) |*ko| {
@@ -271,6 +369,17 @@ pub fn getKernelObject(handle: usize) ?*KernelObject {
             return ko;
         }
     }
+    return null;
+}
+
+/// Pins the object of `obj_type` that `handle` names. For any other handle the
+/// calling API fails with ERROR_INVALID_HANDLE.
+fn pinObject(handle: usize, obj_type: KernelObjectType) ?*KernelObject {
+    if (getKernelObject(handle)) |ko| {
+        if (ko.obj_type == obj_type) return ko;
+        releaseKernelObject(ko);
+    }
+    kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
     return null;
 }
 
@@ -286,6 +395,7 @@ pub fn releaseKernelObject(ko: *KernelObject) void {
 /// Unpinned lookup for callers that only read the handle value itself and
 /// touch nothing else (tests); never safe for dereferencing the object.
 pub fn findKernelObject(handle: usize) ?*KernelObject {
+    if (handle == 0) return null;
     kernel_objects_mutex.lock();
     defer kernel_objects_mutex.unlock();
     for (&kernel_objects) |*ko| {
@@ -302,6 +412,7 @@ pub fn findKernelObject(handle: usize) ?*KernelObject {
 /// so a waiter blocked on the object is not operating on a slot a new
 /// create has already recycled.
 pub fn closeKernelObject(handle: usize) bool {
+    if (handle == 0) return false;
     kernel_objects_mutex.lock();
     defer kernel_objects_mutex.unlock();
     for (&kernel_objects) |*ko| {
@@ -319,104 +430,69 @@ pub fn closeKernelObject(handle: usize) bool {
     return false;
 }
 
-fn findByNameLocked(obj_type: KernelObjectType, name: []const u8) ?*KernelObject {
+/// Object names share one namespace whatever the object type.
+fn findByNameLocked(name: []const u8) ?*KernelObject {
     for (&kernel_objects) |*ko| {
         if (ko.handle == 0) continue;
-        if (ko.obj_type != obj_type) continue;
-        const stored = switch (obj_type) {
-            .event => ko.event.name[0..ko.event.name_len],
-            .mutex => ko.mutex_obj.name[0..ko.mutex_obj.name_len],
-            .semaphore => ko.semaphore.name[0..ko.semaphore.name_len],
-        };
         // Named-object identity is case-insensitive (like filenames and
         // file mappings): "GLOBAL\CAFÉ" and "global\cafe\u{0301}" name
         // one object. Byte equality split NFC/NFD and upper/lower pairs.
-        if (text_utils.eqlIgnoreCaseName(stored, name)) return ko;
+        if (text_utils.eqlIgnoreCaseName(ko.name[0..ko.name_len], name)) return ko;
     }
     return null;
 }
 
-fn copyName(dest: *[128]u8, dest_len: *u8, name: []const u8) void {
-    // Cut on a UTF-8 boundary: a raw byte cut can leave a lead byte whose
-    // continuation bytes the next lookup never sees, so the stored name
-    // would not compare equal to the name that created it.
-    const stored = text_utils.truncateUtf8(name, 127);
-    @memcpy(dest[0..stored.len], stored);
-    dest_len.* = @intCast(stored.len);
+/// The part of `name` an object stores and lookups compare. A longer name
+/// keeps only its truncated form, so a repeat of it still resolves to the
+/// first object. Cut on a UTF-8 boundary: a raw byte cut can leave a lead byte
+/// whose continuation bytes the next lookup never sees.
+fn storedName(name: []const u8) []const u8 {
+    return text_utils.truncateUtf8(name, 127);
 }
 
-/// Finds or creates the named object of `obj_type` under one lock, so two
-/// concurrent creators cannot both miss the lookup and allocate a second
-/// object under one name. An existing object gains a reference and the
-/// caller learns via `created` that this call opened rather than created
-/// it. `params` runs only on the creating call, under the same lock, so
-/// the first creator's parameters win without a second unlocked write.
-/// A name too long for the entry keeps only its truncated form, so a
-/// repeat of that same long name still resolves to the first object.
-const NamedInit = struct {
-    event_manual: bool = false,
-    event_signaled: bool = false,
-    mutex_initial_owner: bool = false,
-    semaphore_count: i32 = 0,
-    semaphore_max: i32 = 1,
-
-    fn apply(self: NamedInit, ko: *KernelObject) void {
-        switch (ko.obj_type) {
-            .event => {
-                ko.event.manual_reset = self.event_manual;
-                ko.event.signaled = self.event_signaled;
-            },
-            .mutex => {
-                if (self.mutex_initial_owner) {
-                    ko.mutex_obj.inner.lock();
-                    ko.mutex_obj.owner.store(runtime.currentThreadId(), .release);
-                    ko.mutex_obj.recursion.store(1, .release);
-                }
-            },
-            .semaphore => {
-                ko.semaphore.count = self.semaphore_count;
-                ko.semaphore.max_count = self.semaphore_max;
-            },
-        }
-    }
-};
-
-fn getOrCreateNamed(obj_type: KernelObjectType, name: []const u8, params: NamedInit) struct { ko: ?*KernelObject, created: bool } {
-    if (name.len == 0) return .{ .ko = null, .created = false };
-    kernel_objects_mutex.lock();
-    defer kernel_objects_mutex.unlock();
-    const stored_len = text_utils.truncateUtf8(name, 127).len;
-    if (findByNameLocked(obj_type, name[0..stored_len])) |existing| {
-        existing.refs += 1;
-        return .{ .ko = existing, .created = false };
-    }
-    for (&kernel_objects, 0..) |*ko, i| {
-        if (ko.handle == 0 and ko.users == 0) {
-            ko.* = .{ .obj_type = obj_type };
-            ko.handle = kernelHandleForSlot(i);
-            ko.refs = 1;
-            switch (obj_type) {
-                .event => copyName(&ko.event.name, &ko.event.name_len, name),
-                .mutex => copyName(&ko.mutex_obj.name, &ko.mutex_obj.name_len, name),
-                .semaphore => copyName(&ko.semaphore.name, &ko.semaphore.name_len, name),
+/// Creates a kernel object and returns its handle, or 0 when the table is
+/// full. A guest `lpName` that names a live object of this type opens that one
+/// instead: it gains a reference, keeps its state, and the call reports
+/// ERROR_ALREADY_EXISTS. A name another type holds fails with
+/// ERROR_INVALID_HANDLE. Finding and creating share one lock, so two
+/// concurrent creators cannot allocate two objects under one name.
+fn createKernelObject(lpName: usize, params: KernelObjectInit) usize {
+    const name = if (lpName != 0) storedName(trace.c_span(lpName)) else "";
+    if (lpName != 0 and name.len == 0) return 0;
+    const ko, const created = found: {
+        kernel_objects_mutex.lock();
+        defer kernel_objects_mutex.unlock();
+        if (name.len != 0) if (findByNameLocked(name)) |existing| {
+            if (existing.obj_type != params) {
+                kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
+                return 0;
             }
-            params.apply(ko);
-            return .{ .ko = ko, .created = true };
-        }
-    }
-    return .{ .ko = null, .created = false };
+            existing.refs += 1;
+            break :found .{ existing, false };
+        };
+        const ko = claimSlotLocked(params) orelse return 0;
+        @memcpy(ko.name[0..name.len], name);
+        ko.name_len = @intCast(name.len);
+        break :found .{ ko, true };
+    };
+    // Cleared on a real create: guests detect a second instance by reading the
+    // error of a create that succeeded.
+    kernel32_error.SetLastError(if (created) 0 else ERROR_ALREADY_EXISTS);
+    return ko.handle;
 }
 
-/// Opens the existing named object, taking a reference. Null when no live
-/// object carries the name.
-fn openNamed(obj_type: KernelObjectType, name: []const u8) ?*KernelObject {
-    if (name.len == 0) return null;
+/// Opens the live object of `obj_type` named `name`, taking a reference.
+/// Returns 0 with the last error set when there is none.
+fn openNamed(obj_type: KernelObjectType, name: []const u8) usize {
     kernel_objects_mutex.lock();
     defer kernel_objects_mutex.unlock();
-    const stored_len = text_utils.truncateUtf8(name, 127).len;
-    const ko = findByNameLocked(obj_type, name[0..stored_len]) orelse return null;
-    ko.refs += 1;
-    return ko;
+    const found = if (name.len != 0) findByNameLocked(storedName(name)) else null;
+    if (found) |ko| if (ko.obj_type == obj_type) {
+        ko.refs += 1;
+        return ko.handle;
+    };
+    kernel32_error.SetLastError(if (found == null) ERROR_FILE_NOT_FOUND else ERROR_INVALID_HANDLE);
+    return 0;
 }
 
 // Events
@@ -430,54 +506,33 @@ pub fn CreateEventA(lpEventAttributes: usize, bManualReset: i32, bInitialState: 
     _ = lpEventAttributes;
     if (trace.enable_tracing) trace.print("KERNEL32: CreateEventA(manual={d}, initial={d})\n", .{ bManualReset, bInitialState });
 
-    if (lpName != 0) {
-        const found = getOrCreateNamed(.event, trace.c_span(lpName), .{
-            .event_manual = bManualReset != 0,
-            .event_signaled = bInitialState != 0,
-        });
-        const ko = found.ko orelse return 0;
-        if (!found.created) kernel32_error.SetLastError(ERROR_ALREADY_EXISTS);
-        return ko.handle;
-    }
-
-    const ko = allocKernelObject(.event) orelse return 0;
-    ko.event.manual_reset = bManualReset != 0;
-    ko.event.signaled = bInitialState != 0;
-    return ko.handle;
+    return createKernelObject(lpName, .{ .event = .{ .manual_reset = bManualReset != 0, .signaled = bInitialState != 0 } });
 }
 
 /// SetEvent: Sets the specified event object to the signaled state.
 /// Implementation status: Partially implemented
 pub fn SetEvent(hEvent: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: SetEvent({x})\n", .{hEvent});
-    const ko = getKernelObject(hEvent) orelse {
-        // Reporting success for a handle that names no event hides a guest
-        // bug (closed or never-created handle) as a set that never happened.
-        kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
-        return 0;
-    };
+    const ko = pinObject(hEvent, .event) orelse return 0;
     defer releaseKernelObject(ko);
-    if (ko.obj_type != .event) return 0;
-    ko.event.mutex.lock();
-    defer ko.event.mutex.unlock();
-    ko.event.signaled = true;
-    if (ko.event.manual_reset) {
-        ko.event.cond.broadcast();
-    } else {
-        ko.event.cond.signal();
-    }
+    signalEvent(&ko.event);
     return 1;
+}
+
+fn signalEvent(event: *EventData) void {
+    event.mutex.lock();
+    event.signaled = true;
+    event.mutex.unlock();
+    // Wake after unlocking, so the woken thread does not block on the lock.
+    if (event.manual_reset) event.cond.broadcast() else event.cond.signal();
+    runtime.object_signaled.broadcast();
 }
 
 /// ResetEvent: Resets the specified event object to the nonsignaled state.
 /// Implementation status: Partially implemented
 pub fn ResetEvent(hEvent: usize) callconv(w32cc.WINAPI) i32 {
-    const ko = getKernelObject(hEvent) orelse {
-        kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
-        return 0;
-    };
+    const ko = pinObject(hEvent, .event) orelse return 0;
     defer releaseKernelObject(ko);
-    if (ko.obj_type != .event) return 0;
     ko.event.mutex.lock();
     defer ko.event.mutex.unlock();
     ko.event.signaled = false;
@@ -492,9 +547,7 @@ pub fn OpenEventA(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) call
     if (lpName == 0) return 0;
     const name = trace.c_span(lpName);
     if (trace.enable_tracing) trace.print("KERNEL32: OpenEventA('{s}')\n", .{name});
-    if (openNamed(.event, name)) |ko| return ko.handle;
-    kernel32_error.SetLastError(ERROR_FILE_NOT_FOUND);
-    return 0; // Not found
+    return openNamed(.event, name);
 }
 
 // WaitForSingleObject / WaitForMultipleObjects
@@ -505,6 +558,7 @@ pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.W
     if (trace.enable_tracing) trace.print("KERNEL32: WaitForSingleObject({x}, {d})\n", .{ hHandle, dwMilliseconds });
 
     const process = @import("process.zig");
+    if (hHandle == 0) return waitFailed(ERROR_INVALID_HANDLE); // Free process and thread slots carry it.
     if (process.getChildProc(hHandle)) |cp| {
         defer process.releaseChildProc(cp);
         if (comptime platform.is_native) {
@@ -515,18 +569,18 @@ pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.W
                     // helper with WaitForSingleObject(h, 0) must get
                     // WAIT_TIMEOUT, not hang. Reap via the shared WNOHANG
                     // pass once the deadline passes with no exit.
-                    const deadline_ms = if (dwMilliseconds == 0xFFFFFFFF)
-                        std.math.maxInt(i64)
-                    else
-                        runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
+                    const deadline = Deadline.init(dwMilliseconds);
                     // Poll path needs the WNOHANG reaper (Linux); elsewhere
                     // fall through to the blocking wait below.
-                    if (comptime @import("builtin").target.os.tag == .linux) {
+                    if (comptime builtin.target.os.tag == .linux) {
                         while (cp.exitCode() == null) {
                             process.reapExitedChildren();
                             if (cp.exitCode() != null) break;
-                            if (runtime.monoMilliTimestamp() >= deadline_ms) return 258; // WAIT_TIMEOUT
-                            runtime.pauseOrAdvance(wait_poll_ns);
+                            const left = deadline.left();
+                            if (left == 0) return WAIT_TIMEOUT;
+                            if (runtime.advanceVirtualClock(wait_poll_ns)) continue;
+                            const pid = if (cp.child) |child| child.id else null;
+                            parkOnChild(pid orelse -1, left orelse max_child_park_ns);
                         }
                     }
                     if (cp.exitCode() == null) {
@@ -566,12 +620,9 @@ pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.W
             // running thread, not block. The registry hands the thread over
             // under its lock; the join itself runs outside it so the joined
             // thread's exit path can still reach the registry.
-            const deadline_ms = if (dwMilliseconds == 0xFFFFFFFF)
-                std.math.maxInt(i64)
-            else
-                runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
+            const deadline = Deadline.init(dwMilliseconds);
             while (ti.isRunning()) {
-                if (runtime.monoMilliTimestamp() >= deadline_ms) return 258; // WAIT_TIMEOUT
+                if (deadline.left() == 0) return WAIT_TIMEOUT;
                 runtime.pauseOrAdvance(wait_poll_ns);
             }
             if (process.takeThreadForJoin(ti)) |thread| thread.join();
@@ -590,214 +641,180 @@ pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.W
     // (0xFFFFFFFF) with ERROR_INVALID_HANDLE; reporting WAIT_OBJECT_0 here
     // told the guest its wait succeeded on an object that does not exist.
     log.err("WaitForSingleObject: unknown handle {x}", .{hHandle});
-    kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
+    return waitFailed(ERROR_INVALID_HANDLE);
+}
+
+fn waitFailed(last_error: u32) u32 {
+    kernel32_error.SetLastError(last_error);
     return 0xFFFFFFFF; // WAIT_FAILED
+}
+
+/// Longest uninterrupted park on a child: the reaper runs again after it even
+/// if the host never reports the exit.
+const max_child_park_ns: u64 = std.time.ns_per_s;
+
+/// Blocks until host process `pid` exits or `left_ns` passes, without reaping
+/// it. A process the host cannot open (reaped meanwhile, or a kernel without
+/// pidfd) falls back to one poll interval. Raw syscalls for the reason
+/// `runtime.pauseOrAdvance` gives.
+fn parkOnChild(pid: i32, left_ns: u64) void {
+    const linux = std.os.linux;
+    const rc = linux.pidfd_open(pid, 0);
+    if (linux.errno(rc) != .SUCCESS) return runtime.pauseOrAdvance(wait_poll_ns);
+    const pidfd: i32 = @intCast(rc);
+    defer _ = linux.close(pidfd);
+    var fds = [_]linux.pollfd{.{ .fd = pidfd, .events = linux.POLL.IN, .revents = 0 }};
+    const ms = @min(left_ns, max_child_park_ns) / std.time.ns_per_ms;
+    // Round up, so the last slice does not degrade into zero-timeout polls.
+    _ = linux.poll(&fds, fds.len, @intCast(ms + 1));
 }
 
 /// Wait on a kernel object with timeout.
 fn waitOnKernelObject(ko: *KernelObject, dwMilliseconds: u32) u32 {
-    switch (ko.obj_type) {
-        .event => {
-            ko.event.mutex.lock();
-            defer ko.event.mutex.unlock();
-            if (dwMilliseconds == 0) {
-                if (!ko.event.signaled) return 258; // WAIT_TIMEOUT
-            } else {
-                // Block until signaled or the monotonic deadline expires.
-                // INFINITE (0xFFFFFFFF) has no deadline; mono + 0xFFFFFFFF
-                // would be a finite ~49.7-day deadline instead.
-                const deadline_ms = if (dwMilliseconds == 0xFFFFFFFF)
-                    std.math.maxInt(i64)
-                else
-                    runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
-                while (!ko.event.signaled) {
-                    if (dwMilliseconds == 0xFFFFFFFF) {
-                        ko.event.cond.wait(&ko.event.mutex);
-                    } else {
-                        ko.event.mutex.unlock();
-                        // The poll interval is charged to the virtual clock
-                        // when one is installed; the spin count is then a
-                        // function of the timeout, not of host speed.
-                        runtime.pauseOrAdvance(1_000_000); // 1ms
-                        ko.event.mutex.lock();
-                        // Re-check under the lock: a SetEvent that landed
-                        // while this thread slept off the lock must not race
-                        // the deadline check into a spurious WAIT_TIMEOUT.
-                        if (ko.event.signaled) break;
-                        if (runtime.monoMilliTimestamp() >= deadline_ms)
-                            return 258; // WAIT_TIMEOUT (defer releases the mutex)
-                    }
-                }
-            }
-            if (!ko.event.manual_reset) {
-                ko.event.signaled = false; // Auto-reset
-            }
-            return 0; // WAIT_OBJECT_0
-        },
-        .mutex => {
-            const tid = runtime.currentThreadId();
-            if (ko.mutex_obj.owner.load(.acquire) == tid) {
-                _ = ko.mutex_obj.recursion.fetchAdd(1, .acq_rel);
-                return 0; // WAIT_OBJECT_0
-            }
-            if (dwMilliseconds == 0xFFFFFFFF) {
-                ko.mutex_obj.inner.lock();
-            } else {
-                // A finite timeout is a deadline on the monotonic clock, not a
-                // hint: a mutex held elsewhere must report WAIT_TIMEOUT rather
-                // than block the guest forever. dwMilliseconds == 0 polls once.
-                const deadline_ms = runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
-                while (!ko.mutex_obj.inner.tryLock()) {
-                    if (dwMilliseconds == 0) return 258; // WAIT_TIMEOUT
-                    if (runtime.monoMilliTimestamp() >= deadline_ms) return 258; // WAIT_TIMEOUT
-                    runtime.pauseOrAdvance(wait_poll_ns);
-                }
-            }
-            ko.mutex_obj.owner.store(tid, .release);
-            ko.mutex_obj.recursion.store(1, .release);
-            return 0; // WAIT_OBJECT_0
-        },
-        .semaphore => {
-            ko.semaphore.mutex.lock();
-            defer ko.semaphore.mutex.unlock();
-            if (dwMilliseconds == 0) {
-                if (ko.semaphore.count <= 0) return 258; // WAIT_TIMEOUT
-            } else {
-                // Block until a slot frees or the monotonic deadline expires.
-                const deadline_ms = if (dwMilliseconds == 0xFFFFFFFF)
-                    std.math.maxInt(i64)
-                else
-                    runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
-                while (ko.semaphore.count <= 0) {
-                    if (dwMilliseconds == 0xFFFFFFFF) {
-                        ko.semaphore.cond.wait(&ko.semaphore.mutex);
-                    } else {
-                        ko.semaphore.mutex.unlock();
-                        runtime.pauseOrAdvance(1_000_000);
-                        ko.semaphore.mutex.lock();
-                        if (ko.semaphore.count > 0) break;
-                        if (runtime.monoMilliTimestamp() >= deadline_ms)
-                            return 258; // WAIT_TIMEOUT (defer releases the mutex)
-                    }
-                }
-            }
-            ko.semaphore.count -= 1;
-            return 0; // WAIT_OBJECT_0
-        },
-    }
+    const acquired = switch (ko.obj_type) {
+        .event => waitUntilReady(&ko.event, dwMilliseconds),
+        .semaphore => waitUntilReady(&ko.semaphore, dwMilliseconds),
+        .mutex => waitForMutex(&ko.mutex_obj, dwMilliseconds),
+    };
+    if (!acquired) return WAIT_TIMEOUT;
+    return if (takeAbandoned(ko)) WAIT_ABANDONED else 0; // WAIT_OBJECT_0
 }
 
-/// Non-blocking attempt to acquire a sync object. Returns true if acquired.
-fn tryAcquire(handle: usize) bool {
-    // Thread handle?
-    const process = @import("process.zig");
-    if (process.getThreadInfo(handle)) |ti| {
-        defer process.releaseThreadInfoRef(ti);
-        return !ti.isRunning(); // Signaled when thread has finished
-    }
-    // Kernel object?
-    const ko = getKernelObject(handle) orelse return false; // Unknown handle is not signaled
+/// Whether `ko` is a mutex, just acquired by the calling thread, whose previous
+/// owner exited without releasing it. Reported to one owner.
+fn takeAbandoned(ko: *KernelObject) bool {
+    if (ko.obj_type != .mutex or !ko.mutex_obj.abandoned) return false;
+    ko.mutex_obj.abandoned = false;
+    return true;
+}
+
+fn takeAbandonedHandle(handle: usize) bool {
+    const ko = getKernelObject(handle) orelse return false;
     defer releaseKernelObject(ko);
-    switch (ko.obj_type) {
-        .event => {
-            ko.event.mutex.lock();
-            defer ko.event.mutex.unlock();
-            if (ko.event.signaled) {
-                if (!ko.event.manual_reset) ko.event.signaled = false;
-                return true;
-            }
-            return false;
-        },
-        .mutex => {
-            const tid = runtime.currentThreadId();
-            if (ko.mutex_obj.owner.load(.acquire) == tid) {
-                _ = ko.mutex_obj.recursion.fetchAdd(1, .acq_rel);
-                return true;
-            }
-            if (ko.mutex_obj.inner.tryLock()) {
-                ko.mutex_obj.owner.store(tid, .release);
-                ko.mutex_obj.recursion.store(1, .release);
-                return true;
-            }
-            return false;
-        },
-        .semaphore => {
-            ko.semaphore.mutex.lock();
-            defer ko.semaphore.mutex.unlock();
-            if (ko.semaphore.count > 0) {
-                ko.semaphore.count -= 1;
-                return true;
-            }
-            return false;
-        },
-    }
+    return takeAbandoned(ko);
 }
 
-/// Check if a sync object is signaled without acquiring it.
-fn isSignaled(handle: usize) bool {
+/// Blocks until `obj` (an event or semaphore) is signalled, then consumes the
+/// signal. False when the timeout expired first.
+fn waitUntilReady(obj: anytype, dwMilliseconds: u32) bool {
+    obj.mutex.lock();
+    defer obj.mutex.unlock();
+    if (dwMilliseconds == 0) {
+        if (!obj.ready()) return false;
+    } else {
+        const deadline = Deadline.init(dwMilliseconds);
+        while (!obj.ready()) {
+            if (dwMilliseconds != INFINITE and runtime.useVirtualClock()) {
+                // The poll interval is charged to the virtual clock; the
+                // spin count is then a function of the timeout, not of host
+                // speed.
+                obj.mutex.unlock();
+                runtime.pauseOrAdvance(wait_poll_ns);
+                obj.mutex.lock();
+            } else {
+                obj.cond.wait(&obj.mutex, deadline.left());
+            }
+            // Re-check under the lock before the deadline: a signal that
+            // landed while this thread was off the lock must not race it into
+            // a spurious WAIT_TIMEOUT.
+            if (!obj.ready() and deadline.left() == 0) return false;
+        }
+    }
+    obj.consume();
+    return true;
+}
+
+/// Blocks until the calling thread owns `mutex`. A finite timeout is a
+/// deadline on the monotonic clock, not a hint: a mutex held elsewhere must
+/// report WAIT_TIMEOUT rather than block the guest forever.
+fn waitForMutex(mutex: *MutexData, dwMilliseconds: u32) bool {
+    if (mutex.reenter()) return true;
+    if (dwMilliseconds == INFINITE) {
+        mutex.inner.lock();
+    } else {
+        const deadline = Deadline.init(dwMilliseconds);
+        while (!mutex.inner.tryLock()) {
+            if (dwMilliseconds == 0) return false; // Polls once.
+            const left = deadline.left().?;
+            if (left == 0) return false;
+            if (runtime.advanceVirtualClock(wait_poll_ns)) continue;
+            if (mutex.inner.lockTimeout(left)) break;
+        }
+    }
+    mutex.own();
+    return true;
+}
+
+/// Whether the process or thread `handle` names has ended, which signals it
+/// for good. Null when it names neither.
+fn hasExited(handle: usize) ?bool {
     const process = @import("process.zig");
+    if (handle == 0) return null; // Free slots carry it.
     if (process.getThreadInfo(handle)) |ti| {
         defer process.releaseThreadInfoRef(ti);
         return !ti.isRunning();
     }
+    const cp = process.getChildProc(handle) orelse return null;
+    defer process.releaseChildProc(cp);
+    if (cp.exitCode() == null) process.reapExitedChildren();
+    return cp.exitCode() != null;
+}
+
+/// Non-blocking attempt to acquire a sync object. Returns true if acquired.
+fn tryAcquire(handle: usize) bool {
+    if (hasExited(handle)) |exited| return exited;
+    const ko = getKernelObject(handle) orelse return false; // Unknown handle is not signaled
+    defer releaseKernelObject(ko);
+    // Not waitOnKernelObject for a mutex: a zero wait there reads the guest
+    // clock, which steps a virtual one.
+    if (ko.obj_type != .mutex) return waitOnKernelObject(ko, 0) == 0;
+    if (ko.mutex_obj.reenter()) return true;
+    if (!ko.mutex_obj.inner.tryLock()) return false;
+    ko.mutex_obj.own();
+    return true;
+}
+
+/// Check if a sync object is signaled without acquiring it.
+fn isSignaled(handle: usize) bool {
+    if (hasExited(handle)) |exited| return exited;
     const ko = getKernelObject(handle) orelse return false;
     defer releaseKernelObject(ko);
     // Each flag is written under its own object lock by the setter, so the
     // poll has to read it under that lock too.
     return switch (ko.obj_type) {
-        .event => blk: {
-            ko.event.mutex.lock();
-            defer ko.event.mutex.unlock();
-            break :blk ko.event.signaled;
+        inline .event, .semaphore => |tag| blk: {
+            const obj = &@field(ko, @tagName(tag));
+            obj.mutex.lock();
+            defer obj.mutex.unlock();
+            break :blk obj.ready();
         },
         .mutex => blk: {
             const owner = ko.mutex_obj.owner.load(.acquire);
             break :blk owner == 0 or owner == runtime.currentThreadId();
-        },
-        .semaphore => blk: {
-            ko.semaphore.mutex.lock();
-            defer ko.semaphore.mutex.unlock();
-            break :blk ko.semaphore.count > 0;
         },
     };
 }
 
 /// Undo one successful `tryAcquire` from a failed WAIT_ALL pass: give the
 /// taken unit back (semaphore count, mutex recursion/ownership, auto-reset
-/// event signal) so the caller can retry the whole set. Manual-reset events
-/// and thread handles consumed nothing, so they need no undo. Without the
+/// event signal) so the caller can retry the whole set. Manual-reset events,
+/// process and thread handles consumed nothing, so they need no undo. Without the
 /// rollback a WAIT_ALL that acquired half its set and then failed the rest
 /// kept that half — violating Win32's all-or-nothing wait and stealing
 /// semaphore units / mutex ownership other waiters were entitled to.
 fn undoAcquire(handle: usize) void {
-    const process = @import("process.zig");
-    if (process.getThreadInfo(handle)) |ti| {
-        process.releaseThreadInfoRef(ti);
-        return;
-    }
     const ko = getKernelObject(handle) orelse return;
     defer releaseKernelObject(ko);
     switch (ko.obj_type) {
-        .event => {
-            if (ko.event.manual_reset) return;
-            ko.event.mutex.lock();
-            defer ko.event.mutex.unlock();
-            ko.event.signaled = true;
-        },
-        .mutex => {
-            if (ko.mutex_obj.recursion.load(.acquire) > 1) {
-                _ = ko.mutex_obj.recursion.fetchSub(1, .acq_rel);
-                return;
-            }
-            ko.mutex_obj.owner.store(0, .release);
-            ko.mutex_obj.recursion.store(0, .release);
-            ko.mutex_obj.inner.unlock();
-        },
+        // Signals again: a waiter that looked while the unit was taken is
+        // parked and would otherwise sleep through its return.
+        .event => if (!ko.event.manual_reset) signalEvent(&ko.event),
+        .mutex => ko.mutex_obj.release(),
         .semaphore => {
             ko.semaphore.mutex.lock();
-            defer ko.semaphore.mutex.unlock();
             ko.semaphore.count += 1;
-            ko.semaphore.cond.signal();
+            ko.semaphore.mutex.unlock();
+            ko.semaphore.wake(1);
         },
     }
 }
@@ -807,60 +824,58 @@ fn undoAcquire(handle: usize) void {
 pub fn WaitForMultipleObjects(nCount: u32, lpHandles: usize, bWaitAll: i32, dwMilliseconds: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: WaitForMultipleObjects(n={d}, all={d}, ms={d})\n", .{ nCount, bWaitAll, dwMilliseconds });
 
-    if (nCount == 0 or lpHandles == 0) {
-        kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
-        return 0xFFFFFFFF; // WAIT_FAILED
-    }
-
-    const handles = @as([*]const u32, @ptrFromInt(lpHandles));
-    const count = @min(nCount, 64); // Win32 max is MAXIMUM_WAIT_OBJECTS (64)
+    if (nCount == 0 or nCount > 64 or lpHandles == 0) return waitFailed(ERROR_INVALID_PARAMETER); // MAXIMUM_WAIT_OBJECTS
+    const handles = @as([*]align(1) const u32, @ptrFromInt(lpHandles))[0..nCount];
 
     // Timeout is a monotonic-clock deadline (same as WaitForSingleObject),
-    // not an iteration count: counting 1ms polls granted the full timeout
-    // plus a poll interval per counted millisecond whenever a poll took
-    // longer than 1ms of host time, and under a virtual clock a poll that
-    // also advanced the cursor (tryAcquire on some handles) inherited that
-    // as wait time.
-    const deadline_ms: i64 = if (dwMilliseconds == 0xFFFFFFFF)
-        std.math.maxInt(i64)
-    else
-        runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
+    // not an iteration count.
+    const deadline = Deadline.init(dwMilliseconds);
 
-    if (bWaitAll == 0) {
-        // Wait for ANY — poll each handle, return first signaled
-        while (true) {
-            for (0..count) |i| {
-                const h: usize = handles[i];
-                if (tryAcquire(h)) return @intCast(i); // WAIT_OBJECT_0 + i
-            }
-            if (dwMilliseconds == 0 and dwMilliseconds != 0xFFFFFFFF) return 258; // WAIT_TIMEOUT
-            if (runtime.monoMilliTimestamp() >= deadline_ms) return 258;
-            runtime.pauseOrAdvance(wait_poll_ns); // 1ms between polls
+    // Every change of a kernel object to signaled reaches `object_signaled`.
+    // The exit of a thread or process does not, so a set naming one is
+    // re-checked every poll interval.
+    var poll = false;
+    for (handles) |h| {
+        if (hasExited(h) != null) {
+            poll = true;
+        } else if (findKernelObject(h) == null) {
+            return waitFailed(ERROR_INVALID_HANDLE);
         }
-    } else {
-        // Wait for ALL: acquire-or-rollback. Checking isSignaled for every
-        // handle and then acquiring each one opened a window where a
-        // competitor took an object between check and acquire, and the
-        // unconditional acquire loop either returned success without
-        // holding every object or left a partial acquisition behind.
-        // Acquiring in order and undoing the prefix on failure keeps the
-        // wait all-or-nothing; each retry re-checks from scratch.
-        while (true) {
-            var acquired: usize = 0;
-            var failed = false;
-            for (0..count) |i| {
-                if (tryAcquire(handles[i])) {
-                    acquired += 1;
-                } else {
-                    failed = true;
-                    break;
-                }
+    }
+
+    while (true) {
+        const seen = runtime.object_signaled.current();
+        var raced = false;
+        if (bWaitAll == 0) {
+            // Wait for ANY — poll each handle, return first signaled
+            for (handles, 0..) |h, i| {
+                if (tryAcquire(h)) return @as(u32, @intCast(i)) + if (takeAbandonedHandle(h)) WAIT_ABANDONED else 0;
             }
-            if (!failed) return 0; // WAIT_OBJECT_0 — every object acquired
-            for (0..acquired) |i| undoAcquire(handles[i]);
-            if (dwMilliseconds == 0 and dwMilliseconds != 0xFFFFFFFF) return 258;
-            if (runtime.monoMilliTimestamp() >= deadline_ms) return 258;
+        } else if (for (handles) |h| {
+            if (!isSignaled(h)) break false;
+        } else true) {
+            // Wait for ALL: acquire-or-rollback, once every object looks
+            // signaled. A competitor can still take one between check and
+            // acquire. Acquiring in order and undoing the prefix on failure
+            // keeps the wait all-or-nothing.
+            const acquired = for (handles, 0..) |h, i| {
+                if (!tryAcquire(h)) break i;
+            } else {
+                var abandoned = false;
+                for (handles) |h| abandoned = takeAbandonedHandle(h) or abandoned;
+                return if (abandoned) WAIT_ABANDONED else 0;
+            };
+            for (handles[0..acquired]) |h| undoAcquire(h);
+            raced = true;
+        }
+        if (dwMilliseconds == 0) return WAIT_TIMEOUT;
+        const left = deadline.left();
+        if (left == 0) return WAIT_TIMEOUT;
+        if (raced or poll) {
+            // A rollback itself signaled, so parking would return at once.
             runtime.pauseOrAdvance(wait_poll_ns);
+        } else if (!runtime.advanceVirtualClock(wait_poll_ns)) {
+            runtime.object_signaled.park(seen, left);
         }
     }
 }
@@ -883,27 +898,17 @@ var tls_in_use: [MAX_TLS_SLOTS]bool = @as([MAX_TLS_SLOTS]bool, @splat(false));
 const MAX_TLS_THREADS = @import("../thread_limits.zig").MAX_GUEST_THREADS + 1;
 
 const TlsThreadEntry = struct {
-    thread_id: u64,
-    slots: [MAX_TLS_SLOTS]usize,
+    thread_id: u64 = 0,
+    slots: [MAX_TLS_SLOTS]usize = @splat(0),
 };
 
-var tls_threads: [MAX_TLS_THREADS]TlsThreadEntry = init: {
-    var entries: [MAX_TLS_THREADS]TlsThreadEntry = undefined;
-    for (&entries) |*e| {
-        e.thread_id = 0;
-        e.slots = @as([MAX_TLS_SLOTS]usize, @splat(0));
-    }
-    break :init entries;
-};
+var tls_threads: [MAX_TLS_THREADS]TlsThreadEntry = @splat(.{});
 
 /// The entry handed to a thread the table has no room for. Reads see zero
 /// and writes are dropped, which is what a thread without TLS storage looks
 /// like; the alternative, another thread's entry, would hand one guest thread
 /// the values of another.
-var tls_overflow_entry: TlsThreadEntry = .{
-    .thread_id = 0,
-    .slots = @as([MAX_TLS_SLOTS]usize, @splat(0)),
-};
+var tls_overflow_entry: TlsThreadEntry = .{};
 
 fn getOrCreateTlsEntry() *TlsThreadEntry {
     const tid = runtime.currentThreadId();
@@ -922,17 +927,26 @@ fn getOrCreateTlsEntry() *TlsThreadEntry {
     return &tls_overflow_entry;
 }
 
-/// Releases the calling host thread's TLS entry, so the next thread to be
+/// Runs as the calling guest thread ends: releases the mutexes it still owns,
+/// marked abandoned, and its TLS entry, so the next thread to be
 /// given this id starts with zeroed slots instead of inheriting them. Host
 /// thread ids are reused once a thread exits, and the entries are keyed by
 /// exactly that id.
 pub fn releaseTlsEntryForCurrentThread() void {
     const tid = runtime.currentThreadId();
+    kernel_objects_mutex.lock();
+    for (&kernel_objects) |*ko| {
+        if (ko.mutex_obj.owner.load(.acquire) != tid) continue;
+        ko.mutex_obj.abandoned = true;
+        ko.mutex_obj.recursion.store(1, .release);
+        ko.mutex_obj.release();
+    }
+    kernel_objects_mutex.unlock();
     tls_mutex.lock();
     defer tls_mutex.unlock();
     for (&tls_threads) |*entry| {
         if (entry.thread_id == tid) {
-            entry.* = .{ .thread_id = 0, .slots = @as([MAX_TLS_SLOTS]usize, @splat(0)) };
+            entry.* = .{};
             return;
         }
     }
@@ -1013,22 +1027,11 @@ pub fn TlsFree(dwTlsIndex: u32) callconv(w32cc.WINAPI) i32 {
 pub fn CreateMutexA(lpMutexAttributes: usize, bInitialOwner: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
     _ = lpMutexAttributes;
     if (lpName != 0) {
-        const name = trace.c_span(lpName);
-        if (trace.enable_tracing) trace.print("KERNEL32: CreateMutexA('{s}')\n", .{name});
-        const found = getOrCreateNamed(.mutex, name, .{ .mutex_initial_owner = bInitialOwner != 0 });
-        const ko = found.ko orelse return 0;
-        if (!found.created) kernel32_error.SetLastError(ERROR_ALREADY_EXISTS);
-        return ko.handle;
+        if (trace.enable_tracing) trace.print("KERNEL32: CreateMutexA('{s}')\n", .{trace.c_span(lpName)});
+    } else {
+        if (trace.enable_tracing) trace.print("KERNEL32: CreateMutexA(unnamed)\n", .{});
     }
-    if (trace.enable_tracing) trace.print("KERNEL32: CreateMutexA(unnamed)\n", .{});
-
-    const ko = allocKernelObject(.mutex) orelse return 0;
-    if (bInitialOwner != 0) {
-        ko.mutex_obj.inner.lock();
-        ko.mutex_obj.owner.store(runtime.currentThreadId(), .release);
-        ko.mutex_obj.recursion.store(1, .release);
-    }
-    return ko.handle;
+    return createKernelObject(lpName, .{ .mutex = .{ .owned = bInitialOwner != 0 } });
 }
 
 /// OpenMutexA: Opens an existing named mutex object.
@@ -1039,29 +1042,20 @@ pub fn OpenMutexA(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) call
     if (lpName == 0) return 0;
     const name = trace.c_span(lpName);
     if (trace.enable_tracing) trace.print("KERNEL32: OpenMutexA('{s}')\n", .{name});
-    if (openNamed(.mutex, name)) |ko| return ko.handle;
-    kernel32_error.SetLastError(ERROR_FILE_NOT_FOUND);
-    return 0;
+    return openNamed(.mutex, name);
 }
 
 /// ReleaseMutex: Releases ownership of the specified mutex object.
 /// Implementation status: Partially implemented
 pub fn ReleaseMutex(hMutex: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: ReleaseMutex({x})\n", .{hMutex});
-    const ko = getKernelObject(hMutex) orelse {
-        kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
-        return 0;
-    };
+    const ko = pinObject(hMutex, .mutex) orelse return 0;
     defer releaseKernelObject(ko);
-    if (ko.obj_type != .mutex) return 0;
-    const recursion = ko.mutex_obj.recursion.load(.acquire);
-    if (recursion > 1) {
-        _ = ko.mutex_obj.recursion.fetchSub(1, .acq_rel);
-        return 1;
+    if (ko.mutex_obj.owner.load(.acquire) != runtime.currentThreadId()) {
+        kernel32_error.SetLastError(ERROR_NOT_OWNER);
+        return 0;
     }
-    ko.mutex_obj.owner.store(0, .release);
-    ko.mutex_obj.recursion.store(0, .release);
-    ko.mutex_obj.inner.unlock();
+    ko.mutex_obj.release();
     return 1; // TRUE = success
 }
 
@@ -1075,22 +1069,15 @@ pub fn ReleaseMutex(hMutex: usize) callconv(w32cc.WINAPI) i32 {
 pub fn CreateSemaphoreA(lpSemaphoreAttributes: usize, lInitialCount: i32, lMaximumCount: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
     _ = lpSemaphoreAttributes;
     if (lpName != 0) {
-        const name = trace.c_span(lpName);
-        if (trace.enable_tracing) trace.print("KERNEL32: CreateSemaphoreA('{s}')\n", .{name});
-        const found = getOrCreateNamed(.semaphore, name, .{
-            .semaphore_count = lInitialCount,
-            .semaphore_max = lMaximumCount,
-        });
-        const ko = found.ko orelse return 0;
-        if (!found.created) kernel32_error.SetLastError(ERROR_ALREADY_EXISTS);
-        return ko.handle;
+        if (trace.enable_tracing) trace.print("KERNEL32: CreateSemaphoreA('{s}')\n", .{trace.c_span(lpName)});
+    } else {
+        if (trace.enable_tracing) trace.print("KERNEL32: CreateSemaphoreA(unnamed, init={d}, max={d})\n", .{ lInitialCount, lMaximumCount });
     }
-    if (trace.enable_tracing) trace.print("KERNEL32: CreateSemaphoreA(unnamed, init={d}, max={d})\n", .{ lInitialCount, lMaximumCount });
-
-    const ko = allocKernelObject(.semaphore) orelse return 0;
-    ko.semaphore.count = lInitialCount;
-    ko.semaphore.max_count = lMaximumCount;
-    return ko.handle;
+    if (lMaximumCount <= 0 or lInitialCount < 0 or lInitialCount > lMaximumCount) {
+        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    return createKernelObject(lpName, .{ .semaphore = .{ .count = lInitialCount, .max_count = lMaximumCount } });
 }
 
 /// OpenSemaphoreA: Opens an existing named semaphore object.
@@ -1101,32 +1088,30 @@ pub fn OpenSemaphoreA(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) 
     if (lpName == 0) return 0;
     const name = trace.c_span(lpName);
     if (trace.enable_tracing) trace.print("KERNEL32: OpenSemaphoreA('{s}')\n", .{name});
-    if (openNamed(.semaphore, name)) |ko| return ko.handle;
-    kernel32_error.SetLastError(ERROR_FILE_NOT_FOUND);
-    return 0;
+    return openNamed(.semaphore, name);
 }
 
 /// ReleaseSemaphore: Increases the count of the specified semaphore object.
 /// Implementation status: Partially implemented
 pub fn ReleaseSemaphore(hSemaphore: usize, lReleaseCount: i32, lpPreviousCount: usize) callconv(w32cc.WINAPI) i32 {
-    const ko = getKernelObject(hSemaphore) orelse {
-        if (lpPreviousCount != 0) @as(*i32, @ptrFromInt(lpPreviousCount)).* = 0;
-        return 1;
-    };
+    const ko = pinObject(hSemaphore, .semaphore) orelse return 0;
     defer releaseKernelObject(ko);
-    if (ko.obj_type != .semaphore) {
-        if (lpPreviousCount != 0) @as(*i32, @ptrFromInt(lpPreviousCount)).* = 0;
-        return 1;
+    const semaphore = &ko.semaphore;
+    if (lReleaseCount <= 0) {
+        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
     }
-    ko.semaphore.mutex.lock();
-    defer ko.semaphore.mutex.unlock();
-    if (lpPreviousCount != 0) @as(*i32, @ptrFromInt(lpPreviousCount)).* = ko.semaphore.count;
-    ko.semaphore.count = @min(ko.semaphore.count + lReleaseCount, ko.semaphore.max_count);
-    // Wake waiters
-    var i: i32 = 0;
-    while (i < lReleaseCount) : (i += 1) {
-        ko.semaphore.cond.signal();
+    {
+        semaphore.mutex.lock();
+        defer semaphore.mutex.unlock();
+        if (lReleaseCount > semaphore.max_count - semaphore.count) {
+            kernel32_error.SetLastError(ERROR_TOO_MANY_POSTS);
+            return 0;
+        }
+        if (lpPreviousCount != 0) @as(*align(1) i32, @ptrFromInt(lpPreviousCount)).* = semaphore.count;
+        semaphore.count += lReleaseCount;
     }
+    semaphore.wake(lReleaseCount);
     return 1;
 }
 
@@ -1409,7 +1394,8 @@ test "critical sections serialize recursive access during concurrent registratio
         }
     }
     try std.testing.expectEqual(@as(usize, 8000), ctx.count);
-    const cs = getOrCreateCS(1).?;
+    const cs = findOrCreateCSLocked(1).?;
+    cs.users += 1;
     try std.testing.expectEqual(@as(std.Thread.Id, 0), cs.owner.load(.monotonic));
     try std.testing.expectEqual(@as(u32, 0), cs.recursion.load(.acquire));
     try std.testing.expect(cs.mutex.tryLock());
@@ -1526,10 +1512,10 @@ test "named kernel objects: a repeat create opens, never resets" {
     try std.testing.expect(ev_ko.event.signaled);
     // One close drops one reference; the object stays findable by name.
     try std.testing.expect(closeKernelObject(ev1));
-    try std.testing.expect(openNamed(.event, ev_name) != null);
+    try std.testing.expect(openNamed(.event, ev_name) != 0);
     try std.testing.expect(closeKernelObject(ev1));
     try std.testing.expect(closeKernelObject(ev1));
-    try std.testing.expect(openNamed(.event, ev_name) == null);
+    try std.testing.expect(openNamed(.event, ev_name) == 0);
 
     // Semaphore: the duplicate's initial count never resets the first.
     const sem_name = "IdemSem";
@@ -1612,8 +1598,7 @@ test "semaphore timed wait returns WAIT_TIMEOUT when empty" {
     runtime.installVirtualClock(&clock);
     defer runtime.useHostClock();
 
-    const ko = allocKernelObject(.semaphore) orelse return error.NoSlots;
-    ko.semaphore.max_count = 4;
+    const ko = findKernelObject(CreateSemaphoreA(0, 0, 4, 0)) orelse return error.NoSlots;
     const started = runtime.monoMilliTimestamp();
     try std.testing.expectEqual(@as(u32, 258), WaitForSingleObject(ko.handle, 30));
     try std.testing.expectEqual(@as(i64, 30), runtime.monoMilliTimestamp() - started);
@@ -1636,7 +1621,7 @@ test "WaitForSingleObject times out on a mutex held by another thread" {
     runtime.installVirtualClock(&clock);
     defer runtime.useHostClock();
 
-    const ko = allocKernelObject(.mutex) orelse return error.NoSlots;
+    const ko = findKernelObject(CreateMutexA(0, 0, 0)) orelse return error.NoSlots;
     // Held without recording an owner, so the waiter takes the contended path
     // rather than the recursive one.
     ko.mutex_obj.inner.lock();
@@ -1745,9 +1730,101 @@ test "invalid sync handles fail instead of reporting success" {
     try std.testing.expectEqual(@as(i32, 0), ReleaseMutex(bogus));
     var handles = [_]u32{@intCast(bogus)};
     const started = runtime.monoMilliTimestamp();
-    try std.testing.expectEqual(@as(u32, 258), WaitForMultipleObjects(1, @intFromPtr(&handles), 0, 0));
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(u32, 0xFFFFFFFF), WaitForMultipleObjects(1, @intFromPtr(&handles), 0, INFINITE));
+    try std.testing.expectEqual(@as(u32, ERROR_INVALID_HANDLE), kernel32_error.GetLastError());
     try std.testing.expect(runtime.monoMilliTimestamp() - started < 1000);
     try std.testing.expectEqual(@as(u32, 0xFFFFFFFF), WaitForMultipleObjects(0, @intFromPtr(&handles), 0, 0));
+    try std.testing.expectEqual(@as(u32, 0xFFFFFFFF), WaitForMultipleObjects(65, @intFromPtr(&handles), 0, 0));
+    try std.testing.expectEqual(@as(i32, 0), ReleaseSemaphore(bogus, 1, 0));
+
+    // Free slots carry handle 0, which names no object.
+    try std.testing.expectEqual(@as(u32, 0xFFFFFFFF), WaitForSingleObject(0, 0));
+    try std.testing.expectEqual(@as(i32, 0), SetEvent(0));
+    try std.testing.expect(!closeKernelObject(0));
+
+    // A live handle of another type is as invalid.
+    const event = CreateEventA(0, 0, 0, 0);
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(i32, 0), ReleaseMutex(event));
+    try std.testing.expectEqual(@as(u32, ERROR_INVALID_HANDLE), kernel32_error.GetLastError());
+}
+
+test "semaphore counts stay within the limits given at creation" {
+    const saved_objects = kernel_objects;
+    defer kernel_objects = saved_objects;
+    kernel_objects = @splat(.{});
+
+    for ([_][2]i32{ .{ 0, 0 }, .{ -1, 4 }, .{ 5, 4 } }) |c| {
+        kernel32_error.SetLastError(0);
+        try std.testing.expectEqual(@as(usize, 0), CreateSemaphoreA(0, c[0], c[1], 0));
+        try std.testing.expectEqual(@as(u32, ERROR_INVALID_PARAMETER), kernel32_error.GetLastError());
+    }
+    const sem = CreateSemaphoreA(0, 1, std.math.maxInt(i32), 0);
+    var previous: i32 = -7;
+    // One past the maximum: the count must stay, not clamp or overflow.
+    try std.testing.expectEqual(@as(i32, 0), ReleaseSemaphore(sem, std.math.maxInt(i32), @intFromPtr(&previous)));
+    try std.testing.expectEqual(@as(u32, ERROR_TOO_MANY_POSTS), kernel32_error.GetLastError());
+    try std.testing.expectEqual(@as(i32, 0), ReleaseSemaphore(sem, 0, 0));
+    try std.testing.expectEqual(@as(u32, ERROR_INVALID_PARAMETER), kernel32_error.GetLastError());
+    try std.testing.expectEqual(@as(i32, -7), previous);
+    try std.testing.expectEqual(@as(i32, 1), ReleaseSemaphore(sem, 2, @intFromPtr(&previous)));
+    try std.testing.expectEqual(@as(i32, 1), previous);
+}
+
+test "an object name belongs to one type and a fresh create clears the last error" {
+    const saved_objects = kernel_objects;
+    defer kernel_objects = saved_objects;
+    kernel_objects = @splat(.{});
+
+    const name = @intFromPtr("OneNamespace".ptr);
+    kernel32_error.SetLastError(ERROR_ALREADY_EXISTS);
+    try std.testing.expect(CreateMutexA(0, 0, name) != 0);
+    try std.testing.expectEqual(@as(u32, 0), kernel32_error.GetLastError());
+    try std.testing.expectEqual(@as(usize, 0), CreateEventA(0, 0, 0, name));
+    try std.testing.expectEqual(@as(u32, ERROR_INVALID_HANDLE), kernel32_error.GetLastError());
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(usize, 0), OpenSemaphoreA(0, 0, name));
+    try std.testing.expectEqual(@as(u32, ERROR_INVALID_HANDLE), kernel32_error.GetLastError());
+}
+
+test "only the owner releases a mutex and an exiting owner abandons it" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const saved_objects = kernel_objects;
+    defer kernel_objects = saved_objects;
+    kernel_objects = @splat(.{});
+
+    const mutex = CreateMutexA(0, 1, 0);
+    const Other = struct {
+        released: i32 = 1,
+        last_error: u32 = 0,
+
+        fn intrude(self: *@This(), handle: usize) void {
+            self.released = ReleaseMutex(handle);
+            self.last_error = kernel32_error.GetLastError();
+        }
+        fn exitOwning(handle: usize) void {
+            _ = WaitForSingleObject(handle, INFINITE);
+            _ = WaitForSingleObject(handle, INFINITE);
+            releaseTlsEntryForCurrentThread();
+        }
+    };
+    var other: Other = .{};
+    (try std.Thread.spawn(.{}, Other.intrude, .{ &other, mutex })).join();
+    try std.testing.expectEqual(@as(i32, 0), other.released);
+    try std.testing.expectEqual(@as(u32, ERROR_NOT_OWNER), other.last_error);
+    try std.testing.expectEqual(@as(i32, 1), ReleaseMutex(mutex));
+    try std.testing.expectEqual(@as(i32, 0), ReleaseMutex(mutex));
+
+    var set = [_]u32{@intCast(mutex)};
+    for (0..3) |kind| {
+        (try std.Thread.spawn(.{}, Other.exitOwning, .{mutex})).join();
+        try std.testing.expectEqual(WAIT_ABANDONED, if (kind == 0) WaitForSingleObject(mutex, INFINITE) else WaitForMultipleObjects(1, @intFromPtr(&set), @intFromBool(kind == 1), INFINITE));
+        try std.testing.expectEqual(@as(i32, 1), ReleaseMutex(mutex));
+        // Reported once.
+        try std.testing.expectEqual(@as(u32, 0), WaitForSingleObject(mutex, 0));
+        try std.testing.expectEqual(@as(i32, 1), ReleaseMutex(mutex));
+    }
 }
 
 test "TLS values belong to the thread that set them and end with the thread" {
@@ -1838,4 +1915,101 @@ test "TlsSetValue fails loudly on a bad index and on a full thread table" {
     for (&tls_threads) |*entry| entry.thread_id = tid +% 1;
     try std.testing.expectEqual(@as(i32, 0), TlsSetValue(0, 0xBEEF));
     try std.testing.expectEqual(@as(usize, 0), tls_overflow_entry.slots[0]);
+}
+
+test "a contended pool of event, semaphore and multi-object waiters drains without a lost wakeup" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const saved_objects = kernel_objects;
+    defer kernel_objects = saved_objects;
+    kernel_objects = @as([MAX_KERNEL_OBJECTS]KernelObject, @splat(.{}));
+
+    // Every unit is waited for with INFINITE by one of four kinds of waiter,
+    // so a missed wake hangs the test instead of costing one poll interval.
+    const per_worker = 2_000;
+    const Ctx = struct {
+        sem: u32,
+        turn: u32,
+        ack: u32,
+        mutex: u32,
+        guarded: usize = 0,
+        bad: std.atomic.Value(u32) = .init(0),
+
+        fn expect(ctx: *@This(), got: u32) void {
+            if (got != 0) _ = ctx.bad.fetchAdd(1, .monotonic);
+        }
+        fn single(ctx: *@This()) void {
+            for (0..per_worker) |_| ctx.expect(WaitForSingleObject(ctx.sem, INFINITE));
+        }
+        fn multi(ctx: *@This()) void {
+            var set = [_]u32{ctx.sem};
+            for (0..per_worker) |_| ctx.expect(WaitForMultipleObjects(1, @intFromPtr(&set), 0, INFINITE));
+        }
+        /// Takes unit and mutex together, so it also rolls back partial sets.
+        fn all(ctx: *@This()) void {
+            var set = [_]u32{ ctx.sem, ctx.mutex };
+            for (0..per_worker) |_| {
+                ctx.expect(WaitForMultipleObjects(2, @intFromPtr(&set), 1, INFINITE));
+                ctx.guarded += 1;
+                ctx.expect(@intFromBool(ReleaseMutex(ctx.mutex) == 0));
+            }
+        }
+        fn owner(ctx: *@This()) void {
+            for (0..per_worker) |_| {
+                ctx.expect(WaitForSingleObject(ctx.mutex, INFINITE));
+                ctx.guarded += 1;
+                ctx.expect(@intFromBool(ReleaseMutex(ctx.mutex) == 0));
+            }
+        }
+        fn echo(ctx: *@This()) void {
+            for (0..per_worker) |_| {
+                ctx.expect(WaitForSingleObject(ctx.turn, INFINITE));
+                _ = SetEvent(ctx.ack);
+            }
+        }
+    };
+    var ctx: Ctx = .{
+        .sem = @intCast(CreateSemaphoreA(0, 0, 1 << 20, 0)),
+        .turn = @intCast(CreateEventA(0, 0, 0, 0)),
+        .ack = @intCast(CreateEventA(0, 0, 0, 0)),
+        .mutex = @intCast(CreateMutexA(0, 0, 0)),
+    };
+    const threads = [_]std.Thread{
+        try std.Thread.spawn(.{}, Ctx.single, .{&ctx}),
+        try std.Thread.spawn(.{}, Ctx.multi, .{&ctx}),
+        try std.Thread.spawn(.{}, Ctx.all, .{&ctx}),
+        try std.Thread.spawn(.{}, Ctx.owner, .{&ctx}),
+        try std.Thread.spawn(.{}, Ctx.echo, .{&ctx}),
+    };
+    for (0..per_worker) |_| {
+        _ = ReleaseSemaphore(ctx.sem, 1, 0);
+        _ = SetEvent(ctx.turn);
+        ctx.expect(WaitForSingleObject(ctx.ack, 60_000));
+        _ = ReleaseSemaphore(ctx.sem, 2, 0);
+    }
+    for (threads) |t| t.join();
+    try std.testing.expectEqual(@as(u32, 0), ctx.bad.load(.monotonic));
+    try std.testing.expectEqual(@as(usize, 2 * per_worker), ctx.guarded);
+    try std.testing.expectEqual(@as(u32, WAIT_TIMEOUT), WaitForSingleObject(ctx.sem, 0));
+}
+
+test "finite waits block for at least the timeout on the host clock" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const saved_objects = kernel_objects;
+    defer kernel_objects = saved_objects;
+    kernel_objects = @as([MAX_KERNEL_OBJECTS]KernelObject, @splat(.{}));
+
+    const event = CreateEventA(0, 0, 0, 0);
+    const mutex = findKernelObject(CreateMutexA(0, 0, 0)) orelse return error.NoSlots;
+    mutex.mutex_obj.inner.lock(); // Held by no recorded owner: contended.
+    defer mutex.mutex_obj.inner.unlock();
+    var set = [_]u32{@intCast(event)};
+    for (0..3) |kind| {
+        const start = runtime.hostMonoNanoTimestamp();
+        try std.testing.expectEqual(@as(u32, WAIT_TIMEOUT), switch (kind) {
+            0 => WaitForSingleObject(event, 15),
+            1 => WaitForSingleObject(mutex.handle, 15),
+            else => WaitForMultipleObjects(1, @intFromPtr(&set), 0, 15),
+        });
+        try std.testing.expect(runtime.hostMonoNanoTimestamp() - start >= 15 * std.time.ns_per_ms);
+    }
 }

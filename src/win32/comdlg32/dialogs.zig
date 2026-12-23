@@ -23,11 +23,17 @@ const renderer = if (@import("builtin").target.os.tag != .windows) @import("../.
 const kernel32 = @import("../kernel32.zig");
 const json_escape = @import("../../json_escape.zig");
 const runtime = @import("../../runtime.zig");
+const user32_state = @import("../user32/state.zig");
+const ansi = @import("../../ansi.zig");
+const text_utils = @import("../../text_utils.zig");
 
 /// Guards every dialog result below (the `pending_*` slots and
 /// dialog_cancelled). The guest thread resets and polls them while FLTK/web
 /// backend threads store the outcomes from their own threads.
 var dlg_result_mutex: runtime.Mutex = .{};
+
+/// Woken after every store to those slots.
+var dlg_result_event: user32_state.WakeEvent = .{};
 
 var dialog_cancelled: bool = false;
 var pending_file_path: ?[]const u8 = null;
@@ -51,6 +57,7 @@ fn resetResult(pending: anytype) void {
 }
 
 fn storeResult(pending: anytype, result: anytype) void {
+    defer dlg_result_event.wake();
     dlg_result_mutex.lock();
     defer dlg_result_mutex.unlock();
     pending.* = result;
@@ -79,18 +86,24 @@ fn waitForDialog(comptime callback_name: []const u8, handler: anytype, pending: 
     const prev_cancel = renderer.on_cancel_dialog;
     callback.* = handler;
     renderer.on_cancel_dialog = &handleCancelDialog;
-    while (!dialogDone(pending)) runtime.pauseOrAdvance(10 * std.time.ns_per_ms);
+    while (true) {
+        const seen = dlg_result_event.epoch();
+        if (dialogDone(pending)) break;
+        _ = dlg_result_event.wait(seen, null, 10 * std.time.ns_per_ms);
+    }
     callback.* = prev_callback;
     renderer.on_cancel_dialog = prev_cancel;
 }
 
 fn handleCancelDialog() void {
+    defer dlg_result_event.wake();
     dlg_result_mutex.lock();
     defer dlg_result_mutex.unlock();
     dialog_cancelled = true;
 }
 
 fn handleFileUploaded(path: []const u8) void {
+    defer dlg_result_event.wake();
     dlg_result_mutex.lock();
     defer dlg_result_mutex.unlock();
     const owned = file_path_allocator.dupe(u8, path) catch return;
@@ -137,7 +150,7 @@ fn defExtA(ptr: u32) ?[]const u8 {
 
 fn defExtW(ptr: u32) ?[]const u16 {
     if (ptr == 0) return null;
-    const ext = @as([*]const u16, @ptrFromInt(ptr));
+    const ext = @as([*]const u16, @ptrFromInt(trace.addr(ptr)));
     var len: usize = 0;
     while (len < max_def_ext_chars and ext[len] != 0) : (len += 1) {}
     return if (len > 0) ext[0..len] else null;
@@ -151,18 +164,8 @@ fn commonFileDialog(comptime C: type, lpofn_ptr: usize, is_save: bool) i32 {
         dialog_cancelled = false;
     }
 
-    const sep: C = std.math.lossyCast(C, '\\');
-    const dot: C = std.math.lossyCast(C, '.');
-
-    var filters_json: ?[]const u8 = null;
-    var def_ext: ?[]const C = null;
-    if (lpofn_ptr != 0) {
-        const ofn = @as(*w32.OPENFILENAMEA, @ptrFromInt(lpofn_ptr));
-        if (ofn.lpstrFilter != 0) {
-            filters_json = parseFilterString(C, ofn.lpstrFilter);
-        }
-        def_ext = if (C == u8) defExtA(ofn.lpstrDefExt) else defExtW(ofn.lpstrDefExt);
-    }
+    const ofn: ?*align(1) w32.OPENFILENAMEA = @ptrFromInt(trace.addr(lpofn_ptr));
+    const filters_json = if (ofn) |o| if (o.lpstrFilter != 0) parseFilterString(C, o.lpstrFilter) else null else null;
     defer if (filters_json) |f| std.heap.page_allocator.free(f);
 
     renderer.openFileDialog(filters_json, is_save);
@@ -170,59 +173,47 @@ fn commonFileDialog(comptime C: type, lpofn_ptr: usize, is_save: bool) i32 {
     waitForDialog("on_file_uploaded", &handleFileUploaded, &pending_file_path);
     renderer.closeDialog();
 
-    if (takeResult(&pending_file_path)) |path| {
-        defer file_path_allocator.free(path);
-        if (lpofn_ptr != 0) {
-            const ofn = @as(*w32.OPENFILENAMEA, @ptrFromInt(lpofn_ptr));
+    const path = takeResult(&pending_file_path) orelse return 0;
+    defer file_path_allocator.free(path);
+    const o = ofn orelse return 0;
+    if (!storeFileName(C, o, path)) return 0;
+    if ((o.Flags & w32.OFN_ENABLEHOOK) != 0 and o.lpfnHook != 0) {
+        // The structure's own address, so a hook that edits it is seen.
+        _ = @import("../com.zig").callGuest(o.lpfnHook, .{ 0xBEEF, w32.WM_INITDIALOG, 0, lpofn_ptr });
+    }
+    return 1;
+}
 
-            if (ofn.lpstrFile != 0 and ofn.nMaxFile > path.len) {
-                const lpstrFile = @as([*]C, @ptrFromInt(ofn.lpstrFile));
-                for (0..path.len) |i| {
-                    lpstrFile[i] = if (path[i] == '/') sep else std.math.lossyCast(C, path[i]);
-                }
-                var final_len = path.len;
+/// Writes the chosen host path (UTF-8) to the caller's file and title
+/// buffers in the API's character set. False when the file buffer is too
+/// small, leaving it untouched.
+fn storeFileName(comptime C: type, ofn: *align(1) w32.OPENFILENAMEA, path: []const u8) bool {
+    const text = file_path_allocator.alloc(C, path.len + 1 + max_def_ext_chars + 1) catch return false;
+    defer file_path_allocator.free(text);
+    var len = if (C == u8) ansi.fromUtf8(path, text[0..path.len]).len else text_utils.utf8ToWide(path, text[0..path.len]);
+    std.mem.replaceScalar(C, text[0..len], '/', '\\');
+    const file_offset = if (std.mem.findScalarLast(C, text[0..len], '\\')) |i| i + 1 else 0;
 
-                if (def_ext) |ext| {
-                    const name = path[if (std.mem.findLastAny(u8, path, "/\\")) |i| i + 1 else 0..];
-                    if (std.mem.findScalar(u8, name, '.') == null) {
-                        if (final_len + 1 + ext.len < ofn.nMaxFile) {
-                            lpstrFile[final_len] = dot;
-                            for (ext, 0..) |ch, i| lpstrFile[final_len + 1 + i] = ch;
-                            final_len += 1 + ext.len;
-                        }
-                    }
-                }
-                lpstrFile[final_len] = 0;
-
-                const file = lpstrFile[0..final_len];
-                const file_offset: u16 = @intCast(if (std.mem.findScalarLast(C, file, sep)) |i| i + 1 else 0);
-                const ext_offset: u16 = @intCast(if (std.mem.findScalarLast(C, file, dot)) |i| i + 1 else 0);
-
-                ofn.nFileOffset = file_offset;
-                ofn.nFileExtension = ext_offset;
-
-                if (ofn.lpstrFileTitle != 0 and ofn.nMaxFileTitle > 0) {
-                    const title_len = final_len - file_offset;
-                    if (ofn.nMaxFileTitle > title_len) {
-                        const lpstrFileTitle = @as([*]C, @ptrFromInt(ofn.lpstrFileTitle));
-                        @memcpy(lpstrFileTitle[0..title_len], file[file_offset..]);
-                        lpstrFileTitle[title_len] = 0;
-                    }
-                }
-
-                if ((ofn.Flags & w32.OFN_ENABLEHOOK) != 0) {
-                    if (ofn.lpfnHook != 0) {
-                        const hook_fn = @as(*const fn (usize, u32, usize, usize) callconv(w32cc.WINAPI) isize, @ptrFromInt(ofn.lpfnHook));
-                        _ = hook_fn(0xBEEF, w32.WM_INITDIALOG, 0, lpofn_ptr);
-                    }
-                }
-
-                return 1;
-            }
+    const def_ext = if (C == u8) defExtA(ofn.lpstrDefExt) else defExtW(ofn.lpstrDefExt);
+    if (def_ext) |ext| {
+        const kept = ext[0..@min(ext.len, max_def_ext_chars)];
+        if (std.mem.findScalar(C, text[file_offset..len], '.') == null and len + 1 + kept.len < ofn.nMaxFile) {
+            text[len] = '.';
+            @memcpy(text[len + 1 ..][0..kept.len], kept);
+            len += 1 + kept.len;
         }
     }
+    text[len] = 0;
+    if (ofn.lpstrFile == 0 or len >= ofn.nMaxFile or len > std.math.maxInt(u16)) return false;
+    @memcpy(@as([*]C, @ptrFromInt(trace.addr(ofn.lpstrFile))), text[0 .. len + 1]);
 
-    return 0;
+    const name = text[file_offset..len];
+    ofn.nFileOffset = @intCast(file_offset);
+    ofn.nFileExtension = @intCast(if (std.mem.findScalarLast(C, name, '.')) |i| file_offset + i + 1 else 0);
+    if (ofn.lpstrFileTitle != 0 and name.len < ofn.nMaxFileTitle) {
+        @memcpy(@as([*]C, @ptrFromInt(trace.addr(ofn.lpstrFileTitle))), text[file_offset .. len + 1]);
+    }
+    return true;
 }
 
 /// Creates an Open dialog box that lets the user specify the drive, directory, and the name of a file or set of files to be opened.
@@ -465,9 +456,9 @@ fn commonPrintDlg(lppd_ptr: usize) i32 {
     renderer.closeDialog();
 
     if (takeResult(&pending_print)) |pr| {
-        @as(*align(1) u16, @ptrCast(pd + 24)).* = @intCast(pr.from); // nFromPage
-        @as(*align(1) u16, @ptrCast(pd + 26)).* = @intCast(pr.to); // nToPage
-        @as(*align(1) u16, @ptrCast(pd + 32)).* = @intCast(pr.copies); // nCopies
+        @as(*align(1) u16, @ptrCast(pd + 24)).* = std.math.lossyCast(u16, pr.from); // nFromPage
+        @as(*align(1) u16, @ptrCast(pd + 26)).* = std.math.lossyCast(u16, pr.to); // nToPage
+        @as(*align(1) u16, @ptrCast(pd + 32)).* = std.math.lossyCast(u16, pr.copies); // nCopies
         if ((flags & PD_RETURNDC) != 0) {
             // Return a dummy printer DC (nonzero handle).
             @as(*align(1) u32, @ptrCast(pd + 16)).* = 1; // hDC
@@ -500,7 +491,7 @@ fn filterChar(comptime C: type, wc: C) u8 {
 /// Parse a Win32 lpstrFilter (double-null-terminated pairs: "desc\0pattern\0...\0\0")
 /// Returns a JSON array string like: ["Text Documents (*.txt)","All Files (*.*)"]
 fn parseFilterString(comptime C: type, filter_ptr: usize) ?[]const u8 {
-    const ptr: [*]const C = @ptrFromInt(filter_ptr);
+    const ptr: [*]const C = @ptrFromInt(trace.addr(filter_ptr));
     var result: std.ArrayList(u8) = .empty;
     const alloc = std.heap.page_allocator;
 
@@ -549,65 +540,67 @@ const FR_MATCHCASE: u32 = 0x00000004;
 const FR_FINDNEXT: u32 = 0x00000008;
 const FR_REPLACE: u32 = 0x00000010;
 const FR_REPLACEALL: u32 = 0x00000020;
+const FR_DIALOGTERM: u32 = 0x00000040;
 
 var find_pfr: usize = 0; // guest FINDREPLACEA pointer (kept alive by the app)
 var find_owner: usize = 0;
+var find_is_replace: bool = false;
 var find_msg: u32 = 0; // registered FINDMSGSTRING id
 var find_hwnd: usize = 0;
 
 fn findWriteBackAndNotify(action: []const u8, find_text: []const u8, replace_text: []const u8, match_case: bool, search_down: bool) void {
     if (find_pfr == 0) return;
-    if (std.mem.eql(u8, action, "close")) {
-        // The find dialog's own close, not the modal one: renderer.closeDialog
-        // would drop whatever modal dialog is cached behind it.
-        renderer.closeFindDialog();
-        return;
-    }
-    const pfr = @as([*]u8, @ptrFromInt(trace.addr(find_pfr)));
+    const guest_pfr = find_pfr;
+    const pfr = @as([*]u8, @ptrFromInt(trace.addr(guest_pfr)));
     const flags = @as(*align(1) const u32, @ptrCast(pfr + 12)).*;
     const lpstr_find = @as(*align(1) const u32, @ptrCast(pfr + 16)).*;
     const lpstr_repl = @as(*align(1) const u32, @ptrCast(pfr + 20)).*;
     const find_cap = @as(*align(1) const u16, @ptrCast(pfr + 24)).*;
     const repl_cap = @as(*align(1) const u16, @ptrCast(pfr + 26)).*;
 
-    writeFindField(lpstr_find, find_cap, find_text);
-    writeFindField(lpstr_repl, repl_cap, replace_text);
-
-    var new_flags: u32 = if (search_down) FR_DOWN else 0;
-    if (match_case) new_flags |= FR_MATCHCASE;
-    if (std.mem.eql(u8, action, "replace")) {
-        new_flags |= FR_REPLACE;
-    } else if (std.mem.eql(u8, action, "replace_all")) {
-        new_flags |= FR_REPLACEALL;
+    var new_flags: u32 = undefined;
+    if (std.mem.eql(u8, action, "close")) {
+        // The find dialog's own close, not the modal one: renderer.closeDialog
+        // would drop whatever modal dialog is cached behind it.
+        renderer.closeFindDialog();
+        // The owner drops its dialog handle and may free the structure.
+        find_pfr = 0;
+        new_flags = flags & (FR_DOWN | FR_MATCHCASE) | FR_DIALOGTERM;
     } else {
-        new_flags |= FR_FINDNEXT;
+        writeFindField(lpstr_find, find_cap, find_text);
+        // FindText ignores lpstrReplaceWith, which may then be garbage.
+        if (find_is_replace) writeFindField(lpstr_repl, repl_cap, replace_text);
+        new_flags = if (search_down) FR_DOWN else 0;
+        if (match_case) new_flags |= FR_MATCHCASE;
+        new_flags |= if (std.mem.eql(u8, action, "replace"))
+            FR_REPLACE
+        else if (std.mem.eql(u8, action, "replace_all"))
+            FR_REPLACEALL
+        else
+            FR_FINDNEXT;
     }
     // Preserve the app's option flags (FR_NOUPDOWN etc.) outside the action bits.
-    new_flags |= flags & ~(FR_FINDNEXT | FR_REPLACE | FR_REPLACEALL | FR_MATCHCASE | FR_DOWN);
+    new_flags |= flags & ~(FR_FINDNEXT | FR_REPLACE | FR_REPLACEALL | FR_DIALOGTERM | FR_MATCHCASE | FR_DOWN);
     @as(*align(1) u32, @ptrCast(pfr + 12)).* = new_flags;
 
     if (find_owner != 0 and find_msg != 0) {
         const msg_mod = @import("../user32/message.zig");
-        _ = msg_mod.PostMessageA(find_owner, find_msg, 0, @as(isize, @bitCast(find_pfr)));
+        _ = msg_mod.PostMessageA(find_owner, find_msg, 0, @as(isize, @bitCast(guest_pfr)));
         if (trace.enable_tracing) trace.print("COMDLG32: Find/Replace -> FINDMSG to owner {x} ('{s}')\n", .{ find_owner, find_text });
     }
 }
 
+/// `text` (UTF-8) as the ANSI string at `ptr`, cut to `capacity` bytes with
+/// its NUL.
 fn writeFindField(ptr: u32, capacity: u16, text: []const u8) void {
-    if (ptr == 0 or text.len == 0) return;
-    const dst: [*]u8 = @ptrFromInt(trace.addr(ptr));
-    const n = @min(text.len, @as(usize, capacity) - 1);
-    @memcpy(dst[0..n], text[0..n]);
-    dst[n] = 0;
+    if (ptr == 0 or capacity == 0) return;
+    const dst = @as([*]u8, @ptrFromInt(trace.addr(ptr)))[0..capacity];
+    dst[ansi.fromUtf8(text, dst[0 .. capacity - 1]).len] = 0;
 }
 
-/// Copies the guest string at `ptr` (null reads as empty), at most 255 bytes.
-fn readFindField(ptr: u32, buf: *[255]u8) []const u8 {
-    if (ptr == 0) return "";
-    const text = trace.c_span(ptr);
-    const n = @min(text.len, buf.len);
-    @memcpy(buf[0..n], text[0..n]);
-    return buf[0..n];
+/// The guest's ANSI string at `ptr` (null reads as empty) as UTF-8, cut to `buf`.
+fn readFindField(ptr: u32, buf: []u8) []const u8 {
+    return ansi.toUtf8(trace.c_span(ptr), buf);
 }
 
 fn commonFindText(lpfr_ptr: usize, is_replace: bool) usize {
@@ -625,6 +618,7 @@ fn commonFindText(lpfr_ptr: usize, is_replace: bool) usize {
 
     find_pfr = lpfr_ptr;
     find_owner = owner;
+    find_is_replace = is_replace;
     if (@atomicLoad(u32, &find_msg, .monotonic) == 0) {
         const class = @import("../user32/class.zig");
         const id = class.RegisterWindowMessageA(@intFromPtr("commdlg_FindReplace"));
@@ -774,4 +768,87 @@ test "font write-back saturates instead of wrapping a huge chosen size" {
     try std.testing.expectEqual(@as(i32, std.math.maxInt(i32)), fontSizeToIpt(std.math.maxInt(i32)));
     try std.testing.expectEqual(@as(i32, -16), fontSizeToLfHeight(12));
     try std.testing.expectEqual(@as(i32, 120), fontSizeToIpt(12));
+}
+
+fn guestBuffer(comptime T: type, len: usize) ![]T {
+    const memory = @import("../shared.zig").raw_alloc(len * @sizeOf(T)) orelse return error.OutOfMemory;
+    const slice = @as([*]T, @ptrCast(@alignCast(memory)))[0..len];
+    @memset(std.mem.sliceAsBytes(slice), 0xAA);
+    return slice;
+}
+
+fn guestAddress(slice: anytype) u32 {
+    return @intCast(@intFromPtr(slice.ptr));
+}
+
+test "find text is cut to the caller's buffer, which may be empty" {
+    const buf = try guestBuffer(u8, 8);
+    writeFindField(guestAddress(buf), 0, "needle");
+    try std.testing.expectEqual(@as(u8, 0xAA), buf[0]);
+    writeFindField(guestAddress(buf), 4, "needle");
+    try std.testing.expectEqualStrings("nee\x00\xAA", buf[0..5]);
+    writeFindField(guestAddress(buf), 8, "caf\u{E9}");
+    try std.testing.expectEqualStrings("caf\xE9", std.mem.sliceTo(buf, 0));
+    writeFindField(guestAddress(buf), 8, "");
+    try std.testing.expectEqual(@as(u8, 0), buf[0]);
+}
+
+test "closing the find dialog reports FR_DIALOGTERM and leaves the strings alone" {
+    const saved_pfr = find_pfr;
+    const saved_owner = find_owner;
+    defer {
+        find_pfr = saved_pfr;
+        find_owner = saved_owner;
+    }
+    const text = try guestBuffer(u8, 8);
+    const pfr = try guestBuffer(u32, 10);
+    @memset(pfr, 0);
+    pfr[3] = FR_FINDNEXT | FR_DOWN | 0x400; // FR_NOUPDOWN
+    pfr[4] = guestAddress(text);
+    pfr[6] = 8;
+    find_pfr = @intFromPtr(pfr.ptr);
+    find_owner = 0;
+    findWriteBackAndNotify("find_next", "a", "", false, true);
+    try std.testing.expectEqual(FR_FINDNEXT | FR_DOWN | 0x400, pfr[3]);
+    try std.testing.expectEqualStrings("a", std.mem.sliceTo(text, 0));
+    findWriteBackAndNotify("close", "", "", false, false);
+    try std.testing.expectEqual(FR_DIALOGTERM | FR_DOWN | 0x400, pfr[3]);
+    try std.testing.expectEqualStrings("a", std.mem.sliceTo(text, 0));
+}
+
+test "a chosen file name arrives in the API's character set" {
+    inline for (.{ u8, u16 }) |C| {
+        const file = try guestBuffer(C, 32);
+        const title = try guestBuffer(C, 16);
+        const ext = try guestBuffer(C, 4);
+        ext[0..4].* = .{ 't', 'x', 't', 0 };
+        var ofn: w32.OPENFILENAMEA = .{ .lpstrFile = guestAddress(file), .nMaxFile = 32, .lpstrFileTitle = guestAddress(title), .nMaxFileTitle = 16, .lpstrDefExt = guestAddress(ext) };
+        try std.testing.expect(storeFileName(C, &ofn, "v1.0/caf\u{E9}"));
+        try std.testing.expectEqualSlices(C, &.{ 'v', '1', '.', '0', '\\', 'c', 'a', 'f', 0xE9, '.', 't', 'x', 't', 0 }, file[0..14]);
+        try std.testing.expectEqualSlices(C, &.{ 'c', 'a', 'f', 0xE9, '.', 't', 'x', 't', 0 }, title[0..9]);
+        try std.testing.expectEqual(@as(u16, 5), ofn.nFileOffset);
+        try std.testing.expectEqual(@as(u16, 10), ofn.nFileExtension);
+        ofn.nMaxFile = 9;
+        ofn.lpstrDefExt = 0;
+        file[0] = 'k';
+        try std.testing.expect(!storeFileName(C, &ofn, "v1.0/caf\u{E9}"));
+        try std.testing.expectEqual(@as(C, 'k'), file[0]);
+        ofn.nMaxFile = 32;
+        try std.testing.expect(storeFileName(C, &ofn, "v1.0/plain"));
+        try std.testing.expectEqual(@as(u16, 0), ofn.nFileExtension);
+    }
+}
+
+test "a modal dialog wait ends when another thread stores the result" {
+    if (@import("builtin").single_threaded) return error.SkipZigTest;
+    resetResult(&pending_color);
+    const thread = try std.Thread.spawn(.{}, struct {
+        fn choose() void {
+            runtime.pauseOrAdvance(20 * std.time.ns_per_ms);
+            handleColorSelected(0x123456);
+        }
+    }.choose, .{});
+    waitForDialog("on_color_selected", &handleColorSelected, &pending_color);
+    thread.join();
+    try std.testing.expectEqual(@as(?u32, 0x123456), takeResult(&pending_color));
 }

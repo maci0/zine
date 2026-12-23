@@ -53,7 +53,7 @@ pub fn stub_CoCreateInstance(rclsid: usize, pUnkOuter: usize, dwClsContext: u32,
     if (ppv != 0) trace.writeGuestPtr(ppv, 0);
     if (trace.enable_tracing) {
         if (rclsid != 0) {
-            const clsid = @as([*]const u8, @ptrFromInt(rclsid));
+            const clsid = @as([*]const u8, @ptrFromInt(trace.addr(rclsid)));
             trace.print("OLE32: CoCreateInstance({x:0>2}{x:0>2}{x:0>2}{x:0>2}-{x:0>2}{x:0>2}-{x:0>2}{x:0>2}-{x:0>2}{x:0>2}{x:0>2}{x:0>2}{x:0>2}{x:0>2}{x:0>2}{x:0>2}) -> E_NOINTERFACE\n", .{
                 clsid[3],  clsid[2],  clsid[1],  clsid[0],
                 clsid[5],  clsid[4],  clsid[7],  clsid[6],
@@ -126,6 +126,16 @@ pub fn SysAllocStringLen(strIn: usize, ui: u32) callconv(w32cc.WINAPI) usize {
     return shared.hostToGuest(@intFromPtr(result));
 }
 
+/// A BSTR of `len` bytes, copied from `psz` unless it is null.
+/// Implementation status: Fully implemented
+pub fn SysAllocStringByteLen(psz: usize, len: u32) callconv(w32cc.WINAPI) usize {
+    const units = allocateBstr(null, len / 2 + len % 2) orelse return 0;
+    const bytes: [*]u8 = @ptrCast(units);
+    std.mem.writeInt(u32, (bytes - 4)[0..4], len, .little);
+    if (psz != 0) @memcpy(bytes[0..len], @as([*]const u8, @ptrFromInt(trace.addr(psz))));
+    return shared.hostToGuest(@intFromPtr(units));
+}
+
 /// A zero-filled BSTR of `len` units when `source` is null.
 pub fn allocateBstr(source: ?[*]const u16, len: u32) ?[*]u16 {
     const byte_len = std.math.mul(u32, len, 2) catch return null;
@@ -155,20 +165,16 @@ pub fn SysReAllocStringLen(destination: *?[*]u16, source: ?[*]const u16, len: u3
     return 1;
 }
 
+const Variant = extern struct { vt: u16 = 0, reserved: [3]u16 = @splat(0), data: [2]u32 = @splat(0) };
+
 /// VariantClear — release any resources in a VARIANT and zero it
 /// Implementation status: Partially implemented
 pub fn VariantClear(pvariant: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("OLEAUT32: VariantClear({x})\n", .{pvariant});
     if (pvariant != 0) {
-        // VARIANT is 16 bytes: vt(2), padding(6), data(8)
-        // If it's a BSTR (vt=8), free the BSTR
-        const vt = @as(*const u16, @ptrFromInt(pvariant)).*;
-        if (vt == 8) { // VT_BSTR
-            const bstr = @as(*const u32, @ptrFromInt(pvariant + 8)).*;
-            if (bstr != 0) SysFreeString(bstr);
-        }
-        // Zero the whole VARIANT
-        @memset(@as([*]u8, @ptrFromInt(pvariant))[0..16], 0);
+        const variant = @as(*align(1) Variant, @ptrFromInt(trace.addr(pvariant)));
+        if (variant.vt == 8) SysFreeString(variant.data[0]); // VT_BSTR
+        variant.* = .{};
     }
     return 0; // S_OK
 }
@@ -176,25 +182,21 @@ pub fn VariantClear(pvariant: usize) callconv(w32cc.WINAPI) i32 {
 /// VariantInit — initialize a VARIANT to VT_EMPTY
 /// Implementation status: Fully implemented
 pub fn VariantInit(pvariant: usize) callconv(w32cc.WINAPI) void {
-    if (pvariant != 0) {
-        @memset(@as([*]u8, @ptrFromInt(pvariant))[0..16], 0);
-    }
+    if (pvariant != 0) @as(*align(1) Variant, @ptrFromInt(trace.addr(pvariant))).* = .{};
 }
 
 /// SysStringLen — return length of BSTR in wide characters
 /// Implementation status: Fully implemented
 pub fn SysStringLen(bstr: usize) callconv(w32cc.WINAPI) u32 {
-    if (bstr == 0) return 0;
-    // BSTR layout: [u32 byte_length at bstr-4][wide chars at bstr]
-    const byte_len = @as(*align(1) const u32, @ptrFromInt(bstr - 4)).*;
-    return byte_len / 2;
+    return SysStringByteLen(bstr) / 2;
 }
 
 /// SysStringByteLen — return length of BSTR in bytes
 /// Implementation status: Fully implemented
 pub fn SysStringByteLen(bstr: usize) callconv(w32cc.WINAPI) u32 {
     if (bstr == 0) return 0;
-    return @as(*align(1) const u32, @ptrFromInt(bstr - 4)).*;
+    // BSTR layout: [u32 byte_length at bstr-4][wide chars at bstr]
+    return @as(*align(1) const u32, @ptrFromInt(trace.addr(bstr) - 4)).*;
 }
 
 /// Implementation status: Partially implemented
@@ -260,4 +262,13 @@ test "CoTaskMemFree and SysFreeString return blocks for reuse" {
     const second = SysAllocStringLen(@intFromPtr(&input), 2);
     try std.testing.expectEqual(first, second);
     SysFreeString(second);
+}
+
+test "SysAllocStringByteLen keeps an odd byte length and terminates the string" {
+    const bstr = SysAllocStringByteLen(@intFromPtr("abc"), 3);
+    try std.testing.expect(bstr != 0);
+    defer SysFreeString(bstr);
+    try std.testing.expectEqual(@as(u32, 3), SysStringByteLen(bstr));
+    try std.testing.expectEqual(@as(u32, 1), SysStringLen(bstr));
+    try std.testing.expectEqualStrings("abc\x00\x00\x00", @as([*]const u8, @ptrFromInt(bstr))[0..6]);
 }

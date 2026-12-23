@@ -359,7 +359,8 @@ pub const BatEnv = struct {
         return null;
     }
 
-    /// Builds an environment vector (envp) from the current batch environment.
+    /// Builds an environment vector (envp) from the current batch environment. The caller sorts it with the rest of the
+    /// environment block setup.
     pub fn buildEnvp(self: *BatEnv) !?[*]?[*:0]u8 {
         var envp_list: std.ArrayList(?[*:0]u8) = .empty;
         var it = self.env.iterator();
@@ -367,14 +368,6 @@ pub const BatEnv = struct {
             const strZ = try self.allocator.printSentinel("{s}={s}", .{ entry.key_ptr.*, entry.value_ptr.* }, 0);
             try envp_list.append(self.allocator, strZ.ptr);
         }
-
-        // Sort the array (excluding the null terminator we will add)
-        const lessThan = struct {
-            fn lessThan(_: void, lhs: ?[*:0]u8, rhs: ?[*:0]u8) bool {
-                return std.ascii.orderIgnoreCase(std.mem.span(lhs.?), std.mem.span(rhs.?)) == .lt;
-            }
-        }.lessThan;
-        std.mem.sort(?[*:0]u8, envp_list.items, {}, lessThan);
 
         try envp_list.append(self.allocator, null);
         return (try envp_list.toOwnedSlice(self.allocator)).ptr;

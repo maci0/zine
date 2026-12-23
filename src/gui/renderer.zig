@@ -413,7 +413,9 @@ pub var cache_mutex: runtime.Mutex = .{};
 
 /// Replaces a cached JSON string under `cache_mutex`, freeing the old value.
 /// Takes ownership of nothing; duplicates `json` first so callers keep theirs.
+/// Without a backend nothing replays it, and there is no allocator to copy with.
 fn cacheReplace(field: *?[]const u8, json: []const u8) void {
+    if (!g_allocator_ready) return;
     const owned = g_allocator.dupe(u8, json) catch |err| {
         // The live frame still went out; only the reconnect-replay copy is
         // lost. Name it, as cacheControlUpdate does, so a desynced client
@@ -1042,6 +1044,7 @@ pub fn showMessageBoxTyped(title: []const u8, text: []const u8, u_type: u32) i32
 /// Send dialog controls to be rendered in-place in the game container (not as a modal popup).
 /// The JSON is a custom_dialog-format object but sent with type "show_controls".
 pub fn showControls(json: []const u8) void {
+    if (!g_allocator_ready) return;
     // Rewrite the type field from "custom_dialog" to "show_controls"
     var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(g_allocator);
@@ -1508,16 +1511,36 @@ pub fn sendDesktopIcons() void {
     web_ui.pushMessage(json);
 }
 
+test "a dialog, its controls, and a menu are dropped when no backend was initialized" {
+    // --no-gui never calls init, so the cache allocator stays undefined.
+    const saved_allocator = swapAllocatorForTest(std.testing.allocator);
+    const saved_backend = active_backend;
+    defer {
+        restoreAllocatorForTest(saved_allocator);
+        active_backend = saved_backend;
+    }
+    g_allocator_ready = false;
+    active_backend = .none;
+
+    inline for (.{ &active_dialog, &last_controls_json, &dynamic_menu_json }, .{ showDialog, showControls, setMenu }) |field, show| {
+        const before = field.*;
+        show("{\"type\": \"custom_dialog\", \"items\": []}");
+        const after = field.*;
+        field.* = before;
+        if (after) |leaked| if (before == null) std.testing.allocator.free(leaked);
+        try std.testing.expect(after == null or before != null);
+    }
+}
+
 test "closeDialog frees the dialog it drops from the cache" {
-    const saved_allocator = g_allocator;
+    const saved_allocator = swapAllocatorForTest(std.testing.allocator);
     const saved_backend = active_backend;
     const saved_dialog = active_dialog;
     defer {
-        g_allocator = saved_allocator;
+        restoreAllocatorForTest(saved_allocator);
         active_backend = saved_backend;
         active_dialog = saved_dialog;
     }
-    g_allocator = std.testing.allocator;
     active_backend = .none;
     active_dialog = null;
 
@@ -1534,17 +1557,16 @@ test "closeDialog frees the dialog it drops from the cache" {
 }
 
 test "closeFindDialog drops only the find cache, not a modal behind it" {
-    const saved_allocator = g_allocator;
+    const saved_allocator = swapAllocatorForTest(std.testing.allocator);
     const saved_backend = active_backend;
     const saved_dialog = active_dialog;
     const saved_find = active_find_dialog;
     defer {
-        g_allocator = saved_allocator;
+        restoreAllocatorForTest(saved_allocator);
         active_backend = saved_backend;
         active_dialog = saved_dialog;
         active_find_dialog = saved_find;
     }
-    g_allocator = std.testing.allocator;
     active_backend = .none;
     active_dialog = null;
     active_find_dialog = null;
@@ -1785,15 +1807,14 @@ test "caching the same control update twice keeps one replay entry" {
 }
 
 test "closeColorDialog drops the color replay cache" {
-    const saved_allocator = g_allocator;
+    const saved_allocator = swapAllocatorForTest(std.testing.allocator);
     const saved_backend = active_backend;
     const saved_color = last_color_dialog_json;
     defer {
-        g_allocator = saved_allocator;
+        restoreAllocatorForTest(saved_allocator);
         active_backend = saved_backend;
         last_color_dialog_json = saved_color;
     }
-    g_allocator = std.testing.allocator;
     active_backend = .none;
     last_color_dialog_json = null;
 

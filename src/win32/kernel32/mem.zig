@@ -277,7 +277,8 @@ pub fn GetProcessHeap() callconv(w32cc.WINAPI) ?*anyopaque {
 /// Implementation status: Partially implemented (Uses VirtualAlloc-backed win32HeapAlloc)
 pub fn HeapAlloc(hHeap: ?*anyopaque, dwFlags: u32, dwBytes: usize) callconv(w32cc.WINAPI) ?*anyopaque {
     _ = hHeap;
-    const result = win32HeapAlloc(dwBytes, (dwFlags & 0x08) != 0); // HEAP_ZERO_MEMORY
+    _ = dwFlags;
+    const result = win32HeapAlloc(dwBytes);
     if (trace.enable_tracing) trace.print("KERNEL32: HeapAlloc(size={d}) -> {x}\n", .{ dwBytes, if (result) |p| @intFromPtr(p) else 0 });
     return result;
 }
@@ -307,8 +308,7 @@ const win32_free_cap: usize = 4096;
 /// cursor; class 12 (overflow) holds exact-size entries scanned linearly.
 var win32_free_ptrs: [win32_free_cap]?[*]u8 = @as([win32_free_cap]?[*]u8, @splat(null));
 var win32_free_totals: [win32_free_cap]usize = @as([win32_free_cap]usize, @splat(0));
-var win32_free_class_counts: [12]usize = @splat(0);
-var win32_free_overflow_count: usize = 0;
+var win32_free_counts: [win32_free_class_count]usize = @splat(0);
 var win32_free_pos: usize = 0;
 /// Overflow entries start here; classes 0..11 occupy `cap/13` slots each
 /// (315 * 13 = 4095, one spare) so the per-class bound is structural.
@@ -343,36 +343,36 @@ fn win32FreeToList(base: [*]u8, total: usize) void {
     const stored = if (cls < win32_free_class_count - 1) win32ClassSize(cls) else total;
     win32_heap_mutex.lock();
     defer win32_heap_mutex.unlock();
-    const cls_base = win32FreeClassBase(cls);
-    if (cls < win32_free_class_count - 1) {
-        if (win32_free_class_counts[cls] < win32_free_per_class) {
-            const idx = cls_base + win32_free_class_counts[cls];
-            win32_free_ptrs[idx] = base;
-            win32_free_totals[idx] = stored;
-            win32_free_class_counts[cls] += 1;
-        } else {
-            const evict = cls_base + (win32_free_pos % win32_free_per_class);
-            win32_free_ptrs[evict] = base;
-            win32_free_totals[evict] = stored;
-            win32_free_pos += 1;
-        }
+    var slot = win32_free_counts[cls];
+    if (slot < win32_free_per_class) {
+        win32_free_counts[cls] += 1;
     } else {
-        if (win32_free_overflow_count < win32_free_per_class) {
-            const idx = cls_base + win32_free_overflow_count;
-            win32_free_ptrs[idx] = base;
-            win32_free_totals[idx] = stored;
-            win32_free_overflow_count += 1;
-        } else {
-            const evict = cls_base + (win32_free_pos % win32_free_per_class);
-            win32_free_ptrs[evict] = base;
-            win32_free_totals[evict] = stored;
-            win32_free_pos += 1;
-        }
+        slot = win32_free_pos % win32_free_per_class;
+        win32_free_pos += 1;
     }
+    win32_free_ptrs[win32FreeClassBase(cls) + slot] = base;
+    win32_free_totals[win32FreeClassBase(cls) + slot] = stored;
 }
 
-fn win32HeapAlloc(size: usize, zero: bool) ?*anyopaque {
-    _ = zero; // mmap'd chunks are already zeroed
+/// Pops a freed block of exactly `want` bytes, or null. The caller holds
+/// `win32_heap_mutex`.
+fn win32PopFree(cls: usize, want: usize) ?[*]u8 {
+    const count = win32_free_counts[cls];
+    if (count == 0) return null;
+    const ptrs = win32_free_ptrs[win32FreeClassBase(cls)..][0..count];
+    const totals = win32_free_totals[win32FreeClassBase(cls)..][0..count];
+    // Every entry of a size class matches; overflow blocks keep their size.
+    const i = if (cls < win32_free_class_count - 1) count - 1 else std.mem.findScalar(usize, totals, want) orelse return null;
+    const block = ptrs[i];
+    ptrs[i] = ptrs[count - 1];
+    totals[i] = totals[count - 1];
+    win32_free_counts[cls] -= 1;
+    return block;
+}
+
+/// Every block is zeroed, HEAP_ZERO_MEMORY or not: fresh chunks come zeroed
+/// from the host and recycled blocks are cleared.
+fn win32HeapAlloc(size: usize) ?*anyopaque {
     const actual = if (size == 0) @as(usize, 16) else size;
     const aligned = (std.math.add(usize, actual, 15) catch return null) & ~@as(usize, 15);
     const total = std.math.add(usize, aligned, 16) catch return null;
@@ -391,34 +391,11 @@ fn win32HeapAlloc(size: usize, zero: bool) ?*anyopaque {
     const want = if (cls < win32_free_class_count - 1) win32ClassSize(cls) else total;
     win32_heap_mutex.lock();
     defer win32_heap_mutex.unlock();
-    if (cls < win32_free_class_count - 1) {
-        const cls_base = win32FreeClassBase(cls);
-        if (win32_free_class_counts[cls] > 0) {
-            win32_free_class_counts[cls] -= 1;
-            const idx = cls_base + win32_free_class_counts[cls];
-            const p = win32_free_ptrs[idx].?;
-            win32_free_ptrs[idx] = null;
-            @memset(p[0..want], 0);
-            const header = @as(*usize, @ptrCast(@alignCast(p)));
-            header.* = actual;
-            return @ptrCast(p + 16);
-        }
-    } else {
-        const cls_base = win32FreeClassBase(win32_free_class_count - 1);
-        var fi: usize = 0;
-        while (fi < win32_free_overflow_count) : (fi += 1) {
-            if (win32_free_totals[cls_base + fi] == want) {
-                const p = win32_free_ptrs[cls_base + fi].?;
-                const last = win32_free_overflow_count - 1;
-                win32_free_ptrs[cls_base + fi] = win32_free_ptrs[cls_base + last];
-                win32_free_totals[cls_base + fi] = win32_free_totals[cls_base + last];
-                win32_free_overflow_count -= 1;
-                @memset(p[0..want], 0);
-                const header = @as(*usize, @ptrCast(@alignCast(p)));
-                header.* = actual;
-                return @ptrCast(p + 16);
-            }
-        }
+    if (win32PopFree(cls, want)) |block| {
+        @memset(block[0..want], 0);
+        const header = @as(*usize, @ptrCast(@alignCast(block)));
+        header.* = actual;
+        return @ptrCast(block + 16);
     }
     if (win32_heap_base == null or win32_heap_pos + want > win32_heap_cap) {
         // Allocate a new chunk via VirtualAlloc (MEM_COMMIT | MEM_RESERVE)
@@ -428,7 +405,7 @@ fn win32HeapAlloc(size: usize, zero: bool) ?*anyopaque {
         const hint = stub_common.get_aligned_hint(chunk);
         const platform = @import("../../platform.zig");
         const mem = platform.mmap(@ptrFromInt(hint), chunk, false, -1, 0, false, false) catch return null;
-        @memset(mem, 0);
+        if (comptime platform.is_wasm) @memset(mem, 0);
         win32_heap_base = mem.ptr;
         win32_heap_pos = 0;
         win32_heap_cap = chunk;
@@ -453,7 +430,7 @@ pub fn HeapReAlloc(hHeap: ?*anyopaque, dwFlags: u32, lpMem: ?*anyopaque, dwBytes
         return old;
     }
     if (dwFlags & 0x10 != 0) return null; // HEAP_REALLOC_IN_PLACE_ONLY
-    const result = win32HeapAlloc(dwBytes, dwFlags & 0x08 != 0) orelse return null;
+    const result = win32HeapAlloc(dwBytes) orelse return null;
     const src: [*]const u8 = @ptrCast(old);
     const dst: [*]u8 = @ptrCast(result);
     @memcpy(dst[0..old_size], src[0..old_size]);
@@ -500,7 +477,8 @@ pub fn HeapFree(hHeap: ?*anyopaque, dwFlags: u32, lpMem: ?*anyopaque) callconv(w
 /// Allocates the specified number of bytes from the local heap.
 /// Implementation status: Partially implemented (Uses VirtualAlloc-backed win32HeapAlloc)
 pub fn LocalAlloc(uFlags: u32, uBytes: usize) callconv(w32cc.WINAPI) ?*anyopaque {
-    const result = win32HeapAlloc(uBytes, (uFlags & 0x40) != 0); // LMEM_ZEROINIT
+    _ = uFlags;
+    const result = win32HeapAlloc(uBytes);
     if (trace.enable_tracing) trace.print("KERNEL32: LocalAlloc(size={d}) -> {x}\n", .{ uBytes, if (result) |p| @intFromPtr(p) else 0 });
     return result;
 }

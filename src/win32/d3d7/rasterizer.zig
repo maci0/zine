@@ -75,6 +75,15 @@ pub fn ensureZBuffer(w: u32, h: u32) void {
     }
 }
 
+/// `v` as a depth buffer stores it. The x87 keeps more bits in a register, and
+/// the depth of a pixel drawn twice must equal the stored one.
+inline fn roundedF32(v: f32) f32 {
+    if (comptime !@import("builtin").target.cpu.arch.isX86() or std.Target.x86.featureSetHas(@import("builtin").target.cpu.features, .sse)) return v;
+    var slot: f32 = undefined;
+    @as(*volatile f32, &slot).* = v;
+    return @as(*volatile f32, &slot).*;
+}
+
 /// dvZ comes from the guest / Clear call. A non-finite clear value would
 /// poison every stored depth (all compares false: blank frame). Clamp to the
 /// documented [0,1] range; non-finite -> far.
@@ -383,7 +392,7 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
             const iw = bary0 * v0.inv_w + bary1 * v1.inv_w + bary2 * v2.inv_w;
             const valid_iw = iw != 0 and std.math.isFinite(iw);
             const inv_iw: f32 = if (valid_iw) 1.0 / iw else 0.0;
-            const z = if (valid_iw)
+            const wide_z = if (valid_iw)
                 (bary0 * v0_z_iw + bary1 * v1_z_iw + bary2 * v2_z_iw) * inv_iw
             else
                 v0.z * bary0 + v1.z * bary1 + v2.z * bary2;
@@ -393,6 +402,7 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
             // Early-Z before the color interpolation and alpha test: neither
             // has a side effect, and depth is written only after both.
             const z_tested = z_enabled and idx < z_len;
+            const z = if (z_tested) roundedF32(wide_z) else wide_z;
             if (z_tested and !compare(zfunc, z, z_buffer[idx])) continue;
 
             // Per-pixel source colour: flat = v0, Gouraud = weighted vertex colours.
@@ -445,14 +455,14 @@ const D3DPT_TRIANGLEFAN = 6;
 /// branch — LLVM gets separate code paths for transformed vs untransformed vertices.
 inline fn parseVertex(ptr: usize, stride: usize, idx: usize, wvp: [16]f32, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32, comptime is_tl: bool) ScreenVertex {
     const base = ptr + idx * stride;
-    const x = @as(*const f32, @ptrFromInt(base)).*;
-    const y = @as(*const f32, @ptrFromInt(base + 4)).*;
-    const z = @as(*const f32, @ptrFromInt(base + 8)).*;
+    const x = @as(*align(1) const f32, @ptrFromInt(base)).*;
+    const y = @as(*align(1) const f32, @ptrFromInt(base + 4)).*;
+    const z = @as(*align(1) const f32, @ptrFromInt(base + 8)).*;
 
     if (is_tl) {
         // Pre-transformed: x,y are screen coords, z is depth, rhw at +12;
         // diffuse color at +16 (D3DTLVERTEX layout).
-        const color = @as(*const u32, @ptrFromInt(base + color_offset_tl)).*;
+        const color = @as(*align(1) const u32, @ptrFromInt(base + color_offset_tl)).*;
         return .{ .x = x, .y = y, .z = z, .color = color };
     } else {
         // Transform through WVP
@@ -461,7 +471,7 @@ inline fn parseVertex(ptr: usize, stride: usize, idx: usize, wvp: [16]f32, vp_x:
         // and specular fields). The old offset 16 read the normal's z
         // component as the color.
         if (stride >= diffuse_offset_l + 4) {
-            sv.color = @as(*const u32, @ptrFromInt(base + diffuse_offset_l)).*;
+            sv.color = @as(*align(1) const u32, @ptrFromInt(base + diffuse_offset_l)).*;
         } else {
             sv.color = 0xFFFFFFFF;
         }
@@ -832,6 +842,29 @@ test "transformDotSequential: bit-identical to scalar reference on random, edge 
             try expectBitsEqual(@as(f32, 0), transformDotSequential(pair[0], pair[1]));
         }
     }
+}
+
+test "rasterizeTriangle: the same triangle again is at equal depth in every pixel" {
+    const saved = state.render_states;
+    defer state.render_states = saved;
+    state.render_states[7] = 1; // ZENABLE
+    state.render_states[14] = 1; // ZWRITEENABLE
+    state.render_states[23] = 4; // LESSEQUAL
+    var pix: [32 * 32 * 4]u8 = @splat(0);
+    ensureAndClearZBuffer(32, 32, 1.0);
+    // Slanted in depth and in w, so that no pixel's depth is a round number.
+    const points = [3][4]f32{ .{ 1.3, 1.1, 0.13, 0.9 }, .{ 30.7, 2.9, 0.71, 0.37 }, .{ 3.1, 29.3, 0.47, 0.23 } };
+    for ([_]u32{ 0x00FF0000, 0x0000FF00 }) |color| {
+        var v: [3]ScreenVertex = undefined;
+        for (&v, points) |*vertex, p| vertex.* = .{ .x = p[0], .y = p[1], .z = p[2], .inv_w = p[3], .color = color };
+        rasterizeTriangle(v[0], v[1], v[2], &pix, 32, 32);
+    }
+    var drawn: usize = 0;
+    for (0..32 * 32) |i| {
+        try testing.expectEqual(@as(u8, 0), pix[i * 4 + 2]); // no red shows through
+        drawn += @intFromBool(pix[i * 4 + 1] != 0);
+    }
+    try testing.expect(drawn > 300);
 }
 
 test "rasterizeTriangle: CCW default culls CCW and equal depth passes" {

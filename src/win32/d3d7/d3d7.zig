@@ -307,7 +307,7 @@ const StoredViewport = struct {
     valid: bool = false,
 
     fn set(self: *StoredViewport, lpData: usize) void {
-        const fields = @as(*const [5]u32, @ptrFromInt(lpData));
+        const fields = @as(*align(1) const [5]u32, @ptrFromInt(lpData));
         const copy_len = @min(fields[0], 44); // the guest's dwSize
         @memcpy(self.data[0..copy_len], @as([*]const u8, @ptrFromInt(lpData))[0..copy_len]);
         self.valid = true;
@@ -321,7 +321,7 @@ const StoredViewport = struct {
             dst.* = self.data;
         } else {
             @memset(dst, 0);
-            const fields = @as(*[5]u32, @ptrFromInt(lpData));
+            const fields = @as(*align(1) [5]u32, @ptrFromInt(lpData));
             fields[0] = 44;
             fields[3] = display_surface.width;
             fields[4] = display_surface.height;
@@ -351,7 +351,7 @@ var viewport_bg_depth: f32 = 1.0;
 fn vp_SetBackground(this: usize, lpColor: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
     if (lpColor != 0) {
-        const c = @as(*const [4]f32, @ptrFromInt(lpColor));
+        const c = @as(*align(1) const [4]f32, @ptrFromInt(lpColor));
         const chan = struct {
             fn f(v: f32) u32 {
                 if (!std.math.isFinite(v)) return 0;
@@ -366,7 +366,7 @@ fn vp_SetBackground(this: usize, lpColor: usize) callconv(w32cc.WINAPI) i32 {
 
 fn vp_SetBackgroundDepth(this: usize, lpDepth: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
-    if (lpDepth != 0) viewport_bg_depth = @as(*const f32, @ptrFromInt(lpDepth)).*;
+    if (lpDepth != 0) viewport_bg_depth = @as(*align(1) const f32, @ptrFromInt(lpDepth)).*;
     return w32.D3D_OK;
 }
 
@@ -379,8 +379,8 @@ fn vp_SetViewport2(this: usize, lpData: usize) callconv(w32cc.WINAPI) i32 {
         stored_viewport2.set(lpData);
         if (trace.enable_tracing) {
             // D3DVIEWPORT2 layout: dwSize(0), dwX(4), dwY(8), dwWidth(12), dwHeight(16)
-            const w = @as(*const u32, @ptrFromInt(lpData + 12)).*;
-            const h = @as(*const u32, @ptrFromInt(lpData + 16)).*;
+            const w = @as(*align(1) const u32, @ptrFromInt(lpData + 12)).*;
+            const h = @as(*align(1) const u32, @ptrFromInt(lpData + 16)).*;
             trace.print("D3D7: SetViewport2(width={d}, height={d})\n", .{ w, h });
         }
     }
@@ -393,8 +393,8 @@ fn vp_GetViewport2(this: usize, lpData: usize) callconv(w32cc.WINAPI) i32 {
     if (lpData != 0) {
         stored_viewport2.get(lpData);
         if (trace.enable_tracing) {
-            const w = @as(*const u32, @ptrFromInt(lpData + 12)).*;
-            const h = @as(*const u32, @ptrFromInt(lpData + 16)).*;
+            const w = @as(*align(1) const u32, @ptrFromInt(lpData + 12)).*;
+            const h = @as(*align(1) const u32, @ptrFromInt(lpData + 16)).*;
             trace.print("D3D7: GetViewport2 -> width={d}, height={d}\n", .{ w, h });
         }
     }
@@ -720,7 +720,7 @@ fn clearRects(dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32, dvZ: f32
         var x1: i64 = vw;
         var y1: i64 = vh;
         if (rect_count > 0) {
-            const rect = @as(*const [4]i32, @ptrFromInt(lpRects + ri * 16));
+            const rect = @as(*align(1) const [4]i32, @ptrFromInt(lpRects + ri * 16));
             x0 = rect[0];
             y0 = rect[1];
             x1 = rect[2];
@@ -782,7 +782,7 @@ fn vp_Clear2(this: usize, dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u
 fn impl_SetTransform(this: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.WINAPI) usize {
     _ = this;
     if (d3dts < state.max_transforms and lpMatrix != 0) {
-        const src = @as(*const [16]f32, @ptrFromInt(lpMatrix));
+        const src = @as(*align(1) const [16]f32, @ptrFromInt(lpMatrix));
         state.transform_matrices[d3dts] = src.*;
         if (trace.enable_tracing) trace.print("D3D7: SetTransform(type={d})\n", .{d3dts});
     }
@@ -793,7 +793,7 @@ fn impl_SetTransform(this: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.
 fn impl_GetTransform(this: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.WINAPI) usize {
     _ = this;
     if (d3dts < state.max_transforms and lpMatrix != 0) {
-        const dst = @as(*[16]f32, @ptrFromInt(lpMatrix));
+        const dst = @as(*align(1) [16]f32, @ptrFromInt(lpMatrix));
         dst.* = state.transform_matrices[d3dts];
         if (trace.enable_tracing) trace.print("D3D7: GetTransform(type={d})\n", .{d3dts});
     }
@@ -804,7 +804,7 @@ fn impl_GetTransform(this: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.
 fn impl_MultiplyTransform(this: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.WINAPI) usize {
     _ = this;
     if (d3dts < state.max_transforms and lpMatrix != 0) {
-        const m = @as(*const [16]f32, @ptrFromInt(lpMatrix));
+        const m = @as(*align(1) const [16]f32, @ptrFromInt(lpMatrix));
         state.transform_matrices[d3dts] = state.mat4x4Multiply(state.transform_matrices[d3dts], m.*);
         if (trace.enable_tracing) trace.print("D3D7: MultiplyTransform(type={d})\n", .{d3dts});
     }
@@ -827,7 +827,7 @@ fn impl_GetRenderState(this: usize, dwState: usize, lpdwValue: usize) callconv(w
     _ = this;
 
     if (dwState < state.max_render_states and lpdwValue != 0) {
-        @as(*u32, @ptrFromInt(lpdwValue)).* = state.render_states[dwState];
+        @as(*align(1) u32, @ptrFromInt(lpdwValue)).* = state.render_states[dwState];
     }
     return 0;
 }
@@ -856,7 +856,7 @@ fn impl_SetTextureStageState(this: usize, dwStage: usize, dwState: usize, dwValu
 fn impl_GetTextureStageState(this: usize, dwStage: usize, dwState: usize, lpdwValue: usize) callconv(w32cc.WINAPI) usize {
     _ = this;
     if (dwStage < MAX_TEXTURE_STAGES and dwState < MAX_TSS_STATES and lpdwValue != 0) {
-        @as(*u32, @ptrFromInt(lpdwValue)).* = texture_stage_states[dwStage][dwState];
+        @as(*align(1) u32, @ptrFromInt(lpdwValue)).* = texture_stage_states[dwStage][dwState];
     }
     return 0;
 }
@@ -900,7 +900,7 @@ pub fn init() void {
 
     // IDirect3DDevice3 vtable — 42 methods (traced stubs)
     device3_vtbl = .{
-        .QueryInterface = noop(3, "D3D3Dev: QueryInterface"), // 0
+        .QueryInterface = method(@import("../com.zig").noInterface), // 0
         .AddRef = noop(1, "D3D3Dev: AddRef"), // 1
         .Release = noop(1, "D3D3Dev: Release"), // 2
         .GetCaps = noop(3, "D3D3Dev: GetCaps"), // 3
@@ -948,7 +948,7 @@ pub fn init() void {
     // wired to the same handlers as IDirect3DViewport3's: the viewport-set
     // path must not depend on which interface the guest calls through.
     device7_vtbl = .{
-        .QueryInterface = N3,
+        .QueryInterface = method(@import("../com.zig").noInterface),
         .AddRef = N1,
         .Release = N1,
         .GetCaps = method(device7_GetCaps),
@@ -1001,7 +1001,7 @@ pub fn init() void {
 
     // IDirect3DViewport3 vtable — 21 methods
     viewport3_vtbl = .{
-        .QueryInterface = N3, // 0
+        .QueryInterface = method(@import("../com.zig").noInterface), // 0
         .AddRef = N1, // 1
         .Release = N1, // 2
         .Initialize = N2, // 3
@@ -1026,7 +1026,7 @@ pub fn init() void {
 
     // IDirect3DMaterial3 vtable — 6 methods
     material3_vtbl = .{
-        .QueryInterface = N3,
+        .QueryInterface = method(@import("../com.zig").noInterface),
         .AddRef = N1,
         .Release = N1,
         .SetMaterial = N2,
@@ -1036,7 +1036,7 @@ pub fn init() void {
 
     // IDirect3DLight vtable — 6 methods
     light_vtbl = .{
-        .QueryInterface = N3,
+        .QueryInterface = method(@import("../com.zig").noInterface),
         .AddRef = N1,
         .Release = N1,
         .Initialize = N2,
@@ -1046,7 +1046,7 @@ pub fn init() void {
 
     // IDirect3DTexture2 vtable — 6 methods
     texture2_vtbl = .{
-        .QueryInterface = N3,
+        .QueryInterface = method(@import("../com.zig").noInterface),
         .AddRef = N1,
         .Release = N1,
         .GetHandle = method(texture2_GetHandle),

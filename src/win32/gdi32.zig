@@ -66,7 +66,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetObjectA", object.GetObjectA);
     try environment.addBuiltinExportComptime(m, "GetObjectType", object.GetObjectType);
     try environment.addBuiltinExportComptime(m, "GetCurrentObject", object.GetCurrentObject);
-    try environment.addBuiltinExportComptime(m, "LoadImageA", object.stub_LoadImageA);
     try environment.addBuiltinExportComptime(m, "CreatePalette", object.stub_CreatePalette);
     try environment.addBuiltinExportComptime(m, "SelectPalette", object.stub_SelectPalette);
     try environment.addBuiltinExportComptime(m, "RealizePalette", object.stub_RealizePalette);
@@ -78,8 +77,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "UnrealizeObject", object.stub_UnrealizeObject);
     try environment.addBuiltinExportComptime(m, "CreateHalftonePalette", object.CreateHalftonePalette);
     try environment.addBuiltinExportComptime(m, "CreatePatternBrush", object.CreatePatternBrush);
-    try environment.addBuiltinExportComptime(m, "CreateFontIndirectW", object.CreateFontIndirectA);
-    try environment.addBuiltinExportComptime(m, "GetObjectW", object.GetObjectA);
+    try environment.addBuiltinExportComptime(m, "CreateFontIndirectW", object.CreateFontIndirectW);
+    try environment.addBuiltinExportComptime(m, "GetObjectW", object.GetObjectW);
 
     // Device Context (dc.zig)
     try environment.addBuiltinExportComptime(m, "GetDeviceCaps", dc.GetDeviceCaps);
@@ -153,7 +152,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetTextFaceW", dc.GetTextFaceW);
     try environment.addBuiltinExportComptime(m, "SetBrushOrgEx", stub.stub_args(4));
     try environment.addBuiltinExportComptime(m, "GetPaletteEntries", stub.stub_args(4));
-    try environment.addBuiltinExportComptime(m, "GetTextExtentPointW", stub.stub_args(4));
+    try environment.addBuiltinExportComptime(m, "GetTextExtentPointW", dc.GetTextExtentPoint32W);
     try environment.addBuiltinExportComptime(m, "PtVisible", stub.stub_args(3));
     try environment.addBuiltinExportComptime(m, "CreateDIBitmap", stub.stub_args(6));
     try environment.addBuiltinExportComptime(m, "PlayMetaFile", stub.stub_args(2));
@@ -174,18 +173,18 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetEnhMetaFileBits", stub.stub_args(3));
     try environment.addBuiltinExportComptime(m, "GetMetaFileBitsEx", stub.stub_args(3));
     try environment.addBuiltinExportComptime(m, "DeleteEnhMetaFile", stub.stub_args(1));
-    try environment.addBuiltinExportComptime(m, "GetTextExtentPointA", stub.stub_args(4));
+    try environment.addBuiltinExportComptime(m, "GetTextExtentPointA", dc.GetTextExtentPoint32A);
     try environment.addBuiltinExportComptime(m, "SetMetaFileBitsEx", stub.stub_args(2));
     try environment.addBuiltinExportComptime(m, "CreateBitmapIndirect", stub.stub_args(1));
     try environment.addBuiltinExportComptime(m, "SetBitmapDimensionEx", stub.stub_args(4));
     try environment.addBuiltinExportComptime(m, "CreatePolygonRgn", stub.stub_args(3));
     try environment.addBuiltinExportComptime(m, "ExtFloodFill", stub.stub_args(5));
     try environment.addBuiltinExportComptime(m, "OffsetRgn", stub.stub_args(3));
-    try environment.addBuiltinExportComptime(m, "GetDIBColorTable", stub.stub_args(4));
-    try environment.addBuiltinExportComptime(m, "SetDIBColorTable", stub.stub_args(4));
+    try environment.addBuiltinExportComptime(m, "GetDIBColorTable", object.GetDIBColorTable);
+    try environment.addBuiltinExportComptime(m, "SetDIBColorTable", object.SetDIBColorTable);
     try environment.addBuiltinExportComptime(m, "GetNearestPaletteIndex", stub.stub_args(2));
     try environment.addBuiltinExportComptime(m, "ResizePalette", stub.stub_args(2));
-    try environment.addBuiltinExportComptime(m, "SetDIBits", stub.stub_args(6));
+    try environment.addBuiltinExportComptime(m, "SetDIBits", stub.stub_args(7));
     try environment.addBuiltinExportComptime(m, "CreateRectRgnIndirect", stub.stub_args(1));
     try environment.addBuiltinExportComptime(m, "PolyBezier", stub.stub_args(3));
     try environment.addBuiltinExportComptime(m, "LineDDA", stub.stub_args(6));
@@ -196,7 +195,7 @@ pub fn register(environment: *env.Environment) !void {
 
     // --- Unicode (W) GDI32 stubs ---
     try environment.addBuiltinExportComptime(m, "GetTextExtentExPointW", dc.GetTextExtentExPointA);
-    try environment.addBuiltinExportComptime(m, "CreateFontW", object.CreateFontA);
+    try environment.addBuiltinExportComptime(m, "CreateFontW", object.CreateFontW);
 
     // --- hgb.exe GDI32 stubs ---
     try environment.addBuiltinExportComptime(m, "GetWindowOrgEx", stub.stub_args(2));
@@ -217,6 +216,33 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CreateICA", dc.CreateDCA);
     try environment.addBuiltinExportComptime(m, "CopyEnhMetaFileA", stub.stub_args(2));
     try environment.addBuiltinExportComptime(m, "AbortDoc", stub.stub_args(1));
+}
+
+test "GDI32 pops the argument bytes the SDK declares" {
+    var environment = env.Environment.init(std.testing.allocator);
+    defer environment.deinit();
+    try register(&environment);
+    const Case = struct { []const u8, u32 };
+    for ([_]Case{
+        .{ "BitBlt", 9 },           .{ "StretchBlt", 11 },            .{ "StretchDIBits", 13 },
+        .{ "SetDIBits", 7 },        .{ "GetDIBits", 7 },              .{ "SetDIBitsToDevice", 12 },
+        .{ "SetDIBColorTable", 4 }, .{ "GetCharacterPlacementW", 6 }, .{ "GetObjectW", 3 },
+    }) |case| {
+        const name, const arguments = case;
+        try std.testing.expectEqual(arguments * 4, environment.resolveExport("GDI32.dll", name).?.param_bytes);
+    }
+    // USER32 exports it, GDI32 does not.
+    try std.testing.expect(environment.resolveExport("GDI32.dll", "LoadImageA") == null);
+}
+
+test "GetTextExtentPoint measures like GetTextExtentPoint32" {
+    var environment = env.Environment.init(std.testing.allocator);
+    defer environment.deinit();
+    try register(&environment);
+    inline for (.{ "A", "W" }) |suffix| {
+        const old = environment.resolveExport("GDI32.dll", "GetTextExtentPoint" ++ suffix).?;
+        try std.testing.expectEqual(environment.resolveExport("GDI32.dll", "GetTextExtentPoint32" ++ suffix).?.addr, old.addr);
+    }
 }
 
 test "a blit is bounded by the DIB's allocation, not its declared 4bpp size" {

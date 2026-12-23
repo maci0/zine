@@ -7,7 +7,7 @@ pub fn GetKeyboardState(lpKeyState: usize) callconv(w32cc.WINAPI) i32 {
     renderer.pollHostEvents();
     if (lpKeyState != 0) {
         renderer.input_mutex.lock();
-        @memcpy(@as([*]u8, @ptrFromInt(lpKeyState))[0..256], &renderer.keyboard_state);
+        @memcpy(@as([*]u8, @ptrFromInt(trace.addr(lpKeyState)))[0..256], &renderer.keyboard_state);
         renderer.input_mutex.unlock();
     }
     return 1;
@@ -30,7 +30,7 @@ pub fn stub_SetCursor(hCursor: usize) callconv(w32cc.WINAPI) usize {
 
 pub fn GetCursorPos(lpPoint: usize) callconv(w32cc.WINAPI) i32 {
     if (lpPoint != 0) {
-        const pt = @as(*w32.POINT, @ptrFromInt(lpPoint));
+        const pt = @as(*w32.POINT, @ptrFromInt(trace.addr(lpPoint)));
         renderer.input_mutex.lock();
         pt.x = renderer.last_mouse_x;
         pt.y = renderer.last_mouse_y;
@@ -67,7 +67,7 @@ pub const TimerEntry = struct {
     hwnd: usize,
     id: usize,
     elapse_ms: u32,
-    callback: usize, // lpTimerFunc (0 = post WM_TIMER)
+    callback: usize, // lpTimerFunc, called by DispatchMessage (0 = none)
     last_fire: i64, // millisecond timestamp of last fire
     active: bool,
 };
@@ -124,7 +124,20 @@ fn ensureTimerThread() void {
 }
 
 /// One claimed (or peeked) timer expiry: the identity a WM_TIMER carries.
-pub const DueTimer = struct { hwnd: usize, id: usize };
+pub const DueTimer = struct {
+    hwnd: usize,
+    id: usize,
+    callback: usize,
+
+    fn of(t: TimerEntry) DueTimer {
+        return .{ .hwnd = t.hwnd, .id = t.id, .callback = t.callback };
+    }
+
+    /// WM_TIMER with the TimerProc in lParam, where DispatchMessage finds it.
+    pub fn message(t: DueTimer) user32.MSG {
+        return user32.makeMsg(t.hwnd, w32.WM_TIMER, t.id, @bitCast(t.callback));
+    }
+};
 
 /// Advance `t` past every whole period elapsed by `now`; true when due.
 /// Caller holds timers_mutex. Advance by whole periods from the scheduled
@@ -152,7 +165,7 @@ pub fn peekDueTimer(now: i64) ?DueTimer {
     for (&timers) |*t| {
         if (!t.active) continue;
         const elapsed = now - t.last_fire;
-        if (elapsed >= @as(i64, t.elapse_ms)) return .{ .hwnd = t.hwnd, .id = t.id };
+        if (elapsed >= @as(i64, t.elapse_ms)) return .of(t.*);
     }
     return null;
 }
@@ -167,7 +180,7 @@ pub fn claimDueTimer(now: i64) ?DueTimer {
     timers_mutex.lock();
     defer timers_mutex.unlock();
     for (&timers) |*t| {
-        if (advanceDue(t, now)) return .{ .hwnd = t.hwnd, .id = t.id };
+        if (advanceDue(t, now)) return .of(t.*);
     }
     return null;
 }
@@ -187,7 +200,7 @@ fn timerThread() void {
         timers_mutex.lock();
         for (&timers) |*t| {
             if (advanceDue(t, now)) {
-                due[due_count] = .{ .hwnd = t.hwnd, .id = t.id };
+                due[due_count] = .of(t.*);
                 due_count += 1;
             }
             if (t.active) {
@@ -198,7 +211,7 @@ fn timerThread() void {
         timers_mutex.unlock();
         // Post outside the lock to avoid deadlock if the queue is full.
         for (due[0..due_count]) |t| {
-            user32.postMessageTo(t.hwnd, w32.WM_TIMER, t.id, 0);
+            user32.postMessageTo(t.hwnd, w32.WM_TIMER, t.id, @bitCast(t.callback));
         }
         // Under a virtual clock each pass advances simulated time instead of
         // sleeping, so WM_TIMER fires after a count of passes that does not
@@ -208,10 +221,9 @@ fn timerThread() void {
 }
 
 pub fn SetTimer(hWnd: usize, nIDEvent: usize, uElapse: u32, lpTimerFunc: usize) callconv(w32cc.WINAPI) usize {
-    _ = lpTimerFunc; // We don't call lpTimerFunc; we post WM_TIMER instead
     if (trace.enable_tracing) trace.print("USER32: SetTimer(hwnd={x}, id={d}, elapse={d}ms)\n", .{ hWnd, nIDEvent, uElapse });
     ensureTimerThread();
-    return armTimer(hWnd, nIDEvent, uElapse);
+    return armTimer(hWnd, nIDEvent, uElapse, lpTimerFunc);
 }
 
 /// Arm or re-arm one timer slot. Returns the timer id, or 0 when every slot is
@@ -223,7 +235,7 @@ pub fn SetTimer(hWnd: usize, nIDEvent: usize, uElapse: u32, lpTimerFunc: usize) 
 /// unlocked both raced on the entries and let the thread observe a half-written
 /// TimerEntry (new id paired with the old hwnd) and post a WM_TIMER carrying a
 /// mix of two timers' identity.
-fn armTimer(hWnd: usize, nIDEvent: usize, uElapse: u32) usize {
+fn armTimer(hWnd: usize, nIDEvent: usize, uElapse: u32, callback: usize) usize {
     defer timer_event.wake(); // After the unlock: the dispatcher takes the lock.
     timers_mutex.lock();
     defer timers_mutex.unlock();
@@ -239,16 +251,18 @@ fn armTimer(hWnd: usize, nIDEvent: usize, uElapse: u32) usize {
         }
         return 0;
     };
+    // A new timer without a window gets an id of its own; the guest's is ignored.
+    const id = if (hWnd != 0 or t.active) nIDEvent else (@intFromPtr(t) - @intFromPtr(&timers)) / @sizeOf(TimerEntry) + 0x7F00;
     if (!t.active) _ = active_timer_count.fetchAdd(1, .monotonic);
     t.* = .{
         .hwnd = hWnd,
-        .id = nIDEvent,
+        .id = id,
         .elapse_ms = if (uElapse < 10) 10 else uElapse, // Win32 minimum is 10ms
-        .callback = 0,
+        .callback = callback,
         .last_fire = safeMilliTs(),
         .active = true,
     };
-    return nIDEvent;
+    return @max(id, 1); // 0 would report a failure.
 }
 
 pub fn KillTimer(hWnd: usize, uIDEvent: usize) callconv(w32cc.WINAPI) i32 {
@@ -307,7 +321,7 @@ pub fn stub_GetCaretBlinkTime() callconv(w32cc.WINAPI) u32 {
 pub fn SetKeyboardState(lpKeyState: usize) callconv(w32cc.WINAPI) i32 {
     if (lpKeyState != 0) {
         renderer.input_mutex.lock();
-        @memcpy(&renderer.keyboard_state, @as([*]const u8, @ptrFromInt(lpKeyState))[0..256]);
+        @memcpy(&renderer.keyboard_state, @as([*]const u8, @ptrFromInt(trace.addr(lpKeyState)))[0..256]);
         renderer.input_mutex.unlock();
     }
     return 1;
@@ -354,13 +368,13 @@ test "SetTimer reports failure once every slot is taken" {
     }
 
     for (0..timers.len) |i| {
-        try testing.expectEqual(@as(usize, i + 1), armTimer(0x1000 + i, i + 1, 50));
+        try testing.expectEqual(@as(usize, i + 1), armTimer(0x1000 + i, i + 1, 50, 0));
     }
     // No free slot: Win32's failure value, not an id for a timer that will
     // never fire.
-    try testing.expectEqual(@as(usize, 0), armTimer(0x2000, 99, 50));
+    try testing.expectEqual(@as(usize, 0), armTimer(0x2000, 99, 50, 0));
     // An id already in use is re-armed in place even when the table is full.
-    try testing.expectEqual(@as(usize, 3), armTimer(0x1002, 3, 50));
+    try testing.expectEqual(@as(usize, 3), armTimer(0x1002, 3, 50, 0));
 }
 
 test "killTimersForWindow frees only that window's slots" {
@@ -374,8 +388,8 @@ test "killTimersForWindow frees only that window's slots" {
         active_timer_count.store(saved_count, .monotonic);
         timers_mutex.unlock();
     }
-    _ = armTimer(0xCAFE, 7, 50);
-    _ = armTimer(0xBEEF, 8, 50);
+    _ = armTimer(0xCAFE, 7, 50, 0);
+    _ = armTimer(0xBEEF, 8, 50, 0);
     killTimersForWindow(0xCAFE);
     try testing.expectEqual(@as(i32, 0), KillTimer(0xCAFE, 7));
     try testing.expectEqual(@as(i32, 1), KillTimer(0xBEEF, 8));
@@ -439,9 +453,32 @@ test "peek/claimDueTimer skip the table when no timer is armed" {
     }
     try testing.expect(peekDueTimer(std.math.maxInt(i64)) == null);
     try testing.expect(claimDueTimer(std.math.maxInt(i64)) == null);
-    _ = armTimer(0xBEEF, 9, 10);
+    _ = armTimer(0xBEEF, 9, 10, 0);
     try testing.expectEqual(@as(u32, 1), active_timer_count.load(.monotonic));
     try testing.expect(peekDueTimer(runtime.monoMilliTimestamp() + 10_000) != null);
     try testing.expectEqual(@as(i32, 1), KillTimer(0xBEEF, 9));
     try testing.expectEqual(@as(u32, 0), active_timer_count.load(.monotonic));
+}
+
+test "SetTimer keeps the TimerProc and names a timer without a window" {
+    timers_mutex.lock();
+    const saved = timers;
+    const saved_count = active_timer_count.load(.monotonic);
+    timers = @splat(.{ .hwnd = 0, .id = 0, .elapse_ms = 0, .callback = 0, .last_fire = 0, .active = false });
+    active_timer_count.store(0, .monotonic);
+    timers_mutex.unlock();
+    defer {
+        timers_mutex.lock();
+        defer timers_mutex.unlock();
+        timers = saved;
+        active_timer_count.store(saved_count, .monotonic);
+    }
+    const first = armTimer(0, 0, 10_000, 0x401000);
+    const second = armTimer(0, 0, 10_000, 0x402000);
+    try testing.expect(first != 0 and second != 0 and first != second);
+    try testing.expectEqual(second, armTimer(0, second, 10_000, 0x403000)); // An existing one is replaced.
+    const msg = peekDueTimer(runtime.monoMilliTimestamp() + 20_000).?.message();
+    try testing.expectEqual(first, @as(usize, @intCast(msg.wParam)));
+    try testing.expectEqual(@as(usize, 0x401000), @as(usize, @intCast(msg.lParam)));
+    try testing.expectEqual(@as(i32, 1), KillTimer(0, second));
 }

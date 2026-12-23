@@ -11,8 +11,8 @@ comptime {
     @export(&shlwapi.stub_PathFindExtensionW, .{ .name = "PathFindExtensionW" });
     @export(&shlwapi.stub_PathGetDriveNumberW, .{ .name = "PathGetDriveNumberW" });
     @export(&shlwapi.stub_PathIsRelativeW, .{ .name = "PathIsRelativeW" });
-    @export(&shlwapi.stub_identity, .{ .name = "StrDupA" });
-    @export(&shlwapi.stub_identity, .{ .name = "StrDupW" });
+    @export(&shlwapi.StrDupA, .{ .name = "StrDupA" });
+    @export(&shlwapi.StrDupW, .{ .name = "StrDupW" });
     @export(stub_args(1), .{ .name = "PathFileExistsW" });
     @export(stub_args(1), .{ .name = "PathIsRootW" });
     @export(stub_args(1), .{ .name = "PathIsUNCW" });
@@ -34,7 +34,7 @@ comptime {
     @export(stub_args(2), .{ .name = "StrCmpW" });
     @export(stub_args(2), .{ .name = "StrCpyW" });
     @export(stub_args(2), .{ .name = "StrIsPrefixW" });
-    @export(stub_args(2), .{ .name = "StrRChrW" });
+    @export(stub_args(3), .{ .name = "StrRChrW" });
     @export(stub_args(2), .{ .name = "StrStrA" });
     @export(stub_args(2), .{ .name = "StrStrIA" });
     @export(stub_args(2), .{ .name = "StrStrIW" });
@@ -42,14 +42,14 @@ comptime {
     @export(stub_args(2), .{ .name = "StrTrimA" });
     @export(stub_args(2), .{ .name = "StrTrimW" });
     @export(stub_args(3), .{ .name = "PathCommonPrefixW" });
-    @export(stub_args(3), .{ .name = "PathCompactPathExW" });
+    @export(stub_args(4), .{ .name = "PathCompactPathExW" });
     @export(stub_args(3), .{ .name = "StrCatBuffA" });
     @export(stub_args(3), .{ .name = "StrCatBuffW" });
     @export(stub_args(3), .{ .name = "StrCmpNA" });
     @export(stub_args(3), .{ .name = "StrCmpNIA" });
     @export(stub_args(3), .{ .name = "StrCmpNIW" });
     @export(stub_args(3), .{ .name = "StrCpyNW" });
-    @export(stub_args(3), .{ .name = "StrFormatByteSizeW" });
+    @export(stub_args(4), .{ .name = "StrFormatByteSizeW" });
     @export(stub_args(3), .{ .name = "StrNCatW" });
     @export(stub_args(3), .{ .name = "PathUnExpandEnvStringsW" });
     @export(stub_args(4), .{ .name = "StrRetToBufW" });
