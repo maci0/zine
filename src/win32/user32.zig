@@ -117,7 +117,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "SetMenu", menu.SetMenu);
     try environment.addBuiltinExportComptime(m, "DestroyMenu", menu.stub_DestroyMenu);
     try environment.addBuiltinExportComptime(m, "GetSubMenu", menu.stub_GetSubMenu);
-    try environment.addBuiltinExportComptime(m, "TrackPopupMenu", menu.stub_TrackPopupMenu);
+    try environment.addBuiltinExportComptime(m, "TrackPopupMenu", menu.TrackPopupMenu);
     try environment.addBuiltinExportComptime(m, "AppendMenuA", menu.stub_AppendMenuA);
     try environment.addBuiltinExportComptime(m, "CheckMenuItem", menu.CheckMenuItem);
 
