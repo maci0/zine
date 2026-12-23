@@ -256,73 +256,52 @@ fn createLogFont(api: []const u8, fd: state.FontData) usize {
     return createObject(api, .Font, .{ .font = fd });
 }
 
+/// Registers a black bitmap, of one pixel in a direction that is not positive, and
+/// returns its handle and pixels; or null, with the last error set.
+fn createBitmap(comptime api: []const u8, cx: i32, cy: i32, bpp: u16) ?struct { handle: usize, pixels: []u8, height: usize } {
+    const w: u32 = @intCast(@max(cx, 1));
+    const h: u32 = @intCast(@max(cy, 1));
+    if (trace.enable_tracing) trace.print("GDI32: " ++ api ++ "({d}x{d} {d}bpp)\n", .{ w, h, bpp });
+    const total = state.dibRowStride(w, bpp) * h;
+    if (total > state.max_dib_bytes) {
+        log.err("GDI32: " ++ api ++ "({d}x{d} {d}bpp): {d} bytes past the {d}-byte cap", .{ w, h, bpp, total, state.max_dib_bytes });
+        kernel32_error.SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return null;
+    }
+    const pixels = std.heap.page_allocator.alloc(u8, @intCast(total)) catch |err| {
+        log.err("GDI32: " ++ api ++ "({d}x{d} {d}bpp): cannot allocate {d} bytes: {t}", .{ w, h, bpp, total, err });
+        kernel32_error.SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return null;
+    };
+    @memset(pixels, 0);
+    const handle = state.nextHandle();
+    // If the table is full the buffer would be unreachable forever.
+    if (!state.registerDib(handle, @intFromPtr(pixels.ptr), w, h, bpp, pixels.len, true)) {
+        std.heap.page_allocator.free(pixels);
+        _ = nullGdiObject(api);
+        return null;
+    }
+    return .{ .handle = handle, .pixels = pixels, .height = h };
+}
+
 /// Create a bitmap compatible with the device that is associated with the specified DC.
 /// Implementation status: Partially implemented
 pub fn CreateCompatibleBitmap(_: usize, cx: i32, cy: i32) callconv(w32cc.WINAPI) usize {
-    const w: u32 = if (cx > 0) @intCast(cx) else 1;
-    const h: u32 = if (cy > 0) @intCast(cy) else 1;
-    if (trace.enable_tracing) trace.print("GDI32: CreateCompatibleBitmap({d}x{d})\n", .{ w, h });
-
-    const handle = state.nextHandle();
-    const bitcount = 32;
-    // u64: 65536x65536 is 2^32 bytes, which wraps a u32 product.
-    const total = @as(u64, w) * h * 4;
-    if (total > state.max_dib_bytes) {
-        if (trace.enable_tracing) trace.print("GDI32: CreateCompatibleBitmap too large ({d} bytes)\n", .{total});
-        return 0;
-    }
-    const bytes: usize = @intCast(total);
-    const buf = std.heap.page_allocator.alloc(u8, bytes) catch |err| {
-        log.err("GDI32: CreateCompatibleBitmap({d}x{d}): cannot allocate {d} bytes: {t}", .{ w, h, bytes, err });
-        kernel32_error.SetLastError(ERROR_NOT_ENOUGH_MEMORY);
-        return 0;
-    };
-    @memset(buf, 0);
-
-    // If the table is full the buffer would be unreachable forever, so
-    // fail the call and release it instead of registering nothing.
-    if (!state.registerDib(handle, @intFromPtr(buf.ptr), w, h, bitcount, bytes, true)) {
-        std.heap.page_allocator.free(buf);
-        return nullGdiObject("CreateCompatibleBitmap");
-    }
-    return handle;
+    return (createBitmap("CreateCompatibleBitmap", cx, cy, 32) orelse return 0).handle;
 }
 
 /// Create a bitmap with the specified width, height, and color format.
 /// Implementation status: Partially implemented
 pub fn stub_CreateBitmap(nWidth: i32, nHeight: i32, _: u32, nBitCount: u32, lpBits: usize) callconv(w32cc.WINAPI) usize {
-    const w: u32 = if (nWidth > 0) @intCast(nWidth) else 1;
-    const h: u32 = if (nHeight > 0) @intCast(nHeight) else 1;
     const bpp: u16 = @truncate(if (nBitCount == 0) @as(u32, 32) else nBitCount);
-    if (trace.enable_tracing) trace.print("GDI32: CreateBitmap({d}x{d} {d}bpp)\n", .{ w, h, bpp });
-    // Sibling: CreateCompatibleBitmap registers a tracked DIB and returns 0
-    // past `max_dib_bytes`; an untracked handle here made GetObjectA and
-    // SelectObject treat a real bitmap as unknown.
-    const total: u64 = state.dibRowStride(w, bpp) * h;
-    if (total > state.max_dib_bytes) {
-        log.err("GDI32: CreateBitmap({d}x{d} {d}bpp): {d} bytes past the {d}-byte cap", .{ w, h, bpp, total, state.max_dib_bytes });
-        kernel32_error.SetLastError(ERROR_NOT_ENOUGH_MEMORY);
-        return 0;
-    }
-    const bytes: usize = @intCast(total);
-    const buf = std.heap.page_allocator.alloc(u8, bytes) catch |err| {
-        log.err("GDI32: CreateBitmap({d}x{d} {d}bpp): cannot allocate {d} bytes: {t}", .{ w, h, bpp, bytes, err });
-        kernel32_error.SetLastError(ERROR_NOT_ENOUGH_MEMORY);
-        return 0;
-    };
-    @memset(buf, 0);
+    const bitmap = createBitmap("CreateBitmap", nWidth, nHeight, bpp) orelse return 0;
     if (lpBits != 0) {
         // The caller's rows are WORD-aligned, the stored ones DWORD-aligned.
         const bits: [*]const u8 = @ptrFromInt(trace.addr(lpBits));
-        const row_bytes: usize = @intCast((@as(u64, w) * bpp + 15) / 16 * 2);
-        for (0..h) |y| @memcpy(buf[y * (bytes / h) ..][0..row_bytes], bits[y * row_bytes ..]);
+        const row_bytes: usize = @intCast((@as(u64, @intCast(@max(nWidth, 1))) * bpp + 15) / 16 * 2);
+        for (0..bitmap.height) |y| @memcpy(bitmap.pixels[y * (bitmap.pixels.len / bitmap.height) ..][0..row_bytes], bits[y * row_bytes ..]);
     }
-    const handle = state.nextHandle();
-    if (!state.registerDib(handle, @intFromPtr(buf.ptr), w, h, bpp, bytes, true)) {
-        std.heap.page_allocator.free(buf);
-        return nullGdiObject("CreateBitmap");
-    }
-    return handle;
+    return bitmap.handle;
 }
 
 /// Create a DIB that applications can write to directly.

@@ -508,29 +508,12 @@ fn fillOpaqueRect(hdc: usize, options: u32, lprect: usize) void {
     if (fb.is_screen) renderer.markScreenDirty();
 }
 
-pub fn stub_IntersectClipRect(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callconv(w32cc.WINAPI) i32 {
-    _ = hdc;
-    _ = left;
-    _ = top;
-    _ = right;
-    _ = bottom;
+/// Clipping is not kept; every region is a rectangle.
+pub fn stub_IntersectClipRect(_: usize, _: i32, _: i32, _: i32, _: i32) callconv(w32cc.WINAPI) i32 {
     return 1; // SIMPLEREGION
 }
 
-pub fn stub_ExcludeClipRect(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callconv(w32cc.WINAPI) i32 {
-    _ = hdc;
-    _ = left;
-    _ = top;
-    _ = right;
-    _ = bottom;
-    return 1;
-}
-
-pub fn stub_CombineRgn(hrgnDst: usize, hrgnSrc1: usize, hrgnSrc2: usize, iMode: i32) callconv(w32cc.WINAPI) i32 {
-    _ = hrgnDst;
-    _ = hrgnSrc1;
-    _ = hrgnSrc2;
-    _ = iMode;
+pub fn stub_CombineRgn(_: usize, _: usize, _: usize, _: i32) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 

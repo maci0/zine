@@ -169,7 +169,7 @@ pub var gdi_object_count: usize = 0;
 /// wholesale without snapshotting the index, so lookups VERIFY the slot's
 /// handle before trusting it and fall back to the scan on any mismatch: a
 /// stale index costs time, not correctness. Every caller holds gdi_mutex.
-fn HandleIndex(comptime entries: anytype, comptime count: *const usize) type {
+fn HandleIndex(comptime entries: anytype, comptime count: *usize) type {
     return struct {
         const slot_count = entries.len * 2;
         const mask = slot_count - 1;
@@ -247,6 +247,21 @@ fn HandleIndex(comptime entries: anytype, comptime count: *const usize) type {
             }
             slots[hole] = null;
         }
+
+        /// Takes the entry at `idx` out of the table and moves the last one
+        /// there, so that create/delete cycles do not exhaust the slots.
+        fn swapRemove(idx: usize, empty: @TypeOf(entries[0])) void {
+            const last = count.* - 1;
+            remove(entries[idx].handle, idx);
+            if (last != idx) {
+                const moved = entries[last].handle;
+                entries[idx] = entries[last];
+                remove(moved, last);
+                put(moved, idx);
+            }
+            entries[last] = empty;
+            count.* = last;
+        }
     };
 }
 
@@ -276,27 +291,23 @@ pub var gdi_mutex: runtime.Mutex = .{};
 
 /// The stock GDI object `fnObject` names (WHITE_BRUSH..DEFAULT_GUI_FONT),
 /// or null for an unknown kind. Pure data: `object.GetStockObject`
-/// registers it lazily and `registerDc` seeds a fresh DC's defaults from
-/// it, so neither direction needs the other module.
+/// registers it lazily.
 pub fn stockObject(fnObject: i32, handle: usize) ?GdiObject {
-    return switch (fnObject) {
-        0 => .{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = 0x00FFFFFF, .style = 0 } } },
-        1 => .{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = 0x00C0C0C0, .style = 0 } } },
-        2 => .{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = 0x00808080, .style = 0 } } },
-        3 => .{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = 0x00404040, .style = 0 } } },
-        4 => .{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = 0x00000000, .style = 0 } } },
-        5 => .{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = 0, .style = 1 } } },
-        6 => .{ .handle = handle, .obj_type = .Pen, .data = .{ .pen = .{ .color = 0x00FFFFFF, .width = 1, .style = 0 } } },
-        7 => .{ .handle = handle, .obj_type = .Pen, .data = .{ .pen = .{ .color = 0x00000000, .width = 1, .style = 0 } } },
-        8 => .{ .handle = handle, .obj_type = .Pen, .data = .{ .pen = .{ .color = 0, .width = 0, .style = 5 } } },
+    const obj_type: ObjectType, const data: @FieldType(GdiObject, "data") = switch (fnObject) {
+        // WHITE_BRUSH, LTGRAY_BRUSH, GRAY_BRUSH, DKGRAY_BRUSH, BLACK_BRUSH and NULL_BRUSH.
+        0...5 => .{ .Brush, .{ .brush = .{
+            .color = ([_]u32{ 0x00FFFFFF, 0x00C0C0C0, 0x00808080, 0x00404040, 0, 0 })[@intCast(fnObject)],
+            .style = @intFromBool(fnObject == 5),
+        } } },
+        6 => .{ .Pen, .{ .pen = .{ .color = 0x00FFFFFF, .width = 1, .style = 0 } } }, // WHITE_PEN
+        7 => .{ .Pen, .{ .pen = .{ .color = 0, .width = 1, .style = 0 } } }, // BLACK_PEN
+        8 => .{ .Pen, .{ .pen = .{ .color = 0, .width = 0, .style = 5 } } }, // NULL_PEN
         // 9 is unassigned in the wingdi.h GetStockObject numbering.
-        10...14, 16...17 => .{ .handle = handle, .obj_type = .Font, .data = .{ .font = FontData{} } },
-        // 15 (DEFAULT_PALETTE) is a palette, not a font: typing it Font
-        // made GetObjectType return OBJ_FONT and SelectObject select it
-        // as the DC font. The palette arm in SelectObject already no-ops.
-        15 => .{ .handle = handle, .obj_type = .Palette, .data = .{ .none = {} } },
-        else => null,
+        10...14, 16...17 => .{ .Font, .{ .font = .{} } },
+        15 => .{ .Palette, .{ .none = {} } }, // DEFAULT_PALETTE
+        else => return null,
     };
+    return .{ .handle = handle, .obj_type = obj_type, .data = data };
 }
 
 /// Adds an object to the table. False when all 512 slots are live: the caller
@@ -346,8 +357,7 @@ pub fn findObject(handle: usize) ?*const GdiObject {
     return null;
 }
 
-/// Removes an object from the table (DeleteObject). Swap-remove keeps the
-/// array compact so create/delete cycles don't exhaust the 512 slots.
+/// Removes an object from the table (DeleteObject).
 pub fn unregisterObject(handle: usize) bool {
     _ = unregisterObjectCopy(handle);
     return true;
@@ -364,17 +374,7 @@ pub fn unregisterObjectCopy(handle: usize) ?GdiObject {
     if (removed.obj_type == .Bitmap and removed.data.bitmap.owned) {
         owned_dib_bytes -|= removed.data.bitmap.alloc_len;
     }
-    const last = gdi_object_count - 1;
-    const moved_handle = gdi_objects[last].handle;
-    gdi_index.remove(handle, i);
-    if (last != i) {
-        gdi_objects[i] = gdi_objects[last];
-        // The tail entry moved into slot i: its index entry must follow.
-        gdi_index.remove(moved_handle, last);
-        gdi_index.put(moved_handle, i);
-    }
-    gdi_objects[last] = .{ .handle = 0, .obj_type = .Bitmap, .data = .{ .none = {} } };
-    gdi_object_count = last;
+    gdi_index.swapRemove(i, .{ .handle = 0, .obj_type = .Bitmap, .data = .{ .none = {} } });
     return removed;
 }
 
@@ -534,16 +534,7 @@ pub fn unregisterDc(handle: usize) bool {
     gdi_mutex.lock();
     defer gdi_mutex.unlock();
     const i = dc_index.find(handle) orelse return false;
-    const last = dc_count - 1;
-    const moved_handle = dc_entries[last].handle;
-    dc_index.remove(handle, i);
-    if (last != i) {
-        dc_entries[i] = dc_entries[last];
-        dc_index.remove(moved_handle, last);
-        dc_index.put(moved_handle, i);
-    }
-    dc_entries[last] = empty_dc;
-    dc_count = last;
+    dc_index.swapRemove(i, empty_dc);
     return true;
 }
 
@@ -556,12 +547,7 @@ pub fn registerDc(handle: usize) bool {
     // real Windows). These stock handles must be registered objects so
     // SelectObject can restore them: with 0 here, `SelectObject(dc, old)`
     // with old==0 silently no-oped and the DC kept leaking the previously
-    // selected object (e.g. a blue pen across paint calls). Resolved before
-    // the lock: GetStockObject takes gdi_mutex via registerObject, and the
-    // runtime mutex is not reentrant.
-    const stock_black_pen = stockObject(7, 0x0B0B0007).?.handle; // BLACK_PEN
-    const stock_white_brush = stockObject(0, 0x0B0B0000).?.handle; // WHITE_BRUSH
-    const stock_gui_font = stockObject(17, 0x0B0B0011).?.handle; // DEFAULT_GUI_FONT
+    // selected object (e.g. a blue pen across paint calls).
     gdi_mutex.lock();
     defer gdi_mutex.unlock();
     // Upsert by handle: registering the same DC twice (retry/replay of
@@ -572,9 +558,9 @@ pub fn registerDc(handle: usize) bool {
     const dc = &dc_entries[dc_count];
     dc.* = empty_dc;
     dc.handle = handle;
-    dc.brush = stock_white_brush;
-    dc.pen = stock_black_pen;
-    dc.font = stock_gui_font;
+    dc.brush = 0x0B0B0000; // WHITE_BRUSH
+    dc.pen = 0x0B0B0007; // BLACK_PEN
+    dc.font = 0x0B0B0011; // DEFAULT_GUI_FONT
     dc_index.put(handle, dc_count);
     dc_count += 1;
     return true;
