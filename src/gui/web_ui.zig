@@ -51,6 +51,14 @@ var active_handlers: std.atomic.Value(u32) = .init(0);
 
 var g_allocator: std.mem.Allocator = undefined;
 
+/// Copy of the last frame every client holds, so a guest that repaints the
+/// same pixels costs no transfer: GetMessage hands an idle guest a synthetic
+/// WM_PAINT every 16 ms, and each one used to resend the whole surface.
+/// `sent_frame_len` is 0 when some client may hold something else. Both are
+/// guarded by `clients_mutex`; `init` allocates the buffer.
+var sent_frame: []u8 = &.{};
+var sent_frame_len: usize = 0;
+
 /// Connection ids, handed out one per accepted client and stamped into every
 /// log record that client produces, so an operator can follow one connection
 /// through its handshake, requests and frames. The server is a local,
@@ -73,6 +81,7 @@ pub fn init() !void {
     // with the game's custom HeapAlloc-based allocator
     g_allocator = std.heap.page_allocator;
     clients = .empty;
+    sent_frame = try g_allocator.alloc(u8, renderer.framebuf_bytes);
 
     // Clear buffer to black (BGRA pixel order: B=0, G=0, R=0, A=255). One
     // pixel seeded, then doubling memcopies — the renderer.fillBtnface
@@ -100,8 +109,6 @@ pub fn init() !void {
 /// is what the audio channel's "AUD\0" marker needs.
 const max_message_parts = 2;
 
-/// Sends one WebSocket message to every connected client, dropping the
-/// clients whose write fails.
 fn socketHandleInt(handle: anytype) i64 {
     // fd_t is i32 on Linux but *anyopaque on Windows; the log line only
     // needs a stable integer identity for the socket.
@@ -112,11 +119,18 @@ fn socketHandleInt(handle: anytype) i64 {
     };
 }
 
+/// Sends one WebSocket message to every connected client, dropping the
+/// clients whose write fails.
 fn broadcast(parts: []const []const u8, op: std.http.Server.WebSocket.Opcode) void {
     if (comptime !platform.is_native) return;
-    std.debug.assert(parts.len <= max_message_parts);
     clients_mutex.lock();
     defer clients_mutex.unlock();
+    broadcastLocked(parts, op);
+}
+
+/// `broadcast` with `clients_mutex` already held.
+fn broadcastLocked(parts: []const []const u8, op: std.http.Server.WebSocket.Opcode) void {
+    std.debug.assert(parts.len <= max_message_parts);
     ws_write_mutex.lock();
     defer ws_write_mutex.unlock();
 
@@ -162,16 +176,39 @@ fn broadcast(parts: []const []const u8, op: std.http.Server.WebSocket.Opcode) vo
     }
 }
 
-/// Pushes the current framebuffer to all connected Web UI clients.
+/// Pushes the current framebuffer to all connected Web UI clients, unless it
+/// is the frame they already hold.
 pub fn pushFrame() void {
     if (comptime !platform.is_native) return;
 
+    const payload = visibleFrame();
+    clients_mutex.lock();
+    defer clients_mutex.unlock();
+    if (clients.items.len == 0) return;
+    if (std.mem.eql(u8, payload, sent_frame[0..sent_frame_len])) return;
+    // Send the copy: the guest can still draw into the framebuffer, and what
+    // the next push compares against has to be what the clients received.
+    sent_frame_len = payload.len;
+    const frame = sent_frame[0..sent_frame_len];
+    @memcpy(frame, payload);
+    broadcastLocked(&.{frame}, .binary);
+}
+
+fn visibleFrame() []const u8 {
     const len: u64 = @min(
         @as(u64, renderer.frameWidth()) * @as(u64, renderer.frameHeight()) * 4,
         renderer.global_framebuf.len,
     );
-    const payload = renderer.global_framebuf[0..@intCast(len)];
-    broadcast(&.{payload}, .binary);
+    return renderer.global_framebuf[0..@intCast(len)];
+}
+
+/// Makes the next `pushFrame` send whatever it holds. A `set_resolution`
+/// message clears every client's canvas, so the frame they had is gone.
+pub fn forgetSentFrame() void {
+    if (comptime !platform.is_native) return;
+    clients_mutex.lock();
+    defer clients_mutex.unlock();
+    sent_frame_len = 0;
 }
 
 /// Sends a JSON-encoded message to all connected Web UI clients.
@@ -894,10 +931,15 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             // join point between the HTTP handshake and the frame records.
             log.info("WebUI: client {d}: WebSocket connected", .{client_id});
 
-            // Frame first: it can block on socket writes (up to 4 MiB), so keep
-            // it outside the cached-state replay.
-            pushFrame();
+            // Frame last: the replayed set_resolution clears the canvas, and
+            // a client drops a frame that does not fit the size it knows. The
+            // guest may be mid-paint, so this frame is sent without being
+            // remembered: its next push goes out even if the pixels match.
             replayCachedState(allocator);
+            clients_mutex.lock();
+            sent_frame_len = 0;
+            broadcastLocked(&.{visibleFrame()}, .binary);
+            clients_mutex.unlock();
 
             // Per-message arena reset with retained capacity so long-lived
             // connections (mouse/key streams) never leak JSON parse trees.

@@ -609,6 +609,7 @@ pub fn setResolution(w_in: u32, h_in: u32) void {
             const json = std.mem.print(&buf, "{{\"type\":\"set_resolution\",\"width\":{d},\"height\":{d}}}", .{ w, h }) catch return;
             cacheReplace(&last_resolution_json, json);
             web_ui.pushMessage(json);
+            web_ui.forgetSentFrame();
         },
         .fltk => fltk_ui.setResolution(w, h),
         .browser_wasm => browser_ui.setResolution(w, h),
