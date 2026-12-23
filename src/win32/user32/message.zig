@@ -1234,36 +1234,6 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: b
     }
 }
 
-/// System-color lookup for WM_CTLCOLOR brushes (handle N = COLOR_xxx + 1).
-fn systemColor(index: usize) u32 {
-    const colors = [_]u32{
-        0x00C0C0C0, // 0  COLOR_SCROLLBAR
-        0x00808080, // 1  COLOR_BACKGROUND
-        0x00000080, // 2  COLOR_ACTIVECAPTION
-        0x00808080, // 3  COLOR_INACTIVECAPTION
-        0x00C0C0C0, // 4  COLOR_MENU
-        0x00FFFFFF, // 5  COLOR_WINDOW
-        0x00C0C0C0, // 6  COLOR_WINDOWFRAME
-        0x00000000, // 7  COLOR_MENUTEXT
-        0x00000000, // 8  COLOR_WINDOWTEXT
-        0x00FFFFFF, // 9  COLOR_CAPTIONTEXT
-        0x00C0C0C0, // 10 COLOR_ACTIVEBORDER
-        0x00C0C0C0, // 11 COLOR_INACTIVEBORDER
-        0x00808080, // 12 COLOR_APPWORKSPACE
-        0x00000080, // 13 COLOR_HIGHLIGHT
-        0x00FFFFFF, // 14 COLOR_HIGHLIGHTTEXT
-        0x00C0C0C0, // 15 COLOR_BTNFACE
-        0x00808080, // 16 COLOR_BTNSHADOW
-        0x00808080, // 17 COLOR_GRAYTEXT
-        0x00000000, // 18 COLOR_BTNTEXT
-        0x00C0C0C0, // 19 COLOR_INACTIVECAPTIONTEXT
-        0x00FFFFFF, // 20 COLOR_BTNHIGHLIGHT
-        0x00000000, // 21 COLOR_3DDKSHADOW
-    };
-    if (index < colors.len) return colors[index];
-    return 0x00C0C0C0;
-}
-
 /// Sends the WM_CTLCOLOR* message for a standard control to its parent,
 /// maps the returned brush to an RGB color, caches it per control id, and
 /// pushes it to the renderer so the web/FLTK widget uses the background.
@@ -1288,21 +1258,8 @@ pub fn applyCtlColor(control_hwnd: usize, class_name: []const u8) u32 {
 
     var err_flag: u32 = 0;
     const brush = user32.callWndProcSafe(parent_proc, parent, msg_id, 0, @as(isize, @bitCast(control_hwnd)), &err_flag);
-    // GDI handles start at 0xA0000001 (high bit set), which is NEGATIVE as a
-    // 32-bit isize — reinterpret as unsigned for the system-color / handle
-    // ranges.
-    const brush_u: u32 = @truncate(@as(usize, @bitCast(brush)));
-    const color: u32 = if (brush_u == 0)
-        0xFFFFFFFF // default
-    else if (brush_u >= 1 and brush_u <= 21)
-        systemColor(brush_u - 1)
-    else blk: {
-        const gdi32 = @import("../gdi32.zig");
-        if (gdi32.copyObject(@as(usize, brush_u))) |obj| {
-            if (obj.obj_type == .Brush) break :blk obj.data.brush.color;
-        }
-        break :blk 0xFFFFFFFF;
-    };
+    // GDI handles have the high bit set, which is negative as a 32-bit isize.
+    const color = @import("display.zig").brushColor(@as(u32, @truncate(@as(usize, @bitCast(brush))))) orelse 0xFFFFFFFF;
 
     if (color != 0xFFFFFFFF) {
         const id = controlIdOf(control_hwnd);

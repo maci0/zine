@@ -298,7 +298,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetClassInfoW", class.GetClassInfoW);
     try environment.addBuiltinExportComptime(m, "GetClassInfoExA", class.GetClassInfoExA);
     try environment.addBuiltinExportComptime(m, "GetClassInfoExW", class.GetClassInfoExW);
-    try environment.addBuiltinExportComptime(m, "SystemParametersInfoW", window.stub_SystemParametersInfoW);
+    try environment.addBuiltinExportComptime(m, "SystemParametersInfoW", window.SystemParametersInfoW);
     try environment.addBuiltinExportComptime(m, "GetUpdateRect", window.stub_GetUpdateRect);
     try environment.addBuiltinExportComptime(m, "GetWindowDC", window.stub_GetWindowDC);
 

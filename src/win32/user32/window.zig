@@ -15,6 +15,8 @@ const x86_memory = @import("../../x86/memory.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const menu = @import("menu.zig");
+const display = @import("display.zig");
+const drawing = @import("../gdi32/drawing.zig");
 const kernel32_error = @import("../kernel32/error.zig");
 
 /// ERROR_CLASS_ALREADY_EXISTS
@@ -158,19 +160,29 @@ pub fn AdjustWindowRect(lpRect: *user32.RECT, dwStyle: u32, bMenu: i32) callconv
 }
 
 pub fn SystemParametersInfoA(uiAction: u32, uiParam: u32, pvParam: ?*anyopaque, fWinIni: u32) callconv(w32cc.WINAPI) i32 {
-    _ = uiParam;
-    _ = fWinIni;
-    if (trace.enable_tracing) trace.print("USER32: SystemParametersInfoA(action={x})\n", .{uiAction});
-    if (uiAction == w32.SPI_GETWORKAREA) {
-        const rect = @as(*align(1) user32.RECT, @ptrCast(pvParam orelse return 0));
-        rect.left = 0;
-        rect.top = 0;
-        rect.right = 1024; // matches SM_CXSCREEN
-        rect.bottom = 738; // screen height minus taskbar (768 - 30)
-    }
-    if (uiAction == w32.SPI_GETNONCLIENTMETRICS) {
-        const ncm = @as(*align(1) w32.NONCLIENTMETRICSA, @ptrCast(pvParam orelse return 0));
-        ncm.* = .{}; // zero all fields, cbSize defaults to 340
+    _ = .{ uiParam, fWinIni };
+    return systemParametersInfo(uiAction, pvParam, false);
+}
+
+pub fn SystemParametersInfoW(uiAction: u32, uiParam: u32, pvParam: ?*anyopaque, fWinIni: u32) callconv(w32cc.WINAPI) i32 {
+    _ = .{ uiParam, fWinIni };
+    return systemParametersInfo(uiAction, pvParam, true);
+}
+
+/// Partially implemented: the two queries below. Another one with a pointer
+/// fails rather than leave it unwritten; a plain setting is accepted.
+fn systemParametersInfo(action: u32, param: ?*anyopaque, wide: bool) i32 {
+    if (trace.enable_tracing) trace.print("USER32: SystemParametersInfo(action={x})\n", .{action});
+    const out = param orelse return @intFromBool(action != w32.SPI_GETWORKAREA and action != w32.SPI_GETNONCLIENTMETRICS);
+    if (action == w32.SPI_GETWORKAREA) {
+        // SM_CXSCREEN, and SM_CYSCREEN without the taskbar (768 - 30).
+        @as(*align(1) user32.RECT, @ptrCast(out)).* = .{ .left = 0, .top = 0, .right = 1024, .bottom = 738 };
+    } else if (action == w32.SPI_GETNONCLIENTMETRICS) {
+        // NONCLIENTMETRICSA and W differ in the 32 characters of each font name.
+        const size: usize = if (wide) 500 else @sizeOf(w32.NONCLIENTMETRICSA);
+        @memset(@as([*]u8, @ptrCast(out))[0..size], 0);
+        const ncm: *align(1) w32.NONCLIENTMETRICSA = @ptrCast(out);
+        ncm.cbSize = @intCast(size);
         ncm.iBorderWidth = 1;
         ncm.iScrollWidth = 16;
         ncm.iScrollHeight = 16;
@@ -178,6 +190,9 @@ pub fn SystemParametersInfoA(uiAction: u32, uiParam: u32, pvParam: ?*anyopaque, 
         ncm.iCaptionHeight = 18;
         ncm.lfCaptionFont.lfHeight = -11; // 8pt @ 96dpi
         ncm.lfCaptionFont.lfWeight = 700; // FW_BOLD
+    } else {
+        kernel32_error.SetLastError(120); // ERROR_CALL_NOT_IMPLEMENTED
+        return 0;
     }
     return 1;
 }
@@ -186,60 +201,35 @@ pub fn GetSystemMetrics(nIndex: i32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("USER32: GetSystemMetrics({d})\n", .{nIndex});
     // Windows 2000 "Windows Standard" at 96 DPI
     return switch (nIndex) {
-        0 => 1024, // SM_CXSCREEN
-        1 => 768, // SM_CYSCREEN
-        2 => 16, // SM_CXVSCROLL
-        3 => 16, // SM_CYHSCROLL
-        4 => 19, // SM_CYCAPTION
-        5 => 1, // SM_CXBORDER
-        6 => 1, // SM_CYBORDER
-        7 => 3, // SM_CXDLGFRAME / SM_CXFIXEDFRAME
-        8 => 3, // SM_CYDLGFRAME / SM_CYFIXEDFRAME
-        9 => 112, // SM_CXMINTRACK
-        10 => 27, // SM_CYMINTRACK
-        11 => 32, // SM_CXICON
-        12 => 32, // SM_CYICON
-        13 => 32, // SM_CXCURSOR
-        14 => 32, // SM_CYCURSOR
-        15 => 19, // SM_CYMENU
-        16 => 1024, // SM_CXFULLSCREEN
-        17 => 741, // SM_CYFULLSCREEN (768 - caption - menu)
-        20 => 112, // SM_CXMINTRACK (min tracking width)
-        21 => 27, // SM_CYMINTRACK (caption + frame top + frame bottom)
-        22 => 200, // SM_CXDOUBLECLK
-        23 => 200, // SM_CYDOUBLECLK
-        24 => 0, // SM_CXICONSPACING (not relevant)
-        25 => 0, // SM_CYICONSPACING
-        28 => 112, // SM_CXMIN (minimum window width)
-        29 => 27, // SM_CYMIN (minimum window height)
-        30 => 18, // SM_CXSIZE (caption button width)
-        31 => 18, // SM_CYSIZE (caption button height)
-        32 => 4, // SM_CXFRAME / SM_CXSIZEFRAME
-        33 => 4, // SM_CYFRAME / SM_CYSIZEFRAME
-        34 => 0, // SM_CXMINTRACK (alias)
-        36 => 1032, // SM_CXMAXIMIZED (screen + 2*frame)
-        37 => 776, // SM_CYMAXIMIZED (screen + 2*frame)
-        43 => 0, // SM_NETWORK
-        45 => 2, // SM_CXEDGE
-        46 => 2, // SM_CYEDGE
-        49 => 16, // SM_CXSMICON
-        50 => 16, // SM_CYSMICON
+        0, 16, 78 => 1024, // SM_CXSCREEN, SM_CXFULLSCREEN, SM_CXVIRTUALSCREEN
+        1, 79 => 768, // SM_CYSCREEN, SM_CYVIRTUALSCREEN
+        17 => 719, // SM_CYFULLSCREEN: the work area without a caption
+        2, 3, 9, 10, 20, 21 => 16, // scroll bars: SM_C?VSCROLL, SM_C?HSCROLL and the thumbs
+        49, 50 => 16, // SM_CXSMICON, SM_CYSMICON
+        4, 15 => 19, // SM_CYCAPTION, SM_CYMENU
+        5, 6 => 1, // SM_CXBORDER, SM_CYBORDER
+        7, 8 => 3, // SM_CXDLGFRAME, SM_CYDLGFRAME
+        11...14 => 32, // SM_CXICON, SM_CYICON, SM_CXCURSOR, SM_CYCURSOR
+        19, 75, 80 => 1, // SM_MOUSEPRESENT, SM_MOUSEWHEELPRESENT, SM_CMONITORS
+        43 => 3, // SM_CMOUSEBUTTONS
+        28, 34 => 112, // SM_CXMIN, SM_CXMINTRACK
+        29, 35 => 27, // SM_CYMIN, SM_CYMINTRACK
+        30, 31, 54, 55 => 18, // SM_CXSIZE, SM_CYSIZE, SM_CXMENUSIZE, SM_CYMENUSIZE
+        32, 33 => 4, // SM_CXFRAME, SM_CYFRAME
+        36, 37, 68, 69 => 4, // SM_CXDOUBLECLK, SM_CYDOUBLECLK, SM_CXDRAG, SM_CYDRAG
+        38, 39 => 75, // SM_CXICONSPACING, SM_CYICONSPACING
+        45, 46 => 2, // SM_CXEDGE, SM_CYEDGE
+        47, 57 => 160, // SM_CXMINSPACING, SM_CXMINIMIZED
+        48, 58 => 24, // SM_CYMINSPACING, SM_CYMINIMIZED
         51 => 15, // SM_CYSMCAPTION
         52 => 12, // SM_CXSMSIZE
         53 => 14, // SM_CYSMSIZE
-        54 => 18, // SM_CXMENUSIZE
-        55 => 18, // SM_CYMENUSIZE
-        57 => 0, // SM_ARRANGE
-        58 => 0, // SM_CXMINIMIZED
-        59 => 0, // SM_CYMINIMIZED
-        61 => 1024, // SM_CXMAXTRACK
-        62 => 768, // SM_CYMAXTRACK
-        67 => 1, // SM_IMMENABLED
-        75 => 0, // SM_CXFOCUSBORDER
-        76 => 0, // SM_CYFOCUSBORDER
-        78 => 1024, // SM_CXVIRTUALSCREEN (same as screen for single monitor)
-        79 => 768, // SM_CYVIRTUALSCREEN
-        80 => 1, // SM_CMONITORS (number of monitors)
+        56 => 8, // SM_ARRANGE: ARW_HIDE
+        59 => 1036, // SM_CXMAXTRACK
+        60 => 780, // SM_CYMAXTRACK
+        61 => 1032, // SM_CXMAXIMIZED: the work area with both frames
+        62 => 746, // SM_CYMAXIMIZED
+        71, 72 => 13, // SM_CXMENUCHECK, SM_CYMENUCHECK
         else => 0,
     };
 }
@@ -703,29 +693,11 @@ fn defWindowProc(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: bool
     // WM_ERASEBKGND: actually fill the client area with class's hbrBackground
     if (Msg == 0x0014) { // WM_ERASEBKGND
         const hdc = wParam;
-        const drawing = @import("../gdi32/drawing.zig");
-        const rend = @import("../../gui/renderer.zig");
-
+        // Without a class brush the application erases the window itself.
+        const color = display.brushColor(user32.getWndclassBgBrush()) orelse return 0;
         if (drawing.getFramebufferForDc(hdc)) |fb| {
-            var color: u32 = 0x00C0C0C0; // Default: button face gray (COLOR_BTNFACE)
-            const hbr: u32 = user32.getWndclassBgBrush();
-
-            if (hbr != 0 and hbr <= 21) {
-                // System color brush (COLOR_xxx + 1): hbr=N → index N-1.
-                color = switch (hbr) {
-                    6 => 0x00FFFFFF, // COLOR_WINDOW
-                    16 => 0x00C0C0C0, // COLOR_BTNFACE
-                    else => 0x00C0C0C0,
-                };
-            } else if (hbr != 0) {
-                if (gdi32.copyObject(hbr)) |obj| {
-                    if (obj.obj_type == .Brush) color = obj.data.brush.color;
-                }
-                // If brush not found in registry, keep default gray
-            }
-
             fb.fillRect(0, 0, @intCast(fb.w), @intCast(fb.h), color);
-            if (fb.is_screen) rend.markScreenDirty();
+            if (fb.is_screen) renderer.markScreenDirty();
         }
         return 1;
     }
@@ -738,6 +710,10 @@ fn defWindowProc(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: bool
         0x000D => if (lParam == 0 or wParam == 0) 0 else @import("message.zig").getWindowText(hWnd, @bitCast(lParam), std.math.lossyCast(i32, wParam), wide), // WM_GETTEXT
         0x000E => @import("message.zig").getWindowText(hWnd, 0, 0, wide), // WM_GETTEXTLENGTH
         0x0084 => 1, // WM_NCHITTEST: HTCLIENT
+        0x0112 => blk: { // WM_SYSCOMMAND: SC_CLOSE closes the window
+            if (wParam & 0xFFF0 == 0xF060) _ = @import("message.zig").SendMessageA(hWnd, w32.WM_CLOSE, 0, 0);
+            break :blk 0;
+        },
         0x0010 => blk: { // WM_CLOSE: destroy the window (→ WM_DESTROY → PostQuitMessage)
             _ = stub_DestroyWindow(hWnd);
             break :blk 0;
@@ -1095,49 +1071,11 @@ pub fn stub_MapWindowPoints(hWndFrom: usize, hWndTo: usize, lpPoints: usize, cPo
 
 pub fn stub_FillRect(hDC: usize, lprc: usize, hbr: usize) callconv(w32cc.WINAPI) i32 {
     if (lprc == 0) return 0;
-    const drawing = @import("../gdi32/drawing.zig");
-    const rend = @import("../../gui/renderer.zig");
-
+    const color = display.brushColor(hbr) orelse return 0;
     if (drawing.getFramebufferForDc(hDC)) |fb| {
-        const rect = @as(*const w32.RECT, @ptrFromInt(trace.addr(lprc)));
-        var color: u32 = 0x00FFFFFF; // Default white
-
-        // hbr can be a real brush handle or a system color index + 1.
-        // System brush handles are (COLOR_xxx + 1), so hbr=N means system
-        // color index N-1. The previous mapping was off by one: hbr=6 was
-        // COLOR_WINDOWFRAME (black) but (COLOR_WINDOW+1) must be white.
-        if (hbr >= 1 and hbr <= 21) {
-            color = switch (hbr) {
-                1 => 0x00C0C0C0, // COLOR_SCROLLBAR (silver)
-                2 => 0x00C0C0C0, // COLOR_BACKGROUND (silver)
-                3 => 0x00800000, // COLOR_ACTIVECAPTION (dark blue)
-                4 => 0x00808080, // COLOR_INACTIVECAPTION
-                5 => 0x00C0C0C0, // COLOR_MENU
-                6 => 0x00FFFFFF, // COLOR_WINDOW (white)
-                7 => 0x00000000, // COLOR_WINDOWFRAME (black)
-                8 => 0x00000000, // COLOR_MENUTEXT
-                9 => 0x00000000, // COLOR_WINDOWTEXT
-                10 => 0x00FFFFFF, // COLOR_CAPTIONTEXT
-                11 => 0x00C0C0C0, // COLOR_ACTIVEBORDER
-                12 => 0x00C0C0C0, // COLOR_INACTIVEBORDER
-                13 => 0x00808080, // COLOR_APPWORKSPACE
-                14 => 0x006A240A, // COLOR_HIGHLIGHT (Win2K selection blue)
-                15 => 0x00FFFFFF, // COLOR_HIGHLIGHTTEXT
-                16 => 0x00C0C0C0, // COLOR_BTNFACE
-                17 => 0x00808080, // COLOR_BTNSHADOW
-                18 => 0x00808080, // COLOR_GRAYTEXT
-                19 => 0x00000000, // COLOR_BTNTEXT
-                20 => 0x00C0C0C0, // COLOR_INACTIVECAPTIONTEXT
-                else => 0x00FFFFFF, // COLOR_BTNHIGHLIGHT
-            };
-        } else if (gdi32.copyObject(hbr)) |obj| {
-            if (obj.obj_type == .Brush) color = obj.data.brush.color;
-        }
-
-        const w = rect.right - rect.left;
-        const h = rect.bottom - rect.top;
-        fb.fillRect(rect.left, rect.top, w, h, color);
-        if (fb.is_screen) rend.markScreenDirty();
+        const rect = @as(*align(1) const w32.RECT, @ptrFromInt(trace.addr(lprc)));
+        fb.fillRect(rect.left, rect.top, rect.right -| rect.left, rect.bottom -| rect.top, color);
+        if (fb.is_screen) renderer.markScreenDirty();
     }
     return 1;
 }
@@ -1205,8 +1143,7 @@ pub fn stub_EndPaint(hWnd: usize, lpPaint: usize) callconv(w32cc.WINAPI) i32 {
     _ = hWnd;
     _ = lpPaint;
     // Flush any batched screen updates accumulated during BeginPaint..EndPaint
-    const rend = @import("../../gui/renderer.zig");
-    rend.flushScreenIfDirty();
+    renderer.flushScreenIfDirty();
     return 1;
 }
 
@@ -1253,9 +1190,6 @@ fn fillBorder(fb: anytype, left: i32, top: i32, right: i32, bottom: i32, sides: 
 
 pub fn stub_DrawEdge(hdc: usize, qrc: usize, edge: u32, grfFlags: u32) callconv(w32cc.WINAPI) i32 {
     if (qrc == 0) return 0;
-    const drawing = @import("../gdi32/drawing.zig");
-    const rend = @import("../../gui/renderer.zig");
-    const display = @import("display.zig");
 
     const fb = drawing.getFramebufferForDc(hdc) orelse return 0;
     const rc = @as(*w32.RECT, @ptrFromInt(trace.addr(qrc)));
@@ -1345,7 +1279,7 @@ pub fn stub_DrawEdge(hdc: usize, qrc: usize, edge: u32, grfFlags: u32) callconv(
         rc.bottom = bottom;
     }
 
-    if (fb.is_screen) rend.markScreenDirty();
+    if (fb.is_screen) renderer.markScreenDirty();
     return 1;
 }
 
@@ -1357,25 +1291,14 @@ pub fn stub_DrawFocusRect(hDC: usize, lprc: usize) callconv(w32cc.WINAPI) i32 {
 
 pub fn stub_FrameRect(hDC: usize, lprc: usize, hbr: usize) callconv(w32cc.WINAPI) i32 {
     if (lprc == 0) return 0;
-    const drawing = @import("../gdi32/drawing.zig");
-    const rend = @import("../../gui/renderer.zig");
-    const display = @import("display.zig");
 
     const fb = drawing.getFramebufferForDc(hDC) orelse return 0;
     const rc = @as(*const w32.RECT, @ptrFromInt(trace.addr(lprc)));
 
-    // Resolve brush color
-    var color: u32 = 0x00000000;
-    if (hbr <= 30) {
-        // System color brush (COLOR_xxx + 1)
-        color = display.GetSysColor(@intCast(hbr -| 1));
-    } else if (gdi32.copyObject(hbr)) |obj| {
-        if (obj.obj_type == .Brush) color = obj.data.brush.color;
-    }
-
+    const color = display.brushColor(hbr) orelse return 0;
     fillBorder(fb, rc.left, rc.top, rc.right, rc.bottom, BF_RECT, color, color);
 
-    if (fb.is_screen) rend.markScreenDirty();
+    if (fb.is_screen) renderer.markScreenDirty();
     return 1;
 }
 
@@ -1529,16 +1452,16 @@ pub fn stub_GetClipboardData(uFormat: u32) callconv(w32cc.WINAPI) usize {
 }
 
 pub fn stub_SetClipboardData(uFormat: u32, hMem: usize) callconv(w32cc.WINAPI) usize {
-    const CF_TEXT: u32 = 1;
-    if (uFormat == CF_TEXT and hMem != 0 and hMem > 0xFFFF) {
-        // Read the text out of the guest memory handle and push it to the
-        // renderer so the web UI / FLTK clipboard actually receives it.
-        const text = trace.c_span(hMem);
+    const CF_TEXT = 1;
+    const CF_UNICODETEXT = 13;
+    if ((uFormat == CF_TEXT or uFormat == CF_UNICODETEXT) and hMem > 0xFFFF) {
+        const text = user32.dupGuestText(runtime.gpa(), hMem, uFormat == CF_UNICODETEXT) orelse return 0;
+        defer runtime.gpa().free(text);
         renderer.setClipboard(text);
         // The clipboard routinely carries text the user did not intend to
         // leave the machine (a copied password, an address, a token), so the
         // trace records the size of the transfer, never its content.
-        if (trace.enable_tracing) trace.print("USER32: SetClipboardData(CF_TEXT, {d} bytes)\n", .{text.len});
+        if (trace.enable_tracing) trace.print("USER32: SetClipboardData(text, {d} bytes)\n", .{text.len});
     }
     return hMem;
 }
@@ -1596,10 +1519,7 @@ pub fn stub_PtInRect(lprc: *const user32.RECT, ptX: i32, ptY: i32) callconv(w32c
 }
 
 pub fn stub_OffsetRect(lprc: *user32.RECT, dx: i32, dy: i32) callconv(w32cc.WINAPI) i32 {
-    lprc.left += dx;
-    lprc.top += dy;
-    lprc.right += dx;
-    lprc.bottom += dy;
+    lprc.* = .{ .left = lprc.left +% dx, .top = lprc.top +% dy, .right = lprc.right +% dx, .bottom = lprc.bottom +% dy };
     return 1;
 }
 
@@ -1621,43 +1541,84 @@ pub fn EqualRect(lprc1: *const user32.RECT, lprc2: *const user32.RECT) callconv(
 }
 
 pub fn InflateRect(lprc: *user32.RECT, dx: i32, dy: i32) callconv(w32cc.WINAPI) i32 {
-    lprc.left -= dx;
-    lprc.top -= dy;
-    lprc.right += dx;
-    lprc.bottom += dy;
+    lprc.* = .{ .left = lprc.left -% dx, .top = lprc.top -% dy, .right = lprc.right +% dx, .bottom = lprc.bottom +% dy };
     return 1;
+}
+
+/// Stores a rectangle, all zero when it is empty, and returns whether it is not.
+fn storeRect(dst: *user32.RECT, rect: user32.RECT) i32 {
+    const empty = stub_IsRectEmpty(&rect) != 0;
+    dst.* = if (empty) std.mem.zeroes(user32.RECT) else rect;
+    return @intFromBool(!empty);
 }
 
 pub fn IntersectRect(lprcDst: *user32.RECT, lprcSrc1: *const user32.RECT, lprcSrc2: *const user32.RECT) callconv(w32cc.WINAPI) i32 {
-    const left = @max(lprcSrc1.left, lprcSrc2.left);
-    const top = @max(lprcSrc1.top, lprcSrc2.top);
-    const right = @min(lprcSrc1.right, lprcSrc2.right);
-    const bottom = @min(lprcSrc1.bottom, lprcSrc2.bottom);
-    if (left < right and top < bottom) {
-        lprcDst.left = left;
-        lprcDst.top = top;
-        lprcDst.right = right;
-        lprcDst.bottom = bottom;
-        return 1;
-    }
-    lprcDst.* = std.mem.zeroes(user32.RECT);
-    return 0;
+    const a = lprcSrc1.*;
+    const b = lprcSrc2.*;
+    // Two rectangles can meet only in one that is not empty itself.
+    if (stub_IsRectEmpty(&a) != 0 or stub_IsRectEmpty(&b) != 0) return storeRect(lprcDst, std.mem.zeroes(user32.RECT));
+    return storeRect(lprcDst, .{ .left = @max(a.left, b.left), .top = @max(a.top, b.top), .right = @min(a.right, b.right), .bottom = @min(a.bottom, b.bottom) });
 }
 
+/// An empty rectangle adds nothing to the other.
 pub fn stub_UnionRect(lprcDst: *user32.RECT, lprcSrc1: *const user32.RECT, lprcSrc2: *const user32.RECT) callconv(w32cc.WINAPI) i32 {
-    lprcDst.left = @min(lprcSrc1.left, lprcSrc2.left);
-    lprcDst.top = @min(lprcSrc1.top, lprcSrc2.top);
-    lprcDst.right = @max(lprcSrc1.right, lprcSrc2.right);
-    lprcDst.bottom = @max(lprcSrc1.bottom, lprcSrc2.bottom);
-    return 1;
+    const a = lprcSrc1.*;
+    const b = lprcSrc2.*;
+    if (stub_IsRectEmpty(&a) != 0) return storeRect(lprcDst, b);
+    if (stub_IsRectEmpty(&b) != 0) return storeRect(lprcDst, a);
+    return storeRect(lprcDst, .{ .left = @min(a.left, b.left), .top = @min(a.top, b.top), .right = @max(a.right, b.right), .bottom = @max(a.bottom, b.bottom) });
 }
 
+/// Cuts the second rectangle off the first where it covers a whole side: only
+/// then the rest is a rectangle.
 pub fn stub_SubtractRect(lprcDst: *user32.RECT, lprcSrc1: *const user32.RECT, lprcSrc2: *const user32.RECT) callconv(w32cc.WINAPI) i32 {
-    // Simplified: if src2 doesn't intersect src1, result is src1
-    // Full implementation is complex; this handles the common case
-    _ = lprcSrc2;
-    lprcDst.* = lprcSrc1.*;
-    return 1;
+    var rest = lprcSrc1.*;
+    var cut: user32.RECT = undefined;
+    if (IntersectRect(&cut, lprcSrc1, lprcSrc2) != 0) {
+        if (cut.top == rest.top and cut.bottom == rest.bottom) {
+            if (cut.left == rest.left) rest.left = cut.right else if (cut.right == rest.right) rest.right = cut.left;
+        } else if (cut.left == rest.left and cut.right == rest.right) {
+            if (cut.top == rest.top) rest.top = cut.bottom else if (cut.bottom == rest.bottom) rest.bottom = cut.top;
+        }
+    }
+    return storeRect(lprcDst, rest);
+}
+
+test "rectangle functions follow their contracts at the edges" {
+    const rect = struct {
+        fn f(left: i32, top: i32, right: i32, bottom: i32) user32.RECT {
+            return .{ .left = left, .top = top, .right = right, .bottom = bottom };
+        }
+    }.f;
+    var out: user32.RECT = undefined;
+    // The union with an empty rectangle is the other one.
+    try testing.expectEqual(@as(i32, 1), stub_UnionRect(&out, &rect(0, 0, 0, 0), &rect(5, 6, 7, 8)));
+    try testing.expectEqual(rect(5, 6, 7, 8), out);
+    try testing.expectEqual(@as(i32, 0), stub_UnionRect(&out, &rect(3, 3, 3, 9), &rect(0, 0, 0, 0)));
+    try testing.expectEqual(rect(0, 0, 0, 0), out);
+    for ([_][3]user32.RECT{
+        .{ rect(0, 0, 10, 10), rect(-1, -1, 4, 11), rect(4, 0, 10, 10) },
+        .{ rect(0, 0, 10, 10), rect(0, 6, 10, 10), rect(0, 0, 10, 6) },
+        .{ rect(0, 0, 10, 10), rect(2, 2, 4, 11), rect(0, 0, 10, 10) }, // no rectangle left
+        .{ rect(0, 0, 10, 10), rect(20, 0, 30, 10), rect(0, 0, 10, 10) },
+        .{ rect(0, 0, 10, 10), rect(0, 0, 10, 10), rect(0, 0, 0, 0) },
+    }) |case| {
+        try testing.expectEqual(@intFromBool(case[2].right != 0), stub_SubtractRect(&out, &case[0], &case[1]));
+        try testing.expectEqual(case[2], out);
+    }
+    out = rect(std.math.maxInt(i32), 0, 5, 5);
+    try testing.expectEqual(@as(i32, 1), stub_OffsetRect(&out, 1, 0)); // wraps, as the addition of the CPU does
+    try testing.expectEqual(@as(i32, std.math.minInt(i32)), out.left);
+    // A buffer may be both source and result.
+    out = rect(0, 0, 4, 4);
+    try testing.expectEqual(@as(i32, 1), IntersectRect(&out, &out, &rect(2, 2, 9, 9)));
+    try testing.expectEqual(rect(2, 2, 4, 4), out);
+}
+
+test "system metrics are numbered as in winuser.h" {
+    // SM_MOUSEPRESENT, SM_SWAPBUTTON, SM_DEBUG, SM_CLEANBOOT, SM_CXMINTRACK, SM_CXDOUBLECLK
+    const expected = [6]i32{ 1, 0, 0, 0, 112, 4 };
+    for ([6]i32{ 19, 23, 22, 67, 34, 36 }, expected) |index, value| try testing.expectEqual(value, GetSystemMetrics(index));
 }
 
 // --- Window/Class W variants ---
@@ -1675,32 +1636,6 @@ pub fn stub_FindWindowExW(hWndParent: usize, hWndChildAfter: usize, lpszClass: u
     _ = lpszClass;
     _ = lpszWindow;
     return 0;
-}
-
-pub fn stub_SystemParametersInfoW(uiAction: u32, uiParam: u32, pvParam: ?*anyopaque, fWinIni: u32) callconv(w32cc.WINAPI) i32 {
-    _ = uiParam;
-    _ = fWinIni;
-    if (trace.enable_tracing) trace.print("USER32: SystemParametersInfoW(action=0x{x})\n", .{uiAction});
-    // SPI_GETWORKAREA
-    if (uiAction == w32.SPI_GETWORKAREA) {
-        const rect = @as(*align(1) user32.RECT, @ptrCast(pvParam orelse return 0));
-        rect.left = 0;
-        rect.top = 0;
-        rect.right = @intCast(user32.getCurrentClientWidth());
-        rect.bottom = @intCast(user32.getCurrentClientHeight());
-        return 1;
-    }
-    // SPI_GETNONCLIENTMETRICS
-    if (uiAction == w32.SPI_GETNONCLIENTMETRICS) {
-        const p = pvParam orelse return 0;
-        const size_ptr = @as(*align(1) u32, @ptrCast(p));
-        const total = size_ptr.*;
-        const bytes = @as([*]u8, @ptrCast(p));
-        @memset(bytes[0..total], 0);
-        size_ptr.* = total;
-        return 1;
-    }
-    return 1; // success for unhandled
 }
 
 pub fn stub_GetUpdateRect(hWnd: usize, lpRect: usize, bErase: i32) callconv(w32cc.WINAPI) i32 {
