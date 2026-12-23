@@ -1,5 +1,6 @@
 //! SHLWAPI.dll registration.
 
+const std = @import("std");
 const env = @import("../loader/env.zig");
 const trace = @import("../trace.zig");
 const stub_common = @import("shared.zig");
@@ -75,84 +76,49 @@ pub fn stub_identity(ptr: usize) callconv(.c) usize {
 
 const w32cc = @import("../calling_convention.zig");
 
-/// Wide string length, or 0 for a null pointer.
-fn wcslen(ptr: usize) usize {
-    if (ptr == 0) return 0;
-    const s = @as([*]const u16, @ptrFromInt(ptr));
-    var i: usize = 0;
-    while (i < 32768 and s[i] != 0) i += 1;
-    return i;
+const separators = [_]u16{ '\\', '/' };
+
+/// The guest wide string at `ptr`; null reads as empty.
+fn wideSpan(ptr: usize) []u16 {
+    if (ptr == 0) return &.{};
+    const s = @as([*]u16, @ptrFromInt(ptr));
+    var len: usize = 0;
+    while (len < 32768 and s[len] != 0) len += 1;
+    return s[0..len];
+}
+
+/// Index just past the last separator, where the file name starts.
+fn fileNameStart(path: []const u16) usize {
+    return if (std.mem.findLastAny(u16, path, &separators)) |sep| sep + 1 else 0;
 }
 
 /// Removes the trailing filename: "C:\foo\bar.exe" becomes "C:\foo".
 /// Returns TRUE when something was removed.
 pub fn stub_PathRemoveFileSpecW(pszPath: usize) callconv(w32cc.WINAPI) i32 {
-    if (pszPath == 0) return 0;
-    const path = @as([*]u16, @ptrFromInt(pszPath));
-    const len = wcslen(pszPath);
-    if (len == 0) return 0;
-
-    // Find last backslash or forward slash
-    var last_sep: ?usize = null;
-    for (0..len) |i| {
-        if (path[i] == '\\' or path[i] == '/') last_sep = i;
+    const path = wideSpan(pszPath);
+    const sep = std.mem.findLastAny(u16, path, &separators) orelse return 0;
+    // Keep the trailing backslash of a root (e.g., "C:\")
+    const end = if (sep == 2 and path[1] == ':') sep + 1 else sep;
+    if (end < path.len) path[end] = 0;
+    if (trace.enable_tracing) {
+        var buf: [512]u8 = undefined;
+        const show_len = @min(end, 511);
+        for (path[0..show_len], buf[0..show_len]) |unit, *b| b.* = @intCast(unit & 0xFF);
+        trace.print("SHLWAPI: PathRemoveFileSpecW -> '{s}'\n", .{buf[0..show_len]});
     }
-
-    if (last_sep) |sep| {
-        // Don't remove the trailing backslash if it's the root (e.g., "C:\")
-        if (sep == 2 and len > 2 and path[1] == ':') {
-            path[sep + 1] = 0;
-        } else {
-            path[sep] = 0;
-        }
-        if (trace.enable_tracing) {
-            var buf: [512]u8 = undefined;
-            const new_len = wcslen(pszPath);
-            const show_len = @min(new_len, 511);
-            for (0..show_len) |i| buf[i] = @intCast(path[i] & 0xFF);
-            trace.print("SHLWAPI: PathRemoveFileSpecW -> '{s}'\n", .{buf[0..show_len]});
-        }
-        return 1; // TRUE
-    }
-    return 0;
+    return 1; // TRUE
 }
 
 pub fn stub_PathFindFileNameW(pszPath: usize) callconv(w32cc.WINAPI) usize {
-    if (pszPath == 0) return pszPath;
-    const path = @as([*]const u16, @ptrFromInt(pszPath));
-    const len = wcslen(pszPath);
-    if (len == 0) return pszPath;
-
-    var last_sep: usize = 0;
-    for (0..len) |i| {
-        if (path[i] == '\\' or path[i] == '/') last_sep = i + 1;
-    }
-    return pszPath + last_sep * 2; // * 2 for u16 offset
+    return pszPath + fileNameStart(wideSpan(pszPath)) * 2; // * 2 for u16 offset
 }
 
-/// Pointer to the extension start, including the '.'.
+/// Pointer to the extension start, including the '.', or to the terminator.
 pub fn stub_PathFindExtensionW(pszPath: usize) callconv(w32cc.WINAPI) usize {
-    if (pszPath == 0) return pszPath;
-    const path = @as([*]const u16, @ptrFromInt(pszPath));
-    const len = wcslen(pszPath);
-    if (len == 0) return pszPath;
-
-    // Find last dot after last separator
-    var last_dot: ?usize = null;
-    var last_sep: usize = 0;
-    for (0..len) |i| {
-        if (path[i] == '\\' or path[i] == '/') {
-            last_sep = i + 1;
-            last_dot = null;
-        }
-        if (path[i] == '.') last_dot = i;
-    }
-
-    if (last_dot) |dot| {
-        if (dot >= last_sep) return pszPath + dot * 2;
-    }
-    // Return pointer to the null terminator
-    return pszPath + len * 2;
+    const path = wideSpan(pszPath);
+    const name_start = fileNameStart(path);
+    const dot = std.mem.findScalarLast(u16, path[name_start..], '.') orelse return pszPath + path.len * 2;
+    return pszPath + (name_start + dot) * 2;
 }
 
 /// Drive number (0=A, 1=B, 2=C, ...) or -1.
