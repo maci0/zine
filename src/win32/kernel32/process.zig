@@ -527,28 +527,44 @@ fn ensureCommandLineA() usize {
         const raw = kernel32_mem.raw_alloc(4096) orelse return 0;
         const buf = @as([*]u8, @ptrCast(raw))[0..4096];
 
-        // The actual argv[0] already has a Win32-style path from posixToWin32.
         // global_argv entries are HOST pointers — read without translation.
-        const argv0 = if (msvcrt.global_argc > 0) msvcrt.global_argv[0] else null;
-        const exe = if (argv0) |arg| trace.host_c_span(@intFromPtr(arg)) else "C:\\program.exe";
-        var pos = text_utils.truncateUtf8(exe, 4094).len;
-        @memcpy(buf[0..pos], exe[0..pos]);
-
-        var writer: std.Io.Writer = .fixed(buf[pos..4095]);
-        for (1..@max(1, @as(usize, @intCast(msvcrt.global_argc)))) |i| {
-            const arg = trace.host_c_span(@intFromPtr(msvcrt.global_argv[i] orelse continue));
-            // One given with its quotes already on keeps them.
-            const quoted = arg.len >= 2 and arg[0] == '"' and arg[arg.len - 1] == '"';
-            writer.writeByte(' ') catch break;
-            (if (quoted) writer.writeAll(arg) else appendQuotedArg(&writer, arg)) catch break;
-        }
-        pos += text_utils.truncateUtf8(writer.buffered(), writer.end).len;
-        buf[pos] = 0;
+        const argc: usize = @intCast(@max(0, msvcrt.global_argc));
+        _ = if (argc > 0 and msvcrt.global_argv[0] != null)
+            writeCommandLine(buf, msvcrt.global_argv[0..argc])
+        else
+            writeCommandLine(buf, &.{@constCast("C:\\program.exe")});
         cmdline_guest_addr = @import("../shared.zig").hostToGuest(@intFromPtr(raw));
     }
 
     if (trace.enable_tracing) trace.print("KERNEL32: GetCommandLineA -> '{s}'\n", .{trace.c_span(cmdline_guest_addr)});
     return cmdline_guest_addr;
+}
+
+/// Joins `args` into the NUL-terminated command line that `_acmdln` and
+/// GetCommandLine give the guest, and returns its length. Splitting it by the
+/// CRT's rules gives `args` back. A line that does not fit in `out` is cut at a
+/// character boundary.
+pub fn writeCommandLine(out: []u8, args: []const ?[*:0]const u8) usize {
+    var writer: std.Io.Writer = .fixed(out[0 .. out.len - 1]);
+    const len = if (appendArgs(&writer, args)) writer.end else |_| cut: {
+        const text = writer.buffered();
+        var lead = text.len -| 1;
+        while (lead > 0 and text[lead] & 0xC0 == 0x80) lead -= 1;
+        const whole = text.len > 0 and lead + (std.unicode.utf8ByteSequenceLength(text[lead]) catch 1) <= text.len;
+        break :cut if (whole) text.len else lead;
+    };
+    out[len] = 0;
+    return len;
+}
+
+fn appendArgs(writer: *std.Io.Writer, args: []const ?[*:0]const u8) std.Io.Writer.Error!void {
+    for (args) |arg_opt| {
+        const arg = std.mem.span(arg_opt orelse continue);
+        if (writer.end > 0) try writer.writeByte(' ');
+        // One given with its quotes already on keeps them.
+        const quoted = arg.len >= 2 and arg[0] == '"' and arg[arg.len - 1] == '"';
+        try if (quoted) appendInQuotes(writer, arg[1 .. arg.len - 1]) else appendQuotedArg(writer, arg);
+    }
 }
 
 /// Retrieves a pseudo-handle for the current process.
@@ -926,6 +942,10 @@ fn splitProgram(cmd_line: []const u8) struct { program: []const u8, args: []cons
 /// backslashes before each quote escaped.
 fn appendQuotedArg(writer: *std.Io.Writer, arg: []const u8) std.Io.Writer.Error!void {
     if (arg.len != 0 and std.mem.findAny(u8, arg, " \t\"") == null) return writer.writeAll(arg);
+    return appendInQuotes(writer, arg);
+}
+
+fn appendInQuotes(writer: *std.Io.Writer, arg: []const u8) std.Io.Writer.Error!void {
     try writer.writeByte('"');
     var slashes: usize = 0;
     for (arg) |c| {
@@ -2570,6 +2590,52 @@ test "command lines split the way they were quoted" {
     try @import("../msvcrt/process.zig").appendCrtArgs(arena.allocator(), &list, writer.buffered());
     try std.testing.expectEqual(args.len, list.items.len);
     for (args, list.items) |want, got| try std.testing.expectEqualStrings(want, got);
+}
+
+test "command line quotes what the CRT would split and cuts at a character" {
+    var out: [64]u8 = undefined;
+    const args = [_]?[*:0]u8{
+        @constCast("Z:\\a.exe"), @constCast("b c"), @constCast(""), @constCast("\"q r\""), @constCast("s\"t"), null,
+    };
+    var len = writeCommandLine(&out, &args);
+    try std.testing.expectEqualStrings("Z:\\a.exe \"b c\" \"\" \"q r\" \"s\\\"t\"", out[0..len]);
+    try std.testing.expectEqual(@as(u8, 0), out[len]);
+
+    len = writeCommandLine(out[0..10], &.{@constCast("1234567é9")});
+    try std.testing.expectEqualStrings("1234567é", out[0..len]);
+    len = writeCommandLine(out[0..9], &.{@constCast("1234567é9")});
+    try std.testing.expectEqualStrings("1234567", out[0..len]);
+
+    // The CRT's parser gives every argument back.
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const texts = [_]?[*:0]const u8{ "Z:\\my dir\\a.exe", "", "a b", "a\"b", "a\\", "a b\\", "a\\\\\"b" };
+    len = writeCommandLine(&out, &texts);
+    var list: std.ArrayList([]const u8) = .empty;
+    try @import("../msvcrt/process.zig").appendCrtArgs(arena.allocator(), &list, out[0..len]);
+    try std.testing.expectEqual(texts.len, list.items.len);
+    for (texts, list.items) |want, got| try std.testing.expectEqualStrings(std.mem.span(want.?), got);
+}
+
+test "GetCommandLineA returns the line _acmdln holds" {
+    const saved_argv = msvcrt.global_argv;
+    const saved_argc = msvcrt.global_argc;
+    defer {
+        msvcrt.global_argv = saved_argv;
+        msvcrt.global_argc = saved_argc;
+        resetCommandLine();
+    }
+    var args = [_]?[*:0]u8{ @constCast("C:\\my dir\\a.exe"), @constCast(""), @constCast("a\"b") };
+    msvcrt.global_argv = &args;
+    msvcrt.global_argc = args.len;
+    resetCommandLine();
+    var line: [64]u8 = undefined;
+    const len = writeCommandLine(&line, &args);
+    try std.testing.expectEqualStrings("\"C:\\my dir\\a.exe\" \"\" \"a\\\"b\"", line[0..len]);
+    try std.testing.expectEqualStrings(line[0..len], trace.c_span(GetCommandLineA()));
+    const wide = trace.c_span_w(GetCommandLineW());
+    try std.testing.expectEqual(len, wide.len);
+    for (line[0..len], wide) |c, unit| try std.testing.expectEqual(c, unit);
 }
 
 test "an lpEnvironment block reaches the child without emulator settings" {

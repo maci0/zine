@@ -478,7 +478,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Build _acmdln string from argv for MSVCRT data export
     const cmdline_buf = try allocator.alloc(u8, 4096);
-    _ = runner.writeCommandLine(cmdline_buf, app_args.items);
+    _ = @import("win32/kernel32/process.zig").writeCommandLine(cmdline_buf, app_args.items);
     stubs_msvcrt.msvcrt_acmdln = @intFromPtr(cmdline_buf.ptr);
 
     // Dump arguments

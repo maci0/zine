@@ -320,8 +320,8 @@ var return_thunk_id: u32 = 0;
 var return_stub: u32 = 0;
 
 fn claimCallSlot() ?u5 {
-    releaseStaleSlots();
     const tid = std.os.linux.gettid();
+    if (slots_used.load(.monotonic) != 0) releaseStaleSlotsOf(tid);
     var used = slots_used.load(.monotonic);
     while (used != std.math.maxInt(u32)) {
         const slot: u5 = @intCast(@ctz(~used));
@@ -390,7 +390,11 @@ pub fn leaveThread(exit_code: u32) noreturn {
 
 /// Frees the calls this thread left without returning.
 pub fn releaseStaleSlots() void {
-    releaseCallSlots(ownedSlots(std.os.linux.gettid()) & ~activeSlots(@frameAddress()).mask);
+    releaseStaleSlotsOf(std.os.linux.gettid());
+}
+
+fn releaseStaleSlotsOf(tid: i32) void {
+    releaseCallSlots(ownedSlots(tid) & ~activeSlots(@frameAddress()).mask);
 }
 
 /// The slot whose stack holds the guest ESP, or null when it is on none.

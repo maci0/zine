@@ -549,7 +549,7 @@ pub fn main(init: std.process.Init) !void {
     {
         const cmdline_guest_va = thunk_guest_mem.guestAlloc(4096);
         if (cmdline_guest_va != 0) {
-            _ = runner.writeCommandLine(combined_buf[cmdline_guest_va - preferred_base ..][0..4096], app_args.items);
+            _ = @import("win32/kernel32/process.zig").writeCommandLine(combined_buf[cmdline_guest_va - preferred_base ..][0..4096], app_args.items);
             stubs_msvcrt.msvcrt_acmdln = cmdline_guest_va;
 
             if (stubs_msvcrt.msvcrt_acmdln_guest != 0) {
