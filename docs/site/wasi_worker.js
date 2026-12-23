@@ -60,6 +60,20 @@ function normPath(base, rel) {
   return "/" + parts.join("/");
 }
 
+/**
+ * Returns `data` extended to at least `size` bytes, zero-filled. Growth doubles
+ * the backing buffer, so a guest appending small records does not copy the
+ * whole file on every write. Bytes past a view's end are always zero: files
+ * only shrink by moving to a fresh buffer.
+ */
+function growFile(data, size) {
+  if (size <= data.length) return data;
+  if (size <= data.buffer.byteLength) return new Uint8Array(data.buffer, 0, size);
+  const next = new Uint8Array(new ArrayBuffer(Math.max(size, data.length * 2)), 0, size);
+  next.set(data);
+  return next;
+}
+
 function createVfs(initialFiles) {
   const files = new Map();
   const dirs = new Set(["/", "/drive_c"]);
@@ -76,7 +90,8 @@ function createVfs(initialFiles) {
   for (const [rawPath, bytes] of Object.entries(initialFiles || {})) {
     const p = normPath("/", rawPath);
     ensureParentDirs(p);
-    files.set(p, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+    // Owned copy: writes go to the stored bytes in place.
+    files.set(p, new Uint8Array(bytes));
   }
 
   return { files, dirs, ensureParentDirs };
@@ -334,12 +349,12 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
       if (!entry) return ERRNO_BADF;
       refreshMem();
       let total = 0;
-      const chunks = [];
+      const chunks = []; // views; every consumer below copies out of them
       for (let i = 0; i < iovsLen; i++) {
         const ptr = view.getUint32(iovsPtr + i * 8, true);
         const len = view.getUint32(iovsPtr + i * 8 + 4, true);
         if (len > 0) {
-          chunks.push(u8.slice(ptr, ptr + len));
+          chunks.push(u8.subarray(ptr, ptr + len));
           total += len;
         }
       }
@@ -354,12 +369,10 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
           onOutput(entry.type, decoder.decode(merged));
         }
       } else if (entry.type === "file") {
-        const prev = vfs.files.get(entry.path) || new Uint8Array(0);
         const endPos = entry.offset + total;
-        const next = new Uint8Array(Math.max(prev.length, endPos));
-        next.set(prev);
-        next.set(merged, entry.offset);
-        vfs.files.set(entry.path, next);
+        const data = growFile(vfs.files.get(entry.path) || new Uint8Array(0), endPos);
+        data.set(merged, entry.offset);
+        vfs.files.set(entry.path, data);
         entry.offset = endPos;
       }
       view.setUint32(nwrittenPtr, total, true);
