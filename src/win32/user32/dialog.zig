@@ -23,10 +23,6 @@ const dialog_parser = @import("../../loader/dialog_parser.zig");
 pub const DLGWINDOWEXTRA = 30;
 pub const DIALOG_HWND: usize = 0x00000456;
 
-// --- Modal dialog state ---
-// Written by the guest thread (DialogBoxParamA loop, EndDialog) and read by
-// the web-UI thread's cancel handler, so flags/results are atomic and the
-// result is stored before the dismissed flag that publishes it.
 /// One running DialogBox call, on its own stack frame. A dialog can open
 /// another, which waits in front of it.
 const Modal = struct { hwnd: usize = 0, result: isize = 0, ended: bool = false, outer: ?*Modal };
@@ -35,15 +31,44 @@ var modal: ?*Modal = null;
 
 pub fn MessageBoxA(hWnd: usize, lpText: usize, lpCaption: usize, uType: u32) callconv(w32cc.WINAPI) i32 {
     _ = hWnd;
-    // The guest hands over CP1252 bytes; the renderer and the web UI take UTF-8.
+    return messageBox(lpText, lpCaption, uType, false);
+}
+
+pub fn MessageBoxW(hWnd: usize, lpText: usize, lpCaption: usize, uType: u32) callconv(w32cc.WINAPI) i32 {
+    _ = hWnd;
+    return messageBox(lpText, lpCaption, uType, true);
+}
+
+/// No caption reads "Error", as Windows has it.
+fn messageBox(lpText: usize, lpCaption: usize, uType: u32, wide: bool) i32 {
     var caption_buf: [256]u8 = undefined;
     var text_buf: [2048]u8 = undefined;
-    const caption = if (lpCaption != 0) ansi.toUtf8(trace.c_span(lpCaption), &caption_buf) else "(null)";
-    const text = if (lpText != 0) ansi.toUtf8(trace.c_span(lpText), &text_buf) else "(null)";
-
-    if (trace.enable_tracing) trace.print("USER32: MessageBoxA(caption='{s}', text='{s}')\n", .{ caption, text });
-
+    const caption = if (lpCaption != 0) user32.guestText(lpCaption, wide, &caption_buf) else "Error";
+    const text = if (lpText != 0) user32.guestText(lpText, wide, &text_buf) else "";
+    if (trace.enable_tracing) trace.print("USER32: MessageBox(caption='{s}', text='{s}')\n", .{ caption, text });
     return renderer.showMessageBoxTyped(caption, text, uType);
+}
+
+pub fn MessageBoxIndirectA(lpmbp: usize) callconv(w32cc.WINAPI) i32 {
+    return messageBoxIndirect(lpmbp, false);
+}
+
+pub fn MessageBoxIndirectW(lpmbp: usize) callconv(w32cc.WINAPI) i32 {
+    return messageBoxIndirect(lpmbp, true);
+}
+
+/// Partially implemented: a text or caption named by a resource id fails, and
+/// the custom icon, help callback and language are not used.
+fn messageBoxIndirect(lpmbp: usize, wide: bool) i32 {
+    if (lpmbp == 0) return 0;
+    const params: *align(1) const [10]u32 = @ptrFromInt(trace.addr(lpmbp)); // MSGBOXPARAMS
+    const text = params[3];
+    const caption = params[4];
+    for ([_]u32{ text, caption }) |string| if (string != 0 and string < 0x10000) {
+        kernel32_error.SetLastError(120); // ERROR_CALL_NOT_IMPLEMENTED
+        return 0;
+    };
+    return messageBox(text, caption, params[5], wide);
 }
 
 /// Shows a modal dialog of a template resource and blocks until EndDialog.
@@ -158,6 +183,10 @@ fn addControls(hwnd: usize, hInstance: usize, template: *const Template, no_fail
     for (template.items) |item| {
         const control = window.newChildHwnd();
         const class = window.classes.find(item.class);
+        if (class == null and !window.isSystemClass(item.class) and !std.mem.eql(u8, item.class, "Unknown")) {
+            kernel32_error.SetLastError(1407); // ERROR_CANNOT_FIND_WND_CLASS
+            if (no_fail) continue else return false;
+        }
         {
             user32.window_info_mutex.lock();
             defer user32.window_info_mutex.unlock();
@@ -368,67 +397,34 @@ pub fn EndDialog(hDlg: usize, nResult: isize) callconv(w32cc.WINAPI) i32 {
 pub fn GetDlgItem(hDlg: usize, nIDDlgItem: i32) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("USER32: GetDlgItem(id={d})\n", .{nIDDlgItem});
     const control = user32.childWithId(hDlg, nIDDlgItem);
-    if (control != 0) return control;
-    // For a control nobody created, return a deterministic HWND for the child control based on the parent dialog and child ID
-    // This allows subclassing child controls without subclassing the main dialog!
-    return (hDlg << 8) ^ @as(usize, @bitCast(@as(isize, nIDDlgItem)));
+    if (control == 0) kernel32_error.SetLastError(1421); // ERROR_CONTROL_ID_NOT_FOUND
+    return control;
 }
 
-/// The control id inside a handle GetDlgItem made for the modal dialog, or null.
-pub fn controlIdFromHwnd(hwnd: usize) ?i32 {
-    const id = hwnd ^ (DIALOG_HWND << 8);
-    return if (id < 0x10000) @intCast(id) else null;
-}
-
-// --- Dialog control text store (guest-visible state) ---
-// SetDlgItemTextA/W and SetDlgItemInt write here; GetDlgItemTextA/W and
-// GetDlgItemInt read it back, matching real Win32 where the control owns its
-// text. Keyed by control id (the same id renderer.updateControlText uses).
-pub var ctrl_texts: user32.TextStore(i32) = .{};
-
-/// SetDlgItemText: a control's text is that of its window.
-fn setItemText(hDlg: usize, id: i32, text: []const u8) void {
-    const control = user32.childWithId(hDlg, id);
-    if (control == 0) return setCtrlText(id, text);
+fn setItemText(hDlg: usize, id: i32, text: []const u8) i32 {
+    const control = GetDlgItem(hDlg, id);
+    if (control == 0) return 0;
     user32.hwnd_texts.set(control, text);
     renderer.updateControlText(message.controlIdOf(control), text);
+    return 1;
 }
 
+/// The text of a control, "" for one that is missing.
 fn copyItemText(hDlg: usize, id: i32, buf: []u8) []const u8 {
-    const control = user32.childWithId(hDlg, id);
-    return if (control == 0) ctrl_texts.copy(id, buf) else message.getControlTextInto(control, buf);
-}
-
-/// Stores a control's text and shows it.
-pub fn setCtrlText(id: i32, text: []const u8) void {
-    ctrl_texts.set(id, text);
-    renderer.updateControlText(id, text);
+    return message.getControlTextInto(GetDlgItem(hDlg, id), buf);
 }
 
 pub fn SetDlgItemTextA(hDlg: usize, nIDDlgItem: i32, lpString: usize) callconv(w32cc.WINAPI) i32 {
     var buf: [512]u8 = undefined;
-    const text = if (lpString != 0) ansi.toUtf8(trace.c_span(lpString), &buf) else "";
-    if (trace.enable_tracing) {
-        trace.print("USER32: SetDlgItemTextA(id={d}, text='{s}')\n", .{ nIDDlgItem, text });
-    }
-    setItemText(hDlg, nIDDlgItem, text);
-    return 1;
+    return setItemText(hDlg, nIDDlgItem, if (lpString != 0) user32.guestText(lpString, false, &buf) else "");
 }
 
 pub fn SetDlgItemTextW(hDlg: usize, nIDDlgItem: i32, lpString: usize) callconv(w32cc.WINAPI) i32 {
-    const text = if (lpString != 0) trace.c_span_w(lpString) else &[_]u16{};
     var buf: [512]u8 = undefined;
-    const converted = text_utils.wideToUtf8(text, &buf);
-    if (trace.enable_tracing) {
-        trace.print("USER32: SetDlgItemTextW(id={d}, text='{s}')\n", .{ nIDDlgItem, converted });
-    }
-    setItemText(hDlg, nIDDlgItem, converted);
-    return 1;
+    return setItemText(hDlg, nIDDlgItem, if (lpString != 0) user32.guestText(lpString, true, &buf) else "");
 }
 
 pub fn GetDlgItemTextA(hDlg: usize, nIDDlgItem: i32, lpString: usize, cchMax: i32) callconv(w32cc.WINAPI) i32 {
-    // The store holds UTF-8 (either the CP1252 text SetDlgItemTextA decoded, or
-    // the UTF-16 of SetDlgItemTextW); the caller asked for ANSI bytes.
     var text_buf: [512]u8 = undefined;
     return user32.copyAnsiToGuest(copyItemText(hDlg, nIDDlgItem, &text_buf), lpString, cchMax);
 }
@@ -439,12 +435,12 @@ pub fn GetDlgItemTextW(hDlg: usize, nIDDlgItem: i32, lpString: usize, cchMax: i3
 }
 
 pub fn SendDlgItemMessageA(hDlg: usize, nIDDlgItem: i32, Msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) isize {
-    const control = user32.childWithId(hDlg, nIDDlgItem);
+    const control = GetDlgItem(hDlg, nIDDlgItem);
     return if (control == 0) 0 else message.SendMessageA(control, Msg, wParam, lParam);
 }
 
 pub fn SendDlgItemMessageW(hDlg: usize, nIDDlgItem: i32, Msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) isize {
-    const control = user32.childWithId(hDlg, nIDDlgItem);
+    const control = GetDlgItem(hDlg, nIDDlgItem);
     return if (control == 0) 0 else message.SendMessageW(control, Msg, wParam, lParam);
 }
 
@@ -459,7 +455,7 @@ pub fn GetNextDlgTabItem(hDlg: usize, hCtl: usize, bPrevious: i32) callconv(w32c
 
 fn setChecked(hDlg: usize, id: i32, checked: u32) bool {
     const control = user32.childWithId(hDlg, id);
-    return if (control != 0) message.setButtonCheckedOf(control, checked) else message.setButtonCheckedById(id, checked);
+    return control != 0 and message.setButtonCheckedOf(control, checked);
 }
 
 /// Check or uncheck a dialog button (BST_CHECKED = 1, BST_UNCHECKED = 0,
@@ -489,9 +485,7 @@ pub fn stub_CheckRadioButton(hDlg: usize, nIDFirstButton: i32, nIDLastButton: i3
 /// BST_CHECKED (1) / BST_UNCHECKED (0) / BST_INDETERMINATE (2) for a dialog
 /// button; 0 when the control does not exist.
 pub fn stub_IsDlgButtonChecked(hDlg: usize, nIDButton: i32) callconv(w32cc.WINAPI) u32 {
-    const control = user32.childWithId(hDlg, nIDButton);
-    if (control != 0) return message.buttonChecked(control) orelse 0;
-    return message.getButtonCheckedById(nIDButton) orelse 0;
+    return message.buttonChecked(GetDlgItem(hDlg, nIDButton)) orelse 0;
 }
 
 pub fn GetDlgItemInt(hDlg: usize, nIDDlgItem: i32, lpTranslated: usize, bSigned: i32) callconv(w32cc.WINAPI) u32 {
@@ -554,25 +548,7 @@ pub fn SetDlgItemInt(hDlg: usize, nIDDlgItem: i32, uValue: u32, bSigned: i32) ca
     var buf: [16]u8 = undefined;
     const value: i64 = if (bSigned != 0) @as(i32, @bitCast(uValue)) else uValue;
     const text = std.mem.print(&buf, "{d}", .{value}) catch buf[0..0];
-    setItemText(hDlg, nIDDlgItem, text);
-    return 1;
-}
-
-pub fn MessageBoxW(hWnd: usize, lpText: usize, lpCaption: usize, uType: u32) callconv(w32cc.WINAPI) i32 {
-    _ = hWnd;
-    if (trace.enable_tracing) trace.print("USER32: MessageBoxW\n", .{});
-    // Convert wide (UTF-16LE) strings to UTF-8 for the renderer. The old
-    // @truncate-per-wchar approach garbled any non-ASCII text.
-    if (lpCaption != 0 and lpText != 0) {
-        const caption_w = trace.c_span_w(lpCaption);
-        const text_w = trace.c_span_w(lpText);
-        var caption_buf: [256]u8 = undefined;
-        var text_buf: [2048]u8 = undefined;
-        const caption = text_utils.wideToUtf8(caption_w, &caption_buf);
-        const body = text_utils.wideToUtf8(text_w, &text_buf);
-        return renderer.showMessageBoxTyped(caption, body, uType);
-    }
-    return renderer.messageBoxDefault(uType);
+    return setItemText(hDlg, nIDDlgItem, text);
 }
 
 // Dialog utility
@@ -725,10 +701,7 @@ pub fn IsDialogMessageA(hDlg: usize, lpMsg: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 pub fn stub_DefDlgProcA(hDlg: usize, Msg: u32, wParam: usize, lParam: usize) callconv(w32cc.WINAPI) usize {
-    _ = hDlg;
-    _ = Msg;
-    _ = wParam;
-    _ = lParam;
+    _ = .{ hDlg, Msg, wParam, lParam };
     return 0;
 }
 
@@ -855,9 +828,20 @@ test "closing a popup dialog brings back the one below" {
     try testing.expectEqual(user32.getGlobalHwnd(), user32.commandTarget());
 }
 
-test "every 16-bit control id survives its handle" {
-    // The id 0x3E8 clears a bit of the handle's base.
-    for ([_]i32{ 1, 0x3E8, 0xFFFF }) |id| try std.testing.expectEqual(@as(?i32, id), controlIdFromHwnd(GetDlgItem(DIALOG_HWND, id)));
+test "GetDlgItem finds every 16-bit control id and no missing one" {
+    const saved_error = kernel32_error.GetLastError();
+    defer kernel32_error.SetLastError(saved_error);
+    const dlg: usize = 0x5B40;
+    for ([_]i32{ 1, 0x3E8, 0xFFFF }) |id| {
+        try std.testing.expectEqual(@as(usize, 0), GetDlgItem(dlg, id));
+        const control = window.CreateWindowExA(0, @intFromPtr("Static"), 0, w32.WS_CHILD, 0, 0, 9, 9, dlg, @intCast(id), 0, 0);
+        defer _ = window.stub_DestroyWindow(control);
+        try std.testing.expectEqual(control, GetDlgItem(dlg, id));
+        try std.testing.expectEqual(id, GetDlgCtrlID(control));
+    }
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(i32, 0), SetDlgItemTextA(dlg, 1, @intFromPtr("x")));
+    try std.testing.expectEqual(@as(u32, 1421), kernel32_error.GetLastError());
 }
 
 test "templateStyle reads both template forms" {
@@ -895,33 +879,25 @@ test "MapDialogRect scales sizes (not edges) by the reported base units" {
     try testing.expectEqual(@as(i32, -19), neg.top);
 }
 
-pub fn stub_MessageBoxIndirectA(lpmbp: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpmbp;
-    return 1; // IDOK
-}
-
 pub fn stub_WinHelpA(hWndMain: usize, lpszHelp: usize, uCommand: u32, dwData: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hWndMain;
-    _ = lpszHelp;
-    _ = uCommand;
-    _ = dwData;
+    _ = .{ hWndMain, lpszHelp, uCommand, dwData };
     if (trace.enable_tracing) trace.print("USER32: WinHelpA\n", .{});
-    return 1;
+    return 0; // There is no help viewer.
 }
 
 test "GetDlgItemInt reports an overflowing decimal as untranslated" {
-    const saved_count = ctrl_texts.count;
-    defer ctrl_texts.count = saved_count;
-    ctrl_texts.count = 0;
-
-    ctrl_texts.set(9101, "4294967296"); // 2^32: wraps to 0 under `*% 10`
+    const dlg: usize = 0x5B41;
+    const control = window.CreateWindowExA(0, @intFromPtr("Static"), 0, w32.WS_CHILD, 0, 0, 9, 9, dlg, 9101, 0, 0);
+    defer _ = window.stub_DestroyWindow(control);
     var translated: i32 = -1;
-    try std.testing.expectEqual(@as(u32, 0), GetDlgItemInt(0, 9101, @intFromPtr(&translated), 0));
+    // 2^32 wraps to 0 under `*% 10`; maxInt(u32) is still a clean parse.
+    _ = SetDlgItemTextA(dlg, 9101, @intFromPtr("4294967296"));
+    try std.testing.expectEqual(@as(u32, 0), GetDlgItemInt(dlg, 9101, @intFromPtr(&translated), 0));
     try std.testing.expectEqual(@as(i32, 0), translated);
 
-    ctrl_texts.set(9102, "4294967295"); // maxInt(u32): still a clean parse
+    _ = SetDlgItemTextA(dlg, 9101, @intFromPtr("4294967295"));
     translated = -1;
-    try std.testing.expectEqual(@as(u32, std.math.maxInt(u32)), GetDlgItemInt(0, 9102, @intFromPtr(&translated), 0));
+    try std.testing.expectEqual(@as(u32, std.math.maxInt(u32)), GetDlgItemInt(dlg, 9101, @intFromPtr(&translated), 0));
     try std.testing.expectEqual(@as(i32, 1), translated);
 }
 
@@ -956,8 +932,8 @@ test "CheckDlgButton and IsDlgButtonChecked round-trip through button state" {
         message.releaseControlState(0xB002);
     }
     user32.window_info_count = saved_count + 2;
-    user32.window_info_table[saved_count] = .{ .hwnd = 0xB001, .id = 9201, .style = @bitCast(@as(u32, 3)), .parent = dlg };
-    user32.window_info_table[saved_count + 1] = .{ .hwnd = 0xB002, .id = 9202, .style = @bitCast(@as(u32, 9)), .parent = dlg };
+    user32.window_info_table[saved_count] = .{ .hwnd = 0xB001, .id = 9201, .ctrl_id = 9201, .style = @bitCast(w32.WS_CHILD | 3), .parent = dlg };
+    user32.window_info_table[saved_count + 1] = .{ .hwnd = 0xB002, .id = 9202, .ctrl_id = 9202, .style = @bitCast(w32.WS_CHILD | 9), .parent = dlg };
 
     try std.testing.expectEqual(@as(u32, 0), stub_IsDlgButtonChecked(dlg, 9201));
     try std.testing.expectEqual(@as(i32, 1), stub_CheckDlgButton(dlg, 9201, 1));
@@ -975,8 +951,8 @@ test "control text copies never splits a UTF-8 sequence" {
     const testing = std.testing;
     // "caf\xC3\xA9" (cafe with e-acute): a 4-byte copy-out must not
     // deliver the lone lead byte 0xC3 to the ANSI/Wide conversions.
-    defer ctrl_texts.remove(9203);
-    ctrl_texts.set(9203, "caf\xC3\xA9");
+    defer user32.hwnd_texts.remove(9203);
+    user32.hwnd_texts.set(9203, "caf\xC3\xA9");
     var small: [4]u8 = undefined;
-    try testing.expectEqualStrings("caf", ctrl_texts.copy(9203, &small));
+    try testing.expectEqualStrings("caf", user32.hwnd_texts.copy(9203, &small));
 }

@@ -532,8 +532,9 @@ const common_controls = [_][]const u8{
 };
 /// System classes without a widget in the frontends.
 const other_system_classes = [_][]const u8{
-    "Edit",            "RichEdit",      "RICHEDIT20A",  "RICHEDIT20W", "MDIClient",      "#32770",
-    "ToolbarWindow32", "ReBarWindow32", "ComboBoxEx32", "SysPager",    "SysIPAddress32", "msctls_hotkey32",
+    "Edit",         "RichEdit",  "RICHEDIT20A",    "RICHEDIT20W",     "MDIClient",       "#32770",
+    "SysLink",      "ComboLBox", "NativeFontCtl",  "RichEdit50W",     "ToolbarWindow32", "ReBarWindow32",
+    "ComboBoxEx32", "SysPager",  "SysIPAddress32", "msctls_hotkey32",
 };
 
 fn isOneOf(class_name: []const u8, names: []const []const u8) bool {
@@ -656,8 +657,6 @@ pub fn setGuestWindowText(comptime api: []const u8, hWnd: usize, lpString: usize
     } else if (hWnd == dialog.DIALOG_HWND) {
         user32.hwnd_texts.set(hWnd, text);
         renderer.setTitle(text);
-    } else if (dialog.controlIdFromHwnd(hWnd)) |id| {
-        dialog.setCtrlText(id, text);
     } else {
         user32.hwnd_texts.set(hWnd, text);
         renderer.updateControlText(@import("message.zig").controlIdOf(hWnd), text);
@@ -2173,7 +2172,10 @@ test "WM_SETTEXT and WM_GETTEXT share the SetWindowText stores" {
     defer user32.setMainWindowTitle(saved_title);
 
     // The dialog's own children, by the handle GetDlgItem gives for id 77.
-    const dialog_child: usize = (dialog.DIALOG_HWND << 8) ^ 77;
+    const created = CreateWindowExA(0, @intFromPtr("Static"), 0, w32.WS_CHILD, 0, 0, 9, 9, dialog.DIALOG_HWND, 77, 0, 0);
+    defer _ = stub_DestroyWindow(created);
+    const dialog_child = dialog.GetDlgItem(dialog.DIALOG_HWND, 77);
+    try testing.expectEqual(created, dialog_child);
     var out: [16]u16 = @splat(0xFFFF);
     for ([_]usize{ child, dialog_child }) |hWnd| {
         try testing.expectEqual(@as(isize, 1), message.SendMessageW(hWnd, 0x000C, 0, @bitCast(@intFromPtr(L("caf\u{00E9}")))));

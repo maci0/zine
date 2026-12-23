@@ -742,12 +742,6 @@ const ButtonState = struct {
 };
 var button_states: HwndTable(ButtonState, 64) = .{};
 
-fn buttonStateOf(hwnd: usize) ?ButtonState {
-    control_state_mutex.lock();
-    defer control_state_mutex.unlock();
-    return (button_states.find(hwnd) orelse return null).*;
-}
-
 fn buttonStateAlloc(hwnd: usize) ?ButtonState {
     control_state_mutex.lock();
     defer control_state_mutex.unlock();
@@ -883,32 +877,6 @@ pub fn setButtonCheckedOf(hwnd: usize, checked: u32) bool {
     return true;
 }
 
-/// Checked state of the button with control id `ctrl_id`, or null when no
-/// such button was created. Dialog half of BM_GETCHECK: CheckDlgButton
-/// writes here, IsDlgButtonChecked reads back, so the pair round-trips
-/// like the BM_SETCHECK/BM_GETCHECK message pair.
-pub fn getButtonCheckedById(ctrl_id: i32) ?u32 {
-    const all = user32.snapshotAllWindowInfo();
-    for (all.entries[0..all.count]) |*entry| {
-        if (entry.id != ctrl_id) continue;
-        const bs = buttonStateOf(entry.hwnd) orelse return 0;
-        return bs.checked;
-    }
-    return null;
-}
-
-/// Set the checked state of the button with control id `ctrl_id` (BST
-/// values: 0 unchecked, 1 checked, 2 indeterminate). Returns false when
-/// no such button was created, so callers report failure, not success.
-pub fn setButtonCheckedById(ctrl_id: i32, checked: u32) bool {
-    const all = user32.snapshotAllWindowInfo();
-    for (all.entries[0..all.count]) |*entry| {
-        if (entry.id != ctrl_id) continue;
-        return setButtonCheckedOf(entry.hwnd, checked);
-    }
-    return false;
-}
-
 // ListBox state per hwnd (items + cursor) so LB_* messages round-trip.
 const MAX_LB_ITEMS = 128;
 const MAX_LB_ITEM_LEN = 64;
@@ -955,7 +923,6 @@ pub fn copyListBoxSelectedText(hwnd: usize, buf: []u8) []const u8 {
 /// Copy-out variant of `getControlText`: every branch fills `buf`, so the
 /// caller never borrows a live store slice past its lock.
 pub fn getControlTextInto(hWnd: usize, buf: []u8) []const u8 {
-    if (dialog.controlIdFromHwnd(hWnd)) |id| return dialog.ctrl_texts.copy(id, buf);
     var cls_buf: [64]u8 = undefined;
     if (copyControlClass(hWnd, &cls_buf)) |cls| {
         if (std.ascii.eqlIgnoreCase(cls, "ListBox") or std.ascii.eqlIgnoreCase(cls, "ComboBox")) {
@@ -2559,11 +2526,12 @@ test "button messages: auto types toggle, a radio click clears only its group" {
     }
     user32.window_info_count = 0;
     // One auto checkbox, then two radio groups of two.
-    const styles = [_]i32{ 3, 0x20009, 9, 0x20009, 9 };
+    const styles = [_]i32{ 0x40000003, 0x40020009, 0x40000009, 0x40020009, 0x40000009 }; // WS_CHILD
     const first: usize = 0xB100;
     for (styles, 0..) |style, i| {
         user32.updateWindowInfo(first + i, .style, style);
         user32.updateWindowInfo(first + i, .id, @intCast(500 + i));
+        user32.updateWindowInfo(first + i, .ctrl_id, @intCast(500 + i));
         setControlClass(first + i, "Button");
     }
     defer for (0..styles.len) |i| releaseControlState(first + i);
@@ -2584,9 +2552,9 @@ test "button messages: auto types toggle, a radio click clears only its group" {
     _ = SendMessageA(first + 4, 0x00F1, 1, 0); // BM_SETCHECK
     _ = SendMessageA(first + 2, 0x00F5, 0, 0);
     try testing.expectEqual([5]isize{ 0, 0, 1, 0, 1 }, [5]isize{ checked(0), checked(1), checked(2), checked(3), checked(4) });
-    try testing.expect(setButtonCheckedById(503, 1));
+    try testing.expectEqual(@as(i32, 1), dialog.stub_CheckDlgButton(0, 503, 1));
     try testing.expectEqual([5]isize{ 0, 0, 1, 1, 0 }, [5]isize{ checked(0), checked(1), checked(2), checked(3), checked(4) });
-    try testing.expectEqual(@as(?u32, null), getButtonCheckedById(999));
+    try testing.expectEqual(@as(i32, 0), dialog.stub_CheckDlgButton(0, 999, 1));
 }
 
 test "tree items append and read back through their own struct layout" {

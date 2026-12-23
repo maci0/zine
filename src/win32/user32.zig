@@ -168,7 +168,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "EqualRect", window.EqualRect);
     try environment.addBuiltinExportComptime(m, "InflateRect", window.InflateRect);
     try environment.addBuiltinExportComptime(m, "IntersectRect", window.IntersectRect);
-    try environment.addBuiltinExportComptime(m, "MessageBoxIndirectA", dialog.stub_MessageBoxIndirectA);
+    try environment.addBuiltinExportComptime(m, "MessageBoxIndirectA", dialog.MessageBoxIndirectA);
     try environment.addBuiltinExportComptime(m, "SetKeyboardState", input.SetKeyboardState);
     try environment.addBuiltinExportComptime(m, "ToAsciiEx", input.stub_ToAsciiEx);
     try environment.addBuiltinExportComptime(m, "FlashWindow", display.stub_FlashWindow);
@@ -436,7 +436,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "IsCharUpperW", stub_IsCharUpperW);
     try environment.addBuiltinExportComptime(m, "IsWindowUnicode", window.IsWindowUnicode);
     try environment.addBuiltinExportComptime(m, "MessageBoxExW", stub_ret0_5);
-    try environment.addBuiltinExportComptime(m, "MessageBoxIndirectW", dialog.stub_MessageBoxIndirectA);
+    try environment.addBuiltinExportComptime(m, "MessageBoxIndirectW", dialog.MessageBoxIndirectW);
     try environment.addBuiltinExportComptime(m, "ShowOwnedPopups", stub_ret0_2);
     try environment.addBuiltinExportComptime(m, "UnregisterClassW", class.UnregisterClassW);
 
