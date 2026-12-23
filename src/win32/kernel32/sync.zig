@@ -164,15 +164,18 @@ pub fn EnterCriticalSection(lpCriticalSection: usize) callconv(w32cc.WINAPI) voi
 pub fn LeaveCriticalSection(lpCriticalSection: usize) callconv(w32cc.WINAPI) void {
     if (lpCriticalSection == 0) return;
     cs_table_mutex.lock();
-    defer cs_table_mutex.unlock();
-    const cs = findOrCreateCSLocked(lpCriticalSection) orelse return;
+    const cs = findOrCreateCSLocked(lpCriticalSection) orelse return cs_table_mutex.unlock();
     if (cs.recursion.load(.acquire) > 1) {
         _ = cs.recursion.fetchSub(1, .acq_rel);
-        return;
+        return cs_table_mutex.unlock();
     }
     cs.owner.store(0, .monotonic);
     cs.recursion.store(0, .release);
-    cs.mutex.unlock();
+    const parked = cs.mutex.release();
+    cs_table_mutex.unlock();
+    // Last: the woken thread takes the table lock to drop its pin. Slots are
+    // never freed, so a stale wake is harmless.
+    if (parked) cs.mutex.wake();
 }
 
 /// Implementation status: Partially implemented
