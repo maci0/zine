@@ -188,6 +188,19 @@ function clearStatus() {
     statusEl.classList.remove('error');
 }
 let ws;
+function connected() {
+    return !!ws && ws.readyState === WebSocket.OPEN;
+}
+/** Send one message to the host and return true. While disconnected nothing is
+ * sent: `lost`, when given, tells the user what that was, through `report`. */
+function sendMessage(msg, lost, report = reportDisconnected) {
+    if (connected()) {
+        ws.send(JSON.stringify(msg));
+        return true;
+    }
+    if (lost) report(lost);
+    return false;
+}
 let currentRenderWidth = 1;
 let currentRenderHeight = 1;
 /** Wrap `fn` so any number of calls before the next display frame run it once. */
@@ -744,18 +757,12 @@ function hideDialog() {
     if (restore && document.body.contains(restore)) restore.focus();
 }
 function closeDialog(suppressBackend = false) {
-    if (suppressBackend) { hideDialog(); return; }
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-        // Keep the dialog up: hiding first made Cancel/Escape/X look like
-        // they answered while the guest stayed blocked, and the only way
-        // back was the silent server replay. Every sibling answer path
-        // (message box, color, find close, guest button) already stays
-        // put and says so; Cancel must match them.
-        reportDisconnected('The dialog was not closed.');
-        return;
-    }
-    hideDialog();
-    ws.send(JSON.stringify({ type: 'cancel_dialog' }));
+    // Offline, keep the dialog up: hiding first made Cancel/Escape/X look
+    // like they answered while the guest stayed blocked, and the only way
+    // back was the silent server replay. Every sibling answer path
+    // (message box, color, find close, guest button) already stays
+    // put and says so; Cancel must match them.
+    if (suppressBackend || sendMessage({ type: 'cancel_dialog' }, 'The dialog was not closed.')) hideDialog();
 }
 // The Escape key and the titlebar close button dismiss the same dialog, so
 // they must reach the guest the same way the dialog's own buttons do.
@@ -784,9 +791,7 @@ function minimizeWindow() {
     }
 }
 function sendWmSize(clientW, clientH, sizeType) {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'resize', clientW, clientH, sizeType }));
-    }
+    sendMessage({ type: 'resize', clientW, clientH, sizeType });
 }
 // The caption button keeps saying "Maximize" after the window is maximized, so
 // the next click is a surprise. Its glyph and label follow the state.
@@ -842,11 +847,7 @@ function maximizeWindow() {
     updateMaximizeButton();
 }
 function closeWindow() {
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-        reportDisconnected('The window was not closed.');
-        return;
-    }
-    ws.send(JSON.stringify({ type: 'close' }));
+    if (!sendMessage({ type: 'close' }, 'The window was not closed.')) return;
     // The guest may ignore WM_CLOSE (or be busy answering it), so silence
     // after the click read as a dead button. Say what was asked for, on
     // the same bounded timer as a launch, so doing nothing still ends.
@@ -877,29 +878,22 @@ let desktopItems = [];
 const DESKTOP_LISTING_GRACE_MS = 2000;
 let desktopItemsLoaded = false;
 let desktopItemsWaitStart = 0;
-function launchDesktopItem(name) {
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-        reportDisconnected('The program was not started.');
-        return;
-    }
-    ws.send(JSON.stringify({type: 'launch', path: 'Desktop/' + name}));
-    // No success is promised yet: outside an open file dialog the host
-    // cannot start a second program and answers with an error that replaces
-    // this line. Showing "Starting…" first reads as a hang when it lands.
-    setStatus('Opening ' + name + '…', false, 3000);
-}
 let lastLaunchAt = 0;
 let lastLaunchPath = '';
 // The click that selects and the dblclick that follows a double-click both
-// reach launchDesktopItem, so one activation must not send the launch twice.
-function launchDesktopItemOnce(name) {
+// land here, so one activation must not send the launch twice.
+function launchDesktopItem(name) {
     const path = 'Desktop/' + name;
     // Double-click debounce is an elapsed interval: monotonic clock, not wall.
     const now = performance.now();
     if (path === lastLaunchPath && now - lastLaunchAt < 500) return;
     lastLaunchAt = now;
     lastLaunchPath = path;
-    launchDesktopItem(name);
+    if (!sendMessage({type: 'launch', path}, 'The program was not started.')) return;
+    // No success is promised yet: outside an open file dialog the host
+    // cannot start a second program and answers with an error that replaces
+    // this line. Showing "Starting…" first reads as a hang when it lands.
+    setStatus('Opening ' + name + '…', false, 3000);
 }
 function closeStartMenu() {
     const wasOpen = startMenu.style.display === 'block';
@@ -928,7 +922,7 @@ function renderStartMenu() {
         programs.forEach(p => {
             van.add(startMenu, div({class: 'popup-item', role: 'menuitem', tabindex: '-1', dir: 'auto', onclick: () => {
                 closeStartMenu();
-                launchDesktopItemOnce(p.name);
+                launchDesktopItem(p.name);
             }}, p.name));
         });
     }
@@ -1018,9 +1012,7 @@ function chooseListRow(row, id, index) {
     }
     row.focus();
     sendCommand(id);
-    if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({type: 'listbox_select', id, index}));
-    }
+    sendMessage({type: 'listbox_select', id, index});
 }
 /** Arrow keys walk the rows of a list, tree or tab strip, and Enter or Space
  * chooses the row under focus. The rows sit at tabindex -1, so without this a
@@ -1062,11 +1054,7 @@ function onListKey(e) {
 }
 /** Send a WM_COMMAND; while disconnected say so, not a dead click. */
 function sendCommand(id) {
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-        reportDisconnected('The command was not sent.');
-        return;
-    }
-    ws.send(JSON.stringify({ type: 'command', id }));
+    return sendMessage({ type: 'command', id }, 'The command was not sent.');
 }
 /**
  * Build a keyboard handler for a listbox that keeps focus on the container
@@ -1373,6 +1361,16 @@ document.addEventListener('contextmenu', (e) => {
         ctxMenu.style.display = 'none';
     }
 });
+/** Answer the guest's context menu; id 0 dismisses it. Offline the choice
+ * never reaches the blocked guest, so the menu stays up for the reconnect
+ * instead of vanishing silently. */
+function chooseContextItem(id) {
+    if (!sendMessage({ type: 'context_menu_select', id }, 'The menu choice was not sent.', noteDisconnected)) return;
+    gid('context-menu-overlay').remove();
+    // Focus was inside the removed menu; land it on the canvas so the
+    // guest keeps receiving keys instead of focus vanishing to <body>.
+    canvas.focus();
+}
 // Escape dismisses the topmost transient surface, in stacking order.
 document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') { onMenuKey(e); onListKey(e); return; }
@@ -1394,19 +1392,8 @@ document.addEventListener('keydown', (e) => {
         gid('taskbar-app-btn').focus();
         return;
     }
-    const ctxOverlay = gid('context-menu-overlay');
-    if (ctxOverlay) {
-        // Offline the selection never reaches the blocked guest, so the
-        // menu stays up for the reconnect instead of vanishing silently.
-        if (!ws || ws.readyState !== WebSocket.OPEN) {
-            noteDisconnected('The menu choice was not sent.');
-            return;
-        }
-        ctxOverlay.remove();
-        ws.send(JSON.stringify({ type: 'context_menu_select', id: 0 }));
-        // Focus was inside the removed menu; land it on the canvas so the
-        // guest keeps receiving keys instead of focus vanishing to <body>.
-        canvas.focus();
+    if (gid('context-menu-overlay')) {
+        chooseContextItem(0);
         return;
     }
     // A dropdown a tap opened is the topmost transient surface too.
@@ -1654,12 +1641,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         if (isButton) {
             const label = stripAccel(item.text);
             return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => {
-                if (!ws || ws.readyState !== WebSocket.OPEN) {
-                    reportDisconnected('The command was not sent.');
-                    return;
-                }
-                closeDialog(true);
-                sendCommand(item.id);
+                if (sendCommand(item.id)) closeDialog(true);
             }}, label);
         }
         // Same strip as the classified Static above (WCAG 4.1.2).
@@ -1700,11 +1682,7 @@ function applyVolume() {
     updateVolumeIcon();
 }
 function sendVolume(percent) {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'set_volume', volume: percent }));
-    } else {
-        noteDisconnected('The volume was not sent.');
-    }
+    sendMessage({ type: 'set_volume', volume: percent }, 'The volume was not sent.', noteDisconnected);
 }
 function onVolumeSliderChange(val) {
     audioVolume.val = parseInt(val) / 100.0;
@@ -1910,19 +1888,13 @@ function connect() {
                     // Typed boxes report the chosen id; Escape/X answer cancel.
                     const buttons = Array.isArray(msg.buttons) && msg.buttons.length > 0
                         ? msg.buttons : [{id: 1, label: 'OK'}];
-                    // A disconnected answer keeps the box up (and returns
-                    // false) so the question is not lost: hideDialog first
+                    // A disconnected answer keeps the box up
+                    // so the question is not lost: hideDialog first
                     // made Escape/X look answered while the guest stayed
                     // blocked, and the server replay on reconnect was the
                     // only way back, with no cue that one was coming.
                     const answer = (id) => {
-                        if (!ws || ws.readyState !== WebSocket.OPEN) {
-                            reportDisconnected('Your answer was not sent.');
-                            return false;
-                        }
-                        ws.send(JSON.stringify({type: 'message_box_select', id}));
-                        hideDialog();
-                        return true;
+                        if (sendMessage({type: 'message_box_select', id}, 'Your answer was not sent.')) hideDialog();
                     };
                     dialogCancel = null;
                     const btnRow = div({style: 'text-align:center; padding:0 8px 4px; display:flex; gap:6px; justify-content:center;'},
@@ -2138,7 +2110,7 @@ function connect() {
                         });
                         el.onchange = (e) => {
                             sendCommand(msg.id);
-                            if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type: 'listbox_select', id: msg.id, index: parseInt(e.target.value, 10) || 0}));
+                            sendMessage({type: 'listbox_select', id: msg.id, index: parseInt(e.target.value, 10) || 0});
                         };
                     }
                   });
@@ -2407,15 +2379,7 @@ function connect() {
                                 mi.setAttribute('aria-checked', 'true');
                             }
                             setGuestText(mi, item.text || '');
-                            mi.addEventListener('click', () => {
-                                if (!ws || ws.readyState !== WebSocket.OPEN) {
-                                    noteDisconnected('The menu choice was not sent.');
-                                    return;
-                                }
-                                ctxOverlay.remove();
-                                ws.send(JSON.stringify({ type: 'context_menu_select', id: item.id }));
-                                canvas.focus();
-                            });
+                            mi.addEventListener('click', () => chooseContextItem(item.id));
                             menuDiv.appendChild(mi);
                             ctxItems.push(mi);
                         }
@@ -2424,15 +2388,7 @@ function connect() {
                     ctxOverlay.appendChild(menuDiv);
                     if (menuDiv._clampToViewport) menuDiv._clampToViewport();
                     ctxOverlay.addEventListener('click', (e) => {
-                        if (e.target === ctxOverlay) {
-                            if (!ws || ws.readyState !== WebSocket.OPEN) {
-                                noteDisconnected('The menu choice was not sent.');
-                                return;
-                            }
-                            ctxOverlay.remove();
-                            ws.send(JSON.stringify({ type: 'context_menu_select', id: 0 }));
-                            canvas.focus();
-                        }
+                        if (e.target === ctxOverlay) chooseContextItem(0);
                     });
                     // Arrow keys and Enter/Space walk the menu; Escape is
                     // handled by the document-level dismiss above. Replace
@@ -2510,9 +2466,7 @@ function connect() {
                     editEl._textSyncHandler = () => {
                         if (textSyncTimer) clearTimeout(textSyncTimer);
                         textSyncTimer = setTimeout(() => {
-                            if (ws.readyState === WebSocket.OPEN) {
-                                ws.send(JSON.stringify({ type: 'text_sync', text: editEl.value }));
-                            }
+                            sendMessage({ type: 'text_sync', text: editEl.value });
                         }, 150);
                     };
                     editEl.addEventListener('input', editEl._textSyncHandler);
@@ -2608,7 +2562,7 @@ function connect() {
                             e.stopPropagation();
                             closeStartMenu();
                             if (selectedIcon === iconEl) {
-                                launchDesktopItemOnce(item.name);
+                                launchDesktopItem(item.name);
                                 return;
                             }
                             if (selectedIcon) { selectedIcon.classList.remove('selected'); selectedIcon.setAttribute('aria-selected', 'false'); }
@@ -2628,14 +2582,14 @@ function connect() {
                                 iconEl.click();
                                 return;
                             }
-                            launchDesktopItemOnce(item.name);
+                            launchDesktopItem(item.name);
                         });
                         iconEl.title = 'Double-click to open ' + item.name + ' (or click again once selected)';
                         // A double-click already launched on its second
                         // click; this covers a selected icon's second
                         // double-click without sending the launch twice.
                         iconEl.addEventListener('dblclick', () => {
-                            launchDesktopItemOnce(item.name);
+                            launchDesktopItem(item.name);
                         });
                         newDesktop.appendChild(iconEl);
                     });
@@ -2690,54 +2644,39 @@ function isUiInputTarget(t) {
 window.addEventListener('keydown', (e) => {
     if (isUiInputTarget(e.target)) return;
     if (hasEditControl.val && document.activeElement === gid('edit-control')) {
-        if (e.ctrlKey && !e.altKey) {
-            if (ws && ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify({ type: 'keydown', key: e.code }));
-            }
-        }
+        if (e.ctrlKey && !e.altKey) sendMessage({ type: 'keydown', key: e.code });
         return;
     }
     if (e.altKey || e.code.startsWith('F') && !e.ctrlKey) e.preventDefault();
-    if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'keydown', key: e.code }));
-    } else if (!e.ctrlKey && !e.altKey && !e.metaKey) {
-        noteDisconnected('The keystroke was not sent.');
-    }
+    const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
+    sendMessage({ type: 'keydown', key: e.code }, plain && 'The keystroke was not sent.', noteDisconnected);
 });
 window.addEventListener('keyup', (e) => {
     if (isUiInputTarget(e.target)) return;
     if (hasEditControl.val && document.activeElement === gid('edit-control')) return;
     if (e.altKey || e.code.startsWith('F') && !e.ctrlKey) e.preventDefault();
-    if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'keyup', key: e.code }));
-    }
+    sendMessage({ type: 'keyup', key: e.code });
 });
-function getCanvasCoords(e) {
+/** Framebuffer pixel under a mouse event or a touch point. */
+function getCanvasCoords(point) {
     const rect = canvas.getBoundingClientRect();
     // Scale from CSS pixels to actual canvas (framebuffer) pixels
     const scaleX = canvas.width / rect.width;
     const scaleY = canvas.height / rect.height;
     return {
-        x: Math.round((e.clientX - rect.left) * scaleX),
-        y: Math.round((e.clientY - rect.top) * scaleY)
+        x: Math.round((point.clientX - rect.left) * scaleX),
+        y: Math.round((point.clientY - rect.top) * scaleY)
     };
 }
+function sendCanvasButton(type, point, button, lost) {
+    sendMessage({ type, ...getCanvasCoords(point), button }, lost, noteDisconnected);
+}
 canvas.addEventListener('mousedown', (e) => {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-        const c = getCanvasCoords(e);
-        ws.send(JSON.stringify({ type: 'mousedown', x: c.x, y: c.y, button: e.button }));
-    } else {
-        noteDisconnected('The click was not sent.');
-    }
+    sendCanvasButton('mousedown', e, e.button, 'The click was not sent.');
     e.preventDefault();
 });
 canvas.addEventListener('mouseup', (e) => {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-        const c = getCanvasCoords(e);
-        ws.send(JSON.stringify({ type: 'mouseup', x: c.x, y: c.y, button: e.button }));
-    } else {
-        noteDisconnected('The click was not released.');
-    }
+    sendCanvasButton('mouseup', e, e.button, 'The click was not released.');
     e.preventDefault();
 });
 // One pending mousemove per animation frame: browsers fire these faster
@@ -2746,86 +2685,45 @@ canvas.addEventListener('mouseup', (e) => {
 // client point is kept raw and converted inside the frame, so replaced
 // events never pay the layout read either.
 let pendingMove = null;
-let movePaintQueued = false;
-function queueMousemove(clientX, clientY, button) {
-    pendingMove = { clientX, clientY, button };
-    if (movePaintQueued) return;
-    movePaintQueued = true;
-    requestAnimationFrame(() => {
-        movePaintQueued = false;
-        const move = pendingMove;
-        pendingMove = null;
-        if (!move || !ws || ws.readyState !== WebSocket.OPEN) return;
-        const c = getCanvasCoords(move);
-        ws.send(JSON.stringify({ type: 'mousemove', x: c.x, y: c.y, button: move.button }));
-    });
+const sendPendingMove = perFrame(() => {
+    const { point, button } = pendingMove;
+    if (connected()) sendCanvasButton('mousemove', point, button);
+});
+function queueMousemove(point, button) {
+    pendingMove = { point, button };
+    sendPendingMove();
 }
 canvas.addEventListener('mousemove', (e) => {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-        queueMousemove(e.clientX, e.clientY, e.button);
-    }
+    if (connected()) queueMousemove(e, e.button);
 });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('wheel', (e) => {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-        // Normalize the delta to Win32 wheel units (120 per notch).
-        let delta = 0;
-        if (e.deltaY !== 0) delta = e.deltaY > 0 ? -120 : 120;
-        else if (e.deltaX !== 0) delta = e.deltaX > 0 ? 120 : -120;
-        // WM_MOUSEWHEEL carries the pointer position, so the guest needs it.
-        const c = getCanvasCoords(e);
-        ws.send(JSON.stringify({ type: 'wheel', delta, x: c.x, y: c.y }));
-    } else {
-        noteDisconnected('Scrolling was not sent.');
-    }
+    // Normalize the delta to Win32 wheel units (120 per notch).
+    let delta = 0;
+    if (e.deltaY !== 0) delta = e.deltaY > 0 ? -120 : 120;
+    else if (e.deltaX !== 0) delta = e.deltaX > 0 ? 120 : -120;
+    // WM_MOUSEWHEEL carries the pointer position, so the guest needs it.
+    sendMessage({ type: 'wheel', delta, ...getCanvasCoords(e) }, 'Scrolling was not sent.', noteDisconnected);
     e.preventDefault();
 });
-function getTouchCanvasCoords(touch) {
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
-    return {
-        x: Math.round((touch.clientX - rect.left) * scaleX),
-        y: Math.round((touch.clientY - rect.top) * scaleY)
-    };
-}
 canvas.addEventListener('touchstart', (e) => {
-    if (ws && ws.readyState === WebSocket.OPEN && e.touches.length > 0) {
-        const c = getTouchCanvasCoords(e.touches[0]);
-        ws.send(JSON.stringify({ type: 'mousedown', x: c.x, y: c.y, button: 0 }));
-    } else if (e.touches.length > 0) {
-        noteDisconnected('The touch was not sent.');
-    }
-    e.preventDefault();
-}, { passive: false });
-canvas.addEventListener('touchend', (e) => {
-    if (ws && ws.readyState === WebSocket.OPEN && e.changedTouches.length > 0) {
-        const c = getTouchCanvasCoords(e.changedTouches[0]);
-        ws.send(JSON.stringify({ type: 'mouseup', x: c.x, y: c.y, button: 0 }));
-    } else if (e.changedTouches.length > 0) {
-        noteDisconnected('The touch was not released.');
-    }
+    if (e.touches.length > 0) sendCanvasButton('mousedown', e.touches[0], 0, 'The touch was not sent.');
     e.preventDefault();
 }, { passive: false });
 canvas.addEventListener('touchmove', (e) => {
-    if (ws && ws.readyState === WebSocket.OPEN && e.touches.length > 0) {
-        const t = e.touches[0];
-        queueMousemove(t.clientX, t.clientY, 0);
-    } else if (e.touches.length > 0) {
-        noteDisconnected('The touch was not sent.');
+    if (e.touches.length > 0) {
+        if (connected()) queueMousemove(e.touches[0], 0);
+        else noteDisconnected('The touch was not sent.');
     }
     e.preventDefault();
 }, { passive: false });
+function releaseTouch(e) {
+    if (e.changedTouches.length > 0) sendCanvasButton('mouseup', e.changedTouches[0], 0, 'The touch was not released.');
+    e.preventDefault();
+}
+canvas.addEventListener('touchend', releaseTouch, { passive: false });
 // An interrupted touch (OS gesture, incoming call, browser reclaiming the
 // touch) fires touchcancel instead of touchend: without a release here the
 // guest keeps its mouse button held down forever and the next taps drag.
-canvas.addEventListener('touchcancel', (e) => {
-    if (ws && ws.readyState === WebSocket.OPEN && e.changedTouches.length > 0) {
-        const c = getTouchCanvasCoords(e.changedTouches[0]);
-        ws.send(JSON.stringify({ type: 'mouseup', x: c.x, y: c.y, button: 0 }));
-    } else if (e.changedTouches.length > 0) {
-        noteDisconnected('The touch was not released.');
-    }
-    e.preventDefault();
-}, { passive: false });
+canvas.addEventListener('touchcancel', releaseTouch, { passive: false });
 connect();
