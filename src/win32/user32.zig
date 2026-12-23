@@ -61,7 +61,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CreateWindowExA", window.CreateWindowExA);
     try environment.addBuiltinExportComptime(m, "ShowWindow", window.stub_ShowWindow);
     try environment.addBuiltinExportComptime(m, "DestroyWindow", window.stub_DestroyWindow);
-    try environment.addBuiltinExportComptime(m, "EnableWindow", window.stub_EnableWindow);
+    try environment.addBuiltinExportComptime(m, "EnableWindow", window.EnableWindow);
     try environment.addBuiltinExportComptime(m, "IsWindow", window.IsWindow);
     try environment.addBuiltinExportComptime(m, "GetClientRect", window.stub_GetClientRect);
     try environment.addBuiltinExportComptime(m, "GetWindowRect", window.stub_GetWindowRect);
@@ -74,7 +74,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "ScreenToClient", window.stub_ScreenToClient);
     try environment.addBuiltinExportComptime(m, "GetForegroundWindow", window.stub_GetForegroundWindow);
     try environment.addBuiltinExportComptime(m, "SetForegroundWindow", window.stub_SetForegroundWindow);
-    try environment.addBuiltinExportComptime(m, "GetActiveWindow", window.stub_GetActiveWindow);
+    try environment.addBuiltinExportComptime(m, "GetActiveWindow", window.stub_GetForegroundWindow);
     try environment.addBuiltinExportComptime(m, "GetDesktopWindow", window.stub_GetDesktopWindow);
     try environment.addBuiltinExportComptime(m, "SetFocus", window.stub_SetFocus);
     try environment.addBuiltinExportComptime(m, "GetFocus", window.stub_GetFocus);
@@ -82,7 +82,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "UpdateWindow", window.stub_UpdateWindow);
     try environment.addBuiltinExportComptime(m, "RedrawWindow", window.stub_RedrawWindow);
     try environment.addBuiltinExportComptime(m, "InvalidateRect", window.stub_InvalidateRect);
-    try environment.addBuiltinExportComptime(m, "MapWindowPoints", window.stub_MapWindowPoints);
+    try environment.addBuiltinExportComptime(m, "MapWindowPoints", window.MapWindowPoints);
     try environment.addBuiltinExportComptime(m, "FillRect", window.stub_FillRect);
     try environment.addBuiltinExportComptime(m, "GetDC", window.stub_GetDC);
     try environment.addBuiltinExportComptime(m, "ReleaseDC", window.stub_ReleaseDC);
@@ -134,7 +134,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "ReleaseCapture", input.ReleaseCapture);
     try environment.addBuiltinExportComptime(m, "SetTimer", input.SetTimer);
     try environment.addBuiltinExportComptime(m, "KillTimer", input.KillTimer);
-    try environment.addBuiltinExportComptime(m, "GetQueueStatus", input.stub_GetQueueStatus);
+    try environment.addBuiltinExportComptime(m, "GetQueueStatus", input.GetQueueStatus);
 
     // Additional input / window
     try environment.addBuiltinExportComptime(m, "MessageBeep", input.stub_MessageBeep);
@@ -152,7 +152,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "IsDialogMessageA", dialog.IsDialogMessageA);
     try environment.addBuiltinExportComptime(m, "MsgWaitForMultipleObjects", message.MsgWaitForMultipleObjects);
     try environment.addBuiltinExportComptime(m, "GetWindowPlacement", window.GetWindowPlacement);
-    try environment.addBuiltinExportComptime(m, "SetWindowPlacement", window.stub_SetWindowPlacement);
+    try environment.addBuiltinExportComptime(m, "SetWindowPlacement", window.SetWindowPlacement);
     try environment.addBuiltinExportComptime(m, "WinHelpA", dialog.stub_WinHelpA);
     try environment.addBuiltinExportComptime(m, "DrawTextA", format.DrawTextA);
     try environment.addBuiltinExportComptime(m, "DrawTextW", format.DrawTextW);
@@ -209,7 +209,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "FrameRect", window.stub_FrameRect);
     try environment.addBuiltinExportComptime(m, "EnumWindows", window.EnumWindows);
     try environment.addBuiltinExportComptime(m, "IsChild", window.IsChild);
-    try environment.addBuiltinExportComptime(m, "IsWindowEnabled", window.stub_IsWindowEnabled);
+    try environment.addBuiltinExportComptime(m, "IsWindowEnabled", window.IsWindowEnabled);
     try environment.addBuiltinExportComptime(m, "GetIconInfo", window.stub_GetIconInfo);
     try environment.addBuiltinExportComptime(m, "DestroyIcon", window.stub_DestroyIcon);
     try environment.addBuiltinExportComptime(m, "DestroyCursor", window.stub_DestroyCursor);
@@ -233,12 +233,12 @@ pub fn register(environment: *env.Environment) !void {
     // Europa 1400 compatibility
     try environment.addBuiltinExportComptime(m, "ValidateRect", window.stub_ValidateRect);
     try environment.addBuiltinExportComptime(m, "UnregisterClassA", class.UnregisterClassA);
-    try environment.addBuiltinExportComptime(m, "IsWindowVisible", window.stub_IsWindowVisible);
+    try environment.addBuiltinExportComptime(m, "IsWindowVisible", window.IsWindowVisible);
     try environment.addBuiltinExportComptime(m, "CallNextHookEx", hook.CallNextHookEx);
-    try environment.addBuiltinExportComptime(m, "MapVirtualKeyA", input.stub_MapVirtualKeyA);
+    try environment.addBuiltinExportComptime(m, "MapVirtualKeyA", input.MapVirtualKey);
     try environment.addBuiltinExportComptime(m, "RegisterClassExA", class.RegisterClassExA);
     try environment.addBuiltinExportComptime(m, "BringWindowToTop", window.stub_BringWindowToTop);
-    try environment.addBuiltinExportComptime(m, "VkKeyScanA", input.stub_VkKeyScanA);
+    try environment.addBuiltinExportComptime(m, "VkKeyScanA", input.VkKeyScanA);
     try environment.addBuiltinExportComptime(m, "SetCursorPos", input.stub_SetCursorPos);
     try environment.addBuiltinExportComptime(m, "SetWindowsHookExA", hook.SetWindowsHookEx);
     try environment.addBuiltinExportComptime(m, "UnhookWindowsHookEx", hook.UnhookWindowsHookEx);
@@ -330,7 +330,8 @@ pub fn register(environment: *env.Environment) !void {
 
     try environment.addBuiltinExportComptime(m, "CharToOemBuffA", stub_CharToOemBuffA);
     try environment.addBuiltinExportComptime(m, "CallWindowProcW", stub_CallWindowProcW);
-    try environment.addBuiltinExportComptime(m, "GetMonitorInfoW", stub_GetMonitorInfoW);
+    try environment.addBuiltinExportComptime(m, "GetMonitorInfoA", GetMonitorInfo);
+    try environment.addBuiltinExportComptime(m, "GetMonitorInfoW", GetMonitorInfo);
     try environment.addBuiltinExportComptime(m, "SendMessageTimeoutA", message.SendMessageTimeoutA);
     try environment.addBuiltinExportComptime(m, "SendMessageTimeoutW", message.SendMessageTimeoutW);
     try environment.addBuiltinExportComptime(m, "DdeUninitialize", stub_ret0_1);
@@ -375,15 +376,15 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "EnableScrollBar", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "wvsprintfW", format.wvsprintfW);
     try environment.addBuiltinExportComptime(m, "RegisterDeviceNotificationW", stub_ret0_3);
-    try environment.addBuiltinExportComptime(m, "SetPropW", stub_ret0_3);
-    try environment.addBuiltinExportComptime(m, "RemovePropW", stub_ret0_2);
+    try environment.addBuiltinExportComptime(m, "SetPropW", window.SetPropW);
+    try environment.addBuiltinExportComptime(m, "RemovePropW", window.RemovePropW);
     try environment.addBuiltinExportComptime(m, "MonitorFromPoint", stub_MonitorFromPoint);
     try environment.addBuiltinExportComptime(m, "CreateDialogIndirectParamA", dialog.CreateDialogIndirectParam);
     try environment.addBuiltinExportComptime(m, "CreateDialogIndirectParamW", dialog.CreateDialogIndirectParam);
     try environment.addBuiltinExportComptime(m, "UnhookWindowsHook", stub_ret0_2);
     try environment.addBuiltinExportComptime(m, "SetWindowsHookW", stub_ret0_2);
     try environment.addBuiltinExportComptime(m, "DefDlgProcW", dialog.stub_DefDlgProcA);
-    try environment.addBuiltinExportComptime(m, "GetPropW", stub_ret0_2);
+    try environment.addBuiltinExportComptime(m, "GetPropW", window.GetPropW);
     try environment.addBuiltinExportComptime(m, "UnregisterDeviceNotification", stub_ret0_1);
     try environment.addBuiltinExportComptime(m, "InvertRect", stub_ret0_2);
     try environment.addBuiltinExportComptime(m, "PostThreadMessageW", stub_ret0_4);
@@ -447,9 +448,9 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "WaitForInputIdle", stub_ret0_2);
     try environment.addBuiltinExportComptime(m, "SetWindowRgn", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "SetPropA", window.SetPropA);
-    try environment.addBuiltinExportComptime(m, "RemovePropA", window.GetRemovePropA);
+    try environment.addBuiltinExportComptime(m, "RemovePropA", window.RemovePropA);
     try environment.addBuiltinExportComptime(m, "GetWindowRgn", stub_ret0_2);
-    try environment.addBuiltinExportComptime(m, "GetPropA", window.GetRemovePropA);
+    try environment.addBuiltinExportComptime(m, "GetPropA", window.GetPropA);
     try environment.addBuiltinExportComptime(m, "GetKeyNameTextA", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "GetCursor", stub_ret0_0);
     try environment.addBuiltinExportComptime(m, "EnumThreadWindows", window.EnumThreadWindows);
@@ -468,7 +469,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "OpenDesktopA", stub_ret0_4);
     try environment.addBuiltinExportComptime(m, "ModifyMenuW", stub_ret0_5);
     try environment.addBuiltinExportComptime(m, "ModifyMenuA", stub_ret0_5);
-    try environment.addBuiltinExportComptime(m, "MapVirtualKeyW", stub_ret0_2);
+    try environment.addBuiltinExportComptime(m, "MapVirtualKeyW", input.MapVirtualKey);
     try environment.addBuiltinExportComptime(m, "LookupIconIdFromDirectoryEx", stub_ret0_5);
     try environment.addBuiltinExportComptime(m, "LockWindowUpdate", stub_ret0_1);
     try environment.addBuiltinExportComptime(m, "LoadKeyboardLayoutA", stub_ret0_2);
@@ -550,6 +551,10 @@ fn handleExternalResize(clientW: i32, clientH: i32, sizeType: usize) void {
     state.postGenericMessage(w32.WM_SIZE, sizeType, @as(isize, @intCast((h << 16) | w)));
 }
 
+/// Keys whose last event was a press. Some frontends update `keyboard_state`
+/// before they report the key, so that does not tell a repeat.
+var held_keys: [256]bool = @splat(false);
+
 fn handleKeyEvent(vk_code: usize, is_down: bool) void {
     const renderer = @import("../gui/renderer.zig");
     const dinput = @import("dinput.zig");
@@ -568,9 +573,9 @@ fn handleKeyEvent(vk_code: usize, is_down: bool) void {
     const is_sys = alt_held or is_alt_key;
 
     // Push into DirectInput keyboard event buffer (VK → DIK scancode)
-    const scancode = dinput.vkToDIK(vk_code);
+    const scancode: u32 = dinput.vkToDIK(vk_code);
     if (scancode != 0) {
-        dinput.pushKeyEvent(scancode, is_down);
+        dinput.pushKeyEvent(@intCast(scancode), is_down);
     }
 
     const msg_id: u32 = if (is_sys)
@@ -578,10 +583,13 @@ fn handleKeyEvent(vk_code: usize, is_down: bool) void {
     else
         (if (is_down) w32.WM_KEYDOWN else w32.WM_KEYUP);
 
-    // lParam bit 29 = context code (1 if Alt held during SYSKEYDOWN)
-    var lp: u32 = 0;
-    if (!is_down) lp |= (1 << 31); // transition state
-    if (is_sys and is_down) lp |= (1 << 29); // Alt context code
+    const was_down = @atomicRmw(bool, &held_keys[vk], .Xchg, is_down, .monotonic);
+    // Repeat count 1, the scan code, and the flags of the key.
+    var lp: u32 = 1 | (scancode & 0x7F) << 16;
+    if (scancode & 0x80 != 0) lp |= 1 << 24; // extended key
+    if (alt_held) lp |= 1 << 29; // Alt context code
+    if (was_down) lp |= 1 << 30; // previous state: a repeat, or a release
+    if (!is_down) lp |= 1 << 31; // transition state
 
     // Real Win32 routes keyboard messages to the FOCUSED window. If a child
     // control has focus (SetFocus / IsDialogMessage Tab), deliver there so
@@ -594,7 +602,8 @@ fn handleKeyEvent(vk_code: usize, is_down: bool) void {
 fn handleWheelEvent(delta: i32, x: i32, y: i32) void {
     // WM_MOUSEWHEEL: wParam = (delta << 16) | key flags, lParam = screen coords
     const w: u32 = @bitCast(@as(i32, delta) << 16);
-    const lp: i32 = ((y & 0xFFFF) << 16) | (x & 0xFFFF);
+    const area = window.clientArea(0);
+    const lp: i32 = ((area.top +% y & 0xFFFF) << 16) | (area.left +% x & 0xFFFF);
     state.postGenericMessage(w32.WM_MOUSEWHEEL, w, @intCast(lp));
 }
 
@@ -627,6 +636,13 @@ fn handleMouseEvent(msg_id: u32, x: i32, y: i32) void {
         else => null,
     };
     if (button) |b| rend.mouse_buttons[b.index] = b.pressed;
+    // The buttons and keys that are down with this event: MK_*.
+    var wParam: usize = 0;
+    for (rend.mouse_buttons[0..3], [_]usize{ w32.MK_LBUTTON, w32.MK_RBUTTON, 0x10 }) |state_byte, flag| if (state_byte != 0) {
+        wParam |= flag;
+    };
+    if (rend.keyboard_state[0x10] & 0x80 != 0) wParam |= 0x4; // MK_SHIFT
+    if (rend.keyboard_state[0x11] & 0x80 != 0) wParam |= 0x8; // MK_CONTROL
     rend.input_mutex.unlock();
 
     if (dx != 0) dinput.pushMouseEvent(0, @bitCast(dx)); // DIMOFS_X = 0
@@ -637,11 +653,6 @@ fn handleMouseEvent(msg_id: u32, x: i32, y: i32) void {
     const lx: u32 = @as(u32, @bitCast(x)) & 0xFFFF;
     const ly: u32 = @as(u32, @bitCast(y)) & 0xFFFF;
     const lParam: isize = @intCast(@as(i32, @bitCast((ly << 16) | lx)));
-
-    // wParam = key flags (MK_LBUTTON / MK_RBUTTON)
-    var wParam: usize = 0;
-    if (msg_id == w32.WM_LBUTTONDOWN) wParam |= w32.MK_LBUTTON;
-    if (msg_id == w32.WM_RBUTTONDOWN) wParam |= w32.MK_RBUTTON;
 
     state.postGenericMessage(msg_id, wParam, lParam);
 }
@@ -674,22 +685,17 @@ fn stub_MonitorFromRect(lprc: usize, dwFlags: u32) callconv(w32cc.WINAPI) usize 
     return FAKE_HMONITOR;
 }
 
-// BOOL GetMonitorInfoW(HMONITOR hMonitor, LPMONITORINFO lpmi)
-// MONITORINFO: { cbSize(4), rcMonitor(RECT=16), rcWork(RECT=16), dwFlags(4) } = 40 bytes total
-fn stub_GetMonitorInfoW(hMonitor: usize, lpmi: usize) callconv(w32cc.WINAPI) i32 {
+/// MONITORINFO without the device name of MONITORINFOEX. The one monitor has the
+/// size of SM_CXSCREEN and SM_CYSCREEN and the work area of SPI_GETWORKAREA.
+fn GetMonitorInfo(hMonitor: usize, lpmi: usize) callconv(w32cc.WINAPI) i32 {
     _ = hMonitor;
     if (lpmi == 0) return 0;
-
-    const cbSize = @as(*align(1) const u32, @ptrFromInt(trace.addr(lpmi))).*;
-    if (cbSize < 40) return 0;
-
-    const mi = @as(*w32.MONITORINFO, @ptrFromInt(trace.addr(lpmi)));
-    mi.rcMonitor = .{ .left = 0, .top = 0, .right = 800, .bottom = 600 };
-    mi.rcWork = .{ .left = 0, .top = 0, .right = 800, .bottom = 600 };
+    const mi: *align(1) w32.MONITORINFO = @ptrFromInt(trace.addr(lpmi));
+    if (mi.cbSize < 40) return 0;
+    mi.rcMonitor = .{ .left = 0, .top = 0, .right = 1024, .bottom = 768 };
+    mi.rcWork = .{ .left = 0, .top = 0, .right = 1024, .bottom = 738 };
     mi.dwFlags = w32.MONITORINFOF_PRIMARY;
-
-    if (trace.enable_tracing) trace.print("USER32: GetMonitorInfoW -> 800x600 primary\n", .{});
-    return 1; // TRUE
+    return 1;
 }
 
 // --- GetDialogBaseUnits ---
@@ -706,23 +712,19 @@ fn stub_GetDialogBaseUnits() callconv(w32cc.WINAPI) u32 {
     return dialog_base_units_x | (dialog_base_units_y << 16); // MAKELONG(7, 15)
 }
 
-// --- CallWindowProcW ---
-// LRESULT CallWindowProcW(WNDPROC lpPrevWndFunc, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
-// Must actually call the window proc!
+fn stub_CallWindowProcA(lpPrevWndFunc: usize, hWnd: usize, msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) isize {
+    return callWindowProc(lpPrevWndFunc, hWnd, msg, wParam, lParam, false);
+}
+
 fn stub_CallWindowProcW(lpPrevWndFunc: usize, hWnd: usize, msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) isize {
-    // If the old WndProc is 0, this might be a subclassed common control where we don't
-    // have a real WndProc for it. Fall back to our common control message handler.
-    if (lpPrevWndFunc == 0) {
-        if (trace.enable_tracing) trace.print("USER32: CallWindowProcW(proc=0, msg={x}) -> fallback to common controls\n", .{msg});
-        const message_mod = @import("user32/message.zig");
-        return message_mod.handleCommonControlMsg(hWnd, msg, wParam, lParam);
-    }
+    return callWindowProc(lpPrevWndFunc, hWnd, msg, wParam, lParam, true);
+}
 
-    if (trace.enable_tracing) trace.print("USER32: CallWindowProcW(proc={x}, msg={x})\n", .{ lpPrevWndFunc, msg });
-
-    // Safety check - use callWndProcSafe to prevent SEH crashes if the old proc faults
+fn callWindowProc(proc: usize, hWnd: usize, msg: u32, wParam: usize, lParam: isize, wide: bool) isize {
+    if (trace.enable_tracing) trace.print("USER32: CallWindowProc(proc={x}, hwnd={x}, msg={x})\n", .{ proc, hWnd, msg });
+    if (proc == 0) return message.controlProc(hWnd, msg, wParam, lParam, wide);
     var err_flag: u32 = 0;
-    return state.callWndProcSafe(lpPrevWndFunc, hWnd, msg, wParam, lParam, &err_flag);
+    return state.callWndProcSafe(proc, hWnd, msg, wParam, lParam, &err_flag);
 }
 
 // --- DefFrameProcA / DefMDIChildProcA ---
@@ -771,15 +773,9 @@ fn stub_BeginDeferWindowPos(nNumWindows: i32) callconv(w32cc.WINAPI) usize {
     return handle;
 }
 
+/// Moves the window at once: nothing is shown in between anyway.
 fn stub_DeferWindowPos(hWinPosInfo: usize, hWnd: usize, hWndInsertAfter: usize, x: i32, y: i32, cx: i32, cy: i32, uFlags: u32) callconv(w32cc.WINAPI) usize {
-    _ = hWnd;
-    _ = hWndInsertAfter;
-    _ = x;
-    _ = y;
-    _ = cx;
-    _ = cy;
-    _ = uFlags;
-    return hWinPosInfo; // Return same handle (success)
+    return if (window.stub_SetWindowPos(hWnd, hWndInsertAfter, x, y, cx, cy, uFlags) != 0) hWinPosInfo else 0;
 }
 
 fn stub_EndDeferWindowPos(hWinPosInfo: usize) callconv(w32cc.WINAPI) i32 {
@@ -788,6 +784,27 @@ fn stub_EndDeferWindowPos(hWinPosInfo: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 // Tests
+
+test "key and mouse messages carry their state" {
+    const renderer = @import("../gui/renderer.zig");
+    const saved = .{ state.pending_messages_head, state.pending_messages_tail, renderer.last_mouse_x, renderer.last_mouse_y };
+    defer {
+        state.pending_messages_head, state.pending_messages_tail, renderer.last_mouse_x, renderer.last_mouse_y = saved;
+    }
+    const last = struct {
+        fn f() state.MSG {
+            return state.pending_messages[(state.pending_messages_head + state.pending_messages.len - 1) % state.pending_messages.len];
+        }
+    }.f;
+    for ([_]bool{ true, true, false }, [_]u32{ 0x001E_0001, 0x401E_0001, 0xC01E_0001 }) |down, lParam| {
+        handleKeyEvent('A', down);
+        try std.testing.expectEqual(lParam, last().lParam);
+    }
+    for ([_]u32{ w32.WM_LBUTTONDOWN, w32.WM_MOUSEMOVE, w32.WM_LBUTTONUP }, [_]u32{ 1, 1, 0 }) |id, wParam| {
+        handleMouseEvent(id, 5, 6);
+        try std.testing.expectEqual([3]u32{ id, wParam, 6 << 16 | 5 }, [3]u32{ last().message, last().wParam, last().lParam });
+    }
+}
 
 test "calcFrameAdjustments returns correct bounds" {
     // 1. Thick frame + Caption
@@ -919,14 +936,6 @@ test "IsCharAlphaA classifies the ANSI code page" {
     try std.testing.expectEqual(@as(i32, 1), stub_IsCharAlphaA(0xDF));
     try std.testing.expectEqual(@as(i32, 1), stub_IsCharUpperA('Z'));
     try std.testing.expectEqual(@as(i32, 0), stub_IsCharLowerA('Z'));
-}
-
-// CallWindowProcA: call a window procedure directly (used by subclassing)
-fn stub_CallWindowProcA(lpPrevWndFunc: usize, hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) isize {
-    if (trace.enable_tracing) trace.print("USER32: CallWindowProcA(proc=0x{X}, hwnd=0x{X}, Msg=0x{X})\n", .{ lpPrevWndFunc, hWnd, Msg });
-    if (lpPrevWndFunc == 0) return 0;
-    var err_flag: u32 = 0;
-    return state.callWndProcSafe(lpPrevWndFunc, hWnd, Msg, wParam, lParam, &err_flag);
 }
 
 // Window info / hwnd text registry lifecycle: entries must be removed on

@@ -17,10 +17,9 @@ pub fn GetKeyState(nVirtKey: i32) callconv(w32cc.WINAPI) i16 {
     renderer.pollHostEvents();
     const vk: u8 = @intCast(@as(u32, @bitCast(nVirtKey)) & 0xFF);
     renderer.input_mutex.lock();
-    const state = renderer.keyboard_state[vk];
+    const state: u16 = renderer.keyboard_state[vk];
     renderer.input_mutex.unlock();
-    if (state != 0) return @bitCast(@as(u16, 0x8000));
-    return 0;
+    return @bitCast((state & 0x80) << 8 | (state & 1)); // down, toggled
 }
 
 pub fn stub_SetCursor(hCursor: usize) callconv(w32cc.WINAPI) usize {
@@ -30,11 +29,11 @@ pub fn stub_SetCursor(hCursor: usize) callconv(w32cc.WINAPI) usize {
 
 pub fn GetCursorPos(lpPoint: usize) callconv(w32cc.WINAPI) i32 {
     if (lpPoint != 0) {
-        const pt = @as(*w32.POINT, @ptrFromInt(trace.addr(lpPoint)));
         renderer.input_mutex.lock();
-        pt.x = renderer.last_mouse_x;
-        pt.y = renderer.last_mouse_y;
+        const x, const y = .{ renderer.last_mouse_x, renderer.last_mouse_y };
         renderer.input_mutex.unlock();
+        const area = @import("window.zig").clientArea(0); // The frontends report client points.
+        @as(*align(1) w32.POINT, @ptrFromInt(trace.addr(lpPoint))).* = .{ .x = area.left +% x, .y = area.top +% y };
     }
     return 1;
 }
@@ -286,9 +285,11 @@ pub fn killTimersForWindow(hWnd: usize) void {
     }
 }
 
-pub fn stub_GetQueueStatus(flags: u32) callconv(w32cc.WINAPI) u32 {
-    _ = flags;
-    return 0;
+/// The kinds of input that wait, in both words: what a PeekMessage already saw
+/// still counts as new.
+pub fn GetQueueStatus(flags: u32) callconv(w32cc.WINAPI) u32 {
+    const kinds = @import("message.zig").queuedInput() & flags & 0xFFFF;
+    return kinds << 16 | kinds;
 }
 
 // Keyboard / cursor / input
@@ -321,23 +322,38 @@ pub fn SetKeyboardState(lpKeyState: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 pub fn stub_ToAsciiEx(uVirtKey: u32, uScanCode: u32, lpKeyState: usize, lpChar: usize, uFlags: u32, dwhkl: usize) callconv(w32cc.WINAPI) i32 {
-    _ = uVirtKey;
-    _ = uScanCode;
-    _ = lpKeyState;
-    _ = lpChar;
-    _ = uFlags;
-    _ = dwhkl;
+    _ = .{ uVirtKey, uScanCode, lpKeyState, lpChar, uFlags, dwhkl };
     return 0;
 }
 
-pub fn stub_MapVirtualKeyA(uCode: u32, uMapType: u32) callconv(w32cc.WINAPI) u32 {
-    _ = uMapType;
-    return uCode; // Identity mapping
+/// Between a virtual key, its scan code and its unshifted character; 0 for none.
+pub fn MapVirtualKey(uCode: u32, uMapType: u32) callconv(w32cc.WINAPI) u32 {
+    const scanOf = @import("../dinput.zig").vkToDIK;
+    const vk = std.math.cast(u8, uCode) orelse return 0;
+    return switch (uMapType) {
+        0 => scanOf(vk) & 0x7F, // MAPVK_VK_TO_VSC
+        1, 3 => for (1..256) |key| { // MAPVK_VSC_TO_VK, _EX
+            if (vk != 0 and scanOf(key) == vk) break @intCast(key);
+        } else 0,
+        2 => std.ascii.toUpper(@import("message.zig").charFromVk(vk, false) orelse 0), // MAPVK_VK_TO_CHAR
+        else => 0,
+    };
 }
 
-pub fn stub_VkKeyScanA(ch: u8) callconv(w32cc.WINAPI) i16 {
-    // Return the VK code for basic ASCII
-    return @as(i16, @intCast(ch));
+/// The key that types a character, with 1 in the high byte for Shift; -1 for none.
+pub fn VkKeyScanA(ch: u8) callconv(w32cc.WINAPI) i16 {
+    for ([_]bool{ false, true }) |shift| for (0..256) |vk| {
+        if (@import("message.zig").charFromVk(@intCast(vk), shift) == ch) return @intCast(vk | @as(usize, @intFromBool(shift)) << 8);
+    };
+    return switch (ch) {
+        0x08, 0x09, 0x0D, 0x1B => ch, // Backspace, Tab, Enter, Escape
+        else => -1,
+    };
+}
+
+test "keys map to characters and scan codes and back" {
+    try testing.expectEqual([4]i16{ 'A', 'A' | 1 << 8, 0xBF | 1 << 8, -1 }, [4]i16{ VkKeyScanA('a'), VkKeyScanA('A'), VkKeyScanA('?'), VkKeyScanA(0xE9) });
+    try testing.expectEqual([4]u32{ 0x1E, 'A', 'A', 0 }, [4]u32{ MapVirtualKey('A', 0), MapVirtualKey(0x1E, 1), MapVirtualKey('A', 2), MapVirtualKey(0x100, 0) });
 }
 
 pub fn stub_SetCursorPos(x: i32, y: i32) callconv(w32cc.WINAPI) i32 {
