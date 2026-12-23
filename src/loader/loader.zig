@@ -329,10 +329,23 @@ fn registerGuestThunk(exp: BuiltinExport, dll_name: []const u8, func_name: []con
     });
 }
 
+/// The address a guest on a native host reads a data export at: its own, or
+/// that of a copy when it lies above 4 GiB.
+fn nativeDataAddress(exp: BuiltinExport) u32 {
+    if (comptime platform.is_x86_64) {
+        if (exp.addr > 0xFFFFFFFF and exp.data_size != 0) {
+            if (@import("../x86/compat_thunks.zig").allocData(@ptrFromInt(exp.addr), exp.data_size)) |addr32| return addr32;
+        }
+    }
+    return @truncate(exp.addr);
+}
+
 /// Allocate a guest thunk for a builtin export resolved at runtime (e.g. via
-/// GetProcAddress).  Returns the guest VA of the thunk, or 0 on failure.
+/// GetProcAddress).  Returns the guest VA of the thunk, or 0 on failure. A data
+/// export needs no thunk: the result is the address of the data.
 /// On native targets this is a no-op and returns the host address unchanged.
 pub fn allocThunkForExport(exp: BuiltinExport, dll_name: []const u8, func_name: []const u8) usize {
+    if (exp.is_data) return if (comptime platform.uses_guest_memory) exp.addr else nativeDataAddress(exp);
     if (comptime !platform.uses_guest_memory) {
         // Native: register for dispatch and return host addr directly
         const entry = registerNativeEntry(exp, dll_name, func_name);
@@ -347,7 +360,6 @@ pub fn allocThunkForExport(exp: BuiltinExport, dll_name: []const u8, func_name: 
         }
         return entry;
     }
-    if (exp.is_data) return exp.addr;
     const thunk_id = registerGuestThunk(exp, dll_name, func_name);
     if (thunk_memory) |mem| return allocThunkCode(mem, thunk_id);
     return exp.addr; // fallback
@@ -397,14 +409,7 @@ fn patchImport(
         // Use compat_thunks to allocate INT 0xFE stubs in the low 4GB pool.
         const compat_thunks = @import("../x86/compat_thunks.zig");
         if (exp.is_data) {
-            // Data export: copy into pool so guest has a <4GB address
-            if (exp.addr <= 0xFFFFFFFF or exp.data_size == 0) {
-                first_thunk.* = @truncate(exp.addr);
-            } else if (compat_thunks.allocData(@ptrFromInt(exp.addr), exp.data_size)) |addr32| {
-                first_thunk.* = addr32;
-            } else {
-                first_thunk.* = @truncate(exp.addr);
-            }
+            first_thunk.* = nativeDataAddress(exp);
             if (trace.enable_tracing) {
                 trace.print("loader: {s} -> {s} at {X} (data compat)\n", .{ dll_name, func_name, first_thunk.* });
             }
@@ -953,4 +958,18 @@ test "guest calls to register helpers change ESP and the x87 stack" {
         }.stub));
     }
     try runGuestCode(&env, Guest.emit, Guest.check);
+}
+
+test "GetProcAddress of a data export returns the data, not a code stub" {
+    if (comptime platform.uses_guest_memory) return error.SkipZigTest;
+    const compat_thunks = @import("../x86/compat_thunks.zig");
+    if (comptime platform.is_x86_64) {
+        if (compat_thunks.getPoolRange() == null) try compat_thunks.init();
+    }
+    var value: u32 = 0x11223344;
+    var env = Environment.init(testing.allocator);
+    defer env.deinit();
+    try env.addBuiltinDataExport("MSVCRT.dll", "_acmdln", @intFromPtr(&value), @sizeOf(u32));
+    const guest: *align(1) const u32 = @ptrFromInt(testExport(&env, "_acmdln"));
+    try testing.expectEqual(value, guest.*);
 }
