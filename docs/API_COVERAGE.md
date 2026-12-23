@@ -1,6 +1,6 @@
 # Win32 DLL API Coverage
 
-> **Interactive Explorer:** Search, filter, and inspect all 37 DLLs and 2,022 exported Win32 symbols in the Windows 2000-themed web explorer at [maci0.github.io/zine](https://maci0.github.io/zine/) ([`docs/index.html`](index.html)).
+> **Interactive Explorer:** Search, filter, and inspect all 37 DLLs and 2,025 exported Win32 symbols in the Windows 2000-themed web explorer at [maci0.github.io/zine](https://maci0.github.io/zine/) ([`docs/index.html`](index.html)).
 
 This document indexes the 37 embedded Win32 stub modules under `src/win32/` and their standalone x86-windows DLL counterparts under `src/dll/`. Each DLL row links to its per-DLL reference under `docs/dlls/`, listing every exported function and its implementation status.
 
@@ -15,13 +15,13 @@ Counts below are measured directly from `addBuiltinExport*` / `addBuiltinDataExp
 
 - **Embedded DLL modules:** 37 (36 on native Linux & macOS, 37 on WASM)
 - **Standalone DLL builds (`-Ddll=all`):** 36 (all except `mpr`)
-- **Total exported symbols:** 2022 (Full: 72, Partial: 1181, Stub / No-op: 755, Data: 14; includes 10 variadic `VA` and 9 `__thiscall` exports)
+- **Total exported symbols:** 2025 (Full: 72, Partial: 1070, Stub / No-op: 869, Data: 14; includes 10 variadic `VA` and 9 `__thiscall` exports)
 
 ## Per-DLL Coverage
 
 | DLL | Category | Exports | Data | VA | Thiscall | Full | Partial | Stub / No-op | Standalone DLL | Notes |
 |-----|----------|--------:|-----:|---:|---------:|-----:|--------:|-------------:|:--------------:|-------|
-| [`user32.dll`](dlls/user32.md) | UI | 406 | 0 | 2 | 0 | 2 | 346 | 58 | Yes | Windows, messages, menus, dialogs, controls, clipboard, timers, `wsprintfA/W` |
+| [`user32.dll`](dlls/user32.md) | UI | 409 | 0 | 2 | 0 | 2 | 235 | 172 | Yes | Windows, messages, menus, dialogs, controls, clipboard, timers, `wsprintfA/W` |
 | [`kernel32.dll`](dlls/kernel32.md) | Kernel | 391 | 0 | 0 | 0 | 20 | 252 | 119 | Yes | Files, heap, VirtualAlloc, threads, sync, modules, console, time, NLS |
 | [`msvcrt.dll`](dlls/msvcrt.md) | CRT | 307 | 12 | 8 | 0 | 21 | 227 | 47 | Yes | stdio, printf/scanf, malloc/free, string, math, process/spawn, `_iob`/`__pioinfo` |
 | [`gdi32.dll`](dlls/gdi32.md) | Graphics | 152 | 0 | 0 | 0 | 12 | 62 | 78 | Yes | DCs, bitmaps, pens, brushes, fonts, text metrics, Blt, palettes |
