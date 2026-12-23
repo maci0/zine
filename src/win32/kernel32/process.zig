@@ -15,6 +15,7 @@ const ansi = @import("../../ansi.zig");
 const kernel32_error = @import("error.zig");
 const kernel32_path = @import("path.zig");
 const path_utils = @import("../../path_utils.zig");
+const host_io = @import("../host_io.zig");
 const msvcrt = @import("../msvcrt/state.zig");
 
 /// Signal a tracked child and, when it leads its own process group
@@ -23,7 +24,7 @@ const msvcrt = @import("../msvcrt/state.zig");
 /// spawned) past host exit. A group signal fails with ESRCH when the
 /// child never became a leader (spawn raced exec, or a test fork), so
 /// fall back to the single pid: the leader still dies either way.
-fn signalChildGroup(pid: i32, sig: std.os.linux.SIG) void {
+fn signalChildGroup(pid: i32, sig: std.posix.SIG) void {
     if (pid <= 0) return;
     if (comptime @import("builtin").target.os.tag == .linux) {
         const rc = std.os.linux.kill(-pid, sig);
@@ -33,7 +34,8 @@ fn signalChildGroup(pid: i32, sig: std.os.linux.SIG) void {
             return;
         }
     }
-    _ = std.os.linux.kill(pid, sig);
+    // A child that ended meanwhile is what the signal is for.
+    std.posix.kill(pid, sig) catch {};
 }
 
 /// SIGTERM a live child, then reap it, escalating to SIGKILL (uncatchable)
@@ -42,20 +44,32 @@ fn signalChildGroup(pid: i32, sig: std.os.linux.SIG) void {
 /// `child.id` once reaped; an error leaves it set beside a possible zombie.
 fn terminateChild(child: *std.process.Child) !void {
     const pid = child.id orelse return;
-    signalChildGroup(pid, std.os.linux.SIG.TERM);
+    signalChildGroup(pid, .TERM);
     for (0..100) |_| {
-        var wait_status: i32 = 0;
-        const wrc = std.os.linux.waitpid(pid, &wait_status, std.os.linux.W.NOHANG);
-        const errno = std.os.linux.errno(wrc);
-        if ((errno == .SUCCESS and wrc != 0) or errno == .CHILD) {
+        if (pollChildExit(pid) != .running) {
             child.id = null;
             return;
         }
         runtime.pauseOrAdvance(1 * std.time.ns_per_ms);
     }
-    signalChildGroup(pid, std.os.linux.SIG.KILL);
+    signalChildGroup(pid, .KILL);
     _ = try child.wait(runtime.io());
     child.id = null;
+}
+
+const ChildPoll = union(enum) { running, exited: u32, unknown };
+
+/// Reaps `pid` when it has ended, without blocking.
+fn pollChildExit(pid: i32) ChildPoll {
+    var status: i32 = 0;
+    const waited = if (comptime @import("builtin").target.os.tag == .linux) blk: {
+        const rc = std.os.linux.waitpid(pid, &status, std.posix.W.NOHANG);
+        break :blk @as(i32, @truncate(@as(isize, @bitCast(rc))));
+    } else std.c.waitpid(pid, &status, std.posix.W.NOHANG);
+    if (waited == 0) return .running;
+    if (waited != pid) return .unknown;
+    const bits: u32 = @bitCast(status);
+    return .{ .exited = if (std.posix.W.IFEXITED(bits)) std.posix.W.EXITSTATUS(bits) else 1 };
 }
 
 /// Detect if a Win32 path references a system directory.
@@ -80,27 +94,14 @@ fn isSystemDirPath(path: []const u8) bool {
     return false;
 }
 
-const EXCEPTION_POINTERS = extern struct {
-    ExceptionRecord: *const @import("../../teb_layout.zig").EXCEPTION_RECORD,
-    ContextRecord: *const @import("../../teb_layout.zig").CONTEXT,
-};
-
-/// Reused guest stack for the WASM DllMain runs below, one allocation per
-/// GuestMemory instance (mirrors wndproc_stack_va in user32.zig). The heap
-/// cursor guestAlloc bumps never rewinds, so a fresh 64-byte allocation per
-/// LoadLibrary leaked on every call and a guest loading DLLs in a loop
-/// exhausted the heap; the runs are strictly sequential, so one region
-/// serves every DllMain. 64 bytes holds the four pushes the run makes.
-var dllmain_stack_va: u32 = 0;
-var dllmain_stack_owner: ?*const anyopaque = null;
-
 /// Called when an exception occurs that is not handled by any exception handlers.
 /// Implementation status: Fully implemented (logs and exits)
-pub fn UnhandledExceptionFilter(ExceptionInfo: usize) callconv(w32cc.WINAPI) u32 {
-    if (ExceptionInfo != 0) {
-        const ptrs = @as(*EXCEPTION_POINTERS, @ptrFromInt(ExceptionInfo));
-        const code = ptrs.ExceptionRecord.ExceptionCode;
-        const addr = ptrs.ExceptionRecord.ExceptionAddress;
+pub fn UnhandledExceptionFilter(ExceptionInfo: ?*align(1) const [2]u32) callconv(w32cc.WINAPI) u32 {
+    // EXCEPTION_POINTERS: guest addresses of the record and the context.
+    if (ExceptionInfo) |ptrs| {
+        const record = @as(*align(1) const @import("../../teb_layout.zig").EXCEPTION_RECORD, @ptrFromInt(trace.addr(ptrs[0])));
+        const code = record.ExceptionCode;
+        const addr = record.ExceptionAddress;
 
         // STATUS_FATAL_APP_EXIT (0x40000015) from _amsg_exit (R6025 pure virtual, etc.)
         // Suppress and continue — the app may recover.
@@ -113,7 +114,7 @@ pub fn UnhandledExceptionFilter(ExceptionInfo: usize) callconv(w32cc.WINAPI) u32
 
         const renderer = @import("../../gui/renderer.zig");
         var buf: [512]u8 = undefined;
-        const text = std.mem.print(&buf, "This program has performed an illegal operation and will be shut down.\\n\\nException Code: 0x{X}\\nFault Address: 0x{X}", .{ code, addr }) catch "Error";
+        const text = std.mem.print(&buf, "This program has performed an illegal operation and will be shut down.\n\nException Code: 0x{X}\nFault Address: 0x{X}", .{ code, addr }) catch "Error";
         renderer.showMessageBox("Application Error", text);
     }
 
@@ -132,7 +133,6 @@ pub fn UnhandledExceptionFilter(ExceptionInfo: usize) callconv(w32cc.WINAPI) u32
 /// No-op on non-native/WASM-nested runs, where the host owns the children.
 pub fn reapAllChildrenOnExit() void {
     if (comptime !platform.is_native) return;
-    if (comptime @import("builtin").target.os.tag != .linux) return;
     child_procs_mutex.lock();
     defer child_procs_mutex.unlock();
     for (&child_procs) |*cp| {
@@ -187,8 +187,10 @@ pub fn stub_DisableThreadLibraryCalls(hLibModule: ?*anyopaque) callconv(w32cc.WI
 /// Implementation status: Partially implemented (supports DLL loading and builtin stubs)
 pub fn LoadLibraryA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
     if (lpFileName_ptr == 0) return 0;
-    const name = trace.c_span(lpFileName_ptr);
+    return loadLibrary(trace.c_span(lpFileName_ptr));
+}
 
+fn loadLibrary(name: []const u8) usize {
     if (trace.enable_tracing) trace.print("KERNEL32: LoadLibraryA('{s}')\n", .{name});
 
     if (state.global_env) |genv| {
@@ -237,58 +239,10 @@ pub fn LoadLibraryA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
             if (mod.attached.cmpxchgStrong(false, true, .acq_rel, .acquire) == null) {
                 const opt_header = &mod.parser.getNtHeaders().OptionalHeader;
                 if (opt_header.AddressOfEntryPoint != 0) {
-                    if (comptime !platform.is_wasm) {
-                        const entry_point_addr = @intFromPtr(mod.mapped_memory.ptr) + opt_header.AddressOfEntryPoint;
-                        if (trace.enable_tracing) trace.print("KERNEL32: Executing DllMain for {s} at {x}\n", .{ load_name, entry_point_addr });
-                        if (comptime platform.is_x86_64) {
-                            const compat_thunks_mod = @import("../../x86/compat_thunks.zig");
-                            _ = compat_thunks_mod.callCompat32(
-                                @truncate(entry_point_addr),
-                                @truncate(@intFromPtr(mod.mapped_memory.ptr)),
-                                1, // DLL_PROCESS_ATTACH
-                                0, // lpReserved
-                            );
-                        } else {
-                            const DllMain = @as(*const fn (usize, u32, usize) callconv(w32cc.WINAPI) i32, @ptrFromInt(entry_point_addr));
-                            const ret = DllMain(@intFromPtr(mod.mapped_memory.ptr), 1, 0);
-                            if (trace.enable_tracing) trace.print("KERNEL32: DllMain returned {d}\n", .{ret});
-                        }
-                    } else {
-                        const shared = @import("../shared.zig");
-                        if (x86_memory.guest_memory) |gmem| {
-                            const stack_owner = @as(?*const anyopaque, @ptrCast(x86_memory.guest_memory));
-                            if (dllmain_stack_owner != stack_owner) {
-                                dllmain_stack_va = gmem.guestAlloc(64);
-                                dllmain_stack_owner = stack_owner;
-                            }
-                            const stack_base = dllmain_stack_va;
-                            if (stack_base != 0) {
-                                const x86_cpu = @import("../../x86/cpu.zig");
-                                const x86_execute = @import("../../x86/execute.zig");
-                                var temp_cpu = x86_cpu.Cpu{};
-                                temp_cpu.memory = gmem.*;
-                                if (shared.child_cpu) |child| {
-                                    temp_cpu.fs_base = child.fs_base;
-                                }
-
-                                temp_cpu.memory.write8(stack_base, 0xF4); // HLT
-
-                                temp_cpu.esp = stack_base + 64;
-                                temp_cpu.push32(0); // lpReserved
-                                temp_cpu.push32(1); // DLL_PROCESS_ATTACH
-                                temp_cpu.push32(@truncate(mod.image_base)); // hModule
-                                temp_cpu.push32(stack_base); // Return to HLT
-
-                                temp_cpu.eip = @truncate(mod.image_base + opt_header.AddressOfEntryPoint);
-
-                                if (trace.enable_tracing) trace.print("KERNEL32: Executing DllMain for {s} at guest {x} (WASM emulator)\n", .{ load_name, temp_cpu.eip });
-
-                                x86_execute.run(&temp_cpu);
-
-                                if (trace.enable_tracing) trace.print("KERNEL32: DllMain (WASM) returned {d}\n", .{temp_cpu.eax});
-                            }
-                        }
-                    }
+                    if (trace.enable_tracing) trace.print("KERNEL32: Executing DllMain for {s} at {x}\n", .{ load_name, mod.image_base + opt_header.AddressOfEntryPoint });
+                    const DLL_PROCESS_ATTACH = 1;
+                    const ret = @import("../com.zig").callGuest(mod.image_base + opt_header.AddressOfEntryPoint, .{ mod.image_base, DLL_PROCESS_ATTACH, 0 });
+                    if (trace.enable_tracing) trace.print("KERNEL32: DllMain returned {d}\n", .{ret});
                 }
             }
 
@@ -483,11 +437,13 @@ pub fn GetModuleHandleA(lpModuleName_ptr: usize) callconv(w32cc.WINAPI) usize {
     const frame_addr = @frameAddress();
     if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleA esp={x}\n", .{frame_addr});
 
-    if (lpModuleName_ptr == 0) {
-        return state.main_module_handle;
-    }
-    const name = trace.c_span(lpModuleName_ptr);
+    return moduleHandle(if (lpModuleName_ptr == 0) null else trace.c_span(lpModuleName_ptr));
+}
 
+/// Handle of the loaded or built-in module `module_name`, 0 when there is
+/// none; null names the main module.
+fn moduleHandle(module_name: ?[]const u8) usize {
+    const name = module_name orelse return state.main_module_handle;
     if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleA('{s}')\n", .{name});
 
     if (state.global_env) |genv| {
@@ -496,7 +452,8 @@ pub fn GetModuleHandleA(lpModuleName_ptr: usize) callconv(w32cc.WINAPI) usize {
         const basename = name[kernel32_path.fileNameStart(u8, name)..];
 
         if (genv.registry.findModuleByName(name)) |found| {
-            const handle = @intFromPtr(found.mapped_memory.ptr);
+            // As LoadLibrary returns it: the image's guest address.
+            const handle = found.image_base;
             if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleA -> {x}\n", .{handle});
             return handle;
         }
@@ -525,14 +482,8 @@ pub fn GetModuleHandleA(lpModuleName_ptr: usize) callconv(w32cc.WINAPI) usize {
 
 /// Implementation status: Partially implemented
 pub fn GetModuleHandleW(lpModuleName_ptr: usize) callconv(w32cc.WINAPI) usize {
-    if (lpModuleName_ptr == 0) {
-        return state.main_module_handle;
-    }
-    // Convert wide string to narrow, then delegate to the A version
-    var narrow_buf: [256]u8 = undefined;
-    const name = ansi.narrowWide(trace.c_span_w(lpModuleName_ptr), &narrow_buf);
-    if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleW('{s}')\n", .{name});
-    return GetModuleHandleA(@intFromPtr(name.ptr));
+    var narrow_buf: [1024]u8 = undefined;
+    return moduleHandle(if (lpModuleName_ptr == 0) null else ansi.narrowWide(trace.c_span_w(lpModuleName_ptr), &narrow_buf));
 }
 
 /// Guest VAs of the command-line strings handed back to the x86 code, 0
@@ -583,39 +534,15 @@ fn ensureCommandLineA() usize {
         var pos = text_utils.truncateUtf8(exe, 4094).len;
         @memcpy(buf[0..pos], exe[0..pos]);
 
-        var i: usize = 1;
-        while (i < msvcrt.global_argc) : (i += 1) {
-            if (msvcrt.global_argv[i]) |arg_ptr| {
-                const arg = trace.host_c_span(@intFromPtr(arg_ptr));
-
-                if (pos < 4094) {
-                    buf[pos] = ' ';
-                    pos += 1;
-                }
-
-                var write_arg = arg;
-                var needs_quotes = std.mem.findAny(u8, arg, " \t") != null;
-
-                if (write_arg.len >= 2 and write_arg[0] == '"' and write_arg[write_arg.len - 1] == '"') {
-                    write_arg = write_arg[1 .. write_arg.len - 1];
-                    needs_quotes = true;
-                }
-
-                if (needs_quotes and pos < 4094) {
-                    buf[pos] = '"';
-                    pos += 1;
-                }
-
-                const copy_len = text_utils.truncateUtf8(write_arg, 4094 - pos).len;
-                @memcpy(buf[pos .. pos + copy_len], write_arg[0..copy_len]);
-                pos += copy_len;
-
-                if (needs_quotes and pos < 4094) {
-                    buf[pos] = '"';
-                    pos += 1;
-                }
-            }
+        var writer: std.Io.Writer = .fixed(buf[pos..4095]);
+        for (1..@max(1, @as(usize, @intCast(msvcrt.global_argc)))) |i| {
+            const arg = trace.host_c_span(@intFromPtr(msvcrt.global_argv[i] orelse continue));
+            // One given with its quotes already on keeps them.
+            const quoted = arg.len >= 2 and arg[0] == '"' and arg[arg.len - 1] == '"';
+            writer.writeByte(' ') catch break;
+            (if (quoted) writer.writeAll(arg) else appendQuotedArg(&writer, arg)) catch break;
         }
+        pos += text_utils.truncateUtf8(writer.buffered(), writer.end).len;
         buf[pos] = 0;
         cmdline_guest_addr = @import("../shared.zig").hostToGuest(@intFromPtr(raw));
     }
@@ -647,13 +574,15 @@ pub fn GetCurrentThreadId() callconv(w32cc.WINAPI) u32 {
 /// Implementation status: Partially implemented
 pub fn SetEnvironmentVariableA(lpName: usize, lpValue: usize) callconv(w32cc.WINAPI) i32 {
     if (lpName == 0) return 0;
-    const name = trace.c_span(lpName);
+    return setEnvironmentVariable(trace.c_span(lpName), if (lpValue == 0) null else trace.c_span(lpValue));
+}
+
+fn setEnvironmentVariable(name: []const u8, new_value: ?[]const u8) i32 {
     // The name may be cached from the inherited block; drop that copy before
     // the override below replaces it.
     @import("../shared.zig").invalidateEnvCache(name);
     // Win32 contract: lpValue == NULL deletes the variable.
-    if (lpValue != 0) {
-        const value = trace.c_span(lpValue);
+    if (new_value) |value| {
         if (trace.enable_tracing) trace.print("KERNEL32: SetEnvironmentVariableA('{s}', '{s}')\n", .{ name, log.redactEnvValue(name, value) });
         return if (msvcrt.setEnvVar(name, value)) 1 else 0;
     }
@@ -890,19 +819,16 @@ fn adoptReservedChild(cp: *ChildProc, child: if (platform.is_native) std.process
 /// the table fills and spawns start failing.
 pub fn reapExitedChildren() void {
     if (comptime !platform.is_native) return;
-    if (comptime @import("builtin").target.os.tag != .linux) return;
     child_procs_mutex.lock();
     defer child_procs_mutex.unlock();
     for (&child_procs) |*cp| {
         if (cp.reserved or cp.handle == 0 or cp.exitCode() != null) continue;
         const child = &(cp.child orelse continue);
         const id = child.id orelse continue;
-        var wait_status: i32 = 0;
-        const wrc = std.os.linux.waitpid(@intCast(id), &wait_status, std.os.linux.W.NOHANG);
-        const waited: isize = @bitCast(wrc);
-        if (waited != id) continue; // still running (0) or error (<0)
-        const status: u32 = @bitCast(wait_status);
-        cp.setExitCode(if (std.posix.W.IFEXITED(status)) @as(u32, std.posix.W.EXITSTATUS(status)) else 1);
+        switch (pollChildExit(id)) {
+            .exited => |code| cp.setExitCode(code),
+            .running, .unknown => continue,
+        }
         // The closed entry's child was reaped above even though no wait
         // will ever name it again; dropping its handle here makes the slot
         // evictable by the next `reserveChildSlot` scan (which requires a
@@ -985,28 +911,61 @@ pub fn releaseChild(cp: *ChildProc, pid: ?i32, code: u32) void {
     }
 }
 
-/// Launch arguments of a Win32 command line: split at spaces, a leading
-/// quote running to its closing one.
-const CommandLineArgs = struct {
-    text: []const u8,
-    pos: usize = 0,
+/// Splits the program name off a Win32 command line, as CreateProcess and the
+/// CRT's argv[0] do: a leading quote runs to its closing one, else a space or
+/// tab ends it, and no backslash escapes.
+fn splitProgram(cmd_line: []const u8) struct { program: []const u8, args: []const u8 } {
+    const quoted = std.mem.startsWith(u8, cmd_line, "\"");
+    const start = @intFromBool(quoted);
+    const end = std.mem.findAnyPos(u8, cmd_line, start, if (quoted) "\"" else " \t") orelse cmd_line.len;
+    return .{ .program = cmd_line[start..end], .args = cmd_line[@min(end + start, cmd_line.len)..] };
+}
 
-    fn next(self: *CommandLineArgs) ?[]const u8 {
-        if (self.pos >= self.text.len) return null;
-        const quoted = self.text[self.pos] == '"';
-        const start = self.pos + @intFromBool(quoted);
-        const end = std.mem.findScalarPos(u8, self.text, start, if (quoted) '"' else ' ') orelse self.text.len;
-        self.pos = end + @intFromBool(quoted);
-        while (self.pos < self.text.len and self.text[self.pos] == ' ') self.pos += 1;
-        return self.text[start..end];
+/// Appends `arg` so that the CRT splits it off as one argument again: quoted
+/// when it is empty or holds a blank or a quote, the quotes in it and the
+/// backslashes before each quote escaped.
+fn appendQuotedArg(writer: *std.Io.Writer, arg: []const u8) std.Io.Writer.Error!void {
+    if (arg.len != 0 and std.mem.findAny(u8, arg, " \t\"") == null) return writer.writeAll(arg);
+    try writer.writeByte('"');
+    var slashes: usize = 0;
+    for (arg) |c| {
+        if (c == '"') try writer.splatByteAll('\\', slashes + 1);
+        slashes = if (c == '\\') slashes + 1 else 0;
+        try writer.writeByte(c);
     }
-};
+    try writer.splatByteAll('\\', slashes);
+    try writer.writeByte('"');
+}
+
+/// Copies the guest's `lpEnvironment` block (NAME=VALUE strings ended by an
+/// empty one) into the environment of a child emulator, less the names
+/// `inheritEnvironment` also keeps back.
+fn putEnvironmentBlock(comptime Unit: type, child_env: *std.process.Environ.Map, block: [*]align(1) const Unit) void {
+    var pos: usize = 0;
+    while (block[pos] != 0) {
+        const start = pos;
+        while (block[pos] != 0) pos += 1;
+        const text = std.heap.page_allocator.alloc(u8, pos - start) catch |err| {
+            log.warn("CreateProcessA: environment block cut short: {t}", .{err});
+            return;
+        };
+        defer std.heap.page_allocator.free(text);
+        for (text, block[start..pos]) |*c, unit| c.* = if (Unit == u8) unit else ansi.codepointToByte(unit) orelse '?';
+        pos += 1;
+        // cmd's per-drive directories ("=C:=C:\\dir") have no host spelling.
+        const eq = std.mem.findScalar(u8, text, '=') orelse continue;
+        if (eq == 0) continue;
+        const name = text[0..eq];
+        if (std.ascii.startsWithIgnoreCase(name, "ZINE_") or @import("../shared.zig").isHostLoaderVar(name)) continue;
+        putChildSetting(child_env, name, text[eq + 1 ..]);
+    }
+}
 
 /// The documented fallback where no child can be spawned: TRUE with handles
 /// that name nothing.
-fn reportFakeChild(lpProcessInformation: usize) i32 {
-    if (lpProcessInformation != 0) {
-        @as(*align(1) w32.PROCESS_INFORMATION, @ptrFromInt(lpProcessInformation)).* = .{
+fn reportFakeChild(lpProcessInformation: ?*align(1) w32.PROCESS_INFORMATION) i32 {
+    if (lpProcessInformation) |info| {
+        info.* = .{
             .hProcess = 0x1234,
             .hThread = 0x5678,
             .dwProcessId = 1337,
@@ -1014,6 +973,11 @@ fn reportFakeChild(lpProcessInformation: usize) i32 {
         };
     }
     return 1;
+}
+
+fn outOfMemory() i32 {
+    kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
+    return 0;
 }
 
 fn putChildSetting(child_env: *std.process.Environ.Map, name: []const u8, value: []const u8) void {
@@ -1025,10 +989,10 @@ fn putChildNumber(child_env: *std.process.Environ.Map, name: []const u8, value: 
     putChildSetting(child_env, name, std.mem.print(&buf, "{d}", .{value}) catch unreachable);
 }
 
-/// Fills the environment of a spawned child emulator: the host block with the
-/// guest's overrides applied, minus every `ZINE_*` and loader variable, then
-/// the parent's own effective settings.
-fn buildChildEnvironment(child_env: *std.process.Environ.Map) void {
+/// Gives a child emulator the environment a NULL lpEnvironment stands for: the
+/// host block with the guest's overrides applied, minus every `ZINE_*` and
+/// loader variable.
+fn inheritEnvironment(child_env: *std.process.Environ.Map) void {
     var host_map = runtime.environ().createMap(std.heap.page_allocator) catch |err| blk: {
         log.warn("CreateProcessA: host environment unreadable ({}); child starts with a bare environment", .{err});
         break :blk null;
@@ -1101,6 +1065,10 @@ fn buildChildEnvironment(child_env: *std.process.Environ.Map) void {
             };
         }
     }
+}
+
+/// Adds the parent's own effective settings to a child emulator's environment.
+fn putChildSettings(child_env: *std.process.Environ.Map) void {
     putChildSetting(child_env, "ZINE_LOG_LEVEL", @tagName(log.getMinLevel()));
     // The parent's remaining effective settings propagate the same way
     // (see the MSVCRT spawner): live globals, never inherited strings a
@@ -1140,19 +1108,30 @@ pub fn CreateProcessA(
     lpEnvironment: usize,
     lpCurrentDirectory: usize,
     lpStartupInfo: usize,
-    lpProcessInformation: usize,
+    lpProcessInformation: ?*align(1) w32.PROCESS_INFORMATION,
 ) callconv(w32cc.WINAPI) i32 {
     _ = lpProcessAttributes;
     _ = lpThreadAttributes;
     _ = bInheritHandles;
-    _ = dwCreationFlags;
-    _ = lpEnvironment;
-    _ = lpCurrentDirectory;
     _ = lpStartupInfo;
+    return createProcess(
+        if (lpApplicationName != 0) trace.c_span(lpApplicationName) else "",
+        if (lpCommandLine != 0) trace.c_span(lpCommandLine) else "",
+        dwCreationFlags,
+        lpEnvironment,
+        if (lpCurrentDirectory != 0) trace.c_span(lpCurrentDirectory) else null,
+        lpProcessInformation,
+    );
+}
 
-    const app_name: []const u8 = if (lpApplicationName != 0) trace.c_span(lpApplicationName) else "";
-    const cmd_line: []const u8 = if (lpCommandLine != 0) trace.c_span(lpCommandLine) else "";
-
+fn createProcess(
+    app_name: []const u8,
+    cmd_line: []const u8,
+    dwCreationFlags: u32,
+    lpEnvironment: usize,
+    current_directory: ?[]const u8,
+    lpProcessInformation: ?*align(1) w32.PROCESS_INFORMATION,
+) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: CreateProcessA(app='{s}', cmd='{s}')\n", .{ app_name, cmd_line });
 
     if (comptime !platform.is_native) {
@@ -1161,9 +1140,8 @@ pub fn CreateProcessA(
     }
 
     // Determine the target PE path from either app_name or cmd_line
-    var cmd_args: CommandLineArgs = .{ .text = cmd_line };
-    const cmd_exe = cmd_args.next() orelse "";
-    const requested = if (app_name.len > 0) app_name else cmd_exe;
+    const cmd = splitProgram(cmd_line);
+    const requested = if (app_name.len > 0) app_name else cmd.program;
     const target_path = requested[0..@min(requested.len, 1023)];
 
     if (target_path.len == 0) {
@@ -1206,16 +1184,43 @@ pub fn CreateProcessA(
     }
     const self_exe = self_exe_buf[0..self_exe_len];
 
-    // Build argv: [zine, "--", <posix_path>]
-    // Also pass through any additional command-line args from cmd_line
-    var argv_buf: [15][]const u8 = undefined;
-    argv_buf[0..3].* = .{ self_exe, "--", posix_buf[0..posix_len] };
-    var argc: usize = 3;
-    while (argc < argv_buf.len) : (argc += 1) argv_buf[argc] = cmd_args.next() orelse break;
+    // The child starts in lpCurrentDirectory, so its PE path must not depend
+    // on where that is. A directory on C: names a place below the drive_c the
+    // child finds from where it starts; moving there would lose the drive.
+    var child_cwd: std.process.Child.Cwd = .inherit;
+    defer if (child_cwd == .dir) child_cwd.dir.close(rt_io);
+    var pe_path: []const u8 = posix_buf[0..posix_len];
+    var absolute_buf: [2048]u8 = undefined;
+    if (current_directory) |dir| {
+        var dir_buf: [1024]u8 = undefined;
+        const host_dir = dir_buf[0..path_utils.toHostPath(dir, &dir_buf)];
+        const opened = std.Io.Dir.cwd().openDir(rt_io, if (host_dir.len == 0) "." else host_dir, .{}) catch |err| {
+            log.warn("CreateProcessA('{s}'): current directory '{s}' unusable: {t}", .{ target_path, dir, err });
+            kernel32_error.SetLastError(267); // ERROR_DIRECTORY
+            return 0;
+        };
+        if (path_utils.isInsideDriveC(host_dir)) {
+            opened.close(rt_io);
+            log.warn("CreateProcessA('{s}'): current directory '{s}' not applied to the child", .{ target_path, dir });
+        } else {
+            child_cwd = .{ .dir = opened };
+            if (pe_path[0] != '/') {
+                const len = host_io.getCwd(absolute_buf[0..1024]);
+                pe_path = std.mem.print(&absolute_buf, "{s}/{s}", .{ absolute_buf[0..len], pe_path }) catch pe_path;
+            }
+        }
+    }
+
+    // Build argv: [zine, "--", <posix_path>] and the arguments of cmd_line
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    var argv: std.ArrayList([]const u8) = .empty;
+    argv.appendSlice(arena.allocator(), &.{ self_exe, "--", pe_path }) catch return outOfMemory();
+    @import("../msvcrt/process.zig").appendCrtArgs(arena.allocator(), &argv, cmd.args) catch return outOfMemory();
 
     if (trace.enable_tracing) {
         trace.print("KERNEL32: CreateProcessA -> exec:", .{});
-        for (argv_buf[0..argc]) |arg| {
+        for (argv.items) |arg| {
             trace.print(" '{s}'", .{arg});
         }
         trace.print("\n", .{});
@@ -1243,7 +1248,14 @@ pub fn CreateProcessA(
     // the parent's effective level, as on the MSVCRT spawn path.
     var child_env = std.process.Environ.Map.init(std.heap.page_allocator);
     defer child_env.deinit();
-    buildChildEnvironment(&child_env);
+    if (lpEnvironment == 0) {
+        inheritEnvironment(&child_env);
+    } else if (dwCreationFlags & 0x400 != 0) { // CREATE_UNICODE_ENVIRONMENT
+        putEnvironmentBlock(u16, &child_env, @ptrFromInt(lpEnvironment));
+    } else {
+        putEnvironmentBlock(u8, &child_env, @ptrFromInt(lpEnvironment));
+    }
+    putChildSettings(&child_env);
     // `pgid = 0`: the child leads its own process group (setpgid(0, 0) in
     // the fork child, before exec), so TerminateProcess/reapAllChildren-
     // OnExit can kill(-pid) the whole tree instead of orphaning whatever
@@ -1251,7 +1263,7 @@ pub fn CreateProcessA(
     // exec'd past setpgid, which cannot happen before the fork child
     // runs it; on non-Linux/WASM the option is ignored by the backend.
     const child_pgid: ?std.posix.pid_t = if (comptime platform.is_native and @import("builtin").target.os.tag == .linux) 0 else null;
-    const child = std.process.spawn(rt_io, .{ .argv = argv_buf[0..argc], .environ_map = &child_env, .pgid = child_pgid }) catch |err| {
+    const child = std.process.spawn(rt_io, .{ .argv = argv.items, .cwd = child_cwd, .environ_map = &child_env, .pgid = child_pgid }) catch |err| {
         releaseChildSlot(reserved_slot);
         log.warn("CreateProcessA('{s}'): spawn failed: {t}", .{ target_path, err });
         kernel32_error.SetLastError(switch (err) {
@@ -1267,11 +1279,11 @@ pub fn CreateProcessA(
     const proc_handle = adoptReservedChild(reserved_slot, child);
     child_procs_mutex.unlock();
 
-    if (lpProcessInformation != 0) {
+    if (lpProcessInformation) |info| {
         // Guest-visible ids are guest handles, not the host pid: the host
         // pid differs on every run, so a guest writing it to output could
         // not replay byte-for-byte. Same rule as GetCurrentProcessId.
-        @as(*align(1) w32.PROCESS_INFORMATION, @ptrFromInt(lpProcessInformation)).* = .{
+        info.* = .{
             .hProcess = @truncate(proc_handle),
             .hThread = @truncate(proc_handle + 0x10000), // fake thread handle
             .dwProcessId = @truncate(proc_handle & 0xFFFF),
@@ -1294,35 +1306,22 @@ pub fn CreateProcessW(
     lpEnvironment: usize,
     lpCurrentDirectory: usize,
     lpStartupInfo: usize,
-    lpProcessInformation: usize,
+    lpProcessInformation: ?*align(1) w32.PROCESS_INFORMATION,
 ) callconv(w32cc.WINAPI) i32 {
-    // Convert wide strings to narrow, then delegate to CreateProcessA
+    _ = lpProcessAttributes;
+    _ = lpThreadAttributes;
+    _ = bInheritHandles;
+    _ = lpStartupInfo;
     var narrow_app: [1024]u8 = undefined;
-    var narrow_app_addr: usize = 0;
-    if (lpApplicationName != 0) {
-        const app = ansi.narrowWide(trace.c_span_w(lpApplicationName), &narrow_app);
-        narrow_app_addr = @intFromPtr(app.ptr);
-        if (trace.enable_tracing) trace.print("KERNEL32: CreateProcessW(app='{s}')\n", .{app});
-    }
-
-    var narrow_cmd: [4096]u8 = undefined;
-    var narrow_cmd_addr: usize = 0;
-    if (lpCommandLine != 0) {
-        const cmd = ansi.narrowWide(trace.c_span_w(lpCommandLine), &narrow_cmd);
-        narrow_cmd_addr = @intFromPtr(cmd.ptr);
-        if (trace.enable_tracing) trace.print("KERNEL32: CreateProcessW(cmd='{s}')\n", .{cmd});
-    }
-
-    return CreateProcessA(
-        narrow_app_addr,
-        narrow_cmd_addr,
-        lpProcessAttributes,
-        lpThreadAttributes,
-        bInheritHandles,
+    // CreateProcess takes command lines up to 32767 characters.
+    var narrow_cmd: [32768]u8 = undefined;
+    var narrow_dir: [1024]u8 = undefined;
+    return createProcess(
+        if (lpApplicationName != 0) ansi.narrowWide(trace.c_span_w(lpApplicationName), &narrow_app) else "",
+        if (lpCommandLine != 0) ansi.narrowWide(trace.c_span_w(lpCommandLine), &narrow_cmd) else "",
         dwCreationFlags,
         lpEnvironment,
-        lpCurrentDirectory,
-        lpStartupInfo,
+        if (lpCurrentDirectory != 0) ansi.narrowWide(trace.c_span_w(lpCurrentDirectory), &narrow_dir) else null,
         lpProcessInformation,
     );
 }
@@ -1393,7 +1392,6 @@ pub fn GetEnvironmentStringsW() callconv(w32cc.WINAPI) ?*anyopaque {
     return ptr;
 }
 
-const ThreadStartFn = *const fn (usize) callconv(w32cc.WINAPI) u32;
 var next_thread_handle: usize = 0xA0010001;
 
 /// Thread id the main thread reports. It owns no registry slot, and Windows
@@ -1409,7 +1407,8 @@ fn guestThreadId(handle: usize) u32 {
 
 /// Registry slot the calling thread runs in, null for the main thread.
 fn callingThreadInfoLocked() ?*ThreadInfo {
-    if (comptime !platform.is_native) return null;
+    // Threads run synchronously on the creator's host thread there.
+    if (comptime !platform.is_native) return if (interpreted_thread) |t| t.info else null;
     const host_id = runtime.currentThreadId();
     for (&thread_registry) |*ti| {
         if (ti.handle != 0 and ti.isRunning() and ti.hostThreadId() == host_id) return ti;
@@ -1462,6 +1461,8 @@ const ThreadInfo = struct {
     /// it leaked one page-allocator block per finished thread; slots are
     /// bounded (MAX_GUEST_THREADS) so reuse bounds total TEB memory too.
     teb_mem: ?[]u8 = null,
+    /// x86: host ESP that ExitThread returns to (see `callGuestThread`).
+    host_esp: usize = 0,
 
     pub fn isRunning(self: *const ThreadInfo) bool {
         return self.running.load(.acquire);
@@ -1658,6 +1659,15 @@ pub fn releaseThreadInfoRef(ti: *ThreadInfo) void {
     if (ti.users == 0 and ti.handle_closed and !ti.isRunning()) releaseThreadInfo(ti);
 }
 
+/// Threads that have not ended, the main thread included. As on Windows, the
+/// process outlives an ExitThread from the main thread and ends with its last
+/// thread, whose exit code it takes.
+var live_threads: std.atomic.Value(u32) = .init(1);
+
+fn endLiveThread(exit_code: u32) void {
+    if (live_threads.fetchSub(1, .acq_rel) == 1) ExitProcess(exit_code);
+}
+
 const ThreadWrapperCtx = struct {
     start_address: usize,
     parameter: usize,
@@ -1665,8 +1675,6 @@ const ThreadWrapperCtx = struct {
 };
 
 fn threadWrapper(ctx: ThreadWrapperCtx) void {
-    const start_address = ctx.start_address;
-    const parameter = ctx.parameter;
     const thread_info = ctx.thread_info;
 
     // Publish this host thread's id before any guest code runs, so an
@@ -1674,158 +1682,188 @@ fn threadWrapper(ctx: ThreadWrapperCtx) void {
     // running thread's.
     thread_info.setHostThreadId(runtime.currentThreadId());
 
-    // Allocate a per-thread TEB so each thread has its own SEH chain and TLS.
-    // Copy the main thread's TEB as a template. The allocation belongs to the
-    // registry slot (thread_info.teb_mem) and is reused across CreateThread
-    // cycles on that slot, so repeated thread create/exit stays bounded.
-    const teb_mod = @import("../../teb_layout.zig");
-    const teb_setup = @import("../teb.zig");
-    const builtin_mod = @import("builtin");
-
-    // This OS thread's own TLS location, captured before setupFS points FS
-    // at the guest TEB. Restored in the defer below: past this function the
-    // spawned thread still runs its own exit path (std.Thread/pthread
-    // teardown reads per-thread libc state via %fs), and with the slot-owned
-    // TEB now reusable by the next CreateThread, leaving FS aimed at it would
-    // let a dying thread corrupt its successor's TLS. It also stops every
-    // finished thread from reading TLS out of leaked TEB memory forever.
-    var saved_fs_base: usize = 0;
-    var saved_fs_sel: u16 = 0;
-    defer {
-        if (comptime builtin_mod.os.tag == .linux and platform.is_native) {
-            if (comptime builtin_mod.target.cpu.arch == .x86_64) {
-                if (saved_fs_base != 0) {
-                    asm volatile ("syscall"
-                        :
-                        : [num] "{rax}" (@as(usize, @backingInt(std.os.linux.SYS.arch_prctl))), // __NR_arch_prctl
-                          [arg1] "{rdi}" (@as(usize, 0x1002)), // ARCH_SET_FS
-                          [arg2] "{rsi}" (saved_fs_base),
-                        : .{ .rax = true, .rcx = true, .r11 = true, .memory = true });
-                }
-            } else if (comptime builtin_mod.target.cpu.arch == .x86) {
-                if (saved_fs_sel != 0) {
-                    asm volatile ("mov %[sel], %%fs"
-                        :
-                        : [sel] "r" (saved_fs_sel),
-                    );
-                }
-            }
-        }
-        // Clear running only after FS is back on host TLS: claimThreadInfo
-        // recycles any slot whose thread is !running, and the recycled TEB
-        // must not be repopulated while this thread can still reach it.
-        // The TLS entry is keyed by host thread id, which the next thread
-        // spawned on this slot can be given; releasing it here keeps that
-        // thread from starting with this one's values.
-        // Released through the handoff leaf (callbacks published by
-        // kernel32.zig at registration) instead of importing those sibling
-        // stub modules here: registry -> sync/error and error/sync sizing
-        // back into this module closed a cycle. No-ops until registered.
-        const handoff = @import("../../platform/interpreter_handoff.zig");
-        if (handoff.release_tls_entry) |release_tls| release_tls();
-        if (handoff.release_last_error) |release_err| release_err();
-        if (handoff.release_errno) |release_errno| release_errno();
-        thread_info.setRunning(false);
+    if (ctx.start_address != 0) {
+        const exit_code = if (comptime platform.uses_guest_memory)
+            interpretGuestThread(thread_info, ctx.start_address, ctx.parameter)
+        else
+            runGuestThreadOnTeb(thread_info, ctx.start_address, ctx.parameter);
+        thread_info.setExitCode(exit_code);
     }
 
-    if (teb_mod.tebBaseAddr() != 0) {
-        const teb_size = @sizeOf(teb_mod.TEB);
-        const thread_teb_mem = blk: {
-            if (thread_info.teb_mem) |m| break :blk m;
-            const m = teb_setup.allocNativeTeb() catch |err| {
-                log.err("CreateThread: TEB allocation failed ({d} bytes): {}, sharing main TEB", .{ teb_size, err });
-                // Fallback: share main thread's TEB
-                teb_setup.setupFS(@ptrFromInt(teb_mod.tebBaseAddr())) catch |fs_err| {
-                    log.err("CreateThread: setupFS(main TEB) failed: {}", .{fs_err});
-                };
-                if (start_address != 0) {
-                    const func = @as(ThreadStartFn, @ptrFromInt(start_address));
-                    thread_info.setExitCode(func(parameter));
-                }
-                return;
-            };
-            thread_info.teb_mem = m;
-            break :blk m;
-        };
+    // The TLS entry is keyed by host thread id, which the next thread
+    // spawned on this slot can be given; releasing it here keeps that
+    // thread from starting with this one's values.
+    // Released through the handoff leaf (callbacks published by
+    // kernel32.zig at registration) instead of importing those sibling
+    // stub modules here: registry -> sync/error and error/sync sizing
+    // back into this module closed a cycle. No-ops until registered.
+    const handoff = @import("../../platform/interpreter_handoff.zig");
+    if (handoff.release_tls_entry) |release_tls| release_tls();
+    if (handoff.release_last_error) |release_err| release_err();
+    if (handoff.release_errno) |release_errno| release_errno();
+    // Clear running only after FS is back on host TLS: claimThreadInfo
+    // recycles any slot whose thread is !running, and the recycled TEB
+    // must not be repopulated while this thread can still reach it.
+    const exit_code = thread_info.exitCode();
+    thread_info.setRunning(false);
+    endLiveThread(exit_code);
+}
 
-        // Capture the pre-swap TLS base/selector for the defer above.
-        if (comptime builtin_mod.os.tag == .linux and platform.is_native) {
-            if (comptime builtin_mod.target.cpu.arch == .x86_64) {
-                // ARCH_GET_FS writes through arg2; rax return (0 or -errno) unused.
-                _ = asm volatile ("syscall"
-                    : [ret] "={rax}" (-> usize),
-                    : [num] "{rax}" (@as(usize, @backingInt(std.os.linux.SYS.arch_prctl))), // __NR_arch_prctl
-                      [arg1] "{rdi}" (@as(usize, 0x1003)), // ARCH_GET_FS
-                      [arg2] "{rsi}" (@intFromPtr(&saved_fs_base)),
-                    : .{ .rax = true, .rcx = true, .r11 = true, .memory = true });
-            } else if (comptime builtin_mod.target.cpu.arch == .x86) {
-                asm volatile ("mov %%fs, %[out]"
-                    : [out] "=r" (saved_fs_sel),
-                );
-            }
-        }
-
-        // Copy main thread's TEB
-        const main_teb = @as([*]const u8, @ptrFromInt(teb_mod.tebBaseAddr()));
-        @memcpy(thread_teb_mem[0..teb_size], main_teb[0..teb_size]);
-        // Initialize per-thread fields
-        const thread_teb = @as(*teb_mod.TEB, @ptrCast(@alignCast(thread_teb_mem.ptr)));
-        thread_teb.NtTib.ExceptionList = 0xFFFFFFFF; // Empty SEH chain
-        thread_teb.NtTib.Self = @truncate(@intFromPtr(thread_teb_mem.ptr) + 0x18); // Self pointer
-        // Set up FS to point to this thread's TEB. Without it the guest
-        // thread runs with the host FS base: every FS-relative access
-        // (TEB fields, SEH chain) reads host TLS, so fail loudly instead
-        // of letting the thread fault later with no trace to this cause.
-        teb_setup.setupFS(@ptrCast(@alignCast(thread_teb_mem.ptr))) catch |err| {
-            log.err("CreateThread: setupFS(thread TEB at 0x{X}) failed: {}", .{ @intFromPtr(thread_teb_mem.ptr), err });
-        };
-    }
-
-    if (start_address == 0) {
-        return;
-    }
-
-    // On native x86, guest code runs natively — call directly as before.
-    // On x86_64, guest code runs in compat mode via signal-based dispatcher.
-    // On WASM, guest code runs through the x86 interpreter.
-    if (comptime !platform.is_native) {
-        // WASM: use x86 interpreter for guest code
-        const x86_cpu = @import("../../x86/cpu.zig");
-        const x86_execute = @import("../../x86/execute.zig");
-        const shared = @import("../shared.zig");
-
-        var cpu = x86_cpu.Cpu{};
-        // Share the same guest memory
-        if (x86_memory.guest_memory) |gm| {
-            cpu.memory = gm.*;
-        }
-        cpu.eip = @intCast(start_address);
-        // Allocate 8MB guest stack (standard Linux thread stack size, Windows default is 1MB but compilers are hungry)
-        const stack_size: u32 = 8 * 1024 * 1024;
-        const stack_ptr = shared.raw_alloc(stack_size);
-        if (stack_ptr) |sp| {
-            cpu.esp = @intCast(@intFromPtr(sp) + stack_size - 16);
-        }
-        defer if (stack_ptr) |sp| shared.raw_free(sp);
-        // Win32 LPTHREAD_START_ROUTINE: push parameter, push return address (0 = halt)
-        cpu.push32(@intCast(parameter));
-        cpu.push32(0); // Return to address 0 causes halt
-
-        if (teb_mod.tebBaseAddr() != 0) {
-            cpu.fs_base = @intCast(teb_mod.tebBaseAddr());
-        }
-
-        x86_execute.run(&cpu);
-        thread_info.setExitCode(cpu.eax);
-    } else if (comptime platform.is_x86_64) {
-        // x86_64: use compat mode (signal-based CS=0x23 execution)
-        const compat_thunks = @import("../../x86/compat_thunks.zig");
-        thread_info.setExitCode(compat_thunks.callCompat32(@intCast(start_address), @intCast(parameter), 0, 0));
+/// Runs a guest thread natively with FS on a TEB of its own, so each thread
+/// has its own SEH chain and TLS, and puts FS back on the host's afterwards:
+/// the spawned thread still runs its own exit path (std.Thread/pthread
+/// teardown reads per-thread libc state via %fs), and the slot-owned TEB is
+/// reused by the next CreateThread.
+fn runGuestThreadOnTeb(thread_info: *ThreadInfo, start_address: usize, parameter: usize) u32 {
+    const linux = std.os.linux;
+    var host_fs_base: usize = 0;
+    var host_fs_sel: u16 = 0;
+    if (comptime platform.is_x86_64) {
+        _ = linux.syscall2(linux.SYS.arch_prctl, linux.ARCH.GET_FS, @intFromPtr(&host_fs_base));
     } else {
-        // Native x86: call directly — guest code runs natively on host CPU
-        const func = @as(ThreadStartFn, @ptrFromInt(start_address));
-        thread_info.setExitCode(func(parameter));
+        asm volatile ("mov %%fs, %[out]"
+            : [out] "=r" (host_fs_sel),
+        );
     }
+    defer if (comptime platform.is_x86_64) {
+        _ = linux.syscall2(linux.SYS.arch_prctl, linux.ARCH.SET_FS, host_fs_base);
+    } else {
+        asm volatile ("mov %[sel], %%fs"
+            :
+            : [sel] "r" (host_fs_sel),
+        );
+    };
+
+    if (thread_info.teb_mem != null) setupThreadTeb(thread_info, @frameAddress());
+
+    if (comptime platform.is_x86_64) {
+        // 32-bit code: signal-based compat mode (CS=0x23).
+        const compat_thunks = @import("../../x86/compat_thunks.zig");
+        defer compat_thunks.releaseStaleSlots();
+        return compat_thunks.callCompat32(@intCast(start_address), @intCast(parameter), 0, 0);
+    }
+    return callGuestThread(&thread_info.host_esp, start_address, parameter);
+}
+
+/// Points FS at this thread's TEB: a copy of the main thread's in the block
+/// the registry slot owns (see `CreateThread`).
+fn setupThreadTeb(thread_info: *ThreadInfo, stack_top: usize) void {
+    const teb_mod = @import("../../teb_layout.zig");
+    const teb: *teb_mod.TEB = @ptrCast(@alignCast(thread_info.teb_mem.?.ptr));
+    teb.* = @as(*const teb_mod.TEB, @ptrFromInt(teb_mod.tebBaseAddr())).*;
+    teb.NtTib.ExceptionList = 0xFFFFFFFF; // Empty SEH chain
+    teb.NtTib.Self = @truncate(@intFromPtr(teb));
+    teb.ClientId.UniqueThread = guestThreadId(thread_info.handle);
+    if (comptime platform.is_x86_64) {
+        // Compat call stacks can lie at the very end of the MAP_32BIT range.
+        teb.NtTib.StackBase = 0x8000_0000;
+    } else {
+        teb.NtTib.StackBase = stack_top;
+        teb.NtTib.StackLimit = stack_top - std.Thread.SpawnConfig.default_stack_size / 2;
+    }
+    @import("../teb.zig").setupFS(teb) catch |err| {
+        log.err("CreateThread: setupFS(thread TEB at 0x{X}) failed: {}", .{ @intFromPtr(teb), err });
+    };
+    kernel32_error.startThreadExceptions(@intFromPtr(teb));
+}
+
+/// Calls a guest thread procedure on native x86, storing the host ESP in
+/// `host_esp` so that `leaveGuestThread` can end the call from any depth.
+noinline fn callGuestThread(host_esp: *usize, start_address: usize, parameter: usize) u32 {
+    if (comptime !platform.is_x86) unreachable;
+    return asm volatile (
+        \\ pushl %%ebp
+        \\ pushl %%ebx
+        \\ pushl %%esi
+        \\ pushl %%edi
+        \\ movl %%esp, (%%ecx)
+        \\ movl %%esp, %%ebp
+        \\ pushl %%edx
+        \\ call *%%eax
+        // A callee keeps EBP, so this holds for a cdecl procedure too.
+        \\ movl %%ebp, %%esp
+        \\ popl %%edi
+        \\ popl %%esi
+        \\ popl %%ebx
+        \\ popl %%ebp
+        : [ret] "={eax}" (-> u32),
+        : [func] "{eax}" (start_address),
+          [param] "{edx}" (parameter),
+          [slot] "{ecx}" (host_esp),
+        : .{ .ecx = true, .edx = true, .memory = true, .cc = true });
+}
+
+/// Returns `exit_code` from the `callGuestThread` that stored `host_esp`:
+/// the call above left its return address two slots below that.
+fn leaveGuestThread(host_esp: usize, exit_code: u32) noreturn {
+    asm volatile (
+        \\ movl %%ecx, %%ebp
+        \\ leal -8(%%ecx), %%esp
+        \\ ret
+        :
+        : [esp] "{ecx}" (host_esp),
+          [ret] "{eax}" (exit_code),
+    );
+    unreachable;
+}
+
+/// The guest thread the interpreter is running on this host thread.
+/// ExitThread halts its CPU even when called from a nested callback's.
+const InterpretedThread = struct {
+    cpu: @import("../../x86/cpu.zig").Cpu = .{},
+    info: *ThreadInfo,
+    exited: bool = false,
+};
+threadlocal var interpreted_thread: ?*InterpretedThread = null;
+
+fn interpretGuestThread(thread_info: *ThreadInfo, start_address: usize, parameter: usize) u32 {
+    const teb_mod = @import("../../teb_layout.zig");
+    const shared = @import("../shared.zig");
+
+    // 8MB guest stack (standard Linux thread stack size, Windows default is
+    // 1MB but compilers are hungry).
+    const stack_size: u32 = 8 * 1024 * 1024;
+    const stack = shared.raw_alloc(stack_size) orelse {
+        log.err("CreateThread: no memory for a {d}-byte guest stack", .{stack_size});
+        return 0;
+    };
+    defer shared.raw_free(stack);
+
+    var thread: InterpretedThread = .{ .info = thread_info };
+    const cpu = &thread.cpu;
+    // Copied after the allocation: the copy carries the heap cursor.
+    if (x86_memory.guest_memory) |gm| cpu.memory = gm.*;
+    cpu.eip = @intCast(start_address);
+    const stack_limit: u32 = @intCast(x86_memory.hostToGuest(@intFromPtr(stack)));
+    cpu.esp = stack_limit + stack_size - 16;
+    // The procedure returns to a HLT above its parameter.
+    cpu.push32(0xF4);
+    const halt = cpu.esp;
+    cpu.push32(@intCast(parameter));
+    cpu.push32(halt);
+
+    // The thread borrows the main TEB, and gives it back as its creator had it.
+    const teb_addr = teb_mod.tebBaseAddr();
+    const teb: ?*align(1) teb_mod.TEB = if (teb_addr != 0) @ptrFromInt(trace.addr(teb_addr)) else null;
+    var saved: teb_mod.TEB = undefined;
+    if (teb) |t| {
+        saved = t.*;
+        cpu.fs_base = @intCast(teb_addr);
+        t.NtTib.ExceptionList = 0xFFFFFFFF; // Empty SEH chain
+        t.NtTib.StackBase = stack_limit + stack_size;
+        t.NtTib.StackLimit = stack_limit;
+        t.ClientId.UniqueThread = guestThreadId(thread_info.handle);
+    }
+    defer if (teb) |t| {
+        t.NtTib = saved.NtTib;
+        t.ClientId = saved.ClientId;
+    };
+
+    const creator = interpreted_thread;
+    interpreted_thread = &thread;
+    defer interpreted_thread = creator;
+    @import("../../x86/execute.zig").run(cpu);
+    return if (thread.exited) thread_info.exitCode() else cpu.eax;
 }
 
 /// CreateThread: Creates a thread to execute within the virtual address space of the calling process.
@@ -1841,25 +1879,31 @@ pub fn CreateThread(lpThreadAttributes: usize, dwStackSize: usize, lpStartAddres
     // handle comes from the claimed slot (see claimThreadInfo).
     const ti = claimThreadInfo() orelse {
         if (trace.enable_tracing) trace.print("KERNEL32: CreateThread failed — thread registry full\n", .{});
+        kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
         return 0;
     };
     const handle = ti.handle;
 
-    if (lpThreadId != 0) {
-        @as(*u32, @ptrFromInt(lpThreadId)).* = guestThreadId(handle);
+    // The thread cannot run without a TEB: FS-relative guest accesses would
+    // reach host TLS, or the SEH chain of the main thread.
+    const needs_teb = !platform.uses_guest_memory and @import("../../teb_layout.zig").tebBaseAddr() != 0;
+    if (needs_teb and ti.teb_mem == null) {
+        ti.teb_mem = @import("../teb.zig").allocNativeTeb() catch |err| return failThreadStart(ti, "allocating its TEB", err);
     }
 
+    if (lpThreadId != 0) {
+        @as(*align(1) u32, @ptrFromInt(trace.addr(lpThreadId))).* = guestThreadId(handle);
+    }
+
+    _ = live_threads.fetchAdd(1, .monotonic);
     if (comptime platform.is_native) {
         const thread = std.Thread.spawn(.{}, threadWrapper, .{ThreadWrapperCtx{
             .start_address = lpStartAddress,
             .parameter = lpParameter,
             .thread_info = ti,
-        }}) catch {
-            if (trace.enable_tracing) trace.print("KERNEL32: CreateThread spawn failed\n", .{});
-            thread_registry_mutex.lock();
-            defer thread_registry_mutex.unlock();
-            if (ti.handle == handle) releaseThreadInfo(ti);
-            return 0;
+        }}) catch |err| {
+            _ = live_threads.fetchSub(1, .monotonic);
+            return failThreadStart(ti, "starting it", err);
         };
         setThreadHandle(ti, thread);
     } else {
@@ -1874,20 +1918,49 @@ pub fn CreateThread(lpThreadAttributes: usize, dwStackSize: usize, lpStartAddres
     return handle;
 }
 
+/// Takes back the slot of a thread that never ran, and fails its creation.
+fn failThreadStart(ti: *ThreadInfo, step: []const u8, err: anyerror) usize {
+    log.err("CreateThread: {s} failed: {t}", .{ step, err });
+    kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
+    thread_registry_mutex.lock();
+    defer thread_registry_mutex.unlock();
+    releaseThreadInfo(ti);
+    return 0;
+}
+
 /// ExitThread: Ends the calling thread.
-/// Implementation status: Partially implemented
+/// Implementation status: Fully implemented (interpreted: a callback nested
+/// inside another callback of the thread still finishes the outer one)
 pub fn ExitThread(dwExitCode: u32) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("KERNEL32: ExitThread({d})\n", .{dwExitCode});
-    // Store the exit code on this thread's own slot. Matching on the host
-    // thread id, not on "some running thread", is what keeps one guest thread
-    // from overwriting another's exit code.
-    {
+    if (comptime platform.uses_guest_memory) {
+        if (interpreted_thread) |t| {
+            t.info.setExitCode(dwExitCode);
+            t.exited = true;
+            t.cpu.halted = true;
+            return;
+        }
+    } else {
+        // Matching on the host thread id, not on "some running thread", is
+        // what keeps one guest thread from ending another.
         thread_registry_mutex.lock();
-        defer thread_registry_mutex.unlock();
-        if (callingThreadInfoLocked()) |ti| ti.setExitCode(dwExitCode);
+        const calling = callingThreadInfoLocked();
+        thread_registry_mutex.unlock();
+        if (calling) |ti| {
+            if (comptime platform.is_x86_64) @import("../../x86/compat_thunks.zig").leaveThread(dwExitCode);
+            leaveGuestThread(ti.host_esp, dwExitCode);
+        }
     }
-    // On native x86 this returns to threadWrapper, which then sets
-    // running=false. On WASM the interpreter continues until halt.
+    if (comptime !platform.is_native) return ExitProcess(dwExitCode);
+    endLiveThread(dwExitCode);
+    while (true) platform.sleep(std.time.ns_per_hour);
+}
+
+/// ExitThread as the interpreter dispatches it: the CPU that made the call
+/// stops too, when that is a callback's and not the thread's own.
+pub fn exitThreadHandler(cpu: *@import("../../x86/cpu.zig").Cpu) void {
+    ExitThread(cpu.memory.read32(cpu.esp +% 4));
+    cpu.halted = true;
 }
 
 /// Implementation status: Partially implemented
@@ -1955,8 +2028,7 @@ pub fn LoadLibraryW(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
     // Convert wide to narrow
     var narrow_buf: [1024]u8 = undefined;
     const name = ansi.narrowWide(wstr, &narrow_buf);
-    // Delegate to LoadLibraryA
-    return LoadLibraryA(@intFromPtr(name.ptr));
+    return loadLibrary(name);
 }
 
 /// Implementation status: Stub
@@ -1976,16 +2048,19 @@ pub fn stub_SetHandleInformation(hObject: usize, dwMask: u32, dwFlags: u32) call
     return 1;
 }
 
+fn missingParameter() i32 {
+    kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
+    return 0;
+}
+
 /// Implementation status: Partially implemented
-pub fn CreatePipe(hReadPipe: usize, hWritePipe: usize, lpPipeAttributes: usize, nSize: u32) callconv(w32cc.WINAPI) i32 {
+pub fn CreatePipe(hReadPipe: ?*align(1) u32, hWritePipe: ?*align(1) u32, lpPipeAttributes: usize, nSize: u32) callconv(w32cc.WINAPI) i32 {
     _ = lpPipeAttributes;
     _ = nSize;
     if (trace.enable_tracing) trace.print("KERNEL32: CreatePipe()\n", .{});
 
-    if (hReadPipe == 0 or hWritePipe == 0) {
-        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
-        return 0;
-    }
+    const read = hReadPipe orelse return missingParameter();
+    const write = hWritePipe orelse return missingParameter();
 
     if (comptime !platform.is_native) {
         // WASM: can't create pipes
@@ -2001,8 +2076,8 @@ pub fn CreatePipe(hReadPipe: usize, hWritePipe: usize, lpPipeAttributes: usize, 
         kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
         return 0;
     };
-    @as(*u32, @ptrFromInt(hReadPipe)).* = @bitCast(fds[0]);
-    @as(*u32, @ptrFromInt(hWritePipe)).* = @bitCast(fds[1]);
+    read.* = @bitCast(fds[0]);
+    write.* = @bitCast(fds[1]);
     if (trace.enable_tracing) trace.print("KERNEL32: CreatePipe -> read={d}, write={d}\n", .{ fds[0], fds[1] });
     return 1; // TRUE
 }
@@ -2031,23 +2106,11 @@ pub fn LoadLibraryExW(lpLibFileName: usize, hFile: usize, dwFlags: u32) callconv
 }
 
 /// Implementation status: Partially implemented
-pub fn GetModuleHandleExW(dwFlags: u32, lpModuleName: usize, phModule: usize) callconv(w32cc.WINAPI) i32 {
+pub fn GetModuleHandleExW(dwFlags: u32, lpModuleName: usize, phModule: ?*align(1) u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleExW(flags=0x{X})\n", .{dwFlags});
 
-    var handle: usize = 0;
-
-    if (lpModuleName == 0) {
-        // NULL module name = main exe
-        handle = state.main_module_handle;
-    } else {
-        // Convert wide to narrow and use existing GetModuleHandleA
-        var narrow_buf: [1024]u8 = undefined;
-        handle = GetModuleHandleA(@intFromPtr(ansi.narrowWide(trace.c_span_w(lpModuleName), &narrow_buf).ptr));
-    }
-
-    if (phModule != 0) {
-        @as(*u32, @ptrFromInt(phModule)).* = @truncate(handle);
-    }
+    const handle = GetModuleHandleW(lpModuleName);
+    if (phModule) |out| out.* = @truncate(handle);
     return if (handle != 0) 1 else 0;
 }
 
@@ -2117,16 +2180,16 @@ pub fn stub_TerminateProcess(hProcess: usize, uExitCode: u32) callconv(w32cc.WIN
 }
 
 /// Implementation status: Partially implemented
-pub fn GetExitCodeProcess(hProcess: usize, lpExitCode: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpExitCode == 0) return 1;
+pub fn GetExitCodeProcess(hProcess: usize, lpExitCode: ?*align(1) u32) callconv(w32cc.WINAPI) i32 {
+    const out = lpExitCode orelse return 1;
 
     if (getChildProc(hProcess)) |cp| {
         defer releaseChildProc(cp);
-        @as(*u32, @ptrFromInt(lpExitCode)).* = cp.exitCode() orelse 259; // STILL_ACTIVE
+        out.* = cp.exitCode() orelse 259; // STILL_ACTIVE
         return 1;
     }
 
-    @as(*u32, @ptrFromInt(lpExitCode)).* = 0;
+    out.* = 0;
     return 1; // TRUE
 }
 
@@ -2140,7 +2203,7 @@ pub fn GetExitCodeThread(hThread: usize, lpExitCode: usize) callconv(w32cc.WINAP
     if (getThreadInfo(hThread)) |ti| {
         defer releaseThreadInfoRef(ti);
         const code: u32 = if (ti.isRunning()) 259 else ti.exitCode(); // STILL_ACTIVE
-        @as(*u32, @ptrFromInt(trace.addr(lpExitCode))).* = code;
+        @as(*align(1) u32, @ptrFromInt(trace.addr(lpExitCode))).* = code;
         return 1;
     }
     kernel32_error.SetLastError(6); // ERROR_INVALID_HANDLE
@@ -2171,7 +2234,7 @@ fn copyExeDirPath(buf: [*]u8, size: u32, file_name: []const u8) ?u32 {
 pub fn GetModuleFileNameA_Full(hModule: usize, lpFilename: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetModuleFileNameA(hModule={x})\n", .{hModule});
     if (lpFilename == 0 or nSize == 0) return 0;
-    const buf = @as([*]u8, @ptrFromInt(lpFilename));
+    const buf = @as([*]u8, @ptrFromInt(trace.addr(lpFilename)));
 
     // For the main module (hModule == 0 or matches main_module_handle), return real exe path
     if (hModule == 0 or hModule == state.main_module_handle) {
@@ -2305,10 +2368,9 @@ pub fn SetEnvironmentVariableW(lpName: usize, lpValue: usize) callconv(w32cc.WIN
     if (name_w.len == 0) return 0;
     var name_buf: [512]u8 = undefined;
     const name = ansi.narrowWide(name_w, &name_buf);
-    if (lpValue == 0) return SetEnvironmentVariableA(@intFromPtr(name.ptr), 0);
-    var value_buf: [1024]u8 = undefined;
-    const value = ansi.narrowWide(trace.c_span_w(lpValue), &value_buf);
-    return SetEnvironmentVariableA(@intFromPtr(name.ptr), @intFromPtr(value.ptr));
+    // Values run up to 32767 characters.
+    var value_buf: [32768]u8 = undefined;
+    return setEnvironmentVariable(name, if (lpValue == 0) null else ansi.narrowWide(trace.c_span_w(lpValue), &value_buf));
 }
 
 /// Expands every `%NAME%` in `src` through the guest environment (guest
@@ -2467,6 +2529,60 @@ test "ExpandEnvironmentStringsW widens the A expansion" {
     _ = SetEnvironmentVariableA(@intFromPtr(name), 0);
 }
 
+test "ExpandEnvironmentStringsW returns text past 2048 units whole" {
+    const src_w: [2000:0]u16 = @splat('x');
+    const long: [100:0]u8 = @splat('v');
+    _ = SetEnvironmentVariableA(@intFromPtr("LONG_EXPAND_VAR"), @intFromPtr(&long));
+    defer _ = SetEnvironmentVariableA(@intFromPtr("LONG_EXPAND_VAR"), 0);
+    var text = src_w;
+    for (text[0..17], "%LONG_EXPAND_VAR%") |*unit, c| unit.* = c;
+    var out: [2100]u16 = undefined;
+    // 1983 literal units, the 100-unit value, and the NUL.
+    try std.testing.expectEqual(@as(u32, 2084), ExpandEnvironmentStringsW(@intFromPtr(&text), @intFromPtr(&out), out.len));
+    try std.testing.expectEqual(@as(u16, 'x'), out[2082]);
+    try std.testing.expectEqual(@as(u16, 0), out[2083]);
+}
+
+test "command lines split the way they were quoted" {
+    const cases = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ "a.exe x y", "a.exe", " x y" },
+        .{ "a.exe\tx", "a.exe", "\tx" },
+        .{ "\"C:\\my dir\\\" x", "C:\\my dir\\", " x" },
+        .{ "\"open", "open", "" },
+        .{ "", "", "" },
+    };
+    for (cases) |case| {
+        const split = splitProgram(case[0]);
+        try std.testing.expectEqualStrings(case[1], split.program);
+        try std.testing.expectEqualStrings(case[2], split.args);
+    }
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const args = [_][]const u8{ "plain", "", "a b", "say \"hi\"", "C:\\dir\\", "C:\\my dir\\", "a\\\"b", "1", "2", "3", "4", "5", "6", "7", "8" };
+    var buf: [256]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    for (args) |arg| {
+        try writer.writeByte(' ');
+        try appendQuotedArg(&writer, arg);
+    }
+    var list: std.ArrayList([]const u8) = .empty;
+    try @import("../msvcrt/process.zig").appendCrtArgs(arena.allocator(), &list, writer.buffered());
+    try std.testing.expectEqual(args.len, list.items.len);
+    for (args, list.items) |want, got| try std.testing.expectEqualStrings(want, got);
+}
+
+test "an lpEnvironment block reaches the child without emulator settings" {
+    var child_env = std.process.Environ.Map.init(std.testing.allocator);
+    defer child_env.deinit();
+    putEnvironmentBlock(u8, &child_env, "FOO=bar\x00zine_trace=1\x00LD_PRELOAD=x\x00=C:=C:\\d\x00EMPTY=\x00");
+    try std.testing.expectEqual(2, child_env.count());
+    try std.testing.expectEqualStrings("bar", child_env.get("FOO").?);
+    try std.testing.expectEqualStrings("", child_env.get("EMPTY").?);
+    putEnvironmentBlock(u16, &child_env, std.unicode.utf8ToUtf16LeStringLiteral("FOO=wide\x00"));
+    try std.testing.expectEqualStrings("wide", child_env.get("FOO").?);
+}
+
 test "SetEnvironmentVariableW shares the A store" {
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
@@ -2588,6 +2704,94 @@ test "child handles derive from the slot, not a marching counter" {
     try std.testing.expect(closeChildProcHandle(h1));
     const h3 = allocChildProc(dummy) orelse return error.TestUnexpectedResult;
     try std.testing.expect(h3 != h2);
+}
+
+test "ExitThread ends the thread from any depth and frees its compat calls" {
+    if (comptime !platform.is_x86_64 or !platform.is_native) return error.SkipZigTest;
+    const compat_thunks = @import("../../x86/compat_thunks.zig");
+    const thunks = @import("../../x86/thunks.zig");
+    const sync = @import("sync.zig");
+
+    var saved: [3]std.posix.Sigaction = undefined;
+    const signals = [_]std.posix.SIG{ .SEGV, .FPE, .ILL };
+    for (signals, &saved) |sig, *act| std.posix.sigaction(sig, null, act);
+    platform.installSegfaultHandler();
+    defer for (signals, &saved) |sig, *act| std.posix.sigaction(sig, act, null);
+    try compat_thunks.init();
+
+    const code = try platform.mmap(null, 4096, true, -1, 0, false, false);
+    const base: u32 = @intCast(@intFromPtr(code.ptr));
+    const Callback = struct {
+        /// A stub that calls back into the guest, which ends the thread there.
+        fn call(target: u32) callconv(w32cc.WINAPI) u32 {
+            return compat_thunks.callCompat32(target, 11, 0, 0) + 1;
+        }
+    };
+    const exit_stub = compat_thunks.allocThunk(thunks.registerNativeThunkVA("ExitThread", @intFromPtr(&ExitThread), 4, .stdcall, 0)).?;
+    const call_stub = compat_thunks.allocThunk(thunks.registerNativeThunkVA("Callback", @intFromPtr(&Callback.call), 4, .stdcall, 0)).?;
+    // push [esp+4]; mov eax, stub; call eax; mov eax, 99; ret 4
+    for ([_]u32{ exit_stub, call_stub }, 0..) |stub, i| {
+        const proc = code[i * 32 ..];
+        @memcpy(proc[0..19], "\xFF\x74\x24\x04\xB8\x00\x00\x00\x00\xFF\xD0\xB8\x63\x00\x00\x00\xC2\x04\x00");
+        std.mem.writeInt(u32, proc[5..9], stub, .little);
+    }
+
+    // More rounds than there are call slots: one left claimed fails the later.
+    for (0..40) |_| {
+        for ([_][3]u32{ .{ base, 7, 7 }, .{ base + 32, base, 11 } }) |case| {
+            const thread = CreateThread(0, 0, case[0], case[1], 0, 0);
+            try std.testing.expect(thread != 0);
+            defer _ = closeThreadHandle(thread);
+            try std.testing.expectEqual(0, sync.WaitForSingleObject(thread, 0xFFFFFFFF));
+            var exit_code: u32 = 0;
+            _ = GetExitCodeThread(thread, @intFromPtr(&exit_code));
+            try std.testing.expectEqual(case[2], exit_code);
+        }
+    }
+}
+
+test "interpreted threads and callbacks run on guest addresses" {
+    if (comptime !platform.is_wasm) return error.SkipZigTest;
+    const thunks = @import("../../x86/thunks.zig");
+    const base = try std.testing.allocator.alloc(u8, 12 * 1024 * 1024);
+    defer std.testing.allocator.free(base);
+    @memset(base, 0);
+    var memory: x86_memory.GuestMemory = .{ .base = base, .base_addr = 0x400000, .heap_start = 0x10000, .heap_cursor = 0x10000 };
+    const saved_memory = x86_memory.guest_memory;
+    x86_memory.guest_memory = &memory;
+    defer x86_memory.guest_memory = saved_memory;
+
+    // mov eax, [esp+4]; mov al, [eax+7]; mov [0x402000], al; ret 4
+    @memcpy(base[0x1000..][0..15], "\x8B\x44\x24\x04\x8A\x40\x07\xA2\x00\x20\x40\x00\xC2\x04\x00");
+    try std.testing.expectEqual(1, @import("locale.zig").EnumSystemLocalesA(0x401000, 1));
+    try std.testing.expectEqual('9', base[0x2000]);
+
+    // mov eax, [esp+4]; inc eax; ret 4
+    @memcpy(base[0x1040..][0..8], "\x8B\x44\x24\x04\x40\xC2\x04\x00");
+    // push [esp+4]; call ExitThread; mov eax, 99; ret 4
+    @memcpy(base[0x1080..][0..17], "\xFF\x74\x24\x04\xE8\x37\x00\x00\x00\xB8\x63\x00\x00\x00\xC2\x04\x00");
+    const thunk = thunks.registerThunk(.{ .name = "ExitThread", .param_count = null, .handler = &exitThreadHandler });
+    _ = thunks.writeThunkCode(&memory, 0x4010C0, thunk);
+    for ([_][3]u32{ .{ 0x401040, 7, 8 }, .{ 0x401080, 7, 7 } }) |case| {
+        const thread = CreateThread(0, 0, case[0], case[1], 0, 0x402010);
+        defer _ = closeThreadHandle(thread);
+        try std.testing.expect(memory.read32(0x402010) != 0);
+        try std.testing.expectEqual(1, GetExitCodeThread(thread, 0x402020));
+        try std.testing.expectEqual(case[2], memory.read32(0x402020));
+    }
+}
+
+test "UnhandledExceptionFilter reads 32-bit exception pointers" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const teb = @import("../../teb_layout.zig");
+    const mem = try platform.mmap(null, 4096, false, -1, 0, false, false);
+    defer platform.munmap(mem);
+    const record: *teb.EXCEPTION_RECORD = @ptrCast(mem.ptr);
+    record.ExceptionCode = 0x40000015; // the one code it lets continue
+    // The word after the pair is not part of either pointer.
+    const words: *[3]u32 = @ptrCast(@alignCast(mem.ptr + 1024));
+    words.* = .{ @intCast(@intFromPtr(record)), 0xDEAD, 0xBEEF };
+    try std.testing.expectEqual(0xFFFFFFFF, UnhandledExceptionFilter(words[0..2]));
 }
 
 test "thread handles derive from the slot, not a marching counter" {

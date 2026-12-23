@@ -17,41 +17,37 @@ const text_utils = @import("../../text_utils.zig");
 /// Implementation status: Partially implemented (returns C:\ by default)
 pub fn GetCurrentDirectoryA(nBufferLength: u32, lpBuffer: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetCurrentDirectoryA(len={d})\n", .{nBufferLength});
-    if (path_utils.current_directory_len == 0) {
-        // Initialize from actual host CWD in Win32 format
-        var host_cwd: [1024]u8 = undefined;
-        const len = host_io.getCwd(&host_cwd);
-        if (trace.enable_tracing) trace.print("KERNEL32: getCwd retrieved '{s}'\n", .{host_cwd[0..len]});
-        if (len > 0) {
-            path_utils.setCurrentDirectory(host_cwd[0..len]);
-        } else {
-            path_utils.setCurrentDirectory("C:\\");
-        }
-    }
-
     var snapshot: [1024]u8 = undefined;
-    return copyAnsiString(u8, snapshot[0..path_utils.copyCurrentDirectory(&snapshot)], lpBuffer, nBufferLength);
+    return copyAnsiString(u8, currentDirectory(&snapshot), lpBuffer, nBufferLength);
+}
+
+/// The guest's current directory, copied into `buf`; the host's in Win32 form
+/// until the guest sets one.
+fn currentDirectory(buf: *[1024]u8) []const u8 {
+    if (path_utils.current_directory_len == 0) {
+        const len = host_io.getCwd(buf);
+        if (trace.enable_tracing) trace.print("KERNEL32: getCwd retrieved '{s}'\n", .{buf[0..len]});
+        path_utils.setCurrentDirectory(if (len > 0) buf[0..len] else "C:\\");
+    }
+    return buf[0..path_utils.copyCurrentDirectory(buf)];
 }
 
 /// Retrieves the current directory for the current process (Unicode version).
 /// Implementation status: Partially implemented (returns C:\ by default)
 pub fn GetCurrentDirectoryW(nBufferLength: u32, lpBuffer: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetCurrentDirectoryW(len={d})\n", .{nBufferLength});
-    if (path_utils.current_directory_len == 0) {
-        path_utils.setCurrentDirectory("C:\\");
-    }
     var snapshot: [1024]u8 = undefined;
-    const len = path_utils.copyCurrentDirectory(&snapshot);
+    const dir = currentDirectory(&snapshot);
     // The store is UTF-8 (SetCurrentDirectoryA converts CP1252 in, the W
     // twin converts CP1252 out), so the wide form needs a real UTF-8 ->
     // UTF-16 conversion: one unit per byte splits every non-ASCII
     // character, and the byte length is not the WCHAR count for the
     // sizing call.
-    const need = text_utils.utf16Len(snapshot[0..len]);
+    const need = text_utils.utf16Len(dir);
     if (lpBuffer != 0 and nBufferLength > need) {
         const host_buf = trace.addr(lpBuffer);
         const buf = @as([*]u16, @ptrFromInt(host_buf));
-        const n = text_utils.utf8ToWide(snapshot[0..len], buf[0 .. @as(usize, nBufferLength) - 1]);
+        const n = text_utils.utf8ToWide(dir, buf[0 .. @as(usize, nBufferLength) - 1]);
         buf[n] = 0;
         return @intCast(n);
     }
@@ -61,10 +57,7 @@ pub fn GetCurrentDirectoryW(nBufferLength: u32, lpBuffer: usize) callconv(w32cc.
 /// Changes the current directory for the current process.
 /// Implementation status: Partially implemented
 pub fn SetCurrentDirectoryA(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpPathName == 0) {
-        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
-        return 0;
-    }
+    if (lpPathName == 0) return invalidPath();
     const path = trace.c_span(lpPathName);
     if (trace.enable_tracing) trace.print("KERNEL32: SetCurrentDirectoryA('{s}')\n", .{path});
 
@@ -76,10 +69,7 @@ pub fn SetCurrentDirectoryA(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
 /// Changes the current directory for the current process (Unicode version).
 /// Implementation status: Partially implemented (handles basic path conversion)
 pub fn SetCurrentDirectoryW(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpPathName == 0) {
-        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
-        return 0;
-    }
+    if (lpPathName == 0) return invalidPath();
     // lpPathName is a guest VA (usize param, not auto-translated).
     const wstr = @as([*]const u16, @ptrFromInt(trace.addr(lpPathName)));
     // Convert wide to the CP1252 store the A form and setCurrentDirectory
@@ -141,9 +131,11 @@ pub fn GetFullPathNameA(lpFileName: usize, nBufferLength: u32, lpBuffer: usize, 
     const buf = @as([*]u8, @ptrFromInt(host_buf));
     const result_len = host_io.getFullPath(name, buf[0..nBufferLength]);
 
-    if (result_len > 0 and lpFilePart != 0) {
+    // It did not fit: the answer is the size that would.
+    if (result_len == 0) return @intCast(requiredLen(name));
+    if (lpFilePart != 0) {
         const host_fp = trace.addr(lpFilePart);
-        @as(*u32, @ptrFromInt(host_fp)).* = @truncate(lpBuffer + fileNameStart(u8, buf[0..result_len]));
+        @as(*align(1) u32, @ptrFromInt(host_fp)).* = @truncate(lpBuffer + fileNameStart(u8, buf[0..result_len]));
     }
     return @intCast(result_len);
 }
@@ -211,27 +203,27 @@ pub fn GetFullPathNameW(lpFileName: usize, nBufferLength: u32, lpBuffer: usize, 
 /// create a second directory the case-insensitive namespace cannot tell
 /// apart from the first. Parent directories are not created implicitly.
 pub fn CreateDirectoryA(lpPathName: usize, lpSecurityAttributes: usize) callconv(w32cc.WINAPI) i32 {
-    return createDirectoryImpl(lpPathName, lpSecurityAttributes);
+    _ = lpSecurityAttributes;
+    if (lpPathName == 0) return invalidPath();
+    return createDirectory(trace.c_span(lpPathName));
 }
 
 /// Unicode twin of `CreateDirectoryA`: the path arrives wide, so it is
 /// narrowed first. Registering the A form directly read the wide path as
 /// narrow bytes (the first character followed by a NUL).
 pub fn CreateDirectoryW(lpPathName: usize, lpSecurityAttributes: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpPathName == 0) return 0;
+    _ = lpSecurityAttributes;
+    if (lpPathName == 0) return invalidPath();
     var narrow: [1024]u8 = undefined;
-    const converted = ansi.narrowWide(trace.c_span_w(lpPathName), &narrow);
-    if (trace.enable_tracing) trace.print("KERNEL32: CreateDirectoryW('{s}')\n", .{converted});
-    return createDirectoryImpl(@intFromPtr(converted.ptr), lpSecurityAttributes);
+    return createDirectory(ansi.narrowWide(trace.c_span_w(lpPathName), &narrow));
 }
 
-fn createDirectoryImpl(lpPathName: usize, lpSecurityAttributes: usize) i32 {
-    _ = lpSecurityAttributes;
-    if (lpPathName == 0) {
-        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
-        return 0;
-    }
-    const path = trace.c_span(lpPathName);
+fn invalidPath() i32 {
+    kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
+    return 0;
+}
+
+fn createDirectory(path: []const u8) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: CreateDirectoryA('{s}')\n", .{path});
     var host_buf: [1024]u8 = undefined;
     // toHostPath maps Win32 paths into drive_c/ and anchors ".." there, so a
@@ -361,11 +353,11 @@ fn createDirectoryPathIdempotent(path: []const u8) i32 {
 /// Deletes an existing empty directory. Returns TRUE on success.
 /// Implementation status: Fully implemented
 pub fn RemoveDirectoryA(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpPathName == 0) {
-        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
-        return 0;
-    }
-    const path = trace.c_span(lpPathName);
+    if (lpPathName == 0) return invalidPath();
+    return removeDirectory(trace.c_span(lpPathName));
+}
+
+fn removeDirectory(path: []const u8) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: RemoveDirectoryA('{s}')\n", .{path});
     var host_buf: [1024]u8 = undefined;
     const host_len = path_utils.toHostPath(path, &host_buf);
@@ -379,7 +371,8 @@ pub fn RemoveDirectoryA(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
         const folded_len = path_utils.foldFilenameInPlace(&host_buf, host_len);
         if (!deleteDirHost(host_buf[0..folded_len])) {
             log.err("RemoveDirectoryA('{s}'): host rmdir failed", .{path});
-            kernel32_error.SetLastError(145); // ERROR_DIR_NOT_EMPTY
+            // Not there at all, or there and not empty.
+            kernel32_error.SetLastError(if (directoryNameTaken(host_buf[0..folded_len])) 145 else 2);
             return 0;
         }
     }
@@ -391,9 +384,9 @@ pub fn RemoveDirectoryA(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
 /// so "C:\d" arrived as "C" and the call failed (or removed the wrong
 /// directory) for every non-trivial wide path.
 pub fn RemoveDirectoryW(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpPathName == 0) return 0;
+    if (lpPathName == 0) return invalidPath();
     var narrow: [1024]u8 = undefined;
-    return RemoveDirectoryA(@intFromPtr(ansi.narrowWide(trace.c_span_w(lpPathName), &narrow).ptr));
+    return removeDirectory(ansi.narrowWide(trace.c_span_w(lpPathName), &narrow));
 }
 
 fn deleteDirHost(host_path: []const u8) bool {
@@ -562,4 +555,38 @@ test "SHCreateDirectoryExW creates parents and converges on rerun" {
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(runtime.io(), "sub", .{}));
     var walked2 = try tmp.dir.openDir(runtime.io(), "Sub", .{});
     walked2.close(runtime.io());
+}
+
+test "path calls that fail say why, and both twins start in one directory" {
+    if (comptime !@import("../../platform.zig").is_native) return error.SkipZigTest;
+    const saved_error = kernel32_error.GetLastError();
+    const saved_dir = path_utils.current_directory;
+    const saved_len = path_utils.current_directory_len;
+    defer {
+        kernel32_error.SetLastError(saved_error);
+        path_utils.current_directory = saved_dir;
+        path_utils.current_directory_len = saved_len;
+    }
+    // Nothing set yet: the wide form starts from the host directory as well.
+    var narrow: [1024]u8 = undefined;
+    var wide: [1024]u16 = undefined;
+    path_utils.current_directory_len = 0;
+    const wide_len = GetCurrentDirectoryW(wide.len, @intFromPtr(&wide));
+    path_utils.current_directory_len = 0;
+    const narrow_len = GetCurrentDirectoryA(narrow.len, @intFromPtr(&narrow));
+    try std.testing.expectEqual(narrow_len, wide_len);
+    for (narrow[0..narrow_len], wide[0..wide_len]) |a, w| try std.testing.expectEqual(a, w);
+
+    // A buffer too small gets the size that would do, not a failure.
+    var small: [4]u8 = undefined;
+    try std.testing.expectEqual("C:\\dir\\x".len + 1, GetFullPathNameA(@intFromPtr("C:\\dir\\x"), small.len, @intFromPtr(&small), 0));
+
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(0, RemoveDirectoryA(@intFromPtr("zine-no-such-directory")));
+    try std.testing.expectEqual(2, kernel32_error.GetLastError());
+    for ([_]*const fn (usize) callconv(w32cc.WINAPI) i32{ &RemoveDirectoryA, &RemoveDirectoryW }) |remove| {
+        kernel32_error.SetLastError(0);
+        try std.testing.expectEqual(0, remove(0));
+        try std.testing.expectEqual(87, kernel32_error.GetLastError());
+    }
 }

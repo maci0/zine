@@ -7,6 +7,7 @@ const io = @import("io.zig");
 const state = @import("state.zig");
 const host_io = @import("../host_io.zig");
 const string = @import("string.zig");
+const ansi = @import("../../ansi.zig");
 const platform = @import("../../platform.zig");
 
 /// Converts a C va_list to a raw usize address.
@@ -29,33 +30,91 @@ fn appendDigit(val: usize, digit: u8) usize {
     return std.math.add(usize, scaled, digit) catch std.math.maxInt(usize);
 }
 
-/// Pads `text` to `width` with `pad_char`, copies it into `buf`, and returns
-/// the new write offset. The NUL terminator slot is left free. A '-' flag
-/// left-justifies; a '0' flag right-justifies with zeroes.
-fn emitPadded(buf: [*]u8, oi: usize, max: usize, width: usize, pad_char: u8, left: bool, sign: ?u8, text: []const u8) usize {
+/// Field width, justification and fill of one conversion.
+const Field = struct { width: usize, zero_fill: bool, left: bool };
+
+/// Writes one field at `buf[oi]` and returns the new offset, leaving the
+/// terminator slot free: `prefix` (sign or radix), `zeros` leading zeroes,
+/// then `text`. A '0' fill goes after the prefix, a space fill before it or,
+/// left-justified, after the text (where C ignores the '0' flag).
+fn emitPadded(comptime Char: type, buf: [*]Char, oi: usize, max: usize, field: Field, prefix: []const u8, zeros: usize, text: anytype) usize {
     const end = max - 1;
-    const pad = width -| (text.len + @intFromBool(sign != null));
-    // A '0' pad fills after the sign, a space pad before the whole field.
-    const zero_pad = !left and pad_char == '0';
+    const fill = field.width -| (prefix.len +| zeros +| text.len);
+    const zero_fill = field.zero_fill and !field.left;
     var o = oi;
-    if (!left and !zero_pad) o = emitRun(buf, o, end, pad_char, pad);
-    if (sign) |s| o = emitRun(buf, o, end, s, 1);
-    if (zero_pad) o = emitRun(buf, o, end, '0', pad);
-    const n = @min(text.len, end - o);
-    @memcpy(buf[o .. o + n], text[0..n]);
-    o += n;
-    if (left) o = emitRun(buf, o, end, pad_char, pad);
+    if (!field.left and !zero_fill) o = emitRun(Char, buf, o, end, ' ', fill);
+    o = emitText(Char, buf, o, end, prefix);
+    o = emitRun(Char, buf, o, end, '0', if (zero_fill) fill +| zeros else zeros);
+    o = emitText(Char, buf, o, end, text);
+    if (field.left) o = emitRun(Char, buf, o, end, ' ', fill);
     return o;
 }
 
-fn emitRun(buf: [*]u8, o: usize, end: usize, c: u8, count: usize) usize {
+fn emitRun(comptime Char: type, buf: [*]Char, o: usize, end: usize, c: u8, count: usize) usize {
     const n = @min(count, end - o);
     @memset(buf[o..][0..n], c);
     return o + n;
 }
 
-fn signChar(negative: bool, force: bool, space: bool) ?u8 {
-    return if (negative) '-' else if (force) '+' else if (space) ' ' else null;
+/// Copies `text`, converting through CP1252 when its width is not `Char`'s.
+fn emitText(comptime Char: type, buf: [*]Char, o: usize, end: usize, text: anytype) usize {
+    const n = @min(text.len, end - o);
+    for (buf[o..][0..n], text[0..n]) |*out, unit| {
+        out.* = if (@TypeOf(unit) == Char)
+            unit
+        else if (Char == u16)
+            @intCast(ansi.byteToCodepoint(unit))
+        else
+            ansi.codepointToByte(unit) orelse ansi.default_char;
+    }
+    return o + n;
+}
+
+fn signPrefix(negative: bool, force: bool, space: bool) []const u8 {
+    return if (negative) "-" else if (force) "+" else if (space) " " else "";
+}
+
+/// Size a length modifier gives an integer; `long` also marks wide text and
+/// `short`/`char` narrow text.
+const Length = enum { none, char, short, long, long_long };
+
+/// Consumes the length modifiers at `format[ii.*]`. MSVC's I64 and I32 select
+/// the integer size and w means l; L, z, t and q change nothing on Win32.
+fn parseLength(comptime Char: type, format: [*:0]const Char, ii: *usize) Length {
+    var length: Length = .none;
+    while (true) : (ii.* += 1) {
+        const at = format[ii.*..];
+        switch (at[0]) {
+            'h' => length = if (length == .short) .char else .short,
+            'l' => length = if (length == .long) .long_long else .long,
+            'w' => length = .long,
+            'j' => length = .long_long,
+            'I' => if (at[1] == '6' and at[2] == '4') {
+                length = .long_long;
+                ii.* += 2;
+            } else if (at[1] == '3' and at[2] == '2') {
+                ii.* += 2;
+            },
+            'L', 'z', 't', 'q' => {},
+            else => return length,
+        }
+    }
+}
+
+/// The guest string a %s argument names, at most `limit` units and read no
+/// further: with a precision it need not be terminated. NULL prints "(null)",
+/// as the CRT does, and any other address in the guarded first 64 KiB nothing.
+fn guestText(comptime T: type, arg: u32, limit: usize) []align(1) const T {
+    const text: [*]align(1) const T = if (arg == 0)
+        if (T == u8) "(null)" else std.unicode.utf8ToUtf16LeStringLiteral("(null)")
+    else if (arg < 0x10000)
+        return &.{}
+    else
+        @ptrFromInt(trace.addr(arg));
+    if (T == u8 and limit == std.math.maxInt(usize)) return std.mem.span(@as([*:0]const u8, @ptrCast(text)));
+    var len: usize = 0;
+    while (len < limit and text[len] != 0) len += 1;
+    return text[0..len];
 }
 
 /// Exact decimal expansion of a non-negative finite f64: value is
@@ -126,12 +185,13 @@ fn exactDecimal(mag: f64) ExactDecimal {
 }
 
 /// Round an exact expansion to `n` significant digits, ties to even, with
-/// the discarded tail as the sticky bit. Digits past `len` read as zero.
+/// the discarded tail as the sticky bit. Digits past `len` read as zero. With
+/// `n` zero the value becomes 0 or one unit in the place above its first digit.
 fn roundExactToSig(ex: *ExactDecimal, n: usize) void {
-    if (ex.len <= n or n == 0) return;
+    if (ex.len <= n) return;
     // The expansion has no trailing zeros, so any digit after a 5 breaks the tie.
     const tie = ex.digits[n] == 5 and ex.len == n + 1;
-    const up = if (tie) ex.digits[n - 1] % 2 == 1 else ex.digits[n] >= 5;
+    const up = if (tie) n > 0 and ex.digits[n - 1] % 2 == 1 else ex.digits[n] >= 5;
     ex.len = n;
     if (!up) return;
     var i: usize = n;
@@ -144,6 +204,7 @@ fn roundExactToSig(ex: *ExactDecimal, n: usize) void {
         ex.digits[i] = 0;
     }
     // 999.. rounds to 1000..
+    ex.len = @max(n, 1);
     ex.digits[0] = 1;
     ex.dec_exp += 1;
 }
@@ -160,7 +221,7 @@ fn emitByte(buf: []u8, idx: *usize, c: u8) void {
 fn formatFixed(exact: ExactDecimal, prec: usize, alt: bool, out: []u8) []u8 {
     var ex = exact;
     const need_i: i64 = @as(i64, ex.dec_exp) + @as(i64, @intCast(@min(prec, 100000)));
-    if (need_i > 0) roundExactToSig(&ex, @intCast(need_i));
+    if (need_i >= 0) roundExactToSig(&ex, @intCast(need_i));
     var o: usize = 0;
     if (ex.dec_exp <= 0) {
         emitByte(out, &o, '0');
@@ -229,9 +290,22 @@ fn formatGeneral(exact: ExactDecimal, prec_in: usize, upper: bool, alt: bool, ou
     return text[0 .. mant_end + tail_len];
 }
 
-/// Internal helper for vsnprintf implementation.
+/// Formats into `buf`, at most `max` bytes with the terminator, and returns
+/// the length written. Doubles are not printed by %a, and %n stores nothing:
+/// both only consume an argument.
 /// Implementation status: Partially implemented
 pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: usize) usize {
+    return formatInto(u8, buf, max, format, args_ptr);
+}
+
+/// The wide form of `x86_vsnprintf`, where %s and %c take wide text and %S
+/// and %C narrow, the reverse of the narrow functions.
+/// Implementation status: Partially implemented
+pub fn formatWide(buf: [*]u16, max: usize, format: [*:0]const u16, args_ptr: usize) usize {
+    return formatInto(u16, buf, max, format, args_ptr);
+}
+
+fn formatInto(comptime Char: type, buf: [*]Char, max: usize, format: [*:0]const Char, args_ptr: usize) usize {
     if (max == 0) return 0;
     // Guest args are always 32-bit values on the x86 stack, even on x86_64 hosts.
     // args_ptr is ALREADY a host pointer: variadic stubs receive it via
@@ -254,14 +328,14 @@ pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: us
             // is also given; '+' and ' ' prefix a sign; '#' keeps the 0x of
             // %x/%X and the decimal point of %f.
             var left = false;
-            var pad_char: u8 = ' ';
+            var zero_fill = false;
             var force_sign = false;
             var space_sign = false;
             var alt = false;
             flag_loop: while (true) {
                 switch (format[ii]) {
                     '-' => left = true,
-                    '0' => pad_char = '0',
+                    '0' => zero_fill = true,
                     '+' => force_sign = true,
                     ' ' => space_sign = true,
                     '#' => alt = true,
@@ -283,7 +357,7 @@ pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: us
                 width = @abs(w);
             }
             while (format[ii] >= '0' and format[ii] <= '9') {
-                width = appendDigit(width, format[ii] - '0');
+                width = appendDigit(width, @intCast(format[ii] - '0'));
                 ii += 1;
             }
             // Parse precision (.N). A bare "." is precision 0, which C treats
@@ -301,80 +375,108 @@ pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: us
                     precision = @max(p, 0);
                 }
                 while (format[ii] >= '0' and format[ii] <= '9') {
-                    precision = appendDigit(precision, format[ii] - '0');
+                    precision = appendDigit(precision, @intCast(format[ii] - '0'));
                     ii += 1;
                 }
             }
-            // Skip length modifiers (l, ll, h, w, I64, z)
-            while (format[ii] == 'w' or format[ii] == 'l' or format[ii] == 'h' or
-                format[ii] == 'I' or format[ii] == 'z' or format[ii] == 'j' or
-                format[ii] == 't' or format[ii] == 'q') ii += 1;
-            if (ii > 0 and format[ii - 1] == 'I' and format[ii] == '6' and format[ii + 1] == '4') ii += 2;
+            const length = parseLength(Char, format, &ii);
             if (format[ii] == 0) break;
-            const c = format[ii];
-            if (c == 's') {
-                if (args[ai] >= 0x10000) {
-                    const s = @as([*:0]const u8, @ptrFromInt(trace.addr(args[ai])));
-                    const len = std.mem.findScalar(u8, s[0..4096], 0) orelse 0;
-                    const shown = if (precision_given) @min(len, precision) else len;
-                    oi = emitPadded(buf, oi, max, width, pad_char, left, null, s[0..shown]);
+            const c = std.math.cast(u8, format[ii]) orelse 0;
+            var field: Field = .{ .width = width, .zero_fill = zero_fill, .left = left };
+            if (c == 's' or c == 'S' or c == 'c' or c == 'C') {
+                const wide = switch (length) {
+                    .char, .short => false,
+                    .long, .long_long => true,
+                    .none => (Char == u16) == (c == 's' or c == 'c'),
+                };
+                const arg = args[ai];
+                ai += 1;
+                if (c == 'c' or c == 'C') {
+                    oi = if (wide)
+                        emitPadded(Char, buf, oi, max, field, "", 0, &[1]u16{@truncate(arg)})
+                    else
+                        emitPadded(Char, buf, oi, max, field, "", 0, &[1]u8{@truncate(arg)});
+                } else {
+                    const limit = if (precision_given) precision else std.math.maxInt(usize);
+                    oi = if (wide)
+                        emitPadded(Char, buf, oi, max, field, "", 0, guestText(u16, arg, limit))
+                    else
+                        emitPadded(Char, buf, oi, max, field, "", 0, guestText(u8, arg, limit));
                 }
+            } else if (std.mem.findScalar(u8, "diuoxXp", c) != null) {
+                var bits: u64 = args[ai];
                 ai += 1;
-            } else if (c == 'd' or c == 'i') {
-                const v: i32 = @bitCast(args[ai]);
-                ai += 1;
-                var nb: [32]u8 = undefined;
-                // A negative value prints its magnitude, so the sign lands
-                // where the field expects it rather than inside the digits.
-                const sign = signChar(v < 0, force_sign, space_sign);
-                oi = emitPadded(buf, oi, max, width, pad_char, left, sign, std.mem.print(&nb, "{d}", .{@abs(v)}) catch "");
-            } else if (c == 'x' or c == 'X' or c == 'p') {
-                const v = args[ai];
-                ai += 1;
-                var nb: [32]u8 = undefined;
-                const prefix = if (c == 'p' or !alt or v == 0) "" else if (c == 'x') "0x" else "0X";
-                const text = (if (c == 'X')
-                    std.mem.print(&nb, "{s}{X}", .{ prefix, v })
-                else
-                    std.mem.print(&nb, "{s}{x}", .{ prefix, v })) catch "";
-                oi = emitPadded(buf, oi, max, width, pad_char, left, null, text);
-            } else if (c == 'u') {
-                const v = args[ai];
-                ai += 1;
-                var nb: [32]u8 = undefined;
-                const sign = signChar(false, force_sign, space_sign);
-                oi = emitPadded(buf, oi, max, width, pad_char, left, sign, std.mem.print(&nb, "{d}", .{v}) catch "");
-            } else if (c == 'c') {
-                const ch = [1]u8{@truncate(args[ai])};
-                oi = emitPadded(buf, oi, max, width, pad_char, left, null, &ch);
-                ai += 1;
-            } else if (c == 'f' or c == 'e' or c == 'E' or c == 'g' or c == 'G') {
+                if (length == .long_long) {
+                    bits |= @as(u64, args[ai]) << 32;
+                    ai += 1;
+                }
+                // Drop the bits above the argument's size, keeping its sign.
+                const spare: u6 = switch (length) {
+                    .char => 56,
+                    .short => 48,
+                    .none, .long => 32,
+                    .long_long => 0,
+                };
+                bits <<= spare;
+                const signed = c == 'd' or c == 'i';
+                const negative = signed and bits >> 63 != 0;
+                const magnitude: u64 = if (negative) @abs(@as(i64, @bitCast(bits)) >> spare) else bits >> spare;
+
+                // A pointer prints as eight uppercase digits, as in the CRT.
+                if (c == 'p') {
+                    precision_given = true;
+                    precision = 8;
+                }
+                // C: a precision is the minimum digit count, turns the '0'
+                // flag off, and at zero prints no digit for a zero value.
+                if (precision_given) field.zero_fill = false;
+                var nb: [22]u8 = undefined;
+                const base: u8 = switch (c) {
+                    'o' => 8,
+                    'x', 'X', 'p' => 16,
+                    else => 10,
+                };
+                const no_digits = precision_given and precision == 0 and magnitude == 0;
+                const text = nb[0..if (no_digits) 0 else std.fmt.printInt(&nb, magnitude, base, if (c == 'x') .lower else .upper, .{})];
+                // '#' gives a nonzero hex value its radix prefix, and raises
+                // the octal precision so that the first digit is a zero.
+                const prefix = if (signed)
+                    signPrefix(negative, force_sign, space_sign)
+                else if (!alt or base != 16 or magnitude == 0)
+                    ""
+                else if (c == 'x') "0x" else "0X";
+                var zeros = if (precision_given) precision -| text.len else 0;
+                if (alt and c == 'o' and zeros == 0 and (no_digits or magnitude != 0)) zeros = 1;
+                oi = emitPadded(Char, buf, oi, max, field, prefix, zeros, text);
+            } else if (std.mem.findScalar(u8, "fFeEgG", c) != null) {
                 // Floating point: double is 8 bytes (2 x u32 on stack)
                 const bits: u64 = (@as(u64, args[ai + 1]) << 32) | args[ai];
                 ai += 2;
                 const val: f64 = @bitCast(bits);
                 const mag = @abs(val);
-                const sign = signChar(std.math.signbit(val), force_sign, space_sign);
+                const upper = std.ascii.isUpper(c);
                 // A float with no precision prints six fractional digits,
                 // and an explicit one (including ".0") prints exactly
                 // that many, so "$%.0f" of 3.5 reads "4" and not "3.5".
-                const prec: usize = if (precision_given) @min(precision, 20) else 6;
-                // The exact %f of a huge magnitude (1e300 needs 309
-                // integer digits) exceeds the old 512-byte scratch only
-                // at the margins; 1200 covers 309 + precision + exponent.
+                // The CRT caps it at 512.
+                const prec: usize = if (precision_given) @min(precision, 512) else 6;
+                // Room for the 309 integer digits of a huge %f, the
+                // precision and an exponent.
                 var nb: [1200]u8 = undefined;
                 // NaN and infinity have no C exponent form, so they pass
-                // through spelled out, with the sign in the field.
+                // through spelled out, with the sign in the field and never
+                // filled with zeroes.
+                if (!std.math.isFinite(val)) field.zero_fill = false;
                 const text: []const u8 = if (std.math.isNan(mag))
-                    "nan"
+                    if (upper) "NAN" else "nan"
                 else if (std.math.isInf(mag))
-                    "inf"
+                    if (upper) "INF" else "inf"
                 else switch (c) {
-                    'f' => formatFixed(exactDecimal(mag), prec, alt, &nb),
-                    'e', 'E' => formatSci(exactDecimal(mag), prec, c == 'E', alt, &nb),
-                    else => formatGeneral(exactDecimal(mag), prec, c == 'G', alt, &nb),
+                    'f', 'F' => formatFixed(exactDecimal(mag), prec, alt, &nb),
+                    'e', 'E' => formatSci(exactDecimal(mag), prec, upper, alt, &nb),
+                    else => formatGeneral(exactDecimal(mag), prec, upper, alt, &nb),
                 };
-                oi = emitPadded(buf, oi, max, width, pad_char, left, sign, text);
+                oi = emitPadded(Char, buf, oi, max, field, signPrefix(std.math.signbit(val), force_sign, space_sign), 0, text);
             } else if (c == '%') {
                 if (oi < max - 1) {
                     buf[oi] = '%';
@@ -442,16 +544,7 @@ pub fn vfprintf(stream: ?*anyopaque, fmt: [*:0]const u8, ap: [*]const u32) callc
     const len = x86_vsnprintf(&buf, 4096, fmt, @intFromPtr(ap));
     if (trace.enable_tracing) trace.print("MSVCRT: vfprintf '{s}'\n", .{buf[0..len]});
 
-    // Detect stdout/stderr by comparing stream pointer to known FILE addresses
-    const iob_base = @intFromPtr(&io.msvcrt_iob);
-    const iob_end = iob_base + @sizeOf(@TypeOf(io.msvcrt_iob));
-    const stream_addr = if (stream) |s| @intFromPtr(s) else 0;
-    const out_file = if (stream_addr >= iob_base and stream_addr < iob_end)
-        host_io.fileFromFd(@intCast((stream_addr - iob_base) / @sizeOf(io.MSVCRT_FILE)))
-    else if (stream != null)
-        io.getFile(stream) orelse host_io.fileFromFd(1)
-    else
-        host_io.fileFromFd(1);
+    const out_file = io.getFile(stream) orelse host_io.fileFromFd(1);
     host_io.writeAllToFile(out_file, buf[0..len]) catch |err| {
         // Match fwrite: set the _IOERR indicator (and errno) so ferror()
         // agrees with the -1 return instead of reporting a clean stream
@@ -470,16 +563,25 @@ pub fn vsnprintf(out: [*]u8, max: usize, fmt: [*:0]const u8, ap: [*]const u32) c
 }
 
 fn printBounded(comptime name: []const u8, out: [*]u8, max: usize, fmt: [*:0]const u8, ap: usize) i32 {
-    if (max == 0) return 0;
+    const len = formatBounded(name, out, max, fmt, ap);
+    // The counted `_s` family reports -1 when the output did not fit; it does
+    // not report the truncated count, which a guest would read as success.
+    return if (len > max -| 1) -1 else @intCast(len);
+}
+
+/// Stores as much of the output as `max` bytes hold with a terminator, and
+/// returns the length of all of it.
+fn formatBounded(comptime name: []const u8, out: ?[*]u8, max: usize, fmt: [*:0]const u8, ap: usize) usize {
     var buf: [4096]u8 = undefined;
     const len = x86_vsnprintf(&buf, 4096, fmt, ap);
     if (trace.enable_tracing) trace.print("MSVCRT: " ++ name ++ " '{s}'\n", .{buf[0..len]});
-    const copy_len = @min(len, max - 1);
-    @memcpy(out[0..copy_len], buf[0..copy_len]);
-    out[copy_len] = 0;
-    // The counted `_s` family reports -1 when the output did not fit; it does
-    // not report the truncated count, which a guest would read as success.
-    return if (len >= max) -1 else @as(i32, @intCast(copy_len));
+    const dest = out orelse return len;
+    if (max > 0) {
+        const copy_len = @min(len, max - 1);
+        @memcpy(dest[0..copy_len], buf[0..copy_len]);
+        dest[copy_len] = 0;
+    }
+    return len;
 }
 
 /// Writes formatted data to a string.
@@ -508,17 +610,12 @@ pub const swprintf = if (!platform.is_x86) stub_swprintf_wasm else stub_swprintf
 /// not fit in `max` characters (always NUL-terminated).
 pub fn vsnwprintf(out: [*]u16, max: usize, fmt: [*:0]const u16, ap: [*]const u32) callconv(.c) i32 {
     if (max == 0) return -1;
-    var fmt_buf: [4096]u8 = undefined;
-    const fmt_narrow = narrowWide(fmt, &fmt_buf);
-
-    var buf: [4096]u8 = undefined;
-    const len = x86_vsnprintf(&buf, 4096, fmt_narrow, @intFromPtr(ap));
-    if (trace.enable_tracing) trace.print("MSVCRT: _vsnwprintf '{s}'\n", .{buf[0..len]});
+    var buf: [4096]u16 = undefined;
+    const len = formatWide(&buf, 4096, fmt, @intFromPtr(ap));
+    if (trace.enable_tracing) trace.print("MSVCRT: _vsnwprintf '{f}'\n", .{std.unicode.fmtUtf16Le(buf[0..len])});
 
     const written = @min(len, max - 1);
-    for (0..written) |i| {
-        out[i] = buf[i];
-    }
+    @memcpy(out[0..written], buf[0..written]);
     out[written] = 0;
     return if (len >= max) -1 else @as(i32, @intCast(written));
 }
@@ -549,17 +646,11 @@ fn stub_swprintf_native(buf_ptr: usize, fmt_ptr: usize, ...) callconv(.c) i32 {
 /// Exposed for the fuzz harness (see `src/fuzz/wide_printf.zig`), like
 /// `sscanf_impl`.
 pub fn swprintf_impl(out: [*]u16, fmt_w: [*]const u16, ap: usize) i32 {
-    // Convert wide format to narrow
-    var fmt_buf: [4096]u8 = undefined;
-    const fmt_narrow = narrowWide(fmt_w, &fmt_buf);
+    var buf: [4096]u16 = undefined;
+    const len = formatWide(&buf, 4096, @ptrCast(fmt_w), ap);
+    if (trace.enable_tracing) trace.print("MSVCRT: swprintf '{f}'\n", .{std.unicode.fmtUtf16Le(buf[0..len])});
 
-    var buf: [4096]u8 = undefined;
-    const len = x86_vsnprintf(&buf, 4096, fmt_narrow, ap);
-    if (trace.enable_tracing) trace.print("MSVCRT: swprintf '{s}' -> '{s}'\n", .{ fmt_narrow, buf[0..len] });
-
-    for (0..len) |i| {
-        out[i] = buf[i];
-    }
+    @memcpy(out[0..len], buf[0..len]);
     out[len] = 0;
     return @intCast(len);
 }
@@ -649,10 +740,8 @@ fn stub_sscanf_native(buf_ptr: usize, fmt_ptr: usize, ...) callconv(.c) i32 {
 /// Reads formatted data from a wide-character string.
 /// Implementation status: Partially implemented
 ///
-/// The input and the format are narrowed before reaching `sscanf_impl`, which
-/// only speaks narrow characters. The va_list is shared with the narrow form,
-/// so `%s` and `%c` still write narrow bytes into what the guest sized as
-/// `wchar_t` buffers; the guest must not read those back as wide strings.
+/// The input and the format are narrowed before the shared scan, so a
+/// character outside CP1252 scans as '?'; `%s` stores wide text.
 pub const swscanf = if (!platform.is_x86) stub_swscanf_wasm else stub_swscanf_native;
 
 fn stub_swscanf_wasm(input: [*:0]const u16, fmt: [*:0]const u16, ap: usize) callconv(.c) i32 {
@@ -668,7 +757,7 @@ fn stub_swscanf_native(buf_ptr: usize, fmt_ptr: usize, ...) callconv(.c) i32 {
 fn swscanf_impl(input: [*:0]const u16, fmt: [*:0]const u16, ap: usize) i32 {
     var input_buf: [4096]u8 = undefined;
     var fmt_buf: [4096]u8 = undefined;
-    return sscanf_impl(narrowWide(input, &input_buf), narrowWide(fmt, &fmt_buf), ap);
+    return scanText(narrowWide(input, &input_buf), narrowWide(fmt, &fmt_buf), ap, true);
 }
 
 /// Copies a wide string into `buf` as narrow characters, truncating and always
@@ -677,7 +766,6 @@ fn swscanf_impl(input: [*:0]const u16, fmt: [*:0]const u16, ap: usize) i32 {
 fn narrowWide(w: [*]const u16, buf: *[4096]u8) [*:0]const u8 {
     // CP1252 narrowing (surrogate pairs combined), not low-byte truncation:
     // @truncate(w[i]) turned U+20AC into 0xAC and U+4F60 into '`'.
-    const ansi = @import("../../ansi.zig");
     const w_len = std.mem.findScalar(u16, w[0..4096], 0) orelse 4096;
     const converted = ansi.wideToAnsi(w[0..w_len], buf[0..4095]);
     buf[converted.len] = 0;
@@ -747,6 +835,11 @@ fn scanInteger(buf: []const u8, idx: *usize, specifier: u8, size: u8) ?u64 {
 }
 
 pub fn sscanf_impl(input: [*:0]const u8, fmt_str: [*:0]const u8, ap: usize) i32 {
+    return scanText(input, fmt_str, ap, false);
+}
+
+/// `wide_text` is whether `%s` without a length modifier stores wide text.
+fn scanText(input: [*:0]const u8, fmt_str: [*:0]const u8, ap: usize, wide_text: bool) i32 {
     const buf = std.mem.span(input);
     const fmt = std.mem.span(fmt_str);
     if (trace.enable_tracing) trace.print("MSVCRT: sscanf('{s}', '{s}')\n", .{ buf, fmt });
@@ -824,21 +917,23 @@ pub fn sscanf_impl(input: [*:0]const u8, fmt_str: [*:0]const u8, ap: usize) i32 
                     match_count += 1;
                 }
                 buf_idx = scanned.end;
-            } else if (specifier == 's') {
+            } else if (specifier == 's' or specifier == 'S') {
                 if (out_addr != 0) {
-                    var out_ptr = @as([*]u8, @ptrFromInt(out_addr));
-                    var copied: usize = 0;
-                    while (buf_idx < buf.len and !std.ascii.isWhitespace(buf[buf_idx])) {
-                        out_ptr[copied] = buf[buf_idx];
-                        copied += 1;
-                        buf_idx += 1;
-                    }
-                    if (copied > 0) {
-                        out_ptr[copied] = 0;
-                        match_count += 1;
+                    const start = buf_idx;
+                    while (buf_idx < buf.len and !std.ascii.isWhitespace(buf[buf_idx])) buf_idx += 1;
+                    const word = buf[start..buf_idx];
+                    if (word.len == 0) break;
+                    const wide = rest[0] == 'l' or (rest[0] != 'h' and wide_text == (specifier == 's'));
+                    if (wide) {
+                        const out: [*]align(1) u16 = @ptrFromInt(out_addr);
+                        for (word, 0..) |byte, i| out[i] = @intCast(ansi.byteToCodepoint(byte));
+                        out[word.len] = 0;
                     } else {
-                        break;
+                        const out: [*]u8 = @ptrFromInt(out_addr);
+                        @memcpy(out[0..word.len], word);
+                        out[word.len] = 0;
                     }
+                    match_count += 1;
                 }
             } else {
                 if (trace.enable_tracing) trace.print("  -> unhandled sscanf format '{c}'!\n", .{specifier});
@@ -873,11 +968,13 @@ pub fn stdio_common_vfprintf(_options: u64, stream: ?*anyopaque, fmt: [*:0]const
     return vfprintf(stream, fmt, ap);
 }
 
-/// UCRT common vsprintf wrapper.
-pub fn stdio_common_vsprintf(_options: u64, out: [*]u8, buf_size: usize, fmt: [*:0]const u8, _locale: usize, ap: [*]const u32) callconv(.c) i32 {
-    _ = _options;
+/// UCRT common vsprintf wrapper. `snprintf` sets option bit 1
+/// (_CRT_INTERNAL_PRINTF_STANDARD_SNPRINTF_BEHAVIOR) for C's result, the
+/// length the whole output needs; a null buffer asks for it too.
+pub fn stdio_common_vsprintf(options: u64, out: ?[*]u8, buf_size: usize, fmt: [*:0]const u8, _locale: usize, ap: [*]const u32) callconv(.c) i32 {
     _ = _locale;
-    return vsnprintf(out, buf_size, fmt, ap);
+    if (options & 2 != 0 or out == null) return @intCast(formatBounded("snprintf", out, buf_size, fmt, @intFromPtr(ap)));
+    return vsnprintf(out.?, buf_size, fmt, ap);
 }
 
 /// UCRT common vfscanf wrapper.
@@ -957,7 +1054,7 @@ test "vsnprintf honours flags, signs, and the exponent conversions" {
     try testing.expectEqualStrings("     -42", buf[0..x86_vsnprintf(&buf, 64, "%8d", @intFromPtr(&int_args))]);
     try testing.expectEqualStrings("-0000042", buf[0..x86_vsnprintf(&buf, 64, "%08d", @intFromPtr(&int_args))]);
     var pos_args = [_]u32{42};
-    try testing.expectEqualStrings("     +42", buf[0..x86_vsnprintf(&buf, 64, "%+8u", @intFromPtr(&pos_args))]);
+    try testing.expectEqualStrings("      42", buf[0..x86_vsnprintf(&buf, 64, "%+8u", @intFromPtr(&pos_args))]);
     try testing.expectEqualStrings("+42", buf[0..x86_vsnprintf(&buf, 64, "%+d", @intFromPtr(&pos_args))]);
     var hex_args = [_]u32{255};
     try testing.expectEqualStrings("    0xff", buf[0..x86_vsnprintf(&buf, 64, "%#8x", @intFromPtr(&hex_args))]);
@@ -1163,4 +1260,142 @@ test "vsnprintf float conversions round the exact binary value, ties to even" {
     // The '#' point rule survives the exact path.
     try std.testing.expectEqualStrings("2.", check(&buf, "%#.0f", 2.5));
     try std.testing.expectEqualStrings("0.e+00", check(&buf, "%#.0e", 0.0));
+}
+
+test "vsnprintf integer sizes, precision, radix and fill follow C" {
+    var buf: [64]u8 = undefined;
+    const minus_two = [_]u32{ 0xFFFF_FFFE, 0xFFFF_FFFF, 7 };
+    const big = [_]u32{ 0x89AB_CDEF, 0x0123_4567, 7 };
+    const small = [_]u32{ 42, 7 };
+    const minus = [_]u32{ @bitCast(@as(i32, -42)), 7 };
+    const zero = [_]u32{ 0, 7 };
+    const narrow = [_]u32{ 0x0001_FFFE, 7 };
+    const cases = [_]struct { [*:0]const u8, []const u32, []const u8 }{
+        // A 64-bit argument takes two slots, and the next one follows it.
+        .{ "%I64d %d", &minus_two, "-2 7" },
+        .{ "%lld %d", &minus_two, "-2 7" },
+        .{ "%I64u %d", &minus_two, "18446744073709551614 7" },
+        .{ "%I64x %d", &big, "123456789abcdef 7" },
+        .{ "%llX %d", &big, "123456789ABCDEF 7" },
+        .{ "%I32d %d", &small, "42 7" },
+        .{ "%hd %d", &narrow, "-2 7" },
+        .{ "%hu %d", &narrow, "65534 7" },
+        .{ "%hhx %d", &narrow, "fe 7" },
+        .{ "%.5d", &small, "00042" },
+        .{ "%.5d", &minus, "-00042" },
+        .{ "%8.5d|", &minus, "  -00042|" },
+        .{ "%-8.5d|", &minus, "-00042  |" },
+        .{ "%08.3d", &small, "     042" },
+        .{ "%.0d|", &zero, "|" },
+        .{ "%d", &zero, "0" },
+        .{ "%.4x", &small, "002a" },
+        .{ "%o", &small, "52" },
+        .{ "%#o", &small, "052" },
+        .{ "%#o", &zero, "0" },
+        .{ "%#.0o", &zero, "0" },
+        .{ "%#08x", &small, "0x00002a" },
+        .{ "%#.4X", &small, "0X002A" },
+        .{ "%#x", &zero, "0" },
+        // '0' does nothing once '-' left-justifies, and '+' and ' ' apply to
+        // signed conversions only.
+        .{ "%-05d|", &small, "42   |" },
+        .{ "%+u", &small, "42" },
+        .{ "% u", &small, "42" },
+        .{ "% d", &small, " 42" },
+        // The CRT prints a pointer as eight uppercase digits.
+        .{ "%p", &small, "0000002A" },
+    };
+    for (cases) |case| {
+        try testing.expectEqualStrings(case[2], buf[0..x86_vsnprintf(&buf, 64, case[0], @intFromPtr(case[1].ptr))]);
+    }
+
+    const inf: [2]u32 = @bitCast(-std.math.inf(f64));
+    try testing.expectEqualStrings("    -inf", buf[0..x86_vsnprintf(&buf, 64, "%08f", @intFromPtr(&inf))]);
+    try testing.expectEqualStrings("-INF", buf[0..x86_vsnprintf(&buf, 64, "%G", @intFromPtr(&inf))]);
+}
+
+test "printf text conversions pick narrow or wide text as MSVC documents" {
+    if (comptime !platform.host_pointers_fit_u32) return error.SkipZigTest;
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const page = try platform.mmap(null, 3 * 4096, false, -1, 0, false, false);
+    defer platform.munmap(page);
+    @memset(page, 0);
+    @memcpy(page[0..4], "caf\xe9");
+    const wide_text = std.unicode.utf8ToUtf16LeStringLiteral("p\u{20ac}x\u{4f60}");
+    @memcpy(page[64..][0..8], std.mem.sliceAsBytes(wide_text));
+    const base: u32 = @intCast(@intFromPtr(page.ptr));
+    var args = [_]u32{ base, base + 64 };
+
+    var buf: [8192]u8 = undefined;
+    try testing.expectEqualStrings("caf\xe9 p\x80x?", buf[0..x86_vsnprintf(&buf, 64, "%s %S", @intFromPtr(&args))]);
+    try testing.expectEqualStrings("caf\xe9 p\x80x?", buf[0..x86_vsnprintf(&buf, 64, "%hs %ls", @intFromPtr(&args))]);
+    var wbuf: [64]u16 = undefined;
+    const want = std.unicode.utf8ToUtf16LeStringLiteral("caf\u{e9} p\u{20ac}x\u{4f60}");
+    const wide_native = std.unicode.utf8ToUtf16LeStringLiteral("%S %s");
+    const wide_sized = std.unicode.utf8ToUtf16LeStringLiteral("%hs %ls");
+    try testing.expectEqualSlices(u16, want, wbuf[0..@intCast(swprintf_impl(&wbuf, wide_native, @intFromPtr(&args)))]);
+    try testing.expectEqualSlices(u16, want, wbuf[0..@intCast(vsnwprintf(&wbuf, 64, wide_sized, &args))]);
+    // Text of the format itself passes through, CP1252 or not.
+    const literal = std.unicode.utf8ToUtf16LeStringLiteral("\u{20ac}\u{4f60}");
+    try testing.expectEqualSlices(u16, literal, wbuf[0..@intCast(swprintf_impl(&wbuf, literal, @intFromPtr(&args)))]);
+
+    var chars = [_]u32{ 0x20AC, 0x80 };
+    try testing.expectEqualStrings("\x80\x80", buf[0..x86_vsnprintf(&buf, 64, "%C%c", @intFromPtr(&chars))]);
+    const wide_chars = std.unicode.utf8ToUtf16LeStringLiteral("%c%C");
+    try testing.expectEqualSlices(u16, &.{ 0x20AC, 0x20AC }, wbuf[0..@intCast(swprintf_impl(&wbuf, wide_chars, @intFromPtr(&chars)))]);
+
+    var none = [_]u32{ 0, 0 };
+    try testing.expectEqualStrings("(null) (nu", buf[0..x86_vsnprintf(&buf, 64, "%s %.3s", @intFromPtr(&none))]);
+
+    // A string longer than the old 4096-byte scan prints instead of vanishing.
+    @memset(page[4096..][0..5000], 'z');
+    var long = [_]u32{base + 4096};
+    try testing.expectEqual(@as(usize, 5000), x86_vsnprintf(&buf, buf.len, "%s", @intFromPtr(&long)));
+    // A precision bounds the read: this text ends at the mapping, unterminated.
+    @memset(page[3 * 4096 - 4 ..], 'e');
+    var edge = [_]u32{base + 3 * 4096 - 4};
+    try testing.expectEqualStrings("eeee", buf[0..x86_vsnprintf(&buf, 64, "%.4s", @intFromPtr(&edge))]);
+}
+
+test "UCRT snprintf reports the length the whole output needs" {
+    const args = [_]u32{12345};
+    var out: [4]u8 = undefined;
+    try testing.expectEqual(@as(i32, 5), stdio_common_vsprintf(2, &out, out.len, "%d", 0, &args));
+    try testing.expectEqualStrings("123", std.mem.sliceTo(&out, 0));
+    try testing.expectEqual(@as(i32, 5), stdio_common_vsprintf(2, null, 0, "%d", 0, &args));
+    try testing.expectEqual(@as(i32, -1), stdio_common_vsprintf(0, &out, out.len, "%d", 0, &args));
+    // _snprintf: a count of zero holds nothing, so any output is an overflow.
+    try testing.expectEqual(@as(i32, -1), vsnprintf(&out, 0, "%d", &args));
+    try testing.expectEqual(@as(i32, 0), vsnprintf(&out, 0, "", &args));
+}
+
+test "vsnprintf %f rounds up when every kept digit is zero" {
+    var buf: [64]u8 = undefined;
+    // Each expected string is glibc's; MSVC agrees except on exact ties.
+    const cases = [_]struct { [*:0]const u8, f64, []const u8 }{
+        .{ "%.6f", 1e-6, "0.000001" },                         .{ "%.6f", 9e-7, "0.000001" },
+        .{ "%.6f", 5e-8, "0.000000" },                         .{ "%.0f", 0.6, "1" },
+        .{ "%.0f", 0.4, "0" },                                 .{ "%.0f", 0.5, "0" },
+        .{ "%.1f", 0.06, "0.1" },                              .{ "%.2f", 0.004, "0.00" },
+        .{ "%.2f", -0.006, "-0.01" },                          .{ "%#.0f", 0.75, "1." },
+        .{ "%.30f", 0.5, "0.500000000000000000000000000000" }, .{ "%.25f", 0.1, "0.1000000000000000055511151" },
+    };
+    for (cases) |case| {
+        const bits: [2]u32 = @bitCast(case[1]);
+        try testing.expectEqualStrings(case[2], buf[0..x86_vsnprintf(&buf, 64, case[0], @intFromPtr(&bits))]);
+    }
+}
+
+test "swscanf stores wide text for %s and narrow text for %S" {
+    if (comptime !platform.host_pointers_fit_u32) return error.SkipZigTest;
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const page = try platform.mmap(null, 4096, false, -1, 0, false, false);
+    defer platform.munmap(page);
+    @memset(page, 0xEE);
+    const base: u32 = @intCast(@intFromPtr(page.ptr));
+    var args = [_]u32{ base, base + 64 };
+    const input = std.unicode.utf8ToUtf16LeStringLiteral("\u{20ac}5 ok");
+    try testing.expectEqual(@as(i32, 2), swscanf_impl(input, std.unicode.utf8ToUtf16LeStringLiteral("%s %S"), @intFromPtr(&args)));
+    try testing.expectEqualSlices(u8, &.{ 0xAC, 0x20, '5', 0, 0, 0, 0xEE }, page[0..7]);
+    try testing.expectEqualSlices(u8, &.{ 'o', 'k', 0, 0xEE }, page[64..68]);
 }

@@ -18,35 +18,21 @@ fn readUtf16StringInto(allocator: std.mem.Allocator, list: *std.ArrayList(u8), r
 
     var unit = first orelse try reader.takeInt(u16, .little);
     while (unit != 0) {
-        if (unit < 0x80) {
-            if (!strip_cr or unit != '\r') {
-                try list.append(allocator, @intCast(unit));
-            }
-            unit = try reader.takeInt(u16, .little);
-            continue;
-        }
-        var cp: u21 = unit;
-        if (unit >= 0xD800 and unit < 0xDC00) {
-            cp = 0xFFFD;
-            if (reader.buffered().len >= 2) {
-                const next = try reader.takeInt(u16, .little);
-                if (next >= 0xDC00 and next < 0xE000) {
-                    cp = @as(u21, 0x10000) + ((@as(u21, unit) - 0xD800) << 10) + (@as(u21, next) - 0xDC00);
-                } else {
-                    // `next` is already consumed and is not part of the pair,
-                    // so it must be emitted as a code point of its own or the
-                    // character is lost from the string.
-                    try json_utils.appendCodepoint(allocator, list, 0xFFFD);
-                    if (!strip_cr or next != '\r') {
-                        try json_utils.appendCodepoint(allocator, list, next);
-                    }
-                }
-            }
-        } else if (unit >= 0xDC00 and unit < 0xE000) {
-            cp = 0xFFFD;
-        }
-        try json_utils.appendCodepoint(allocator, list, cp);
+        const high = unit;
         unit = try reader.takeInt(u16, .little);
+        const cp: u21 = switch (high) {
+            '\r' => if (strip_cr) continue else '\r',
+            0xD800...0xDBFF => switch (unit) {
+                0xDC00...0xDFFF => |low| pair: {
+                    unit = try reader.takeInt(u16, .little);
+                    break :pair @as(u21, 0x10000) + ((@as(u21, high) - 0xD800) << 10) + (@as(u21, low) - 0xDC00);
+                },
+                else => 0xFFFD,
+            },
+            0xDC00...0xDFFF => 0xFFFD,
+            else => high,
+        };
+        if (cp < 0x80) try list.append(allocator, @intCast(cp)) else try json_utils.appendCodepoint(allocator, list, cp);
     }
 }
 
@@ -190,6 +176,25 @@ pub fn parseDialogData(allocator: std.mem.Allocator, data: []const u8) !?[]const
 }
 
 const testing = std.testing;
+
+test "an unpaired high surrogate becomes one U+FFFD and keeps the unit after it" {
+    const cases = [_]struct { units: []const u16, want: []const u8 }{
+        .{ .units = &.{ 'a', 0xD83D, 'b', 0 }, .want = "a\u{FFFD}b" },
+        // The terminator is not swallowed: the unit after it stays unread.
+        .{ .units = &.{ 0xD83D, 0, 'x' }, .want = "\u{FFFD}" },
+        .{ .units = &.{ 0xD83D, 0xD83D, 0xDE00, 0 }, .want = "\u{FFFD}\u{1F600}" },
+        .{ .units = &.{ 0xDE00, '\r', 0xE9, 0 }, .want = "\u{FFFD}\u{E9}" },
+    };
+    var list: std.ArrayList(u8) = .empty;
+    defer list.deinit(std.testing.allocator);
+    for (cases) |case| {
+        var reader: std.Io.Reader = .fixed(std.mem.sliceAsBytes(case.units));
+        try readUtf16StringInto(std.testing.allocator, &list, &reader, null, true);
+        try std.testing.expectEqualStrings(case.want, list.items);
+        const terminator = std.mem.findScalar(u16, case.units, 0).?;
+        try std.testing.expectEqual(2 * (terminator + 1), reader.seek);
+    }
+}
 
 test "parseDialogData: string class name keeps its first character" {
     // DIALOG (not DIALOGEX), one item whose class is the string

@@ -50,6 +50,14 @@ pub fn stub_DragQueryFileW(hDrop: usize, iFile: u32, lpszFile: usize, cch: u32) 
     return 0;
 }
 
+const ShFileInfoA = extern struct {
+    hIcon: u32 = 0,
+    iIcon: i32 = 0,
+    dwAttributes: u32 = 0,
+    szDisplayName: [260]u8 = @splat(0),
+    szTypeName: [80]u8 = @splat(0),
+};
+
 /// Implementation status: Partially implemented
 pub fn SHGetFileInfoA(pszPath: usize, dwFileAttributes: u32, psfi: usize, cbFileInfo: u32, uFlags: u32) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) {
@@ -57,52 +65,23 @@ pub fn SHGetFileInfoA(pszPath: usize, dwFileAttributes: u32, psfi: usize, cbFile
         trace.print("SHELL32: SHGetFileInfoA('{s}', attrs=0x{X}, flags=0x{X})\n", .{ path, dwFileAttributes, uFlags });
     }
 
-    // SHFILEINFOA struct layout (32-bit):
-    // HICON  hIcon;          // offset 0, 4 bytes
-    // int    iIcon;          // offset 4, 4 bytes
-    // DWORD  dwAttributes;   // offset 8, 4 bytes
-    // char   szDisplayName[MAX_PATH]; // offset 12, 260 bytes
-    // char   szTypeName[80]; // offset 272, 80 bytes
-    // Total: 352 bytes
-    const SHGFI_ICON: u32 = 0x000000100;
-    const SHGFI_DISPLAYNAME: u32 = 0x000000200;
-    const SHGFI_TYPENAME: u32 = 0x000000400;
-    const SHGFI_SYSICONINDEX: u32 = 0x000004000;
+    // A caller may pass less than the whole structure: fill a local one and
+    // copy out only the bytes the guest's buffer holds.
+    var info: ShFileInfoA = .{};
+    if ((uFlags & 0x100) != 0) info.hIcon = 0x0000BEEF; // SHGFI_ICON: a dummy HICON
+    if ((uFlags & 0x4000) != 0) info.iIcon = 1; // SHGFI_SYSICONINDEX
+    if ((uFlags & 0x200) != 0 and pszPath != 0 and uFlags & 0x8 == 0) { // SHGFI_DISPLAYNAME, not SHGFI_PIDL
+        const name = trace.c_span(pszPath);
+        const basename_start = if (std.mem.findLastAny(u8, name, "\\/")) |sep| sep + 1 else 0;
+        const stored = text_utils.truncateUtf8(name[basename_start..], info.szDisplayName.len - 1);
+        @memcpy(info.szDisplayName[0..stored.len], stored);
+    }
+    if ((uFlags & 0x400) != 0) info.szTypeName[0.."Application".len].* = "Application".*; // SHGFI_TYPENAME
 
-    if (psfi != 0 and cbFileInfo > 0) {
-        // Zero the struct first
-        const clear_size: usize = @min(@as(usize, cbFileInfo), 352);
-        @memset(@as([*]u8, @ptrFromInt(psfi))[0..clear_size], 0);
-
-        if ((uFlags & SHGFI_ICON) != 0) {
-            // Return a dummy HICON handle (non-zero = success)
-            @as(*u32, @ptrFromInt(psfi)).* = 0x0000BEEF;
-        }
-
-        if ((uFlags & SHGFI_SYSICONINDEX) != 0) {
-            // iIcon = system image list index (dummy = 1)
-            @as(*i32, @ptrFromInt(psfi + 4)).* = 1;
-        }
-
-        if ((uFlags & SHGFI_DISPLAYNAME) != 0) {
-            // Copy filename to szDisplayName at offset 12
-            if (pszPath != 0) {
-                const name = trace.c_span(pszPath);
-                // Find last backslash to get basename
-                const basename_start = if (std.mem.findLastAny(u8, name, "\\/")) |sep| sep + 1 else 0;
-                const basename = name[basename_start..];
-                const display_ptr = @as([*]u8, @ptrFromInt(psfi + 12));
-                const stored = text_utils.truncateUtf8(basename, 259);
-                @memcpy(display_ptr[0..stored.len], stored);
-            }
-        }
-
-        if ((uFlags & SHGFI_TYPENAME) != 0) {
-            // Write type name at offset 272
-            const type_ptr = @as([*]u8, @ptrFromInt(psfi + 272));
-            const type_str = "Application";
-            @memcpy(type_ptr[0..type_str.len], type_str);
-        }
+    if (psfi != 0) {
+        const bytes = std.mem.asBytes(&info);
+        const len = @min(cbFileInfo, bytes.len);
+        @memcpy(@as([*]u8, @ptrFromInt(trace.addr(psfi)))[0..len], bytes[0..len]);
     }
 
     return 1; // Success (non-zero)
@@ -126,7 +105,7 @@ pub fn SHGetSpecialFolderLocation(hwndOwner: usize, nFolder: i32, ppidl: usize) 
     buf[2] = 0; // padding
     buf[3] = 0; // terminator SHITEMID (cb=0)
 
-    @as(*u32, @ptrFromInt(ppidl)).* = @truncate(@intFromPtr(pidl_ptr));
+    trace.writeGuestPtr(ppidl, @import("../shared.zig").hostToGuest(@intFromPtr(pidl_ptr)));
     return 0; // S_OK
 }
 
@@ -136,7 +115,7 @@ pub fn stub_SHGetPathFromIDListA(pidl: usize, pszPath: usize) callconv(w32cc.WIN
     if (trace.enable_tracing) trace.print("SHELL32: SHGetPathFromIDListA(pidl={x})\n", .{pidl});
     if (pidl == 0 or pszPath == 0) return 0;
 
-    const buf = @as(*const [4]u16, @ptrFromInt(pidl));
+    const buf = @as(*align(1) const [4]u16, @ptrFromInt(trace.addr(pidl)));
     const cb = buf[0];
     if (cb == 6) {
         // Our fake PIDL — decode CSIDL
@@ -151,7 +130,7 @@ pub fn stub_SHGetPathFromIDListA(pidl: usize, pszPath: usize) callconv(w32cc.WIN
             0x26 => "C:\\Program Files", // CSIDL_PROGRAM_FILES
             else => "C:\\",
         };
-        const dst = @as([*]u8, @ptrFromInt(pszPath));
+        const dst = @as([*]u8, @ptrFromInt(trace.addr(pszPath)));
         @memcpy(dst[0..path.len], path);
         dst[path.len] = 0;
         if (trace.enable_tracing) trace.print("SHELL32: SHGetPathFromIDListA -> '{s}'\n", .{path});
@@ -159,7 +138,7 @@ pub fn stub_SHGetPathFromIDListA(pidl: usize, pszPath: usize) callconv(w32cc.WIN
     }
 
     // Unknown PIDL format — return empty
-    @as(*u8, @ptrFromInt(pszPath)).* = 0;
+    @as(*u8, @ptrFromInt(trace.addr(pszPath))).* = 0;
     return 0;
 }
 
@@ -227,4 +206,18 @@ pub fn ShellAboutW(hWnd: usize, szApp: usize, szOtherStuff: usize, hIcon: usize)
 
     renderer.showMessageBox(title, text);
     return 1;
+}
+
+test "SHGetFileInfoA writes only the bytes the caller's structure holds" {
+    const everything = 0x100 | 0x200 | 0x400 | 0x4000;
+    const path = "C:\\dir\\game.exe";
+    var small: [32]u8 = @splat(0xAA);
+    try std.testing.expectEqual(@as(usize, 1), SHGetFileInfoA(@intFromPtr(path.ptr), 0, @intFromPtr(&small), 16, everything));
+    try std.testing.expectEqualStrings("game", small[12..16]);
+    try std.testing.expectEqualSlices(u8, &@as([16]u8, @splat(0xAA)), small[16..]);
+
+    var info: ShFileInfoA = undefined;
+    try std.testing.expectEqual(@as(usize, 1), SHGetFileInfoA(@intFromPtr(path.ptr), 0, @intFromPtr(&info), @sizeOf(ShFileInfoA), everything));
+    try std.testing.expectEqualStrings("game.exe", std.mem.sliceTo(&info.szDisplayName, 0));
+    try std.testing.expectEqualStrings("Application", std.mem.sliceTo(&info.szTypeName, 0));
 }

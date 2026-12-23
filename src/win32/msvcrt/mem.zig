@@ -51,10 +51,9 @@ pub fn memset(dest: [*]u8, c: i32, count: usize) callconv(.c) [*]u8 {
     return dest;
 }
 
-pub fn memcpy(dest: [*]u8, src: [*]const u8, count: usize) callconv(.c) [*]u8 {
-    if (count > 0) @memcpy(dest[0..count], src[0..count]);
-    return dest;
-}
+/// The CRT's memcpy copies overlapping blocks correctly too, and guests built
+/// against it rely on that, so it is memmove.
+pub const memcpy = memmove;
 
 pub fn memmove(dest: [*]u8, src: [*]const u8, count: usize) callconv(.c) [*]u8 {
     @memmove(dest[0..count], src[0..count]);
@@ -108,4 +107,14 @@ test "memicmp folds CP1252 letters, not only ASCII" {
     const c = [_]u8{'a'};
     const d = [_]u8{'B'};
     try std.testing.expect(memicmp(&c, &d, 1) < 0);
+}
+
+test "memcpy copies overlapping blocks as the CRT does" {
+    var buf = "abcdef".*;
+    _ = memcpy(buf[1..].ptr, &buf, 5);
+    try std.testing.expectEqualStrings("aabcde", &buf);
+    _ = memcpy(&buf, buf[1..].ptr, 5);
+    try std.testing.expectEqualStrings("abcdee", &buf);
+    _ = memcpy(&buf, &buf, buf.len);
+    try std.testing.expectEqualStrings("abcdee", &buf);
 }

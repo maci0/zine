@@ -453,6 +453,48 @@ pub fn resolveAllImports(environment: *Environment, allocator: std.mem.Allocator
     }
 }
 
+/// Joins `args` into the NUL-terminated command line the CRT and
+/// GetCommandLineA hand the guest, and returns its length. A line that does
+/// not fit in `out` is cut at a character boundary.
+pub fn writeCommandLine(out: []u8, args: []const ?[*:0]u8) usize {
+    const limit = out.len - 1;
+    var pos: usize = 0;
+    for (args) |arg_opt| {
+        const arg = std.mem.span(arg_opt orelse continue);
+        // Quote an argument that contains a blank or a quote (or is
+        // empty) so the CRT's split of _acmdln/GetCommandLineA returns
+        // the same argv the guest was launched with; an argument that
+        // arrives already quoted keeps its quotes without doubling.
+        const already_quoted = arg.len >= 2 and arg[0] == '"' and arg[arg.len - 1] == '"';
+        const quote = if (arg.len == 0 or std.mem.findAny(u8, arg, " \t\"") != null) "\"" else "";
+        const text = if (already_quoted) arg[1 .. arg.len - 1] else arg;
+        pos = appendClipped(out[0..limit], pos, if (pos > 0) " " else "");
+        pos = appendClipped(out[0..limit], pos, quote);
+        var at: usize = 0;
+        while (at < text.len) {
+            const c = text[at];
+            // Escape an embedded quote.
+            if (c == '"') pos = appendClipped(out[0..limit], pos, "\\");
+            // One UTF-8 scalar at a time, so the cut never splits a character.
+            const scalar_len: usize = if (c >= 0xF0) 4 else if (c >= 0xE0) 3 else if (c >= 0xC0) 2 else 1;
+            const scalar = text[at..@min(at + scalar_len, text.len)];
+            if (pos + scalar.len > limit) break;
+            pos = appendClipped(out[0..limit], pos, scalar);
+            at += scalar.len;
+        }
+        pos = appendClipped(out[0..limit], pos, quote);
+    }
+    out[pos] = 0;
+    return pos;
+}
+
+/// Copies as much of `text` to `out[pos..]` as fits. Returns the new end.
+fn appendClipped(out: []u8, pos: usize, text: []const u8) usize {
+    const len = @min(text.len, out.len - pos);
+    @memcpy(out[pos..][0..len], text[0..len]);
+    return pos + len;
+}
+
 // JIT / Interpreter Helpers
 
 /// Scan x86 code to find the end of a basic block (up to a terminating
@@ -482,14 +524,44 @@ pub fn scanBlock(code: []const u8) usize {
 
 const jit_compiler = @import("jit/compiler.zig");
 
+/// Takes one interpreter step and returns the address right after the
+/// instruction at EIP, which is where EIP lands unless control was transferred
+/// or the step ran on into a conditional jump.
+pub fn stepLinear(cpu: *x86_cpu.Cpu, decode_cache: *x86_execute.DecodeCache) u32 {
+    const eip = cpu.eip;
+    var length: u8 = 1;
+    if (cpu.memory.readSlice(eip, 16)) |bytes| {
+        const code = bytes[0..16];
+        if (decode_cache.lookupInsn(eip, code)) |insn| {
+            length = insn.length;
+        } else {
+            const decoded = x86_decoder.decode(code);
+            if (decoded.length > 0) {
+                length = decoded.length;
+                _ = decode_cache.storeInsn(eip, code, decoded);
+            }
+        }
+    }
+    x86_execute.step(cpu, decode_cache);
+    return eip +% length;
+}
+
 /// JIT validation loop: compiles x86 blocks to WASM while executing via
 /// the software interpreter. Compiled blocks are validated but not executed
 /// — the interpreter handles all actual instruction execution.
 pub fn runWithJit(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator) void {
+    const blocks_compiled = validateBlocks(cpu, allocator);
+    log.info("JIT: compiled {d} basic blocks", .{blocks_compiled});
+}
+
+/// Runs the guest and compiles the block at every address control was
+/// transferred to. Returns how many compiled.
+fn validateBlocks(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator) u32 {
     var jit = jit_compiler.JitCompiler.init(allocator, 0);
     defer jit.deinit();
 
     var blocks_compiled: u32 = 0;
+    var blocks_refused: u32 = 0;
     var expected_next_eip: u32 = 0;
     var decode_cache: x86_execute.DecodeCache = undefined;
     decode_cache.reset();
@@ -512,19 +584,25 @@ pub fn runWithJit(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator) void {
                         }
                         allocator.free(wasm_bin);
                     } else |jit_err| {
-                        log.warn("JIT: failed to compile block at EIP=0x{X} ({d} bytes): {}", .{
-                            eip, block_len, jit_err,
-                        });
+                        // One verdict is enough: without the mark, a loop over
+                        // an untranslated opcode would retry and warn each pass.
+                        jit.markCached(eip);
+                        blocks_refused += 1;
+                        if (blocks_refused <= 10) {
+                            log.warn("JIT: failed to compile block at EIP=0x{X} ({d} bytes): {}", .{
+                                eip, block_len, jit_err,
+                            });
+                        } else if (blocks_refused == 11) {
+                            log.warn("JIT: (suppressing further refusal logs)", .{});
+                        }
                     }
                 }
             }
         }
 
-        x86_execute.step(cpu, &decode_cache);
-        expected_next_eip = cpu.eip;
+        expected_next_eip = stepLinear(cpu, &decode_cache);
     }
-
-    log.info("JIT: compiled {d} unique basic blocks", .{blocks_compiled});
+    return blocks_compiled;
 }
 
 // Tests
@@ -666,4 +744,39 @@ test "getWin32PathDirs: guest PATH entries translate to host paths" {
     var quoted = try getWin32PathDirs(testing.allocator, "\"C:\\Program Files\\app\";C:\\x");
     defer freeHostPathDirs(testing.allocator, &quoted);
     try expectPathEntries(quoted.items, &.{ "drive_c/Program Files/app", "drive_c/x" });
+}
+
+test "jit validation compiles every block entered, not just the first" {
+    var code: [512]u8 = @splat(0xF4); // HLT
+    const program = [_]u8{
+        0xB9, 0x02, 0x00, 0x00, 0x00, // 1000: MOV ECX, 2
+        0x49, // 1005: DEC ECX
+        0x75, 0xFD, // 1006: JNZ 1005
+        0xEB, 0x02, // 1008: JMP 100C
+        0x90, 0x90,
+        0x40, 0xF4, // 100C: INC EAX; HLT
+    };
+    @memcpy(code[0..program.len], &program);
+    var cpu = x86_cpu.Cpu{};
+    cpu.memory = .{ .base = &code, .base_addr = 0x1000 };
+    cpu.eip = 0x1000;
+    // The entry, the loop head, the loop's exit and the jump target. The exit
+    // counts because one step executes DEC and JNZ together.
+    try testing.expectEqual(@as(u32, 4), validateBlocks(&cpu, testing.allocator));
+    try testing.expectEqual(@as(u32, 1), cpu.eax);
+}
+
+test "command line quotes what the CRT would split and cuts at a character" {
+    var out: [64]u8 = undefined;
+    const args = [_]?[*:0]u8{
+        @constCast("Z:\\a.exe"), @constCast("b c"), @constCast(""), @constCast("\"q r\""), @constCast("s\"t"), null,
+    };
+    var len = writeCommandLine(&out, &args);
+    try testing.expectEqualStrings("Z:\\a.exe \"b c\" \"\" \"q r\" \"s\\\"t\"", out[0..len]);
+    try testing.expectEqual(@as(u8, 0), out[len]);
+
+    len = writeCommandLine(out[0..10], &.{@constCast("1234567é9")});
+    try testing.expectEqualStrings("1234567é", out[0..len]);
+    len = writeCommandLine(out[0..9], &.{@constCast("1234567é9")});
+    try testing.expectEqualStrings("1234567", out[0..len]);
 }

@@ -235,6 +235,12 @@ fn recycleFileSlotPtr(ptr: usize) void {
     file_ptr_free_count += 1;
 }
 
+/// Host address of the `_iob` array the guest sees: its guest-heap copy once
+/// published, the host table before that.
+fn iobAddr() usize {
+    return if (iob_guest_addr != 0) trace.addr(iob_guest_addr) else @intFromPtr(&msvcrt_iob);
+}
+
 const ResolvedStream = struct {
     file: std.Io.File,
     buf_idx: usize,
@@ -245,7 +251,7 @@ const ResolvedStream = struct {
 fn getFileAndBufIndex(ptr: ?*anyopaque) ?ResolvedStream {
     const p = ptr orelse return null;
     const ptr_val = @intFromPtr(p);
-    const iob_start = if (iob_guest_addr != 0) trace.addr(iob_guest_addr) else @intFromPtr(&msvcrt_iob);
+    const iob_start = iobAddr();
     if (ptr_val >= iob_start and ptr_val < iob_start + @sizeOf(@TypeOf(msvcrt_iob))) {
         // _iob index is the descriptor: 0 stdin, 1 stdout, 2 stderr.
         const std_idx = (ptr_val - iob_start) / @sizeOf(MSVCRT_FILE);
@@ -339,15 +345,14 @@ const O_BINARY: i32 = 0x8000;
 const O_TEXT: i32 = 0x4000;
 const O_NOINHERIT: i32 = 0x0080;
 
-/// Per-fd translation mode selected by _setmode, keyed by fd (0..63
-/// covers the table fopen uses; fds past it read back as text, the CRT
-/// default). Set only on a successful _setmode: a failed call must not
+/// Per-fd translation mode selected by _setmode, keyed by fd (fds past the
+/// table read back as text, the CRT default). Set only on a successful _setmode: a failed call must not
 /// change what a later _setmode reports as the previous mode.
 var fd_translation_mode: [64]i32 = @as([64]i32, @splat(O_TEXT));
 
 /// Guards the check-and-set in _setmode: two threads setting the same fd
 /// both read the same previous mode, corrupting saved-mode logic. Leaf
-/// lock: wraps only the fd-validity read and table RMW, never a syscall,
+/// lock: wraps only the table RMW, never a syscall,
 /// never held while taking file_table_mutex (fopen takes only the latter).
 var fd_mode_mutex: runtime.Mutex = .{};
 
@@ -362,8 +367,8 @@ pub fn setmode(fd: i32, mode: i32) callconv(.c) i32 {
     // silently reporting success (previous mode 0) made the guest's
     // mode check pass on a bad fd, and every later read assumed a
     // translation that was never established.
-    const fd_valid = (fd >= 0 and fd < 3) or (fd >= 3 and fd < 3 + max_files and file_handles[@intCast(fd - 3)] != null);
-    if (!fd_valid) {
+    // Guest descriptors are host descriptors, from _open as from fopen.
+    if (fd < 0 or host_io.statFile(host_io.fileFromFd(fd)) == null) {
         state.setErrno(9); // EBADF
         return -1;
     }
@@ -379,7 +384,8 @@ pub fn setmode(fd: i32, mode: i32) callconv(.c) i32 {
         state.setErrno(22); // EINVAL
         return -1;
     }
-    const slot: usize = if (fd >= 0 and fd < 64) @intCast(fd) else 63;
+    if (fd >= fd_translation_mode.len) return O_TEXT;
+    const slot: usize = @intCast(fd);
     fd_mode_mutex.lock();
     defer fd_mode_mutex.unlock();
     const prev = fd_translation_mode[slot];
@@ -814,7 +820,12 @@ pub fn fgets(buf_ptr: usize, max_count: i32, f: ?*anyopaque) callconv(.c) usize 
                 hit_eof = true;
                 break;
             };
-            if (c == '\r') continue; // strip carriage return for now
+            // Text mode reads CR LF as LF; a CR before anything else stays.
+            if (c == '\r') {
+                const next = streamGetByte(bidx, file) catch null;
+                if (next != null) stream_read_bufs[bidx].pos -= 1;
+                if (next == '\n') continue;
+            }
             buf[i] = c;
             i += 1;
             if (c == '\n') break;
@@ -855,7 +866,7 @@ pub fn fgetc(f: ?*anyopaque) callconv(.c) i32 {
 /// Gets a character from stdin.
 /// Implementation status: Partially implemented
 pub fn getchar() callconv(.c) i32 {
-    return fgetc(@ptrCast(&msvcrt_iob[0]));
+    return fgetc(@ptrFromInt(iobAddr()));
 }
 
 /// Writes a character to a stream.
@@ -930,26 +941,27 @@ fn fprintf_impl(f: ?*anyopaque, format: [*:0]const u8, ap: usize) i32 {
     return -1;
 }
 
-/// Writes formatted data to a stream.
+/// Writes formatted wide data to a stream, narrowed to the ANSI code page as
+/// a text stream does. Returns the wide characters written.
 /// Implementation status: Partially implemented
-pub fn fwprintf(f: ?*anyopaque, format_ptr: usize) callconv(.c) i32 {
-    if (getFile(f)) |file| {
-        if (format_ptr != 0) {
-            const fmt = @as([*]const u16, @ptrFromInt(format_ptr));
-            const max_len = 4096;
-            const len = std.mem.findScalar(u16, fmt[0..max_len], 0) orelse max_len;
+pub const fwprintf = if (!platform_mod.is_x86) fwprintf_impl else stub_fwprintf_native;
 
-            var buf: [4096]u8 = undefined;
-            const outer = ansi.wideToAnsi(fmt[0..len], &buf);
-            host_io.writeAllToFile(file, outer) catch |err| {
-                setStreamError(f, "write", err);
-                return -1;
-            };
-            return @intCast(outer.len);
-        }
+fn stub_fwprintf_native(f: ?*anyopaque, format_ptr: usize, ...) callconv(.c) i32 {
+    var ap = @cVaStart();
+    defer @cVaEnd(&ap);
+    return fwprintf_impl(f, @ptrFromInt(format_ptr), fmt_mod.va_list_to_usize(ap));
+}
+
+fn fwprintf_impl(f: ?*anyopaque, format: ?[*:0]const u16, ap: usize) callconv(.c) i32 {
+    const file = getFile(f) orelse return -1;
+    var wide: [4096]u16 = undefined;
+    const len = fmt_mod.formatWide(&wide, wide.len, format orelse return -1, ap);
+    var buf: [4096]u8 = undefined;
+    host_io.writeAllToFile(file, ansi.wideToAnsi(wide[0..len], &buf)) catch |err| {
+        setStreamError(f, "write", err);
         return -1;
-    }
-    return -1;
+    };
+    return @intCast(len);
 }
 
 // Tests
@@ -1127,4 +1139,102 @@ test "_setmode records the mode, returns the previous, and rejects bad input" {
     try std.testing.expectEqual(@as(i32, -1), setmode(1, O_BINARY | 0x0001));
     try std.testing.expectEqual(@as(i32, 22), state.getErrno());
     try std.testing.expectEqual(@as(i32, O_TEXT), setmode(1, O_BINARY));
+}
+
+/// Points fd `fd` at `file` until `restore`.
+const RedirectedFd = struct {
+    fd: i32,
+    saved: i32,
+
+    fn init(fd: i32, file: std.Io.File) RedirectedFd {
+        const saved: i32 = @intCast(std.os.linux.dup(fd));
+        _ = std.os.linux.dup2(file.handle, fd);
+        return .{ .fd = fd, .saved = saved };
+    }
+
+    fn restore(self: RedirectedFd) void {
+        _ = std.os.linux.dup2(self.saved, self.fd);
+        _ = std.os.linux.close(self.saved);
+    }
+};
+
+test "standard streams resolve through the published _iob copy" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    const saved_addr = iob_guest_addr;
+    const saved_buf = stream_read_bufs[max_files];
+    defer {
+        iob_guest_addr = saved_addr;
+        stream_read_bufs[max_files] = saved_buf;
+    }
+    var copy = msvcrt_iob;
+    iob_guest_addr = @intFromPtr(&copy);
+    stream_read_bufs[max_files].clear();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile(std.testing.io, "std", .{ .read = true });
+    defer file.close(std.testing.io);
+
+    // vfprintf(stderr) must reach fd 2, not fall back to stdout.
+    const args = [_]u32{7};
+    {
+        const err_fd = RedirectedFd.init(2, file);
+        defer err_fd.restore();
+        try std.testing.expectEqual(@as(i32, 2), fmt_mod.vfprintf(@ptrCast(&copy[2]), "%d\n", &args));
+        const wide_format = std.unicode.utf8ToUtf16LeStringLiteral("\u{20ac}%d");
+        const wide_args = [_]u32{8};
+        try std.testing.expectEqual(@as(i32, 2), if (comptime platform_mod.is_x86)
+            fwprintf(@ptrCast(&copy[2]), @intFromPtr(wide_format), @as(u32, 8))
+        else
+            fwprintf(@ptrCast(&copy[2]), wide_format, @intFromPtr(&wide_args)));
+    }
+    var text: [8]u8 = undefined;
+    const n = try host_io.readPositional(file, &text, 0);
+    try std.testing.expectEqualStrings("7\n\x808", text[0..n]);
+
+    _ = std.os.linux.lseek(file.handle, 0, 0);
+    const in_fd = RedirectedFd.init(0, file);
+    defer in_fd.restore();
+    for ("7\n\x808") |c| try std.testing.expectEqual(@as(i32, c), getchar());
+    try std.testing.expectEqual(@as(i32, -1), getchar());
+    // The end-of-file indicator lands in the FILE the guest tests.
+    try std.testing.expect(feof(@ptrCast(&copy[0])) != 0);
+}
+
+test "fgets keeps a carriage return no line feed follows" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    const saved_buf = stream_read_bufs[max_files];
+    defer stream_read_bufs[max_files] = saved_buf;
+    stream_read_bufs[max_files].clear();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile(std.testing.io, "cr", .{ .read = true });
+    defer file.close(std.testing.io);
+    try host_io.writeAllToFile(file, "a\r\nb\rc\n\r");
+    _ = std.os.linux.lseek(file.handle, 0, 0);
+    const in_fd = RedirectedFd.init(0, file);
+    defer in_fd.restore();
+
+    const stdin: ?*anyopaque = @ptrFromInt(iobAddr());
+    var line: [16]u8 = undefined;
+    for ([_][]const u8{ "a\n", "b\rc\n", "\r" }) |want| {
+        try std.testing.expectEqual(@intFromPtr(&line), fgets(@intFromPtr(&line), line.len, stdin));
+        try std.testing.expectEqualStrings(want, std.mem.sliceTo(&line, 0));
+    }
+    try std.testing.expectEqual(@as(usize, 0), fgets(@intFromPtr(&line), line.len, stdin));
+}
+
+test "_setmode accepts any open descriptor and no closed one" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile(std.testing.io, "mode", .{});
+    // As _open returns it: no FILE names this descriptor.
+    const fd: i32 = @intCast(file.handle);
+    _ = setmode(fd, O_TEXT);
+    try std.testing.expectEqual(@as(i32, O_TEXT), setmode(fd, O_BINARY));
+    try std.testing.expectEqual(@as(i32, O_BINARY), setmode(fd, O_TEXT));
+    file.close(std.testing.io);
+    try std.testing.expectEqual(@as(i32, -1), setmode(fd, O_BINARY));
+    try std.testing.expectEqual(@as(i32, 9), state.getErrno());
 }

@@ -196,7 +196,12 @@ pub fn write(fd: i32, buffer_ptr: usize, count: u32) callconv(.c) i32 {
     // (which may return a stale host pointer if WASM memory grew)
     const slice = if (x86_memory.guest_memory) |gmem| blk: {
         const offset = @as(u32, @truncate(buffer_ptr)) -% gmem.base_addr;
-        if (offset + count <= gmem.base.len) {
+        if (offset < gmem.base.len) {
+            // A count past the end of guest memory names no buffer.
+            if (count > gmem.base.len - offset) {
+                state.setErrno(22); // EINVAL
+                return -1;
+            }
             break :blk gmem.base[offset..][0..count];
         }
         break :blk @as([*]const u8, @ptrFromInt(trace.addr(buffer_ptr)))[0..count];
@@ -210,7 +215,7 @@ pub fn write(fd: i32, buffer_ptr: usize, count: u32) callconv(.c) i32 {
         if (trace.enable_tracing) trace.print("MSVCRT: _write(fd={d}, count={d}) failed: {t}\n", .{ fd, count, err });
         return -1;
     };
-    return @intCast(count);
+    return @bitCast(count);
 }
 
 /// Moves the file pointer to the specified location.
@@ -220,7 +225,7 @@ pub fn lseek(fd: i32, offset: i32, origin: i32) callconv(.c) i32 {
     const file = host_io.fileFromFd(fd);
     const pos = @import("../../platform.zig").lseek(file.handle, offset, @intCast(origin));
     if (pos < 0) return -1;
-    return @intCast(pos);
+    return longOrOverflow(pos);
 }
 
 /// Closes the specified file.
@@ -603,4 +608,37 @@ test "_findfirst enumerates matches in sorted order and _findclose releases" {
     try std.testing.expectEqual(@as(i32, 2), state.getErrno());
 
     try std.testing.expectEqual(@as(i32, 0), findclose(handle));
+}
+
+test "_lseek past 2 GiB fails instead of trapping" {
+    if (comptime !@import("../../platform.zig").is_native) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const sparse = try tmp.dir.createFile(std.testing.io, "sparse", .{});
+    defer sparse.close(std.testing.io);
+    const fd: i32 = @intCast(sparse.handle);
+    const max = std.math.maxInt(i32);
+    try std.testing.expectEqual(@as(i32, max), lseek(fd, max, 0));
+    try std.testing.expectEqual(@as(i32, -1), lseek(fd, 1, 1));
+    try std.testing.expectEqual(ERRNO_EOVERFLOW, state.getErrno());
+    try std.testing.expectEqual(@as(i32, 0), lseek(fd, 0, 0));
+}
+
+test "_write rejects a count past the end of guest memory" {
+    if (comptime !@import("../../platform.zig").is_native) return error.SkipZigTest;
+    const saved = x86_memory.guest_memory;
+    defer x86_memory.guest_memory = saved;
+    var bytes: [64]u8 = @splat('x');
+    var gmem: x86_memory.GuestMemory = .{ .base = &bytes, .base_addr = 0x10000 };
+    x86_memory.guest_memory = &gmem;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const out = try tmp.dir.createFile(std.testing.io, "out", .{});
+    defer out.close(std.testing.io);
+    const fd: i32 = @intCast(out.handle);
+    // offset + count wraps to 7 in 32 bits.
+    try std.testing.expectEqual(@as(i32, -1), write(fd, 0x10008, 0xFFFF_FFFF));
+    try std.testing.expectEqual(@as(i32, -1), write(fd, 0x10008, 57));
+    try std.testing.expectEqual(@as(i32, 56), write(fd, 0x10008, 56));
 }

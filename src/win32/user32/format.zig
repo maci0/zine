@@ -48,6 +48,18 @@ const drawing = @import("../gdi32/drawing.zig");
 /// DrawTextA: formats text within a rectangle, supports DT_CALCRECT and basic alignment.
 /// Implementation status: Partially implemented (calculates rect, draws placeholder)
 pub fn DrawTextA(hdc: usize, lpchText: usize, cchText: i32, lprc: usize, fmt: u32) callconv(w32cc.WINAPI) i32 {
+    const len: i32 = if (cchText >= 0) cchText else @intCast(trace.c_span(lpchText).len);
+    return drawText(hdc, lpchText, len, lprc, fmt, drawing.TextOutA);
+}
+
+/// Wide twin of DrawTextA: `cchText` and the measured width count UTF-16 units.
+/// Implementation status: Partially implemented (calculates rect, draws placeholder)
+pub fn DrawTextW(hdc: usize, lpchText: usize, cchText: i32, lprc: usize, fmt: u32) callconv(w32cc.WINAPI) i32 {
+    const len: i32 = if (cchText >= 0) cchText else @intCast(trace.c_span_w(lpchText).len);
+    return drawText(hdc, lpchText, len, lprc, fmt, drawing.TextOutW);
+}
+
+fn drawText(hdc: usize, lpchText: usize, len: i32, lprc: usize, fmt: u32, textOut: *const @TypeOf(drawing.TextOutA)) i32 {
     // DT_CALCRECT = 0x0400 — compute rect but don't draw
     const DT_CALCRECT: u32 = 0x0400;
 
@@ -65,13 +77,6 @@ pub fn DrawTextA(hdc: usize, lpchText: usize, cchText: i32, lprc: usize, fmt: u3
         }
     }
 
-    // Determine text length
-    const len: i32 = if (cchText >= 0) cchText else blk: {
-        if (lpchText == 0) break :blk 0;
-        const s = trace.c_span(lpchText);
-        break :blk @intCast(s.len);
-    };
-
     // Calculate bounding rect
     const text_width = len * aw;
     const text_height = fh;
@@ -82,16 +87,11 @@ pub fn DrawTextA(hdc: usize, lpchText: usize, cchText: i32, lprc: usize, fmt: u3
             rect.bottom = rect.top + text_height;
             rect.right = rect.left + text_width;
         } else {
-            _ = drawing.TextOutA(hdc, rect.left, rect.top, lpchText, len);
+            _ = textOut(hdc, rect.left, rect.top, lpchText, len);
         }
     }
 
     return text_height;
-}
-
-/// DrawTextW: Unicode variant, delegates to DrawTextA.
-pub fn DrawTextW(hdc: usize, lpchText: usize, cchText: i32, lprc: usize, fmt: u32) callconv(w32cc.WINAPI) i32 {
-    return DrawTextA(hdc, lpchText, cchText, lprc, fmt);
 }
 
 test "USER32 formatters use cdecl variadics and stdcall argument lists" {
@@ -108,4 +108,15 @@ test "USER32 formatters use cdecl variadics and stdcall argument lists" {
         try testing.expectEqual(@as(i32, 2), wsprintfA(&narrow, "%u", @as(u32, 42)));
         try testing.expectEqual(@as(i32, 2), wsprintfW(&wide, &wide_fmt, @as(u32, 42)));
     }
+}
+
+test "DrawTextW measures UTF-16 units like DrawTextA measures bytes" {
+    const DT_CALCRECT: u32 = 0x0400;
+    var narrow = std.mem.zeroes(w32.RECT);
+    var wide = std.mem.zeroes(w32.RECT);
+    _ = DrawTextA(0, @intFromPtr("Hello"), -1, @intFromPtr(&narrow), DT_CALCRECT);
+    const text = std.unicode.utf8ToUtf16LeStringLiteral("Hello");
+    _ = DrawTextW(0, @intFromPtr(text), -1, @intFromPtr(&wide), DT_CALCRECT);
+    try std.testing.expect(narrow.right > 0);
+    try std.testing.expectEqual(narrow, wide);
 }

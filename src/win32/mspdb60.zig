@@ -99,33 +99,30 @@ fn mr_fopen(a: usize, b: usize, c: usize, d: usize) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
 
+/// Every export with its convention, shared with the standalone DLL. A
+/// decorated `_Name@N` or `SG` is stdcall; `SA` and the plain names are cdecl.
+pub const exports = .{
+    .{ "_MREDrvOneTimeInit@4", &mre_stub_1, .stdcall },
+    .{ "_MREQueryMreDrv@8", &mre_stub_2, .stdcall },
+    .{ "_MREFOpenByName@24", &mre_stub_6, .stdcall },
+    .{ "_MREDrvFUpdateTargetFile@12", &mre_stub_3, .stdcall },
+    .{ "_MREDrvFFilesOutOfDate@8", &mre_stub_2, .stdcall },
+    .{ "_MREDrvFRelease@4", &mre_release, .stdcall },
+    .{ "_MREFClose@8", &mre_stub_2, .stdcall },
+    .{ "_MREDrvFSuccessfulCompile@16", &mre_stub_4, .stdcall },
+    .{ "?OpenValidate3@PDB@@SAHPBD0PAJQAD2PAK3PAPAU1@@Z", &pdb_open_validate3, .cdecl },
+    .{ "TruncStFromSz", &trunc_st_from_sz, .cdecl },
+    .{ "SigForPbCb", &sig_for_pb_cb, .cdecl },
+    .{ "?OpenEx@PDB@@SAHPAD0KJPAJQADPAPAU1@@Z", &pdb_open_ex, .cdecl },
+    .{ "?open@NameMap@@SAHPAUPDB@@HPAPAU1@@Z", &pdb_open_3, .cdecl },
+    .{ "?open@ILStore@@SAHPAUPDB@@HPAPAU1@@Z", &pdb_open_3, .cdecl },
+    .{ "PDBQueryLastError", &pdb_query_last_error, .cdecl },
+    .{ "PDBExportValidateInterface", &pdb_export_validate, .cdecl },
+    .{ "TypesQueryTiForCVRecordEx", &types_query_ti, .cdecl },
+    .{ "?FOpen@MREngine@@SGHPAPAU1@PAUMreToPdb@@HH@Z", &mr_fopen, .stdcall },
+};
+
 /// Registers MSPDB60.dll functions with the environment.
 pub fn register(environment: *env.Environment) !void {
-    const m = "MSPDB60.dll";
-
-    // MRE functions (stdcall — auto-detected from DLL name)
-    try environment.addBuiltinExportComptime(m, "_MREDrvOneTimeInit@4", mre_stub_1);
-    try environment.addBuiltinExportComptime(m, "_MREQueryMreDrv@8", mre_stub_2);
-    try environment.addBuiltinExportComptime(m, "_MREFOpenByName@24", mre_stub_6);
-    try environment.addBuiltinExportComptime(m, "_MREDrvFUpdateTargetFile@12", mre_stub_3);
-    try environment.addBuiltinExportComptime(m, "_MREDrvFFilesOutOfDate@8", mre_stub_2);
-    try environment.addBuiltinExportComptime(m, "_MREDrvFRelease@4", mre_release);
-    try environment.addBuiltinExportComptime(m, "_MREFClose@8", mre_stub_2);
-    try environment.addBuiltinExportComptime(m, "_MREDrvFSuccessfulCompile@16", mre_stub_4);
-
-    // PDB functions (cdecl — must specify explicitly)
-    try environment.addBuiltinExportComptimeCC(m, "?OpenValidate3@PDB@@SAHPBD0PAJQAD2PAK3PAPAU1@@Z", pdb_open_validate3, .cdecl);
-    try environment.addBuiltinExportComptimeCC(m, "TruncStFromSz", trunc_st_from_sz, .cdecl);
-    try environment.addBuiltinExportComptimeCC(m, "SigForPbCb", sig_for_pb_cb, .cdecl);
-
-    // C1.DLL PDB imports (cdecl)
-    try environment.addBuiltinExportComptimeCC(m, "?OpenEx@PDB@@SAHPAD0KJPAJQADPAPAU1@@Z", pdb_open_ex, .cdecl);
-    try environment.addBuiltinExportComptimeCC(m, "?open@NameMap@@SAHPAUPDB@@HPAPAU1@@Z", pdb_open_3, .cdecl);
-    try environment.addBuiltinExportComptimeCC(m, "?open@ILStore@@SAHPAUPDB@@HPAPAU1@@Z", pdb_open_3, .cdecl);
-    try environment.addBuiltinExportComptimeCC(m, "PDBQueryLastError", pdb_query_last_error, .cdecl);
-    try environment.addBuiltinExportComptimeCC(m, "PDBExportValidateInterface", pdb_export_validate, .cdecl);
-    try environment.addBuiltinExportComptimeCC(m, "TypesQueryTiForCVRecordEx", types_query_ti, .cdecl);
-
-    // C1.DLL MREngine import (stdcall — @Z suffix with SGH = stdcall)
-    try environment.addBuiltinExportComptime(m, "?FOpen@MREngine@@SGHPAPAU1@PAUMreToPdb@@HH@Z", mr_fopen);
+    inline for (exports) |e| try environment.addBuiltinExportComptimeCC("MSPDB60.dll", e[0], e[1], e[2]);
 }

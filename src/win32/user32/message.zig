@@ -5,10 +5,15 @@ const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
 const nfd = @import("../../nfd.zig");
 const user32 = @import("state.zig");
+const window = @import("window.zig");
+const dialog = @import("dialog.zig");
+const renderer = @import("../../gui/renderer.zig");
 const w32 = @import("../constants.zig");
 const civil_time = @import("../civil_time.zig");
 const w32cc = @import("../../calling_convention.zig");
 const kernel32_time = @import("../kernel32/time.zig");
+const kernel32_error = @import("../kernel32/error.zig");
+const kernel32_sync = @import("../kernel32/sync.zig");
 
 pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFilterMax: u32, wRemoveMsg: u32) callconv(w32cc.WINAPI) i32 {
     _ = hWnd;
@@ -16,8 +21,7 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
     _ = wMsgFilterMax;
 
     {
-        const rend_poll = @import("../../gui/renderer.zig");
-        rend_poll.pollHostEvents();
+        renderer.pollHostEvents();
     }
 
     // Scope the mutex to just the message queue checks. The WM_PAINT branch
@@ -82,10 +86,8 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
                 // lock drops below: callWndProcSafe runs guest code whose
                 // PostMessage/PeekMessage would re-take this non-reentrant
                 // spinlock and spin forever on the same thread.
-                if (user32.getGlobalWndproc()) |wndproc| {
-                    paint_infos = user32.snapshotAllWindowInfo();
-                    paint_proc = @intFromPtr(wndproc);
-                }
+                paint_proc = user32.getGlobalWndproc();
+                if (paint_proc != 0) paint_infos = user32.snapshotAllWindowInfo();
             }
             // Return WM_PAINT for the main form
             lpMsg.* = user32.makeMsg(user32.getGlobalHwnd(), w32.WM_PAINT, 0, 0);
@@ -122,7 +124,7 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
     else
         input.peekDueTimer(now);
     if (due) |timer| {
-        lpMsg.* = user32.makeMsg(timer.hwnd, w32.WM_TIMER, timer.id, 0);
+        lpMsg.* = timer.message();
         return 1;
     }
 
@@ -130,8 +132,7 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
     // (with FS base save/restore for TEB access), so no dispatch here.
 
     // No messages — flush any pending screen updates
-    const rend = @import("../../gui/renderer.zig");
-    rend.flushScreenIfDirty();
+    renderer.flushScreenIfDirty();
 
     // Disable AV suppression once the message loop is idle (init complete)
     const k32_err = @import("../kernel32/error.zig");
@@ -160,7 +161,6 @@ pub fn TranslateMessage(lpMsg: ?*user32.MSG) callconv(w32cc.WINAPI) i32 {
 /// Map a virtual key code to the character it produces (US layout), honoring
 /// the Shift state tracked in renderer.keyboard_state.
 fn charFromVk(vk: u8) ?usize {
-    const renderer = @import("../../gui/renderer.zig");
     // The FLTK thread updates the shift byte from its own event callback, so
     // the read takes the lock the table's contract names.
     renderer.input_mutex.lock();
@@ -212,7 +212,6 @@ pub fn DispatchMessageA(lpMsg: *user32.MSG) callconv(w32cc.WINAPI) isize {
         // (e.g. PostMessageA(edit, WM_CHAR, ...)). Handled before any
         // WndProc dispatch, mirroring the real edit class wndproc.
         if ((@as(usize, msg.hwnd) == user32.getEditHwnd() or @as(usize, msg.hwnd) == user32.getRichEditHwnd()) and msg.message == 0x0102) {
-            const renderer = @import("../../gui/renderer.zig");
             renderer.editInsertChar(ansi.byteToCodepoint(@intCast(msg.wParam & 0xFF)));
             return 1;
         }
@@ -236,6 +235,8 @@ pub fn DispatchMessageA(lpMsg: *user32.MSG) callconv(w32cc.WINAPI) isize {
                 }
             }
         }
+
+        if (user32.callTimerProc(msg.*)) return 0;
 
         // Look up per-hwnd WndProc first (for dialogs), then fall back to global
         const wndproc_addr = user32.windowProcOf(msg.hwnd);
@@ -289,8 +290,7 @@ pub fn GetMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFilt
         }
 
         // Flush any pending screen updates while idle
-        const rend = @import("../../gui/renderer.zig");
-        rend.flushScreenIfDirty();
+        renderer.flushScreenIfDirty();
         // Due timers wake this through the dispatcher thread's post.
         waited_ns += user32.queue_event.wait(epoch, paint_interval_ns - waited_ns, idle_poll_ns);
     }
@@ -310,56 +310,35 @@ pub fn PostQuitMessage(nExitCode: i32) callconv(w32cc.WINAPI) void {
 }
 
 pub fn SendMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) isize {
-    if (trace.enable_tracing) trace.print("USER32: SendMessageA(hwnd={x}, Msg={x}, wParam={x})\n", .{ hWnd, Msg, wParam });
+    return sendMessage("SendMessageA", hWnd, Msg, wParam, lParam, false);
+}
 
-    const renderer = @import("../../gui/renderer.zig");
+pub fn SendMessageW(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) isize {
+    return sendMessage("SendMessageW", hWnd, Msg, wParam, lParam, true);
+}
 
-    // WM_SETTEXT = 0x000C — update the text of a control
-    if (Msg == 0x000C and lParam != 0) {
-        // EDIT/RichEdit controls take the text into their buffer.
-        if (hWnd == user32.getEditHwnd() or hWnd == user32.getRichEditHwnd()) {
-            if (handleEditMsg(Msg, wParam, lParam)) |r| return r;
-        }
-        // WM_SETTEXT hands over CP1252 ANSI bytes; the stores and the renderer
-        // take UTF-8.
-        var text_buf: [1024]u8 = undefined;
-        const text = ansi.toUtf8(trace.c_span(@as(usize, @bitCast(lParam))), &text_buf);
-        // Try to extract control ID from the synthetic child hwnd
-        // GetDlgItem returns (hDlg << 8) ^ nIDDlgItem, so reverse it
-        const DIALOG_HWND: usize = 0x00000456;
-        const dialog_base = DIALOG_HWND << 8;
-        if (hWnd >= dialog_base and hWnd < dialog_base + 0x10000) {
-            const ctrl_id: i32 = @intCast(hWnd ^ dialog_base);
-            renderer.updateControlText(ctrl_id, text);
-        } else if (hWnd == user32.getGlobalHwnd() or hWnd == DIALOG_HWND) {
-            // Main window title update
-            renderer.setTitle(text);
-        } else if (hWnd != 0) {
-            // Other child controls: store per-hwnd so WM_GETTEXT /
-            // GetWindowText read it back.
-            user32.hwnd_texts.set(hWnd, text);
-        }
-        return 1;
-    }
+/// `wide` is the caller's character set. It decides how the built-in controls
+/// read and write the strings a message points at; a guest WndProc gets the
+/// parameters unchanged.
+fn sendMessage(comptime api: []const u8, hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: bool) isize {
+    if (trace.enable_tracing) trace.print("USER32: " ++ api ++ "(hwnd={x}, Msg={x}, wParam={x})\n", .{ hWnd, Msg, wParam });
 
-    // WM_GETTEXT = 0x000D for non-edit controls: uniform control text
-    // read-back (dialog children, ListBox/ComboBox selection, per-hwnd text).
-    if (Msg == 0x000D and lParam != 0 and wParam > 0) {
-        if (hWnd != user32.getEditHwnd() and hWnd != user32.getRichEditHwnd()) {
-            var text_buf: [512]u8 = undefined;
-            const text = getControlTextInto(hWnd, &text_buf);
-            if (text.len > 0) {
-                return user32.copyAnsiToGuest(text, @as(usize, @bitCast(lParam)), @intCast(wParam));
-            }
-            return 0;
-        }
+    const is_edit = window.isEditHwnd(hWnd);
+    // Window text goes through the SetWindowText/GetWindowText stores: main
+    // window title, dialog children, edit buffer, ListBox/ComboBox selection
+    // and per-hwnd text.
+    switch (Msg) {
+        0x000C => if (lParam != 0) return window.setGuestWindowText("WM_SETTEXT", hWnd, @bitCast(lParam), wide), // WM_SETTEXT
+        0x000D => return if (lParam == 0 or wParam == 0) 0 else getWindowText(hWnd, @bitCast(lParam), std.math.lossyCast(i32, wParam), wide), // WM_GETTEXT
+        0x000E => if (is_edit) return getWindowText(hWnd, 0, 0, wide), // WM_GETTEXTLENGTH
+        else => {},
     }
 
     // EDIT / RichEdit control class behavior (built-in, like the real edit
     // wndproc). RichEdit is an EDIT superset — same text machinery, plus the
     // RichEdit 2.0 EM_* messages (WM_USER + n, per the MSVC6 richedit.h).
-    if (hWnd == user32.getEditHwnd() or hWnd == user32.getRichEditHwnd()) {
-        if (handleEditMsg(Msg, wParam, lParam)) |r| return r;
+    if (is_edit) {
+        if (handleEditMsg(Msg, wParam, lParam, wide)) |r| return r;
     }
 
     // BUTTON class: checkbox/radio state (BM_*) and simulated clicks.
@@ -407,14 +386,17 @@ pub fn SendMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callcon
 
     // Fall back to global WndProc only for the main window / dialog hwnd
     if (hWnd == user32.getGlobalHwnd() or hWnd == 0) {
-        if (user32.getGlobalWndproc()) |wndproc| {
+        const wndproc = user32.getGlobalWndproc();
+        if (wndproc != 0) {
             var err_flag: u32 = 0;
-            return user32.callWndProcSafe(@intFromPtr(wndproc), hWnd, Msg, wParam, lParam, &err_flag);
+            return user32.callWndProcSafe(wndproc, hWnd, Msg, wParam, lParam, &err_flag);
         }
     }
 
+    if (Msg == 0x000E) return getWindowText(hWnd, 0, 0, wide); // WM_GETTEXTLENGTH
+
     // ListBox messages (LB_*)
-    if (handleListBoxMsg(hWnd, Msg, wParam, lParam)) |lb_result| {
+    if (handleListBoxMsg(hWnd, Msg, wParam, lParam, wide)) |lb_result| {
         return lb_result;
     }
 
@@ -422,12 +404,15 @@ pub fn SendMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callcon
     return handleCommonControlMsg(hWnd, Msg, wParam, lParam);
 }
 
+pub fn getWindowText(hWnd: usize, dst: usize, max: i32, wide: bool) i32 {
+    return if (wide) window.getWindowText(hWnd, dst, max, window.copyTextW) else window.getWindowText(hWnd, dst, max, window.copyTextA);
+}
+
 /// Shared EDIT / RichEdit wndproc. RichEdit is an EDIT superset: the classic
 /// EM_* (0x00B0+) work identically, plus the RichEdit 2.0 messages at
 /// WM_USER + n (per the MSVC6 richedit.h). The text itself lives in the
 /// renderer's shared edit buffer, synced to the frontend textarea.
-fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
-    const renderer = @import("../../gui/renderer.zig");
+fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize, wide: bool) ?isize {
     // EM_* selection/length indexes are in code points (the CP1252 byte
     // count of a guest string, and the code-point count of the UTF-8 edit
     // buffer, agree one-to-one); byte offsets are used only inside the
@@ -439,7 +424,7 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
 
     switch (Msg) {
         0x0102 => { // WM_CHAR: insert character at the caret
-            renderer.editInsertChar(ansi.byteToCodepoint(@intCast(wParam & 0xFF)));
+            renderer.editInsertChar(if (wide) @as(u16, @truncate(wParam)) else ansi.byteToCodepoint(@truncate(wParam)));
             const new_len: i32 = blk: {
                 const owned = renderer.copyEditText(runtime.gpa());
                 defer if (owned.len > 0) runtime.gpa().free(owned);
@@ -449,15 +434,11 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
             user32.setEditSelEnd(new_len);
             return 1;
         },
-        0x000C => { // WM_SETTEXT
-            var buf: [1024]u8 = undefined;
-            const str = if (lParam != 0) ansi.toUtf8(trace.c_span(@as(usize, @bitCast(lParam))), &buf) else "";
-            renderer.setEditTextFromSlice(str);
-            renderer.setEditText(str);
+        0x000C => { // WM_SETTEXT with no string: empties the control
+            renderer.setEditTextFromSlice("");
+            renderer.setEditText("");
             return 1;
         },
-        0x000D => return user32.copyAnsiToGuest(text, @as(usize, @bitCast(lParam)), @intCast(wParam)), // WM_GETTEXT
-        0x000E => return user32.ansiLen(text), // WM_GETTEXTLENGTH
         0x00B0 => { // EM_GETSEL: write (start, end) — wParam=start*, lParam=end*
             if (wParam != 0) {
                 @as(*align(1) u32, @ptrFromInt(trace.addr(wParam))).* =
@@ -467,32 +448,28 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
                 @as(*align(1) u32, @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))))).* =
                     @bitCast(@as(u32, @intCast(user32.getEditSelEnd())));
             }
-            return 0;
+            // Both ends again as 16-bit halves, or -1 when they do not fit.
+            const start: u32 = @intCast(user32.getEditSelStart());
+            const end: u32 = @intCast(user32.getEditSelEnd());
+            return if (start | end > 0xFFFF) -1 else @as(i32, @bitCast(end << 16 | start));
         },
         0x00B1 => { // EM_SETSEL: wParam=start, lParam=end (-1 = end of text)
             editSetSel(editClampSel(@as(i32, @bitCast(@as(u32, @intCast(wParam)))), text_len), editClampSel(@as(i32, @bitCast(@as(u32, @intCast(lParam)))), text_len));
             return 1;
         },
         0x00C2 => { // EM_REPLACESEL: replace [sel_start, sel_end) (code points) with lParam string
-            // The guest string is CP1252; the edit buffer is UTF-8, so the
-            // replacement is converted (WM_SETTEXT does the same), and the
-            // selection indexes are code points converted to byte offsets
-            // here, never sliced as bytes.
-            var conv_buf: [16384]u8 = undefined;
-            const raw_str = if (lParam != 0) trace.c_span(@as(usize, @bitCast(lParam))) else "";
-            const str = ansi.toUtf8(raw_str, &conv_buf);
+            // Converted to the buffer's UTF-8 like WM_SETTEXT. The selection
+            // indexes are code points, turned into byte offsets here and
+            // never sliced as bytes.
+            const str = user32.dupGuestText(runtime.gpa(), @bitCast(lParam), wide) orelse return 1;
+            defer runtime.gpa().free(str);
             const s_cp = @max(user32.getEditSelStart(), 0);
             const e_cp = @min(@max(user32.getEditSelEnd(), s_cp), text_len);
             const head_len = text_utils.byteOffsetOfCodepoint(text, @intCast(s_cp));
             const tail_start = text_utils.byteOffsetOfCodepoint(text, @intCast(e_cp));
-            var buf: [16384]u8 = undefined;
-            const total = head_len + str.len + (text.len - tail_start);
-            if (total < buf.len) {
-                @memcpy(buf[0..head_len], text[0..head_len]);
-                @memcpy(buf[head_len .. head_len + str.len], str);
-                @memcpy(buf[head_len + str.len .. total], text[tail_start..]);
-                renderer.setEditTextFromSlice(buf[0..total]);
-            }
+            const joined = std.mem.concat(runtime.gpa(), u8, &.{ text[0..head_len], str, text[tail_start..] }) catch return 1;
+            defer runtime.gpa().free(joined);
+            renderer.setEditTextFromSlice(joined);
             renderer.replaceEditSelection(str);
             const new_sel: i32 = @intCast(s_cp + @as(i32, @intCast(text_utils.utf8CodepointCount(str))));
             user32.setEditSelStart(new_sel);
@@ -547,7 +524,7 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
             return 1;
         },
         // EM_GETSELTEXT: copy selected text to lParam
-        WM_USER + 62 => return copyRangeToGuest(editRange(text, text_len, user32.getEditSelStart(), user32.getEditSelEnd()), @bitCast(lParam)),
+        WM_USER + 62 => return copyRangeToGuest(editRange(text, text_len, user32.getEditSelStart(), user32.getEditSelEnd()), @bitCast(lParam), wide),
         WM_USER + 67 => return 1, // EM_SETBKGNDCOLOR: accepted
         WM_USER + 68 => return 1, // EM_SETCHARFORMAT: accepted
         WM_USER + 75 => { // EM_GETTEXTRANGE: lParam = TEXTRANGEA* {CHARRANGE chrg; LPSTR lpstrText}
@@ -556,7 +533,7 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
                 const cp_min = @as(*align(1) const i32, @ptrCast(tr + 0)).*;
                 const cp_max = @as(*align(1) const i32, @ptrCast(tr + 4)).*;
                 const dst_ptr = @as(*align(1) const u32, @ptrCast(tr + 8)).*;
-                return copyRangeToGuest(editRange(text, text_len, cp_min, cp_max), dst_ptr);
+                return copyRangeToGuest(editRange(text, text_len, cp_min, cp_max), dst_ptr, wide);
             }
             return 0;
         },
@@ -610,17 +587,15 @@ fn editRange(text: []const u8, text_len: i32, start: i32, end: i32) []const u8 {
 }
 
 /// Copies `range` to the guest NUL-terminated and returns its length; an empty
-/// range or a null pointer writes nothing. The guest buffer holds CP1252 (one
-/// byte per code point); unmappable code points take '?' in ansi.fromUtf8, as
-/// in copyAnsiToGuest, so the byte count is the code-point count.
-fn copyRangeToGuest(range: []const u8, dst_addr: usize) isize {
-    if (dst_addr == 0 or range.len == 0) return 0;
-    var cp_buf: [16384]u8 = undefined;
-    const converted = ansi.fromUtf8(range, &cp_buf);
-    const dst: [*]u8 = @ptrFromInt(trace.addr(dst_addr));
-    @memcpy(dst[0..converted.len], converted);
-    dst[converted.len] = 0;
-    return @intCast(converted.len);
+/// range or a null pointer writes nothing. The caller sized the buffer from
+/// the selection, so no count bounds the copy.
+fn copyRangeToGuest(range: []const u8, dst_addr: usize, wide: bool) isize {
+    if (range.len == 0) return 0;
+    return copyTextToGuest(range, dst_addr, @intCast(range.len + 1), wide);
+}
+
+fn copyTextToGuest(text: []const u8, dst_addr: usize, max: i32, wide: bool) i32 {
+    return if (wide) user32.copyWideToGuest(text, dst_addr, max) else user32.copyAnsiToGuest(text, dst_addr, max);
 }
 
 /// Clamp an EM_SETSEL position: -1 (or huge) means end of text.
@@ -631,7 +606,6 @@ fn editClampSel(pos: i32, text_len: i32) i32 {
 
 /// Apply a guest-side selection change: update state + sync to the frontend.
 fn editSetSel(start: i32, end: i32) void {
-    const renderer = @import("../../gui/renderer.zig");
     user32.setEditSelStart(start);
     user32.setEditSelEnd(end);
     const text = renderer.copyEditText(runtime.gpa());
@@ -779,7 +753,7 @@ fn buttonTypeOf(hwnd: usize) u32 {
 }
 
 /// Control id of a child window (window_info.id, stored at creation).
-fn controlIdOf(hwnd: usize) i32 {
+pub fn controlIdOf(hwnd: usize) i32 {
     if (user32.snapshotWindowInfo(hwnd)) |info| return info.id;
     return @intCast(hwnd);
 }
@@ -834,7 +808,6 @@ fn uncheckRadioGroup(hwnd: usize) void {
     var end = self_i + 1;
     while (end < n and (styles[end] & DLG_WS_GROUP) == 0) end += 1;
 
-    const renderer = @import("../../gui/renderer.zig");
     for (start..end) |idx| {
         if (idx == self_i) continue;
         // The renderer notify runs after the lock drops.
@@ -867,7 +840,6 @@ pub fn toggleAutoButton(ctrl_id: u32) void {
         if (!std.ascii.eqlIgnoreCase(cls, "Button")) continue;
         const bs = applyAutoButtonClickLocked(hwnd) orelse return;
         if (buttonTypeOf(hwnd) == 9) uncheckRadioGroup(hwnd);
-        const renderer = @import("../../gui/renderer.zig");
         renderer.updateControlChecked(@intCast(ctrl_id), bs.checked != 0);
         return;
     }
@@ -950,13 +922,7 @@ pub fn copyListBoxSelectedText(hwnd: usize, buf: []u8) []const u8 {
 /// Copy-out variant of `getControlText`: every branch fills `buf`, so the
 /// caller never borrows a live store slice past its lock.
 pub fn getControlTextInto(hWnd: usize, buf: []u8) []const u8 {
-    const DIALOG_HWND: usize = 0x00000456;
-    const dialog_base = DIALOG_HWND << 8;
-    if (hWnd >= dialog_base and hWnd < dialog_base + 0x10000) {
-        const ctrl_id: i32 = @intCast(hWnd ^ dialog_base);
-        const dialog = @import("dialog.zig");
-        return dialog.ctrl_texts.copy(ctrl_id, buf);
-    }
+    if (dialog.controlIdFromHwnd(hWnd)) |id| return dialog.ctrl_texts.copy(id, buf);
     var cls_buf: [64]u8 = undefined;
     if (copyControlClass(hWnd, &cls_buf)) |cls| {
         if (std.ascii.eqlIgnoreCase(cls, "ListBox") or std.ascii.eqlIgnoreCase(cls, "ComboBox")) {
@@ -968,7 +934,6 @@ pub fn getControlTextInto(hWnd: usize, buf: []u8) []const u8 {
 
 /// Push the current items of a listbox to the renderer (web/FLTK display).
 fn notifyListboxItems(st: *const ListBoxState) void {
-    const renderer = @import("../../gui/renderer.zig");
     const id = controlIdOf(st.hwnd);
     var joined: [MAX_LB_ITEMS * MAX_LB_ITEM_LEN]u8 = undefined;
     var pos: usize = 0;
@@ -1018,17 +983,12 @@ fn listBoxStartsWith(item: []const u8, prefix: []const u8) bool {
     }
 }
 
-/// Store a guest ANSI item as UTF-8 (the store's encoding, like every
-/// other control-text path here): CP1252 bytes widened through
-/// `ansi.toUtf8`, then the UTF-8-boundary copy into the slot. Storing the
-/// raw CP1252 bytes instead left a single-byte é (0xE9) as invalid UTF-8
-/// in the store: the renderer/JSON layer saw mojibake, and `LB_GETTEXT`
-/// handed the lone byte back where the guest expected its own 0xE9 only
-/// by accident of the same wrong encoding on both sides.
-fn listBoxStoreItem(st: *ListBoxState, idx: usize, ansi_text: []const u8) void {
-    var utf8_buf: [MAX_LB_ITEM_LEN * 2]u8 = undefined;
-    const utf8 = ansi.toUtf8(ansi_text, &utf8_buf);
-    st.item_lens[idx] = @intCast(text_utils.copyCString(&st.items[idx], utf8));
+/// Longest item text a guest string can store: the slot in UTF-8 bytes.
+const LbText = [MAX_LB_ITEM_LEN * 2]u8;
+
+/// Stores an item's UTF-8 text, cut on a UTF-8 boundary to the slot.
+fn listBoxStoreItem(st: *ListBoxState, idx: usize, text: []const u8) void {
+    st.item_lens[idx] = @intCast(text_utils.copyCString(&st.items[idx], text));
 }
 
 fn listBoxAddString(st: *ListBoxState, idx: i32, text: []const u8) i32 {
@@ -1045,16 +1005,17 @@ fn listBoxAddString(st: *ListBoxState, idx: i32, text: []const u8) i32 {
 
 /// Text of a guest item struct (HDITEM, TVINSERTSTRUCT, LVITEM, TCITEM): the
 /// string its `psz_off` field points at, or "" unless `mask_bit` marks that
-/// field valid.
-fn guestItemText(lParam: isize, mask_off: usize, mask_bit: u32, psz_off: usize) []const u8 {
+/// field valid. These structs come from the ANSI messages; the wide ones have
+/// their own numbers.
+fn guestItemText(lParam: isize, mask_off: usize, mask_bit: u32, psz_off: usize, buf: *LbText) []const u8 {
     const item = @as([*]const u8, @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam)))));
     const mask = std.mem.readInt(u32, item[mask_off..][0..4], .little);
     const psz = std.mem.readInt(u32, item[psz_off..][0..4], .little);
-    return if ((mask & mask_bit) != 0 and psz != 0) trace.c_span(psz) else "";
+    return if ((mask & mask_bit) != 0 and psz != 0) user32.guestText(psz, false, buf) else "";
 }
 
 /// Handle ListBox (LB_*) messages. Returns null if the message isn't LB_*.
-fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) ?isize {
+fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: bool) ?isize {
     var class_buf: [max_control_class_len]u8 = undefined;
     const class = copyControlClass(hWnd, &class_buf) orelse return null;
     const is_lb = std.ascii.eqlIgnoreCase(class, "ListBox");
@@ -1143,16 +1104,20 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) ?isize 
             else => return null,
         };
     }
+    // What a failed request returns: FALSE from the common controls, LB_ERR or
+    // CB_ERR (-1) from a list or combo box.
+    const failed: isize = if (is_common) 0 else -1;
+    var text_buf: LbText = undefined;
     switch (op) {
-        0x0180 => return listBoxAddString(st, -1, trace.c_span(@as(usize, @bitCast(lParam)))), // LB_ADDSTRING
-        0x0181 => return listBoxAddString(st, w32val(wParam), trace.c_span(@as(usize, @bitCast(lParam)))), // LB_INSERTSTRING
+        0x0180 => return listBoxAddString(st, -1, user32.guestText(@bitCast(lParam), wide, &text_buf)), // LB_ADDSTRING
+        0x0181 => return listBoxAddString(st, w32val(wParam), user32.guestText(@bitCast(lParam), wide, &text_buf)), // LB_INSERTSTRING
         // Indexed inserts: wParam is a natural key, so a retry/rerun at an
         // existing index replaces that item instead of stacking a duplicate,
         // and returns that index. An index at/past the end appends.
-        0x01A5 => return if (lParam == 0) 0 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x2, 8)), // HDM_INSERTITEMA: HDITEM*
-        0x01A1 => return if (lParam == 0) -1 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x1, 20)), // LVM_INSERTITEMA: LVITEM*
-        0x01A0 => return if (lParam == 0) -1 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x1, 12)), // TCM_INSERTITEMA: TCITEM*
-        0x01A4 => return if (lParam == 0) 0 else listBoxAddString(st, -1, guestItemText(lParam, 8, 0x1, 24)), // TVM_INSERTITEMA: TVINSERTSTRUCT*
+        0x01A5 => return if (lParam == 0) 0 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x2, 8, &text_buf)), // HDM_INSERTITEMA: HDITEM*
+        0x01A1 => return if (lParam == 0) -1 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x1, 20, &text_buf)), // LVM_INSERTITEMA: LVITEM*
+        0x01A0 => return if (lParam == 0) -1 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x1, 12, &text_buf)), // TCM_INSERTITEMA: TCITEM*
+        0x01A4 => return if (lParam == 0) 0 else listBoxAddString(st, -1, guestItemText(lParam, 8, 0x1, 24, &text_buf)), // TVM_INSERTITEMA: TVINSERTSTRUCT*
         0x01A2 => { // LVM_INSERTCOLUMNA: index is the natural key, per control.
             // A retry/rerun at an existing index replaces that column (same
             // index back, no new column); an index past the end appends.
@@ -1174,21 +1139,24 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) ?isize 
             const item = @as([*]const u8, @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam)))));
             const psz = std.mem.readInt(u32, item[20..24], .little);
             if (psz != 0) {
-                listBoxStoreItem(st, idx, trace.c_span(psz));
+                listBoxStoreItem(st, idx, user32.guestText(psz, false, &text_buf));
                 notifyListboxItems(st);
             }
             return 1;
         },
         0x0182 => { // LB_DELETESTRING
             const idx: usize = @intCast(wParam);
-            if (idx >= st.count) return @intCast(st.count -| 1);
+            if (idx >= st.count) return failed;
             var i = idx;
             while (i + 1 < st.count) : (i += 1) {
                 st.items[i] = st.items[i + 1];
                 st.item_lens[i] = st.item_lens[i + 1];
             }
             st.count -= 1;
-            if (st.cursor >= @as(i32, @intCast(st.count))) st.cursor = @intCast(st.count -| 1);
+            // The selection follows its item, and goes with it in a list box.
+            if (!is_common and st.cursor == @as(i32, @intCast(idx))) {
+                st.cursor = -1;
+            } else if (st.cursor > @as(i32, @intCast(idx)) or st.cursor >= @as(i32, @intCast(st.count))) st.cursor -= 1;
             notifyListboxItems(st);
             // TCM_DELETEITEM / LVM_DELETEITEM return TRUE (LB_DELETESTRING
             // returns the count).
@@ -1202,8 +1170,14 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) ?isize 
         },
         0x0186 => { // LB_SETCURSEL
             const prev = st.cursor;
-            st.cursor = if (wParam == 0xFFFFFFFF) -1 else @intCast(@as(i32, @bitCast(@as(u32, @truncate(wParam)))));
-            return prev;
+            const index = w32val(wParam);
+            if (index < -1 or index >= @as(i32, @intCast(st.count))) {
+                if (is_cb) st.cursor = -1; // Only a combo box drops its selection.
+                return -1;
+            }
+            st.cursor = index;
+            // TCM_SETCURSEL returns the previous tab, the others the new one.
+            return if (is_tab) prev else index;
         },
         0x0188 => return st.cursor, // LB_GETCURSEL
         0x0189 => { // LB_GETTEXT / TCM_GETITEM / LVM_GETITEMTEXTA / TVM_GETITEMA
@@ -1223,43 +1197,37 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) ?isize 
                 if (psz == 0) return 0;
                 dst_addr = @as(usize, psz);
             }
-            if (idx >= st.count or lParam == 0) return @intCast(st.count -| 1);
-            // The store is UTF-8; this A-API reply is CP1252 bytes, whose
-            // length (one byte per code point) differs from the stored
-            // byte length for every non-ASCII item. Copying the stored
-            // bytes raw wrote UTF-8 into a buffer the guest sized for
-            // CP1252 (LB_GETTEXTLEN) and read as ANSI: "café" came back
-            // as a mojibake 5-byte string. Convert at this boundary,
-            // like copyAnsiToGuest does for WM_GETTEXT.
+            if (idx >= st.count or lParam == 0) return failed;
+            // The store is UTF-8 and the guest sized its buffer from
+            // LB_GETTEXTLEN, so the reply is converted to CP1252 or UTF-16
+            // here, like WM_GETTEXT.
             const item = st.items[idx][0..st.item_lens[idx]];
-            const n = user32.copyAnsiToGuest(item, dst_addr, @intCast(MAX_LB_ITEM_LEN * 4));
+            const n = copyTextToGuest(item, dst_addr, @intCast(item.len + 1), wide and !is_common);
             // TCM_GETITEM / LVM_GETITEMTEXT return 1 on success (LB_GETTEXT
             // returns the length).
             return if (is_common) @as(isize, 1) else @as(isize, n);
         },
         0x018A => { // LB_GETTEXTLEN
             const idx: usize = @intCast(wParam);
-            if (idx >= st.count) return @intCast(st.count -| 1);
-            // CP1252 byte count, the unit LB_GETTEXT copies and the unit
-            // a guest sizes its buffer by: stored UTF-8 length overcounts
-            // every accented letter (é is 2 UTF-8 bytes, 1 CP1252 byte).
-            return user32.ansiLen(st.items[idx][0..st.item_lens[idx]]);
+            if (idx >= st.count) return failed;
+            // In the unit LB_GETTEXT copies: the stored UTF-8 length
+            // overcounts every accented letter.
+            const item = st.items[idx][0..st.item_lens[idx]];
+            return if (wide) @intCast(text_utils.utf16Len(item)) else user32.ansiLen(item);
         },
         0x018B => return @intCast(st.count), // LB_GETCOUNT
         0x018C, 0x018F => { // LB_SELECTSTRING / LB_FINDSTRING: item starting with lParam; only the first selects it
-            // The prefix crosses the same ANSI boundary as the stored
-            // items: CP1252 guest bytes widened to UTF-8 before the
-            // folded compare, so an accented prefix meets its item.
-            var prefix_buf: [128]u8 = undefined;
-            const prefix = ansi.toUtf8(trace.c_span(@as(usize, @bitCast(lParam))), &prefix_buf);
-            var start: usize = if (wParam == 0xFFFFFFFF) 0 else @intCast(wParam);
-            while (start < st.count) : (start += 1) {
-                if (listBoxStartsWith(st.items[start][0..st.item_lens[start]], prefix)) {
-                    if (op == 0x018C) st.cursor = @intCast(start);
-                    return @intCast(start);
-                }
+            const prefix = user32.guestText(@bitCast(lParam), wide, &text_buf);
+            // wParam is the item before the first one searched, -1 for the
+            // whole list; the search wraps around to it.
+            const first: usize = if (wParam < st.count) wParam + 1 else 0;
+            for (0..st.count) |n| {
+                const at = (first + n) % st.count;
+                if (!listBoxStartsWith(st.items[at][0..st.item_lens[at]], prefix)) continue;
+                if (op == 0x018C) st.cursor = @intCast(at);
+                return @intCast(at);
             }
-            return st.count -| 1;
+            return failed;
         },
         0x0199, 0x019A => return 0, // LB_GETITEMDATA / LB_SETITEMDATA
         else => return null,
@@ -1338,7 +1306,6 @@ pub fn applyCtlColor(control_hwnd: usize, class_name: []const u8) u32 {
 
     if (color != 0xFFFFFFFF) {
         const id = controlIdOf(control_hwnd);
-        const renderer = @import("../../gui/renderer.zig");
         renderer.updateControlColor(id, color);
     }
     return color;
@@ -1360,7 +1327,7 @@ pub fn setListboxCursor(ctrl_id: u32, index: i32) void {
     }
 }
 
-const ProgressState = struct { hwnd: usize, min: i32 = 0, max: i32 = 100, pos: i32 = 0 };
+const ProgressState = struct { hwnd: usize, min: i32 = 0, max: i32 = 100, pos: i32 = 0, step: i32 = 10 };
 var progress_states: HwndTable(ProgressState, 32) = .{};
 
 fn progressStateOf(hwnd: usize) ?*ProgressState {
@@ -1372,8 +1339,6 @@ fn progressStateOf(hwnd: usize) ?*ProgressState {
 /// Handle common control messages (ListView, TabControl, StatusBar, ProgressBar, etc.)
 /// Returns sensible default values so apps don't loop or crash.
 pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) isize {
-    const renderer = @import("../../gui/renderer.zig");
-
     var class_buf: [max_control_class_len]u8 = undefined;
     const class = copyControlClass(hWnd, &class_buf);
     if (class != null and std.ascii.eqlIgnoreCase(class.?, "msctls_statusbar32")) {
@@ -1409,31 +1374,25 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
         // rather than applied to another bar's state.
         const st = progressStateOf(hWnd) orelse return 0;
         return switch (Msg) {
-            0x0401 => { // PBM_SETRANGE: lParam = MAKELPARAM(min, max)
+            0x0401 => { // PBM_SETRANGE: lParam = MAKELPARAM(min, max), unsigned
                 if (lParam != 0) {
-                    const bits: u32 = @truncate(@as(u64, @bitCast(@as(i64, lParam))));
-                    st.min = @intCast(bits & 0xFFFF);
-                    st.max = @intCast((bits >> 16) & 0xFFFF);
-                    renderer.updateControlRange(@intCast(hWnd), st.min, st.max);
+                    const bits: u32 = @bitCast(l32val(lParam));
+                    setProgressRange(hWnd, st, @intCast(bits & 0xFFFF), @intCast(bits >> 16));
                 }
                 return 1;
             },
-            0x0402 => { // PBM_SETPOS: wParam = new position
-                st.pos = @intCast(wParam);
-                renderer.updateControlValue(@intCast(hWnd), st.pos);
-                return 1;
+            0x0402 => setProgress(hWnd, st, w32val(wParam)), // PBM_SETPOS: wParam = new position
+            0x0403 => setProgress(hWnd, st, st.pos +| w32val(wParam)), // PBM_DELTAPOS: wParam = delta
+            0x0404 => { // PBM_SETSTEP: wParam = step, returns the previous one
+                defer st.step = w32val(wParam);
+                return st.step;
             },
-            0x0403 => { // PBM_DELTAPOS: wParam = delta
-                st.pos += @intCast(wParam);
-                renderer.updateControlValue(@intCast(hWnd), st.pos);
-                return 1;
+            0x0405 => { // PBM_STEPIT: starts over from the minimum past the maximum
+                const next = st.pos +| st.step;
+                return setProgress(hWnd, st, if (next > st.max) st.min else next);
             },
-            0x0404 => 1, // PBM_SETSTEP
-            0x0405 => 1, // PBM_STEPIT
             0x0406 => { // PBM_SETRANGE32: wParam = min, lParam = max
-                st.min = @intCast(wParam);
-                st.max = @intCast(lParam);
-                renderer.updateControlRange(@intCast(hWnd), st.min, st.max);
+                setProgressRange(hWnd, st, w32val(wParam), l32val(lParam));
                 return 1;
             },
             0x0408 => st.pos, // PBM_GETPOS: current position
@@ -1447,29 +1406,25 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
     if (class != null and std.ascii.eqlIgnoreCase(class.?, "msctls_updown32")) {
         const st = upDownStateOf(hWnd) orelse return 0;
         return switch (Msg) {
-            0x0465 => { // UDM_SETRANGE: lParam = MAKELPARAM(lo, hi)
-                const bits: u32 = @truncate(@as(u64, @bitCast(@as(i64, lParam))));
-                st.min = @intCast(@as(i32, @bitCast(bits & 0xFFFF)));
-                st.max = @intCast(@as(i32, @bitCast((bits >> 16) & 0xFFFF)));
+            0x0465 => { // UDM_SETRANGE: lParam = MAKELONG(upper, lower), signed
+                setRange(hWnd, st, highShort(lParam), lowShort(lParam));
                 return 0;
             },
-            0x0466 => 0, // UDM_GETRANGE (callers usually use GETRANGE32)
-            0x0467 => { // UDM_SETPOS: lParam = new position
-                const prev = st.pos;
-                const bits: u32 = @truncate(@as(u64, @bitCast(@as(i64, lParam))));
-                st.pos = @as(i32, @bitCast(bits));
-                if (st.pos < st.min) st.pos = st.min;
-                if (st.pos > st.max) st.pos = st.max;
-                renderer.updateControlValue(@intCast(hWnd), st.pos);
-                return prev;
-            },
-            0x0468 => st.pos, // UDM_GETPOS
+            0x0466 => makeLong(st.max, st.min), // UDM_GETRANGE
+            // UDM_SETPOS: lParam = MAKELONG(position, 0). The 16-bit forms
+            // return the position in the low word; a high word is an error.
+            0x0467 => setUpDownPos(hWnd, st, lowShort(lParam)) & 0xFFFF,
+            0x0468 => st.pos & 0xFFFF, // UDM_GETPOS
             0x0469 => 0, // UDM_SETBUDDY
             0x046A => 0, // UDM_GETBUDDY
             0x046F => { // UDM_SETRANGE32: wParam = lo, lParam = hi
-                st.min = w32val(wParam);
-                st.max = l32val(lParam);
+                setRange(hWnd, st, w32val(wParam), l32val(lParam));
                 return 0;
+            },
+            0x0471 => setUpDownPos(hWnd, st, l32val(lParam)), // UDM_SETPOS32
+            0x0472 => { // UDM_GETPOS32: lParam = BOOL* set on error
+                if (lParam != 0) @as(*align(1) i32, @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))))).* = 0;
+                return st.pos;
             },
             0x0470 => { // UDM_GETRANGE32: wParam = lo*, lParam = hi*
                 if (wParam != 0) @as(*align(1) i32, @ptrFromInt(trace.addr(wParam))).* = st.min;
@@ -1489,15 +1444,12 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
             0x0402 => st.max, // TBM_GETRANGEMAX
             0x0404 => 1, // TBM_SETTIC
             0x0405 => { // TBM_SETPOS: lParam = position
-                st.pos = @intCast(lParam);
+                st.pos = l32val(lParam);
                 renderer.updateControlValue(@intCast(hWnd), st.pos);
                 return 1;
             },
-            0x0406 => { // TBM_SETRANGE: lParam = MAKELPARAM(min, max)
-                const bits: u32 = @truncate(@as(u64, @bitCast(@as(i64, lParam))));
-                st.min = @intCast(bits & 0xFFFF);
-                st.max = @intCast((bits >> 16) & 0xFFFF);
-                renderer.updateControlRange(@intCast(hWnd), st.min, st.max);
+            0x0406 => { // TBM_SETRANGE: lParam = MAKELPARAM(min, max), signed
+                setRange(hWnd, st, lowShort(lParam), highShort(lParam));
                 return 1;
             },
             0x0414 => 1, // TBM_SETTICFREQ
@@ -1685,6 +1637,44 @@ fn l32val(v: isize) i32 {
     return @bitCast(@as(u32, @truncate(@as(u64, @bitCast(@as(i64, @intCast(v)))))));
 }
 
+fn lowShort(v: isize) i32 {
+    return @as(i16, @bitCast(@as(u16, @truncate(@as(usize, @bitCast(v))))));
+}
+
+fn highShort(v: isize) i32 {
+    return l32val(v) >> 16;
+}
+
+fn makeLong(low: i32, high: i32) i32 {
+    return high << 16 | (low & 0xFFFF);
+}
+
+fn setRange(hwnd: usize, st: anytype, min: i32, max: i32) void {
+    st.min = min;
+    st.max = max;
+    renderer.updateControlRange(@intCast(hwnd), min, max);
+}
+
+/// Moves an up-down control inside its range and returns the old position.
+/// A maximum below the minimum is a valid range that counts the other way.
+fn setUpDownPos(hwnd: usize, st: *UpDownState, pos: i32) i32 {
+    defer renderer.updateControlValue(@intCast(hwnd), st.pos);
+    defer st.pos = std.math.clamp(pos, @min(st.min, st.max), @max(st.min, st.max));
+    return st.pos;
+}
+
+/// Moves a progress bar inside its range and returns the old position.
+fn setProgress(hwnd: usize, st: *ProgressState, pos: i32) i32 {
+    defer renderer.updateControlValue(@intCast(hwnd), st.pos);
+    defer st.pos = @max(st.min, @min(pos, st.max));
+    return st.pos;
+}
+
+fn setProgressRange(hwnd: usize, st: *ProgressState, min: i32, max: i32) void {
+    setRange(hwnd, st, min, max);
+    st.pos = @max(min, @min(st.pos, max));
+}
+
 fn upDownStateOf(hwnd: usize) ?*UpDownState {
     control_state_mutex.lock();
     defer control_state_mutex.unlock();
@@ -1753,13 +1743,22 @@ fn setTooltipText(hwnd: usize, text: []const u8) void {
     e.len = @intCast(text_utils.copyCString(&e.text, text));
 }
 
-/// SendMessageTimeoutA — sends a message with a timeout.
-/// Delegates to SendMessageA and returns its result.
-pub fn SendMessageTimeoutA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, fuFlags: u32, uTimeout: u32) callconv(w32cc.WINAPI) isize {
-    _ = fuFlags;
-    _ = uTimeout;
-    if (trace.enable_tracing) trace.print("USER32: SendMessageTimeoutA(hwnd={x}, Msg={x}, wParam={x})\n", .{ hWnd, Msg, wParam });
-    return SendMessageA(hWnd, Msg, wParam, lParam);
+/// SendMessageTimeoutA/W — SendMessage with a time limit. The limit never
+/// applies: the call runs on the sender's thread. The message's own result goes
+/// to `lpdwResult`; the return value only says that the call did not time out.
+pub fn SendMessageTimeoutA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, fuFlags: u32, uTimeout: u32, lpdwResult: ?*align(1) u32) callconv(w32cc.WINAPI) isize {
+    _ = .{ fuFlags, uTimeout };
+    return messageDelivered(sendMessage("SendMessageTimeoutA", hWnd, Msg, wParam, lParam, false), lpdwResult);
+}
+
+pub fn SendMessageTimeoutW(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, fuFlags: u32, uTimeout: u32, lpdwResult: ?*align(1) u32) callconv(w32cc.WINAPI) isize {
+    _ = .{ fuFlags, uTimeout };
+    return messageDelivered(sendMessage("SendMessageTimeoutW", hWnd, Msg, wParam, lParam, true), lpdwResult);
+}
+
+fn messageDelivered(result: isize, lpdwResult: ?*align(1) u32) isize {
+    if (lpdwResult) |out| out.* = @truncate(@as(usize, @bitCast(result)));
+    return 1;
 }
 
 /// WaitMessage — blocks until the queue holds something or one frame passes.
@@ -1768,23 +1767,39 @@ pub fn SendMessageTimeoutA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, 
 pub fn WaitMessage() callconv(w32cc.WINAPI) i32 {
     var seen = user32.queue_event.epoch();
     // A stale epoch returns at once, yet still charges a virtual clock.
-    if (hasPendingCommand() or hasQueuedMessage() or user32.getNeedsPaint()) seen -%= 1;
+    if (queuedInput() != 0) seen -%= 1;
     _ = user32.queue_event.wait(seen, paint_interval_ns, 10 * std.time.ns_per_ms);
     return 1; // TRUE = success
 }
 
-fn hasPendingCommand() bool {
+/// QS_* kinds of the input a PeekMessage would return now.
+fn queuedInput() u32 {
+    const QS_KEY: u32 = 0x0001;
+    const QS_MOUSEMOVE: u32 = 0x0002;
+    const QS_MOUSEBUTTON: u32 = 0x0004;
+    const QS_POSTMESSAGE: u32 = 0x0008 | 0x0100; // and QS_ALLPOSTMESSAGE
+    const QS_TIMER: u32 = 0x0010;
+    const QS_PAINT: u32 = 0x0020;
+    var kinds: u32 = 0;
+    if (user32.getNeedsPaint()) kinds |= QS_PAINT;
+    if (@import("input.zig").peekDueTimer(runtime.monoMilliTimestamp()) != null) kinds |= QS_TIMER;
     user32.pending_command_mutex.lock();
     defer user32.pending_command_mutex.unlock();
-    return user32.pending_command != null;
-}
-
-/// Whether the posted-message ring is non-empty. The head/tail pair is
-/// written under pending_command_mutex; an unlocked read could tear.
-fn hasQueuedMessage() bool {
-    user32.pending_command_mutex.lock();
-    defer user32.pending_command_mutex.unlock();
-    return user32.pending_messages_head != user32.pending_messages_tail;
+    if (user32.pending_command != null) kinds |= QS_POSTMESSAGE;
+    var i = user32.pending_messages_tail;
+    while (i != user32.pending_messages_head) : (i = (i + 1) % user32.pending_messages.len) {
+        // The queue does not say whether the host or the guest posted a key
+        // or mouse message, so those count as both.
+        kinds |= switch (user32.pending_messages[i].message) {
+            w32.WM_TIMER => QS_TIMER,
+            w32.WM_PAINT => QS_PAINT,
+            w32.WM_KEYDOWN...0x0109 => QS_KEY | QS_POSTMESSAGE,
+            w32.WM_MOUSEMOVE => QS_MOUSEMOVE | QS_POSTMESSAGE,
+            w32.WM_LBUTTONDOWN...0x020E => QS_MOUSEBUTTON | QS_POSTMESSAGE,
+            else => QS_POSTMESSAGE,
+        };
+    }
+    return kinds;
 }
 
 // Message / hook
@@ -1796,25 +1811,39 @@ pub fn GetMessageTime() callconv(w32cc.WINAPI) i32 {
     return @bitCast(user32.msgTime());
 }
 
-pub fn stub_MsgWaitForMultipleObjects(nCount: u32, pHandles: usize, fWaitAll: i32, dwMilliseconds: u32, dwWakeMask: u32) callconv(w32cc.WINAPI) u32 {
-    _ = .{ pHandles, fWaitAll, dwWakeMask };
-    // Only the message queue is watched: the handles are never tested. Block
-    // until a post or the deadline; claiming the queue signaled any earlier
-    // makes a guest with a long timeout spin.
-    if (dwMilliseconds == 0) return if (hasQueuedMessage()) nCount else 0xFFFFFFFF; // WAIT_TIMEOUT
-    const deadline_ms: i64 = if (dwMilliseconds == 0xFFFFFFFF)
+/// Waits for any of the handles (its index is returned) or for input of a kind
+/// in `dwWakeMask` (`nCount`), or with `fWaitAll` for all handles and input
+/// together (0). Implementation status: Partially implemented (input a
+/// PeekMessage already saw still counts as new).
+pub fn MsgWaitForMultipleObjects(nCount: u32, pHandles: usize, fWaitAll: i32, dwMilliseconds: u32, dwWakeMask: u32) callconv(w32cc.WINAPI) u32 {
+    const INFINITE: u32 = 0xFFFFFFFF;
+    const WAIT_TIMEOUT: u32 = 258;
+    if (nCount > 63 or (nCount != 0 and pHandles == 0)) { // MAXIMUM_WAIT_OBJECTS - 1
+        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
+        return 0xFFFFFFFF; // WAIT_FAILED
+    }
+    const deadline_ms: i64 = if (dwMilliseconds == INFINITE)
         std.math.maxInt(i64)
     else
         runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
     while (true) {
         const epoch = user32.queue_event.epoch();
-        if (hasQueuedMessage()) return nCount;
-        if (runtime.monoMilliTimestamp() >= deadline_ms) return 0xFFFFFFFF; // WAIT_TIMEOUT
+        const has_input = (queuedInput() & dwWakeMask) != 0;
+        if (nCount != 0 and (fWaitAll == 0 or has_input)) {
+            const signaled = kernel32_sync.WaitForMultipleObjects(nCount, pHandles, fWaitAll, 0);
+            if (signaled != WAIT_TIMEOUT) return signaled;
+        }
+        if (has_input and (nCount == 0 or fWaitAll == 0)) return nCount;
+        if (dwMilliseconds == 0) return WAIT_TIMEOUT;
         const left_ms: u64 = @intCast(@max(0, deadline_ms - runtime.monoMilliTimestamp()));
-        const poll_ms: u64 = @min(10, left_ms);
+        if (left_ms == 0) return WAIT_TIMEOUT;
+        // A signaled handle does not wake the queue event, so a wait on
+        // handles looks again every millisecond, like WaitForMultipleObjects.
+        const poll_ms: u64 = @min(@as(u64, if (nCount != 0) 1 else 10), left_ms);
+        const limit_ms: ?u64 = if (nCount != 0) poll_ms else if (dwMilliseconds == INFINITE) null else left_ms;
         _ = user32.queue_event.wait(
             epoch,
-            if (dwMilliseconds == 0xFFFFFFFF) null else left_ms * std.time.ns_per_ms,
+            if (limit_ms) |ms| ms * std.time.ns_per_ms else null,
             poll_ms * std.time.ns_per_ms,
         );
     }
@@ -1993,7 +2022,6 @@ test "a date the calendar does not have is rejected and leaves the state alone" 
 
 test "EM_GETTEXTEX with cb 0 copies nothing" {
     // cb=0 room for the NUL only minus one underflowed to a huge copy bound.
-    const renderer = @import("../../gui/renderer.zig");
     const saved_text = renderer.edit_text_data;
     const saved_cap = renderer.edit_text_data_cap;
     const saved_edit = user32.getEditHwnd();
@@ -2142,12 +2170,11 @@ test "LB_FINDSTRING and LB_SELECTSTRING match case- and form-insensitively" {
     try testing.expectEqual(@as(isize, 8), n);
     try testing.expectEqualStrings("caf\xE9.txt", out_buf[0..8]);
     try testing.expectEqual(@as(u8, 0), out_buf[8]);
-    // A prefix that is not a prefix still misses (LB returns LB_ERR = -1-ish
-    // count-1 here, never the found index).
+    // A prefix that is not a prefix still misses: LB_ERR.
     const miss = "caf\xE9z\x00";
     const lp_miss = @as(isize, @bitCast(@intFromPtr(miss.ptr)));
     const found = SendMessageA(hwnd, 0x018F, 0xFFFFFFFF, lp_miss);
-    try testing.expectEqual(@as(isize, 2), found);
+    try testing.expectEqual(@as(isize, -1), found);
 }
 
 test "retry: HDM_INSERTITEMA at same index twice keeps one column" {
@@ -2210,7 +2237,6 @@ test "retry: setControlClass for same hwnd twice keeps one entry" {
 }
 
 test "EM_GETTEXTEX never splits a UTF-8 sequence at the cb limit" {
-    const renderer = @import("../../gui/renderer.zig");
     const saved_text = renderer.edit_text_data;
     const saved_cap = renderer.edit_text_data_cap;
     const saved_edit = user32.getEditHwnd();
@@ -2377,7 +2403,6 @@ test "postMessageTo preserves bit-31 lParam from WM_KEYUP without overflow" {
 }
 
 test "edit range messages clamp the selection and copy CP1252" {
-    const renderer = @import("../../gui/renderer.zig");
     const saved_text = renderer.edit_text_data;
     const saved_cap = renderer.edit_text_data_cap;
     const saved_edit = user32.getEditHwnd();
@@ -2501,7 +2526,7 @@ test "WakeEvent: a virtual clock is charged the poll and never the limit" {
     // WaitMessage and an expiring MsgWait charge what they always did.
     _ = WaitMessage();
     try testing.expectEqual(@as(i128, 1_700_000_000_010_000_010), clock.now_ns);
-    try testing.expectEqual(@as(u32, 0xFFFFFFFF), stub_MsgWaitForMultipleObjects(0, 0, 0, 25, 0));
+    try testing.expectEqual(@as(u32, 258), MsgWaitForMultipleObjects(0, 0, 0, 25, 0));
     try testing.expectEqual(@as(i128, 1_700_000_000_035_000_010), clock.now_ns);
 }
 
@@ -2520,5 +2545,206 @@ test "a post ends an infinite MsgWaitForMultipleObjects" {
     }
     const poster = try std.Thread.spawn(.{}, user32.postMessageTo, .{ 0x1234, w32.WM_USER, 0, 0 });
     defer poster.join();
-    try testing.expectEqual(@as(u32, 3), stub_MsgWaitForMultipleObjects(3, 0, 0, 0xFFFFFFFF, 0));
+    try testing.expectEqual(@as(u32, 0), MsgWaitForMultipleObjects(0, 0, 0, 0xFFFFFFFF, 0x0008));
+}
+
+/// Empties the message queue for a test; `restore` puts the old bounds back.
+const QueueSnapshot = struct {
+    head: usize,
+    tail: usize,
+    command: ?u32,
+    needs_paint: bool,
+
+    fn take() QueueSnapshot {
+        user32.pending_command_mutex.lock();
+        defer user32.pending_command_mutex.unlock();
+        const saved: QueueSnapshot = .{
+            .head = user32.pending_messages_head,
+            .tail = user32.pending_messages_tail,
+            .command = user32.pending_command,
+            .needs_paint = user32.getNeedsPaint(),
+        };
+        clearLocked();
+        return saved;
+    }
+
+    fn clear() void {
+        user32.pending_command_mutex.lock();
+        defer user32.pending_command_mutex.unlock();
+        clearLocked();
+    }
+
+    fn clearLocked() void {
+        user32.pending_messages_head = 0;
+        user32.pending_messages_tail = 0;
+        user32.pending_command = null;
+        user32.setNeedsPaint(false);
+    }
+
+    fn restore(saved: QueueSnapshot) void {
+        user32.pending_command_mutex.lock();
+        defer user32.pending_command_mutex.unlock();
+        user32.pending_messages_head = saved.head;
+        user32.pending_messages_tail = saved.tail;
+        user32.pending_command = saved.command;
+        user32.setNeedsPaint(saved.needs_paint);
+    }
+};
+
+test "MsgWaitForMultipleObjects waits for its handles, then for input" {
+    const saved = QueueSnapshot.take();
+    defer saved.restore();
+    const WAIT_TIMEOUT: u32 = 258;
+    const QS_ALLINPUT: u32 = 0xFF;
+    const events = [2]u32{
+        @intCast(kernel32_sync.CreateEventA(0, 1, 0, 0)),
+        @intCast(kernel32_sync.CreateEventA(0, 1, 0, 0)),
+    };
+    defer for (events) |h| {
+        _ = @import("../kernel32/file.zig").CloseHandle(h);
+    };
+    const handles = @intFromPtr(&events);
+
+    try testing.expectEqual(WAIT_TIMEOUT, MsgWaitForMultipleObjects(2, handles, 0, 5, QS_ALLINPUT));
+    user32.postMessageTo(0x1234, w32.WM_USER, 0, 0);
+    try testing.expectEqual(@as(u32, 2), MsgWaitForMultipleObjects(2, handles, 0, 0xFFFFFFFF, QS_ALLINPUT));
+    // fWaitAll needs every handle and input together.
+    try testing.expectEqual(WAIT_TIMEOUT, MsgWaitForMultipleObjects(2, handles, 1, 5, QS_ALLINPUT));
+    _ = kernel32_sync.SetEvent(events[1]);
+    try testing.expectEqual(@as(u32, 1), MsgWaitForMultipleObjects(2, handles, 0, 0xFFFFFFFF, QS_ALLINPUT));
+    _ = kernel32_sync.SetEvent(events[0]);
+    try testing.expectEqual(@as(u32, 0), MsgWaitForMultipleObjects(2, handles, 1, 5, QS_ALLINPUT));
+    QueueSnapshot.clear();
+    try testing.expectEqual(WAIT_TIMEOUT, MsgWaitForMultipleObjects(2, handles, 1, 5, QS_ALLINPUT));
+    try testing.expectEqual(@as(u32, 0xFFFFFFFF), MsgWaitForMultipleObjects(64, handles, 0, 0, QS_ALLINPUT));
+    try testing.expectEqual(@as(u32, 87), kernel32_error.GetLastError());
+}
+
+test "MsgWaitForMultipleObjects sees a pending command and honors the wake mask" {
+    const saved = QueueSnapshot.take();
+    defer saved.restore();
+    user32.postCommand(7);
+    try testing.expectEqual(@as(u32, 0), MsgWaitForMultipleObjects(0, 0, 0, 5, 0x0008)); // QS_POSTMESSAGE
+    try testing.expectEqual(@as(u32, 258), MsgWaitForMultipleObjects(0, 0, 0, 5, 0x0001)); // QS_KEY
+    QueueSnapshot.clear();
+    user32.postMessageTo(0, w32.WM_KEYDOWN, 'A', 0);
+    try testing.expectEqual(@as(u32, 0), MsgWaitForMultipleObjects(0, 0, 0, 5, 0x0001));
+    try testing.expectEqual(@as(u32, 258), MsgWaitForMultipleObjects(0, 0, 0, 5, 0x0002)); // QS_MOUSEMOVE
+}
+
+fn sendText(send: *const @TypeOf(SendMessageA), hwnd: usize, msg: u32, wParam: usize, text: anytype) isize {
+    return send(hwnd, msg, wParam, @bitCast(@intFromPtr(text)));
+}
+
+test "SendMessageW list box strings are UTF-16" {
+    const L = std.unicode.utf8ToUtf16LeStringLiteral;
+    const hwnd: usize = 0x10016;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "ListBox");
+    try testing.expectEqual(@as(isize, 0), sendText(SendMessageW, hwnd, 0x0180, 0, L("caf\u{00E9}")));
+    try testing.expectEqual(@as(isize, 1), sendText(SendMessageW, hwnd, 0x0180, 0, L("\u{0416}uk")));
+    var wide: [8]u16 = @splat(0xFFFF);
+    try testing.expectEqual(@as(isize, 3), SendMessageW(hwnd, 0x018A, 1, 0));
+    try testing.expectEqual(@as(isize, 3), sendText(SendMessageW, hwnd, 0x0189, 1, &wide));
+    try testing.expectEqualSlices(u16, L("\u{0416}uk") ++ .{ 0, 0xFFFF }, wide[0..5]);
+    try testing.expectEqual(@as(isize, 1), sendText(SendMessageW, hwnd, 0x018F, 0xFFFFFFFF, L("\u{0436}U")));
+    // The same item through the ANSI message.
+    var narrow: [8]u8 = @splat(0xFF);
+    try testing.expectEqual(@as(isize, 4), sendText(SendMessageA, hwnd, 0x0189, 0, &narrow));
+    try testing.expectEqualStrings("caf\xE9\x00\xFF", narrow[0..6]);
+}
+
+test "list box requests report LB_ERR and searches start after wParam" {
+    const hwnd: usize = 0x10017;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "ListBox");
+    for ([_][*:0]const u8{ "ab", "xy", "ac" }) |item| _ = sendText(SendMessageA, hwnd, 0x0180, 0, item);
+    var out: [8]u8 = @splat(0xFF);
+    try testing.expectEqual(@as(isize, -1), sendText(SendMessageA, hwnd, 0x0189, 3, &out)); // LB_GETTEXT
+    try testing.expectEqual(@as(isize, -1), SendMessageA(hwnd, 0x018A, 3, 0)); // LB_GETTEXTLEN
+    try testing.expectEqual(@as(isize, -1), SendMessageA(hwnd, 0x0182, 3, 0)); // LB_DELETESTRING
+    // LB_FINDSTRING: the item after wParam first, then around to the top.
+    try testing.expectEqual(@as(isize, 2), sendText(SendMessageA, hwnd, 0x018F, 0, "a"));
+    try testing.expectEqual(@as(isize, 0), sendText(SendMessageA, hwnd, 0x018F, 2, "a"));
+    try testing.expectEqual(@as(isize, 0), sendText(SendMessageA, hwnd, 0x018F, 0x7FFFFFFF, "a"));
+    // LB_SETCURSEL
+    try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x0186, 2, 0));
+    try testing.expectEqual(@as(isize, -1), SendMessageA(hwnd, 0x0186, 3, 0));
+    try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x0188, 0, 0));
+    // The selection follows its item when one above it goes away.
+    try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x0182, 0, 0));
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0188, 0, 0));
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0182, 1, 0));
+    try testing.expectEqual(@as(isize, -1), SendMessageA(hwnd, 0x0188, 0, 0));
+}
+
+test "SendMessageTimeout stores the message result and returns nonzero" {
+    const L = std.unicode.utf8ToUtf16LeStringLiteral;
+    const hwnd: usize = 0x10018;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "ListBox");
+    var result: u32 = 0xCCCCCCCC;
+    try testing.expectEqual(@as(isize, 1), SendMessageTimeoutW(hwnd, 0x0180, 0, @bitCast(@intFromPtr(L("one"))), 0, 100, &result));
+    try testing.expectEqual(@as(u32, 0), result);
+    try testing.expectEqual(@as(isize, 1), SendMessageTimeoutA(hwnd, 0x018B, 0, 0, 0, 100, &result));
+    try testing.expectEqual(@as(u32, 1), result);
+    try testing.expectEqual(@as(isize, 1), SendMessageTimeoutA(hwnd, 0x018B, 0, 0, 0, 100, null));
+}
+
+test "up-down range takes the maximum from the low word, both signed" {
+    const hwnd: usize = 0x10019;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "msctls_updown32");
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x0465, 0, 100)); // MAKELONG(100, 0)
+    try testing.expectEqual(@as(isize, 100), SendMessageA(hwnd, 0x0466, 0, 0));
+    _ = SendMessageA(hwnd, 0x0467, 0, 5);
+    try testing.expectEqual(@as(isize, 5), SendMessageA(hwnd, 0x0468, 0, 0));
+    _ = SendMessageA(hwnd, 0x0467, 0, 500);
+    try testing.expectEqual(@as(isize, 100), SendMessageA(hwnd, 0x0468, 0, 0));
+    // MAKELONG(10, -10): both ends signed, and so is the position.
+    _ = SendMessageA(hwnd, 0x0465, 0, @as(i32, @bitCast(@as(u32, 0xFFF6000A))));
+    var min: i32 = 0;
+    var max: i32 = 0;
+    _ = SendMessageA(hwnd, 0x0470, @intFromPtr(&min), @bitCast(@intFromPtr(&max)));
+    try testing.expectEqual([2]i32{ -10, 10 }, [2]i32{ min, max });
+    _ = SendMessageA(hwnd, 0x0467, 0, 0xFFFB); // MAKELONG(-5, 0)
+    try testing.expectEqual(@as(isize, 0xFFFB), SendMessageA(hwnd, 0x0468, 0, 0));
+    try testing.expectEqual(@as(isize, -5), SendMessageA(hwnd, 0x0472, 0, 0));
+    // An upper end below the lower one counts the other way.
+    _ = SendMessageA(hwnd, 0x046F, 100, 0);
+    _ = SendMessageA(hwnd, 0x0471, 0, 40);
+    try testing.expectEqual(@as(isize, 40), SendMessageA(hwnd, 0x0472, 0, 0));
+}
+
+test "up-down range reaches the frontend" {
+    const saved_updates = renderer.cached_control_text_updates;
+    renderer.cached_control_text_updates = .empty;
+    const previous_allocator = renderer.swapAllocatorForTest(testing.allocator);
+    defer {
+        for (renderer.cached_control_text_updates.items) |update| testing.allocator.free(update);
+        renderer.cached_control_text_updates.deinit(testing.allocator);
+        renderer.cached_control_text_updates = saved_updates;
+        renderer.restoreAllocatorForTest(previous_allocator);
+    }
+    const hwnd: usize = 0x1001A;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "msctls_updown32");
+    _ = SendMessageA(hwnd, 0x0465, 0, 0x000A0014); // MAKELONG(20, 10)
+    try testing.expect(std.mem.endsWith(u8, renderer.cached_control_text_updates.getLast(), "\"min\":10,\"max\":20}"));
+    _ = SendMessageA(hwnd, 0x046F, 30, 40);
+    try testing.expect(std.mem.endsWith(u8, renderer.cached_control_text_updates.getLast(), "\"min\":30,\"max\":40}"));
+}
+
+test "progress bar positions stay in range and step" {
+    const hwnd: usize = 0x1001B;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "msctls_progress32");
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x0402, 95, 0)); // PBM_SETPOS
+    try testing.expectEqual(@as(isize, 95), SendMessageA(hwnd, 0x0403, 0xFFFFFFFB, 0)); // PBM_DELTAPOS, -5
+    try testing.expectEqual(@as(isize, 90), SendMessageA(hwnd, 0x0405, 0, 0)); // PBM_STEPIT, step 10
+    try testing.expectEqual(@as(isize, 100), SendMessageA(hwnd, 0x0405, 0, 0));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x0408, 0, 0));
+    try testing.expectEqual(@as(isize, 10), SendMessageA(hwnd, 0x0404, 7, 0)); // PBM_SETSTEP
+    _ = SendMessageA(hwnd, 0x0402, 500, 0);
+    try testing.expectEqual(@as(isize, 100), SendMessageA(hwnd, 0x0408, 0, 0));
 }
