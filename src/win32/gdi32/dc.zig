@@ -97,103 +97,67 @@ pub fn RestoreDC(hdc: usize, nSavedDC: i32) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
 
+/// Stores `value` in an attribute of the DC and returns the previous one, or
+/// `absent` when the handle names no DC.
+fn exchangeAttribute(hdc: usize, comptime field: []const u8, value: anytype, absent: @TypeOf(value)) @TypeOf(value) {
+    state.gdi_mutex.lock();
+    defer state.gdi_mutex.unlock();
+    const dc = state.getDc(hdc) orelse return absent;
+    defer @field(dc, field) = value;
+    return @field(dc, field);
+}
+
 /// Sets the background mix mode of the specified device context.
 /// Implementation status: Fully implemented (updates the DC's bk_mode attribute)
 pub fn SetBkMode(hdc: usize, mode: i32) callconv(w32cc.WINAPI) i32 {
-    var old_mode: i32 = 1; // OPAQUE previous
-    state.gdi_mutex.lock();
-    defer state.gdi_mutex.unlock();
-    if (state.getDc(hdc)) |dc_entry| {
-        old_mode = dc_entry.bk_mode;
-        dc_entry.bk_mode = mode;
-    }
-    return old_mode;
+    return exchangeAttribute(hdc, "bk_mode", mode, 1); // TRANSPARENT
 }
 
 /// Sets the background color of the specified device context to the specified color.
 /// Implementation status: Fully implemented
 pub fn SetBkColor(hdc: usize, crColor: u32) callconv(w32cc.WINAPI) u32 {
-    var old_color: u32 = 0x00FFFFFF;
-    state.gdi_mutex.lock();
-    defer state.gdi_mutex.unlock();
-    if (state.getDc(hdc)) |dc_entry| {
-        old_color = dc_entry.bk_color;
-        dc_entry.bk_color = crColor;
-    }
-    return old_color;
+    return exchangeAttribute(hdc, "bk_color", crColor, 0x00FFFFFF);
 }
 
 /// Sets the text color of the specified device context to the specified color.
 /// Implementation status: Fully implemented
 pub fn SetTextColor(hdc: usize, crColor: u32) callconv(w32cc.WINAPI) u32 {
-    var old_color: u32 = 0;
-    state.gdi_mutex.lock();
-    defer state.gdi_mutex.unlock();
-    if (state.getDc(hdc)) |dc_entry| {
-        old_color = dc_entry.text_color;
-        dc_entry.text_color = crColor;
-    }
-    return old_color;
+    return exchangeAttribute(hdc, "text_color", crColor, 0);
 }
 
 /// Retrieves the text color of the specified device context.
 /// Implementation status: Fully implemented
 pub fn GetTextColor(hdc: usize) callconv(w32cc.WINAPI) u32 {
-    if (state.copyDc(hdc)) |dc_entry| {
-        return dc_entry.text_color;
-    }
-    return 0; // Black
+    return (state.copyDc(hdc) orelse state.empty_dc).text_color;
 }
 
 /// Sets the stretching mode for bitmaps in the specified device context.
 /// Implementation status: Fully implemented
 pub fn SetStretchBltMode(hdc: usize, mode: i32) callconv(w32cc.WINAPI) i32 {
-    var old_mode: i32 = 1; // BLACKONWHITE
-    state.gdi_mutex.lock();
-    defer state.gdi_mutex.unlock();
-    if (state.getDc(hdc)) |dc| {
-        old_mode = dc.stretch_mode;
-        dc.stretch_mode = mode;
-    }
-    return old_mode;
+    return exchangeAttribute(hdc, "stretch_mode", mode, 1); // BLACKONWHITE
 }
 
 /// Sets the mapping mode of the specified device context.
 /// Implementation status: Fully implemented
 pub fn SetMapMode(hdc: usize, iMode: i32) callconv(w32cc.WINAPI) i32 {
-    var old_mode: i32 = 1; // MM_TEXT
-    state.gdi_mutex.lock();
-    defer state.gdi_mutex.unlock();
-    if (state.getDc(hdc)) |dc| {
-        old_mode = dc.map_mode;
-        dc.map_mode = iMode;
-    }
-    return old_mode;
+    return exchangeAttribute(hdc, "map_mode", iMode, 1); // MM_TEXT
 }
 
 /// Sets the current foreground mix mode of the specified device context.
 /// Implementation status: Fully implemented
 pub fn SetROP2(hdc: usize, rop2: i32) callconv(w32cc.WINAPI) i32 {
-    var old_rop: i32 = 13; // R2_COPYPEN
-    state.gdi_mutex.lock();
-    defer state.gdi_mutex.unlock();
-    if (state.getDc(hdc)) |dc| {
-        old_rop = dc.rop2;
-        dc.rop2 = rop2;
-    }
-    return old_rop;
+    return exchangeAttribute(hdc, "rop2", rop2, 13); // R2_COPYPEN
 }
 
 /// Font selected into the DC, defaulting to zeros (13px derived height) when none is.
 fn getSelectedFont(hdc: usize) state.FontData {
-    if (state.copyDc(hdc)) |dc_entry| {
-        if (dc_entry.font != 0) {
-            if (state.copyObject(dc_entry.font)) |obj| {
-                if (obj.obj_type == .Font) return obj.data.font;
-            }
+    const dc = state.copyDc(hdc) orelse return .{};
+    if (dc.font != 0) {
+        if (state.copyObject(dc.font)) |obj| {
+            if (obj.obj_type == .Font) return obj.data.font;
         }
     }
-    return state.FontData{};
+    return .{};
 }
 
 /// Retrieves the metrics for the selected font.
@@ -246,19 +210,11 @@ pub fn GetTextExtentPoint32W(hdc: usize, lpString: usize, c: i32, lpSize: usize)
 /// Sets the text-alignment flags for the specified device context.
 /// Implementation status: Fully implemented
 pub fn SetTextAlign(hdc: usize, fMode: u32) callconv(w32cc.WINAPI) u32 {
-    var old_align: u32 = 0;
-    state.gdi_mutex.lock();
-    defer state.gdi_mutex.unlock();
-    if (state.getDc(hdc)) |dc| {
-        old_align = dc.text_align;
-        dc.text_align = fMode;
-    }
-    return old_align;
+    return exchangeAttribute(hdc, "text_align", fMode, 0);
 }
 
 pub fn GetTextAlign(hdc: usize) callconv(w32cc.WINAPI) u32 {
-    if (state.copyDc(hdc)) |dc| return dc.text_align;
-    return 0;
+    return (state.copyDc(hdc) orelse state.empty_dc).text_align;
 }
 
 /// Creates a device context (DC) for a device using the specified name.
@@ -356,15 +312,7 @@ pub fn SetWindowExtEx(hdc: usize, x: i32, y: i32, lpSize: usize) callconv(w32cc.
 /// Sets the viewport extent for the specified DC.
 /// Implementation status: Partially implemented
 pub fn SetViewportExtEx(hdc: usize, x: i32, y: i32, lpSize: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hdc;
-    _ = x;
-    _ = y;
-    if (lpSize != 0) {
-        const size = @as(*w32.SIZE, @ptrFromInt(lpSize));
-        size.cx = 1;
-        size.cy = 1;
-    }
-    return 1;
+    return SetWindowExtEx(hdc, x, y, lpSize);
 }
 
 /// Determines whether any part of the specified rectangle is within the clipping region of a DC.
@@ -378,19 +326,13 @@ pub fn stub_RectVisible(hdc: usize, lprc: usize) callconv(w32cc.WINAPI) i32 {
 /// Retrieves the background mix mode of the specified DC.
 /// Implementation status: Fully implemented
 pub fn GetBkMode(hdc: usize) callconv(w32cc.WINAPI) i32 {
-    if (state.copyDc(hdc)) |dc_entry| {
-        return dc_entry.bk_mode;
-    }
-    return 2; // OPAQUE
+    return (state.copyDc(hdc) orelse state.empty_dc).bk_mode;
 }
 
 /// Retrieves the background color of the specified DC.
 /// Implementation status: Fully implemented
 pub fn GetBkColor(hdc: usize) callconv(w32cc.WINAPI) u32 {
-    if (state.copyDc(hdc)) |dc_entry| {
-        return dc_entry.bk_color;
-    }
-    return 0x00FFFFFF; // RGB(255, 255, 255) = white
+    return (state.copyDc(hdc) orelse state.empty_dc).bk_color;
 }
 
 /// Retrieves the current position in logical coordinates for the specified DC.
