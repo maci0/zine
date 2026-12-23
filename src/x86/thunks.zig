@@ -312,7 +312,7 @@ pub fn callStub(addr: usize, conv: Convention, param_bytes: u32, stack: [16]u32,
 
 /// `_ftol` for a guest whose x87 stack is emulated: pops ST(0) into EDX:EAX
 /// and returns the popped value.
-pub fn emulateFtol(cpu: *Cpu) f64 {
+pub fn emulateFtol(cpu: *Cpu) f80 {
     const fval = cpu.fpu.pop();
     const uval: u64 = @bitCast(fpu.ftolFromControlWord(cpu.fpu.control_word, fval));
     cpu.eax = @truncate(uval);
@@ -817,7 +817,7 @@ test "thunks: _ftol returns EDX:EAX and preserves the caller stack" {
         try testing.expectEqual(@as(u32, 0x12345678), cpu.eip);
         try testing.expectEqual(@as(u32, 200), cpu.esp);
         try testing.expectEqual(@as(u3, 7), cpu.fpu.top);
-        try testing.expectEqual(@as(f64, 42.0), cpu.fpu.st(0));
+        try testing.expectEqual(@as(f80, 42.0), cpu.fpu.st(0));
     }
 }
 

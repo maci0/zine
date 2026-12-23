@@ -171,12 +171,15 @@ pub const Cpu = struct {
 
     /// MMX registers alias x87 FPU physical register slots.
     pub fn getMmx(self: *const Cpu, idx: u3) u64 {
-        return @bitCast(self.fpu.stack[idx]);
+        return @truncate(self.fpu.stack[idx]);
     }
 
     pub fn setMmx(self: *Cpu, idx: u3, val: u64) void {
-        self.fpu.stack[idx] = @bitCast(val);
-        self.fpu.exact &= ~(@as(u8, 1) << idx);
+        // An MMX instruction fills the exponent field and leaves every
+        // register in use with ST(0) at the bottom.
+        self.fpu.stack[idx] = @as(u80, 0xFFFF) << 64 | val;
+        self.fpu.top = 0;
+        self.fpu.tag_word = 0;
     }
 
     // --- Segment address resolution ---
