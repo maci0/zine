@@ -82,7 +82,7 @@ function createVfs(initialFiles) {
   return { files, dirs, ensureParentDirs };
 }
 
-function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallbacks, inputSab) {
+function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbacks, inputSab) {
   const vfs = createVfs(initialFiles);
   let memory = null;
   let view = null;
@@ -590,8 +590,7 @@ function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallback
     },
   };
 
-  const mod = new WebAssembly.Module(wasmBytes);
-  const inst = new WebAssembly.Instance(mod, {
+  const inst = new WebAssembly.Instance(wasmModule, {
     wasi_snapshot_preview1: wasi,
     zine_ui: zineUi,
   });
@@ -613,7 +612,7 @@ function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallback
 
 if (typeof self !== "undefined" && typeof self.postMessage === "function") {
   self.onmessage = async (ev) => {
-    const { wasmBytes, args, env, files, inputSab } = ev.data;
+    const { wasmModule, args, env, files, inputSab } = ev.data;
     const t0 = performance.now();
     try {
       const uiCallbacks = {
@@ -634,7 +633,7 @@ if (typeof self !== "undefined" && typeof self.postMessage === "function") {
         },
       };
       const exitCode = runZineWasi(
-        wasmBytes,
+        wasmModule,
         args,
         env,
         files,

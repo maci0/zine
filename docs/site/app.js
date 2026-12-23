@@ -7,7 +7,7 @@
   let activeCategory = "All";
   let activeDll = null;
   let fnPage = 1;
-  let cachedWasmBytes = null;
+  let cachedWasmModule = null;
   const cachedAssets = new Map();
   let activeWorker = null;
   let activeInputView = null;
@@ -638,8 +638,8 @@
     }
   }
 
-  async function ensureWasmBinary() {
-    if (cachedWasmBytes) return cachedWasmBytes;
+  async function ensureWasmModule() {
+    if (cachedWasmModule) return cachedWasmModule;
     setStatus("Downloading zine.wasm32.wasm...");
     appendConsole("Loading site/zine.wasm32.wasm...\n", "console-meta");
     const resp = await fetch("site/zine.wasm32.wasm");
@@ -650,9 +650,10 @@
           "). Built automatically by GitHub Pages, or build locally with: zig build -Darch=wasm32 -Dbrowser_ui=true -Doptimize=safe"
       );
     }
-    cachedWasmBytes = new Uint8Array(await resp.arrayBuffer());
-    appendConsole("Loaded zine.wasm32.wasm (" + (cachedWasmBytes.length / 1048576).toFixed(2) + " MiB).\n", "console-meta");
-    return cachedWasmBytes;
+    const bytes = await resp.arrayBuffer();
+    cachedWasmModule = await WebAssembly.compile(bytes);
+    appendConsole("Loaded zine.wasm32.wasm (" + (bytes.byteLength / 1048576).toFixed(2) + " MiB).\n", "console-meta");
+    return cachedWasmModule;
   }
 
   async function ensureSiteAsset(path) {
@@ -673,7 +674,7 @@
     cons.textContent = "";
     appendConsole("C:\\> " + args.join(" ") + "\n", "console-meta");
     try {
-      const wasmBytes = await ensureWasmBinary();
+      const wasmModule = await ensureWasmModule();
       const env = { PATH: "/drive_c", ZINE_LOG_LEVEL: "warn" };
       if ($("demo-trace").checked) {
         env.ZINE_TRACE = "1";
@@ -755,7 +756,7 @@
         releaseWorker(worker);
       };
 
-      worker.postMessage({ wasmBytes, args, env, files: vfsFiles, inputSab: activeInputView && activeInputView.buffer });
+      worker.postMessage({ wasmModule, args, env, files: vfsFiles, inputSab: activeInputView && activeInputView.buffer });
       if (focusCanvas && canvas) {
         canvas.focus();
       }
