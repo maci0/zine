@@ -1826,6 +1826,7 @@ function connect() {
                     // Typed boxes report the chosen id; Escape/X answer cancel.
                     const buttons = Array.isArray(msg.buttons) && msg.buttons.length > 0
                         ? msg.buttons : [{id: 1, label: 'OK'}];
+                    const defaultId = msg.default ?? buttons[0].id;
                     // A disconnected answer keeps the box up
                     // so the question is not lost: hideDialog first
                     // made Escape/X look answered while the guest stayed
@@ -1838,7 +1839,7 @@ function connect() {
                     const btnRow = div({style: 'text-align:center; padding:0 8px 4px; display:flex; gap:6px; justify-content:center;'},
                         ...buttons.map(b => button({
                             class: 'win2k-button',
-                            'data-dialog-default': b.id === msg.default ? '' : undefined,
+                            ...(b.id === defaultId && {'data-dialog-default': ''}),
                             onclick: () => answer(b.id),
                         }, b.label)));
                     showDialog(msg.title, div(textEl, btnRow), true, 'message-box-text');
