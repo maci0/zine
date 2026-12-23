@@ -46,8 +46,7 @@ input[type="color"].win2k-color:focus-visible {
  *
  * Layout:
  *   [Font: ___list___]  [Style: ___list___]  [Size: ___list___]
- *   [Effects group]          [Sample preview]
- *   [Script: ___]       [OK]  [Cancel]  [Apply]
+ *   [Sample preview]                         [OK] [Cancel]
  * =================================================================== */
 
 .fontdlg-body {
@@ -111,7 +110,7 @@ input[type="color"].win2k-color:focus-visible {
  * Common Dialog — Open/Save File Dialog (comdlg32 style)
  *
  * Replicates the Windows 2000 "Places Bar" Open dialog layout:
- *   [Look in: ___________  ← ↑ 📁 ☰]
+ *   [Look in: ___________  ← ↑]
  *   [Places |  File List Area       ]
  *   [  Bar  |                       ]
  *   [File name:  [______] [Open  ]  ]

@@ -306,6 +306,7 @@ pub const Surface = struct {
         switch (self.format) {
             .bgr32 => @memset(@as([*]align(1) u32, @ptrCast(row))[x0..][0..n], v),
             .rgb555, .rgb565 => @memset(@as([*]align(1) u16, @ptrCast(row))[x0..][0..n], @truncate(v)),
+            .index8 => @memset(row[x0..][0..n], @truncate(v)),
             inline else => |f| for (x0..x0 + n) |x| f.store(row, x, v),
         }
     }
@@ -417,7 +418,13 @@ pub const Surface = struct {
         const y0: usize = @intCast(std.math.clamp(top, 0, self.h));
         const y1: usize = @intCast(std.math.clamp(bottom, 0, self.h));
         if (x1 <= x0 or y1 <= y0) return;
-        for (y0..y1) |row| self.fillPixels(x0, x1 - x0, row, v);
+        self.fillPixels(x0, x1 - x0, y0, v);
+        const bytes = self.format.bits() / 8;
+        // Copying the first row is twice as fast as storing pixels.
+        const first = if (bytes != 0 and self.ink == pattern_copy) (self.rowPtr(y0) + x0 * bytes)[0 .. (x1 - x0) * bytes] else null;
+        for (y0 + 1..y1) |row| {
+            if (first) |pixels| @memcpy(self.rowPtr(row) + x0 * bytes, pixels) else self.fillPixels(x0, x1 - x0, row, v);
+        }
     }
 
     fn sameFormat(self: *const Surface, other: *const Surface) bool {
@@ -766,6 +773,31 @@ const Blit = struct {
         }
     }
 
+    /// Copies stored values between surfaces of one format.
+    fn moveValues(self: *const Blit, comptime format: Format, key: ?u32) void {
+        const bits = comptime format.bits();
+        const color_bits: u32 = comptime (1 << @min(bits, 24)) - 1;
+        const start = self.x.walk;
+        var row = self.y.walk;
+        for (0..self.y.len) |r| {
+            const dst_row = self.dest.rowPtr(self.y.first + self.line(r));
+            const src_row = self.src.rowPtr(self.sourceRow(r, &row));
+            if (bits >= 8 and key == null and !self.x.mirrored and start.step == 1 and start.err_step == 0) {
+                @memmove((dst_row + self.x.first * (bits / 8))[0 .. self.x.len * (bits / 8)], src_row + start.pos * (bits / 8));
+                continue;
+            }
+            var col = start;
+            for (0..self.x.len) |k| {
+                const at = if (self.x.mirrored or self.backward) self.x.len - 1 - k else k;
+                const sx = if (self.backward) start.pos + at else col.pos;
+                col.advance();
+                const v = format.load(src_row, sx);
+                if (key) |transparent| if ((v ^ transparent) & color_bits == 0) continue;
+                format.store(dst_row, self.x.first + at, v);
+            }
+        }
+    }
+
     /// The blits without a row kernel. The raster operation works on stored
     /// values. With `mono_key` a destination bit is whether the source pixel
     /// has that color.
@@ -773,6 +805,9 @@ const Blit = struct {
         const pattern = self.dest.valueOf(mode.pattern);
         const alpha = if (self.dest.format == .bgr32) opaque_alpha else 0;
         const convert = !self.dest.sameFormat(self.src);
+        if (!convert and mode.op == .copy_ and mode.ternary == null) switch (self.dest.format) {
+            inline else => |format| return self.moveValues(format, mode.key),
+        };
         var last_px: ?u32 = null;
         var last_value: u32 = 0;
         var row = self.y.walk;

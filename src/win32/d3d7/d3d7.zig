@@ -963,8 +963,8 @@ pub fn init() void {
         .EvictManagedTextures = noop(1, null),
     };
 
-    // Queries of state that is not kept fail, instead of leaving the guest's
-    // structure as it was.
+    // Queries of state that is not kept, state blocks and vertices given one by
+    // one fail: the guest gets no answer that is not true.
     const F2 = failing(2, 0x80004001); // E_NOTIMPL
     const F3 = failing(3, 0x80004001);
 
@@ -986,11 +986,11 @@ pub fn init() void {
         .GetCurrentViewport = handingOut(&global_viewport3), // 13
         .SetRenderTarget = method(device_SetRenderTarget), // 14
         .GetRenderTarget = method(device_GetRenderTarget), // 15
-        .Begin = noop(4, "D3D3Dev: Begin"), // 16
-        .BeginIndexed = noop(6, "D3D3Dev: BeginIndexed"), // 17
-        .Vertex = noop(2, "D3D3Dev: Vertex"), // 18
-        .Index = noop(2, "D3D3Dev: Index"), // 19
-        .End = noop(2, "D3D3Dev: End"), // 20
+        .Begin = failing(4, 0x80004001), // 16
+        .BeginIndexed = failing(6, 0x80004001), // 17
+        .Vertex = failing(2, 0x80004001), // 18
+        .Index = failing(2, 0x80004001), // 19
+        .End = failing(2, 0x80004001), // 20
         .GetRenderState = method(impl_GetRenderState), // 21
         .SetRenderState = method(impl_SetRenderState), // 22
         .GetLightState = F3, // 23
@@ -1040,8 +1040,8 @@ pub fn init() void {
         .GetLight = F3,
         .SetRenderState = method(impl_SetRenderState),
         .GetRenderState = method(impl_GetRenderState),
-        .BeginStateBlock = N1,
-        .EndStateBlock = N2,
+        .BeginStateBlock = failing(1, 0x80004001),
+        .EndStateBlock = F2,
         .PreLoad = N2,
         .DrawPrimitive = method(rasterizer.impl_DrawPrimitive),
         .DrawIndexedPrimitive = method(rasterizer.impl_DrawIndexedPrimitive),
@@ -1057,10 +1057,10 @@ pub fn init() void {
         .GetTextureStageState = method(impl_GetTextureStageState),
         .SetTextureStageState = method(impl_SetTextureStageState),
         .ValidateDevice = method(device_ValidateDevice),
-        .ApplyStateBlock = N2,
-        .CaptureStateBlock = N2,
-        .DeleteStateBlock = N2,
-        .CreateStateBlock = N3,
+        .ApplyStateBlock = F2,
+        .CaptureStateBlock = F2,
+        .DeleteStateBlock = F2,
+        .CreateStateBlock = F3,
         .Load = N6,
         .LightEnable = N3,
         .GetLightEnable = F3,
@@ -1183,6 +1183,9 @@ test "D3D7 vtables match the SDK's slot count and argument counts" {
     try expectArity("311222", &light_vtbl);
     try expectArity("311332", &texture2_vtbl);
     try expectArity("311418238", &vertex_buffer.vtbl);
+    // Neither keeps what it is given, so neither succeeds.
+    try std.testing.expectEqual(failing(3, 0x80004001), device7_vtbl.CreateStateBlock);
+    try std.testing.expectEqual(failing(4, 0x80004001), device3_vtbl.Begin);
 }
 
 test "a vertex buffer keeps its vertices, draws them and transforms them" {
