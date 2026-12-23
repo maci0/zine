@@ -10,6 +10,7 @@ const MAX_WINDOWS = 128;
 
 // Sub-modules
 const window = @import("user32/window.zig");
+const hook = @import("user32/hook.zig");
 const message = @import("user32/message.zig");
 const dialog = @import("user32/dialog.zig");
 const resource = @import("user32/resource.zig");
@@ -233,14 +234,14 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "ValidateRect", window.stub_ValidateRect);
     try environment.addBuiltinExportComptime(m, "UnregisterClassA", class.stub_UnregisterClassA);
     try environment.addBuiltinExportComptime(m, "IsWindowVisible", window.stub_IsWindowVisible);
-    try environment.addBuiltinExportComptime(m, "CallNextHookEx", message.stub_CallNextHookEx);
+    try environment.addBuiltinExportComptime(m, "CallNextHookEx", hook.CallNextHookEx);
     try environment.addBuiltinExportComptime(m, "MapVirtualKeyA", input.stub_MapVirtualKeyA);
     try environment.addBuiltinExportComptime(m, "RegisterClassExA", class.RegisterClassExA);
     try environment.addBuiltinExportComptime(m, "BringWindowToTop", window.stub_BringWindowToTop);
     try environment.addBuiltinExportComptime(m, "VkKeyScanA", input.stub_VkKeyScanA);
     try environment.addBuiltinExportComptime(m, "SetCursorPos", input.stub_SetCursorPos);
-    try environment.addBuiltinExportComptime(m, "SetWindowsHookExA", message.stub_SetWindowsHookExA);
-    try environment.addBuiltinExportComptime(m, "UnhookWindowsHookEx", message.stub_UnhookWindowsHookEx);
+    try environment.addBuiltinExportComptime(m, "SetWindowsHookExA", hook.SetWindowsHookEx);
+    try environment.addBuiltinExportComptime(m, "UnhookWindowsHookEx", hook.UnhookWindowsHookEx);
     try environment.addBuiltinExportComptime(m, "GetWindowThreadProcessId", window.GetWindowThreadProcessId);
     try environment.addBuiltinExportComptime(m, "GetWindow", window.stub_GetWindow);
     try environment.addBuiltinExportComptime(m, "GetTopWindow", window.stub_GetTopWindow);
@@ -413,7 +414,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetMenuItemRect", stub_ret0_4);
     try environment.addBuiltinExportComptime(m, "MonitorFromWindow", stub_MonitorFromWindow);
     try environment.addBuiltinExportComptime(m, "OemToCharBuffA", stub_CharToOemBuffA);
-    try environment.addBuiltinExportComptime(m, "SetWindowsHookExW", message.stub_SetWindowsHookExA);
+    try environment.addBuiltinExportComptime(m, "SetWindowsHookExW", hook.SetWindowsHookEx);
     try environment.addBuiltinExportComptime(m, "GetNextDlgTabItem", stub_ret0_3);
 
     // --- Unicode (W) USER32 stubs ---

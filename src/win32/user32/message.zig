@@ -5,6 +5,7 @@ const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
 const nfd = @import("../../nfd.zig");
 const user32 = @import("state.zig");
+const hook = @import("hook.zig");
 const window = @import("window.zig");
 const dialog = @import("dialog.zig");
 const renderer = @import("../../gui/renderer.zig");
@@ -19,7 +20,16 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
     _ = hWnd;
     _ = wMsgFilterMin;
     _ = wMsgFilterMax;
+    const removed = (wRemoveMsg & w32.PM_REMOVE) != 0;
+    while (true) {
+        const found = peekMessage(lpMsg, wRemoveMsg);
+        if (found == 0 or hook.filterMessage(lpMsg, removed)) return found;
+        // A keystroke the hook discards leaves the queue even after a peek.
+        if (!removed) _ = peekMessage(lpMsg, w32.PM_REMOVE);
+    }
+}
 
+fn peekMessage(lpMsg: *user32.MSG, wRemoveMsg: u32) i32 {
     {
         renderer.pollHostEvents();
     }
@@ -1905,27 +1915,6 @@ pub fn MsgWaitForMultipleObjects(nCount: u32, pHandles: usize, fWaitAll: i32, dw
     }
 }
 
-pub fn stub_CallNextHookEx(hhk: usize, nCode: i32, wParam: usize, lParam: usize) callconv(w32cc.WINAPI) usize {
-    _ = hhk;
-    _ = nCode;
-    _ = wParam;
-    _ = lParam;
-    return 0;
-}
-
-pub fn stub_SetWindowsHookExA(idHook: i32, lpfn: usize, hmod: usize, dwThreadId: u32) callconv(w32cc.WINAPI) usize {
-    _ = idHook;
-    _ = lpfn;
-    _ = hmod;
-    _ = dwThreadId;
-    return 0xBEEF0010; // Fake hook handle
-}
-
-pub fn stub_UnhookWindowsHookEx(hhk: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hhk;
-    return 1;
-}
-
 // Tests
 
 const testing = std.testing;
@@ -2818,6 +2807,30 @@ test "a status bar keeps its parts and the text of the first" {
     try testing.expectEqual([4]i32{ 100, 200, -1, 7 }, guest.got);
     var buf: [512]u8 = undefined;
     try testing.expectEqualStrings("Ready", user32.hwnd_texts.copy(hwnd, &buf));
+}
+
+test "hooks are kept by handle and refused with the documented error" {
+    const first = hook.SetWindowsHookEx(3, 0x401000, 0, 7); // WH_GETMESSAGE
+    const second = hook.SetWindowsHookEx(3, 0x402000, 0, 7);
+    try testing.expect(first != 0 and second != 0 and first != second);
+    // Neither watches this thread, so no guest code runs.
+    var msg = user32.makeMsg(1, w32.WM_KEYDOWN, 'A', 0);
+    try testing.expect(hook.filterMessage(&msg, true));
+    try testing.expect(hook.allows(hook.HCBT_SETFOCUS, 1, 0));
+    try testing.expectEqual(@as(usize, 0), hook.CallNextHookEx(second, 0, 1, 0));
+    for ([_]struct { i32, usize, usize, u32, u32 }{
+        .{ 15, 0x401000, 0, 7, 1426 }, // ERROR_INVALID_HOOK_FILTER
+        .{ 3, 0, 0, 7, 1427 }, // ERROR_INVALID_FILTER_PROC
+        .{ 3, 0x401000, 0, 0, 1428 }, // ERROR_HOOK_NEEDS_HMOD
+        .{ 7, 0x401000, 0, 7, 120 }, // WH_MOUSE: ERROR_CALL_NOT_IMPLEMENTED
+    }) |case| {
+        try testing.expectEqual(@as(usize, 0), hook.SetWindowsHookEx(case[0], case[1], case[2], case[3]));
+        try testing.expectEqual(case[4], kernel32_error.GetLastError());
+    }
+    try testing.expectEqual(@as(i32, 1), hook.UnhookWindowsHookEx(first));
+    try testing.expectEqual(@as(i32, 0), hook.UnhookWindowsHookEx(first));
+    try testing.expectEqual(@as(u32, 1404), kernel32_error.GetLastError()); // ERROR_INVALID_HOOK_HANDLE
+    try testing.expectEqual(@as(i32, 1), hook.UnhookWindowsHookEx(second));
 }
 
 test "progress bar positions stay in range and step" {

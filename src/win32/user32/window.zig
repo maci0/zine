@@ -3,6 +3,7 @@ const trace = @import("../../trace.zig");
 const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
 const dialog = @import("dialog.zig");
+const hook = @import("hook.zig");
 const user32 = @import("state.zig");
 const kernel32 = @import("../kernel32.zig");
 const state = @import("../kernel32/state.zig");
@@ -327,6 +328,26 @@ fn ansiClassEql(class_ptr: usize, target: []const u8) bool {
 /// CreateWindowEx arguments that reach the WndProc as the guest passed them.
 const GuestCreateArgs = struct { class: usize, name: usize, instance: usize, param: usize };
 
+/// CREATESTRUCT, in memory the guest can address. Freed with `raw_free`.
+fn newCreateStruct(dwExStyle: u32, dwStyle: u32, x: i32, y: i32, nWidth: i32, nHeight: i32, hWndParent: usize, hMenu: usize, guest: GuestCreateArgs) ?*align(1) [12]u32 {
+    const cs: *align(1) [12]u32 = @ptrCast(shared.raw_alloc(48) orelse return null);
+    cs.* = .{
+        @truncate(guest.param), // lpCreateParams
+        @truncate(if (guest.instance != 0) guest.instance else state.main_module_handle),
+        @truncate(hMenu),
+        @truncate(hWndParent),
+        @bitCast(nHeight),
+        @bitCast(nWidth),
+        @bitCast(y),
+        @bitCast(x),
+        dwStyle,
+        @truncate(guest.name), // lpszName
+        @truncate(guest.class), // lpszClass
+        dwExStyle,
+    };
+    return cs;
+}
+
 fn createWindowExInternal(
     dwExStyle: u32,
     class_name: []const u8,
@@ -384,27 +405,16 @@ fn createWindowExInternal(
         }
         user32.setGlobalHwnd(0x00000123);
 
+        const cs = newCreateStruct(dwExStyle, dwStyle, x, y, nWidth, nHeight, hWndParent, hMenu, guest) orelse return 0;
+        defer shared.raw_free(@ptrCast(cs));
+        const cs_address = x86_memory.hostToGuest(@intFromPtr(cs));
+        // The hook may subclass the window: it runs before the WndProc is read.
+        if (!hook.allowsCreate(user32.getGlobalHwnd(), cs_address)) return 0;
+
         // Dispatch WM_NCCREATE (0x0081) and WM_CREATE (0x0001) to WndProc
         const wndproc = user32.getGlobalWndproc();
         if (wndproc != 0) {
-            // CREATESTRUCT, in memory the guest can address.
-            const cs: *align(1) [12]u32 = @ptrCast(shared.raw_alloc(48) orelse return 0);
-            defer shared.raw_free(@ptrCast(cs));
-            cs.* = .{
-                @truncate(guest.param), // lpCreateParams
-                @truncate(if (guest.instance != 0) guest.instance else state.main_module_handle),
-                @truncate(hMenu),
-                @truncate(hWndParent),
-                @bitCast(nHeight),
-                @bitCast(nWidth),
-                @bitCast(y),
-                @bitCast(x),
-                dwStyle,
-                @truncate(guest.name), // lpszName
-                @truncate(guest.class), // lpszClass
-                dwExStyle,
-            };
-            const lp: isize = @bitCast(x86_memory.hostToGuest(@intFromPtr(cs)));
+            const lp: isize = @bitCast(cs_address);
             var err_flag: u32 = 0;
             _ = user32.callWndProcSafe(wndproc, user32.getGlobalHwnd(), 0x0081, 0, lp, &err_flag); // WM_NCCREATE
             if (err_flag == 0) {
@@ -458,6 +468,16 @@ fn createWindowExInternal(
     // it back (the edit/rich-edit controls use their own buffer instead).
     if (window_name.len > 0) {
         user32.hwnd_texts.set(child_hwnd, window_name);
+    }
+
+    {
+        const cs = newCreateStruct(dwExStyle, dwStyle, x, y, nWidth, nHeight, hWndParent, hMenu, guest) orelse return 0;
+        defer shared.raw_free(@ptrCast(cs));
+        if (!hook.allowsCreate(child_hwnd, x86_memory.hostToGuest(@intFromPtr(cs)))) {
+            user32.removeWindowInfo(child_hwnd);
+            user32.hwnd_texts.remove(child_hwnd);
+            return 0;
+        }
     }
 
     if (is_edit or is_rich_edit) {
@@ -845,6 +865,7 @@ pub fn stub_ShowWindow(hWnd: usize, nCmdShow: i32) callconv(w32cc.WINAPI) i32 {
 
 pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("USER32: DestroyWindow(0x{X})\n", .{hWnd});
+    if (!hook.allows(hook.HCBT_DESTROYWND, hWnd, 0)) return 0;
     // Send WM_DESTROY to WndProc so the app calls PostQuitMessage
     const wndproc = user32.getGlobalWndproc();
     if (wndproc != 0) {
@@ -922,6 +943,7 @@ pub fn stub_GetDesktopWindow() callconv(w32cc.WINAPI) usize {
 
 pub fn stub_SetFocus(hWnd: usize) callconv(w32cc.WINAPI) usize {
     const prev = user32.getFocusedHwnd();
+    if (!hook.allows(hook.HCBT_SETFOCUS, hWnd, prev)) return 0;
     user32.setFocusedHwnd(hWnd);
     if (trace.enable_tracing) trace.print("USER32: SetFocus({x}) prev={x}\n", .{ hWnd, prev });
     return prev;
