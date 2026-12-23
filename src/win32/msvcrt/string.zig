@@ -1,5 +1,6 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
+const x86_memory = @import("../../x86/memory.zig");
 const msvcrt = @import("state.zig");
 const unicase = @import("../../unicase.zig");
 const text_utils = @import("../../text_utils.zig");
@@ -474,14 +475,15 @@ pub fn wcsstr(haystack: [*]const u16, needle: [*]const u16) callconv(.c) ?[*]con
     return null;
 }
 
+/// `parseLong` on the host view of a guest string, storing the guest end
+/// address in the slot at guest address `end_ptr`.
 fn parseWideLong(str: [*]const u16, end_ptr: usize, radix: i32) ParsedLong {
     const parsed = parseLong(u16, str, radix);
-    // end_ptr stays usize — writes back a guest VA for x86 code
-    if (end_ptr != 0) @as(*u32, @ptrFromInt(end_ptr)).* = @truncate(@intFromPtr(str + parsed.end));
+    if (end_ptr != 0) @as(*align(1) u32, @ptrFromInt(trace.addr(end_ptr))).* = @truncate(x86_memory.hostToGuest(@intFromPtr(str + parsed.end)));
     return parsed;
 }
 
-/// wcstol — keeps end_ptr as usize (writes guest VA back)
+/// Implementation status: Partially implemented
 pub fn wcstol(str: [*]const u16, end_ptr: usize, radix: i32) callconv(.c) i32 {
     return parseWideLong(str, end_ptr, radix).toSigned(i32);
 }
@@ -1746,4 +1748,15 @@ test "the 64-bit integer conversions keep all 64 bits and saturate at their limi
     var wide_buf: [65]u16 = undefined;
     try std.testing.expectEqualSlices(u16, &wide("-5000000000"), i64tow(-5_000_000_000, &wide_buf, 10)[0..12]);
     try std.testing.expectEqualSlices(u16, &wide("12a05f200"), ui64tow(5_000_000_000, &wide_buf, 16)[0..10]);
+}
+
+test "wcstol stores the guest address of the end, not the host's" {
+    var units = wide("12x") ++ [1]u16{0};
+    var gmem: x86_memory.GuestMemory = .{ .base = std.mem.sliceAsBytes(&units), .base_addr = 0x40_0000 };
+    const saved = x86_memory.guest_memory;
+    defer x86_memory.guest_memory = saved;
+    x86_memory.guest_memory = &gmem;
+    var end: u32 = undefined;
+    try std.testing.expectEqual(12, wcstol(&units, @intFromPtr(&end), 10));
+    try std.testing.expectEqual(0x40_0004, end);
 }
