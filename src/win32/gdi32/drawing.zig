@@ -305,6 +305,10 @@ const DibBlit = struct {
         };
     }
 
+    /// Pixels a 1:1 row converts at once. Without vector registers (the x86 and
+    /// wasm32 targets) blocks only add spills, so those go one by one.
+    const lanes = std.simd.suggestVectorLength(u32) orelse 1;
+
     inline fn sample(comptime bpp: u16, palette: [*]align(1) const u32, src_row: [*]const u8, sx: usize) u32 {
         return swapRedBlueOpaque(raw(bpp, palette, src_row, sx));
     }
@@ -336,11 +340,11 @@ const DibBlit = struct {
             var k: usize = 0;
             if (col.step == 1 and col.err_step == 0) {
                 const sx = col.pos;
-                if (self.src_stable) {
-                    while (span - k >= 4) : (k += 4) {
-                        var px: [4]u32 = undefined;
+                if (lanes > 1 and self.src_stable) {
+                    while (span - k >= lanes) : (k += lanes) {
+                        var px: [lanes]u32 = undefined;
                         inline for (&px, 0..) |*p, i| p.* = raw(bpp, palette, src_row, sx +% k +% i);
-                        op.applyBlock(4, dst[k..][0..4], swapBlock(4, px));
+                        op.applyBlock(lanes, dst[k..][0..lanes], swapBlock(lanes, px));
                     }
                 }
                 for (dst[k..], k..) |*d, i| op.apply(d, sample(bpp, palette, src_row, sx +% i));
