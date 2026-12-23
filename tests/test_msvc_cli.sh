@@ -1264,7 +1264,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show) {
     r1 = (int)SendMessageA(sb, SB_SETTEXT, 0, (LPARAM)"counting...");
     r2 = (int)SendMessageA(sb, SB_SETTEXTW, 0, (LPARAM)L"done-\x00e9");
 
-    /* Progress bar: range 0..100, positions 42 then 66, read back via GETPOS */
+    /* Progress bar: range 0..100, positions 42 then 66, read back via GETPOS.
+       The setters return the previous range and position. */
     pb = CreateWindowEx(0, "msctls_progress32", NULL,
         WS_CHILD | WS_VISIBLE, 10, 40, 200, 16, hwnd, (HMENU)1002, hInst, NULL);
     r3 = (int)SendMessageA(pb, PBM_SETRANGE32, 0, 100);
@@ -1273,7 +1274,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show) {
     pos = (int)SendMessageA(pb, PBM_GETPOS, 0, 0);
 
     printf("cctl-check: %s (sbA=%d sbW=%d rng=%d set=%d get=%d)\n",
-        (r1 == 1 && r2 == 1 && r3 == 1 && r4 == 1 && r5 == 1 && pos == 66) ? "ok" : "FAIL",
+        (r1 == 1 && r2 == 1 && r3 == MAKELONG(0, 100) && r4 == 0 && r5 == 42 && pos == 66) ? "ok" : "FAIL",
         r1, r2, r3, r4, r5, pos);
 
     PostMessage(hwnd, WM_CLOSE, 0, 0);

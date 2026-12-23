@@ -1412,11 +1412,9 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
         const st = progressStateOf(hWnd) orelse return 0;
         return switch (Msg) {
             0x0401 => { // PBM_SETRANGE: lParam = MAKELPARAM(min, max), unsigned
-                if (lParam != 0) {
-                    const bits: u32 = @bitCast(l32val(lParam));
-                    setProgressRange(hWnd, st, @intCast(bits & 0xFFFF), @intCast(bits >> 16));
-                }
-                return 1;
+                if (lParam == 0) return 0;
+                const bits: u32 = @bitCast(l32val(lParam));
+                return setProgressRange(hWnd, st, @intCast(bits & 0xFFFF), @intCast(bits >> 16));
             },
             0x0402 => setProgress(hWnd, st, w32val(wParam)), // PBM_SETPOS: wParam = new position
             0x0403 => setProgress(hWnd, st, st.pos +| w32val(wParam)), // PBM_DELTAPOS: wParam = delta
@@ -1428,10 +1426,7 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
                 const next = st.pos +| st.step;
                 return setProgress(hWnd, st, if (next > st.max) st.min else next);
             },
-            0x0406 => { // PBM_SETRANGE32: wParam = min, lParam = max
-                setProgressRange(hWnd, st, w32val(wParam), l32val(lParam));
-                return 1;
-            },
+            0x0406 => setProgressRange(hWnd, st, w32val(wParam), l32val(lParam)), // PBM_SETRANGE32: wParam = min, lParam = max
             0x0408 => st.pos, // PBM_GETPOS: current position
             0x0409 => 1, // PBM_SETBARCOLOR
             0x040D => 1, // PBM_SETBKCOLOR
@@ -1707,9 +1702,12 @@ fn setProgress(hwnd: usize, st: *ProgressState, pos: i32) i32 {
     return st.pos;
 }
 
-fn setProgressRange(hwnd: usize, st: *ProgressState, min: i32, max: i32) void {
+/// Returns the old range as MAKELONG(min, max), like both messages.
+fn setProgressRange(hwnd: usize, st: *ProgressState, min: i32, max: i32) i32 {
+    defer st.pos = @max(min, @min(st.pos, max));
+    const previous = makeLong(st.min, st.max);
     setRange(hwnd, st, min, max);
-    st.pos = @max(min, @min(st.pos, max));
+    return previous;
 }
 
 fn upDownStateOf(hwnd: usize) ?*UpDownState {
@@ -2832,6 +2830,9 @@ test "progress bar positions stay in range and step" {
     try testing.expectEqual(@as(isize, 10), SendMessageA(hwnd, 0x0404, 7, 0)); // PBM_SETSTEP
     _ = SendMessageA(hwnd, 0x0402, 500, 0);
     try testing.expectEqual(@as(isize, 100), SendMessageA(hwnd, 0x0408, 0, 0));
+    try testing.expectEqual(@as(isize, 100 << 16), SendMessageA(hwnd, 0x0406, 5, 50)); // PBM_SETRANGE32
+    try testing.expectEqual(@as(isize, 50 << 16 | 5), SendMessageA(hwnd, 0x0401, 0, 90 << 16 | 2)); // PBM_SETRANGE
+    try testing.expectEqual(@as(isize, 90 << 16 | 2), SendMessageA(hwnd, 0x0406, 0, 100));
 }
 
 test "an event ends an infinite MsgWaitForMultipleObjects without a poll" {
