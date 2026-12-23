@@ -56,26 +56,23 @@ pub fn stub_DeleteDC(hdc: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 /// Saved states of every DC, oldest first; each names its DC by `handle`.
-var saved_dcs: [32]state.DeviceContext = undefined;
-var saved_dc_count: usize = 0;
+var saved_dcs: std.ArrayList(state.DeviceContext) = .empty;
 
 /// Number of states saved for a DC. Caller holds `gdi_mutex`.
 fn savedLevels(hdc: usize) i32 {
     var levels: i32 = 0;
-    for (saved_dcs[0..saved_dc_count]) |*saved| levels += @intFromBool(saved.handle == hdc);
+    for (saved_dcs.items) |*saved| levels += @intFromBool(saved.handle == hdc);
     return levels;
 }
 
 /// Saves the current state of the specified device context (DC) by copying
 /// its attributes to a stack. Returns how many states the DC now has saved.
-/// Implementation status: Partially implemented (32 states shared by all DCs)
+/// Implementation status: Fully implemented
 pub fn SaveDC(hdc: usize) callconv(w32cc.WINAPI) i32 {
     state.gdi_mutex.lock();
     defer state.gdi_mutex.unlock();
     const dc = state.getDc(hdc) orelse return 0;
-    if (saved_dc_count == saved_dcs.len) return 0;
-    saved_dcs[saved_dc_count] = dc.*;
-    saved_dc_count += 1;
+    saved_dcs.append(std.heap.page_allocator, dc.*) catch return 0;
     return savedLevels(hdc);
 }
 
@@ -98,16 +95,16 @@ fn dropSaved(hdc: usize, target: i32) ?state.DeviceContext {
     var found: ?state.DeviceContext = null;
     var level: i32 = 0;
     var kept: usize = 0;
-    for (saved_dcs[0..saved_dc_count]) |saved| {
+    for (saved_dcs.items) |saved| {
         if (saved.handle == hdc) {
             level += 1;
             if (level == target) found = saved;
             if (level >= target) continue;
         }
-        saved_dcs[kept] = saved;
+        saved_dcs.items[kept] = saved;
         kept += 1;
     }
-    saved_dc_count = kept;
+    saved_dcs.shrinkRetainingCapacity(kept);
     return found;
 }
 
@@ -434,7 +431,14 @@ test "SaveDC and RestoreDC keep the states of each DC apart" {
     // A deleted DC leaves nothing saved.
     _ = SaveDC(b);
     _ = stub_DeleteDC(b);
-    try testing.expectEqual(@as(usize, 0), saved_dc_count);
+    // Nesting is bounded by memory alone.
+    for (1..201) |level| {
+        _ = SetTextColor(b, @intCast(level));
+        try testing.expectEqual(@as(i32, @intCast(level)), SaveDC(b));
+    }
+    try testing.expectEqual(@as(i32, 1), RestoreDC(b, 40));
+    try testing.expectEqual(@as(u32, 40), GetTextColor(b));
+    try testing.expectEqual(@as(usize, 0), saved_dcs.items.len);
     _ = stub_DeleteDC(a);
 }
 
