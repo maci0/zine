@@ -81,8 +81,9 @@ pub fn readFromFile(file: std.Io.File, buf: []u8) error{ReadFailed}!usize {
     // reads offset 0 on every call, so repeated fread/fgetc calls would keep
     // returning the same leading bytes (breaking P2's intermediate-file parse
     // into "compiler limit: out of keys").
-    const result = file.readStreaming(runtime.io(), &.{buf}) catch return error.ReadFailed;
-    return result;
+    // It reports the end of the file as an error; here that is zero bytes.
+    return file.readStreaming(runtime.io(), &.{buf}) catch |err|
+        if (err == error.EndOfStream) 0 else error.ReadFailed;
 }
 
 pub fn closeFile(file: std.Io.File) void {

@@ -35,6 +35,7 @@ pub const seeds = [_][]const u8{
     "%*d|%.*f|%-*s|",
     "%f|%e|%E|%g|%G|%.0f|%.20f|%#g",
     "%s|%.3s|%8s|%-8s|",
+    "%a|%.0A|%+020.3a|%d%n%hn%s",
     "%y %d %q %s", // unsupported conversions still consume their argument
     "%I64d|%lld|%hd|%ld|%zu",
     "%YYYY-MM-DD %s",
@@ -53,6 +54,8 @@ pub const seeds = [_][]const u8{
     "%s",
     "x",
     "%d=%s;",
+    "%5c%*d %2d%n%[^;]%[]a-z-]%%",
+    "%[abc",
 };
 
 /// Errors that mean the formatter misbehaved rather than produced output.
@@ -120,10 +123,23 @@ fn buildArgs(scratch: []u32, data: []const u8, str_base: u32) void {
     }
 }
 
+/// Seeds the string pages. %n stores into them, so each run starts afresh.
+pub fn fillStrings(region: []u8) void {
+    @memset(region, 0);
+    const texts = [_][]const u8{ "seeded", "", "55 8BEC", "a long enough guest string for padding tests" };
+    for (texts, 0..) |text, i| @memcpy(region[i * page_size ..][0..text.len], text);
+}
+
+/// Turns %Z into an unsupported conversion: its argument is a structure
+/// holding a pointer, which text pages would supply as a wild one.
+pub fn dropCountedStrings(comptime Char: type, format: []Char) void {
+    std.mem.replaceScalar(Char, format, 'Z', 'Y');
+}
+
 /// Run one input through both directions and check the output contract:
 /// output stays in its window and terminates, formatting is repeatable,
 /// and sscanf never reports conversions its format cannot hold nor writes
-/// into a slot beyond the matches it reported.
+/// into a slot beyond the matches it reported and its %n conversions.
 pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
     _ = allocator;
     if (comptime !platform.is_native) return error.OutOfMemory;
@@ -137,9 +153,7 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
     const str_base: u32 = @intCast(@intFromPtr(str_region.ptr));
     const scan_base: u32 = @intCast(@intFromPtr(scan_region.ptr));
 
-    @memset(str_region, 0);
-    const texts = [_][]const u8{ "seeded", "", "55 8BEC", "a long enough guest string for padding tests" };
-    for (texts, 0..) |text, i| @memcpy(str_region[i * page_size ..][0..text.len], text);
+    fillStrings(str_region);
 
     // The format must be NUL-terminated for the formatter; the caller's
     // slice is copied so the input bytes themselves are never mutated.
@@ -147,6 +161,7 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
     const fmt_len = @min(data.len, fmt_buf.len - 1);
     @memcpy(fmt_buf[0..fmt_len], data[0..fmt_len]);
     fmt_buf[fmt_len] = 0;
+    dropCountedStrings(u8, fmt_buf[0..fmt_len]);
     const format: [*:0]const u8 = @ptrCast(&fmt_buf);
 
     // Print side: format twice into a sentinel-filled window.
@@ -155,6 +170,7 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
     var out1: [out_len]u8 = @splat(0xEE);
     var out2: [out_len]u8 = @splat(0xEE);
     const len1 = fmtmod.x86_vsnprintf(&out1, out_len, format, @intFromPtr(&args));
+    fillStrings(str_region);
     const len2 = fmtmod.x86_vsnprintf(&out2, out_len, format, @intFromPtr(&args));
     if (len1 != len2 or !std.mem.eql(u8, out1[0..len1], out2[0..len2])) return error.FormatNotRepeatable;
     if (len1 >= out_len or out1[len1] != 0) return error.OutputNotTerminated;
@@ -172,37 +188,18 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
     for (&scan_args, 0..) |*slot, i| {
         slot.* = scan_base + @as(u32, @intCast(i * page_size));
     }
-    const conversions: i32 = @intCast(countConversions(fmt_buf[0..fmt_len]));
+    // Every conversion starts at a '%', and only one with an 'n' stores
+    // without counting. More of them than slots would run off the array.
+    const conversions = std.mem.countScalar(u8, fmt_buf[0..fmt_len], '%');
+    if (conversions > scan_arg_slots) return;
+    const counts = std.mem.countScalar(u8, fmt_buf[0..fmt_len], 'n');
     const matched = fmtmod.sscanf_impl(format, format, @intFromPtr(&scan_args));
-    if (matched < 0 or matched > conversions) return error.MatchCountTooLarge;
+    // -1 is EOF: the input ended before the first conversion.
+    if (matched < -1 or matched > conversions) return error.MatchCountTooLarge;
+    const used = @as(usize, @intCast(@max(matched, 0))) + counts;
     for (0..scan_arg_slots) |i| {
-        if (@as(i32, @intCast(i)) < matched) continue;
+        if (i < used) continue;
         const slot = scan_region[i * page_size ..][0..page_size];
         for (slot) |b| if (b != 0xA5) return error.ScanWriteOutsideSlot;
     }
-}
-
-/// Conversions a format can consume an argument for, mirroring
-/// sscanf_impl's grammar: `%` starts one, `%%` does not, and an optional
-/// length modifier (I64/ll/I32/h/l) precedes the specifier. A trailing
-/// bare `%` consumes nothing.
-fn countConversions(format: []const u8) usize {
-    var count: usize = 0;
-    var i: usize = 0;
-    while (i < format.len) : (i += 1) {
-        if (format[i] != '%') continue;
-        i += 1;
-        if (i >= format.len) break;
-        if (format[i] == '%') continue;
-        const rest = format[i..];
-        if (std.mem.startsWith(u8, rest, "I64") or std.mem.startsWith(u8, rest, "ll") or
-            std.mem.startsWith(u8, rest, "I32"))
-        {
-            i += 2;
-        } else if (rest[0] == 'h' or rest[0] == 'l') {
-            i += 0;
-        }
-        if (i < format.len) count += 1;
-    }
-    return count;
 }

@@ -298,12 +298,14 @@ pub fn isInsideDriveC(path: []const u8) bool {
 pub fn preferDriveC(host_dir: []const u8, root: []const u8) []const u8 {
     const below = std.mem.cutPrefix(u8, host_dir, std.mem.trimEnd(u8, root, "/")) orelse return host_dir;
     const rest = std.mem.cutPrefix(u8, below, "/") orelse return host_dir;
+    if (std.mem.eql(u8, rest, "drive_c")) return DRIVE_ROOT;
     return if (isInsideDriveC(rest)) rest else host_dir;
 }
 
 test "a host directory below the start directory's drive_c is on C:" {
     try testing.expectEqualStrings("drive_c/x", preferDriveC("/home/u/drive_c/x", "/home/u"));
     try testing.expectEqualStrings("drive_c/", preferDriveC("/drive_c/", "/"));
+    try testing.expectEqualStrings("drive_c/", preferDriveC("/drive_c", "/"));
     for ([_][]const u8{ "/home/u/x", "/home/drive_c/x", "/home/udrive_c/x", "/home/u" }) |dir| {
         try testing.expectEqualStrings(dir, preferDriveC(dir, "/home/u"));
     }

@@ -165,7 +165,7 @@ pub const max_guest_cwd_len = 1021;
 pub const Guest = struct {
     /// Working directory the guest resolves relative paths against, as an
     /// absolute POSIX path. WASI has no `realpath`, so the host runtime passes
-    /// it in; only the WASI build consults it. Copied at startup, so the value
+    /// it in, and so does CreateProcess for its child. Copied at startup, so the value
     /// outlives the environment map it was read from.
     cwd_buf: [max_guest_cwd_len]u8 = @splat(0),
     cwd_len: u16 = 0,

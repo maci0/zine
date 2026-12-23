@@ -10,6 +10,7 @@ const MAX_WINDOWS = 128;
 
 // Sub-modules
 const window = @import("user32/window.zig");
+const hook = @import("user32/hook.zig");
 const message = @import("user32/message.zig");
 const dialog = @import("user32/dialog.zig");
 const resource = @import("user32/resource.zig");
@@ -188,7 +189,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "DeleteMenu", menu.stub_DeleteMenu);
     try environment.addBuiltinExportComptime(m, "GetMenuItemCount", menu.stub_GetMenuItemCount);
     try environment.addBuiltinExportComptime(m, "GetMenuState", menu.GetMenuState);
-    try environment.addBuiltinExportComptime(m, "CheckMenuRadioItem", menu.stub_CheckMenuRadioItem);
+    try environment.addBuiltinExportComptime(m, "CheckMenuRadioItem", menu.CheckMenuRadioItem);
 
     // Additional dialog
     try environment.addBuiltinExportComptime(m, "CheckDlgButton", dialog.stub_CheckDlgButton);
@@ -206,7 +207,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "DrawEdge", window.stub_DrawEdge);
     try environment.addBuiltinExportComptime(m, "DrawFocusRect", window.stub_DrawFocusRect);
     try environment.addBuiltinExportComptime(m, "FrameRect", window.stub_FrameRect);
-    try environment.addBuiltinExportComptime(m, "EnumWindows", window.stub_EnumWindows);
+    try environment.addBuiltinExportComptime(m, "EnumWindows", window.EnumWindows);
     try environment.addBuiltinExportComptime(m, "IsChild", window.stub_IsChild);
     try environment.addBuiltinExportComptime(m, "IsWindowEnabled", window.stub_IsWindowEnabled);
     try environment.addBuiltinExportComptime(m, "GetIconInfo", window.stub_GetIconInfo);
@@ -233,14 +234,14 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "ValidateRect", window.stub_ValidateRect);
     try environment.addBuiltinExportComptime(m, "UnregisterClassA", class.stub_UnregisterClassA);
     try environment.addBuiltinExportComptime(m, "IsWindowVisible", window.stub_IsWindowVisible);
-    try environment.addBuiltinExportComptime(m, "CallNextHookEx", message.stub_CallNextHookEx);
+    try environment.addBuiltinExportComptime(m, "CallNextHookEx", hook.CallNextHookEx);
     try environment.addBuiltinExportComptime(m, "MapVirtualKeyA", input.stub_MapVirtualKeyA);
     try environment.addBuiltinExportComptime(m, "RegisterClassExA", class.RegisterClassExA);
     try environment.addBuiltinExportComptime(m, "BringWindowToTop", window.stub_BringWindowToTop);
     try environment.addBuiltinExportComptime(m, "VkKeyScanA", input.stub_VkKeyScanA);
     try environment.addBuiltinExportComptime(m, "SetCursorPos", input.stub_SetCursorPos);
-    try environment.addBuiltinExportComptime(m, "SetWindowsHookExA", message.stub_SetWindowsHookExA);
-    try environment.addBuiltinExportComptime(m, "UnhookWindowsHookEx", message.stub_UnhookWindowsHookEx);
+    try environment.addBuiltinExportComptime(m, "SetWindowsHookExA", hook.SetWindowsHookEx);
+    try environment.addBuiltinExportComptime(m, "UnhookWindowsHookEx", hook.UnhookWindowsHookEx);
     try environment.addBuiltinExportComptime(m, "GetWindowThreadProcessId", window.GetWindowThreadProcessId);
     try environment.addBuiltinExportComptime(m, "GetWindow", window.stub_GetWindow);
     try environment.addBuiltinExportComptime(m, "GetTopWindow", window.stub_GetTopWindow);
@@ -319,7 +320,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "OpenWindowStationW", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "SetProcessWindowStation", stub_ret0_1);
     try environment.addBuiltinExportComptime(m, "GetUserObjectInformationW", stub_ret0_5);
-    try environment.addBuiltinExportComptime(m, "GrayStringW", stub_ret0_9);
+    try environment.addBuiltinExportComptime(m, "GrayStringA", format.GrayStringA);
+    try environment.addBuiltinExportComptime(m, "GrayStringW", format.GrayStringW);
     try environment.addBuiltinExportComptime(m, "TabbedTextOutW", stub_ret0_8);
     try environment.addBuiltinExportComptime(m, "GetWindowTextLengthW", window.GetWindowTextLengthW);
     try environment.addBuiltinExportComptime(m, "IsMenu", stub_ret0_1);
@@ -412,7 +414,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetMenuItemRect", stub_ret0_4);
     try environment.addBuiltinExportComptime(m, "MonitorFromWindow", stub_MonitorFromWindow);
     try environment.addBuiltinExportComptime(m, "OemToCharBuffA", stub_CharToOemBuffA);
-    try environment.addBuiltinExportComptime(m, "SetWindowsHookExW", message.stub_SetWindowsHookExA);
+    try environment.addBuiltinExportComptime(m, "SetWindowsHookExW", hook.SetWindowsHookEx);
     try environment.addBuiltinExportComptime(m, "GetNextDlgTabItem", stub_ret0_3);
 
     // --- Unicode (W) USER32 stubs ---
@@ -447,7 +449,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetPropA", window.GetRemovePropA);
     try environment.addBuiltinExportComptime(m, "GetKeyNameTextA", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "GetCursor", stub_ret0_0);
-    try environment.addBuiltinExportComptime(m, "EnumThreadWindows", stub_ret0_3);
+    try environment.addBuiltinExportComptime(m, "EnumThreadWindows", window.EnumThreadWindows);
     try environment.addBuiltinExportComptime(m, "CreateIcon", stub_ret0_7);
 
     try environment.addBuiltinExportComptime(m, "wvsprintfA", format.wvsprintfA);
@@ -475,8 +477,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetMenuItemInfoA", menu.GetMenuItemInfoA);
     try environment.addBuiltinExportComptime(m, "GetMenuItemID", stub_ret0_2);
     try environment.addBuiltinExportComptime(m, "FindWindowExA", stub_ret0_4);
-    try environment.addBuiltinExportComptime(m, "EnumDesktopWindows", stub_ret0_3);
-    try environment.addBuiltinExportComptime(m, "EnumChildWindows", stub_ret0_3);
+    try environment.addBuiltinExportComptime(m, "EnumDesktopWindows", window.EnumDesktopWindows);
+    try environment.addBuiltinExportComptime(m, "EnumChildWindows", window.EnumChildWindows);
     try environment.addBuiltinExportComptime(m, "DrawIconEx", stub_ret0_9);
     try environment.addBuiltinExportComptime(m, "DrawFrameControl", stub_ret0_4);
     try environment.addBuiltinExportComptime(m, "CreateIconFromResourceEx", stub_ret0_7);
@@ -1002,6 +1004,11 @@ test "exports pop the stack bytes their Win32 prototypes push" {
     for ([_]struct { []const u8, u32 }{
         .{ "CharNextExA", 12 },
         .{ "CharPrevExA", 16 },
+        .{ "EnumChildWindows", 12 },
+        .{ "EnumDesktopWindows", 12 },
+        .{ "EnumThreadWindows", 12 },
+        .{ "EnumWindows", 8 },
+        .{ "GrayStringA", 36 },
         .{ "GrayStringW", 36 },
         .{ "SendMessageTimeoutA", 28 },
         .{ "SendMessageTimeoutW", 28 },

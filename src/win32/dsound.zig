@@ -197,6 +197,13 @@ fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usiz
             return 0;
         }
 
+        // DSBSIZE_MIN and DSBSIZE_MAX. A shorter buffer than the guest asked
+        // for would be written past its end.
+        if (desc.dwBufferBytes < 4 or desc.dwBufferBytes > 0x0FFFFFFF) {
+            if (ppDSBuffer != 0) @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = 0;
+            return @bitCast(@as(u32, 0x80070057)); // DSERR_INVALIDPARAM
+        }
+
         // Secondary buffer: reuse a slot a released buffer freed, else take
         // the next one. Reusing keeps create/release cycles from exhausting
         // the pool. Claim the slot under `dsound_mutex` (two guest threads
@@ -218,7 +225,7 @@ fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usiz
         dsound_mutex.unlock();
         if (free_slot) |idx| {
             // Set buffer size
-            const buf_size = if (desc.dwBufferBytes > 0) @min(desc.dwBufferBytes, 262144) else 65536;
+            const buf_size = desc.dwBufferBytes;
             var data_ptr: ?[*]u8 = null;
             if (@import("kernel32/state.zig").global_env != null) {
                 const data = @import("com.zig").allocLockable(buf_size) orelse {
@@ -539,7 +546,16 @@ fn sendFormatOnce(buf: SoundBufferState) void {
 fn dsbuffer_Unlock(this: usize, pvAudioPtr1: usize, dwAudioBytes1: u32, pvAudioPtr2: usize, dwAudioBytes2: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DSOUND: Unlock(bytes1={d}, bytes2={d})\n", .{ dwAudioBytes1, dwAudioBytes2 });
 
-    const buf = snapshotBuffer(this) orelse return 0;
+    dsound_mutex.lock();
+    const live = findBufferLocked(this) orelse {
+        dsound_mutex.unlock();
+        return 0;
+    };
+    if (live.playing) _ = advancePlayCursor(live, runtime.monoNanoTimestamp());
+    const buf = live.*;
+    dsound_mutex.unlock();
+    // Play sends what a stopped buffer has.
+    if (!buf.playing) return 0;
     sendFormatOnce(buf);
 
     if (dwAudioBytes1 > 0 and pvAudioPtr1 != 0) {
@@ -553,30 +569,41 @@ fn dsbuffer_Unlock(this: usize, pvAudioPtr1: usize, dwAudioBytes1: u32, pvAudioP
     return 0;
 }
 
+/// Starts a buffer, or changes the looping of one that plays. Returns the
+/// samples to send now: those of a stopped buffer from its position on. The ones
+/// a playing buffer gets later go out as Unlock hands them over.
+/// Caller holds `dsound_mutex`.
+fn startPlaying(buf: *SoundBufferState, looping: bool, now: i128) []const u8 {
+    // Banks the position, and finds out whether the buffer ran to its end.
+    if (buf.playing) _ = advancePlayCursor(buf, now);
+    const was_playing = buf.playing;
+    // A Play resumes where Stop left the buffer, but from the end it starts over.
+    if (!was_playing and buf.play_cursor >= buf.size) {
+        buf.play_cursor = 0;
+        buf.play_remainder = 0;
+    }
+    buf.playing = true;
+    buf.looping = looping;
+    buf.play_start_ns = now;
+    // Only the primary has no samples.
+    return if (was_playing or buf.size == 0) &.{} else buf.data[buf.play_cursor..buf.size];
+}
+
 fn dsbuffer_Play(this: usize, dwReserved1: u32, dwPriority: u32, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
     _ = dwReserved1;
     _ = dwPriority;
     if (trace.enable_tracing) trace.print("DSOUND: Play\n", .{});
     const looping = (dwFlags & 1) != 0; // DSBPLAY_LOOPING
     dsound_mutex.lock();
-    if (findBufferLocked(this)) |buf| {
-        // Replay from the start only when the buffer is not already playing
-        // and is parked at (or past) the end: a Play on a playing buffer or
-        // a resume after Stop continues from the current position, as
-        // DirectSound does. Banking first also keeps the fractional
-        // remainder Stop left behind.
-        if (buf.playing) {
-            _ = advancePlayCursor(buf, runtime.monoNanoTimestamp());
-        } else if (buf.size > 0 and buf.play_cursor >= buf.size) {
-            buf.play_cursor = 0;
-            buf.play_remainder = 0;
-        }
-        buf.playing = true;
-        buf.looping = looping;
-        buf.play_start_ns = runtime.monoNanoTimestamp();
-    }
+    const buf = findBufferLocked(this) orelse {
+        dsound_mutex.unlock();
+        return 0;
+    };
+    const samples = startPlaying(buf, looping, runtime.monoNanoTimestamp());
+    const snapshot = buf.*;
     dsound_mutex.unlock();
-    if (snapshotBuffer(this)) |buf| sendFormatOnce(buf);
+    sendFormatOnce(snapshot);
+    pushAudioWithEffects(snapshot, samples);
     return 0;
 }
 
@@ -1014,4 +1041,47 @@ test "QueryInterface of a buffer clears the pointer and fails" {
     var object: u32 = 0x1234;
     try std.testing.expect(com.noInterface(0, 0, @intFromPtr(&object)) < 0);
     try std.testing.expectEqual(@as(u32, 0), object);
+}
+
+test "a sound buffer has the size the guest asked for, or none" {
+    var environment = env.Environment.init(std.testing.allocator);
+    defer environment.deinit();
+    const state = @import("kernel32/state.zig");
+    const saved_env = state.global_env;
+    state.global_env = &environment;
+    defer state.global_env = saved_env;
+    try register(&environment);
+    var desc = w32.DSBUFFERDESC{ .dwBufferBytes = 1_000_000 };
+    var buffer: u32 = 0;
+    try std.testing.expectEqual(@as(i32, 0), dsound_CreateSoundBuffer(0, @intFromPtr(&desc), @intFromPtr(&buffer), 0));
+    defer _ = dsbuffer_Release(@ptrFromInt(buffer));
+    var samples: u32 = 0;
+    var bytes: u32 = 0;
+    try std.testing.expectEqual(@as(i32, 0), dsbuffer_Lock(buffer, 0, 1_000_000, @intFromPtr(&samples), @intFromPtr(&bytes), 0, 0, 0));
+    try std.testing.expectEqual(@as(u32, 1_000_000), bytes);
+    for ([_]u32{ 0, 3, 0x10000000 }) |size| {
+        desc.dwBufferBytes = size;
+        var none: u32 = 1;
+        try std.testing.expectEqual(@as(i32, @bitCast(@as(u32, 0x80070057))), dsound_CreateSoundBuffer(0, @intFromPtr(&desc), @intFromPtr(&none), 0));
+        try std.testing.expectEqual(@as(u32, 0), none);
+    }
+}
+
+test "Play sends the samples of a stopped buffer, however often it is played" {
+    var samples = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    var buf: SoundBufferState = .{ .data = &samples, .size = 8, .bytes_per_sec = 8, .block_align = 1 };
+    const s = std.time.ns_per_s;
+    try std.testing.expectEqualSlices(u8, &samples, startPlaying(&buf, false, 0));
+    // A Play in between changes nothing.
+    try std.testing.expectEqualSlices(u8, &.{}, startPlaying(&buf, false, s / 2));
+    // It ran to its end, whether or not the guest asked for the status.
+    try std.testing.expectEqualSlices(u8, &samples, startPlaying(&buf, false, 5 * s));
+    try std.testing.expectEqual(@as(u32, 0), buf.play_cursor);
+    try std.testing.expect(buf.playing);
+    // Stopped in the middle, it resumes there.
+    _ = advancePlayCursor(&buf, 5 * s + s / 4);
+    buf.playing = false;
+    try std.testing.expectEqualSlices(u8, samples[2..], startPlaying(&buf, true, 9 * s));
+    var primary: SoundBufferState = .{};
+    try std.testing.expectEqualSlices(u8, &.{}, startPlaying(&primary, true, 0));
 }
