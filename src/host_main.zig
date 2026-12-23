@@ -16,6 +16,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const runtime = @import("runtime.zig");
+const clispec = @import("clispec.zig");
 const version = @import("version.zig");
 const log = @import("log.zig");
 const c = @import("wasmer");
@@ -170,6 +171,12 @@ fn failWasmer(comptime message: []const u8) noreturn {
     std.process.exit(1);
 }
 
+/// Reports a usage error, then exits with status 2.
+fn failUsage(comptime format: []const u8, args: anytype) noreturn {
+    printErr("Error: " ++ format ++ "\nTry 'zine-host --help' for more information.\n", args);
+    std.process.exit(2);
+}
+
 /// Wraps `callback` as an import taking `params` and returning `results` i32 values.
 fn newI32Func(store: *c.wasm_store_t, params: usize, results: usize, callback: c.wasm_func_callback_t) ?*c.wasm_func_t {
     var vecs: [2]c.wasm_valtype_vec_t = undefined;
@@ -213,8 +220,15 @@ pub fn main(init: std.process.Init) !void {
     defer guest_args.deinit(allocator);
     var past_separator = false;
 
+    // Options come before the module; every later argument is the guest's.
     while (sys_args.next()) |arg| {
-        if (!past_separator and wasm_path == null and (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h"))) {
+        if (wasm_path != null) {
+            try guest_args.append(allocator, arg);
+        } else if (past_separator or arg.len < 2 or arg[0] != '-') {
+            wasm_path = arg;
+        } else if (std.mem.eql(u8, arg, "--")) {
+            past_separator = true;
+        } else if (clispec.isOption(arg, "-h", "--help")) {
             runtime.writeCliOut(
                 \\Usage: zine-host [options] <zine.wasm> [args...]
                 \\
@@ -246,54 +260,30 @@ pub fn main(init: std.process.Init) !void {
                 \\
             );
             std.process.exit(0);
-        }
-        if (!past_separator and wasm_path == null and (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "-v"))) {
-            runtime.writeCliOut(std.fmt.allocPrint(allocator, "zine-host {s} (optimize={s})\n", .{ version.string, @tagName(builtin.mode) }) catch "zine-host " ++ version.string ++ "\n");
+        } else if (clispec.isOption(arg, "-v", "--version")) {
+            runtime.writeCliOut("zine-host " ++ version.string ++ " (optimize=" ++ @tagName(builtin.mode) ++ ")\n");
             std.process.exit(0);
-        }
-        if (!past_separator and wasm_path == null and std.mem.eql(u8, arg, "--")) {
-            past_separator = true;
-            continue;
-        }
-        if (wasm_path == null and !past_separator and arg.len > 1 and arg[0] == '-') {
-            printErr("Error: unknown option '{s}'.\nTry 'zine-host --help' for more information.\n", .{arg});
-            std.process.exit(2);
-        }
-        if (wasm_path == null) {
-            wasm_path = arg;
-        } else {
-            try guest_args.append(allocator, arg);
-        }
+        } else failUsage("unknown option '{s}'.", .{arg});
     }
+    const module_path = wasm_path orelse failUsage("missing required argument <zine.wasm>.", .{});
 
-    if (wasm_path == null) {
-        std.debug.print("{s}", .{"Error: missing required argument <zine.wasm>.\nTry 'zine-host --help' for more information.\n"});
-        std.process.exit(2);
-    }
-
-    const wasm_file = std.Io.Dir.cwd().openFile(runtime.io(), wasm_path.?, .{}) catch |err| {
-        printErr("Error: cannot open '{s}': {s}.\n", .{ wasm_path.?, @errorName(err) });
+    const wasm_file = std.Io.Dir.cwd().openFile(runtime.io(), module_path, .{}) catch |err| {
+        printErr("Error: cannot open '{s}': {s}.\n", .{ module_path, @errorName(err) });
         std.process.exit(1);
     };
     defer wasm_file.close(runtime.io());
     var file_reader_buf: [4096]u8 = undefined;
     var file_reader = wasm_file.reader(runtime.io(), &file_reader_buf);
     const wasm_data = file_reader.interface.allocRemaining(allocator, .limited(256 * 1024 * 1024)) catch |err| {
-        printErr("Error: cannot read '{s}': {s}.\n", .{ wasm_path.?, @errorName(err) });
+        printErr("Error: cannot read '{s}': {s}.\n", .{ module_path, @errorName(err) });
         std.process.exit(1);
     };
     defer allocator.free(wasm_data);
 
-    const engine = c.wasm_engine_new() orelse {
-        printErr("Error: failed to create wasmer engine.\n", .{});
-        std.process.exit(1);
-    };
+    const engine = c.wasm_engine_new() orelse failWasmer("failed to create wasmer engine.");
     defer c.wasm_engine_delete(engine);
 
-    const store = c.wasm_store_new(engine) orelse {
-        printErr("Error: failed to create wasmer store.\n", .{});
-        std.process.exit(1);
-    };
+    const store = c.wasm_store_new(engine) orelse failWasmer("failed to create wasmer store.");
     defer c.wasm_store_delete(store);
     shared_store = store;
 
@@ -304,10 +294,7 @@ pub fn main(init: std.process.Init) !void {
     const module = c.wasm_module_new(store, &wasm_bytes) orelse failWasmer("failed to compile WASM module.");
     defer c.wasm_module_delete(module);
 
-    const wasi_config = c.wasi_config_new("zine") orelse {
-        printErr("Error: failed to create WASI config.\n", .{});
-        std.process.exit(1);
-    };
+    const wasi_config = c.wasi_config_new("zine") orelse failWasmer("failed to create WASI config.");
 
     for (guest_args.items) |arg| {
         c.wasi_config_arg(wasi_config, arg.ptr);
@@ -338,22 +325,13 @@ pub fn main(init: std.process.Init) !void {
             printErr("Warning: cannot list '/', absolute guest paths may not resolve: {s}.\n", .{@errorName(err)});
     }
 
-    // Inherit environment (wasi_config_env needs null-terminated C strings).
-    // A variable that cannot be copied would otherwise vanish from the guest's
-    // environment with no trace, which reads as the program misbehaving on a
-    // setting the host plainly had.
-    const env_iter = init.environ_map;
-    var env_it = env_iter.iterator();
+    // Out of memory ends the run: a variable missing from the guest's environment
+    // would read as the program ignoring a setting the host plainly has.
+    var env_it = init.environ_map.iterator();
     while (env_it.next()) |entry| {
-        const kz = std.heap.page_allocator.dupeSentinel(u8, entry.key_ptr.*, 0) catch |err| {
-            printErr("Warning: dropping environment variable, cannot copy its name: {s} ({s}).\n", .{ entry.key_ptr.*, @errorName(err) });
-            continue;
-        };
-        const vz = std.heap.page_allocator.dupeSentinel(u8, entry.value_ptr.*, 0) catch |err| {
-            printErr("Warning: dropping environment variable, cannot copy its value: {s} ({s}).\n", .{ entry.key_ptr.*, @errorName(err) });
-            continue;
-        };
-        c.wasi_config_env(wasi_config, kz.ptr, vz.ptr);
+        const name = try allocator.dupeSentinel(u8, entry.key_ptr.*, 0);
+        const value = try allocator.dupeSentinel(u8, entry.value_ptr.*, 0);
+        c.wasi_config_env(wasi_config, name.ptr, value.ptr);
     }
 
     const wasi_env = c.wasi_env_new(store, wasi_config) orelse failWasmer("failed to create WASI environment.");
@@ -394,21 +372,25 @@ pub fn main(init: std.process.Init) !void {
         const module_name = byteSlice(c.wasm_importtype_module(imp));
         const field_name = byteSlice(c.wasm_importtype_name(imp));
 
+        wasi_imports.data[i] = null;
         if (std.mem.eql(u8, module_name, "jit")) {
             for (jit_imports) |jit_import| {
                 if (std.mem.eql(u8, field_name, jit_import.name)) {
                     wasi_imports.data[i] = c.wasm_func_as_extern(jit_import.func);
                 }
             }
-            continue;
-        }
-        for (0..named_imports.size) |j| {
+        } else for (0..named_imports.size) |j| {
             const named = named_imports.data[j];
             if (std.mem.eql(u8, module_name, byteSlice(c.wasmer_named_extern_module(named))) and
                 std.mem.eql(u8, field_name, byteSlice(c.wasmer_named_extern_name(named))))
             {
                 wasi_imports.data[i] = @constCast(c.wasmer_named_extern_unwrap(named));
             }
+        }
+        // Wasmer aborts the process on a missing import.
+        if (wasi_imports.data[i] == null) {
+            printErr("Error: this host does not provide the import '{s}.{s}'.\n", .{ module_name, field_name });
+            std.process.exit(1);
         }
     }
 

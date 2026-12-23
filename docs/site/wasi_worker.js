@@ -167,41 +167,46 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
     return decoder.decode(u8.subarray(ptr, ptr + len));
   }
 
+  function stringSizes(strings, countPtr, sizePtr) {
+    refreshMem();
+    view.setUint32(countPtr, strings.length, true);
+    view.setUint32(sizePtr, strings.reduce((sum, s) => sum + s.length, 0), true);
+    return ERRNO_SUCCESS;
+  }
+
+  /** Stores `strings` one after another at `buf` and their addresses at `ptrs`. */
+  function stringTable(strings, ptrs, buf) {
+    refreshMem();
+    strings.forEach((s, i) => {
+      view.setUint32(ptrs + i * 4, buf, true);
+      u8.set(s, buf);
+      buf += s.length;
+    });
+    return ERRNO_SUCCESS;
+  }
+
+  /** Runs fd_read or fd_write at `offset` and leaves the file position alone. */
+  function atOffset(call, fd, iovsPtr, iovsLen, offset, countPtr) {
+    const entry = fds.get(fd);
+    if (!entry || entry.type !== "file") return ERRNO_BADF;
+    const saved = entry.offset;
+    entry.offset = Number(offset);
+    const rc = wasi[call](fd, iovsPtr, iovsLen, countPtr);
+    entry.offset = saved;
+    return rc;
+  }
+
+  /** The absolute form of a path argument, or null when `dirFd` is not open. */
+  function readPath(dirFd, ptr, len) {
+    const base = fds.get(dirFd);
+    return base && (base.type === "preopen" || base.type === "dir") ? normPath(base.path, readStr(ptr, len)) : null;
+  }
+
   const wasi = {
-    args_sizes_get(argcPtr, argvBufSizePtr) {
-      refreshMem();
-      const total = argBytes.reduce((a, b) => a + b.length, 0);
-      view.setUint32(argcPtr, argBytes.length, true);
-      view.setUint32(argvBufSizePtr, total, true);
-      return ERRNO_SUCCESS;
-    },
-    args_get(argvPtr, argvBufPtr) {
-      refreshMem();
-      let bufOff = argvBufPtr;
-      for (let i = 0; i < argBytes.length; i++) {
-        view.setUint32(argvPtr + i * 4, bufOff, true);
-        u8.set(argBytes[i], bufOff);
-        bufOff += argBytes[i].length;
-      }
-      return ERRNO_SUCCESS;
-    },
-    environ_sizes_get(countPtr, bufSizePtr) {
-      refreshMem();
-      const total = envEntries.reduce((a, b) => a + b.length, 0);
-      view.setUint32(countPtr, envEntries.length, true);
-      view.setUint32(bufSizePtr, total, true);
-      return ERRNO_SUCCESS;
-    },
-    environ_get(envPtr, envBufPtr) {
-      refreshMem();
-      let bufOff = envBufPtr;
-      for (let i = 0; i < envEntries.length; i++) {
-        view.setUint32(envPtr + i * 4, bufOff, true);
-        u8.set(envEntries[i], bufOff);
-        bufOff += envEntries[i].length;
-      }
-      return ERRNO_SUCCESS;
-    },
+    args_sizes_get: (countPtr, sizePtr) => stringSizes(argBytes, countPtr, sizePtr),
+    args_get: (ptrs, buf) => stringTable(argBytes, ptrs, buf),
+    environ_sizes_get: (countPtr, sizePtr) => stringSizes(envEntries, countPtr, sizePtr),
+    environ_get: (ptrs, buf) => stringTable(envEntries, ptrs, buf),
     clock_res_get(_id, resPtr) {
       refreshMem();
       view.setBigUint64(resPtr, 1000000n, true);
@@ -281,16 +286,8 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
     fd_filestat_get(fd, bufPtr) {
       const entry = fds.get(fd);
       if (!entry) return ERRNO_BADF;
-      if (entry.type === "preopen" || entry.type === "dir") {
-        writeFilestat(bufPtr, true, 0);
-        return ERRNO_SUCCESS;
-      }
-      if (entry.type === "file") {
-        const data = vfs.files.get(entry.path) || new Uint8Array(0);
-        writeFilestat(bufPtr, false, data.length);
-        return ERRNO_SUCCESS;
-      }
-      writeFilestat(bufPtr, false, 0);
+      const data = entry.type === "file" && vfs.files.get(entry.path);
+      writeFilestat(bufPtr, entry.type === "preopen" || entry.type === "dir", data ? data.length : 0);
       return ERRNO_SUCCESS;
     },
     fd_seek(fd, offsetBig, whence, newOffPtr) {
@@ -333,27 +330,7 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
       view.setUint32(nreadPtr, total, true);
       return ERRNO_SUCCESS;
     },
-    fd_pread(fd, iovsPtr, iovsLen, offsetBig, nreadPtr) {
-      const entry = fds.get(fd);
-      if (!entry || entry.type !== "file") return ERRNO_BADF;
-      refreshMem();
-      const data = vfs.files.get(entry.path) || new Uint8Array(0);
-      let pos = Number(offsetBig);
-      let total = 0;
-      for (let i = 0; i < iovsLen; i++) {
-        const ptr = view.getUint32(iovsPtr + i * 8, true);
-        const len = view.getUint32(iovsPtr + i * 8 + 4, true);
-        const avail = Math.max(0, data.length - pos);
-        const take = Math.min(len, avail);
-        if (take > 0) {
-          u8.set(data.subarray(pos, pos + take), ptr);
-          pos += take;
-          total += take;
-        }
-      }
-      view.setUint32(nreadPtr, total, true);
-      return ERRNO_SUCCESS;
-    },
+    fd_pread: (fd, iovsPtr, iovsLen, offset, nreadPtr) => atOffset("fd_read", fd, iovsPtr, iovsLen, offset, nreadPtr),
     fd_write(fd, iovsPtr, iovsLen, nwrittenPtr) {
       const entry = fds.get(fd);
       if (!entry) return ERRNO_BADF;
@@ -388,15 +365,7 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
       view.setUint32(nwrittenPtr, total, true);
       return ERRNO_SUCCESS;
     },
-    fd_pwrite(fd, iovsPtr, iovsLen, offsetBig, nwrittenPtr) {
-      const entry = fds.get(fd);
-      if (!entry || entry.type !== "file") return ERRNO_BADF;
-      const saved = entry.offset;
-      entry.offset = Number(offsetBig);
-      const rc = wasi.fd_write(fd, iovsPtr, iovsLen, nwrittenPtr);
-      entry.offset = saved;
-      return rc;
-    },
+    fd_pwrite: (fd, iovsPtr, iovsLen, offset, nwrittenPtr) => atOffset("fd_write", fd, iovsPtr, iovsLen, offset, nwrittenPtr),
     fd_readdir(fd, bufPtr, bufLen, cookieBig, bufUsedPtr) {
       const entry = fds.get(fd);
       if (!entry || (entry.type !== "dir" && entry.type !== "preopen")) return ERRNO_BADF;
@@ -436,10 +405,8 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
       return ERRNO_SUCCESS;
     },
     path_open(dirFd, _dirFlags, pathPtr, pathLen, oflags, _rightsBase, _rightsInh, _fdFlags, openedFdPtr) {
-      const base = fds.get(dirFd);
-      if (!base || (base.type !== "preopen" && base.type !== "dir")) return ERRNO_BADF;
-      const rel = readStr(pathPtr, pathLen);
-      const full = normPath(base.path, rel);
+      const full = readPath(dirFd, pathPtr, pathLen);
+      if (!full) return ERRNO_BADF;
       const isDir = vfs.dirs.has(full);
       const existsFile = vfs.files.has(full);
 
@@ -465,9 +432,8 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
       return openFd({ type: "file", path: full, offset: 0 });
     },
     path_filestat_get(dirFd, _flags, pathPtr, pathLen, bufPtr) {
-      const base = fds.get(dirFd);
-      if (!base) return ERRNO_BADF;
-      const full = normPath(base.path, readStr(pathPtr, pathLen));
+      const full = readPath(dirFd, pathPtr, pathLen);
+      if (!full) return ERRNO_BADF;
       if (vfs.dirs.has(full)) {
         writeFilestat(bufPtr, true, 0);
         return ERRNO_SUCCESS;
@@ -479,37 +445,32 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
       return ERRNO_NOENT;
     },
     path_create_directory(dirFd, pathPtr, pathLen) {
-      const base = fds.get(dirFd);
-      if (!base) return ERRNO_BADF;
-      const full = normPath(base.path, readStr(pathPtr, pathLen));
+      const full = readPath(dirFd, pathPtr, pathLen);
+      if (!full) return ERRNO_BADF;
       if (vfs.dirs.has(full) || vfs.files.has(full)) return ERRNO_EXIST;
       vfs.ensureParentDirs(full);
       vfs.dirs.add(full);
       return ERRNO_SUCCESS;
     },
     path_unlink_file(dirFd, pathPtr, pathLen) {
-      const base = fds.get(dirFd);
-      if (!base) return ERRNO_BADF;
-      const full = normPath(base.path, readStr(pathPtr, pathLen));
+      const full = readPath(dirFd, pathPtr, pathLen);
+      if (!full) return ERRNO_BADF;
       if (vfs.dirs.has(full)) return ERRNO_ISDIR;
       if (!vfs.files.delete(full)) return ERRNO_NOENT;
       return ERRNO_SUCCESS;
     },
     path_remove_directory(dirFd, pathPtr, pathLen) {
-      const base = fds.get(dirFd);
-      if (!base) return ERRNO_BADF;
-      const full = normPath(base.path, readStr(pathPtr, pathLen));
+      const full = readPath(dirFd, pathPtr, pathLen);
+      if (!full) return ERRNO_BADF;
       if (!vfs.dirs.has(full)) return vfs.files.has(full) ? ERRNO_NOTDIR : ERRNO_NOENT;
       if (!vfs.isEmptyDir(full)) return ERRNO_NOTEMPTY;
       vfs.dirs.delete(full);
       return ERRNO_SUCCESS;
     },
     path_rename(oldFd, oldPtr, oldLen, newFd, newPtr, newLen) {
-      const oldBase = fds.get(oldFd);
-      const newBase = fds.get(newFd);
-      if (!oldBase || !newBase) return ERRNO_BADF;
-      const src = normPath(oldBase.path, readStr(oldPtr, oldLen));
-      const dst = normPath(newBase.path, readStr(newPtr, newLen));
+      const src = readPath(oldFd, oldPtr, oldLen);
+      const dst = readPath(newFd, newPtr, newLen);
+      if (!src || !dst) return ERRNO_BADF;
       const isDir = vfs.dirs.has(src);
       if (!isDir && !vfs.files.has(src)) return ERRNO_NOENT;
       if (src === dst) return ERRNO_SUCCESS;
