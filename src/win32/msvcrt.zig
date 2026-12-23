@@ -24,13 +24,12 @@ const time_mod = @import("msvcrt/time.zig");
 const file = @import("msvcrt/file.zig");
 const fmt = @import("msvcrt/fmt.zig");
 
+const m = "MSVCRT.dll";
+
 /// Registers MSVCRT built-in exports in the environment.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
-    io.initPioinfo();
     try process.registerVariables(environment, m);
-    try environment.addBuiltinDataExport(m, "_iob", io.get_iob_guest_addr(), @sizeOf(@TypeOf(io.msvcrt_iob)));
-    try environment.addBuiltinDataExport(m, "__pioinfo", io.get_pioinfo_guest_addr(), @sizeOf(@TypeOf(io.pioinfo)));
 
     try registerNamed(environment, process, &.{
         "__wgetmainargs", "__getmainargs", "exit",        "_onexit", "_cexit",  "_amsg_exit",     "_purecall", "_XcptFilter", "_initterm", "_initterm_e", "__set_app_type", "_set_app_type",
@@ -87,23 +86,23 @@ pub fn register(environment: *env.Environment) !void {
         .{ "_initialize_narrow_environment", process.set_app_type }, .{ "_set_new_mode", process.set_app_type },
         .{ "_set_invalid_parameter_handler", process.set_app_type }, .{ "_wtol", string.wtoi },
         .{ "remove", file.unlink },                                  .{ "getc", io.fgetc },
-        .{ "putc", io.fputc },                                       .{ "__p__iob", io.p_iob },
-        .{ "_ismbcalnum", string.isalnum },                          .{ "_ismbcdigit", string.isdigit },
-        .{ "_ismbcalpha", string.isalpha },                          .{ "_mbscspn", string.strcspn },
-        .{ "_mbsspn", string.strspn },                               .{ "_mbsicmp", string.stricmp },
-        .{ "_getch", io.getchar },                                   .{ "_getche", io.getchar },
-        .{ "_exit", process.quickExit },                             .{ "_mbsstr", string.strstr },
-        .{ "_mbschr", string.strchr },                               .{ "_mbsrchr", string.strrchr },
-        .{ "_mbsncmp", string.strncmp },                             .{ "_mbscmp", string.strcmp },
-        .{ "_mbsnbcpy", string.strncpy },                            .{ "_mbsnbcmp", string.strncmp },
-        .{ "_mbsnbicmp", string.strnicmp },                          .{ "_mbspbrk", string.strpbrk },
-        .{ "_mbstok", string.strtok },                               .{ "_mbstrlen", string.strlen },
-        .{ "_mbctolower", string.tolower },                          .{ "_mbctoupper", string.toupper },
-        .{ "_mbslwr", string.strlwr },                               .{ "_mbsupr", string.strupr },
-        .{ "__doserrno", misc.errno },                               .{ "_strerror", misc.strerrorWithMessage },
-        .{ "_flsbuf", io.fputc },                                    .{ "_filbuf", io.fgetc },
-        .{ "_CxxThrowException", CxxThrowException },                .{ "?terminate@@YAXXZ", terminate },
-        .{ "_ltow", string.itow },                                   .{ "wcscoll", string.wcscmp },
+        .{ "putc", io.fputc },                                       .{ "_ismbcalnum", string.isalnum },
+        .{ "_ismbcdigit", string.isdigit },                          .{ "_ismbcalpha", string.isalpha },
+        .{ "_mbscspn", string.strcspn },                             .{ "_mbsspn", string.strspn },
+        .{ "_mbsicmp", string.stricmp },                             .{ "_getch", io.getchar },
+        .{ "_getche", io.getchar },                                  .{ "_exit", process.quickExit },
+        .{ "_mbsstr", string.strstr },                               .{ "_mbschr", string.strchr },
+        .{ "_mbsrchr", string.strrchr },                             .{ "_mbsncmp", string.strncmp },
+        .{ "_mbscmp", string.strcmp },                               .{ "_mbsnbcpy", string.strncpy },
+        .{ "_mbsnbcmp", string.strncmp },                            .{ "_mbsnbicmp", string.strnicmp },
+        .{ "_mbspbrk", string.strpbrk },                             .{ "_mbstok", string.strtok },
+        .{ "_mbstrlen", string.strlen },                             .{ "_mbctolower", string.tolower },
+        .{ "_mbctoupper", string.toupper },                          .{ "_mbslwr", string.strlwr },
+        .{ "_mbsupr", string.strupr },                               .{ "__doserrno", misc.errno },
+        .{ "_strerror", misc.strerrorWithMessage },                  .{ "_flsbuf", io.fputc },
+        .{ "_filbuf", io.fgetc },                                    .{ "_CxxThrowException", CxxThrowException },
+        .{ "?terminate@@YAXXZ", terminate },                         .{ "_ltow", string.itow },
+        .{ "wcscoll", string.wcscmp },
     }) |alias| try environment.addBuiltinExportComptime(m, alias[0], alias[1]);
     // Unsupported: these report failure, or nothing where there is none to report.
     inline for (.{
@@ -135,8 +134,6 @@ pub fn register(environment: *env.Environment) !void {
         try environment.addBuiltinExportComptime(m, name["_CI".len..], function);
     }
 }
-
-const m = "MSVCRT.dll";
 
 /// Registers functions of `module` under their exported names, which add only
 /// leading underscores.

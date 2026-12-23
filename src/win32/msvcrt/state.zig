@@ -128,6 +128,12 @@ pub const Globals = extern struct {
     /// See `errnoSlot`.
     errnos: [MAX_ERRNO_THREADS + 1]i32 = @splat(0),
     lconv: Lconv = .{},
+    /// stdin, stdout and stderr. No stream has a buffer of the guest's, so the
+    /// inline getc and putc macros call _filbuf and _flsbuf for each character.
+    iob: [3]File = .{ .{ .flag = 0x0001, .file = 0 }, .{ .flag = 0x0002, .file = 1 }, .{ .flag = 0x0006, .file = 2 } },
+    /// Tables of 32 `IoInfo`; the guest checks a descriptor's flags there.
+    pioinfo: [64]u32 = @splat(0),
+    ioinfo: [32]IoInfo = [_]IoInfo{ .open(0), .open(1), .open(2) } ++ @as([29]IoInfo, @splat(.{})),
     /// The results localtime, gmtime and their 64-bit forms, asctime and ctime
     /// overwrite per call.
     local_tm: Tm = .{},
@@ -159,6 +165,29 @@ pub const Tm = extern struct {
     tm_isdst: i32 = 0,
 };
 
+/// The guest's `FILE`. ferror and feof are its `flag` bits.
+pub const File = extern struct {
+    ptr: u32 = 0,
+    cnt: i32 = 0,
+    base: u32 = 0,
+    flag: i32 = 0,
+    file: i32 = 0,
+    charbuf: i32 = 0,
+    bufsiz: i32 = 0,
+    tmpfname: u32 = 0,
+};
+
+const IoInfo = extern struct {
+    handle: i32 = 0,
+    flags: u8 = 0,
+    pipe_char: u8 = 0,
+    pad: u16 = 0,
+
+    fn open(fd: i32) IoInfo {
+        return .{ .handle = fd, .flags = 0xC1 }; // FOPEN | FDEV | FTEXT
+    }
+};
+
 /// The guest's `struct lconv`: ten string pointers and eight chars. CHAR_MAX in
 /// a char marks a value the "C" locale does not define.
 pub const Lconv = extern struct {
@@ -184,6 +213,7 @@ pub fn liveGlobals() *align(1) Globals {
     if (@atomicLoad(?*align(1) Globals, &linked_globals, .acquire) == live) return live;
     const base: u32 = @truncate(x86_memory.hostToGuest(@intFromPtr(live)));
     live.pctype = base + @offsetOf(Globals, "ctype") + @sizeOf(u16);
+    live.pioinfo[0] = base + @offsetOf(Globals, "ioinfo");
     live.tzname = @splat(base + @offsetOf(Globals, "utc"));
     const empty = base + @offsetOf(Globals, "empty");
     live.lconv.decimal_point = base + @offsetOf(Globals, "decimal_point");
@@ -202,7 +232,7 @@ fn guestGlobals() ?*align(1) Globals {
         // A native interpreter run shares the host's address space.
         if (addr == 0) return null;
         guest_globals = addr;
-        @memcpy(gmem.base[addr - gmem.base_addr ..][0..@sizeOf(Globals)], std.mem.asBytes(&Globals{}));
+        @memcpy(gmem.base[addr - gmem.base_addr ..][0..@sizeOf(Globals)], std.mem.asBytes(&globals));
         linked_globals = null;
     }
     return @ptrCast(gmem.base[guest_globals - gmem.base_addr ..]);

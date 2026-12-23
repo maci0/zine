@@ -8,7 +8,7 @@ const std = @import("std");
 const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
 const log = @import("../../log.zig");
-const platform_mod = @import("../../platform.zig");
+const platform = @import("../../platform.zig");
 const state = @import("state.zig");
 const host_io = @import("../host_io.zig");
 
@@ -18,136 +18,21 @@ const host_io = @import("../host_io.zig");
 const FLAG_IOEOF: i32 = 0x0010;
 const FLAG_IOERR: i32 = 0x0020;
 
+const FILE = state.File;
+
 /// Sets an error indicator on a guest FILE and reports the failure to the log.
 pub fn setStreamError(f: ?*anyopaque, comptime op: []const u8, err: anyerror) void {
-    if (f) |ptr| {
-        const ms_file = @as(*MSVCRT_FILE, @ptrCast(@alignCast(ptr)));
-        ms_file._flag |= FLAG_IOERR;
-    }
+    if (f) |stream| flagsOf(stream).* |= FLAG_IOERR;
     log.err("MSVCRT_IO: {s} failed, stream error indicator set: {t}", .{ op, err });
 }
 
 /// Sets the end-of-file indicator on a guest FILE.
 fn setStreamEof(f: ?*anyopaque) void {
-    const ms_file = @as(*MSVCRT_FILE, @ptrCast(@alignCast(f orelse return)));
-    ms_file._flag |= FLAG_IOEOF;
+    if (f) |stream| flagsOf(stream).* |= FLAG_IOEOF;
 }
 
-/// MSVC CRT FILE structure (32-bit).
-pub const MSVCRT_FILE = extern struct {
-    _ptr: u32,
-    _cnt: i32,
-    _base: u32,
-    _flag: i32,
-    _file: i32,
-    _charbuf: i32,
-    _bufsiz: i32,
-    _tmpfname: u32,
-};
-
-comptime {
-    std.debug.assert(@sizeOf(MSVCRT_FILE) == 32);
-}
-
-/// Standard I/O stream table (stdin, stdout, stderr).
-pub var msvcrt_iob: [3]MSVCRT_FILE = [_]MSVCRT_FILE{
-    // stdin:  _IOREAD, bufsiz=512
-    MSVCRT_FILE{ ._ptr = 0, ._cnt = 0, ._base = 0, ._flag = 0x0001, ._file = 0, ._charbuf = 0, ._bufsiz = 512, ._tmpfname = 0 },
-    // stdout: _IOWRT, bufsiz=512
-    MSVCRT_FILE{ ._ptr = 0, ._cnt = 0, ._base = 0, ._flag = 0x0002, ._file = 1, ._charbuf = 0, ._bufsiz = 512, ._tmpfname = 0 },
-    // stderr: _IOWRT | _IONBF, bufsiz=2 (unbuffered, per MSVC CRT convention)
-    MSVCRT_FILE{ ._ptr = 0, ._cnt = 0, ._base = 0, ._flag = 0x0006, ._file = 2, ._charbuf = 0, ._bufsiz = 2, ._tmpfname = 0 },
-};
-
-/// On WASM, _iob is allocated in guest memory at this virtual address.
-pub var iob_guest_addr: usize = 0;
-
-/// Guards lazy publication of `iob_guest_addr` (and `pioinfo_guest_addr`):
-/// two threads racing first use both alloc'd a copy at different address,
-/// guest observed torn _iob pointers. Lock order: this lock held only
-/// while doing raw_alloc + copy; never held together with
-/// `file_table_mutex` (get_iob_guest_addr callers never hold it, and the
-/// lazy getters acquire it standalone).
-var iob_init_mutex: runtime.Mutex = .{};
-
-pub fn get_iob_guest_addr() usize {
-    if (@atomicLoad(usize, &iob_guest_addr, .acquire) != 0) return iob_guest_addr;
-    iob_init_mutex.lock();
-    defer iob_init_mutex.unlock();
-    if (iob_guest_addr == 0) {
-        if (comptime platform_mod.is_native) {
-            const shared = @import("../shared.zig");
-            if (shared.raw_alloc(@sizeOf([3]MSVCRT_FILE))) |addr_ptr| {
-                const ptr = @as(*[3]MSVCRT_FILE, @ptrCast(@alignCast(addr_ptr)));
-                ptr.* = msvcrt_iob;
-                @atomicStore(usize, &iob_guest_addr, @intFromPtr(addr_ptr), .release);
-            }
-        } else if (comptime platform_mod.is_x86_64) {
-            const compat = @import("../../x86/compat_thunks.zig");
-            if (compat.allocData(@ptrCast(&msvcrt_iob), @sizeOf([3]MSVCRT_FILE))) |addr32| {
-                @atomicStore(usize, &iob_guest_addr, addr32, .release);
-            }
-        }
-    }
-    return if (iob_guest_addr != 0) iob_guest_addr else @intFromPtr(&msvcrt_iob);
-}
-
-const IOINFO_SIZE = 8; // sizeof(ioinfo) on x86
-const IOINFO_TABLE_SIZE = 32; // entries per __pioinfo slot
-
-// _osfile flag bits
-const FOPEN: u8 = 0x01;
-const FTEXT: u8 = 0x80;
-const FDEV: u8 = 0x40;
-
-/// Pre-initialized ioinfo table for fd 0-31.
-/// Layout: [osfhnd: i32, osfile: u8, pipech: u8, pad: u16] × 32
-pub var ioinfo_table0: [IOINFO_TABLE_SIZE * IOINFO_SIZE]u8 = init_ioinfo: {
-    var buf: [IOINFO_TABLE_SIZE * IOINFO_SIZE]u8 = @as([(IOINFO_TABLE_SIZE * IOINFO_SIZE)]u8, @splat(0));
-    // fd 0 (stdin):  osfhnd=0, osfile=FOPEN|FTEXT|FDEV
-    buf[4] = FOPEN | FTEXT | FDEV; // osfile
-    // fd 1 (stdout): osfhnd=1, osfile=FOPEN|FTEXT|FDEV
-    buf[8] = 1; // osfhnd = 1
-    buf[12] = FOPEN | FTEXT | FDEV; // osfile
-    // fd 2 (stderr): osfhnd=2, osfile=FOPEN|FTEXT|FDEV
-    buf[16] = 2; // osfhnd = 2
-    buf[20] = FOPEN | FTEXT | FDEV; // osfile
-    break :init_ioinfo buf;
-};
-
-/// __pioinfo: array of 64 pointers to ioinfo tables.
-pub var pioinfo: [64]usize = @as([64]usize, @splat(0));
-pub var pioinfo_guest_addr: usize = 0;
-
-pub fn get_pioinfo_guest_addr() usize {
-    if (@atomicLoad(usize, &pioinfo_guest_addr, .acquire) != 0) return pioinfo_guest_addr;
-    iob_init_mutex.lock();
-    defer iob_init_mutex.unlock();
-    if (pioinfo_guest_addr == 0) {
-        if (comptime platform_mod.is_native) {
-            const shared = @import("../shared.zig");
-            if (shared.raw_alloc(@sizeOf([64]usize))) |addr_ptr| {
-                if (pioinfo[0] == 0) initPioinfo();
-                if (shared.raw_alloc(@sizeOf(@TypeOf(ioinfo_table0)))) |table0_ptr| {
-                    const table0_addr = @intFromPtr(table0_ptr);
-                    const t0_ptr = @as(*@TypeOf(ioinfo_table0), @ptrCast(@alignCast(table0_ptr)));
-                    t0_ptr.* = ioinfo_table0;
-
-                    const ptr = @as(*[64]usize, @ptrCast(@alignCast(addr_ptr)));
-                    ptr.* = @as([64]usize, @splat(0));
-                    ptr[0] = table0_addr;
-                }
-                @atomicStore(usize, &pioinfo_guest_addr, @intFromPtr(addr_ptr), .release);
-            }
-        }
-    }
-    return if (pioinfo_guest_addr != 0) pioinfo_guest_addr else @intFromPtr(&pioinfo);
-}
-
-/// Initialize __pioinfo[0] to point to ioinfo_table0.
-/// Implementation status: Partially implemented
-pub fn initPioinfo() void {
-    pioinfo[0] = @intFromPtr(&ioinfo_table0);
+fn flagsOf(stream: *anyopaque) *align(1) i32 {
+    return &@as(*align(1) FILE, @ptrCast(stream)).flag;
 }
 
 const max_files = 64;
@@ -156,7 +41,7 @@ var file_ptrs: [max_files]usize = @as([max_files]usize, @splat(0));
 
 /// Recycled FILE structs. raw_alloc never frees, and a guest that
 /// fopen/fclose-cycles (logs, temp files, response files) would otherwise
-/// grow the heap by @sizeOf(MSVCRT_FILE) per cycle forever. fopen pops from
+/// grow the heap by @sizeOf(FILE) per cycle forever. fopen pops from
 /// here before allocating; the struct is fully reinitialized on reuse.
 var file_ptr_free_list: [max_files]usize = @as([max_files]usize, @splat(0));
 var file_ptr_free_count: usize = 0;
@@ -185,6 +70,8 @@ const StreamReadBuf = struct {
     len: usize = 0,
     pos: usize = 0,
     eof: bool = false,
+    /// Reads CR LF as LF. fread alone returns the file's own bytes.
+    text: bool = true,
 
     /// Drops the read-ahead. The bytes stay: only the cursor makes them valid.
     fn clear(self: *StreamReadBuf) void {
@@ -195,27 +82,8 @@ const StreamReadBuf = struct {
 };
 var stream_read_bufs: [max_files + 3]StreamReadBuf = @as([max_files + 3]StreamReadBuf, @splat(.{}));
 
-/// Next byte from a stream's read-ahead buffer, refilling with one read
-/// when empty. Null is EOF (sticky until the buffer is cleared).
-fn streamGetByte(idx: usize, file: std.Io.File) error{ReadFailed}!?u8 {
-    const sb = &stream_read_bufs[idx];
-    if (sb.pos >= sb.len) {
-        if (sb.eof) return null;
-        const n = host_io.readFromFile(file, &sb.data) catch return error.ReadFailed;
-        sb.len = n;
-        sb.pos = 0;
-        if (n == 0) {
-            sb.eof = true;
-            return null;
-        }
-    }
-    const c = sb.data[sb.pos];
-    sb.pos += 1;
-    return c;
-}
-
-/// A stream as the scanf family reads it: characters its last field did not
-/// take stay in the read-ahead buffer for the next read of any kind.
+/// The buffered bytes of an open stream. Characters scanf's last field did not
+/// take stay in the buffer for the next read of any kind.
 pub const StreamSource = struct {
     stream: ?*anyopaque,
     file: std.Io.File,
@@ -227,13 +95,22 @@ pub const StreamSource = struct {
         return .{ .stream = f, .file = resolved.file, .buffer = &stream_read_bufs[resolved.buf_idx] };
     }
 
+    /// The next byte, now read.
+    fn next(self: *StreamSource) ?u8 {
+        const c = self.at(0) orelse return null;
+        self.buffer.pos += 1;
+        return c;
+    }
+
     /// The byte `ahead` places past the next one. Null at the end of the
     /// stream or after a failed read, either of which sets its indicator, and
     /// past what the buffer holds.
     pub fn at(self: *StreamSource, ahead: usize) ?u8 {
-        const c = self.peek(ahead) orelse return null;
-        // Text mode reads CR LF as LF, as fgets does.
-        if (c == '\r' and ahead == 0 and self.peek(1) == '\n') {
+        const c = self.peek(ahead) orelse {
+            if (self.buffer.eof) setStreamEof(self.stream);
+            return null;
+        };
+        if (c == '\r' and ahead == 0 and self.buffer.text and self.peek(1) == '\n') {
             self.buffer.pos += 1;
             return '\n';
         }
@@ -255,10 +132,7 @@ pub const StreamSource = struct {
                 sb.len += n;
                 sb.eof = n == 0;
             }
-            if (sb.eof) {
-                setStreamEof(self.stream);
-                return null;
-            }
+            if (sb.eof) return null;
         }
         return sb.data[sb.pos + ahead];
     }
@@ -271,7 +145,7 @@ pub const StreamSource = struct {
 
 /// The guest's stdin, stdout or stderr, as a host pointer.
 pub fn standardStream(fd: usize) ?*anyopaque {
-    return @ptrFromInt(iobAddr() + fd * @sizeOf(MSVCRT_FILE));
+    return &state.liveGlobals().iob[fd];
 }
 
 /// Puts one character back in front of the next read.
@@ -287,7 +161,7 @@ pub fn ungetc(c: i32, f: ?*anyopaque) callconv(.c) i32 {
     } else sb.pos -= 1;
     const byte: u8 = @truncate(@as(u32, @bitCast(c)));
     sb.data[sb.pos] = byte;
-    @as(*MSVCRT_FILE, @ptrCast(@alignCast(f.?)))._flag &= ~FLAG_IOEOF;
+    flagsOf(f.?).* &= ~FLAG_IOEOF;
     return byte;
 }
 
@@ -296,7 +170,7 @@ fn takeFileSlotPtr() usize {
         file_ptr_free_count -= 1;
         return file_ptr_free_list[file_ptr_free_count];
     }
-    const ptr_opaque = @import("../shared.zig").raw_alloc(@sizeOf(MSVCRT_FILE)) orelse return 0;
+    const ptr_opaque = @import("../shared.zig").raw_alloc(@sizeOf(FILE)) orelse return 0;
     return @intFromPtr(ptr_opaque);
 }
 
@@ -304,12 +178,6 @@ fn recycleFileSlotPtr(ptr: usize) void {
     if (ptr == 0 or file_ptr_free_count >= file_ptr_free_list.len) return;
     file_ptr_free_list[file_ptr_free_count] = ptr;
     file_ptr_free_count += 1;
-}
-
-/// Host address of the `_iob` array the guest sees: its guest-heap copy once
-/// published, the host table before that.
-fn iobAddr() usize {
-    return if (iob_guest_addr != 0) trace.addr(iob_guest_addr) else @intFromPtr(&msvcrt_iob);
 }
 
 const ResolvedStream = struct {
@@ -322,92 +190,23 @@ const ResolvedStream = struct {
 fn getFileAndBufIndex(ptr: ?*anyopaque) ?ResolvedStream {
     const p = ptr orelse return null;
     const ptr_val = @intFromPtr(p);
-    const iob_start = iobAddr();
-    if (ptr_val >= iob_start and ptr_val < iob_start + @sizeOf(@TypeOf(msvcrt_iob))) {
+    const iob_start = @intFromPtr(&state.liveGlobals().iob);
+    if (ptr_val >= iob_start and ptr_val < iob_start + 3 * @sizeOf(FILE)) {
         // _iob index is the descriptor: 0 stdin, 1 stdout, 2 stderr.
-        const std_idx = (ptr_val - iob_start) / @sizeOf(MSVCRT_FILE);
+        const std_idx = (ptr_val - iob_start) / @sizeOf(FILE);
         return .{ .file = host_io.fileFromFd(@intCast(std_idx)), .buf_idx = max_files + std_idx };
     }
     file_table_mutex.lock();
     defer file_table_mutex.unlock();
-    for (0..max_files) |idx| {
-        if (file_ptrs[idx] == ptr_val) {
-            if (file_handles[idx]) |file| return .{ .file = file, .buf_idx = idx };
-        }
-    }
-    return null;
+    const idx = std.mem.findScalar(usize, &file_ptrs, ptr_val) orelse return null;
+    return .{ .file = file_handles[idx] orelse return null, .buf_idx = idx };
 }
 
-/// Map MSVCRT_FILE pointers to Zig File handles.
+/// Map FILE pointers to Zig File handles.
 /// Implementation status: Partially implemented
 pub fn getFile(ptr: ?*anyopaque) ?std.Io.File {
     const resolved = getFileAndBufIndex(ptr) orelse return null;
     return resolved.file;
-}
-
-/// Finds a free slot index. The caller claims it under `file_table_mutex`
-/// before the next thread can scan: returning an index is not a claim.
-fn allocateFileSlot() ?usize {
-    for (0..max_files) |i| {
-        if (file_handles[i] == null) {
-            return i;
-        }
-    }
-    return null;
-}
-
-/// Retrieves the base address of the standard I/O stream table.
-/// Implementation status: Partially implemented
-pub fn p_iob() callconv(.c) usize {
-    // On WASM, return the guest VA so the x86 interpreter can correctly
-    // access the FILE structs through its guest memory translation.
-    // On native, return the host address (interpreter uses native_linear mode).
-    if (iob_guest_addr != 0) return iob_guest_addr;
-    return @intFromPtr(&msvcrt_iob);
-}
-
-/// Initialize guest-memory _iob with pre-allocated stdout/stderr buffers.
-/// Implementation status: Partially implemented
-pub fn initGuestIob(gmem: anytype, combined_buf: []u8, base_addr: u32, guest_va: u32) void {
-    iob_guest_addr = guest_va;
-    const iob_offset = guest_va - base_addr;
-
-    // MSVC6 CRT BUFSIZ
-    const BUFSIZ: u32 = 4096;
-    const stdout_buf_va = gmem.guestAlloc(BUFSIZ);
-    const stderr_buf_va = gmem.guestAlloc(BUFSIZ);
-
-    // _iob[1] = stdout: buffered write
-    if (stdout_buf_va != 0) {
-        const stdout_iob = @as(*MSVCRT_FILE, @ptrCast(@alignCast(
-            combined_buf[iob_offset + @sizeOf(MSVCRT_FILE) ..].ptr,
-        )));
-        stdout_iob._base = stdout_buf_va;
-        stdout_iob._ptr = stdout_buf_va;
-        stdout_iob._cnt = @intCast(BUFSIZ);
-        stdout_iob._bufsiz = @intCast(BUFSIZ);
-        stdout_iob._flag = 0x0082; // _IOWRT | _IOFLRTN
-    }
-
-    // _iob[2] = stderr: unbuffered write
-    if (stderr_buf_va != 0) {
-        const stderr_iob = @as(*MSVCRT_FILE, @ptrCast(@alignCast(
-            combined_buf[iob_offset + 2 * @sizeOf(MSVCRT_FILE) ..].ptr,
-        )));
-        stderr_iob._base = stderr_buf_va;
-        stderr_iob._ptr = stderr_buf_va;
-        stderr_iob._cnt = @intCast(BUFSIZ);
-        stderr_iob._bufsiz = @intCast(BUFSIZ);
-        stderr_iob._flag = 0x0006; // _IOWRT | _IONBF
-    }
-
-    // Also update the host msvcrt_iob so __p__iob() returns correct flags.
-    // On WASM the CRT may access _iob via either the data export (guest copy)
-    // or via __p__iob() (host copy) — both must agree.
-    msvcrt_iob[1]._flag = 0x0082; // _IOWRT | _IORW
-    msvcrt_iob[1]._bufsiz = @intCast(BUFSIZ);
-    msvcrt_iob[2]._flag = 0x0006; // _IOWRT | _IONBF
-    msvcrt_iob[2]._bufsiz = 2;
 }
 
 /// _setmode mode bits (MSVC <fcntl.h>): text, binary, and the
@@ -424,7 +223,7 @@ var fd_translation_mode: [64]i32 = @as([64]i32, @splat(O_TEXT));
 /// Guards the check-and-set in _setmode: two threads setting the same fd
 /// both read the same previous mode, corrupting saved-mode logic. Leaf
 /// lock: wraps only the table RMW, never a syscall,
-/// never held while taking file_table_mutex (fopen takes only the latter).
+/// taken before file_table_mutex (fopen takes only the latter).
 var fd_mode_mutex: runtime.Mutex = .{};
 
 /// Set file translation mode. Returns the previous mode, or -1 with
@@ -461,13 +260,17 @@ pub fn setmode(fd: i32, mode: i32) callconv(.c) i32 {
     defer fd_mode_mutex.unlock();
     const prev = fd_translation_mode[slot];
     fd_translation_mode[slot] = mode;
+    // The stream over the descriptor reads in that mode too.
+    if (fd < 3) stream_read_bufs[max_files + slot].text = is_text;
+    file_table_mutex.lock();
+    defer file_table_mutex.unlock();
+    for (file_handles, stream_read_bufs[0..max_files]) |handle, *buffer| {
+        if (handle) |file| if (file.handle == host_io.fileFromFd(fd).handle) {
+            buffer.text = is_text;
+        };
+    }
     return prev;
 }
-
-// Stack buffers, not statics: two guest threads opening files at once
-// interleaved the memcpy into these shared statics, so fopen could open
-// a torn mix of both names/modes. Locals cost nothing here (the slices
-// are consumed before fopen returns).
 
 /// Opens a file with shared access.
 /// Implementation status: Partially implemented
@@ -479,93 +282,66 @@ pub fn fsopen(filename_ptr: usize, mode_ptr: usize, shflag: i32) callconv(.c) ?*
 /// Opens a file.
 /// Implementation status: Partially implemented
 pub fn fopen(filename_ptr: usize, mode_ptr: usize) callconv(.c) ?*anyopaque {
-    if (filename_ptr == 0 or mode_ptr == 0) return null;
-
-    const filename = trace.c_span(filename_ptr);
+    if (filename_ptr == 0 or mode_ptr == 0) return failOpen(22); // EINVAL
     const mode = trace.c_span(mode_ptr);
-
-    const len = @min(filename.len, 4095);
-    var name_buf: [4096]u8 = undefined;
-    const name_slice = name_buf[0..len];
-    @memcpy(name_slice, filename[0..len]);
-
-    // Convert backslashes to forward slashes for Linux
-    std.mem.replaceScalar(u8, name_slice, '\\', '/');
-
-    const mode_slice = mode[0..@min(mode.len, 31)];
-
-    trace.print("MSVCRT_IO: fopen {s} (mode: {s})\n", .{ name_slice, mode_slice });
-
-    name_buf[@min(len, 1023)] = 0;
-
-    // "x" is C11 exclusive create: fail when the file exists instead of
-    // truncating it, so a rerun cannot destroy the first run's output.
-    // Combined "wx"/"xw"/"x+" spellings take the same exclusive path.
-    // "r+" opens an existing file for update: no create, no truncate.
-    const posix_fs = @import("../posix_fs.zig");
-    const plus_mode = hasMode(mode_slice, '+');
-    const flags: u32, const what: []const u8 = if (hasMode(mode_slice, 'x'))
-        .{ posix_fs.O_CREAT | posix_fs.O_EXCL | posix_fs.O_RDWR, "exclusive create" }
-    else if (hasMode(mode_slice, 'w'))
-        .{ posix_fs.O_CREAT | posix_fs.O_RDWR | posix_fs.O_TRUNC, "createFile" }
-    else if (hasMode(mode_slice, 'a'))
-        .{ posix_fs.O_CREAT | posix_fs.O_RDWR | posix_fs.O_APPEND, "openFile (append)" }
-    else if (plus_mode)
-        .{ posix_fs.O_RDWR, "openFile (r+)" }
-    else
-        .{ posix_fs.O_RDONLY, "openFile" };
-    const rc = posix_fs.open(@ptrCast(&name_buf), flags, 0o666);
-    if (rc < 0) {
-        trace.print("MSVCRT_IO: fopen {s} failed\n", .{what});
-        return null;
-    }
-    const file = host_io.fileFromFd(@intCast(rc));
+    const file = openForMode(trace.c_span(filename_ptr), mode) orelse return null;
 
     // The slot scan, the FILE* acquisition, and the struct init are one
     // critical section, so a second fopen cannot claim the same slot or the
     // same struct while this one is still filling it in.
     file_table_mutex.lock();
     defer file_table_mutex.unlock();
-    if (allocateFileSlot()) |idx| {
-        file_handles[idx] = file;
-        stream_read_bufs[idx].clear();
-
-        const ptr = takeFileSlotPtr();
-        if (ptr == 0) {
-            host_io.closeFile(file);
-            file_handles[idx] = null;
-            return null;
-        }
-        file_ptrs[idx] = ptr;
-
-        // raw_alloc already returns a HOST pointer. Do NOT run it through
-        // trace.addr again — on WASM a host pointer can numerically fall
-        // inside the guest address range, and the second translation would
-        // corrupt the address. The guest FILE* must translate back to this
-        // exact host address in getFile() for fwrite/fread to match.
-        var ms_file = @as(*MSVCRT_FILE, @ptrFromInt(ptr));
-        ms_file._ptr = 0;
-        ms_file._cnt = 0;
-        ms_file._base = 0;
-        ms_file._charbuf = 0;
-        ms_file._bufsiz = 0;
-        ms_file._tmpfname = 0;
-
-        // _flag: 1 (read), 2 (write), 3 (read/write)
-        if (plus_mode) {
-            ms_file._flag = 0x0003; // _IOREAD | _IOWRT
-        } else if (hasMode(mode_slice, 'r')) {
-            ms_file._flag = 0x0001; // _IOREAD
-        } else {
-            ms_file._flag = 0x0002; // _IOWRT
-        }
-
-        ms_file._file = @intCast(file.handle); // Store raw fd just in case
-        return @ptrCast(ms_file); // Returns the guest pointer (from raw_alloc) mapped down by the thunks
-    } else {
+    const idx = std.mem.findScalar(usize, &file_ptrs, 0) orelse {
         host_io.closeFile(file);
-        return null;
+        return failOpen(24); // EMFILE
+    };
+    const ptr = takeFileSlotPtr();
+    if (ptr == 0) {
+        host_io.closeFile(file);
+        return failOpen(12); // ENOMEM
     }
+    file_handles[idx] = file;
+    file_ptrs[idx] = ptr;
+    stream_read_bufs[idx].clear();
+    stream_read_bufs[idx].text = !hasMode(mode, 'b') and state.liveGlobals().fmode & O_BINARY == 0;
+    // A host pointer, which the thunks map to the guest's.
+    const stream: *FILE = @ptrFromInt(ptr);
+    stream.* = .{ .flag = streamFlags(mode), .file = @intCast(file.handle) };
+    return stream;
+}
+
+fn failOpen(errno: i32) ?*anyopaque {
+    state.setErrno(errno);
+    return null;
+}
+
+/// `_IOREAD` and `_IOWRT` for a mode string.
+fn streamFlags(mode: []const u8) i32 {
+    return if (hasMode(mode, '+')) 3 else if (hasMode(mode, 'r')) 1 else 2;
+}
+
+/// Opens a file as fopen's mode string asks, or sets errno.
+fn openForMode(filename: []const u8, mode: []const u8) ?std.Io.File {
+    // "x" is C11 exclusive create: fail when the file exists instead of
+    // truncating it, so a rerun cannot destroy the first run's output.
+    // Combined "wx"/"xw"/"x+" spellings take the same exclusive path.
+    // "r+" opens an existing file for update: no create, no truncate.
+    const flags = if (hasMode(mode, 'x'))
+        host_io.O_CREAT | host_io.O_EXCL | host_io.O_RDWR
+    else if (hasMode(mode, 'w'))
+        host_io.O_CREAT | host_io.O_RDWR | host_io.O_TRUNC
+    else if (hasMode(mode, 'a'))
+        host_io.O_CREAT | host_io.O_RDWR | host_io.O_APPEND
+    else if (hasMode(mode, '+'))
+        host_io.O_RDWR
+    else
+        host_io.O_RDONLY;
+    const fd = host_io.open(filename, flags, 0o666);
+    if (trace.enable_tracing) trace.print("MSVCRT_IO: fopen {s} (mode: {s}) -> {d}\n", .{ filename, mode, fd });
+    if (fd >= 0) return host_io.fileFromFd(fd);
+    // ENOENT, EEXIST or EACCES
+    state.setErrno(if (host_io.stat(filename) == null) 2 else if (flags & host_io.O_EXCL != 0) 17 else 13);
+    return null;
 }
 
 fn hasMode(mode: []const u8, letter: u8) bool {
@@ -584,28 +360,18 @@ fn releaseSlot(idx: usize) void {
 /// Implementation status: Partially implemented
 pub fn fclose(f: ?*anyopaque) callconv(.c) i32 {
     trace.print("MSVCRT_IO: fclose\n", .{});
-    if (getFile(f)) |file| {
-        const ptr_val = @intFromPtr(f.?);
-        // getFile took and released the table lock; the scan below mutates it,
-        // so the claim of this slot and its release are one section.
-        file_table_mutex.lock();
-        defer file_table_mutex.unlock();
-        for (0..max_files) |idx| {
-            if (file_ptrs[idx] == ptr_val) {
-                // A failed close flushes nothing and loses buffered
-                // data silently; report EOF (-1) and keep the slot so
-                // the caller can retry instead of believing success.
-                if (!host_io.closeFileChecked(file)) {
-                    state.setErrno(5); // EIO
-                    return -1;
-                }
-                releaseSlot(idx);
-                return 0;
-            }
-        }
-        return 0;
+    const resolved = getFileAndBufIndex(f) orelse return -1;
+    if (resolved.buf_idx >= max_files) return 0; // a standard stream stays open
+    file_table_mutex.lock();
+    defer file_table_mutex.unlock();
+    // A failed close loses data silently; report EOF and keep the slot so
+    // the caller can retry instead of believing success.
+    if (!host_io.closeFileChecked(resolved.file)) {
+        state.setErrno(5); // EIO
+        return -1;
     }
-    return -1;
+    releaseSlot(resolved.buf_idx);
+    return 0;
 }
 
 /// Flushes a stream (or all streams when stream is null).
@@ -689,16 +455,7 @@ pub fn fcloseall() callconv(.c) i32 {
     defer file_table_mutex.unlock();
     for (0..max_files) |idx| {
         if (file_handles[idx]) |file| {
-            var close_failed = false;
-            if (comptime @import("builtin").target.os.tag == .linux) {
-                const rc = std.os.linux.close(file.handle);
-                if (@as(isize, @bitCast(rc)) < 0) {
-                    close_failed = true;
-                    log.err("MSVCRT_IO: fcloseall: closing fd {d} failed: {t}", .{ file.handle, std.os.linux.errno(rc) });
-                }
-            } else {
-                file.close(runtime.io());
-            }
+            const close_failed = !host_io.closeFileChecked(file);
             releaseSlot(idx);
             if (close_failed) failed += 1 else closed += 1;
         }
@@ -707,17 +464,31 @@ pub fn fcloseall() callconv(.c) i32 {
     return closed;
 }
 
-/// Closes a stream and reopens it with a new path/mode. Returns the new
-/// stream pointer (or null on failure).
+/// Points a stream at another file. Without a name only the mode changes,
+/// which a standard stream alone supports.
+/// Implementation status: Partially implemented (no standard stream on WASM)
 pub fn freopen(filename_ptr: usize, mode_ptr: usize, f: ?*anyopaque) callconv(.c) ?*anyopaque {
-    // A close that fails leaves the descriptor owned by neither this call nor
-    // the stream table, so the reopen would leak it. Report the failure
-    // instead of returning a fresh stream over a lost fd.
-    if (fclose(f) != 0) {
-        log.err("MSVCRT_IO: freopen could not close the old stream, the reopen is abandoned", .{});
-        return null;
+    const resolved = getFileAndBufIndex(f) orelse return failOpen(9); // EBADF
+    if (mode_ptr == 0) return failOpen(22); // EINVAL
+    const mode = trace.c_span(mode_ptr);
+    if (resolved.buf_idx < max_files) {
+        // A failed close leaves the descriptor owned by neither this call nor
+        // the stream table, so the reopen would leak it.
+        if (fclose(f) != 0) return null;
+        return fopen(filename_ptr, mode_ptr); // reuses the FILE just freed
     }
-    return fopen(filename_ptr, mode_ptr);
+    // The guest and its children know a standard stream by its descriptor.
+    const fd: i32 = @intCast(resolved.buf_idx - max_files);
+    if (filename_ptr != 0) {
+        const file = openForMode(trace.c_span(filename_ptr), mode) orelse return null;
+        defer host_io.closeFile(file);
+        if (@import("file.zig").dup2(@intCast(file.handle), fd) != 0) return null;
+    }
+    const buffer = &stream_read_bufs[resolved.buf_idx];
+    buffer.clear();
+    buffer.text = !hasMode(mode, 'b');
+    flagsOf(f.?).* = streamFlags(mode);
+    return f;
 }
 
 /// Reads data from a stream.
@@ -808,10 +579,15 @@ pub fn fseek(f: ?*anyopaque, offset: i32, origin: i32) callconv(.c) i32 {
     trace.print("MSVCRT_IO: fseek(offset={d}, origin={d})\n", .{ offset, origin });
     if (origin < 0 or origin > 2) return -1;
     if (getFileAndBufIndex(f)) |resolved| {
-        const pos = @import("../../platform.zig").lseek(resolved.file.handle, offset, @intCast(origin));
-        if (pos < 0) return -1;
-        // Read-ahead bytes were read from the old position; drop them.
-        stream_read_bufs[resolved.buf_idx].clear();
+        const sb = &stream_read_bufs[resolved.buf_idx];
+        // The descriptor is past the read-ahead the guest has not consumed.
+        const unread: i64 = if (origin == 1) @intCast(sb.len - sb.pos) else 0;
+        if (platform.lseek(resolved.file.handle, offset - unread, @intCast(origin)) < 0) {
+            state.setErrno(22); // EINVAL
+            return -1;
+        }
+        sb.clear();
+        flagsOf(f.?).* &= ~FLAG_IOEOF;
         return 0;
     }
     return -1;
@@ -828,33 +604,28 @@ pub fn rewind(f: ?*anyopaque) callconv(.c) void {
     _ = fseek(f, 0, 0);
     // Clear the _IOEOF and _IOERR flags in the guest FILE struct.
     // f is a host pointer (translated by the thunk layer).
-    const ms_file = @as(*MSVCRT_FILE, @ptrCast(@alignCast(f.?)));
-    ms_file._flag &= ~(FLAG_IOEOF | FLAG_IOERR);
+    flagsOf(f.?).* &= ~(FLAG_IOEOF | FLAG_IOERR);
 }
 
 /// Tests the error indicator on a stream. Returns nonzero when a host read or
 /// write has failed, so the guest can tell a real I/O fault from a clean EOF.
 /// Implementation status: Fully implemented
 pub fn ferror(f: ?*anyopaque) callconv(.c) i32 {
-    if (f == null) return 1;
-    const ms_file = @as(*MSVCRT_FILE, @ptrCast(@alignCast(f.?)));
-    return @intFromBool(ms_file._flag & FLAG_IOERR != 0);
+    return @intFromBool(flagsOf(f orelse return 1).* & FLAG_IOERR != 0);
 }
 
 /// Tests the end-of-file indicator on a stream. Returns nonzero only for a
 /// genuine end of file, never for a failed read.
 /// Implementation status: Fully implemented
 pub fn feof(f: ?*anyopaque) callconv(.c) i32 {
-    if (f == null) return 1;
-    const ms_file = @as(*MSVCRT_FILE, @ptrCast(@alignCast(f.?)));
-    return @intFromBool(ms_file._flag & FLAG_IOEOF != 0);
+    return @intFromBool(flagsOf(f orelse return 1).* & FLAG_IOEOF != 0);
 }
 
 /// Gets the current position of a file pointer.
 /// Implementation status: Partially implemented
 pub fn ftell(f: ?*anyopaque) callconv(.c) i32 {
     if (getFileAndBufIndex(f)) |resolved| {
-        const pos = @import("../../platform.zig").lseek(resolved.file.handle, 0, 1);
+        const pos = platform.lseek(resolved.file.handle, 0, 1);
         if (pos < 0) return -1;
         // The fd sits past the read-ahead tail the guest has not consumed.
         const sb = &stream_read_bufs[resolved.buf_idx];
@@ -873,69 +644,38 @@ pub fn ftell(f: ?*anyopaque) callconv(.c) i32 {
 /// Gets a string from a stream.
 /// Implementation status: Partially implemented
 pub fn fgets(buf_ptr: usize, max_count: i32, f: ?*anyopaque) callconv(.c) usize {
-    if (buf_ptr == 0 or max_count <= 1) return 0;
-    if (getFileAndBufIndex(f)) |resolved| {
-        const file = resolved.file;
-        const bidx = resolved.buf_idx;
-        // buf_ptr is a guest VA (usize param — not auto-translated). Without
-        // translation the line was written to the raw guest VA in linear
-        // memory, leaving the guest's buffer empty — LINK's response-file
-        // (@file) expansion then saw no arguments → LNK4001/LNK1561.
-        const buf = @as([*]u8, @ptrFromInt(trace.addr(buf_ptr)));
-        const limit = @as(usize, @intCast(max_count - 1));
-        var i: usize = 0;
-        var hit_eof = false;
-        while (i < limit) {
-            // Buffered: one syscall per fill, not per byte. A read error
-            // mid-line hands back nothing, as before.
-            const c = streamGetByte(bidx, file) catch |err| {
-                setStreamError(f, "read", err);
-                return 0;
-            } orelse {
-                hit_eof = true;
-                break;
-            };
-            // Text mode reads CR LF as LF; a CR before anything else stays.
-            if (c == '\r') {
-                const next = streamGetByte(bidx, file) catch null;
-                if (next != null) stream_read_bufs[bidx].pos -= 1;
-                if (next == '\n') continue;
-            }
-            buf[i] = c;
-            i += 1;
-            if (c == '\n') break;
-        }
-        if (hit_eof) setStreamEof(f);
-        if (i == 0) return 0; // EOF
-        buf[i] = 0;
-        if (trace.enable_tracing) trace.print("MSVCRT_IO: fgets -> '{s}'\n", .{buf[0..i]});
-        return buf_ptr;
+    if (buf_ptr == 0 or max_count <= 0) return 0;
+    var source = StreamSource.open(f) orelse return 0;
+    // buf_ptr is a guest VA (usize param — not auto-translated). Without
+    // translation the line was written to the raw guest VA in linear
+    // memory, leaving the guest's buffer empty — LINK's response-file
+    // (@file) expansion then saw no arguments → LNK4001/LNK1561.
+    const buf = @as([*]u8, @ptrFromInt(trace.addr(buf_ptr)));
+    const limit = @as(usize, @intCast(max_count - 1));
+    var len: usize = 0;
+    while (len < limit) {
+        const c = source.next() orelse {
+            // At the end of the file, and after a read error even within a line.
+            if (len == 0 or !source.buffer.eof) return 0;
+            break;
+        };
+        buf[len] = c;
+        len += 1;
+        if (c == '\n') break;
     }
-    return 0;
+    buf[len] = 0;
+    if (trace.enable_tracing) trace.print("MSVCRT_IO: fgets -> '{s}'\n", .{buf[0..len]});
+    return buf_ptr;
 }
 
 /// Gets a character from a stream.
 /// Implementation status: Partially implemented
 pub fn fgetc(f: ?*anyopaque) callconv(.c) i32 {
-    if (getFileAndBufIndex(f)) |resolved| {
-        const file = resolved.file;
-        const bidx = resolved.buf_idx;
-        // Buffered: one syscall per 4 KiB fill, not per byte.
-        const c = streamGetByte(bidx, file) catch |err| {
-            // -1 is also the EOF result, so the only way the guest can see a
-            // failed read is the _IOERR indicator.
-            setStreamError(f, "read", err);
-            return -1;
-        } orelse {
-            setStreamEof(f);
-            trace.print("MSVCRT_IO: fgetc -> EOF\n", .{});
-            return -1; // EOF
-        };
-        trace.print("MSVCRT_IO: fgetc -> {x:0>2}\n", .{c});
-        return c;
-    }
-    trace.print("MSVCRT_IO: fgetc -> failed (null file)\n", .{});
-    return -1;
+    // -1 also after a failed read, which ferror() tells from the end of file.
+    var source = StreamSource.open(f) orelse return -1;
+    const c = source.next() orelse return -1;
+    trace.print("MSVCRT_IO: fgetc -> {x:0>2}\n", .{c});
+    return c;
 }
 
 /// Gets a character from stdin.
@@ -966,14 +706,7 @@ pub fn fputc(c: i32, f: ?*anyopaque) callconv(.c) i32 {
 /// Writes a character to stdout.
 /// Implementation status: Partially implemented
 pub fn putchar(c: i32) callconv(.c) i32 {
-    var buf: [1]u8 = undefined;
-    buf[0] = @intCast(c & 0xFF);
-    const out_file = host_io.fileFromFd(1);
-    host_io.writeAllToFile(out_file, &buf) catch |err| {
-        log.err("MSVCRT_IO: putchar to stdout failed, character lost: {t}", .{err});
-        return -1;
-    };
-    return buf[0];
+    return fputc(c, standardStream(1));
 }
 
 // Tests
@@ -1172,16 +905,11 @@ const RedirectedFd = struct {
     }
 };
 
-test "standard streams resolve through the published _iob copy" {
+test "standard streams resolve through the _iob the guest sees" {
     if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
-    const saved_addr = iob_guest_addr;
-    const saved_buf = stream_read_bufs[max_files];
-    defer {
-        iob_guest_addr = saved_addr;
-        stream_read_bufs[max_files] = saved_buf;
-    }
-    var copy = msvcrt_iob;
-    iob_guest_addr = @intFromPtr(&copy);
+    const copy = &state.liveGlobals().iob;
+    const saved = .{ copy.*, stream_read_bufs[max_files] };
+    defer copy.*, stream_read_bufs[max_files] = saved;
     stream_read_bufs[max_files].clear();
 
     var tmp = std.testing.tmpDir(.{});
@@ -1197,7 +925,7 @@ test "standard streams resolve through the published _iob copy" {
         try std.testing.expectEqual(@as(i32, 2), fmt_mod.vfprintf(@ptrCast(&copy[2]), "%d\n", &args));
         const wide_format = std.unicode.utf8ToUtf16LeStringLiteral("\u{20ac}%d");
         const wide_args = [_]u32{8};
-        try std.testing.expectEqual(@as(i32, 2), fmt_mod.fwprintf(@ptrCast(&copy[2]), wide_format, if (platform_mod.is_x86) @as(u32, 8) else @intFromPtr(&wide_args)));
+        try std.testing.expectEqual(@as(i32, 2), fmt_mod.fwprintf(@ptrCast(&copy[2]), wide_format, if (platform.is_x86) @as(u32, 8) else @intFromPtr(&wide_args)));
     }
     var text: [8]u8 = undefined;
     const n = try host_io.readPositional(file, &text, 0);
@@ -1233,9 +961,9 @@ test "printf to a stream writes output longer than its buffer" {
             const returned = [_]i32{
                 fmt_mod.vprintf("%*d", &args),
                 fmt_mod.vfprintf(stdout, "%*d", &args),
-                if (comptime platform_mod.is_x86) fmt_mod.printf("%*d", args[0], args[1]) else fmt_mod.printf("%*d", @intFromPtr(&args)),
-                if (comptime platform_mod.is_x86) fmt_mod.fprintf(stdout, "%*d", args[0], args[1]) else fmt_mod.fprintf(stdout, "%*d", @intFromPtr(&args)),
-                if (comptime platform_mod.is_x86) fmt_mod.fwprintf(stdout, wide_format, args[0], args[1]) else fmt_mod.fwprintf(stdout, wide_format, @intFromPtr(&args)),
+                if (comptime platform.is_x86) fmt_mod.printf("%*d", args[0], args[1]) else fmt_mod.printf("%*d", @intFromPtr(&args)),
+                if (comptime platform.is_x86) fmt_mod.fprintf(stdout, "%*d", args[0], args[1]) else fmt_mod.fprintf(stdout, "%*d", @intFromPtr(&args)),
+                if (comptime platform.is_x86) fmt_mod.fwprintf(stdout, wide_format, args[0], args[1]) else fmt_mod.fwprintf(stdout, wide_format, @intFromPtr(&args)),
             };
             for (returned) |length| try std.testing.expectEqual(@as(i32, @intCast(len)), length);
             try std.testing.expectEqual(0, fmt_mod.fputs(line, stdout));
@@ -1267,7 +995,7 @@ test "fgets keeps a carriage return no line feed follows" {
     const in_fd = RedirectedFd.init(0, file);
     defer in_fd.restore();
 
-    const stdin: ?*anyopaque = @ptrFromInt(iobAddr());
+    const stdin = standardStream(0);
     var line: [16]u8 = undefined;
     for ([_][]const u8{ "a\n", "b\rc\n", "\r" }) |want| {
         try std.testing.expectEqual(@intFromPtr(&line), fgets(@intFromPtr(&line), line.len, stdin));
@@ -1293,10 +1021,9 @@ test "_setmode accepts any open descriptor and no closed one" {
 
 test "fscanf and ungetc leave unread characters for the next read" {
     if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
-    const saved = .{ iob_guest_addr, stream_read_bufs[max_files] };
-    defer iob_guest_addr, stream_read_bufs[max_files] = saved;
-    var copy = msvcrt_iob;
-    iob_guest_addr = @intFromPtr(&copy);
+    const copy = &state.liveGlobals().iob;
+    const saved = .{ copy.*, stream_read_bufs[max_files] };
+    defer copy.*, stream_read_bufs[max_files] = saved;
     const buffer = &stream_read_bufs[max_files];
     buffer.clear();
 
@@ -1312,8 +1039,8 @@ test "fscanf and ungetc leave unread characters for the next read" {
     defer in_fd.restore();
 
     const stdin: *anyopaque = @ptrCast(&copy[0]);
-    const page = try platform_mod.mmap(null, 4096, false, -1, 0, false, false);
-    defer platform_mod.munmap(page);
+    const page = try platform.mmap(null, 4096, false, -1, 0, false, false);
+    defer platform.munmap(page);
     const base: u32 = @intCast(@intFromPtr(page.ptr));
     const args = [_]u32{ base, base + 4, base + 8 };
     const out: [*]const u32 = @ptrCast(@alignCast(page.ptr));
@@ -1333,4 +1060,61 @@ test "fscanf and ungetc leave unread characters for the next read" {
     try std.testing.expectEqual(0, feof(stdin));
     try std.testing.expectEqual('z', fgetc(stdin));
     try std.testing.expectEqual(-1, ungetc(-1, stdin));
+}
+
+test "fseek from the current position counts from what the guest has read" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "f", .data = "a\r\nbcdef" });
+    var host: [std.fs.max_path_bytes]u8 = undefined;
+    const len = try tmp.dir.realPath(std.testing.io, &host);
+    _ = try std.mem.printSentinel(host[len..], "/f", .{}, 0);
+    const name = @intFromPtr(&host);
+
+    const binary = fopen(name, @intFromPtr("rb")).?;
+    defer _ = fclose(binary);
+    for ("a\r\nb") |c| try std.testing.expectEqual(@as(i32, c), fgetc(binary));
+    try std.testing.expectEqual(0, fseek(binary, 1, 1));
+    try std.testing.expectEqual(5, ftell(binary));
+    try std.testing.expectEqual('d', fgetc(binary));
+    try std.testing.expectEqual(0, fseek(binary, -2, 1));
+    try std.testing.expectEqual('c', fgetc(binary));
+    while (fgetc(binary) != -1) {}
+    try std.testing.expect(feof(binary) != 0);
+    try std.testing.expectEqual(0, fseek(binary, 0, 0));
+    try std.testing.expectEqual(0, feof(binary));
+    var line: [8]u8 = undefined;
+    _ = fgets(@intFromPtr(&line), line.len, binary);
+    try std.testing.expectEqualStrings("a\r\n", std.mem.sliceTo(&line, 0));
+
+    const text = fopen(name, @intFromPtr("r")).?;
+    defer _ = fclose(text);
+    for ("a\nb") |c| try std.testing.expectEqual(@as(i32, c), fgetc(text));
+
+    // A failure names its cause.
+    try std.testing.expectEqual(null, fopen(@intFromPtr("no-such-file"), @intFromPtr("r")));
+    try std.testing.expectEqual(2, state.getErrno());
+    try std.testing.expectEqual(null, fopen(name, @intFromPtr("wx")));
+    try std.testing.expectEqual(17, state.getErrno());
+}
+
+test "freopen redirects a standard stream in place" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const console = try tmp.dir.createFile(std.testing.io, "console", .{});
+    defer console.close(std.testing.io);
+    const out_fd = RedirectedFd.init(1, console);
+    defer out_fd.restore();
+    var host: [std.fs.max_path_bytes]u8 = undefined;
+    const len = try tmp.dir.realPath(std.testing.io, &host);
+    _ = try std.mem.printSentinel(host[len..], "/log", .{}, 0);
+    const stdout = standardStream(1).?;
+    const saved = flagsOf(stdout).*;
+    defer flagsOf(stdout).* = saved;
+    try std.testing.expectEqual(stdout, freopen(@intFromPtr(&host), @intFromPtr("w"), stdout));
+    try std.testing.expectEqual('x', putchar('x'));
+    var text: [4]u8 = undefined;
+    try std.testing.expectEqualStrings("x", try tmp.dir.readFile(std.testing.io, "log", &text));
 }

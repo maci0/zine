@@ -66,9 +66,9 @@ const variables = [_][]const u8{
     "__argc",   "__argv",       "__wargv",   "_environ",  "_wenviron", "__initenv", "__winitenv",
     "_pgmptr",  "_wpgmptr",     "_acmdln",   "_wcmdln",   "_fmode",    "_commode",  "_osver",
     "_winver",  "_winmajor",    "_winminor", "_timezone", "_daylight", "_tzname",   "_pctype",
-    "_mbctype", "__mb_cur_max",
+    "_mbctype", "__mb_cur_max", "_iob",
 };
-const variables_without_accessor = [_][]const u8{ "_adjust_fdiv", "_nhandle" };
+const variables_without_accessor = [_][]const u8{ "_adjust_fdiv", "_nhandle", "__pioinfo" };
 
 /// Implementation status: Partially implemented
 pub fn registerVariables(environment: anytype, comptime dll: []const u8) !void {
@@ -1186,6 +1186,8 @@ test "_acmdln and _wcmdln carry the command line" {
         try std.testing.expectEqual(0x81, classes['A']);
         const zone: [*:0]const u8 = @ptrFromInt(x86_memory.guestToHost(readVariable(&environment, "_tzname")));
         try std.testing.expectEqualStrings("UTC", std.mem.span(zone));
+        const handles = readVariable(&environment, "__pioinfo");
+        try std.testing.expectEqual(1, @as(*align(1) const i32, @ptrFromInt(x86_memory.guestToHost(handles + 8))).*);
         try std.testing.expectEqual(0x0501, readVariable(&environment, "_winver"));
     }
 }
@@ -1214,4 +1216,17 @@ test "_initterm_e under the interpreter returns the first nonzero result" {
         try std.testing.expectEqual(2, cpu.ecx);
         try std.testing.expectEqual(1, cpu.eip); // back at the caller's HLT
     }
+}
+
+test "a full table refuses an exit handler" {
+    const globals = msvcrt.liveGlobals();
+    const saved = globals.exit_count;
+    defer globals.exit_count = saved;
+    globals.exit_count = 0;
+    try std.testing.expectEqual(0x1000, onexit(0x1000));
+    try std.testing.expectEqual(0, crt_atexit(0x2000));
+    try std.testing.expectEqualSlices(u32, &.{ 0x1000, 0x2000 }, &@as([2]u32, globals.exit_handlers[0..2].*));
+    globals.exit_count = globals.exit_handlers.len;
+    try std.testing.expectEqual(0, onexit(0x3000));
+    try std.testing.expectEqual(-1, crt_atexit(0x3000));
 }

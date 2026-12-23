@@ -326,7 +326,6 @@ pub const GuestImage = struct {
     ) !GuestImage {
         const pe_mod = @import("pe.zig");
         const x86_memory = @import("x86/memory.zig");
-        const io_mod = @import("win32/msvcrt/io.zig");
 
         const nt = main_module.parser.getNtHeaders();
         const preferred_base: u32 = nt.OptionalHeader.ImageBase;
@@ -354,23 +353,6 @@ pub const GuestImage = struct {
         loader.setThunkMemory(gmem, thunk_base_addr);
 
         try environment.relocateDataExports(gmem, combined_buf, preferred_base);
-        if (environment.resolveExport("MSVCRT.dll", "_iob")) |iob_exp| {
-            io_mod.initGuestIob(gmem, combined_buf, preferred_base, @intCast(iob_exp.addr));
-        }
-        if (environment.resolveExport("MSVCRT.dll", "__pioinfo")) |pioinfo_exp| {
-            if (environment.resolveExport("MSVCRT.dll", "_nhandle")) |_| {
-                const ioinfo_size: u32 = @intCast(io_mod.ioinfo_table0.len);
-                const ioinfo_guest_va = gmem.guestAlloc(ioinfo_size);
-                if (ioinfo_guest_va != 0) {
-                    const ioinfo_offset = ioinfo_guest_va - preferred_base;
-                    @memcpy(combined_buf[ioinfo_offset..][0..ioinfo_size], &io_mod.ioinfo_table0);
-                    const pioinfo_offset = @as(u32, @intCast(pioinfo_exp.addr)) - preferred_base;
-                    const pioinfo_ptr = @as(*align(1) u32, @ptrCast(combined_buf[pioinfo_offset..].ptr));
-                    pioinfo_ptr.* = ioinfo_guest_va;
-                    io_mod.pioinfo[0] = ioinfo_guest_va;
-                }
-            }
-        }
         @import("win32/msvcrt/process.zig").locateCommandLineExports(environment);
         x86_memory.guest_memory = gmem;
 

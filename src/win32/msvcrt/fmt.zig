@@ -678,16 +678,18 @@ fn fwprintfTo(stream: ?*anyopaque, format: [*:0]const u16, ap: usize) callconv(.
     return printStream(u16, stream, "fwprintf", format, ap);
 }
 
-/// A stream over a 4 KiB buffer. A FILE* that names no open stream (a child
-/// process's _iob, which lies outside the recorded range) prints to stdout:
-/// DUMPBIN and LIB lost their diagnostics otherwise.
-fn streamOutput(stream: ?*anyopaque, buf: *[4096]u8) Output(u8) {
-    return .{ .buf = buf, .cap = buf.len, .file = io.getFile(stream) orelse host_io.fileFromFd(1) };
+/// A stream over a 4 KiB buffer, or null and EBADF when it is not open.
+fn streamOutput(stream: ?*anyopaque, buf: *[4096]u8) ?Output(u8) {
+    const file = io.getFile(stream) orelse {
+        state.setErrno(9); // EBADF
+        return null;
+    };
+    return .{ .buf = buf, .cap = buf.len, .file = file };
 }
 
 fn printStream(comptime Char: type, stream: ?*anyopaque, comptime name: []const u8, format: [*:0]const Char, ap: usize) i32 {
     var buf: [4096]u8 = undefined;
-    var out = streamOutput(stream, &buf);
+    var out = streamOutput(stream, &buf) orelse return -1;
     formatInto(Char, &out, format, ap);
     return finishStream(&out, stream, name);
 }
@@ -763,7 +765,7 @@ pub fn fputs(str: [*:0]const u8, stream: ?*anyopaque) callconv(.c) i32 {
 
 fn putStream(stream: ?*anyopaque, comptime name: []const u8, parts: []const []const u8) i32 {
     var buf: [4096]u8 = undefined;
-    var out = streamOutput(stream, &buf);
+    var out = streamOutput(stream, &buf) orelse return -1;
     for (parts) |part| out.put(part);
     return @min(finishStream(&out, stream, name), 0);
 }

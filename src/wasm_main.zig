@@ -471,39 +471,6 @@ pub fn main(init: std.process.Init) !void {
         // Relocate ALL data exports into guest memory in one call
         try environment.relocateDataExports(&thunk_guest_mem, combined_buf, preferred_base);
 
-        // Post-relocation fixups for exports that need extra initialization:
-
-        // _iob: pre-allocate stdout/stderr buffers and set FILE* flags
-        const io_mod = @import("win32/msvcrt/io.zig");
-        if (environment.resolveExport("MSVCRT.dll", "_iob")) |iob_exp| {
-            io_mod.initGuestIob(&thunk_guest_mem, combined_buf, preferred_base, @intCast(iob_exp.addr));
-        }
-
-        // __pioinfo: fix up pointer from host→guest so CRT's _osfile validation works.
-        // __pioinfo[0] must point to the GUEST address of ioinfo_table0.
-        if (environment.resolveExport("MSVCRT.dll", "__pioinfo")) |pioinfo_exp| {
-            if (environment.resolveExport("MSVCRT.dll", "_nhandle")) |_| {
-                // ioinfo_table0 was also relocated as part of __pioinfo data.
-                // Allocate ioinfo_table0 separately in guest memory
-                // and patch __pioinfo[0] to point to it.
-                const ioinfo_size: u32 = @intCast(io_mod.ioinfo_table0.len);
-                const ioinfo_guest_va = thunk_guest_mem.guestAlloc(ioinfo_size);
-                if (ioinfo_guest_va != 0) {
-                    // Copy ioinfo_table0 data to guest memory
-                    const ioinfo_offset = ioinfo_guest_va - preferred_base;
-                    @memcpy(combined_buf[ioinfo_offset..][0..ioinfo_size], &io_mod.ioinfo_table0);
-
-                    // Patch __pioinfo[0] in guest memory to point to guest ioinfo_table0
-                    const pioinfo_offset = @as(u32, @intCast(pioinfo_exp.addr)) - preferred_base;
-                    const pioinfo_ptr = @as(*align(1) u32, @ptrCast(combined_buf[pioinfo_offset..].ptr));
-                    pioinfo_ptr.* = ioinfo_guest_va;
-
-                    // Also update the host copy so __p__iob-style accessors work
-                    io_mod.pioinfo[0] = ioinfo_guest_va;
-                }
-            }
-        }
-
         @import("win32/msvcrt/process.zig").locateCommandLineExports(&environment);
     }
 

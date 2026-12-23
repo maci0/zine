@@ -10,7 +10,7 @@ const io = @import("io.zig");
 const state = @import("state.zig");
 const host_io = @import("../host_io.zig");
 
-const FILE = io.MSVCRT_FILE;
+const FILE = state.File;
 
 /// MSVCRT errno for a failed low-level operation whose host cause the
 /// raw-syscall layer collapsed to a generic error. EIO is the honest value:
@@ -276,7 +276,7 @@ pub fn close(fd: i32) callconv(.c) i32 {
 /// Implementation status: Fully implemented
 pub fn fileno(file_ptr: ?*FILE) callconv(.c) i32 {
     if (file_ptr) |ms_file| {
-        return ms_file._file;
+        return ms_file.file;
     }
     return -1;
 }
@@ -464,7 +464,7 @@ pub fn open_osfhandle(osfhandle: isize, flags: i32) callconv(.c) i32 {
 /// UCRT replacement for _iob array access.
 /// Implementation status: Fully implemented
 pub fn acrt_iob_func(index: u32) callconv(.c) usize {
-    return if (index < 3) io.p_iob() + index * @sizeOf(FILE) else 0;
+    return if (index < 3) state.globalAddress("iob") + index * @sizeOf(FILE) else 0;
 }
 
 test "_unlink deletes the file and rename moves it" {
