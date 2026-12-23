@@ -56,6 +56,9 @@ shasum -a 256 --check --ignore-missing SHA256SUMS &&
 - 37 embedded Win32 stub modules (36 on native, plus `mspdb60` on WASM; 36 also build as standalone DLLs, all but `mpr`): kernel32, user32, gdi32, advapi32, shell32, ws2_32, comctl32, ole32, msvcrt, and more
 - x86-to-WASM JIT compiler (basic block level, interleaves with interpreter)
 - Web GUI with Win2K-style desktop, or native FLTK window
+- DirectDraw surfaces of 8, 16 and 32 bpp, untextured and unlit Direct3D 3/7 triangles in
+  software, and mixed DirectSound output to the web GUI; `docs/STATUS.md` lists what is
+  unsupported in DirectX and GDI rendering
 - Virtual filesystem rooted at `drive_c/` (guest `Z:\` and absolute POSIX paths still reach the host filesystem; see `docs/THREAT_MODEL.md`)
 
 ## Usage

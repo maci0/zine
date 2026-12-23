@@ -490,11 +490,14 @@ int fltk_menu_popup(int x, int y) {
     return id;
 }
 
-/* Index of the menu entry carrying `id` as its user data, or -1. */
+/* Index of the menu entry carrying `id` as its user data, or -1. Ids above
+ * 0x10000 are the bar's submenus by number, which carry none. */
 static int find_menu_item(int id) {
+    int submenus = 0x10000;
     for (int i = 0; g_menubar && i < g_menubar->size(); i++) {
         const Fl_Menu_Item* item = &g_menubar->menu()[i];
-        if (item->label() && !item->submenu() && item->argument() == id) return i;
+        if (!item->label()) continue;
+        if ((item->submenu() ? ++submenus : item->argument()) == id) return i;
     }
     return -1;
 }
@@ -504,11 +507,12 @@ void fltk_enable_menu_item(int id, int enabled) {
     if (i < 0) return;
     const int mode = g_menubar->mode(i);
     g_menubar->mode(i, enabled ? mode & ~FL_MENU_INACTIVE : mode | FL_MENU_INACTIVE);
+    g_menubar->redraw();
 }
 
 void fltk_check_menu_item(int id, int checked) {
     const int i = find_menu_item(id);
-    if (i < 0) return;
+    if (i < 0 || g_menubar->menu()[i].submenu()) return;
     const int mode = g_menubar->mode(i) | FL_MENU_TOGGLE;
     g_menubar->mode(i, checked ? mode | FL_MENU_VALUE : mode & ~FL_MENU_VALUE);
 }

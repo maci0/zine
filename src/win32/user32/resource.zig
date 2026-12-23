@@ -346,7 +346,7 @@ pub fn stub_LoadImageW(hInstance: usize, name: usize, img_type: u32, cx: i32, cy
 pub fn stub_LoadMenuA(hInstance: usize, lpMenuName: usize) callconv(w32cc.WINAPI) usize {
     _ = hInstance;
     if (trace.enable_tracing) trace.print("USER32: LoadMenuA({x})\n", .{lpMenuName});
-    return 0x00000999; // Dummy menu handle
+    return @import("menu.zig").bar_handle; // whatever the resource
 }
 
 fn loadBitmapFromPE(hInst: usize, lpBitmapName: usize) usize {

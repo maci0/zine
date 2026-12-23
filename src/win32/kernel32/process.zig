@@ -1575,7 +1575,7 @@ const ThreadInfo = struct {
     /// on it. Allocating a fresh one per CreateThread cycle and never freeing
     /// it leaked one page-allocator block per finished thread; slots are
     /// bounded (MAX_GUEST_THREADS) so reuse bounds total TEB memory too.
-    teb_mem: ?[]u8 = null,
+    teb_mem: ?[]align(4096) u8 = null,
     /// x86: host ESP that ExitThread returns to (see `callGuestThread`).
     host_esp: usize = 0,
     start_address: usize = 0,
@@ -1831,41 +1831,19 @@ fn threadWrapper(thread_info: *ThreadInfo) void {
     if (handoff.release_tls_entry) |release_tls| release_tls();
     if (handoff.release_last_error) |release_err| release_err();
     if (handoff.release_errno) |release_errno| release_errno();
-    // Clear running only after FS is back on host TLS: claimThreadInfo
-    // recycles any slot whose thread is !running, and the recycled TEB
-    // must not be repopulated while this thread can still reach it.
+    // Last: claimThreadInfo recycles the slot, and its TEB, once the thread is
+    // not running.
     const exit_code = thread_info.exitCode();
     thread_info.setRunning(false);
     endLiveThread(exit_code);
 }
 
-/// Runs a guest thread natively with FS on a TEB of its own, so each thread
-/// has its own SEH chain and TLS, and puts FS back on the host's afterwards:
-/// the spawned thread still runs its own exit path (std.Thread/pthread
-/// teardown reads per-thread libc state via %fs), and the slot-owned TEB is
-/// reused by the next CreateThread.
+/// Runs a guest thread natively with a TEB of its own, so each thread has its
+/// own SEH chain and TLS.
 fn runGuestThreadOnTeb(thread_info: *ThreadInfo, start_address: usize, parameter: usize) u32 {
-    const linux = std.os.linux;
-    var host_fs_base: usize = 0;
-    var host_fs_sel: u16 = 0;
-    if (comptime platform.is_x86_64) {
-        _ = linux.syscall2(linux.SYS.arch_prctl, linux.ARCH.GET_FS, @intFromPtr(&host_fs_base));
-    } else {
-        asm volatile ("mov %%fs, %[out]"
-            : [out] "=r" (host_fs_sel),
-        );
-    }
-    defer if (comptime platform.is_x86_64) {
-        _ = linux.syscall2(linux.SYS.arch_prctl, linux.ARCH.SET_FS, host_fs_base);
-    } else {
-        asm volatile ("mov %[sel], %%fs"
-            :
-            : [sel] "r" (host_fs_sel),
-        );
+    if (thread_info.teb_mem) |mem| @import("../teb.zig").startThread(mem, guestThreadId(thread_info.handle), @frameAddress()) catch |err| {
+        log.err("CreateThread: setupFS(thread TEB at 0x{X}) failed: {}", .{ @intFromPtr(mem.ptr), err });
     };
-
-    if (thread_info.teb_mem != null) setupThreadTeb(thread_info, @frameAddress());
-
     if (comptime platform.is_x86_64) {
         // 32-bit code: signal-based compat mode (CS=0x23).
         const compat_thunks = @import("../../x86/compat_thunks.zig");
@@ -1873,28 +1851,6 @@ fn runGuestThreadOnTeb(thread_info: *ThreadInfo, start_address: usize, parameter
         return compat_thunks.callCompat32(@intCast(start_address), @intCast(parameter), 0, 0);
     }
     return callGuestThread(&thread_info.host_esp, start_address, parameter);
-}
-
-/// Points FS at this thread's TEB: a copy of the main thread's in the block
-/// the registry slot owns (see `CreateThread`).
-fn setupThreadTeb(thread_info: *ThreadInfo, stack_top: usize) void {
-    const teb_mod = @import("../../teb_layout.zig");
-    const teb: *teb_mod.TEB = @ptrCast(@alignCast(thread_info.teb_mem.?.ptr));
-    teb.* = @as(*const teb_mod.TEB, @ptrFromInt(teb_mod.tebBaseAddr())).*;
-    teb.NtTib.ExceptionList = 0xFFFFFFFF; // Empty SEH chain
-    teb.NtTib.Self = @truncate(@intFromPtr(teb));
-    teb.ClientId.UniqueThread = guestThreadId(thread_info.handle);
-    if (comptime platform.is_x86_64) {
-        // Compat call stacks can lie at the very end of the MAP_32BIT range.
-        teb.NtTib.StackBase = 0x8000_0000;
-    } else {
-        teb.NtTib.StackBase = stack_top;
-        teb.NtTib.StackLimit = stack_top - std.Thread.SpawnConfig.default_stack_size / 2;
-    }
-    @import("../teb.zig").setupFS(teb) catch |err| {
-        log.err("CreateThread: setupFS(thread TEB at 0x{X}) failed: {}", .{ @intFromPtr(teb), err });
-    };
-    kernel32_error.startThreadExceptions(@intFromPtr(teb));
 }
 
 /// Calls a guest thread procedure on native x86, storing the host ESP in

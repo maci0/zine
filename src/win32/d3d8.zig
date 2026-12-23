@@ -923,6 +923,8 @@ pub fn register(environment: *env.Environment) !void {
     const n1 = noop(1, null);
     const n2 = noop(2, null);
     const n3 = noop(3, null);
+    // There are no state blocks, so the guest gets no token.
+    const failing = @import("com.zig").failing;
     const n4 = noop(4, null);
     const n5 = noop(5, null);
     const n6 = noop(6, null);
@@ -981,12 +983,12 @@ pub fn register(environment: *env.Environment) !void {
         .GetClipPlane = n3, // 49: this, Index, pPlane
         .SetRenderState = method(device_SetRenderState),
         .GetRenderState = method(device_GetRenderState), // 51: this, State, pValue
-        .BeginStateBlock = n1, // 52: this
-        .EndStateBlock = n2, // 53: this, pToken
-        .ApplyStateBlock = n2, // 54: this, Token
-        .CaptureStateBlock = n2, // 55: this, Token
-        .DeleteStateBlock = n2, // 56: this, Token
-        .CreateStateBlock = n3, // 57: this, Type, pToken
+        .BeginStateBlock = failing(1, w32.D3DERR_INVALIDCALL), // 52: this
+        .EndStateBlock = failing(2, w32.D3DERR_INVALIDCALL), // 53: this, pToken
+        .ApplyStateBlock = failing(2, w32.D3DERR_INVALIDCALL), // 54: this, Token
+        .CaptureStateBlock = failing(2, w32.D3DERR_INVALIDCALL), // 55: this, Token
+        .DeleteStateBlock = failing(2, w32.D3DERR_INVALIDCALL), // 56: this, Token
+        .CreateStateBlock = failing(3, w32.D3DERR_INVALIDCALL), // 57: this, Type, pToken
         .SetClipStatus = n2, // 58: this, pClipStatus
         .GetClipStatus = n2, // 59: this, pClipStatus
         .GetTexture = n3, // 60: this, Stage, ppTexture
@@ -1339,6 +1341,8 @@ test "D3D8 vtables match the SDK's slot count and argument counts" {
     const expectArity = @import("com.zig").expectArity;
     try expectArity("3112142436766427", &d3d8_vtbl);
     try expectArity("3111122222442325423289766765632322117333222233333333122223223344243322465965222444444333222444442", &device_vtbl);
+    // A state block that is not kept has no token to hand out.
+    try std.testing.expectEqual(@import("com.zig").failing(3, w32.D3DERR_INVALIDCALL), device_vtbl.CreateStateBlock);
 }
 
 test "D3DERR and DDERR constants have the SDK's values" {

@@ -169,8 +169,6 @@ fn waitPeriod(idx: usize, generation: u32, ns: u64) void {
     }
 }
 
-/// Runs the guest callback, which reads its TEB through FS: point FS at the
-/// TEB for the call and restore it after.
 fn fireTimer(timer: MmTimer) void {
     const sync = @import("../kernel32/sync.zig");
     switch (timer.action) {
@@ -184,44 +182,26 @@ fn fireTimer(timer: MmTimer) void {
             return;
         },
     }
-    const args = .{ timer.id, 0, timer.user_data, 0, 0 };
-    const teb = @import("../../teb_layout.zig");
-    if (comptime builtin.target.cpu.arch == .x86_64) {
-        if (teb.tebAddress() == 0) return;
-        const arch_set_fs = 0x1002;
-        const arch_get_fs = 0x1003;
-        var saved_fs: usize = 0;
-        _ = std.os.linux.syscall2(.arch_prctl, arch_get_fs, @intFromPtr(&saved_fs));
-        _ = std.os.linux.syscall2(.arch_prctl, arch_set_fs, teb.tebAddress());
-        _ = callGuest(timer.callback, args);
-        if (trace.enable_tracing) trace.print("WINMM: TimeProc cb (timer {d})\n", .{timer.id});
-        _ = std.os.linux.syscall2(.arch_prctl, arch_set_fs, saved_fs);
-    } else if (comptime builtin.target.cpu.arch == .x86) {
-        if (teb.tebFsSelector() == 0) return;
-        var saved_fs: u16 = undefined;
-        asm volatile ("mov %%fs, %[out]"
-            : [out] "=r" (saved_fs),
-        );
-        asm volatile ("mov %[sel], %%fs"
-            :
-            : [sel] "r" (teb.tebFsSelector()),
-        );
-        if (trace.enable_tracing) trace.print("WINMM: TimeProc (timer {d}) callback=0x{x}\n", .{ timer.id, timer.callback });
-        _ = callGuest(timer.callback, args);
-        if (trace.enable_tracing) trace.print("WINMM: TimeProc returned (timer {d})\n", .{timer.id});
-        asm volatile ("mov %[sel], %%fs"
-            :
-            : [sel] "r" (saved_fs),
-        );
-    } else {
-        // Other architectures: call without FS setup.
-        if (trace.enable_tracing) trace.print("WINMM: firing TimeProc callback 0x{x} (timer {d})\n", .{ timer.callback, timer.id });
-        _ = callGuest(timer.callback, args);
-        if (trace.enable_tracing) trace.print("WINMM: TimeProc callback returned (timer {d})\n", .{timer.id});
-    }
+    if (trace.enable_tracing) trace.print("WINMM: TimeProc (timer {d}) callback=0x{x}\n", .{ timer.id, timer.callback });
+    _ = callGuest(timer.callback, .{ timer.id, 0, timer.user_data, 0, 0 });
+    if (trace.enable_tracing) trace.print("WINMM: TimeProc returned (timer {d})\n", .{timer.id});
 }
 
 fn mmTimerThread(idx: usize, generation: u32) void {
+    const teb = @import("../teb.zig");
+    // The callback reads a TEB through FS. A killed timer's thread can still
+    // be inside one when its slot is reissued, so the thread owns it.
+    var teb_mem: ?[]align(4096) u8 = null;
+    if ((comptime !platform.uses_guest_memory) and @import("../../teb_layout.zig").tebBaseAddr() != 0) {
+        if (teb.allocNativeTeb()) |mem| {
+            teb_mem = mem;
+            teb.startThread(mem, generation, @frameAddress()) catch return;
+        } else |err| return @import("../../log.zig").err("WINMM: no TEB for a timer thread: {t}", .{err});
+    }
+    defer if (teb_mem) |mem| {
+        platform.releaseFs();
+        platform.munmap(mem);
+    };
     while (liveTimer(idx, generation)) |armed| {
         waitPeriod(idx, generation, @as(u64, armed.delay_ms) * std.time.ns_per_ms);
         // Re-read after the wait: the timer may have been killed, or the slot

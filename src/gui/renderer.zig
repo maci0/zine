@@ -462,6 +462,26 @@ fn cacheControlUpdate(json: []const u8) void {
     if (!g_allocator_ready) return;
     cache_mutex.lock();
     defer cache_mutex.unlock();
+    cacheControlUpdateLocked(json);
+}
+
+/// Caches the state a record sets, in place of the entry it supersedes: the one
+/// that also starts with `key`. Guests set menu states on every idle pass, which
+/// would otherwise push the controls out of the list.
+fn cacheControlState(key: []const u8, json: []const u8) void {
+    if (!g_allocator_ready) return;
+    cache_mutex.lock();
+    defer cache_mutex.unlock();
+    for (cached_control_text_updates.items, 0..) |old, i| {
+        if (!std.mem.startsWith(u8, old, key)) continue;
+        if (std.mem.eql(u8, old, json) and i + 1 == cached_control_text_updates.items.len) return;
+        g_allocator.free(cached_control_text_updates.orderedRemove(i));
+        break;
+    }
+    cacheControlUpdateLocked(json);
+}
+
+fn cacheControlUpdateLocked(json: []const u8) void {
     // Check consecutive duplicate before allocating so repeated identical
     // control updates do zero heap work.
     if (cached_control_text_updates.items.len > 0) {
@@ -663,6 +683,17 @@ fn updateControl(comptime fmt: []const u8, args: anytype) void {
     if (active_backend == .web_ui) web_ui.pushMessage(json);
 }
 
+/// `updateControl` for a state only the last record of matters: `fmt` starts with
+/// the key, up to and including its last comma.
+fn updateControlState(comptime key_fmt: []const u8, key: anytype, comptime fmt: []const u8, args: anytype) void {
+    var buf: [1024]u8 = undefined;
+    const prefix = std.mem.print(&buf, key_fmt, key) catch return;
+    const rest = std.mem.print(buf[prefix.len..], fmt, args) catch return;
+    const json = buf[0 .. prefix.len + rest.len];
+    cacheControlState(prefix, json);
+    if (active_backend == .web_ui) web_ui.pushMessage(json);
+}
+
 // --- Output: Window Chrome ---
 
 /// Sets the title of the application window.
@@ -845,44 +876,29 @@ pub fn editScrollCaret() void {
 
 /// Enables or disables a menu item by ID.
 pub fn enableMenuItem(id: u32, enabled: bool) void {
-    switch (active_backend) {
-        .web_ui => pushRecord(128, "{{\"type\":\"enable_menu_item\",\"id\":{d},\"enabled\":{}}}", .{ id, enabled }),
-        .fltk => fltk_ui.enableMenuItem(id, enabled),
-        .none, .browser_wasm => {},
-    }
+    updateControlState("{{\"type\":\"enable_menu_item\",\"id\":{d},", .{id}, "\"enabled\":{}}}", .{enabled});
+    if (active_backend == .fltk) fltk_ui.enableMenuItem(id, enabled);
 }
 
 /// Sets the check state of a menu item by ID.
 pub fn checkMenuItem(id: u32, checked: bool) void {
-    switch (active_backend) {
-        .web_ui => pushRecord(128, "{{\"type\":\"check_menu_item\",\"id\":{d},\"checked\":{}}}", .{ id, checked }),
-        .fltk => fltk_ui.checkMenuItem(id, checked),
-        .none, .browser_wasm => {},
-    }
+    updateControlState("{{\"type\":\"check_menu_item\",\"id\":{d},", .{id}, "\"checked\":{}}}", .{checked});
+    if (active_backend == .fltk) fltk_ui.checkMenuItem(id, checked);
 }
 
 // --- Status Bar ---
 
-/// Sets the number of parts in the status bar.
+/// Sets the number of parts in the status bar, all empty.
 pub fn setStatusBarParts(count: usize) void {
-    switch (active_backend) {
-        .web_ui => pushRecord(64, "{{\"type\":\"set_statusbar_parts\",\"count\":{d}}}", .{count}),
-        .fltk => fltk_ui.setStatusBarParts(count),
-        .none, .browser_wasm => {},
-    }
+    updateControlState("{{\"type\":\"set_statusbar_parts\",", .{}, "\"count\":{d}}}", .{count});
+    if (active_backend == .fltk) fltk_ui.setStatusBarParts(count);
 }
 
 /// Sets the text for a specific part of the status bar.
 pub fn setStatusBarText(part: usize, text: []const u8) void {
-    switch (active_backend) {
-        .web_ui => {
-            var escaped: [512]u8 = undefined;
-            const esc_text = escapeInto(text, &escaped);
-            pushRecord(1024, "{{\"type\":\"set_statusbar_text\",\"part\":{d},\"text\":\"{s}\"}}", .{ part, esc_text });
-        },
-        .fltk => fltk_ui.setStatusBarText(part, text),
-        .none, .browser_wasm => {},
-    }
+    var escaped: [512]u8 = undefined;
+    updateControlState("{{\"type\":\"set_statusbar_text\",\"part\":{d},", .{part}, "\"text\":\"{s}\"}}", .{escapeInto(text, &escaped)});
+    if (active_backend == .fltk) fltk_ui.setStatusBarText(part, text);
 }
 
 // --- Clipboard ---
@@ -1830,6 +1846,36 @@ test "caching the same control update twice keeps one replay entry" {
     const grown = cached_control_text_updates.items.len;
     cache_mutex.unlock();
     try std.testing.expectEqual(@as(usize, 3), grown);
+}
+
+test "a client that connects later gets the last menu and status bar state" {
+    const saved_allocator = swapAllocatorForTest(std.testing.allocator);
+    const saved_updates = cached_control_text_updates;
+    defer {
+        for (cached_control_text_updates.items) |old| std.testing.allocator.free(old);
+        cached_control_text_updates.deinit(std.testing.allocator);
+        cached_control_text_updates = saved_updates;
+        restoreAllocatorForTest(saved_allocator);
+    }
+    cached_control_text_updates = .empty;
+    checkMenuItem(4, true);
+    checkMenuItem(40, true);
+    setStatusBarText(1, "old");
+    // A guest sets these on every idle pass: one entry each, however often.
+    for (0..300) |i| enableMenuItem(4, i % 2 == 0);
+    checkMenuItem(4, false);
+    setStatusBarParts(2);
+    setStatusBarText(1, "new");
+    const want = [_][]const u8{
+        "{\"type\":\"check_menu_item\",\"id\":40,\"checked\":true}",
+        "{\"type\":\"enable_menu_item\",\"id\":4,\"enabled\":false}",
+        "{\"type\":\"check_menu_item\",\"id\":4,\"checked\":false}",
+        "{\"type\":\"set_statusbar_parts\",\"count\":2}",
+        "{\"type\":\"set_statusbar_text\",\"part\":1,\"text\":\"new\"}",
+    };
+    const got = cached_control_text_updates.items;
+    try std.testing.expectEqual(want.len, got.len);
+    for (want, got) |w, g| try std.testing.expectEqualStrings(w, g);
 }
 
 test "closeColorDialog drops the color replay cache" {

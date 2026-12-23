@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const wasm = @import("wasm.zig");
+const GuestMemory = @import("../x86/memory.zig").GuestMemory;
 
 /// A simple byte buffer that supports LEB128 encoding.
 pub const Buffer = struct {
@@ -13,6 +14,13 @@ pub const Buffer = struct {
     allocator: std.mem.Allocator,
     /// The raw bytes in the buffer.
     bytes: std.ArrayList(u8),
+    /// Open `block`, `loop` and `if` constructs, when it holds a function body.
+    depth: u32 = 0,
+    /// Guest address of the x86 instruction being translated.
+    eip: u32 = 0,
+    /// Memory whose bounds and write protection the emitted accesses check;
+    /// unchecked when null. Must outlive the compiled code's use.
+    memory: ?*const GuestMemory = null,
 
     /// Initializes a new, empty Buffer.
     pub fn init(allocator: std.mem.Allocator) Buffer {
@@ -78,6 +86,17 @@ pub const Buffer = struct {
     /// Appends a WASM opcode byte to the buffer.
     pub fn appendOpcode(self: *Buffer, op: wasm.Opcode) !void {
         try self.append(@backingInt(op));
+        switch (op) {
+            .block, .loop, .if_ => self.depth += 1,
+            .end => self.depth -|= 1, // the last one closes the function
+            else => {},
+        }
+    }
+
+    /// Opens a `block`, `loop` or `if` that yields no value.
+    pub fn open(self: *Buffer, op: wasm.Opcode) !void {
+        try self.appendOpcode(op);
+        try self.append(@backingInt(wasm.BlockType.void));
     }
 
     /// Appends `local.get index`.
