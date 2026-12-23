@@ -128,6 +128,9 @@ pub var msvcrt_acmdln: usize = 0;
 /// Guest virtual address of _acmdln on WASM.
 pub var msvcrt_acmdln_guest: usize = 0; // Guest VA on WASM
 pub var wcmdln_default: [2]u8 = .{ 0, 0 };
+/// MSVCRT __initenv: the environment main received, which the guest's startup
+/// code stores here.
+pub var msvcrt_initenv: usize = 0;
 /// MSVCRT _wcmdln (Unicode command line) global pointer.
 pub var msvcrt_wcmdln: usize = 0;
 
