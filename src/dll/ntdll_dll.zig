@@ -11,7 +11,7 @@ comptime {
     @export(&nt.stub_RtlElapsedTimeToTimeFields, .{ .name = "RtlElapsedTimeToTimeFields" });
     @export(&nt.stub_NtClose, .{ .name = "NtClose" });
     @export(&nt.stub_RtlFreeSid, .{ .name = "RtlFreeSid" });
-    @export(&nt.stub_RtlUnwind, .{ .name = "RtlUnwind" });
+    @export(&nt.RtlUnwind, .{ .name = "RtlUnwind" });
     @export(&nt.NtQuerySystemInformation, .{ .name = "NtQuerySystemInformation" });
     @export(&nt.VerSetConditionMask, .{ .name = "VerSetConditionMask" });
     @export(&nt.RtlInitUnicodeString, .{ .name = "RtlInitUnicodeString" });

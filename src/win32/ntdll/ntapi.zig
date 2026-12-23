@@ -229,14 +229,7 @@ pub fn stub_RtlFreeSid(sid: usize) callconv(w32cc.WINAPI) usize {
     return security.FreeSid(sid);
 }
 
-/// Implementation status: No-op fallback
-pub fn stub_RtlUnwind(targetFrame: usize, targetIp: usize, exceptionRecord: usize, returnValue: usize) callconv(w32cc.WINAPI) void {
-    _ = targetFrame;
-    _ = targetIp;
-    _ = exceptionRecord;
-    _ = returnValue;
-    if (trace.enable_tracing) trace.print("NTDLL: RtlUnwind (no-op)\n", .{});
-}
+pub const RtlUnwind = @import("../kernel32/error.zig").RtlUnwind;
 
 /// Implementation status: Partially implemented
 pub fn NtQuerySystemInformation(systemInformationClass: u32, systemInformation: usize, systemInformationLength: u32, returnLength: usize) callconv(w32cc.WINAPI) u32 {
