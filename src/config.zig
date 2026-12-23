@@ -63,11 +63,8 @@ pub const WebServer = struct {
             .ip6 => |ip6| blk: {
                 // ::1, plus the IPv4-mapped ::ffff:127.0.0.0/8 form.
                 const b = ip6.bytes;
-                const is_v6_loop = std.mem.eql(u8, &b, &[_]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 });
-                const is_mapped_loop = b[10] == 0xff and b[11] == 0xff and b[12] == 127 and
-                    b[0] == 0 and b[1] == 0 and b[2] == 0 and b[3] == 0 and b[4] == 0 and
-                    b[5] == 0 and b[6] == 0 and b[7] == 0 and b[8] == 0 and b[9] == 0;
-                break :blk is_v6_loop or is_mapped_loop;
+                break :blk std.mem.eql(u8, &b, &[_]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }) or
+                    std.mem.startsWith(u8, &b, &[_]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127 });
             },
         };
     }
@@ -97,22 +94,8 @@ pub const WebServer = struct {
     /// WebSocket hijacking / DNS rebinding). Clients that omit `Origin`
     /// (curl, the test suite) are allowed by the caller.
     pub fn originAllowed(self: *const WebServer, origin: []const u8) bool {
-        var host_buf: [max_url_len]u8 = undefined;
-        const url_host = self.urlHost(&host_buf);
-        var buf: [max_origin_len]u8 = undefined;
-        if (originEql(origin, "http", url_host, self.port, &buf)) return true;
-        // The same loopback server is reachable under every loopback spelling
-        // a browser may use for it, so accept those too.
-        if (!self.isLoopback()) return false;
-        for ([_][]const u8{ "127.0.0.1", "localhost", "::1" }) |alias| {
-            var alias_buf: [max_url_len]u8 = undefined;
-            const alias_host = if (std.mem.findScalar(u8, alias, ':') == null)
-                alias
-            else
-                std.mem.print(&alias_buf, "[{s}]", .{alias}) catch alias;
-            if (originEql(origin, "http", alias_host, self.port, &buf)) return true;
-        }
-        return false;
+        const authority = std.mem.cutPrefix(u8, origin, "http://") orelse return false;
+        return self.isServedAs(authority, eqlExact);
     }
 
     /// True when a `Host` header names this server: the bound host and port,
@@ -127,29 +110,27 @@ pub const WebServer = struct {
     /// `hostAllowed` in `web_ui.zig`): HTTP/1.1 makes it mandatory and
     /// every WebSocket client sends one.
     pub fn hostAllowed(self: *const WebServer, host_header: []const u8) bool {
+        return self.isServedAs(host_header, std.ascii.eqlIgnoreCase);
+    }
+
+    /// Whether `authority` is this server's URL `host:port` (bracketed for
+    /// IPv6, the port exactly as decimal digits). A loopback server is
+    /// reachable under every loopback spelling a browser may use for it, so
+    /// those are accepted too.
+    fn isServedAs(self: *const WebServer, authority: []const u8, comptime eql: fn ([]const u8, []const u8) bool) bool {
         var host_buf: [max_url_len]u8 = undefined;
-        const url_host = self.urlHost(&host_buf);
-        if (hostHeaderEql(host_header, url_host, self.port)) return true;
-        if (!self.isLoopback()) return false;
-        for ([_][]const u8{ "127.0.0.1", "localhost", "[::1]" }) |alias_host| {
-            if (hostHeaderEql(host_header, alias_host, self.port)) return true;
+        const names = [_][]const u8{ self.urlHost(&host_buf), "127.0.0.1", "localhost", "[::1]" };
+        for (names[0..if (self.isLoopback()) names.len else 1]) |name| {
+            var buf: [max_origin_len]u8 = undefined;
+            const expected = std.mem.print(&buf, "{s}:{d}", .{ name, self.port }) catch unreachable;
+            if (eql(authority, expected)) return true;
         }
         return false;
     }
 };
 
-/// `host_header` is `name:port` (bracketed for IPv6); `expected_host` is the
-/// URL spelling. The name compares case-insensitively, the port exactly as
-/// decimal digits.
-fn hostHeaderEql(host_header: []const u8, expected_host: []const u8, port: u16) bool {
-    var buf: [max_origin_len]u8 = undefined;
-    const expected = std.mem.print(&buf, "{s}:{d}", .{ expected_host, port }) catch return false;
-    return std.ascii.eqlIgnoreCase(host_header, expected);
-}
-
-fn originEql(origin: []const u8, scheme: []const u8, host: []const u8, port: u16, buf: []u8) bool {
-    const expected = std.mem.print(buf, "{s}://{s}:{d}", .{ scheme, host, port }) catch return false;
-    return std.mem.eql(u8, origin, expected);
+fn eqlExact(a: []const u8, b: []const u8) bool {
+    return std.mem.eql(u8, a, b);
 }
 
 /// Guest clock. `start_ns` is the nanosecond count the first guest clock read
@@ -284,17 +265,11 @@ pub fn findUnknownVars(env: *const std.process.Environ.Map, allocator: std.mem.A
     while (it.next()) |entry| {
         const key = entry.key_ptr.*;
         if (!std.mem.startsWith(u8, key, "ZINE_")) continue;
-        if (isKnownVar(key)) continue;
-        try unknown.append(allocator, key);
+        for (known_env_vars) |known| {
+            if (std.mem.eql(u8, key, known)) break;
+        } else try unknown.append(allocator, key);
     }
     return unknown.toOwnedSlice(allocator);
-}
-
-fn isKnownVar(name: []const u8) bool {
-    for (known_env_vars) |known| {
-        if (std.mem.eql(u8, name, known)) return true;
-    }
-    return false;
 }
 
 /// The settings only a build with a web server reads. Set in the environment

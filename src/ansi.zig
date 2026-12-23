@@ -64,25 +64,29 @@ pub fn toUtf8(ansi: []const u8, out: []u8) []const u8 {
 pub fn fromUtf8Len(utf8: []const u8) usize {
     var n: usize = 0;
     var i: usize = 0;
-    while (i < utf8.len) {
-        const seq_len = std.unicode.utf8ByteSequenceLength(utf8[i]) catch {
-            n += 1;
-            i += 1;
-            continue;
-        };
-        if (i + seq_len > utf8.len) {
-            n += 1;
-            break;
-        }
-        if (std.unicode.utf8Decode(utf8[i .. i + seq_len])) |_| {
-            n += 1;
-            i += seq_len;
-        } else |_| {
-            n += 1;
-            i += 1;
-        }
-    }
+    while (i < utf8.len) : (n += 1) _ = nextCodepoint(utf8, &i);
     return n;
+}
+
+/// The code point at `i`, advancing past it. An invalid byte and a truncated
+/// tail each read as one U+FFFD, which no code page byte represents, so they
+/// encode as default_char: passing UTF-8 bytes through unchanged would
+/// manufacture mojibake ("é" arriving as C3 A9 read back as "Ã©").
+fn nextCodepoint(utf8: []const u8, i: *usize) u21 {
+    const rest = utf8[i.*..];
+    const seq_len = std.unicode.utf8ByteSequenceLength(rest[0]) catch 0;
+    if (seq_len > rest.len) {
+        i.* = utf8.len;
+        return std.unicode.replacement_character;
+    }
+    if (seq_len > 0) {
+        if (std.unicode.utf8Decode(rest[0..seq_len])) |cp| {
+            i.* += seq_len;
+            return cp;
+        } else |_| {}
+    }
+    i.* += 1;
+    return std.unicode.replacement_character;
 }
 
 /// Encode a UTF-8 string into `out` as CP1252, substituting default_char for
@@ -92,31 +96,8 @@ pub fn fromUtf8Len(utf8: []const u8) usize {
 pub fn fromUtf8(utf8: []const u8, out: []u8) []const u8 {
     var n: usize = 0;
     var i: usize = 0;
-    while (i < utf8.len) {
-        if (n >= out.len) break;
-        const seq_len = std.unicode.utf8ByteSequenceLength(utf8[i]) catch {
-            // Invalid byte: one default character, never the raw byte.
-            // Passing UTF-8 bytes through unchanged would manufacture
-            // mojibake ("é" arriving as C3 A9 read back as "Ã©").
-            out[n] = default_char;
-            n += 1;
-            i += 1;
-            continue;
-        };
-        if (i + seq_len > utf8.len) {
-            out[n] = default_char;
-            n += 1;
-            break;
-        }
-        const cp = std.unicode.utf8Decode(utf8[i .. i + seq_len]) catch {
-            out[n] = default_char;
-            n += 1;
-            i += 1;
-            continue;
-        };
-        out[n] = codepointToByte(cp) orelse default_char;
-        n += 1;
-        i += seq_len;
+    while (i < utf8.len and n < out.len) : (n += 1) {
+        out[n] = codepointToByte(nextCodepoint(utf8, &i)) orelse default_char;
     }
     return out[0..n];
 }
