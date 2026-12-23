@@ -1437,7 +1437,13 @@ fn acceptsGzip(req: *const std.http.Server.Request) bool {
 /// The disk branch reads out of `src/gui/`, which also holds the server's own
 /// source, so the request path has to be a lookup in that list.
 fn isDeclaredAsset(asset_path: []const u8) bool {
-    return embeddedByPath(asset_path) != null;
+    const list = @import("web_asset_paths.zig");
+    if (asset_path.len == 0 or asset_path[0] != '/') return false;
+    const name = asset_path[1..];
+    for (list.assets) |asset| {
+        if (std.mem.eql(u8, name, asset.path)) return true;
+    }
+    return false;
 }
 
 /// Verdict of the static-path gate on one request target (query already
