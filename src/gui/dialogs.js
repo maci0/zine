@@ -14,8 +14,14 @@ function dialogField(id, value, width, attrs) {
     return input({type: 'text', class: 'win2k-edit', id, value, style: 'width:' + width + '; min-height:24px;', ...attrs});
 }
 /** The inline alert a dialog names its bad field in. */
-function errorBox(id, text = '') {
-    return div({class: 'dlg-error', id, role: 'alert', style: 'display:none;'}, text);
+function errorBox(id) {
+    return div({class: 'dlg-error', id, role: 'alert', style: 'display:none;'});
+}
+/** Show `text` in an error box, or hide the box when there is none. It is
+ * emptied too: a field's description is read out even from a hidden element. */
+function setError(box, text) {
+    box.textContent = text;
+    box.style.display = text ? 'block' : 'none';
 }
 function okCancel(okText, onOk) {
     return [
@@ -53,8 +59,7 @@ function readNumber({ el, name, value, lo, hi }, errorEl) {
         return n;
     }
     const range = hi === Infinity ? ` ${lo} or more` : isNaN(n) ? '' : ` from ${lo} to ${hi}`;
-    errorEl.textContent = `Enter a number${range} for ${name}.`;
-    errorEl.style.display = 'block';
+    setError(errorEl, `Enter a number${range} for ${name}.`);
     el.setAttribute('aria-invalid', 'true');
     el.value = String(value);
     el.focus();
@@ -102,13 +107,12 @@ function openFileDialog(msg) {
     const nameErrorEl = errorBox('dialog-name-error');
     filenameInput.addEventListener('input', hideNameError);
     function showNameError(text) {
-        nameErrorEl.textContent = text;
-        nameErrorEl.style.display = 'block';
+        setError(nameErrorEl, text);
         filenameInput.setAttribute('aria-invalid', 'true');
         filenameInput.focus();
     }
     function hideNameError() {
-        nameErrorEl.style.display = 'none';
+        setError(nameErrorEl, '');
         filenameInput.setAttribute('aria-invalid', 'false');
     }
     const fileListEl = div({class: 'win2k-edit comdlg-file-list', role: 'listbox', tabindex: '0', 'aria-label': 'Files', 'aria-describedby': 'file-list-hint'});
@@ -375,13 +379,12 @@ function openFontDialog(msg) {
     const styleInput = dialogField('fontdlg-style-input', styles[selStyle], '100px', errorAttrs);
     const sizeInput = dialogField('fontdlg-size-input', String(selSize), '50px', {...errorAttrs, inputmode: 'numeric'});
     function showFontError(text, el) {
-        fontErrorEl.textContent = text;
-        fontErrorEl.style.display = 'block';
+        setError(fontErrorEl, text);
         [fontInput, styleInput, sizeInput].forEach(x => x.setAttribute('aria-invalid', x === el ? 'true' : 'false'));
         el.focus();
     }
     function hideFontError() {
-        fontErrorEl.style.display = 'none';
+        setError(fontErrorEl, '');
         [fontInput, styleInput, sizeInput].forEach(x => x.setAttribute('aria-invalid', 'false'));
     }
     const previewEl = div({class: 'fontdlg-preview', role: 'img', 'aria-label': 'Font preview', style: 'min-height:60px;'}, 'AaBbYyZz');
@@ -526,12 +529,10 @@ function showPrintDialog(msg) {
     const from = numberField('print-from-input', 'From', msg.from || 1, '50px', 'print-range-error', minPage, maxPage);
     const to = numberField('print-to-input', 'To', msg.to || 1, '50px', 'print-range-error', minPage, maxPage);
     const copies = numberField('print-copies-input', 'Copies', msg.copies || 1, '50px', 'print-range-error', 1, 999);
-    const orderError = 'The "To" page cannot be before the "From" page.';
-    const rangeError = errorBox('print-range-error', orderError);
+    const rangeError = errorBox('print-range-error');
     function refreshRangeError() {
         const bad = from.value > to.value;
-        rangeError.textContent = orderError;
-        rangeError.style.display = bad ? 'block' : 'none';
+        setError(rangeError, bad ? 'The "To" page cannot be before the "From" page.' : '');
         from.el.setAttribute('aria-invalid', bad ? 'true' : 'false');
         to.el.setAttribute('aria-invalid', bad ? 'true' : 'false');
         if (bad) from.el.focus();
@@ -566,7 +567,7 @@ function showPageSetupDialog(msg) {
     const marginError = errorBox('ps-margin-error');
     function readMargin(field) {
         const n = readNumber(field, marginError);
-        if (n !== null) marginError.style.display = 'none';
+        if (n !== null) setError(marginError, '');
         return n;
     }
     margins.forEach(field => field.el.addEventListener('change', () => {
@@ -628,15 +629,15 @@ function openFindDialog(msg) {
     // tell an empty field from a failed search. Name it in
     // place, the way the file/print dialogs do, and keep
     // focus there so typing the text is the next action.
-    const findError = errorBox('find-error', 'Type text to find.');
+    const findError = errorBox('find-error');
     findInput.addEventListener('input', () => {
         findText = findInput.value;
-        findError.style.display = 'none';
+        setError(findError, '');
         findInput.setAttribute('aria-invalid', 'false');
     });
     function sendFindAction(action) {
         if (action !== 'close' && findText.trim() === '') {
-            findError.style.display = 'block';
+            setError(findError, 'Type text to find.');
             findInput.setAttribute('aria-invalid', 'true');
             findInput.focus();
             return false;

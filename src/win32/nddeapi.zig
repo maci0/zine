@@ -1,25 +1,34 @@
 //! NDDEAPI.dll registration.
 
 const env = @import("../loader/env.zig");
-const kernel32 = @import("kernel32.zig");
-const ord = @import("ordinals.zig").NDDEAPI;
+const ordStr = @import("ordinals.zig").ordStr;
+const stub_args = @import("shared.zig").stub_args;
+
+/// NDDEAPI.dll exports by ordinal only: the ANSI entry point at
+/// 500 + `offset` and its Unicode twin at 600 + `offset`.
+pub const functions = [_]struct { name: []const u8, offset: u16, argc: usize }{
+    .{ .name = "NDdeShareAdd", .offset = 0, .argc = 5 },
+    .{ .name = "NDdeShareDel", .offset = 1, .argc = 3 },
+    .{ .name = "NDdeShareEnum", .offset = 2, .argc = 6 },
+    .{ .name = "NDdeShareGetInfo", .offset = 3, .argc = 7 },
+    .{ .name = "NDdeShareSetInfo", .offset = 4, .argc = 6 },
+    .{ .name = "NDdeGetErrorString", .offset = 5, .argc = 3 },
+    .{ .name = "NDdeIsValidShareName", .offset = 6, .argc = 1 },
+    .{ .name = "NDdeIsValidAppTopicList", .offset = 7, .argc = 1 },
+    .{ .name = "NDdeGetShareSecurity", .offset = 9, .argc = 6 },
+    .{ .name = "NDdeSetShareSecurity", .offset = 10, .argc = 4 },
+    .{ .name = "NDdeGetTrustedShare", .offset = 11, .argc = 5 },
+    .{ .name = "NDdeSetTrustedShare", .offset = 12, .argc = 3 },
+    .{ .name = "NDdeTrustedShareEnum", .offset = 13, .argc = 6 },
+};
 
 /// Registers NDDEAPI.dll functions with the environment.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
     const m = "NDDEAPI.dll";
-    // DDE Network APIs — all by ordinal (W = Unicode variants)
-    try environment.addBuiltinExportComptime(m, ord.NDdeShareAddW, kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, ord.NDdeShareDelW, kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, ord.NDdeShareGetInfoW, kernel32.stub_args5);
-    try environment.addBuiltinExportComptime(m, ord.NDdeShareSetInfoW, kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, ord.NDdeShareEnumW, kernel32.stub_args5);
-    try environment.addBuiltinExportComptime(m, ord.NDdeGetShareSecurityW, kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, ord.NDdeSetShareSecurityW, kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, ord.NDdeSetTrustedShareW, kernel32.stub_args6);
-    try environment.addBuiltinExportComptime(m, ord.NDdeGetTrustedShareW, kernel32.stub_args6);
-    try environment.addBuiltinExportComptime(m, ord.NDdeGetErrorStringW, kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, ord.NDdeIsValidShareNameW, kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, ord.NDdeIsValidAppTopicListW, kernel32.stub_args5);
-    try environment.addBuiltinExportComptime(m, ord.NDdeTrustedShareEnumW, kernel32.stub_args6);
+    inline for (functions) |function| {
+        inline for (.{ 500, 600 }) |base| {
+            try environment.addBuiltinExportComptime(m, ordStr(base + function.offset), stub_args(function.argc));
+        }
+    }
 }

@@ -272,7 +272,7 @@ pub fn LoadStringW(hInstance: usize, uID: u32, lpBuffer_ptr: usize, nBufferMax: 
         trace.print("USER32: LoadStringW(hInst=0x{x}, uID={d}, buffer={x}, max={d})\n", .{ hInstance, uID, lpBuffer_ptr, nBufferMax });
     }
     if (nBufferMax > 0 and lpBuffer_ptr > 0x10000) {
-        const lpBuffer = @as([*]u16, @ptrFromInt(lpBuffer_ptr));
+        const lpBuffer = @as([*]u16, @ptrFromInt(trace.addr(lpBuffer_ptr)));
         const max_len = @as(usize, @intCast(nBufferMax));
 
         const hInst = if (hInstance != 0) hInstance else state.main_module_handle;

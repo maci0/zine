@@ -17,7 +17,7 @@ pub fn EnumDisplaySettingsA(lpszDeviceName: usize, iModeNum: u32, lpDevMode: usi
 
     if (iModeNum > 0 and iModeNum != 0xFFFFFFFF) return 0; // no more modes
 
-    const dm = @as(*w32.DEVMODEA, @ptrFromInt(lpDevMode));
+    const dm = @as(*w32.DEVMODEA, @ptrFromInt(trace.addr(lpDevMode)));
     dm.dmFields = w32.DM_PELSWIDTH | w32.DM_PELSHEIGHT | w32.DM_BITSPERPEL | w32.DM_DISPLAYFREQUENCY;
     dm.dmBitsPerPel = 32;
     dm.dmPelsWidth = 1024;

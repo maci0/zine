@@ -128,6 +128,9 @@ pub var msvcrt_acmdln: usize = 0;
 /// Guest virtual address of _acmdln on WASM.
 pub var msvcrt_acmdln_guest: usize = 0; // Guest VA on WASM
 pub var wcmdln_default: [2]u8 = .{ 0, 0 };
+/// MSVCRT __initenv: the environment main received, which the guest's startup
+/// code stores here.
+pub var msvcrt_initenv: usize = 0;
 /// MSVCRT _wcmdln (Unicode command line) global pointer.
 pub var msvcrt_wcmdln: usize = 0;
 
@@ -182,65 +185,58 @@ pub fn takeEnvTombstone(vars: []EnvVar) ?*EnvVar {
 /// table. Lookups are case-insensitive, so a differently-cased name updates
 /// the entry in place instead of leaving a stale duplicate behind; a delete
 /// tombstones the matching entry (or appends one) so it shadows any inherited
-/// value. Returns false on allocation failure.
+/// value. Returns false on allocation failure or a full table.
 pub fn setEnvVar(name: []const u8, value: ?[]const u8) bool {
     env_vars_mutex.lock();
     defer env_vars_mutex.unlock();
-    if (value) |v| {
-        for (msvcrt_env_vars.items) |*entry| {
-            if (!text_utils.eqlIgnoreCaseName(entry.key, name)) continue;
-            const val_dupe = std.heap.page_allocator.dupe(u8, v) catch |err| {
-                log.err("MSVCRT: setEnvVar('{s}') value copy failed, previous value kept: {t}", .{ name, err });
-                return false;
-            };
-            if (entry.deleted) {
-                entry.deleted = false;
-            } else {
-                std.heap.page_allocator.free(entry.val);
-            }
-            entry.val = val_dupe;
-            return true;
-        }
-        const key_dupe = std.heap.page_allocator.dupe(u8, name) catch |err| {
-            log.err("MSVCRT: setEnvVar('{s}') name copy failed, variable not set: {t}", .{ name, err });
-            return false;
-        };
-        const val_dupe = std.heap.page_allocator.dupe(u8, v) catch |err| {
-            log.err("MSVCRT: setEnvVar('{s}') value copy failed, variable not set: {t}", .{ name, err });
-            return false;
-        };
-        return addEnvEntry(.{ .key = key_dupe, .val = val_dupe }) catch |err| {
-            log.err("MSVCRT: setEnvVar('{s}') append failed, variable not set: {t}", .{ name, err });
-            std.heap.page_allocator.free(key_dupe);
-            std.heap.page_allocator.free(val_dupe);
-            return false;
-        };
-    }
-    for (msvcrt_env_vars.items) |*entry| {
-        if (!text_utils.eqlIgnoreCaseName(entry.key, name)) continue;
-        // Already deleted: a retried delete of the same name is a no-op, not
-        // a second tombstone. Without this a setup step deleting an absent
-        // variable grows the override list by one entry per attempt.
-        if (entry.deleted) return true;
-        std.heap.page_allocator.free(entry.val);
-        std.heap.page_allocator.free(entry.key);
-        entry.* = .{ .key = "", .val = "", .deleted = true };
-        return true;
-    }
-    const key_dupe = std.heap.page_allocator.dupe(u8, name) catch |err| {
-        log.err("MSVCRT: setEnvVar('{s}') delete-tombstone copy failed, delete not recorded: {t}", .{ name, err });
-        return false;
-    };
-    return addEnvEntry(.{ .key = key_dupe, .val = "", .deleted = true }) catch |err| {
-        log.err("MSVCRT: setEnvVar('{s}') delete-tombstone append failed, delete not recorded: {t}", .{ name, err });
-        std.heap.page_allocator.free(key_dupe);
+    return storeEnvVar(std.heap.page_allocator, name, value) catch |err| {
+        log.err("MSVCRT: setEnvVar('{s}') failed, environment unchanged: {t}", .{ name, err });
         return false;
     };
 }
 
+fn storeEnvVar(gpa: std.mem.Allocator, name: []const u8, value: ?[]const u8) error{OutOfMemory}!bool {
+    for (msvcrt_env_vars.items) |*entry| {
+        if (!text_utils.eqlIgnoreCaseName(entry.key, name)) continue;
+        // Already deleted: a retried delete of the same name is a no-op.
+        if (value == null and entry.deleted) return true;
+        const val: []const u8 = if (value) |v| try gpa.dupe(u8, v) else "";
+        if (!entry.deleted) gpa.free(entry.val);
+        entry.val = val;
+        entry.deleted = value == null;
+        // The tombstone keeps its name only while an inherited variable
+        // needs shadowing; otherwise any later name may reuse the entry.
+        if (entry.deleted and !inheritedEnvHas(name)) {
+            gpa.free(entry.key);
+            entry.key = "";
+        }
+        return true;
+    }
+    const key = try gpa.dupe(u8, name);
+    errdefer gpa.free(key);
+    const val: []const u8 = if (value) |v| try gpa.dupe(u8, v) else "";
+    errdefer gpa.free(val);
+    if (try addEnvEntry(gpa, .{ .key = key, .val = val, .deleted = value == null })) return true;
+    gpa.free(key);
+    gpa.free(val);
+    return false;
+}
+
+/// Whether the environment block zine started with holds `name`.
+fn inheritedEnvHas(name: []const u8) bool {
+    if (!global_env_initialized) return false;
+    var i: usize = 0;
+    while (global_envp[i]) |entry| : (i += 1) {
+        const text = std.mem.span(entry);
+        const eq = std.mem.findScalar(u8, text, '=') orelse continue;
+        if (text_utils.eqlIgnoreCaseName(text[0..eq], name)) return true;
+    }
+    return false;
+}
+
 /// Stores a name the table does not hold yet; false when the table is full.
 /// Caller holds `env_vars_mutex`.
-fn addEnvEntry(entry: EnvVar) error{OutOfMemory}!bool {
+fn addEnvEntry(gpa: std.mem.Allocator, entry: EnvVar) error{OutOfMemory}!bool {
     // A delete empties the entry it used, so its name no longer matches it.
     // Reclaim that entry instead of appending: set/delete cycling costs one
     // slot rather than one per cycle.
@@ -249,7 +245,7 @@ fn addEnvEntry(entry: EnvVar) error{OutOfMemory}!bool {
         return true;
     }
     if (msvcrt_env_vars.items.len >= max_env_vars) return false;
-    try msvcrt_env_vars.append(std.heap.page_allocator, entry);
+    try msvcrt_env_vars.append(gpa, entry);
     return true;
 }
 
@@ -259,4 +255,44 @@ test "operator env entry filter is case-insensitive on the ZINE_ prefix" {
     try std.testing.expect(!isOperatorEnvEntry("ZINE=1"));
     try std.testing.expect(!isOperatorEnvEntry("PATH=/usr/bin"));
     try std.testing.expect(!isOperatorEnvEntry(""));
+}
+
+test "a refused environment variable frees its copies" {
+    const saved_vars = msvcrt_env_vars;
+    defer msvcrt_env_vars = saved_vars;
+    // testing.allocator fails the test on a leak.
+    var full: [max_env_vars]EnvVar = @splat(.{ .key = "TAKEN", .val = "" });
+    msvcrt_env_vars = .initBuffer(&full);
+    msvcrt_env_vars.items.len = full.len;
+    try std.testing.expect(!try storeEnvVar(std.testing.allocator, "NEW", "value"));
+    try std.testing.expect(!try storeEnvVar(std.testing.allocator, "GONE", null));
+    // A failed second copy releases the first.
+    msvcrt_env_vars = .empty;
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 1 });
+    try std.testing.expectError(error.OutOfMemory, storeEnvVar(failing.allocator(), "NEW", "value"));
+}
+
+test "deleting an overridden variable does not bring the inherited one back" {
+    const saved_vars = msvcrt_env_vars;
+    const saved_envp = global_envp;
+    const saved_initialized = global_env_initialized;
+    msvcrt_env_vars = .empty;
+    const block = [_]?[*:0]const u8{ "Inherited=host", null };
+    global_envp = &block;
+    global_env_initialized = true;
+    defer {
+        for (msvcrt_env_vars.items) |v| {
+            std.heap.page_allocator.free(v.key);
+            std.heap.page_allocator.free(v.val);
+        }
+        msvcrt_env_vars.deinit(std.heap.page_allocator);
+        msvcrt_env_vars = saved_vars;
+        global_envp = saved_envp;
+        global_env_initialized = saved_initialized;
+    }
+    const getenv = @import("process.zig").getenv;
+    try std.testing.expect(setEnvVar("INHERITED", "guest"));
+    try std.testing.expect(setEnvVar("inherited", null));
+    try std.testing.expect(getenv(@intFromPtr("INHERITED")) == null);
+    try std.testing.expectEqual(@as(usize, 1), msvcrt_env_vars.items.len);
 }

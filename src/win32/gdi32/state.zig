@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const runtime = @import("../../runtime.zig");
+const w32 = @import("../constants.zig");
 
 /// Shared handle counter for GDI objects. Atomic: two guest threads
 /// creating objects at once read-modify-wrote it and got the same handle.
@@ -38,6 +39,15 @@ pub const DibInfo = struct {
     /// CreateDIBSection) and DeleteObject must release it. Registrations of
     /// caller-owned buffers (tests, stack scratch) leave this false.
     owned: bool = false,
+    /// CreateDIBSection made it: `buffer` came from `shared.raw_alloc`, where
+    /// the guest can reach it, not from the page allocator.
+    section: bool = false,
+    /// A positive biHeight: the first stored row is the bottom of the image.
+    bottom_up: bool = false,
+    /// Whether a 16bpp pixel is 5-6-5 instead of 5-5-5.
+    rgb565: bool = false,
+    /// Color table of an indexed DIB section, 256 RGBQUADs; 0 for none.
+    palette: usize = 0,
 };
 
 /// Type identifiers for GDI objects.
@@ -372,6 +382,11 @@ pub fn unregisterObjectCopy(handle: usize) ?GdiObject {
 /// DeleteObject must free (see DibInfo.owned). Returns false when the table
 /// is full so callers can release their buffer instead of leaking it.
 pub fn registerDib(handle: usize, buffer: usize, width: u32, height: u32, bpp: u16, alloc_len: usize, owned: bool) bool {
+    return registerBitmap(.{ .handle = handle, .buffer = buffer, .width = width, .height = height, .bpp = bpp, .alloc_len = alloc_len, .owned = owned });
+}
+
+/// `registerDib` for a bitmap that needs the other fields too.
+pub fn registerBitmap(dib: DibInfo) bool {
     gdi_mutex.lock();
     defer gdi_mutex.unlock();
     // Charge owned bytes against the aggregate cap before publishing the
@@ -379,29 +394,17 @@ pub fn registerDib(handle: usize, buffer: usize, width: u32, height: u32, bpp: u
     // refusing here releases nothing extra. An upsert of an existing
     // handle releases its old charge first (same handle, new buffer).
     var charged = owned_dib_bytes;
-    if (owned) {
-        if (handle != 0) {
-            if (gdi_index.find(handle)) |idx| {
+    if (dib.owned) {
+        if (dib.handle != 0) {
+            if (gdi_index.find(dib.handle)) |idx| {
                 const entry = &gdi_objects[idx];
                 if (entry.obj_type == .Bitmap and entry.data.bitmap.owned) charged -|= entry.data.bitmap.alloc_len;
             }
         }
-        charged += alloc_len;
+        charged += dib.alloc_len;
         if (charged > max_total_dib_bytes) return false;
     }
-    if (!registerObjectLocked(.{
-        .handle = handle,
-        .obj_type = .Bitmap,
-        .data = .{ .bitmap = .{
-            .handle = handle,
-            .buffer = buffer,
-            .width = width,
-            .height = height,
-            .bpp = bpp,
-            .alloc_len = alloc_len,
-            .owned = owned,
-        } },
-    })) return false;
+    if (!registerObjectLocked(.{ .handle = dib.handle, .obj_type = .Bitmap, .data = .{ .bitmap = dib } })) return false;
     owned_dib_bytes = charged;
     return true;
 }
@@ -479,6 +482,8 @@ pub const DeviceContext = struct {
     text_align: u32,
     /// Mapping mode (MM_TEXT = 1 default).
     map_mode: i32,
+    /// Where LineTo starts.
+    position: w32.POINT = .{},
 };
 
 /// A DC slot that belongs to no handle: handle 0 with the Win32 defaults for

@@ -6,6 +6,7 @@ const stubs = @import("ole32/com.zig");
 /// Registers OLE32.dll functions with the environment.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
+    @import("ole32/wmi.zig").registerVtables();
     // ole32.dll
     const m = "ole32.dll";
     try environment.addBuiltinExportComptime(m, "CoInitialize", stubs.stub_CoInitialize);

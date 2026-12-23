@@ -36,7 +36,7 @@ fn copyUserName(comptime C: type, buffer: ?[*]C, size: ?*u32) i32 {
 /// acquire gets a fresh handle value, so a guest holding two providers
 /// never aliases them. The value itself carries no entropy — the random
 /// bytes come from `runtime.guestRandomBytes`, the one guest stream.
-var next_crypt_handle: usize = 0xC4970001;
+var next_crypt_handle: u32 = 0xC4970001;
 
 /// Acquires a handle to a cryptographic service provider. The context is
 /// emulated: no real provider state exists, so acquisition always
@@ -57,8 +57,7 @@ pub fn CryptAcquireContextA(phProv: usize, pszContainer: usize, pszProvider: usi
         @import("../kernel32/error.zig").SetLastError(87); // ERROR_INVALID_PARAMETER
         return 0;
     }
-    const out = @as(*usize, @ptrFromInt(trace.addr(phProv)));
-    out.* = @atomicRmw(usize, &next_crypt_handle, .Add, 1, .monotonic);
+    trace.writeGuestPtr(phProv, @atomicRmw(u32, &next_crypt_handle, .Add, 1, .monotonic));
     return 1;
 }
 
@@ -98,6 +97,10 @@ pub fn CryptGenRandom(hProv: usize, dwLen: u32, pbBuffer: usize) callconv(w32cc.
 }
 
 // Generic stubs returning TRUE (see stub_ret_true_1 below).
+
+pub fn stub_ret_true_0() callconv(w32cc.WINAPI) i32 {
+    return 1;
+}
 
 pub fn stub_ret_true_1(_: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
@@ -171,8 +174,8 @@ pub fn OpenServiceA(hSCManager: usize, lpServiceName: usize, dwDesiredAccess: u3
 }
 
 /// Creates a service object and adds it to the specified service control manager database.
-pub fn CreateServiceA(hSCManager: usize, lpServiceName: usize, lpDisplayName: usize, dwDesiredAccess: u32, dwServiceType: u32, dwStartType: u32, dwErrorControl: u32, lpBinaryPathName: usize, a9: usize) callconv(w32cc.WINAPI) usize {
-    _ = .{ hSCManager, lpDisplayName, dwDesiredAccess, dwServiceType, dwStartType, dwErrorControl, lpBinaryPathName, a9 };
+pub fn CreateServiceA(hSCManager: usize, lpServiceName: usize, lpDisplayName: usize, dwDesiredAccess: u32, dwServiceType: u32, dwStartType: u32, dwErrorControl: u32, lpBinaryPathName: usize, lpLoadOrderGroup: usize, lpdwTagId: usize, lpDependencies: usize, lpServiceStartName: usize, lpPassword: usize) callconv(w32cc.WINAPI) usize {
+    _ = .{ hSCManager, lpDisplayName, dwDesiredAccess, dwServiceType, dwStartType, dwErrorControl, lpBinaryPathName, lpLoadOrderGroup, lpdwTagId, lpDependencies, lpServiceStartName, lpPassword };
     if (trace.enable_tracing) {
         const name = if (lpServiceName != 0) trace.c_span(lpServiceName) else "(null)";
         trace.print("ADVAPI32: CreateServiceA('{s}') -> fake handle\n", .{name});
@@ -192,7 +195,7 @@ pub fn ControlService(hService: usize, dwControl: u32, lpServiceStatus: usize) c
     _ = hService;
     if (trace.enable_tracing) trace.print("ADVAPI32: ControlService(control={d})\n", .{dwControl});
     if (lpServiceStatus != 0) {
-        const status = @as([*]u32, @ptrFromInt(lpServiceStatus));
+        const status = @as([*]align(1) u32, @ptrFromInt(trace.addr(lpServiceStatus)));
         status[0] = 0x10; // SERVICE_WIN32_OWN_PROCESS
         // INTERROGATE (4) → RUNNING, STOP (1) → STOP_PENDING
         status[1] = if (dwControl == 1) @as(u32, 3) else @as(u32, 4);
@@ -206,7 +209,7 @@ pub fn ControlService(hService: usize, dwControl: u32, lpServiceStatus: usize) c
 pub fn QueryServiceStatus(hService: usize, lpServiceStatus: usize) callconv(w32cc.WINAPI) i32 {
     _ = hService;
     if (lpServiceStatus != 0) {
-        const status = @as([*]u32, @ptrFromInt(lpServiceStatus));
+        const status = @as([*]align(1) u32, @ptrFromInt(trace.addr(lpServiceStatus)));
         status[0] = 0x10; // SERVICE_WIN32_OWN_PROCESS
         status[1] = 1; // SERVICE_STOPPED
         // Controls accepted, exit codes, checkpoint and wait hint
@@ -289,9 +292,12 @@ test "CryptGenRandom draws from the seeded guest stream and replays byte-for-byt
         runtime.clearGuestSeed();
     }
 
-    var handle: usize = 0;
-    try testing.expectEqual(@as(i32, 1), CryptAcquireContextA(@intFromPtr(&handle), 0, 0, 1, 0xF0000000));
+    // HCRYPTPROV is a 4-byte guest slot whatever the host's pointer width.
+    var slots: [2]u32 = .{ 0, 0xAAAAAAAA };
+    try testing.expectEqual(@as(i32, 1), CryptAcquireContextA(@intFromPtr(&slots), 0, 0, 1, 0xF0000000));
+    const handle = slots[0];
     try testing.expect(handle != 0);
+    try testing.expectEqual(@as(u32, 0xAAAAAAAA), slots[1]);
 
     var first_buf: [16]u8 = @splat(0xAA);
     var second_buf: [16]u8 = @splat(0xBB);

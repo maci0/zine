@@ -22,13 +22,13 @@ pub fn register(environment: *env.Environment) !void {
 
     const kernel32 = @import("kernel32.zig");
     try environment.addBuiltinExportComptime(m, "SHAppBarMessage", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, ord.SHGetSpecialFolderPathA, kernel32.stub_args2);
+    try environment.addBuiltinExportComptime(m, ord.SHGetSpecialFolderPath, kernel32.stub_args4);
     try environment.addBuiltinExportComptime(m, "ShellExecuteW", stubs.stub_ShellExecuteA);
     try environment.addBuiltinExportComptime(m, "ExtractIconW", stubs.stub_ExtractIconA);
     try environment.addBuiltinExportComptime(m, "CommandLineToArgvW", kernel32.stub_args2);
     try environment.addBuiltinExportComptime(m, "Shell_NotifyIconW", stubs.stub_Shell_NotifyIconA);
-    try environment.addBuiltinExportComptime(m, ord.SHFreeNameMappings, kernel32.stub_args0);
-    try environment.addBuiltinExportComptime(m, ord.RunFileDlg, kernel32.stub_args5);
+    try environment.addBuiltinExportComptime(m, ord.SHRestricted, kernel32.stub_args1);
+    try environment.addBuiltinExportComptime(m, ord.RunFileDlg, kernel32.stub_args6);
     try environment.addBuiltinExportComptime(m, "SHGetSpecialFolderPathW", kernel32.stub_args4);
 
     // --- Unsuffixed name aliases + additional SHELL32 stubs ---
@@ -49,5 +49,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "SHGetFileInfoW", kernel32.stub_args5);
     try environment.addBuiltinExportComptime(m, "SHGetFolderPathW", kernel32.stub_args5);
     try environment.addBuiltinExportComptime(m, "SHGetPathFromIDListW", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, ord.SHBrowseForFolder, kernel32.stub_args5);
+    try environment.addBuiltinExportComptime(m, ord.SHGetNewLinkInfoW, kernel32.stub_args5);
+    try environment.addBuiltinExportComptime(m, ord.LinkWindow_RegisterClass, kernel32.stub_args0);
 }

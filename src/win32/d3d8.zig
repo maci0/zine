@@ -2,7 +2,8 @@ const std = @import("std");
 const env = @import("../loader/env.zig");
 const trace = @import("../trace.zig");
 const renderer = @import("../gui/renderer.zig");
-const noop = @import("com_noop.zig").noop;
+const noop = @import("com.zig").noop;
+const method = @import("com.zig").method;
 const state = @import("kernel32/state.zig");
 const w32 = @import("constants.zig");
 const w32cc = @import("../calling_convention.zig");
@@ -15,23 +16,23 @@ const IDirect3D8 = extern struct {
 
 const IDirect3D8Vtbl = extern struct {
     // IUnknown
-    QueryInterface: *const fn (*IDirect3D8, usize, *?*anyopaque) callconv(w32cc.WINAPI) i32, // 0
-    AddRef: *const fn (*IDirect3D8) callconv(w32cc.WINAPI) u32, // 1
-    Release: usize, // 2
+    QueryInterface: u32, // 0
+    AddRef: u32, // 1
+    Release: u32, // 2
     // IDirect3D8
-    RegisterSoftwareDevice: usize, // 3
-    GetAdapterCount: *const fn (*IDirect3D8) callconv(w32cc.WINAPI) u32, // 4
-    GetAdapterIdentifier: *const fn (*IDirect3D8, u32, u32, usize) callconv(w32cc.WINAPI) i32, // 5
-    GetAdapterModeCount: *const fn (*IDirect3D8, u32) callconv(w32cc.WINAPI) u32, // 6
-    EnumAdapterModes: *const fn (*IDirect3D8, u32, u32, usize) callconv(w32cc.WINAPI) i32, // 7
-    GetAdapterDisplayMode: *const fn (*IDirect3D8, u32, usize) callconv(w32cc.WINAPI) i32, // 8
-    CheckDeviceType: usize, // 9
-    CheckDeviceFormat: usize, // 10
-    CheckDeviceMultiSampleType: usize, // 11
-    CheckDepthStencilMatch: usize, // 12
-    GetDeviceCaps: *const fn (*IDirect3D8, u32, u32, usize) callconv(w32cc.WINAPI) i32, // 13
-    GetAdapterMonitor: *const fn (*IDirect3D8, u32) callconv(w32cc.WINAPI) usize, // 14
-    CreateDevice: *const fn (*IDirect3D8, u32, u32, usize, u32, usize, *?*IDirect3DDevice8) callconv(w32cc.WINAPI) i32, // 15
+    RegisterSoftwareDevice: u32, // 3
+    GetAdapterCount: u32, // 4
+    GetAdapterIdentifier: u32, // 5
+    GetAdapterModeCount: u32, // 6
+    EnumAdapterModes: u32, // 7
+    GetAdapterDisplayMode: u32, // 8
+    CheckDeviceType: u32, // 9
+    CheckDeviceFormat: u32, // 10
+    CheckDeviceMultiSampleType: u32, // 11
+    CheckDepthStencilMatch: u32, // 12
+    GetDeviceCaps: u32, // 13
+    GetAdapterMonitor: u32, // 14
+    CreateDevice: u32, // 15
 };
 
 // --- IDirect3DDevice8 COM Interface ---
@@ -44,104 +45,104 @@ const IDirect3DDevice8 = extern struct {
 // We only implement the ones needed
 const IDirect3DDevice8Vtbl = extern struct {
     // IUnknown
-    QueryInterface: usize, // 0
-    AddRef: usize, // 1
-    Release: usize, // 2
+    QueryInterface: u32, // 0
+    AddRef: u32, // 1
+    Release: u32, // 2
     // IDirect3DDevice8
-    TestCooperativeLevel: usize, // 3
-    GetAvailableTextureMem: *const fn (*IDirect3DDevice8) callconv(w32cc.WINAPI) u32, // 4
-    ResourceManagerDiscardBytes: usize, // 5
-    GetDirect3D: usize, // 6
-    GetDeviceCaps: *const fn (*IDirect3DDevice8, usize) callconv(w32cc.WINAPI) i32, // 7
-    GetDisplayMode: *const fn (*IDirect3DDevice8, usize) callconv(w32cc.WINAPI) i32, // 8
-    GetCreationParameters: usize, // 9
-    SetCursorProperties: usize, // 10
-    SetCursorPosition: usize, // 11
-    ShowCursor: usize, // 12
-    CreateAdditionalSwapChain: usize, // 13
-    Reset: *const fn (*IDirect3DDevice8, usize) callconv(w32cc.WINAPI) i32, // 14
-    Present: *const fn (*IDirect3DDevice8, usize, usize, usize, usize) callconv(w32cc.WINAPI) i32, // 15
-    GetBackBuffer: usize, // 16
-    GetRasterStatus: usize, // 17
-    SetGammaRamp: usize, // 18
-    GetGammaRamp: usize, // 19
-    CreateTexture: usize, // 20
-    CreateVolumeTexture: usize, // 21
-    CreateCubeTexture: usize, // 22
-    CreateVertexBuffer: usize, // 23
-    CreateIndexBuffer: usize, // 24
-    CreateRenderTarget: usize, // 25
-    CreateDepthStencilSurface: usize, // 26
-    CreateImageSurface: usize, // 27
-    CopyRects: usize, // 28
-    UpdateTexture: usize, // 29
-    GetFrontBuffer: usize, // 30
-    SetRenderTarget: usize, // 31
-    GetRenderTarget: usize, // 32
-    GetDepthStencilSurface: usize, // 33
-    BeginScene: usize, // 34
-    EndScene: usize, // 35
-    Clear: *const fn (*IDirect3DDevice8, u32, usize, u32, u32, f32, u32) callconv(w32cc.WINAPI) i32, // 36
-    SetTransform: usize, // 37
-    GetTransform: usize, // 38
-    MultiplyTransform: usize, // 39
-    SetViewport: *const fn (*IDirect3DDevice8, usize) callconv(w32cc.WINAPI) i32, // 40
-    GetViewport: *const fn (*IDirect3DDevice8, usize) callconv(w32cc.WINAPI) i32, // 41
-    SetMaterial: usize, // 42
-    GetMaterial: usize, // 43
-    SetLight: usize, // 44
-    GetLight: usize, // 45
-    LightEnable: usize, // 46
-    GetLightEnable: usize, // 47
-    SetClipPlane: usize, // 48
-    GetClipPlane: usize, // 49
-    SetRenderState: *const fn (*IDirect3DDevice8, u32, u32) callconv(w32cc.WINAPI) i32, // 50
-    GetRenderState: usize, // 51
-    BeginStateBlock: usize, // 52
-    EndStateBlock: usize, // 53
-    ApplyStateBlock: usize, // 54
-    CaptureStateBlock: usize, // 55
-    DeleteStateBlock: usize, // 56
-    CreateStateBlock: usize, // 57
-    SetClipStatus: usize, // 58
-    GetClipStatus: usize, // 59
-    GetTexture: usize, // 60
-    SetTexture: usize, // 61
-    GetTextureStageState: usize, // 62
-    SetTextureStageState: usize, // 63
-    ValidateDevice: usize, // 64
-    GetInfo: usize, // 65
-    SetPaletteEntries: usize, // 66
-    GetPaletteEntries: usize, // 67
-    SetCurrentTexturePalette: usize, // 68
-    GetCurrentTexturePalette: usize, // 69
-    DrawPrimitive: usize, // 70
-    DrawIndexedPrimitive: usize, // 71
-    DrawPrimitiveUP: usize, // 72
-    DrawIndexedPrimitiveUP: usize, // 73
-    ProcessVertices: usize, // 74
-    CreateVertexShader: usize, // 75
-    SetVertexShader: usize, // 76
-    GetVertexShader: usize, // 77
-    DeleteVertexShader: usize, // 78
-    SetVertexShaderConstant: usize, // 79
-    GetVertexShaderConstant: usize, // 80
-    GetVertexShaderDeclaration: usize, // 81
-    GetVertexShaderFunction: usize, // 82
-    SetStreamSource: usize, // 83
-    GetStreamSource: usize, // 84
-    SetIndices: usize, // 85
-    GetIndices: usize, // 86
-    CreatePixelShader: usize, // 87
-    SetPixelShader: usize, // 88
-    GetPixelShader: usize, // 89
-    DeletePixelShader: usize, // 90
-    SetPixelShaderConstant: usize, // 91
-    GetPixelShaderConstant: usize, // 92
-    DrawRectPatch: usize, // 93
-    DrawTriPatch: usize, // 94
-    DeletePatch: usize, // 95
-    CreateQuery: usize, // 96 -- D3D9 only, padded to keep the slot
+    TestCooperativeLevel: u32, // 3
+    GetAvailableTextureMem: u32, // 4
+    ResourceManagerDiscardBytes: u32, // 5
+    GetDirect3D: u32, // 6
+    GetDeviceCaps: u32, // 7
+    GetDisplayMode: u32, // 8
+    GetCreationParameters: u32, // 9
+    SetCursorProperties: u32, // 10
+    SetCursorPosition: u32, // 11
+    ShowCursor: u32, // 12
+    CreateAdditionalSwapChain: u32, // 13
+    Reset: u32, // 14
+    Present: u32, // 15
+    GetBackBuffer: u32, // 16
+    GetRasterStatus: u32, // 17
+    SetGammaRamp: u32, // 18
+    GetGammaRamp: u32, // 19
+    CreateTexture: u32, // 20
+    CreateVolumeTexture: u32, // 21
+    CreateCubeTexture: u32, // 22
+    CreateVertexBuffer: u32, // 23
+    CreateIndexBuffer: u32, // 24
+    CreateRenderTarget: u32, // 25
+    CreateDepthStencilSurface: u32, // 26
+    CreateImageSurface: u32, // 27
+    CopyRects: u32, // 28
+    UpdateTexture: u32, // 29
+    GetFrontBuffer: u32, // 30
+    SetRenderTarget: u32, // 31
+    GetRenderTarget: u32, // 32
+    GetDepthStencilSurface: u32, // 33
+    BeginScene: u32, // 34
+    EndScene: u32, // 35
+    Clear: u32, // 36
+    SetTransform: u32, // 37
+    GetTransform: u32, // 38
+    MultiplyTransform: u32, // 39
+    SetViewport: u32, // 40
+    GetViewport: u32, // 41
+    SetMaterial: u32, // 42
+    GetMaterial: u32, // 43
+    SetLight: u32, // 44
+    GetLight: u32, // 45
+    LightEnable: u32, // 46
+    GetLightEnable: u32, // 47
+    SetClipPlane: u32, // 48
+    GetClipPlane: u32, // 49
+    SetRenderState: u32, // 50
+    GetRenderState: u32, // 51
+    BeginStateBlock: u32, // 52
+    EndStateBlock: u32, // 53
+    ApplyStateBlock: u32, // 54
+    CaptureStateBlock: u32, // 55
+    DeleteStateBlock: u32, // 56
+    CreateStateBlock: u32, // 57
+    SetClipStatus: u32, // 58
+    GetClipStatus: u32, // 59
+    GetTexture: u32, // 60
+    SetTexture: u32, // 61
+    GetTextureStageState: u32, // 62
+    SetTextureStageState: u32, // 63
+    ValidateDevice: u32, // 64
+    GetInfo: u32, // 65
+    SetPaletteEntries: u32, // 66
+    GetPaletteEntries: u32, // 67
+    SetCurrentTexturePalette: u32, // 68
+    GetCurrentTexturePalette: u32, // 69
+    DrawPrimitive: u32, // 70
+    DrawIndexedPrimitive: u32, // 71
+    DrawPrimitiveUP: u32, // 72
+    DrawIndexedPrimitiveUP: u32, // 73
+    ProcessVertices: u32, // 74
+    CreateVertexShader: u32, // 75
+    SetVertexShader: u32, // 76
+    GetVertexShader: u32, // 77
+    DeleteVertexShader: u32, // 78
+    SetVertexShaderConstant: u32, // 79
+    GetVertexShaderConstant: u32, // 80
+    GetVertexShaderDeclaration: u32, // 81
+    GetVertexShaderFunction: u32, // 82
+    SetStreamSource: u32, // 83
+    GetStreamSource: u32, // 84
+    SetIndices: u32, // 85
+    GetIndices: u32, // 86
+    CreatePixelShader: u32, // 87
+    SetPixelShader: u32, // 88
+    GetPixelShader: u32, // 89
+    DeletePixelShader: u32, // 90
+    SetPixelShaderConstant: u32, // 91
+    GetPixelShaderConstant: u32, // 92
+    GetPixelShaderFunction: u32, // 93
+    DrawRectPatch: u32, // 94
+    DrawTriPatch: u32, // 95
+    DeletePatch: u32, // 96
 };
 
 // --- Generic D3D8 Resource (fake texture/surface/VB/IB) ---
@@ -149,7 +150,7 @@ const IDirect3DDevice8Vtbl = extern struct {
 // Resource identity and storage survive lock/unlock calls.
 
 const D3D8Resource = extern struct {
-    lpVtbl: *const [64]usize, // large enough for any D3D8 sub-object vtable
+    lpVtbl: *const [64]u32, // large enough for any D3D8 sub-object vtable
     width: u32 = 0,
     height: u32 = 0,
     format: u32 = w32.D3DFMT_X8R8G8B8,
@@ -165,9 +166,9 @@ const D3D8Resource = extern struct {
     in_use: bool = false,
 };
 
-var resource_vtbl: [64]usize = undefined;
-var texture_vtbl: [64]usize = undefined;
-var surface_vtbl: [64]usize = undefined;
+var resource_vtbl: [64]u32 = undefined;
+var texture_vtbl: [64]u32 = undefined;
+var surface_vtbl: [64]u32 = undefined;
 var next_resource: usize = 0;
 
 /// Max texture edge, matching the MaxTextureWidth/Height fillD3D8Caps
@@ -301,7 +302,7 @@ fn d3d8_EnumAdapterModes(this: *IDirect3D8, Adapter: u32, Mode: u32, pMode: usiz
     if (trace.enable_tracing) trace.print("D3D8: IDirect3D8::EnumAdapterModes(mode={d})\n", .{Mode});
     if (pMode == 0) return @as(i32, @bitCast(w32.D3DERR_INVALIDCALL));
     if (Mode >= adapter_modes.len) return @as(i32, @bitCast(w32.D3DERR_INVALIDCALL));
-    @as(*w32.D3DDISPLAYMODE, @ptrFromInt(pMode)).* = displayMode(adapter_modes[Mode][0], adapter_modes[Mode][1]);
+    @as(*align(1) w32.D3DDISPLAYMODE, @ptrFromInt(pMode)).* = displayMode(adapter_modes[Mode][0], adapter_modes[Mode][1]);
     return w32.D3D_OK;
 }
 
@@ -309,7 +310,7 @@ fn d3d8_GetAdapterDisplayMode(this: *IDirect3D8, Adapter: u32, pMode: usize) cal
     _ = this;
     _ = Adapter;
     if (trace.enable_tracing) trace.print("D3D8: IDirect3D8::GetAdapterDisplayMode\n", .{});
-    if (pMode != 0) @as(*w32.D3DDISPLAYMODE, @ptrFromInt(pMode)).* = displayMode(800, 600);
+    if (pMode != 0) @as(*align(1) w32.D3DDISPLAYMODE, @ptrFromInt(pMode)).* = displayMode(800, 600);
     return w32.D3D_OK;
 }
 
@@ -458,7 +459,7 @@ fn d3d8_CreateDevice(this: *IDirect3D8, Adapter: u32, DeviceType: u32, hFocusWin
 
     // Read presentation parameters for resolution
     if (pPresentationParameters != 0) {
-        const pp = @as(*const w32.D3DPRESENT_PARAMETERS, @ptrFromInt(pPresentationParameters));
+        const pp = @as(*align(1) const w32.D3DPRESENT_PARAMETERS, @ptrFromInt(pPresentationParameters));
         if (pp.BackBufferWidth > 0 and pp.BackBufferHeight > 0) {
             renderer.setResolution(pp.BackBufferWidth, pp.BackBufferHeight);
             if (trace.enable_tracing) trace.print("D3D8: CreateDevice resolution: {d}x{d}\n", .{ pp.BackBufferWidth, pp.BackBufferHeight });
@@ -496,7 +497,7 @@ fn device_GetDeviceCaps(this: *IDirect3DDevice8, pCaps: usize) callconv(w32cc.WI
 
 fn device_GetDisplayMode(this: *IDirect3DDevice8, pMode: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
-    if (pMode != 0) @as(*w32.D3DDISPLAYMODE, @ptrFromInt(pMode)).* = displayMode(renderer.frameWidth(), renderer.frameHeight());
+    if (pMode != 0) @as(*align(1) w32.D3DDISPLAYMODE, @ptrFromInt(pMode)).* = displayMode(renderer.frameWidth(), renderer.frameHeight());
     return 0;
 }
 
@@ -506,7 +507,7 @@ fn device_Reset(this: *IDirect3DDevice8, pPresentationParameters: usize) callcon
     // refresh the framebuffer. Old code ignored the params entirely, so a
     // resize via Reset left the guest rendering at the stale size.
     if (pPresentationParameters != 0) {
-        const pp = @as(*const w32.D3DPRESENT_PARAMETERS, @ptrFromInt(pPresentationParameters)).*;
+        const pp = @as(*align(1) const w32.D3DPRESENT_PARAMETERS, @ptrFromInt(pPresentationParameters)).*;
         if (pp.BackBufferWidth != 0 and pp.BackBufferHeight != 0) {
             renderer.setResolution(pp.BackBufferWidth, pp.BackBufferHeight);
         }
@@ -550,7 +551,9 @@ fn device_Present(this: *IDirect3DDevice8, pSourceRect: usize, pDestRect: usize,
     const frame = frameSurface() orelse return @bitCast(w32.D3DERR_INVALIDCALL);
     // surface_buffer is already BGRA (device_Clear writes B,G,R,A), and
     // global_framebuf is BGRA: copy verbatim, preserving alpha. setResolution
-    // keeps global_framebuf at least a frame long.
+    // keeps global_framebuf at least a frame long, but a run without a GUI has
+    // none.
+    if (renderer.global_framebuf.len < frame.len) return 0;
     @memcpy(renderer.global_framebuf[0..frame.len], frame);
     renderer.pushFrame();
     return 0;
@@ -577,7 +580,7 @@ var d3d8_viewport: w32.D3DVIEWPORT8 = .{};
 fn device_SetViewport(this: *IDirect3DDevice8, pViewport: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
     if (pViewport != 0) {
-        d3d8_viewport = @as(*const w32.D3DVIEWPORT8, @ptrFromInt(pViewport)).*;
+        d3d8_viewport = @as(*align(1) const w32.D3DVIEWPORT8, @ptrFromInt(pViewport)).*;
     }
     return 0;
 }
@@ -585,7 +588,7 @@ fn device_SetViewport(this: *IDirect3DDevice8, pViewport: usize) callconv(w32cc.
 fn device_GetViewport(this: *IDirect3DDevice8, pViewport: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
     if (pViewport != 0) {
-        const vp = @as(*w32.D3DVIEWPORT8, @ptrFromInt(pViewport));
+        const vp = @as(*align(1) w32.D3DVIEWPORT8, @ptrFromInt(pViewport));
         // Round-trip the guest viewport; before any SetViewport report the
         // full surface (Width/Height 0 in the stored struct means unset).
         if (d3d8_viewport.Width != 0 and d3d8_viewport.Height != 0) {
@@ -616,7 +619,7 @@ fn device_SetRenderState(this: *IDirect3DDevice8, State: u32, Value: u32) callco
 fn device_GetRenderState(this: *IDirect3DDevice8, State: u32, pValue: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
     if (pValue != 0) {
-        @as(*u32, @ptrFromInt(pValue)).* = if (State < d3d8_render_states.len) d3d8_render_states[State] else 0;
+        @as(*align(1) u32, @ptrFromInt(pValue)).* = if (State < d3d8_render_states.len) d3d8_render_states[State] else 0;
     }
     return 0;
 }
@@ -634,7 +637,7 @@ fn validTextureSize(Width: u32, Height: u32) bool {
 }
 
 /// Creates a pooled image resource, or nulls `out` and fails.
-fn createImage(out: *?*D3D8Resource, vtbl: *const [64]usize, width: u32, height: u32, format: u32, usage: u32, pool: u32) i32 {
+fn createImage(out: *?*D3D8Resource, vtbl: *const [64]u32, width: u32, height: u32, format: u32, usage: u32, pool: u32) i32 {
     out.* = null;
     if (!validTextureSize(width, height)) return @bitCast(w32.D3DERR_INVALIDCALL);
     const image = allocResource() orelse return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
@@ -897,25 +900,23 @@ fn resource_VBLock(this: *D3D8Resource, OffsetToLock: u32, SizeToLock: u32, ppbD
 /// --- Registration ---
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
-    const comPtr = @import("../x86/thunks.zig").comPtr;
-
     d3d8_vtbl = .{
-        .QueryInterface = d3d8_QueryInterface,
-        .AddRef = d3d8_AddRef,
+        .QueryInterface = method(d3d8_QueryInterface),
+        .AddRef = method(d3d8_AddRef),
         .Release = noop(1, null),
         .RegisterSoftwareDevice = noop(2, null), // this, pInitializeFunction
-        .GetAdapterCount = d3d8_GetAdapterCount,
-        .GetAdapterIdentifier = d3d8_GetAdapterIdentifier,
-        .GetAdapterModeCount = d3d8_GetAdapterModeCount,
-        .EnumAdapterModes = d3d8_EnumAdapterModes,
-        .GetAdapterDisplayMode = d3d8_GetAdapterDisplayMode,
+        .GetAdapterCount = method(d3d8_GetAdapterCount),
+        .GetAdapterIdentifier = method(d3d8_GetAdapterIdentifier),
+        .GetAdapterModeCount = method(d3d8_GetAdapterModeCount),
+        .EnumAdapterModes = method(d3d8_EnumAdapterModes),
+        .GetAdapterDisplayMode = method(d3d8_GetAdapterDisplayMode),
         .CheckDeviceType = noop(6, null),
         .CheckDeviceFormat = noop(7, null),
         .CheckDeviceMultiSampleType = noop(6, null),
         .CheckDepthStencilMatch = noop(6, null),
-        .GetDeviceCaps = d3d8_GetDeviceCaps,
-        .GetAdapterMonitor = d3d8_GetAdapterMonitor,
-        .CreateDevice = d3d8_CreateDevice,
+        .GetDeviceCaps = method(d3d8_GetDeviceCaps),
+        .GetAdapterMonitor = method(d3d8_GetAdapterMonitor),
+        .CreateDevice = method(d3d8_CreateDevice),
     };
 
     // Arg counts: this + params. E.g. QueryInterface(this, riid, ppv) = 3 args
@@ -928,48 +929,48 @@ pub fn register(environment: *env.Environment) !void {
     const n7 = noop(7, null);
     const n9 = noop(9, null);
     device_vtbl = .{
-        .QueryInterface = n3, // 0: this, riid, ppv
+        .QueryInterface = method(@import("com.zig").noInterface), // 0: this, riid, ppv
         .AddRef = n1, // 1: this
         .Release = noop(1, null),
         .TestCooperativeLevel = noop(1, null),
-        .GetAvailableTextureMem = device_GetAvailableTextureMem,
+        .GetAvailableTextureMem = method(device_GetAvailableTextureMem),
         .ResourceManagerDiscardBytes = n2, // 5: this, Bytes
-        .GetDirect3D = comPtr(device_GetDirect3D, "IDirect3DDevice8::GetDirect3D"),
-        .GetDeviceCaps = device_GetDeviceCaps,
-        .GetDisplayMode = device_GetDisplayMode,
+        .GetDirect3D = method(device_GetDirect3D),
+        .GetDeviceCaps = method(device_GetDeviceCaps),
+        .GetDisplayMode = method(device_GetDisplayMode),
         .GetCreationParameters = n2, // 9: this, pParameters
         .SetCursorProperties = n4, // 10: this, XHotSpot, YHotSpot, pCursorBitmap
         .SetCursorPosition = n4, // 11: this, X, Y, Flags
         .ShowCursor = n2, // 12: this, bShow
         .CreateAdditionalSwapChain = n3, // 13: this, pPresentParams, ppSwapChain
-        .Reset = device_Reset,
-        .Present = device_Present,
-        .GetBackBuffer = comPtr(device_GetBackBuffer, "IDirect3DDevice8::GetBackBuffer"),
+        .Reset = method(device_Reset),
+        .Present = method(device_Present),
+        .GetBackBuffer = method(device_GetBackBuffer),
         .GetRasterStatus = n2, // 17: this, pRasterStatus
         .SetGammaRamp = n3, // 18: this, Flags, pRamp
         .GetGammaRamp = n2, // 19: this, pRamp
-        .CreateTexture = comPtr(device_CreateTexture, "IDirect3DDevice8::CreateTexture"),
+        .CreateTexture = method(device_CreateTexture),
         .CreateVolumeTexture = n9, // 21: this, W, H, D, Levels, Usage, Fmt, Pool, ppVolTex
         .CreateCubeTexture = n7, // 22: this, EdgeLen, Levels, Usage, Fmt, Pool, ppCubeTex
-        .CreateVertexBuffer = comPtr(device_CreateVertexBuffer, "IDirect3DDevice8::CreateVertexBuffer"),
-        .CreateIndexBuffer = comPtr(device_CreateIndexBuffer, "IDirect3DDevice8::CreateIndexBuffer"),
-        .CreateRenderTarget = comPtr(device_CreateRenderTarget, "IDirect3DDevice8::CreateRenderTarget"),
-        .CreateDepthStencilSurface = comPtr(device_CreateDepthStencilSurface, "IDirect3DDevice8::CreateDepthStencilSurface"),
-        .CreateImageSurface = comPtr(device_CreateImageSurface, "IDirect3DDevice8::CreateImageSurface"),
+        .CreateVertexBuffer = method(device_CreateVertexBuffer),
+        .CreateIndexBuffer = method(device_CreateIndexBuffer),
+        .CreateRenderTarget = method(device_CreateRenderTarget),
+        .CreateDepthStencilSurface = method(device_CreateDepthStencilSurface),
+        .CreateImageSurface = method(device_CreateImageSurface),
         .CopyRects = n6, // 28: this, pSrcSurf, pSrcRects, cRects, pDstSurf, pDstPoints
         .UpdateTexture = n3, // 29: this, pSrcTex, pDstTex
         .GetFrontBuffer = n2, // 30: this, pDestSurface
         .SetRenderTarget = noop(3, null),
-        .GetRenderTarget = comPtr(device_GetRenderTarget, "IDirect3DDevice8::GetRenderTarget"),
-        .GetDepthStencilSurface = comPtr(device_GetDepthStencilSurface, "IDirect3DDevice8::GetDepthStencilSurface"),
+        .GetRenderTarget = method(device_GetRenderTarget),
+        .GetDepthStencilSurface = method(device_GetDepthStencilSurface),
         .BeginScene = noop(1, null),
         .EndScene = noop(1, null),
-        .Clear = device_Clear,
+        .Clear = method(device_Clear),
         .SetTransform = n3, // 37: this, State, pMatrix
         .GetTransform = n3, // 38: this, State, pMatrix
         .MultiplyTransform = n3, // 39: this, State, pMatrix
-        .SetViewport = device_SetViewport,
-        .GetViewport = device_GetViewport,
+        .SetViewport = method(device_SetViewport),
+        .GetViewport = method(device_GetViewport),
         .SetMaterial = n2, // 42: this, pMaterial
         .GetMaterial = n2, // 43: this, pMaterial
         .SetLight = n3, // 44: this, Index, pLight
@@ -978,8 +979,8 @@ pub fn register(environment: *env.Environment) !void {
         .GetLightEnable = n3, // 47: this, Index, pEnable
         .SetClipPlane = n3, // 48: this, Index, pPlane
         .GetClipPlane = n3, // 49: this, Index, pPlane
-        .SetRenderState = device_SetRenderState,
-        .GetRenderState = comPtr(device_GetRenderState, "IDirect3DDevice8::GetRenderState"), // 51: this, State, pValue
+        .SetRenderState = method(device_SetRenderState),
+        .GetRenderState = method(device_GetRenderState), // 51: this, State, pValue
         .BeginStateBlock = n1, // 52: this
         .EndStateBlock = n2, // 53: this, pToken
         .ApplyStateBlock = n2, // 54: this, Token
@@ -993,17 +994,17 @@ pub fn register(environment: *env.Environment) !void {
         .GetTextureStageState = n4, // 62: this, Stage, Type, pValue
         .SetTextureStageState = n4, // 63: this, Stage, Type, Value
         .ValidateDevice = n2, // 64: this, pNumPasses
-        .GetInfo = n4, // 65: this, DevInfoID, pDevInfoStruct, Size
+        .GetInfo = method(@import("com.zig").getInfo), // 65: this, DevInfoID, pDevInfoStruct, Size
         .SetPaletteEntries = n3, // 66: this, PaletteNumber, pEntries
         .GetPaletteEntries = n3, // 67: this, PaletteNumber, pEntries
         .SetCurrentTexturePalette = n2, // 68: this, PaletteNumber
         .GetCurrentTexturePalette = n2, // 69: this, pPaletteNumber
         .DrawPrimitive = n4, // 70: this, PrimitiveType, StartVertex, PrimitiveCount
-        .DrawIndexedPrimitive = n7, // 71: this, Type, MinIndex, NumVertices, StartIndex, PrimCount, unused
+        .DrawIndexedPrimitive = n6, // 71: this, Type, MinIndex, NumVertices, StartIndex, PrimCount
         .DrawPrimitiveUP = n5, // 72: this, PrimitiveType, PrimitiveCount, pVertexStreamZeroData, VertexStreamZeroStride
         .DrawIndexedPrimitiveUP = n9, // 73: this, PrimType, MinVertexIdx, NumVertexIdx, PrimCount, pIdxData, IdxDataFmt, pVertData, VertStride
         .ProcessVertices = n6, // 74: this, SrcStartIdx, DestIdx, VertexCount, pDestBuf, Flags
-        .CreateVertexShader = comPtr(device_CreateVertexShader, "IDirect3DDevice8::CreateVertexShader"),
+        .CreateVertexShader = method(device_CreateVertexShader),
         .SetVertexShader = n2, // 76: this, Handle
         .GetVertexShader = n2, // 77: this, pHandle
         .DeleteVertexShader = n2, // 78: this, Handle
@@ -1015,16 +1016,16 @@ pub fn register(environment: *env.Environment) !void {
         .GetStreamSource = n4, // 84: this, StreamNumber, ppStreamData, pStride
         .SetIndices = n3, // 85: this, pIndexData, BaseVertexIndex
         .GetIndices = n3, // 86: this, ppIndexData, pBaseVertexIndex
-        .CreatePixelShader = comPtr(device_CreatePixelShader, "IDirect3DDevice8::CreatePixelShader"),
+        .CreatePixelShader = method(device_CreatePixelShader),
         .SetPixelShader = n2, // 88: this, Handle
         .GetPixelShader = n2, // 89: this, pHandle
         .DeletePixelShader = n2, // 90: this, Handle
         .SetPixelShaderConstant = n4, // 91: this, Register, pConstantData, ConstantCount
         .GetPixelShaderConstant = n4, // 92: this, Register, pConstantData, ConstantCount
-        .DrawRectPatch = n4, // 93: this, Handle, pNumSegs, pRectPatchInfo
-        .DrawTriPatch = n4, // 94: this, Handle, pNumSegs, pTriPatchInfo
-        .DeletePatch = n2, // 95: this, Handle
-        .CreateQuery = n1, // 96: padding
+        .GetPixelShaderFunction = n4, // 93: this, Handle, pData, pSizeOfData
+        .DrawRectPatch = n4, // 94: this, Handle, pNumSegs, pRectPatchInfo
+        .DrawTriPatch = n4, // 95: this, Handle, pNumSegs, pTriPatchInfo
+        .DeletePatch = n2, // 96: this, Handle
     };
 
     // Initialize resource vtable — all entries use noop3 (handles up to this+2 args safely)
@@ -1032,10 +1033,10 @@ pub fn register(environment: *env.Environment) !void {
     // Texture-specific: [17]=GetSurfaceLevel(this, Level, ppSurf)=3, [18]=LockRect(this,Level,pLocked,pRect,Flags)=5
     // VB-specific: [11]=Lock(this,Offset,Size,ppbData,Flags)=5, [12]=Unlock(this)=1
     resource_vtbl = @splat(n3); // [0]: QueryInterface
-    resource_vtbl[1] = comPtr(resource_AddRef, "D3D8Resource::AddRef"); // AddRef
-    resource_vtbl[2] = comPtr(resource_Release, "D3D8Resource::Release"); // Release
+    resource_vtbl[1] = method(resource_AddRef); // AddRef
+    resource_vtbl[2] = method(resource_Release); // Release
     // IDirect3DResource8 methods (3-10) — set correct arg-count noops
-    resource_vtbl[3] = comPtr(resource_GetDevice, "IDirect3DResource8::GetDevice");
+    resource_vtbl[3] = method(resource_GetDevice);
     resource_vtbl[4] = n5; // SetPrivateData(this, refguid, pData, SizeOfData, Flags)
     resource_vtbl[5] = n4; // GetPrivateData(this, refguid, pData, pSizeOfData)
     resource_vtbl[6] = n2; // FreePrivateData(this, refguid)
@@ -1045,14 +1046,14 @@ pub fn register(environment: *env.Environment) !void {
     resource_vtbl[10] = n1; // GetType(this)
 
     // IDirect3DVertexBuffer8: Lock at index 11, Unlock at 12, GetDesc at 13
-    resource_vtbl[11] = comPtr(resource_VBLock, "D3D8Resource::Lock"); // Lock(this, Offset, Size, ppbData, Flags)
+    resource_vtbl[11] = method(resource_VBLock); // Lock(this, Offset, Size, ppbData, Flags)
     resource_vtbl[12] = n1; // Unlock(this)
     resource_vtbl[13] = n2; // Vertex/index buffer GetDesc(this, pDesc)
 
     // IDirect3DTexture8 methods (14-18) — CORRECT indices per D3D8 SDK
-    resource_vtbl[14] = comPtr(texture_GetLevelDesc, "IDirect3DTexture8::GetLevelDesc");
-    resource_vtbl[15] = comPtr(resource_GetSurfaceLevel, "D3D8Resource::GetSurfaceLevel"); // GetSurfaceLevel(this, Level, ppSurf)
-    resource_vtbl[16] = comPtr(resource_LockRect, "D3D8Resource::LockRect"); // LockRect(this, Level, pLockedRect, pRect, Flags)
+    resource_vtbl[14] = method(texture_GetLevelDesc);
+    resource_vtbl[15] = method(resource_GetSurfaceLevel); // GetSurfaceLevel(this, Level, ppSurf)
+    resource_vtbl[16] = method(resource_LockRect); // LockRect(this, Level, pLockedRect, pRect, Flags)
     resource_vtbl[17] = n2; // UnlockRect(this, Level)
     resource_vtbl[18] = n2; // AddDirtyRect(this, pDirtyRect)
 
@@ -1060,14 +1061,14 @@ pub fn register(environment: *env.Environment) !void {
     texture_vtbl = resource_vtbl;
     texture_vtbl[11] = n2; // SetLOD(this, level)
     texture_vtbl[12] = n1; // GetLOD(this)
-    texture_vtbl[13] = comPtr(texture_GetLevelCount, "IDirect3DTexture8::GetLevelCount");
+    texture_vtbl[13] = method(texture_GetLevelCount);
 
     // IDirect3DSurface8 does not inherit IDirect3DResource8: slots 7-10
     // take different arguments, and using the texture slots corrupts ESP.
     surface_vtbl = resource_vtbl;
-    surface_vtbl[7] = comPtr(surface_GetContainer, "IDirect3DSurface8::GetContainer");
-    surface_vtbl[8] = comPtr(surface_GetDesc, "IDirect3DSurface8::GetDesc");
-    surface_vtbl[9] = comPtr(surface_LockRect, "IDirect3DSurface8::LockRect");
+    surface_vtbl[7] = method(surface_GetContainer);
+    surface_vtbl[8] = method(surface_GetDesc);
+    surface_vtbl[9] = method(surface_LockRect);
     surface_vtbl[10] = n1; // UnlockRect(this)
 
     global_d3d8.lpVtbl = &d3d8_vtbl;
@@ -1075,23 +1076,6 @@ pub fn register(environment: *env.Environment) !void {
 
     const builtin_module = "d3d8.dll";
     try environment.addBuiltinExportComptime(builtin_module, "Direct3DCreate8", stub_Direct3DCreate8);
-
-    environment.addBuiltinVtableComptime(IDirect3D8Vtbl, &d3d8_vtbl);
-    environment.addBuiltinVtableComptime(IDirect3DDevice8Vtbl, &device_vtbl);
-
-    // For resource_vtbl which is an array of usize pointers, we manually register them
-    // assuming safe defaults. If the guest calls them natively, dispatchNativeCall
-    // will jump to them. These are mostly noops.
-    if (comptime !@import("../platform.zig").uses_guest_memory) {
-        for (&resource_vtbl) |*func_ptr| {
-            if (func_ptr.* != 0) {
-                const thunks = @import("../x86/thunks.zig");
-                // Since we don't know param_len exactly for the array at comptime, we default to 12 bytes
-                // which handles noop3 safely.
-                thunks.registerNativeImport(@intCast(func_ptr.*), "COM", "D3D8ResourceMethod", 12);
-            }
-        }
-    }
 
     // Finalize PE export directory so games that manually parse PE exports
     // (e.g. Europa 1400 TL) can find Direct3DCreate8 in the fake header.
@@ -1240,6 +1224,9 @@ test "D3D8 Present copies BGRA verbatim and Clear fills each pixel" {
     try std.testing.expectEqual(@as(i32, 0), device_Clear(&global_d3d8_device, 0, 0, 3, 0x00A1B2C3, 0, 0));
     for (0..6) |i| try std.testing.expectEqualSlices(u8, &[_]u8{ 0xC3, 0xB2, 0xA1, 255 }, sb[i * 4 ..][0..4]);
     try std.testing.expectEqualSlices(u8, &[_]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24 }, &fb);
+    // Without a GUI there is no framebuffer to present to.
+    renderer.global_framebuf = &.{};
+    try std.testing.expectEqual(@as(i32, 0), device_Present(&global_d3d8_device, 0, 0, 0, 0));
 }
 
 test "D3D8 creation refuses sizes past the advertised caps before allocating" {
@@ -1343,4 +1330,13 @@ test "D3D8 Present and Clear fail instead of silently skipping after a grow" {
     try std.testing.expect(device_Present(&global_d3d8_device, 0, 0, 0, 0) < 0);
     try std.testing.expect(device_Clear(&global_d3d8_device, 0, 0, 3, 0x00A1B2C3, 0, 0) < 0);
     for (fb) |b| try std.testing.expectEqual(@as(u8, 0xEE), b);
+}
+
+test "D3D8 vtables match the SDK's slot count and argument counts" {
+    var environment = env.Environment.init(std.testing.allocator);
+    defer environment.deinit();
+    try register(&environment);
+    const expectArity = @import("com.zig").expectArity;
+    try expectArity("3112142436766427", &d3d8_vtbl);
+    try expectArity("3111122222442325423289766765632322117333222233333333122223223344243322465965222444444333222444442", &device_vtbl);
 }

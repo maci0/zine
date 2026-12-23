@@ -58,7 +58,7 @@ pub fn init() !void {
         .handler = &exitHandler,
     });
 
-    // Everything callCompat32_4 needs is set up here, before a second guest
+    // Everything callCompat32Args needs is set up here, before a second guest
     // thread exists.
     return_thunk_id = thunks.registerThunk(.{
         .name = "__compat_return",
@@ -314,23 +314,93 @@ var saved_states: [MAX_COMPAT_CALLS]SavedState = undefined;
 var call_stacks: []align(4096) u8 = &.{};
 /// One bit per claimed slot.
 var slots_used: std.atomic.Value(u32) = .init(0);
+/// Linux thread id that claimed each slot, 0 while it is free.
+var slot_owners: [MAX_COMPAT_CALLS]std.atomic.Value(i32) = @splat(.init(0));
 var return_thunk_id: u32 = 0;
 var return_stub: u32 = 0;
 
 fn claimCallSlot() ?u5 {
+    releaseStaleSlots();
+    const tid = std.os.linux.gettid();
     var used = slots_used.load(.monotonic);
     while (used != std.math.maxInt(u32)) {
         const slot: u5 = @intCast(@ctz(~used));
-        used = slots_used.cmpxchgWeak(used, used | (@as(u32, 1) << slot), .acquire, .monotonic) orelse return slot;
+        used = slots_used.cmpxchgWeak(used, used | (@as(u32, 1) << slot), .acquire, .monotonic) orelse {
+            slot_owners[slot].store(tid, .monotonic);
+            return slot;
+        };
     }
     return null;
+}
+
+fn ownedSlots(tid: i32) u32 {
+    var mask: u32 = 0;
+    for (&slot_owners, 0..) |*owner, slot| {
+        if (owner.load(.monotonic) == tid) mask |= @as(u32, 1) << @intCast(slot);
+    }
+    return mask;
+}
+
+/// The calls the calling thread is inside: its stack pointer is on the
+/// innermost one's stack, and each saved RSP on the stack of the call around
+/// it. Guest code can leave a call without returning (an SEH handler jumps to
+/// its catch block, ExitThread), so an owned slot not among these is stale.
+fn activeSlots(sp: usize) struct { mask: u32, outermost: ?usize } {
+    var mask: u32 = 0;
+    var outermost: ?usize = null;
+    var at = sp;
+    while (stackSlot(at)) |slot| {
+        const bit = @as(u32, 1) << @intCast(slot);
+        if (mask & bit != 0) break;
+        mask |= bit;
+        outermost = slot;
+        at = saved_states[slot].rsp;
+    }
+    return .{ .mask = mask, .outermost = outermost };
+}
+
+fn releaseCallSlots(mask: u32) void {
+    if (mask == 0) return;
+    var left = mask;
+    while (left != 0) : (left &= left - 1) slot_owners[@ctz(left)].store(0, .monotonic);
+    _ = slots_used.fetchAnd(~mask, .release);
+}
+
+/// Ends the guest thread the caller runs in: its outermost `callCompat32`
+/// returns `exit_code`. The caller there releases the inner slots, once RSP is
+/// off their stacks (`releaseStaleSlots`). The abandoned signal frames need no
+/// return: the handler runs with nothing blocked, on the guest's own stack.
+pub fn leaveThread(exit_code: u32) noreturn {
+    const active = activeSlots(@frameAddress());
+    const slot = active.outermost orelse {
+        log.err("compat_thunks: thread exit outside the compat call stacks", .{});
+        std.process.exit(1);
+    };
+    const state = &saved_states[slot];
+    state.result = exit_code;
+    asm volatile (
+        \\ movq %[rsp], %%rsp
+        \\ jmpq *%[rip]
+        :
+        : [rsp] "r" (state.rsp),
+          [rip] "r" (state.rip),
+        : .{ .memory = true });
+    unreachable;
+}
+
+/// Frees the calls this thread left without returning.
+pub fn releaseStaleSlots() void {
+    releaseCallSlots(ownedSlots(std.os.linux.gettid()) & ~activeSlots(@frameAddress()).mask);
 }
 
 /// The slot whose stack holds the guest ESP, or null when it is on none.
 fn callSlotOf(uctx: *@import("../platform/signal_context.zig").ucontext_t) ?usize {
     const REG = @import("../platform/signal_context.zig").REG;
-    const esp: u32 = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[REG.RSP])));
-    const offset = @as(usize, esp) -% @intFromPtr(call_stacks.ptr);
+    return stackSlot(@as(u32, @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[REG.RSP])))));
+}
+
+fn stackSlot(address: usize) ?usize {
+    const offset = address -% @intFromPtr(call_stacks.ptr);
     return if (offset < call_stacks.len) offset / CALL_STACK_SIZE else null;
 }
 
@@ -362,7 +432,15 @@ pub noinline fn callCompat32(target: u32, arg0: u32, arg1: u32, arg2: u32) u32 {
 }
 
 pub noinline fn callCompat32_4(target: u32, arg0: u32, arg1: u32, arg2: u32, arg3: u32) u32 {
+    return callCompat32Args(target, &.{ arg0, arg1, arg2, arg3 });
+}
+
+/// callCompat32 for any argument count the space above the entry ESP holds:
+/// the frame starts 64 bytes below the slot's top, so 14 dwords fit after the
+/// return address.
+pub noinline fn callCompat32Args(target: u32, args: []const u32) u32 {
     if (comptime !platform.is_x86_64) return 0;
+    std.debug.assert(args.len <= 14);
     // Each guard below reports itself: the caller records this return value as
     // a thread exit code, so a silent 0 is a thread that never ran and the
     // guest reads as a clean exit.
@@ -376,13 +454,10 @@ pub noinline fn callCompat32_4(target: u32, arg0: u32, arg1: u32, arg2: u32, arg
     };
     const esp: u32 = @intCast(@intFromPtr(call_stacks.ptr) + (@as(usize, slot) + 1) * CALL_STACK_SIZE - 64);
 
-    // Build stdcall frame: [ret_stub] [arg0] [arg1] [arg2] [arg3]
+    // Build stdcall frame: [ret_stub] [args...]
     const stack_ptr = @as([*]u32, @ptrFromInt(@as(usize, esp)));
     stack_ptr[0] = return_stub;
-    stack_ptr[1] = arg0;
-    stack_ptr[2] = arg1;
-    stack_ptr[3] = arg2;
-    stack_ptr[4] = arg3;
+    @memcpy(stack_ptr[1..][0..args.len], args);
 
     const save_entry = &saved_states[slot];
     save_entry.result = 0;
@@ -397,6 +472,11 @@ pub noinline fn callCompat32_4(target: u32, arg0: u32, arg1: u32, arg2: u32, arg
         \\ pushq %%r14
         \\ pushq %%r15
         \\ pushq %%rbp
+        // and the inputs, which 32-bit code or leaveThread's caller changes
+        \\ pushq %%rcx
+        \\ pushq %%rdx
+        \\ pushq %%rsi
+        \\ pushq %%rdi
         // Save RSP so returnFromCompat can restore it
         \\ movq %%rsp, (%%rsi)
         // Save the landing address (label after iretq)
@@ -418,6 +498,10 @@ pub noinline fn callCompat32_4(target: u32, arg0: u32, arg1: u32, arg2: u32, arg
         \\ iretq
         // Landing: returnFromCompat restored RSP here and set RIP to 1:
         \\ 1:
+        \\ popq %%rdi
+        \\ popq %%rsi
+        \\ popq %%rdx
+        \\ popq %%rcx
         \\ popq %%rbp
         \\ popq %%r15
         \\ popq %%r14
@@ -429,11 +513,11 @@ pub noinline fn callCompat32_4(target: u32, arg0: u32, arg1: u32, arg2: u32, arg
           [save_rip_ptr] "{rdi}" (&save_entry.rip),
           [guest_esp] "{rcx}" (@as(u64, esp)),
           [guest_eip] "{rdx}" (@as(u64, target)),
-        : .{ .rax = true, .memory = true });
+        : .{ .rax = true, .r8 = true, .r9 = true, .r10 = true, .r11 = true, .memory = true, .cc = true, .fpsr = true, .mxcsr = true, .xmm0 = true, .xmm1 = true, .xmm2 = true, .xmm3 = true, .xmm4 = true, .xmm5 = true, .xmm6 = true, .xmm7 = true, .xmm8 = true, .xmm9 = true, .xmm10 = true, .xmm11 = true, .xmm12 = true, .xmm13 = true, .xmm14 = true, .xmm15 = true });
 
     // returnFromCompat wrote the result and restored RSP/RIP to land here
     const result = save_entry.result;
-    _ = slots_used.fetchAnd(~(@as(u32, 1) << slot), .release);
+    releaseCallSlots(@as(u32, 1) << slot);
     return result;
 }
 

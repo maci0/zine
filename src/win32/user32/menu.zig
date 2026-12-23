@@ -4,6 +4,7 @@ const log = @import("../../log.zig");
 const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
 const user32 = @import("state.zig");
+const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const json_escape = @import("../../json_escape.zig");
 /// Guards the popup-menu table, item-state table, and handle counter in
@@ -114,44 +115,44 @@ fn releasePopupMenu(hMenu: usize) void {
     }
 }
 
-/// AppendMenu / InsertMenu core: puts an item at `position`, or replaces one
-/// in place. The natural key is the command id when !by_position, else the
-/// position: a retry/rerun of the same setup step at an existing id/index
-/// replaces that item instead of stacking a second entry the user would see
-/// twice. An unknown id or an index at/past the end appends. Separators (id
-/// -1) have no id key.
+const MF_SEPARATOR: u32 = 0x0800;
+const at_end: u32 = std.math.maxInt(u32);
+
+/// AppendMenu / InsertMenu core. A separator goes in before `position` (an
+/// index when by_position, else the command id of the item it precedes) and
+/// moves the rest down. Other items replace one in place: the natural key is
+/// the command id when !by_position, else the position, so a retry/rerun of the
+/// same setup step replaces that item instead of stacking a second entry the
+/// user would see twice. An unknown id or an index at/past the end appends.
 fn insertPopupItem(hMenu: usize, position: u32, by_position: bool, id: i32, text: []const u8, flags: u32) bool {
     menu_mutex.lock();
     defer menu_mutex.unlock();
     const pm = getOrCreatePopupMenuLocked(hMenu) orelse return false;
+    const separator = (flags & MF_SEPARATOR) != 0;
+    const key: i64 = if (separator) position else id;
     const at = if (by_position) @min(position, pm.count) else for (pm.items[0..pm.count], 0..) |*it, i| {
-        if (id >= 0 and it.id == id) break i;
+        if (key >= 0 and it.id == key and (separator or (it.flags & MF_SEPARATOR) == 0)) break i;
     } else pm.count;
-    const appended = at == pm.count;
-    if (appended) {
+    const inserted = separator or at == pm.count;
+    if (inserted) {
         if (pm.count >= pm.items.len) return false;
+        std.mem.copyBackwards(PopupItem, pm.items[at + 1 .. pm.count + 1], pm.items[at..pm.count]);
         pm.count += 1;
     }
     const it = &pm.items[at];
-    if (appended or id >= 0) it.id = id;
+    if (inserted or id >= 0) it.id = id;
     it.flags = flags;
     it.len = @intCast(text_utils.copyCString(&it.text, text));
     return true;
 }
 
-/// A guest item string as UTF-8 in `buf`.
-fn menuText(lpNewItem: usize, wide: bool, buf: []u8) []const u8 {
-    return if (wide) text_utils.wideToUtf8(trace.c_span_w(lpNewItem), buf) else ansi.toUtf8(trace.c_span(lpNewItem), buf);
-}
-
 fn appendMenu(hMenu: usize, uFlags: u32, uIDNewItem: usize, lpNewItem: usize, wide: bool) i32 {
-    const MF_SEPARATOR: u32 = 0x0800;
     if ((uFlags & MF_SEPARATOR) != 0) {
-        if (!insertPopupItem(hMenu, 0, false, -1, "", uFlags)) return 0;
+        if (!insertPopupItem(hMenu, at_end, true, -1, "", uFlags)) return 0;
     } else if (lpNewItem != 0) {
         const id: u32 = @intCast(uIDNewItem & 0xFFFF);
         var text_buf: [256]u8 = undefined;
-        if (!insertPopupItem(hMenu, 0, false, @intCast(id), menuText(lpNewItem, wide, &text_buf), uFlags)) return 0;
+        if (!insertPopupItem(hMenu, 0, false, @intCast(id), user32.guestText(lpNewItem, wide, &text_buf), uFlags)) return 0;
         // Mirror CHECKED/GRAYED/DISABLED into the item-state table so
         // GetMenuState reports them (like real Win32 menu construction).
         mirrorMenuSlotFlags(menuItemKey(hMenu, id), uFlags);
@@ -171,10 +172,7 @@ pub fn AppendMenuW(hMenu: usize, uFlags: u32, uIDNewItem: usize, lpNewItem: usiz
 /// TrackPopupMenu: show the popup menu in the web/FLTK UI and block modally
 /// until the user picks an item (context_menu_select) or dismisses it.
 pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32, hWnd: usize, prcRect: usize) callconv(w32cc.WINAPI) i32 {
-    _ = uFlags;
-    _ = nReserved;
-    _ = hWnd;
-    _ = prcRect;
+    _ = .{ nReserved, prcRect };
     const renderer = @import("../../gui/renderer.zig");
     const platform = @import("../../platform.zig");
     if (!platform.is_native or renderer.active_backend == .none) return 0; // no UI to show — don't block
@@ -187,7 +185,6 @@ pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32,
     var items_len: usize = 0;
     items_len = 1;
     items_buf[0] = '[';
-    const MF_SEPARATOR: u32 = 0x0800;
     const MF_CHECKED: u32 = 0x0008;
     const MF_GRAYED: u32 = 0x0001;
     const MF_DISABLED: u32 = 0x0002;
@@ -242,7 +239,15 @@ pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32,
     }
     const chosen = renderer.context_menu_result.load(.acquire);
     if (trace.enable_tracing) trace.print("USER32: TrackPopupMenu -> {d}\n", .{chosen});
-    return @intCast(chosen);
+    const TPM_NONOTIFY: u32 = 0x0080;
+    const TPM_RETURNCMD: u32 = 0x0100;
+    if ((uFlags & TPM_RETURNCMD) != 0) return @intCast(chosen);
+    if (chosen != 0 and (uFlags & TPM_NONOTIFY) == 0) user32.postMessageTo(hWnd, w32.WM_COMMAND, chosen, 0);
+    return 1;
+}
+
+pub fn TrackPopupMenuEx(hMenu: usize, uFlags: u32, x: i32, y: i32, hWnd: usize, lptpm: usize) callconv(w32cc.WINAPI) i32 {
+    return TrackPopupMenu(hMenu, uFlags, x, y, 0, hWnd, lptpm);
 }
 
 // Menu item state tracking: key = (hMenu, uId), value = MF_* flags
@@ -394,11 +399,10 @@ pub fn stub_InsertMenuW(hMenu: usize, uPosition: u32, uFlags: u32, uIDNewItem: u
 }
 
 fn insertMenuCommon(hMenu: usize, uPosition: u32, uFlags: u32, uIDNewItem: usize, lpNewItem: usize, wide: bool) i32 {
-    const MF_SEPARATOR: u32 = 0x0800;
     const MF_BYPOSITION: u32 = 0x0400;
     if (trace.enable_tracing) trace.print("USER32: InsertMenu{s} (menu={X}, pos={d}, id={d}, flags={x})\n", .{ if (wide) "W" else "A", hMenu, uPosition, uIDNewItem, uFlags });
     if ((uFlags & MF_SEPARATOR) != 0) {
-        if (!insertPopupItem(hMenu, uPosition, true, -1, "", uFlags)) return 0;
+        if (!insertPopupItem(hMenu, uPosition, (uFlags & MF_BYPOSITION) != 0, -1, "", uFlags)) return 0;
         return 1;
     }
     if (lpNewItem == 0) return 1;
@@ -411,7 +415,7 @@ fn insertMenuCommon(hMenu: usize, uPosition: u32, uFlags: u32, uIDNewItem: usize
     // it. Otherwise key by position (the documented default), which also
     // keeps one item per index on rerun.
     var text_buf: [256]u8 = undefined;
-    const text = menuText(lpNewItem, wide, &text_buf);
+    const text = user32.guestText(lpNewItem, wide, &text_buf);
     const id: i32 = @intCast(uIDNewItem & 0xFFFF);
     const by_position = (uFlags & MF_BYPOSITION) != 0 or uPosition != uIDNewItem;
     if (!insertPopupItem(hMenu, uPosition, by_position, id, text, uFlags)) return 0;
@@ -419,43 +423,56 @@ fn insertMenuCommon(hMenu: usize, uPosition: u32, uFlags: u32, uIDNewItem: usize
     return 1;
 }
 
+/// Win98/2000 MENUITEMINFO, the same 48 bytes for the A and W forms.
+const MENUITEMINFO = extern struct {
+    cbSize: u32 = 48,
+    fMask: u32 = 0,
+    fType: u32 = 0,
+    fState: u32 = 0,
+    wID: u32 = 0,
+    hSubMenu: u32 = 0,
+    hbmpChecked: u32 = 0,
+    hbmpUnchecked: u32 = 0,
+    dwItemData: u32 = 0,
+    dwTypeData: u32 = 0,
+    cch: u32 = 0,
+    hbmpItem: u32 = 0,
+};
+const MIIM_STATE: u32 = 0x01;
+const MIIM_ID: u32 = 0x02;
+const MIIM_SUBMENU: u32 = 0x04;
+const MIIM_TYPE: u32 = 0x10;
+const MIIM_STRING: u32 = 0x40;
+const MIIM_FTYPE: u32 = 0x100;
+
 /// InsertMenuItemA. Implementation status: Partially implemented (reads
 /// MENUITEMINFOA wID/fType/fState/dwTypeData from the guest struct).
 pub fn stub_InsertMenuItemA(hMenu: usize, item: u32, fByPosition: i32, lpmi: usize) callconv(w32cc.WINAPI) i32 {
-    const MF_SEPARATOR: u32 = 0x0800;
-    const MF_CHECKED: u32 = 0x0008;
-    const MF_GRAYED: u32 = 0x0001;
-    const MF_DISABLED: u32 = 0x0002;
-    const MFT_SEPARATOR: u32 = 0x00000800;
-    const MIIM_ID: u32 = 0x02;
-    const MIIM_TYPE: u32 = 0x10;
-    const MIIM_STRING: u32 = 0x40;
-    const MIIM_STATE: u32 = 0x01;
-    const MIIM_FTYPE: u32 = 0x80;
-    if (trace.enable_tracing) trace.print("USER32: InsertMenuItemA(menu={X}, item={d}, byPos={d})\n", .{ hMenu, item, fByPosition });
+    return insertMenuItem("InsertMenuItemA", hMenu, item, fByPosition, lpmi, false);
+}
+
+pub fn InsertMenuItemW(hMenu: usize, item: u32, fByPosition: i32, lpmi: usize) callconv(w32cc.WINAPI) i32 {
+    return insertMenuItem("InsertMenuItemW", hMenu, item, fByPosition, lpmi, true);
+}
+
+fn insertMenuItem(comptime api: []const u8, hMenu: usize, item: u32, fByPosition: i32, lpmi: usize, wide: bool) i32 {
+    const MFT_BITMAP: u32 = 0x0004;
+    const MFT_OWNERDRAW: u32 = 0x0100;
+    const state_flags: u32 = 0x0001 | 0x0002 | 0x0008; // MF_GRAYED | MF_DISABLED | MF_CHECKED
+    if (trace.enable_tracing) trace.print("USER32: " ++ api ++ "(menu={X}, item={d}, byPos={d})\n", .{ hMenu, item, fByPosition });
     if (lpmi == 0) return 1;
-    const mi: [*]const u8 = @ptrFromInt(trace.addr(lpmi));
-    const fmask = std.mem.readInt(u32, mi[4..8], .little);
-    const ftype = std.mem.readInt(u32, mi[8..12], .little);
-    var flags: u32 = 0;
-    const is_sep = (fmask & (MIIM_TYPE | MIIM_FTYPE)) != 0 and (ftype & MFT_SEPARATOR) != 0;
-    if (fmask & MIIM_STATE != 0) {
-        const state = std.mem.readInt(u32, mi[16..20], .little);
-        flags |= state & (MF_CHECKED | MF_GRAYED | MF_DISABLED);
-    }
-    if (is_sep) flags |= MF_SEPARATOR;
-    const w_id = std.mem.readInt(u32, mi[12..16], .little);
-    const id: i32 = if (fmask & MIIM_ID != 0) @intCast(w_id & 0xFFFF) else -1;
+    const mi: MENUITEMINFO = @as(*align(1) const MENUITEMINFO, @ptrFromInt(trace.addr(lpmi))).*;
+    const ftype = if ((mi.fMask & (MIIM_TYPE | MIIM_FTYPE)) != 0) mi.fType else 0;
+    // MIIM_TYPE is the Win95 form: it sets the type and the string together.
+    const has_text = (mi.fMask & MIIM_STRING) != 0 or
+        ((mi.fMask & MIIM_TYPE) != 0 and (ftype & (MFT_BITMAP | MFT_OWNERDRAW)) == 0);
+    var flags = ftype & MF_SEPARATOR;
+    if ((mi.fMask & MIIM_STATE) != 0) flags |= mi.fState & state_flags;
+    const id: i32 = if ((mi.fMask & MIIM_ID) != 0) @intCast(mi.wID & 0xFFFF) else -1;
     var text_buf: [256]u8 = undefined;
-    var text: []const u8 = "";
-    if ((fmask & MIIM_STRING) != 0 and !is_sep) {
-        const type_data = std.mem.readInt(u32, mi[32..36], .little);
-        if (type_data != 0) text = ansi.toUtf8(trace.c_span(@as(usize, type_data)), &text_buf);
-    }
+    const text = if (has_text and (flags & MF_SEPARATOR) == 0) user32.guestText(mi.dwTypeData, wide, &text_buf) else "";
     if (!insertPopupItem(hMenu, item, fByPosition != 0, id, text, flags)) return 0;
-    if (id >= 0) {
-        mirrorMenuSlotFlags(menuItemKey(hMenu, @as(u32, @intCast(w_id & 0xFFFF))), flags);
-    }
+    if (id >= 0) mirrorMenuSlotFlags(menuItemKey(hMenu, @intCast(id)), flags);
     return 1;
 }
 
@@ -537,37 +554,13 @@ pub fn GetMenuItemInfoA(hMenu: usize, uItem: u32, fByPosition: i32, lpmii: usize
     if (trace.enable_tracing) trace.print("USER32: GetMenuItemInfoA(item={d}, byPos={d})\n", .{ uItem, fByPosition });
     if (lpmii == 0) return 0;
 
-    // Read fMask at offset +4
-    const fMask = @as(*align(1) const u32, @ptrFromInt(lpmii + 4)).*;
-
-    const MIIM_ID: u32 = 0x02;
-    const MIIM_SUBMENU: u32 = 0x04;
-    const MIIM_TYPE: u32 = 0x10;
-    const MIIM_STRING: u32 = 0x40;
-
-    // If fMask has MIIM_TYPE (0x10), set fType at +8 to MFT_STRING (0)
-    if (fMask & MIIM_TYPE != 0) {
-        @as(*align(1) u32, @ptrFromInt(lpmii + 8)).* = 0; // MFT_STRING
-    }
-
-    // If fMask has MIIM_ID (0x02), set wID at +12 to uItem
-    if (fMask & MIIM_ID != 0) {
-        @as(*align(1) u32, @ptrFromInt(lpmii + 12)).* = uItem;
-    }
-
-    // If fMask has MIIM_SUBMENU (0x04), set hSubMenu at +20 to 0
-    if (fMask & MIIM_SUBMENU != 0) {
-        @as(*align(1) u32, @ptrFromInt(lpmii + 20)).* = 0;
-    }
-
-    // If fMask has MIIM_STRING (0x40), write empty string to dwTypeData
-    if (fMask & MIIM_STRING != 0) {
-        const dwTypeData = @as(*align(1) u32, @ptrFromInt(lpmii + 32)).*;
-        if (dwTypeData != 0) {
-            @as(*u8, @ptrFromInt(dwTypeData)).* = 0; // empty string
-        }
-        // Set cch at +36 to 0 (empty string length)
-        @as(*align(1) u32, @ptrFromInt(lpmii + 36)).* = 0;
+    const mi: *align(1) MENUITEMINFO = @ptrFromInt(trace.addr(lpmii));
+    if ((mi.fMask & MIIM_TYPE) != 0) mi.fType = 0; // MFT_STRING
+    if ((mi.fMask & MIIM_ID) != 0) mi.wID = uItem;
+    if ((mi.fMask & MIIM_SUBMENU) != 0) mi.hSubMenu = 0;
+    if ((mi.fMask & (MIIM_STRING | MIIM_TYPE)) != 0) {
+        if (mi.dwTypeData != 0 and mi.cch != 0) @as(*u8, @ptrFromInt(trace.addr(mi.dwTypeData))).* = 0; // empty string
+        mi.cch = 0;
     }
 
     return 1; // success
@@ -644,12 +637,9 @@ test "retry: InsertMenuA by position and by command keeps one item" {
 test "retry: InsertMenuItemA by position twice keeps one item" {
     if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     defer releasePopupMenu(0x7773);
-    var mii: [48]u8 = @splat(0);
-    // cbSize, fMask=STATE|ID|STRING, fType=0, wID, fState, dwTypeData at +32.
-    std.mem.writeInt(u32, mii[4..8], 0x01 | 0x02 | 0x40, .little);
-    std.mem.writeInt(u32, mii[12..16], 920, .little);
+    var mii: MENUITEMINFO = .{ .fMask = MIIM_STATE | MIIM_ID | MIIM_STRING, .wID = 920 };
     const label = "Print\x00";
-    std.mem.writeInt(u32, mii[32..36], @intCast(@intFromPtr(label.ptr)), .little);
+    mii.dwTypeData = @intCast(@intFromPtr(label.ptr));
     const lp = @intFromPtr(&mii);
     try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuItemA(0x7773, 0, 1, lp));
     try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuItemA(0x7773, 0, 1, lp));
@@ -658,7 +648,7 @@ test "retry: InsertMenuItemA by position twice keeps one item" {
     try std.testing.expectEqualStrings("Print", pm.items[0].text[0..pm.items[0].len]);
     // By command at the same id replaces text, still one item.
     const label2 = "Print Preview\x00";
-    std.mem.writeInt(u32, mii[32..36], @intCast(@intFromPtr(label2.ptr)), .little);
+    mii.dwTypeData = @intCast(@intFromPtr(label2.ptr));
     try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuItemA(0x7773, 920, 0, lp));
     const pm2 = findPopupMenuLocked(0x7773).?;
     try std.testing.expectEqual(@as(usize, 1), pm2.count);
@@ -841,4 +831,91 @@ test "concurrent menu flag updates stay within serializable outcomes" {
     }
     ta.join();
     tb.join();
+}
+
+test "InsertMenu separators move the later items down" {
+    defer releasePopupMenu(0x7774);
+    const mf_byposition: u32 = 0x0400;
+    for ([_]u32{ 921, 922, 923 }) |id| _ = stub_AppendMenuA(0x7774, 0, id, @intFromPtr("Item"));
+    try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuA(0x7774, 1, MF_SEPARATOR | mf_byposition, 0, 0));
+    try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuA(0x7774, 923, MF_SEPARATOR, 0, 0)); // Before item 923.
+    try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7774, MF_SEPARATOR, 0, 0));
+    const pm = findPopupMenuLocked(0x7774).?;
+    var ids: [6]i32 = undefined;
+    try std.testing.expectEqual(ids.len, pm.count);
+    for (pm.items[0..pm.count], &ids) |it, *id| id.* = if ((it.flags & MF_SEPARATOR) != 0) 0 else it.id;
+    try std.testing.expectEqualSlices(i32, &.{ 921, 0, 922, 0, 923, 0 }, &ids);
+}
+
+test "menu item info uses the documented 48-byte layout" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
+    defer releasePopupMenu(0x7775);
+    // cbSize, fMask, fType, fState, wID, hSubMenu, two bitmaps, dwItemData,
+    // dwTypeData, cch, hbmpItem, as a guest lays them out.
+    var raw: [12]u32 = @splat(0);
+    raw[0] = 48;
+    raw[1] = 0x01 | 0x02 | 0x10; // MIIM_STATE | MIIM_ID | MIIM_TYPE
+    raw[3] = 0x0008; // MFS_CHECKED
+    raw[4] = 930;
+    raw[9] = @intCast(@intFromPtr(std.unicode.utf8ToUtf16LeStringLiteral("caf\u{00E9}")));
+    try std.testing.expectEqual(@as(i32, 1), InsertMenuItemW(0x7775, 0, 1, @intFromPtr(&raw)));
+    const it = &findPopupMenuLocked(0x7775).?.items[0];
+    try std.testing.expectEqual(@as(i32, 930), it.id);
+    try std.testing.expectEqual(@as(u32, 0x0008), it.flags);
+    try std.testing.expectEqualStrings("caf\u{00E9}", it.text[0..it.len]);
+
+    // Static, so its address fits the 32-bit field.
+    const guest = struct {
+        var text: [4]u8 = @splat(0xCC);
+    };
+    raw = @splat(0xCCCCCCCC);
+    raw[1] = 0x02 | 0x40; // MIIM_ID | MIIM_STRING
+    raw[9] = @intCast(@intFromPtr(&guest.text));
+    raw[10] = guest.text.len;
+    try std.testing.expectEqual(@as(i32, 1), GetMenuItemInfoA(0x7775, 930, 0, @intFromPtr(&raw)));
+    try std.testing.expectEqual(@as(u32, 0xCCCCCCCC), raw[3]);
+    try std.testing.expectEqual(@as(u32, 930), raw[4]);
+    try std.testing.expectEqual(@as(u32, 0xCCCCCCCC), raw[8]);
+    try std.testing.expectEqual(@as(u32, 0), raw[10]);
+    try std.testing.expectEqual(@as(u8, 0), guest.text[0]);
+}
+
+test "TrackPopupMenu returns the command or posts it" {
+    const renderer = @import("../../gui/renderer.zig");
+    const Frontend = struct {
+        fn choose() void {
+            // TrackPopupMenu resets the flag before it shows the menu.
+            while (renderer.context_menu_chosen.load(.acquire)) std.atomic.spinLoopHint();
+            @import("../../runtime.zig").pauseOrAdvance(20 * std.time.ns_per_ms);
+            renderer.context_menu_result.store(941, .release);
+            renderer.context_menu_chosen.store(true, .release);
+        }
+    };
+    const saved_backend = renderer.active_backend;
+    defer renderer.active_backend = saved_backend;
+    renderer.active_backend = .browser_wasm; // Shows nothing and does not refuse.
+    defer releasePopupMenu(0x7776);
+    _ = stub_AppendMenuA(0x7776, 0, 941, @intFromPtr("Item"));
+    user32.pending_command_mutex.lock();
+    const saved_head = user32.pending_messages_head;
+    user32.pending_messages_head = user32.pending_messages_tail;
+    user32.pending_command_mutex.unlock();
+    defer {
+        user32.pending_command_mutex.lock();
+        user32.pending_messages_head = saved_head;
+        user32.pending_command_mutex.unlock();
+    }
+    for ([_]struct { u32, i32, bool }{
+        .{ 0x0100, 941, false }, // TPM_RETURNCMD
+        .{ 0x0080, 1, false }, // TPM_NONOTIFY
+        .{ 0, 1, true },
+    }) |case| {
+        renderer.context_menu_chosen.store(true, .release);
+        const frontend = try std.Thread.spawn(.{}, Frontend.choose, .{});
+        defer frontend.join();
+        try std.testing.expectEqual(case[1], TrackPopupMenu(0x7776, case[0], 0, 0, 0, 0x4321, 0));
+        try std.testing.expectEqual(case[2], user32.pending_messages_head != user32.pending_messages_tail);
+    }
+    const msg = user32.pending_messages[user32.pending_messages_tail];
+    try std.testing.expectEqual([3]u32{ 0x4321, w32.WM_COMMAND, 941 }, [3]u32{ msg.hwnd, msg.message, msg.wParam });
 }

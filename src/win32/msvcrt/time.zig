@@ -529,7 +529,7 @@ pub fn strftime(str: usize, maxsize: usize, format_ptr: usize, tm_ptr: usize) ca
             'w' => std.fmt.bufPrint(&num_buf, "{d}", .{wday}) catch null,
             'W' => std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(weekNumber(&tm, false))}) catch null,
             'x' => std.fmt.bufPrint(&num_buf, "{d:0>2}/{d:0>2}/{d:0>2}", .{ pad2(tm.tm_mon + 1), pad2(tm.tm_mday), pad2(@mod(year_full, 100)) }) catch null,
-            'X' => std.fmt.bufPrint(&num_buf, "{d:0>2}:{d:0>2}:{d:0>2}", .{ pad2(hour12), pad2(@mod(tm.tm_min, 60)), pad2(@mod(tm.tm_sec, 60)) }) catch null,
+            'X' => std.fmt.bufPrint(&num_buf, "{d:0>2}:{d:0>2}:{d:0>2}", .{ pad2(@mod(tm.tm_hour, 24)), pad2(@mod(tm.tm_min, 60)), pad2(@mod(tm.tm_sec, 60)) }) catch null,
             'y' => std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(@mod(year_full, 100))}) catch null,
             'Y' => std.fmt.bufPrint(&num_buf, "{d}", .{year_full}) catch null,
             'z' => "+0000",
@@ -895,7 +895,7 @@ test "strftime formats the UTC guest clock with an explicit zero offset" {
     try testing.expectEqualStrings("24", strftimeOut("%y", &tm));
     try testing.expectEqualStrings("20", strftimeOut("%C", &tm));
     try testing.expectEqualStrings("02/29/24", strftimeOut("%x", &tm));
-    try testing.expectEqualStrings("11:05:09", strftimeOut("%X", &tm));
+    try testing.expectEqualStrings("23:05:09", strftimeOut("%X", &tm));
 }
 
 test "strftime %C and %y recombine for negative years" {

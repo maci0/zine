@@ -36,7 +36,7 @@ The core orchestrator that bridges the x86 decoder and the WASM emitter.
 
 - **Register Mapping**: Maps x86 general-purpose registers (EAX...EDI) to contiguous WebAssembly local variables (`i32`).
 - **Translation Loop**: Decodes x86 instructions sequentially using `decoder.zig` (producing compact `Instruction` structs with flat `OpKind` operand encoding) and delegates them to the translation logic until it encounters an unsupported opcode or the block terminates. Uses `insn.has_modrm` and `insn.modrm_reg` for group instruction sub-opcode dispatch, and `insn.op0_kind`/`insn.op1_kind` for operand type dispatch.
-- **Instruction Support**: Translates a subset of the interpreter's instructions, including data movement, ALU, multiply/divide, shifts/rotates, and flag manipulation. Unsupported instructions (including FPU, I/O, BCD, and segment-register operations) return `error.UnsupportedOpcode`, rejecting the block so the execution loop falls back to the interpreter. They are not compiled as no-ops (`src/jit/compiler.zig`, changed in commit `46c5ab5`).
+- **Instruction Support**: Translates a subset of the interpreter's instructions, including data movement, ALU, multiply/divide, shifts/rotates, and flag manipulation. Unsupported instructions (including FPU, I/O, BCD, and segment-register operations) return `error.UnsupportedOpcode`, rejecting the block so the execution loop falls back to the interpreter. They are not compiled as no-ops (`src/jit/compiler.zig`, changed in commit `46c5ab5`). `DIV` and `IDIV` handle the dividends compilers produce, whose upper half only extends the lower one; for others, and for every `#DE` case, the block saves EIP at the instruction and returns, so the interpreter executes it. `src/jit/lowering_test.zig` runs compiled blocks in an evaluator and compares them with results recorded on a CPU.
 
 ## Translation Concepts
 
@@ -57,8 +57,9 @@ WebAssembly executes on a stack machine, but standard blocks and functions decla
 | 16 | fs_base (FS segment base) |
 | 17 | Scratch 2 (ALU operand A for CF/OF computation) |
 | 18 | Scratch 3 (ALU operand B for CF/OF computation) |
+| 19 | AF (Auxiliary Carry Flag, in bit 4; the other bits are undefined) |
 
-19 locals total (`LOCAL_COUNT` in `src/jit/translate.zig`, where the indices are declared).
+20 locals total (`LOCAL_COUNT` in `src/jit/translate.zig`, where the indices are declared).
 
 ### Control Flow
 `JitCompiler.compile` stops before branches, calls, returns, loops, and interrupts. Its epilogue saves EIP at the first uncompiled instruction; `runWithJitHost` then lets the interpreter execute that instruction. Translation helpers for control flow exist, but the block compiler does not reach them (commit `33d57d5`, tested by `jit compiler stops at control flow` in `src/jit/compiler.zig`). `CMOVcc` remains inside compiled blocks and uses `if`/`end`. Cross-block trace linking remains planned.
@@ -117,8 +118,8 @@ The second phase establishes the capability to compute standalone x86 math flows
 
 ### Phase 3: Condition Codes & Flags (Complete)
 x86 heavily relies on a central status register (EFLAGS). Unlike x86 instructions which natively update flags contextually, WebAssembly mathematics do not magically compute carry/overflow flags.
-- [x] **Abstract Status Flag Representation**: CPU flags mapped to discrete `i32` WebAssembly locals (CF, ZF, SF, OF, DF, PF — locals 8, 9, 10, 11, 13, 14; local 12 is the scratch register).
-- [x] **Synthetic Flag Calculation**: ZF and SF computed inline after all ALU/shift/INC/DEC operations. CF/OF cleared for logic ops. Dedicated helpers for ADD carry and SUB borrow.
+- [x] **Abstract Status Flag Representation**: CPU flags mapped to discrete `i32` WebAssembly locals (CF, ZF, SF, OF, DF, PF, AF — locals 8, 9, 10, 11, 13, 14, 19; local 12 is the scratch register).
+- [x] **Synthetic Flag Calculation**: ZF, SF and PF computed inline after all ALU/shift/INC/DEC operations, AF after the arithmetic ones. CF/OF cleared for logic ops. Dedicated helpers for ADD carry and SUB borrow.
 - [x] **Comparisons**: `CMP` and `TEST` translations emit flag updates without storing results.
 - [x] **PUSHFD/POPFD**: Synthesize/decompose packed EFLAGS from/to individual flag locals.
 - [x] **Flag manipulation**: CLC, STC, CLD, STD, CMC translated to direct local set/toggle.

@@ -15,6 +15,8 @@ const Cpu = x86_cpu.Cpu;
 
 /// Represents a built-in export from a stub DLL.
 pub const BuiltinExport = struct {
+    /// The registered name, which outlives any thunk. Empty for a PE export.
+    name: []const u8 = "",
     /// Host address of the stub function, or guest VA of the relocated data.
     addr: usize,
     /// Number of bytes to pop from the guest stack (for stdcall).
@@ -130,6 +132,95 @@ fn toU32(val: anytype, cpu_ref: *Cpu) u32 {
     };
 }
 
+/// Whether a value fills two guest stack slots, or EDX:EAX. `usize` stays one
+/// slot on every host.
+fn isTwoDwords(comptime T: type) bool {
+    return T == f64 or T == i64 or T == u64;
+}
+
+/// The guest stack slots the parameters of `Fn` fill.
+fn argDwords(comptime Fn: type) comptime_int {
+    comptime {
+        var count = 0;
+        for (@typeInfo(Fn).@"fn".param_types) |param| count += if (isTwoDwords(param.?)) 2 else 1;
+        return count;
+    }
+}
+
+/// Calls the stub `func` with arguments read from the guest stack and leaves
+/// its result where the guest's calling convention looks for it.
+fn GuestCall(comptime func: anytype, comptime conv: Convention) type {
+    const compat_abi = @import("../x86/compat_abi.zig");
+    const Fn = FnType(func);
+    const params = @typeInfo(Fn).@"fn".param_types;
+    const dword_count = argDwords(Fn);
+    return struct {
+        fn callAndConvert(args: *const [dword_count]u32, cpu: *Cpu) void {
+            var call_args: std.meta.ArgsTuple(Fn) = undefined;
+            var pointer_slots: [params.len]usize = @splat(0);
+            comptime var slot = 0;
+            inline for (params, 0..) |param, i| {
+                const T = param.?;
+                if (comptime isTwoDwords(T)) {
+                    call_args[i] = @bitCast(@as(u64, args[slot + 1]) << 32 | args[slot]);
+                    slot += 2;
+                    continue;
+                }
+                if (comptime compat_abi.isPointerSlot(T)) {
+                    // Pointer outputs need host-to-guest translation as well as four-byte slots.
+                    pointer_slots[i] = translateGuestAddr(cpu.memory.read32(args[slot]), cpu);
+                    call_args[i] = @ptrCast(&pointer_slots[i]);
+                } else call_args[i] = castArg(T, args[slot], cpu);
+                slot += 1;
+            }
+
+            const result = @call(.auto, func, call_args);
+            comptime slot = 0;
+            inline for (params, 0..) |param, i| {
+                if (comptime compat_abi.isPointerSlot(param.?)) {
+                    const value = pointer_slots[i];
+                    cpu.memory.write32(args[slot], if (value == 0) 0 else toU32(@as(*anyopaque, @ptrFromInt(value)), cpu));
+                }
+                slot += comptime if (isTwoDwords(param.?)) 2 else 1;
+            }
+            const Result = @TypeOf(result);
+            if (comptime Result == f64 or Result == f32) {
+                cpu.fpu.push(result); // ST(0)
+            } else if (comptime isTwoDwords(Result)) {
+                const bits: u64 = @bitCast(result);
+                cpu.eax = @truncate(bits);
+                cpu.edx = @truncate(bits >> 32);
+            } else cpu.eax = toU32(result, cpu);
+        }
+
+        fn thunkHandler(cpu: *Cpu) void {
+            // Pop return address (pushed by the CALL instruction)
+            const ret_addr = cpu.pop32();
+
+            // Read only the stub's actual parameters from the guest stack
+            // instead of all 16 slots; a thiscall stub takes ECX as arg 0.
+            const first_stack_arg: usize = if (conv == .thiscall) 1 else 0;
+            var args: [dword_count]u32 = undefined;
+            if (conv == .thiscall) args[0] = cpu.ecx;
+            inline for (first_stack_arg..dword_count) |i| {
+                args[i] = cpu.memory.read32(cpu.esp +% @as(u32, @intCast((i - first_stack_arg) * 4)));
+            }
+
+            callAndConvert(&args, cpu);
+
+            // stdcall and thiscall: the callee pops its stack
+            // parameters. cdecl (MSVCRT): the caller pops them.
+            switch (conv) {
+                .cdecl => {},
+                .stdcall => cpu.esp +%= dword_count * 4,
+                .thiscall => cpu.esp +%= (dword_count - 1) * 4,
+            }
+
+            cpu.eip = ret_addr;
+        }
+    };
+}
+
 /// Guest addresses go through the GuestMemory mapping.
 fn translateGuestAddr(val: u32, cpu: *Cpu) usize {
     if (val == 0) return 0;
@@ -179,9 +270,6 @@ fn castArg(comptime T: type, val: u32, cpu: *Cpu) T {
                 break :blk @bitCast(val);
             } else if (T == f32) {
                 break :blk @bitCast(val);
-            } else if (T == f64) {
-                // f64 is 64 bits — we only have 32 bits; treat as f32 then widen
-                break :blk @as(f64, @as(f32, @bitCast(val)));
             } else {
                 // Unsupported type — return zero-initialized
                 break :blk std.mem.zeroes(T);
@@ -290,14 +378,14 @@ pub const Environment = struct {
     /// This bypasses comptime type checking and thunk generation.
     pub fn addBuiltinExport(self: *Environment, dll: []const u8, name: []const u8, addr: usize) !void {
         const builtin = try self.getOrCreateModule(dll);
-        try builtin.exports.put(name, .{ .addr = addr, .param_bytes = 0 });
+        try builtin.exports.put(name, .{ .name = name, .addr = addr, .param_bytes = 0 });
     }
 
     /// Register a data export (e.g., _iob, _adjust_fdiv). On WASM, these are
     /// written directly to the IAT as data addresses, not wrapped in thunks.
     pub fn addBuiltinDataExport(self: *Environment, dll: []const u8, name: []const u8, addr: usize, size: u32) !void {
         const builtin = try self.getOrCreateModule(dll);
-        try builtin.exports.put(name, .{ .addr = addr, .param_bytes = 0, .is_data = true, .data_size = size });
+        try builtin.exports.put(name, .{ .name = name, .addr = addr, .param_bytes = 0, .is_data = true, .data_size = size });
     }
 
     /// One data export waiting to be relocated, tagged with the module and
@@ -383,8 +471,9 @@ pub const Environment = struct {
     fn putTypedExport(self: *Environment, dll: []const u8, name: []const u8, comptime func: anytype, conv: Convention, handler: ?*const fn (*Cpu) void) !void {
         const builtin = try self.getOrCreateModule(dll);
         try builtin.exports.put(name, .{
+            .name = name,
             .addr = @import("../x86/compat_abi.zig").nativeAddress(func),
-            .param_bytes = @typeInfo(FnType(func)).@"fn".param_types.len * 4,
+            .param_bytes = argDwords(FnType(func)) * 4,
             .thunk_handler = handler,
             .conv = conv,
             .thiscall_entry = if (conv == .thiscall and comptime platform.is_x86) thiscallShim(func) else 0,
@@ -395,62 +484,13 @@ pub const Environment = struct {
     pub fn addBuiltinExportComptimeCC(self: *Environment, dll: []const u8, name: []const u8, comptime func: anytype, comptime conv: Convention) !void {
         if (conv == .thiscall) std.debug.assert(@import("../calling_convention.zig").isThiscallName(name));
         const fn_info = @typeInfo(FnType(func)).@"fn";
-        const param_len = fn_info.param_types.len;
 
         // On WASM, generate a comptime thunk handler that reads args from the
         // guest stack and calls the function with the exact correct signature.
         // On native, the thunk_handler is null (dispatchNativeCall handles it).
         // Variadic functions can't have ArgsTuple created, so skip thunk generation for them.
         const handler: ?*const fn (*Cpu) void = if (comptime platform.uses_guest_memory and !fn_info.attrs.varargs)
-            &(struct {
-                fn callAndConvert(args: [16]u32, cpu: *Cpu) u32 {
-                    var call_args: std.meta.ArgsTuple(FnType(func)) = undefined;
-                    var pointer_slots: [param_len]usize = @splat(0);
-                    inline for (0..param_len) |i| {
-                        const ParamType = fn_info.param_types[i].?;
-                        if (comptime @import("../x86/compat_abi.zig").isPointerSlot(ParamType)) {
-                            // Pointer outputs need host-to-guest translation as well as four-byte slots.
-                            pointer_slots[i] = translateGuestAddr(cpu.memory.read32(args[i]), cpu);
-                            call_args[i] = @ptrCast(&pointer_slots[i]);
-                        } else call_args[i] = castArg(ParamType, args[i], cpu);
-                    }
-
-                    const result = @call(.auto, func, call_args);
-                    inline for (0..param_len) |i| {
-                        if (comptime @import("../x86/compat_abi.zig").isPointerSlot(fn_info.param_types[i].?)) {
-                            const value = pointer_slots[i];
-                            cpu.memory.write32(args[i], if (value == 0) 0 else toU32(@as(*anyopaque, @ptrFromInt(value)), cpu));
-                        }
-                    }
-                    return toU32(result, cpu);
-                }
-
-                fn thunkHandler(cpu: *Cpu) void {
-                    // Pop return address (pushed by the CALL instruction)
-                    const ret_addr = cpu.pop32();
-
-                    // Read only the stub's actual parameters from the guest stack
-                    // instead of all 16 slots; a thiscall stub takes ECX as arg 0.
-                    const first_stack_arg: usize = if (conv == .thiscall) 1 else 0;
-                    var args: [16]u32 = undefined;
-                    if (conv == .thiscall) args[0] = cpu.ecx;
-                    inline for (first_stack_arg..param_len) |i| {
-                        args[i] = cpu.memory.read32(cpu.esp +% @as(u32, @intCast((i - first_stack_arg) * 4)));
-                    }
-
-                    cpu.eax = callAndConvert(args, cpu);
-
-                    // stdcall and thiscall: the callee pops its stack
-                    // parameters. cdecl (MSVCRT): the caller pops them.
-                    switch (conv) {
-                        .cdecl => {},
-                        .stdcall => cpu.esp +%= @as(u32, param_len * 4),
-                        .thiscall => cpu.esp +%= @as(u32, (param_len - 1) * 4),
-                    }
-
-                    cpu.eip = ret_addr;
-                }
-            }.thunkHandler)
+            &GuestCall(func, conv).thunkHandler
         else
             null;
 
@@ -536,6 +576,7 @@ pub const Environment = struct {
         // For variadic functions, param_bytes is just the fixed params
         // (cdecl — caller cleans up, so exact byte count doesn't matter for ESP adjustment)
         try builtin.exports.put(name, .{
+            .name = name,
             .addr = @intFromPtr(if (@typeInfo(@TypeOf(func)) == .@"fn") &func else func),
             .param_bytes = fixed_params * 4,
             .thunk_handler = handler,
@@ -583,8 +624,9 @@ pub const Environment = struct {
     /// Build a real PE export directory in the fake header page so games
     /// that manually parse PE exports (instead of GetProcAddress) can find
     /// the registered exports.  Must be called AFTER all exports are registered.
-    /// Fails when the header page cannot be made executable: the thunks
-    /// would fault on first use, so the caller must see the failure.
+    /// Fails when the exports do not fit the page, or when it cannot be made
+    /// executable: the thunks would fault on first use, so the caller must
+    /// see the failure.
     pub fn finalizeExports(self: *Environment, dll_name: []const u8) !void {
         if (comptime platform.uses_guest_memory) return;
         const builtin = self.findBuiltin(dll_name) orelse return;
@@ -621,8 +663,8 @@ pub const Environment = struct {
         // Layout within page (all offsets from base):
         //   0x200: IMAGE_EXPORT_DIRECTORY (40 bytes)
         //   0x228: DLL name string (up to 64 bytes)
-        //   0x268: Thunks — 10 bytes each: FF 25 [addr32] + the 4-byte target (for up to 32 exports)
-        //   0x368: AddressOfFunctions array (n * 4) — RVAs to thunks
+        //   0x268: Thunks — 10 bytes each: FF 25 [addr32] + the 4-byte target
+        //   after: AddressOfFunctions array (n * 4) — RVAs to thunks
         //   after: AddressOfNames array (n * 4) — RVAs to name strings
         //   after: AddressOfNameOrdinals array (n * 2)
         //   after: Name strings (packed, null-terminated)
@@ -631,11 +673,6 @@ pub const Environment = struct {
         const dll_name_off: u32 = 0x228;
         const thunks_off: u32 = 0x268;
         const thunk_size: u32 = 10; // 6 bytes for jmp + 4 bytes for the target address
-        const funcs_off: u32 = thunks_off + @as(u32, @intCast(n)) * thunk_size;
-        const names_off: u32 = funcs_off + @as(u32, @intCast(n)) * 4;
-        const ords_off: u32 = names_off + @as(u32, @intCast(n)) * 4;
-        const strings_off: u32 = ords_off + @as(u32, @intCast(n)) * 2;
-
         // Write DLL name
         const dll_copy_len = @min(dll_name.len, @as(usize, 63));
         @memcpy(header[dll_name_off .. dll_name_off + dll_copy_len], dll_name[0..dll_copy_len]);
@@ -649,17 +686,26 @@ pub const Environment = struct {
                 return std.mem.lessThan(u8, a.name, b.name);
             }
         };
-        var sorted: [64]Export = undefined;
-        const count = @min(n, sorted.len);
+        const sorted = try self.allocator.alloc(Export, n);
+        defer self.allocator.free(sorted);
+        var name_bytes: usize = 0;
         var it = builtin.exports.iterator();
-        for (sorted[0..count]) |*slot| {
+        for (sorted) |*slot| {
             const entry = it.next().?;
             slot.* = .{ .name = entry.key_ptr.*, .addr = entry.value_ptr.addr };
+            name_bytes += slot.name.len + 1;
         }
-        std.mem.sort(Export, sorted[0..count], {}, Export.lessThan);
+        std.mem.sort(Export, sorted, {}, Export.lessThan);
+
+        if (thunks_off + n * (thunk_size + 4 + 4 + 2) + name_bytes > builtin.header.len) return error.ExportTableTooLarge;
+        const count: u32 = @intCast(n);
+        const funcs_off: u32 = thunks_off + count * thunk_size;
+        const names_off: u32 = funcs_off + count * 4;
+        const ords_off: u32 = names_off + count * 4;
+        const strings_off: u32 = ords_off + count * 2;
 
         var str_pos: u32 = strings_off;
-        for (0..count) |si| {
+        for (sorted, 0..) |exported, si| {
             // Build a jmp thunk: FF 25 [absolute 4-byte addr]
             // This is an indirect jump through an absolute address.
             // On x86: FF 25 DD CC BB AA  → jmp dword ptr [0xAABBCCDD]
@@ -673,7 +719,7 @@ pub const Environment = struct {
             // On x86_64, stub addresses are above 4GB (in the Zig binary) and
             // can't fit in the 32-bit jmp thunk. Truncate — these thunks are
             // only used by games that manually parse PE exports (very rare).
-            @as(*align(1) u32, @ptrFromInt(base + thunk_addr + 6)).* = @truncate(sorted[si].addr);
+            @as(*align(1) u32, @ptrFromInt(base + thunk_addr + 6)).* = @truncate(exported.addr);
 
             // Function RVA → thunk offset
             @as(*align(1) u32, @ptrFromInt(base + funcs_off + si * 4)).* = thunk_addr;
@@ -683,18 +729,16 @@ pub const Environment = struct {
             @as(*align(1) u16, @ptrFromInt(base + ords_off + si * 2)).* = @intCast(si);
 
             // Write name string
-            const name_str = sorted[si].name;
-            const name_len: u32 = @intCast(@min(name_str.len, @as(usize, 4096 - str_pos - 1)));
-            @memcpy(header[str_pos .. str_pos + name_len], name_str[0..name_len]);
-            header[str_pos + name_len] = 0;
-            str_pos += name_len + 1;
+            @memcpy(header[str_pos..][0..exported.name.len], exported.name);
+            header[str_pos + exported.name.len] = 0;
+            str_pos += @intCast(exported.name.len + 1);
         }
 
         // Write IMAGE_EXPORT_DIRECTORY (40 bytes at export_dir_off)
         @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x0C)).* = dll_name_off; // Name RVA
         @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x10)).* = 1; // Base
-        @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x14)).* = @intCast(count); // NumberOfFunctions
-        @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x18)).* = @intCast(count); // NumberOfNames
+        @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x14)).* = count; // NumberOfFunctions
+        @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x18)).* = count; // NumberOfNames
         @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x1C)).* = funcs_off; // AddressOfFunctions RVA
         @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x20)).* = names_off; // AddressOfNames RVA
         @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x24)).* = ords_off; // AddressOfNameOrdinals RVA
@@ -719,8 +763,11 @@ pub const Environment = struct {
         }
 
         // Fallback: check PE DLLs loaded from disk (following forwarded
-        // exports to their target module).
-        if (self.registry.getExport(dll_name, func_name)) |exported_addr| {
+        // exports to their target module). An ordinal import arrives under its
+        // builtin key.
+        const ordinal = if (std.mem.startsWith(u8, func_name, "ordinal_")) std.fmt.parseInt(u32, func_name["ordinal_".len..], 10) catch null else null;
+        const exported = if (ordinal) |n| self.registry.getExportByOrdinal(dll_name, n) else self.registry.getExport(dll_name, func_name);
+        if (exported) |exported_addr| {
             return .{ .addr = exported_addr, .param_bytes = 0, .is_native = false };
         }
 
@@ -752,6 +799,55 @@ test "builtin handles keep the live export table across name map growth" {
     try testing.expect(indexed.module == try env.getOrCreateModule(indexed.dll_name));
     try testing.expectEqual(0x1234, indexed.module.exports.get("First").?.addr);
     try testing.expectEqual(0x5678, indexed.module.exports.get("ordinal_7").?.addr);
+}
+
+test "64-bit guest arguments and results fill two dwords or ST(0)" {
+    const Stubs = struct {
+        fn scale(x: f64, by: i32, bias: i64) callconv(.c) f64 {
+            return x * @as(f64, @floatFromInt(by)) + @as(f64, @floatFromInt(bias));
+        }
+        fn negate(value: i64) callconv(.c) i64 {
+            return -value;
+        }
+    };
+    try testing.expectEqual(5, argDwords(@TypeOf(Stubs.scale)));
+    var cpu = Cpu{};
+    const x: u64 = @bitCast(@as(f64, 2.5));
+    const bias: u64 = @bitCast(@as(i64, -5_000_000_000));
+    GuestCall(Stubs.scale, .cdecl).callAndConvert(&.{ @truncate(x), @truncate(x >> 32), 4, @truncate(bias), @truncate(bias >> 32) }, &cpu);
+    try testing.expectEqual(@as(f64, -4_999_999_990), cpu.fpu.pop());
+    GuestCall(Stubs.negate, .cdecl).callAndConvert(&.{ @truncate(bias), @truncate(bias >> 32) }, &cpu);
+    try testing.expectEqual(5_000_000_000, @as(u64, cpu.edx) << 32 | cpu.eax);
+}
+
+test "a fake PE export directory lists every export or is refused" {
+    if (comptime platform.uses_guest_memory) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var env = Environment.init(testing.allocator);
+    defer env.deinit();
+
+    for (0..100) |i| try env.addBuiltinExport("many.dll", try arena.allocator().print("Export{d:0>3}", .{i}), 0x1000 + i);
+    try env.finalizeExports("many.dll");
+    const base = env.getBuiltinHandle("many.dll").?;
+    const page = @as([*]const u8, @ptrFromInt(base))[0..4096];
+    const directory = std.mem.readInt(u32, page[0xB8..0xBC], .little);
+    const word = struct {
+        fn at(bytes: []const u8, offset: usize) u32 {
+            return std.mem.readInt(u32, bytes[offset..][0..4], .little);
+        }
+    }.at;
+    try testing.expectEqual(100, word(page, directory + 0x18));
+    for (0..100) |i| {
+        const name = std.mem.sliceTo(page[word(page, word(page, directory + 0x20) + 4 * i)..], 0);
+        var buf: [16]u8 = undefined;
+        try testing.expectEqualStrings(try std.mem.print(&buf, "Export{d:0>3}", .{i}), name);
+        const thunk = word(page, word(page, directory + 0x1C) + 4 * i);
+        try testing.expectEqual(0x1000 + i, word(page, thunk + 6));
+    }
+
+    for (100..200) |i| try env.addBuiltinExport("toomany.dll", try arena.allocator().print("AnExportWithALongName{d}", .{i}), 1);
+    try testing.expectError(error.ExportTableTooLarge, env.finalizeExports("toomany.dll"));
 }
 
 /// Guest memory stand-in: hands out 16-byte-aligned addresses from a fixed

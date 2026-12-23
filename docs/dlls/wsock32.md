@@ -3,7 +3,7 @@
 - **Registration module:** `src/win32/wsock32.zig`
 - **Standalone DLL (`-Ddll=all`):** `src/dll/wsock32_dll.zig`
 - **Target availability:** Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
-- **Total exports:** 58 (Full: 2, Partial: 54, Stub / No-op: 2, Data: 0)
+- **Total exports:** 62 (Full: 4, Partial: 56, Stub / No-op: 2, Data: 0)
 
 Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
@@ -69,3 +69,7 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `ordinals.WSOCK32.gethostname` | stdcall | Partially implemented | `src/win32/ws2_32/winsock.zig:1045` (`ws2.gethostname`) |
 | `ordinals.WSOCK32.WSAStartup` | stdcall | Partially implemented | `src/win32/ws2_32/winsock.zig:280` (`ws2.WSAStartup`) |
 | `ordinals.WSOCK32.WSACleanup` | stdcall | Partially implemented | `src/win32/ws2_32/winsock.zig:293` (`ws2.WSACleanup`) |
+| `__WSAFDIsSet` | stdcall | Partially implemented | `src/win32/ws2_32/winsock.zig` (`ws2.__WSAFDIsSet`) |
+| `ordinals.WS2_32.__WSAFDIsSet` | stdcall | Partially implemented | `src/win32/ws2_32/winsock.zig` (`ws2.__WSAFDIsSet`) |
+| `ordinals.WS2_32.WSAGetLastError` | stdcall | Fully implemented | `src/win32/ws2_32/winsock.zig` (`ws2.stub_WSAGetLastError`) |
+| `ordinals.WS2_32.WSASetLastError` | stdcall | Fully implemented | `src/win32/ws2_32/winsock.zig` (`ws2.stub_WSASetLastError`) |

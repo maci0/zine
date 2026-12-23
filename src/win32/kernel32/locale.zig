@@ -1,5 +1,4 @@
 const std = @import("std");
-const x86_memory = @import("../../x86/memory.zig");
 const trace = @import("../../trace.zig");
 const unicase = @import("../../unicase.zig");
 const text_utils = @import("../../text_utils.zig");
@@ -14,7 +13,7 @@ pub fn GetCPInfo(CodePage: u32, lpCPInfo: *anyopaque) callconv(w32cc.WINAPI) i32
     _ = CodePage;
     const cpinfo = @as([*]u8, @ptrCast(lpCPInfo));
     @memset(cpinfo[0..18], 0);
-    const max_char_size = @as(*u32, @ptrCast(@alignCast(cpinfo)));
+    const max_char_size = @as(*align(1) u32, @ptrCast(cpinfo));
     max_char_size.* = 1;
     return 1;
 }
@@ -247,37 +246,38 @@ pub fn FormatMessageA(dwFlags: u32, lpSource: ?*anyopaque, dwMessageId: u32, dwL
         }
     }
 
-    var msg: []const u8 = "Error message not available.\n\x00";
+    var msg: []const u8 = "Error message not available.\n";
 
     if ((dwFlags & FORMAT_MESSAGE_FROM_STRING) != 0 and lpSource != null) {
         msg = trace.c_span(@intFromPtr(@as([*:0]const u8, @ptrCast(lpSource.?))));
     } else if (dwMessageId == 2101) {
-        msg = "invalid directive in preprocessed RC file\n\x00";
+        msg = "invalid directive in preprocessed RC file\n";
     }
 
     if ((dwFlags & FORMAT_MESSAGE_ALLOCATE_BUFFER) != 0) {
         // The buffer must hold the message the caller supplied: with
         // FROM_STRING its length is theirs, so the allocation follows msg.len
         // instead of a fixed size that a long string would overrun.
-        const ptr = kernel32_mem.raw_alloc(msg.len);
+        const ptr = kernel32_mem.raw_alloc(msg.len + 1);
         if (ptr) |p| {
             const out_buf = @as([*]u8, @ptrCast(p));
             @memcpy(out_buf[0..msg.len], msg);
+            out_buf[msg.len] = 0;
 
             // lpBuffer is a typed pointer (auto-translated to host). The slot
             // must receive the GUEST VA of the message so the x86 code can
             // read it back through the interpreter.
             const shared = @import("../shared.zig");
-            const out_ptr = @as(*?[*]u8, @ptrCast(@alignCast(lpBuffer)));
-            out_ptr.* = @ptrFromInt(shared.hostToGuest(@intFromPtr(p)));
-            if (trace.enable_tracing) trace.print("  -> returning {d}\n", .{msg.len - 1});
-            return @intCast(msg.len - 1);
+            // It is 4 bytes wide whatever the host's pointers are.
+            @as(*align(1) u32, @ptrCast(lpBuffer)).* = @intCast(shared.hostToGuest(@intFromPtr(p)));
+            if (trace.enable_tracing) trace.print("  -> returning {d}\n", .{msg.len});
+            return @intCast(msg.len);
         }
         if (trace.enable_tracing) trace.print("  -> returning 0 (alloc failed)\n", .{});
         return 0;
     } else {
         if (nSize > 0) {
-            const copy_len = @min(nSize - 1, msg.len - 1);
+            const copy_len = @min(nSize - 1, msg.len);
             @memcpy(lpBuffer[0..copy_len], msg[0..copy_len]);
             lpBuffer[copy_len] = 0;
             if (trace.enable_tracing) trace.print("  -> returning {d}\n", .{copy_len});
@@ -314,8 +314,7 @@ pub fn FormatMessageW(dwFlags: u32, lpSource: ?*anyopaque, dwMessageId: u32, _: 
         const n = text_utils.utf8ToWide(utf8_msg, out_w[0 .. wide_len + 1]);
         out_w[n] = 0;
         const shared = @import("../shared.zig");
-        const out_ptr = @as(*?[*]u16, @ptrCast(@alignCast(lpBuffer)));
-        out_ptr.* = @ptrFromInt(shared.hostToGuest(@intFromPtr(ptr)));
+        @as(*align(1) u32, @ptrCast(lpBuffer)).* = @intCast(shared.hostToGuest(@intFromPtr(ptr)));
         return @intCast(n);
     }
     if (nSize == 0) return 0;
@@ -515,7 +514,9 @@ pub fn GetStringTypeW(dwInfoType: u32, lpSrcStr: usize, cchSrc: i32, lpCharType:
 
 /// Retrieves character-type information for the characters in the specified ANSI source string.
 /// Implementation status: Partially implemented
-pub fn GetStringTypeA(dwInfoType: u32, lpSrcStr: usize, cchSrc: i32, lpCharType: usize) callconv(w32cc.WINAPI) i32 {
+pub fn GetStringTypeA(Locale: u32, dwInfoType: u32, lpSrcStr: usize, cchSrc: i32, lpCharType: usize) callconv(w32cc.WINAPI) i32 {
+    // The A string decodes through CP1252 whatever the locale (see LCMapStringA).
+    _ = Locale;
     if (trace.enable_tracing) trace.print("KERNEL32: GetStringTypeA(type={d}, src={x}, len={d})\n", .{ dwInfoType, lpSrcStr, cchSrc });
 
     if (lpCharType == 0 or lpSrcStr == 0) return 0;
@@ -745,49 +746,21 @@ pub fn stub_IsValidLocale(Locale: u32, dwFlags: u32) callconv(w32cc.WINAPI) i32 
 /// Implementation status: Partially implemented
 pub fn EnumSystemLocalesA(lpLocaleEnumProc: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
     _ = dwFlags;
-    if (lpLocaleEnumProc != 0) {
-        var buf: [9]u8 = .{ '0', '0', '0', '0', '0', '4', '0', '9', 0 }; // "00000409", English US
-        callGuestCallback1(lpLocaleEnumProc, @intFromPtr(&buf));
-    }
-    return 1;
+    return enumLocales(u8, lpLocaleEnumProc);
 }
 
 /// Enumerates the Unicode locales that are either installed on or supported by an operating system.
 /// Implementation status: Partially implemented
 pub fn EnumSystemLocalesW(lpLocaleEnumProc: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
     _ = dwFlags;
-    if (lpLocaleEnumProc != 0) {
-        var buf: [9]u16 = .{ '0', '0', '0', '0', '0', '4', '0', '9', 0 }; // L"00000409", English US
-        callGuestCallback1(lpLocaleEnumProc, @intFromPtr(&buf));
-    }
-    return 1;
+    return enumLocales(u16, lpLocaleEnumProc);
 }
 
-/// Invoke a 32-bit guest callback: direct on native x86, via the compat
-/// dispatcher on native x86_64 (a direct 64-bit call misdecodes the 32-bit
-/// machine code), and via the interpreter on WASM.
-fn callGuestCallback1(cb_addr: usize, arg0: usize) void {
-    const platform = @import("../../platform.zig");
-    if (comptime platform.is_x86) {
-        const cb = @as(*const fn (usize) callconv(w32cc.WINAPI) i32, @ptrFromInt(cb_addr));
-        _ = cb(arg0);
-    } else if (comptime platform.is_x86_64) {
-        const compat = @import("../../x86/compat_thunks.zig");
-        _ = compat.callCompat32_4(@truncate(cb_addr), @truncate(arg0), 0, 0, 0);
-    } else {
-        // WASM: run the callback via the interpreter (guest fn ptr is not a
-        // valid WASM indirect-call index).
-        const x86_cpu = @import("../../x86/cpu.zig");
-        const x86_execute = @import("../../x86/execute.zig");
-        var cpu = x86_cpu.Cpu{};
-        if (x86_memory.guest_memory) |gm| cpu.memory = gm.*;
-        var stack: [256]u8 = undefined;
-        cpu.esp = @truncate(@intFromPtr(&stack) + stack.len - 16);
-        cpu.push32(@intCast(arg0));
-        cpu.push32(0);
-        cpu.eip = @intCast(cb_addr);
-        x86_execute.run(&cpu);
-    }
+/// Hands the callback the one locale there is, as a NUL-terminated string.
+fn enumLocales(comptime Unit: type, callback: usize) i32 {
+    const id: [9]Unit = .{ '0', '0', '0', '0', '0', '4', '0', '9', 0 }; // English US
+    if (callback != 0) _ = @import("../com.zig").callGuest(callback, .{&id});
+    return 1;
 }
 
 /// Maps one character string to another, performing a specified locale-dependent transformation using a locale name.
@@ -934,8 +907,7 @@ const full_month_names = [_][]const u8{
 /// guest clock (same policy as GetLocalTime).
 fn formatInputSystemTime(lpSystemTime: usize) w32.SYSTEMTIME {
     if (lpSystemTime != 0) {
-        const st = @as(*const w32.SYSTEMTIME, @ptrFromInt(trace.addr(lpSystemTime)));
-        return st.*;
+        return @as(*align(1) const w32.SYSTEMTIME, @ptrFromInt(trace.addr(lpSystemTime))).*;
     }
     var now = w32.SYSTEMTIME{};
     kernel32_time.GetLocalTime(@intFromPtr(&now));
@@ -980,7 +952,11 @@ fn writeFormattedOut(comptime Unit: type, out_ptr: usize, cch: i32, formatted: [
 pub fn stub_GetDateFormatA(Locale: u32, dwFlags: u32, lpDate: usize, lpFormat: usize, lpDateStr: usize, cchDate: i32) callconv(w32cc.WINAPI) i32 {
     _ = Locale;
     _ = lpFormat;
-    if (trace.enable_tracing) trace.print("KERNEL32: GetDateFormatA(flags={x})\n", .{dwFlags});
+    return writeDate(u8, dwFlags, lpDate, lpDateStr, cchDate);
+}
+
+fn writeDate(comptime Unit: type, dwFlags: u32, lpDate: usize, lpDateStr: usize, cchDate: i32) i32 {
+    if (trace.enable_tracing) trace.print("KERNEL32: GetDateFormat{s}(flags={x})\n", .{ if (Unit == u8) "A" else "W", dwFlags });
     const st = formatInputSystemTime(lpDate);
 
     var buf: [64]u8 = undefined;
@@ -1001,7 +977,7 @@ pub fn stub_GetDateFormatA(Locale: u32, dwFlags: u32, lpDate: usize, lpFormat: u
         kernel32_error.SetLastError(122); // ERROR_INSUFFICIENT_BUFFER
         return 0;
     };
-    return writeFormattedOut(u8, lpDateStr, cchDate, formatted);
+    return writeFormattedOut(Unit, lpDateStr, cchDate, formatted);
 }
 
 /// Formats time as a time string for the fixed en-US locale ("h:mm:ss tt").
@@ -1011,8 +987,12 @@ pub fn stub_GetDateFormatA(Locale: u32, dwFlags: u32, lpDate: usize, lpFormat: u
 /// Implementation status: Partially implemented
 pub fn stub_GetTimeFormatA(Locale: u32, dwFlags: u32, lpTime: usize, lpFormat: usize, lpTimeStr: usize, cchTime: i32) callconv(w32cc.WINAPI) i32 {
     _ = Locale;
-    if (trace.enable_tracing) trace.print("KERNEL32: GetTimeFormatA(flags={x})\n", .{dwFlags});
     _ = lpFormat;
+    return writeTime(u8, dwFlags, lpTime, lpTimeStr, cchTime);
+}
+
+fn writeTime(comptime Unit: type, dwFlags: u32, lpTime: usize, lpTimeStr: usize, cchTime: i32) i32 {
+    if (trace.enable_tracing) trace.print("KERNEL32: GetTimeFormat{s}(flags={x})\n", .{ if (Unit == u8) "A" else "W", dwFlags });
     const st = formatInputSystemTime(lpTime);
 
     // TIME_FORCE24HOURFORMAT 0x8 implies no AM/PM marker on real Windows.
@@ -1035,28 +1015,23 @@ pub fn stub_GetTimeFormatA(Locale: u32, dwFlags: u32, lpTime: usize, lpFormat: u
         kernel32_error.SetLastError(122); // ERROR_INSUFFICIENT_BUFFER
         return 0;
     };
-    return writeFormattedOut(u8, lpTimeStr, cchTime, formatted);
+    return writeFormattedOut(Unit, lpTimeStr, cchTime, formatted);
 }
 
-/// Wide GetDateFormat. Shares the narrow formatter: the text is ASCII, so
-/// the result is widened unit by unit with the same buffer semantics.
+/// Wide GetDateFormat.
 /// Implementation status: Partially implemented
 pub fn stub_GetDateFormatW(Locale: u32, dwFlags: u32, lpDate: usize, lpFormat: usize, lpDateStr: usize, cchDate: i32) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("KERNEL32: GetDateFormatW(flags={x})\n", .{dwFlags});
-    var buf: [64]u8 = undefined;
-    const n = stub_GetDateFormatA(Locale, dwFlags, lpDate, lpFormat, @intFromPtr(&buf), @intCast(buf.len));
-    if (n <= 0) return 0;
-    return writeFormattedOut(u16, lpDateStr, cchDate, buf[0..@as(usize, @intCast(n - 1))]);
+    _ = Locale;
+    _ = lpFormat;
+    return writeDate(u16, dwFlags, lpDate, lpDateStr, cchDate);
 }
 
-/// Wide GetTimeFormat. Shares the narrow formatter (ASCII output widened).
+/// Wide GetTimeFormat.
 /// Implementation status: Partially implemented
 pub fn stub_GetTimeFormatW(Locale: u32, dwFlags: u32, lpTime: usize, lpFormat: usize, lpTimeStr: usize, cchTime: i32) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("KERNEL32: GetTimeFormatW(flags={x})\n", .{dwFlags});
-    var buf: [64]u8 = undefined;
-    const n = stub_GetTimeFormatA(Locale, dwFlags, lpTime, lpFormat, @intFromPtr(&buf), @intCast(buf.len));
-    if (n <= 0) return 0;
-    return writeFormattedOut(u16, lpTimeStr, cchTime, buf[0..@as(usize, @intCast(n - 1))]);
+    _ = Locale;
+    _ = lpFormat;
+    return writeTime(u16, dwFlags, lpTime, lpTimeStr, cchTime);
 }
 
 /// --- String functions (lstr*) ---
@@ -1645,6 +1620,13 @@ test "WideCharToMultiByte CP_UTF8 encodes without splitting sequences" {
     try testing.expectEqualSlices(u8, &.{ 'a', 0xEF, 0xBF, 0xBD, 'b', 0 }, dst2[0..6]);
 }
 
+test "GetStringTypeA takes the locale before the info type" {
+    var types: [2]u16 = undefined;
+    try testing.expectEqual(@as(i32, 1), GetStringTypeA(0x409, 1, @intFromPtr("a7"), 2, @intFromPtr(&types)));
+    try testing.expect(types[0] & C1_ALPHA != 0);
+    try testing.expect(types[1] & C1_DIGIT != 0);
+}
+
 test "GetStringType CT_CTYPE2 and CT_CTYPE3 classify from the CT_CTYPE1 tables" {
     try testing.expectEqual(C2_LEFTTORIGHT, getCharBidiClass('A'));
     try testing.expectEqual(C2_LEFTTORIGHT, getCharBidiClass(0x0061));
@@ -1727,4 +1709,25 @@ test "lstrcmpiW folds astral letters as code points" {
     const cap = [_:0]u16{ 0xD801, 0xDC00 };
     const small = [_:0]u16{ 0xD801, 0xDC28 };
     try testing.expectEqual(@as(i32, 0), lstrcmpiW(@intFromPtr(&cap), @intFromPtr(&small)));
+}
+
+test "FormatMessageA returns a caller's string whole and terminated" {
+    const cases = [_][:0]const u8{ "hello", "" };
+    for (cases) |text| {
+        var out: [16]u8 = @splat(0xAA);
+        try std.testing.expectEqual(text.len, FormatMessageA(FORMAT_MESSAGE_FROM_STRING, @ptrCast(@constCast(text.ptr)), 0, 0, &out, out.len, null));
+        try std.testing.expectEqualStrings(text, std.mem.sliceTo(&out, 0));
+        try std.testing.expectEqual(0xAA, out[text.len + 1]);
+
+        var slot: [2]u32 = @splat(0xAAAAAAAA);
+        try std.testing.expectEqual(text.len, FormatMessageA(FORMAT_MESSAGE_FROM_STRING | FORMAT_MESSAGE_ALLOCATE_BUFFER, @ptrCast(@constCast(text.ptr)), 0, 0, @ptrCast(&slot), 0, null));
+        // The guest's variable is 4 bytes, and the next one is not ours.
+        try std.testing.expectEqual(0xAAAAAAAA, slot[1]);
+        const message: [*:0]const u8 = @ptrFromInt(trace.addr(slot[0]));
+        try std.testing.expectEqualStrings(text, std.mem.span(message));
+        kernel32_mem.raw_free(@constCast(message));
+    }
+    var short: [4]u8 = undefined;
+    try std.testing.expectEqual(3, FormatMessageA(FORMAT_MESSAGE_FROM_STRING, @ptrCast(@constCast("hello")), 0, 0, &short, short.len, null));
+    try std.testing.expectEqualStrings("hel", std.mem.sliceTo(&short, 0));
 }

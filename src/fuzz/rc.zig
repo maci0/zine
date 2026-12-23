@@ -109,7 +109,9 @@ fn check(image: []const u8) Failure!void {
         const data_size = std.mem.readInt(u32, header[0..4], .little);
         pos += resource_header_len;
         if (data_size > image.len - pos) return error.RecordOverruns;
-        pos += data_size;
+        // The next header starts at the DWORD boundary after the data.
+        pos = std.mem.alignForward(usize, pos + data_size, 4);
+        if (pos > image.len) return error.RecordOverruns;
     }
 }
 

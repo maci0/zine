@@ -351,6 +351,22 @@ pub fn setlocale(category: i32, locale: ?[*:0]const u8) callconv(.c) ?[*:0]const
     return @ptrCast(&setlocale_buf);
 }
 
+/// Returns the "C" locale's numeric conventions, the only locale `setlocale`
+/// reports. mingw's printf reads the decimal point here for every float.
+/// Implementation status: Fully implemented
+pub fn localeconv() callconv(.c) usize {
+    if (trace.enable_tracing) trace.print("MSVCRT: localeconv()\n", .{});
+    const process = @import("process.zig");
+    if (process.guestGlobal(process.g_lconv)) |addr| return addr;
+    // Native x86: the guest reads host memory at 32-bit addresses.
+    const static = struct {
+        var strings = process.lconv_strings;
+        var lconv: process.Lconv = undefined;
+    };
+    static.lconv = .init(@truncate(@intFromPtr(&static.strings)));
+    return @intFromPtr(&static.lconv);
+}
+
 /// Converts a multibyte character to a wide character in the ANSI code page
 /// GetACP reports (CP1252), the same conversion MultiByteToWideChar does. A
 /// byte in the 0x80..0x9F range decodes to its CP1252 character, so the euro
@@ -501,4 +517,16 @@ test "mbtowc decodes the ANSI code page, not the raw byte" {
     // No string means no shift state; an empty request is invalid.
     try testing.expectEqual(@as(i32, 0), mbtowc(null, null, 0));
     try testing.expectEqual(@as(i32, -1), mbtowc(out, "x", 0));
+}
+
+test "localeconv describes the C locale in 32-bit guest layout" {
+    const platform = @import("../../platform.zig");
+    if (comptime !platform.is_native or !platform.host_pointers_fit_u32) return error.SkipZigTest;
+    const lconv: [*]const u8 = @ptrFromInt(localeconv());
+    for (0..10) |i| {
+        const text: [*:0]const u8 = @ptrFromInt(std.mem.readInt(u32, lconv[i * 4 ..][0..4], .little));
+        try std.testing.expectEqualStrings(if (i == 0) "." else "", std.mem.span(text));
+    }
+    // CHAR_MAX: C leaves every monetary count of the "C" locale undefined.
+    try std.testing.expectEqualSlices(u8, &@as([8]u8, @splat(127)), lconv[40..48]);
 }
