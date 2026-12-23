@@ -1560,26 +1560,20 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         const spinEl = span({class: 'win2k-updown-val', role: 'spinbutton', tabindex: '0',
             'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0', 'aria-valuetext': '0',
             'aria-label': nameOr('Value'), style: 'font-size:11px;'}, '0');
+        // Bounds follow aria-valuemin/max: a guest range update rewrites
+        // them on this element, so a step clamps where the reader says.
+        const bound = (name) => parseInt(spinEl.getAttribute(name), 10);
         function stepSpin(delta) {
-            setSpinValue(spinEl, Math.max(0, Math.min(100, (spinEl._spinValue ?? 0) + delta)));
+            const target = (spinEl._spinValue ?? 0) + delta;
+            setSpinValue(spinEl, Math.max(bound('aria-valuemin'), Math.min(bound('aria-valuemax'), target)));
             sendCommand(item.id);
         }
+        const keySteps = {ArrowUp: 1, ArrowDown: -1, PageUp: 10, PageDown: -10, Home: -Infinity, End: Infinity};
         spinEl.addEventListener('keydown', (e) => {
-            if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' &&
-                e.key !== 'PageUp' && e.key !== 'PageDown' &&
-                e.key !== 'Home' && e.key !== 'End') return;
+            if (!Object.hasOwn(keySteps, e.key)) return;
             e.preventDefault();
             e.stopPropagation();
-            // Bounds follow aria-valuemin/max: a guest range update rewrites
-            // them on this element, so the keys clamp where the reader says.
-            const lo = parseInt(spinEl.getAttribute('aria-valuemin'), 10) || 0;
-            const hiRaw = parseInt(spinEl.getAttribute('aria-valuemax'), 10);
-            const hi = isNaN(hiRaw) ? 100 : hiRaw;
-            const step = e.key === 'PageUp' ? 10 : e.key === 'PageDown' ? -10 : 1;
-            const target = e.key === 'Home' ? lo : e.key === 'End' ? hi
-                : (spinEl._spinValue ?? 0) + (e.key === 'ArrowDown' || e.key === 'PageDown' ? -step : step);
-            setSpinValue(spinEl, Math.max(lo, Math.min(hi, target)));
-            sendCommand(item.id);
+            stepSpin(keySteps[e.key]);
         });
         const spinName = nameOr('Value');
         const stepBtn = (glyph, label, delta) => button({
