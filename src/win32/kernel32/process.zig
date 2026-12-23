@@ -46,6 +46,7 @@ fn signalChildGroup(pid: i32, sig: std.posix.SIG) void {
 fn terminateChild(child: *std.process.Child) !void {
     const pid = child.id orelse return;
     signalChildGroup(pid, .TERM);
+    signalChildGroup(pid, .CONT); // A suspended child gets no other signal.
     for (0..100) |_| {
         if (pollChildExit(pid) != .running) {
             child.id = null;
@@ -757,6 +758,9 @@ pub const ChildProc = struct {
     /// The host process is stopped while this is not 0. Only touched under
     /// `child_procs_mutex`.
     suspend_count: u32 = 0,
+    /// `watchChild` runs for the child. Only touched under
+    /// `child_procs_mutex`.
+    watched: bool = false,
 
     pub fn exitCode(self: *const ChildProc) ?u32 {
         const code = self.exit_code.load(.acquire);
@@ -833,6 +837,7 @@ fn adoptReservedChild(cp: *ChildProc, child: if (platform.is_native) std.process
     cp.child = child;
     cp.setExitCode(null);
     cp.suspend_count = 0;
+    cp.watched = false;
     return h;
 }
 
@@ -867,6 +872,7 @@ pub fn reapExitedChildren() void {
 /// the last pin to drop.
 /// Implementation status: Partially implemented
 pub fn getChildProc(handle: usize) ?*ChildProc {
+    if (handle == 0) return null; // What a free slot holds.
     child_procs_mutex.lock();
     defer child_procs_mutex.unlock();
     for (&child_procs) |*cp| {
@@ -878,6 +884,38 @@ pub fn getChildProc(handle: usize) ?*ChildProc {
         }
     }
     return null;
+}
+
+/// Whether a wait on several objects that names `handle` has to look at it
+/// again and again: the exit of a child reaches `runtime.object_signaled` only
+/// once a host thread waits for it, which this starts.
+pub fn exitNeedsPolling(handle: usize) bool {
+    const cp = getChildProc(handle) orelse return false;
+    defer releaseChildProc(cp);
+    if (comptime @import("builtin").target.os.tag != .linux) return true;
+    child_procs_mutex.lock();
+    defer child_procs_mutex.unlock();
+    if (cp.watched or cp.exitCode() != null) return false;
+    const pid = (cp.child orelse return true).id orelse return true;
+    const rc = std.os.linux.pidfd_open(pid, 0);
+    if (std.os.linux.errno(rc) != .SUCCESS) return true;
+    const pidfd: i32 = @intCast(rc);
+    const thread = std.Thread.spawn(.{ .stack_size = 128 * 1024 }, watchChild, .{pidfd}) catch {
+        _ = std.os.linux.close(pidfd);
+        return true;
+    };
+    thread.detach();
+    cp.watched = true;
+    return false;
+}
+
+/// Signals `runtime.object_signaled` when the process of `pidfd` has ended.
+fn watchChild(pidfd: i32) void {
+    const linux = std.os.linux;
+    var fds = [_]linux.pollfd{.{ .fd = pidfd, .events = linux.POLL.IN, .revents = 0 }};
+    while (linux.errno(linux.poll(&fds, fds.len, -1)) == .INTR) {}
+    _ = linux.close(pidfd);
+    runtime.object_signaled.broadcast();
 }
 
 /// Drops one pin taken by `getChildProc`. When the last user of a closed,
@@ -1541,6 +1579,8 @@ const ThreadInfo = struct {
     }
     pub fn setRunning(self: *ThreadInfo, value: bool) void {
         self.running.store(value, .release);
+        // The exit signals the thread handle, which waits park on.
+        if (!value) runtime.object_signaled.broadcast();
     }
     pub fn exitCode(self: *const ThreadInfo) u32 {
         return self.exit_code.load(.acquire);
@@ -1708,6 +1748,7 @@ pub fn closeChildProcHandle(handle: usize) bool {
 /// handle, because recycling waits for the last pin to drop.
 /// Used by WaitForSingleObject in sync.zig.
 pub fn getThreadInfo(handle: usize) ?*ThreadInfo {
+    if (handle == 0) return null; // What a free slot holds.
     thread_registry_mutex.lock();
     defer thread_registry_mutex.unlock();
     for (&thread_registry) |*ti| {
@@ -3037,6 +3078,27 @@ test "the thread handle of a child suspends and resumes the process" {
         } else return error.TestUnexpectedResult;
         if (stopped) try std.testing.expectEqual(1, ResumeThread(thread));
     }
+}
+
+test "handle 0 names neither a thread nor a child" {
+    try std.testing.expectEqual(null, getChildProc(0));
+    try std.testing.expectEqual(null, getThreadInfo(0));
+}
+
+test "the exit of a watched child wakes a wait on several objects" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    const child = try std.process.spawn(std.testing.io, .{ .argv = &.{ "sleep", "60" }, .pgid = 0 });
+    const process = allocChildProc(child) orelse return error.TestUnexpectedResult;
+    defer _ = closeChildProcHandle(process);
+    try std.testing.expect(!exitNeedsPolling(process));
+    const seen = runtime.object_signaled.current();
+    signalChildGroup(child.id.?, .KILL);
+    // Other tests signal it too, so look at the wait's own result as well.
+    runtime.object_signaled.park(seen, 10 * std.time.ns_per_s);
+    try std.testing.expect(runtime.object_signaled.current() != seen);
+    const handles = [_]u32{@truncate(process)};
+    try std.testing.expectEqual(0, @import("sync.zig").WaitForMultipleObjects(1, @intFromPtr(&handles), 0, 10_000));
+    try std.testing.expect(!exitNeedsPolling(process));
 }
 
 test "a child's streams are the handles it is given" {

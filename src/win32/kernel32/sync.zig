@@ -618,15 +618,18 @@ pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.W
     if (process.getThreadInfo(hHandle)) |ti| {
         defer process.releaseThreadInfoRef(ti);
         if (comptime platform.is_native) {
-            // Poll until the deadline instead of joining unconditionally:
+            // Wait until the deadline instead of joining unconditionally:
             // WaitForSingleObject(thread, 0) must report WAIT_TIMEOUT for a
             // running thread, not block. The registry hands the thread over
             // under its lock; the join itself runs outside it so the joined
             // thread's exit path can still reach the registry.
             const deadline = Deadline.init(dwMilliseconds);
-            while (ti.isRunning()) {
-                if (deadline.left() == 0) return WAIT_TIMEOUT;
-                runtime.pauseOrAdvance(wait_poll_ns);
+            while (true) {
+                const seen = runtime.object_signaled.current();
+                if (!ti.isRunning()) break;
+                const left = deadline.left();
+                if (left == 0) return WAIT_TIMEOUT;
+                if (!runtime.advanceVirtualClock(wait_poll_ns)) runtime.object_signaled.park(seen, left);
             }
             if (process.takeThreadForJoin(ti)) |thread| thread.join();
         } else if (ti.isRunning()) {
@@ -837,13 +840,14 @@ pub fn WaitForMultipleObjects(nCount: u32, lpHandles: usize, bWaitAll: i32, dwMi
     // not an iteration count.
     const deadline = Deadline.init(dwMilliseconds);
 
-    // Every change of a kernel object to signaled reaches `object_signaled`.
-    // The exit of a thread or process does not, so a set naming one is
+    // Every change of an object to signaled reaches `object_signaled`, but for
+    // the exit of a process that the host cannot watch: a set naming one is
     // re-checked every poll interval.
+    const process = @import("process.zig");
     var poll = false;
     for (handles) |h| {
         if (hasExited(h) != null) {
-            poll = true;
+            poll = process.exitNeedsPolling(h) or poll;
         } else if (findKernelObject(h) == null) {
             return waitFailed(ERROR_INVALID_HANDLE);
         }
