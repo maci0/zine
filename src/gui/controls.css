@@ -216,6 +216,14 @@ select.win2k-edit:disabled {
     color: var(--sys-sel-text);
 }
 
+/* Rows and the spinbutton value keep a 24px target (WCAG 2.5.8). */
+.win2k-listbox-item, .win2k-listview-row, .win2k-treeview-row,
+.win2k-updown-val {
+    min-height: 24px;
+    display: flex;
+    align-items: center;
+}
+
 /* ===================================================================
  * Header Control  (SysHeader32)
  * =================================================================== */
@@ -315,6 +323,11 @@ select.win2k-edit:disabled {
     min-width: 24px;
 }
 
+.win2k-updown-val {
+    min-width: 24px;
+    flex: 1 1 auto;
+    justify-content: center;
+}
 
 /* ===================================================================
  * Trackbar / Slider  (msctls_trackbar32)

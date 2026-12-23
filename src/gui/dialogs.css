@@ -289,19 +289,11 @@ input[type="color"].win2k-color:focus-visible {
     color: var(--sys-gray-text);
 }
 
-/* Interactive rows (list/tree/file/font) and the spinbutton value: one
-   grouped rule so each keeps a 24px target (WCAG 2.5.8) at one transfer cost. */
-.win2k-listbox-item, .win2k-listview-row, .win2k-treeview-row,
-.fontdlg-list-item, .comdlg-file-list .file-item, .win2k-updown-val {
+/* Interactive rows keep a 24px target (WCAG 2.5.8). */
+.fontdlg-list-item, .comdlg-file-list .file-item {
     min-height: 24px;
     display: flex;
     align-items: center;
-}
-
-.win2k-updown-val {
-    min-width: 24px;
-    flex: 1 1 auto;
-    justify-content: center;
 }
 
 /* --- Bottom rows (File name / Files of type) --- */
