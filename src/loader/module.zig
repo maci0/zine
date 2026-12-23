@@ -10,30 +10,8 @@ const pe = @import("../pe.zig");
 const log = @import("../log.zig");
 const pe_resources = @import("../pe_resources.zig");
 const path_utils = @import("../path_utils.zig");
+const posix_fs = @import("../win32/posix_fs.zig");
 const builtin = @import("builtin");
-
-/// statx mask for raw fstat (see openFilePortable for why std.Io is avoided
-/// in the compat-mode signal dispatch context).
-const linux_statx_mask: std.os.linux.STATX = .{
-    .TYPE = true,
-    .MODE = true,
-    .ATIME = true,
-    .MTIME = true,
-    .CTIME = true,
-    .INO = true,
-    .SIZE = true,
-    .NLINK = true,
-    .BLOCKS = true,
-};
-
-/// Raw fstat (statx with EMPTY_PATH) on native Linux.
-fn fileLengthLinux(file: std.Io.File) !u64 {
-    const linux = std.os.linux;
-    var stx = std.mem.zeroes(linux.Statx);
-    const rc = linux.statx(file.handle, "", linux.AT.EMPTY_PATH, linux_statx_mask, &stx);
-    if (@as(isize, @bitCast(rc)) < 0) return error.Unexpected;
-    return stx.size;
-}
 
 /// PE resource directory constants.
 const RESOURCE_DATA_IS_DIRECTORY: u32 = 0x80000000;
@@ -85,10 +63,7 @@ fn openFilePortable(path: []const u8) !std.Io.File {
         // when invoked from a stub (e.g. LoadLibraryA) running inside the
         // compat-mode SIGSEGV dispatch handler (FS points at the guest TEB).
         var buf: [std.posix.PATH_MAX]u8 = undefined;
-        if (path.len >= buf.len) return error.NameTooLong;
-        @memcpy(buf[0..path.len], path);
-        buf[path.len] = 0;
-        const rc = std.os.linux.open(@ptrCast(&buf), .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+        const rc = std.os.linux.open(posix_fs.nullTermBuf(path, &buf) orelse return error.NameTooLong, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
         const fd: isize = @bitCast(rc);
         if (fd < 0) return error.FileNotFound;
         return std.Io.File{ .handle = @intCast(fd), .flags = .{ .nonblocking = false } };
@@ -114,6 +89,11 @@ fn openFilePortable(path: []const u8) !std.Io.File {
     }
     return std.Io.Dir.cwd().openFile(runtime.io(), path, .{});
 }
+
+/// How an import names an export: by string, or by PE ordinal (export
+/// directory `Base` + table index), as `GetProcAddress` and PE import thunks
+/// carry it.
+pub const ExportRef = union(enum) { name: []const u8, ordinal: u32 };
 
 /// Represents a loaded Win32 PE module (executable or DLL) in the guest address space.
 ///
@@ -166,7 +146,7 @@ pub const Module = struct {
         };
 
         const file_size = if (comptime builtin.target.os.tag == .linux)
-            try fileLengthLinux(file)
+            (posix_fs.fstatFdLinux(file.handle) orelse return error.Unexpected).size
         else
             try file.length(runtime.io());
         // A PE larger than the 32-bit guest address space cannot be mapped
@@ -265,8 +245,7 @@ pub const Module = struct {
         @memcpy(mapped_slice[0..header_copy_len], file_data[0..header_copy_len]);
 
         const sections = parser.sections;
-        for (sections) |section| {
-            const vsize = section.Misc.VirtualSize;
+        for (sections, 0..) |section, i| {
             if (section.SizeOfRawData > 0) {
                 // Malformed PEs may declare section ranges beyond the image or
                 // past EOF; skip them instead of panicking or reading out of bounds.
@@ -295,15 +274,7 @@ pub const Module = struct {
             // beyond the raw data is uninitialized data that must be zeroed.
             // On native Linux, mmap returns zero-filled pages so this happens
             // implicitly. On WASM, the allocator fills with 0xAA in debug mode.
-            if (vsize > section.SizeOfRawData) {
-                // u64 arithmetic: a section whose VirtualAddress + VirtualSize
-                // wraps a u32 would otherwise produce a reversed slice.
-                const bss_start: u64 = @as(u64, section.VirtualAddress) + section.SizeOfRawData;
-                const bss_end: u64 = @as(u64, section.VirtualAddress) + vsize;
-                if (bss_end <= mapped_slice.len and bss_start <= bss_end) {
-                    @memset(mapped_slice[@intCast(bss_start)..@intCast(bss_end)], 0);
-                }
-            }
+            @import("loader.zig").zeroFillBss(mapped_slice, sections[i..][0..1]);
         }
 
         if (delta != 0) {
@@ -419,7 +390,7 @@ pub const Module = struct {
     /// Resolves a named exported symbol and returns its virtual address.
     /// Returns null for forwarded exports (e.g. NTDLL.RtlAllocateHeap →
     /// KERNEL32.HeapAlloc): the target lives in another module, so callers
-    /// that hold the registry follow `getExportOrForward` instead.
+    /// that hold the registry follow `lookupExport` instead.
     pub fn getExport(self: *Module, name: []const u8) ?usize {
         const export_dir = self.parser.getNtHeaders().OptionalHeader
             .DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_EXPORT];
@@ -432,43 +403,21 @@ pub const Module = struct {
         return self.image_base + func_rva;
     }
 
-    /// One export walk for both answers: the guest address when the named
-    /// export resolves in this image, else the forwarder string when it
-    /// forwards. `Registry.getExport` follows forwarder chains, so a
-    /// separate walk per question would binary-search the same table twice
-    /// for every forwarded or absent name.
-    pub fn getExportOrForward(self: *Module, name: []const u8) union(enum) { addr: usize, forward: []const u8, absent: void } {
+    /// One export walk for both answers: the guest address when the export
+    /// resolves in this image, else the forwarder string when it forwards.
+    /// `Registry.getExport` follows forwarder chains, so a separate walk per
+    /// question would search the same table twice for every forwarded or
+    /// absent export.
+    pub fn lookupExport(self: *Module, wanted: ExportRef) union(enum) { addr: usize, forward: []const u8, absent: void } {
         const export_dir = self.parser.getNtHeaders().OptionalHeader
             .DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_EXPORT];
         var forwarder: ?[]const u8 = null;
-        if (findExportInImage(
-            self.mapped_memory,
-            export_dir.VirtualAddress,
-            export_dir.Size,
-            name,
-            &forwarder,
-        )) |func_rva| return .{ .addr = self.image_base + func_rva };
-        if (forwarder) |fwd| return .{ .forward = fwd };
-        return .absent;
-    }
-
-    /// Ordinal counterpart of `getExportOrForward`: slot `ordinal` of the
-    /// function table, where the ordinal is the PE ordinal (export
-    /// directory `Base` + table index), as `GetProcAddress` and PE import
-    /// thunks carry it. A slot holding 0 names no export.
-    pub fn getExportByOrdinalOrForward(self: *Module, ordinal: u32) union(enum) { addr: usize, forward: []const u8, absent: void } {
-        const export_dir = self.parser.getNtHeaders().OptionalHeader
-            .DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_EXPORT];
-        var forwarder: ?[]const u8 = null;
-        if (findExportRvaByOrdinalInImage(
-            self.mapped_memory,
-            export_dir.VirtualAddress,
-            export_dir.Size,
-            ordinal,
-            &forwarder,
-        )) |func_rva| return .{ .addr = self.image_base + func_rva };
-        if (forwarder) |fwd| return .{ .forward = fwd };
-        return .absent;
+        const func_rva = switch (wanted) {
+            .name => |name| findExportInImage(self.mapped_memory, export_dir.VirtualAddress, export_dir.Size, name, &forwarder),
+            .ordinal => |ordinal| findExportRvaByOrdinalInImage(self.mapped_memory, export_dir.VirtualAddress, export_dir.Size, ordinal, &forwarder),
+        };
+        if (func_rva) |rva| return .{ .addr = self.image_base + rva };
+        return if (forwarder) |fwd| .{ .forward = fwd } else .absent;
     }
 
     /// RVA the resource directory lives at, or 0 when the image declares none.
@@ -529,13 +478,28 @@ fn resourceTypeTable(image: []const u8, res_dir_rva: u32) ?ResourceTypeTable {
     return .{ .res_dir_rva = res_dir_rva, .entries = type_entries[0..num_type_entries] };
 }
 
+/// What a resource directory entry is matched against.
+const ResourceKey = union(enum) {
+    /// The id, whether stored as a number or as `entryNameValue`'s one-wchar name.
+    id: u32,
+    /// The raw `NameOrId` word.
+    raw_id: u32,
+    /// A string name, compared case-insensitively.
+    name: []const u8,
+
+    fn matches(key: ResourceKey, image: []const u8, res_dir_rva: u32, name_or_id: u32) bool {
+        return switch (key) {
+            .id => |id| entryNameValue(image, res_dir_rva, name_or_id) == id,
+            .raw_id => |id| name_or_id == id,
+            .name => |name| resourceNameMatches(image, res_dir_rva, name_or_id, name),
+        };
+    }
+};
+
 /// Finds the type subdirectory whose entry matches `resource_type`.
-/// `resolve_names` compares named entries through `entryNameValue`
-/// instead of using the raw `NameOrId` word.
-fn typeSubdirOffset(image: []const u8, table: ResourceTypeTable, resource_type: u32, resolve_names: bool) ?u32 {
+fn typeSubdirOffset(image: []const u8, table: ResourceTypeTable, resource_type: ResourceKey) ?u32 {
     for (table.entries) |entry| {
-        const id = if (resolve_names) entryNameValue(image, table.res_dir_rva, entry.NameOrId) else entry.NameOrId;
-        if (id != resource_type) continue;
+        if (!resource_type.matches(image, table.res_dir_rva, entry.NameOrId)) continue;
         const type_off = entry.OffsetToData & RESOURCE_OFFSET_MASK;
         if (!inImage(image, @as(u64, table.res_dir_rva) + type_off, @sizeOf(pe_resources.IMAGE_RESOURCE_DIRECTORY) + @sizeOf(pe_resources.IMAGE_RESOURCE_DIRECTORY_ENTRY))) return null;
         return type_off;
@@ -577,39 +541,25 @@ fn nameEntryTable(image: []const u8, table: ResourceTypeTable, type_off: u32) ?[
 /// The resource walk proper, over the mapped image rather than a `Module`:
 /// every offset it dereferences is PE-supplied, so the whole surface is
 /// reachable from raw bytes, and a fuzz harness can drive it without a loader.
-pub fn findResourceInImage(image: []const u8, res_dir_rva: u32, resource_type: u32, resource_id: u32) ?[]const u8 {
+/// `fallback_to_first` takes the first name entry when none matches.
+fn findResource(image: []const u8, res_dir_rva: u32, resource_type: ResourceKey, resource_name: ResourceKey, fallback_to_first: bool) ?[]const u8 {
     const table = resourceTypeTable(image, res_dir_rva) orelse return null;
-    const type_off = typeSubdirOffset(image, table, resource_type, true) orelse return null;
+    const type_off = typeSubdirOffset(image, table, resource_type) orelse return null;
     const name_entries = nameEntryTable(image, table, type_off) orelse return null;
+    const selected = for (name_entries) |entry| {
+        if (resource_name.matches(image, res_dir_rva, entry.NameOrId)) break entry;
+    } else if (fallback_to_first) name_entries[0] else return null;
+    return resourceDataSlice(image, res_dir_rva, selected.OffsetToData & RESOURCE_OFFSET_MASK);
+}
 
-    var name_offset: ?u32 = null;
-    for (name_entries) |entry| {
-        if ((entryNameValue(image, table.res_dir_rva, entry.NameOrId) orelse continue) == resource_id) {
-            name_offset = entry.OffsetToData & RESOURCE_OFFSET_MASK;
-            break;
-        }
-    }
-    const name_off = name_offset orelse return null;
-    return resourceDataSlice(image, table.res_dir_rva, name_off);
+pub fn findResourceInImage(image: []const u8, res_dir_rva: u32, resource_type: u32, resource_id: u32) ?[]const u8 {
+    return findResource(image, res_dir_rva, .{ .id = resource_type }, .{ .id = resource_id }, false);
 }
 
 /// The same walk with the id match dropped, taking the first name entry (or
 /// the one named after the type) when no id was given.
 pub fn findFirstResourceInImage(image: []const u8, res_dir_rva: u32, resource_type: u32) ?[]const u8 {
-    const table = resourceTypeTable(image, res_dir_rva) orelse return null;
-    const type_off = typeSubdirOffset(image, table, resource_type, true) orelse return null;
-    const name_entries = nameEntryTable(image, table, type_off) orelse return null;
-
-    var name_offset: ?u32 = null;
-    for (name_entries) |entry| {
-        if ((entryNameValue(image, table.res_dir_rva, entry.NameOrId) orelse continue) == resource_type) {
-            name_offset = entry.OffsetToData & RESOURCE_OFFSET_MASK;
-            break;
-        }
-    }
-    // Fall back to the first entry when no name matches.
-    const name_off = name_offset orelse name_entries[0].OffsetToData & RESOURCE_OFFSET_MASK;
-    return resourceDataSlice(image, table.res_dir_rva, name_off);
+    return findResource(image, res_dir_rva, .{ .id = resource_type }, .{ .id = resource_type }, true);
 }
 
 /// Case-insensitive comparison of a named resource entry's UTF-16 name
@@ -633,59 +583,22 @@ fn resourceNameMatches(image: []const u8, res_dir_rva: u32, name_or_id: u32, nam
     return true;
 }
 
-/// The type-level subdirectory for a string type name (e.g. "MYTYPE"),
-/// matching named type entries the same way `findResourceByNameInImage`
-/// matches named name entries.
-fn namedTypeSubdirOffset(image: []const u8, table: ResourceTypeTable, type_name: []const u8) ?u32 {
-    for (table.entries) |entry| {
-        if (!resourceNameMatches(image, table.res_dir_rva, entry.NameOrId, type_name)) continue;
-        const type_off = entry.OffsetToData & RESOURCE_OFFSET_MASK;
-        if (!inImage(image, @as(u64, table.res_dir_rva) + type_off, @sizeOf(pe_resources.IMAGE_RESOURCE_DIRECTORY) + @sizeOf(pe_resources.IMAGE_RESOURCE_DIRECTORY_ENTRY))) return null;
-        return type_off;
-    }
-    return null;
-}
-
-/// Walks `table`'s name entries under `type_off`, returning the selected
-/// entry's language-directory offset. `id` returns null unless an entry
-/// matches it; `name` returns null unless a named entry matches it.
-fn selectedNameOffset(image: []const u8, table: ResourceTypeTable, type_off: u32, key: union(enum) { id: u32, name: []const u8 }) ?u32 {
-    const name_entries = nameEntryTable(image, table, type_off) orelse return null;
-    for (name_entries) |entry| {
-        const hit = switch (key) {
-            .id => |id| (entryNameValue(image, table.res_dir_rva, entry.NameOrId) orelse continue) == id,
-            .name => |name| resourceNameMatches(image, table.res_dir_rva, entry.NameOrId, name),
-        };
-        if (hit) return entry.OffsetToData & RESOURCE_OFFSET_MASK;
-    }
-    return null;
-}
-
 /// Looks a resource up by a UTF-16 string name (e.g. Delphi form resources).
 /// Named entries have bit 31 set in NameOrId, pointing at the name string.
 pub fn findResourceByNameInImage(image: []const u8, res_dir_rva: u32, resource_type: u32, name: []const u8) ?[]const u8 {
-    const table = resourceTypeTable(image, res_dir_rva) orelse return null;
-    const type_off = typeSubdirOffset(image, table, resource_type, false) orelse return null;
-    const name_off = selectedNameOffset(image, table, type_off, .{ .name = name }) orelse return null;
-    return resourceDataSlice(image, table.res_dir_rva, name_off);
+    return findResource(image, res_dir_rva, .{ .raw_id = resource_type }, .{ .name = name }, false);
 }
 
 /// The same walk with the type given as a string name instead of an ID:
 /// `FindResource` accepts a string type, and the type table holds it as a
 /// named entry.
 pub fn findResourceByTypeNameInImage(image: []const u8, res_dir_rva: u32, type_name: []const u8, resource_id: u32) ?[]const u8 {
-    const table = resourceTypeTable(image, res_dir_rva) orelse return null;
-    const type_off = namedTypeSubdirOffset(image, table, type_name) orelse return null;
-    const name_off = selectedNameOffset(image, table, type_off, .{ .id = resource_id }) orelse return null;
-    return resourceDataSlice(image, table.res_dir_rva, name_off);
+    return findResource(image, res_dir_rva, .{ .name = type_name }, .{ .id = resource_id }, false);
 }
 
 /// The same walk with both type and name given as strings.
 pub fn findResourceByTypeAndNameInImage(image: []const u8, res_dir_rva: u32, type_name: []const u8, name: []const u8) ?[]const u8 {
-    const table = resourceTypeTable(image, res_dir_rva) orelse return null;
-    const type_off = namedTypeSubdirOffset(image, table, type_name) orelse return null;
-    const name_off = selectedNameOffset(image, table, type_off, .{ .name = name }) orelse return null;
-    return resourceDataSlice(image, table.res_dir_rva, name_off);
+    return findResource(image, res_dir_rva, .{ .name = type_name }, .{ .name = name }, false);
 }
 
 /// NUL-terminated string at `rva` inside a mapped image. Guest data is not
