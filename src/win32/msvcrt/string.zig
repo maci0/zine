@@ -14,7 +14,7 @@ pub fn strlen(str: [*:0]const u8) callconv(.c) usize {
 /// Implementation status: Partially implemented
 pub fn strcpy(dest: [*]u8, src: [*:0]const u8) callconv(.c) [*]u8 {
     const src_span = std.mem.span(src);
-    @memcpy(dest[0..src_span.len], src_span);
+    @memmove(dest[0..src_span.len], src_span);
     dest[src_span.len] = 0;
     if (trace.enable_tracing) trace.print("MSVCRT: _strcpy('{s}', '{s}')\n", .{ std.mem.span(@as([*:0]const u8, @ptrCast(dest))), src_span });
     return dest;
@@ -35,7 +35,7 @@ pub fn strncpy(dest: [*]u8, src: [*:0]const u8, count: usize) callconv(.c) [*]u8
 pub fn strcat(dest: [*]u8, src: [*:0]const u8) callconv(.c) [*]u8 {
     const dest_len = std.mem.span(@as([*:0]const u8, @ptrCast(dest))).len;
     const src_span = std.mem.span(src);
-    @memcpy(dest[dest_len..][0..src_span.len], src_span);
+    @memmove(dest[dest_len..][0..src_span.len], src_span);
     dest[dest_len + src_span.len] = 0;
     if (trace.enable_tracing) trace.print("MSVCRT: _strcat('{s}', '{s}')\n", .{ std.mem.span(@as([*:0]const u8, @ptrCast(dest))), src_span });
     return dest;
@@ -44,7 +44,7 @@ pub fn strcat(dest: [*]u8, src: [*:0]const u8) callconv(.c) [*]u8 {
 pub fn strncat(dest: [*]u8, src: [*:0]const u8, count: usize) callconv(.c) [*]u8 {
     const dest_len = std.mem.span(@as([*:0]const u8, @ptrCast(dest))).len;
     const n = @min(std.mem.span(src).len, count);
-    @memcpy(dest[dest_len..][0..n], src[0..n]);
+    @memmove(dest[dest_len..][0..n], src[0..n]);
     dest[dest_len + n] = 0;
     return dest;
 }
@@ -327,7 +327,7 @@ pub fn wcscpy(dst: [*]u16, src: [*]const u16) callconv(.c) [*]u16 {
     // sliceTo already stops at the NUL; rescan through wideSpanLen doubled
     // the scan for every copy.
     const src_span = std.mem.sliceTo(src, 0);
-    @memcpy(dst[0..src_span.len], src_span);
+    @memmove(dst[0..src_span.len], src_span);
     dst[src_span.len] = 0;
     return dst;
 }
@@ -335,7 +335,7 @@ pub fn wcscpy(dst: [*]u16, src: [*]const u16) callconv(.c) [*]u16 {
 pub fn wcsncpy(dst: [*]u16, src: [*]const u16, count: usize) callconv(.c) [*]u16 {
     if (count == 0) return dst;
     const n = @min(std.mem.sliceTo(src, 0).len, count);
-    @memcpy(dst[0..n], src[0..n]);
+    @memmove(dst[0..n], src[0..n]);
     if (n < count) @memset(dst[n..count], 0);
     return dst;
 }
@@ -343,7 +343,7 @@ pub fn wcsncpy(dst: [*]u16, src: [*]const u16, count: usize) callconv(.c) [*]u16
 pub fn wcscat(dst: [*]u16, src: [*]const u16) callconv(.c) [*]u16 {
     const dst_len = std.mem.sliceTo(dst, 0).len;
     const src_span = std.mem.sliceTo(src, 0);
-    @memcpy(dst[dst_len..][0..src_span.len], src_span);
+    @memmove(dst[dst_len..][0..src_span.len], src_span);
     dst[dst_len + src_span.len] = 0;
     return dst;
 }
@@ -1593,4 +1593,24 @@ test "wide classification reads past 255 and narrow mappers pass through" {
     try testing.expectEqual(@as(i32, 0x41041), towupper(0x41041));
     try testing.expectEqual(@as(i32, 0x10428), towlower(0x10400));
     try testing.expectEqual(@as(i32, 0x10400), towupper(0x10428));
+}
+
+test "string copies within one buffer shift it as the CRT does" {
+    // strcpy(p, p + 1) is the usual in-place trim.
+    var buf = "  trim me\x00".*;
+    _ = strcpy(&buf, @ptrCast(buf[2..].ptr));
+    try std.testing.expectEqualStrings("trim me", std.mem.sliceTo(&buf, 0));
+    var cat = "ab\x00\x00\x00\x00\x00\x00".*;
+    _ = strcat(&cat, @ptrCast(cat[1..].ptr));
+    try std.testing.expectEqualStrings("abb", std.mem.sliceTo(&cat, 0));
+    _ = strncat(&cat, @ptrCast(cat[0..].ptr), 3);
+    try std.testing.expectEqualStrings("abbabb", cat[0..6]);
+
+    var units = [_:0]u16{ ' ', 'a', 'b', 'c', 0, 0, 0, 0, 0 };
+    _ = wcscpy(&units, units[1..].ptr);
+    try std.testing.expectEqualSlices(u16, &.{ 'a', 'b', 'c', 0 }, units[0..4]);
+    _ = wcsncpy(&units, units[1..].ptr, 3);
+    try std.testing.expectEqualSlices(u16, &.{ 'b', 'c', 0 }, units[0..3]);
+    _ = wcscat(&units, units[1..].ptr);
+    try std.testing.expectEqualSlices(u16, &.{ 'b', 'c', 'c', 0 }, units[0..4]);
 }

@@ -110,7 +110,7 @@ pub fn makepath(out: [*]u8, drv: ?[*:0]const u8, dir: ?[*:0]const u8, fname: ?[*
     if (drv) |d| {
         const s = std.mem.span(d);
         if (s.len > 0) {
-            @memcpy(out[len..][0..s.len], s);
+            @memmove(out[len..][0..s.len], s);
             len += s.len;
             if (s[s.len - 1] != ':') {
                 out[len] = ':';
@@ -121,7 +121,7 @@ pub fn makepath(out: [*]u8, drv: ?[*:0]const u8, dir: ?[*:0]const u8, fname: ?[*
     if (dir) |d| {
         const s = std.mem.span(d);
         if (s.len > 0) {
-            @memcpy(out[len..][0..s.len], s);
+            @memmove(out[len..][0..s.len], s);
             len += s.len;
             if (s[s.len - 1] != '/' and s[s.len - 1] != '\\') {
                 out[len] = '\\';
@@ -131,7 +131,7 @@ pub fn makepath(out: [*]u8, drv: ?[*:0]const u8, dir: ?[*:0]const u8, fname: ?[*
     }
     if (fname) |d| {
         const s = std.mem.span(d);
-        @memcpy(out[len..][0..s.len], s);
+        @memmove(out[len..][0..s.len], s);
         len += s.len;
     }
     if (ext) |d| {
@@ -141,7 +141,7 @@ pub fn makepath(out: [*]u8, drv: ?[*:0]const u8, dir: ?[*:0]const u8, fname: ?[*
                 out[len] = '.';
                 len += 1;
             }
-            @memcpy(out[len..][0..s.len], s);
+            @memmove(out[len..][0..s.len], s);
             len += s.len;
         }
     }
@@ -191,7 +191,7 @@ pub fn fullpath(abs_buf: usize, rel: usize, max: usize) callconv(.c) usize {
     }
     const buf_size = if (max > 0) max else 4096;
     const cl = @min(s.len, buf_size - 1);
-    @memcpy(@as([*]u8, @ptrFromInt(dp_host))[0..cl], s[0..cl]);
+    @memmove(@as([*]u8, @ptrFromInt(dp_host))[0..cl], s[0..cl]);
     @as([*]u8, @ptrFromInt(dp_host))[cl] = 0;
     if (trace.enable_tracing) trace.print("MSVCRT: _fullpath(abs={x}, rel='{s}', max={d}) -> {x}\n", .{ abs_buf, s, max, dp });
     return dp;
