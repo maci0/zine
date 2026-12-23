@@ -58,7 +58,7 @@ pub fn init() !void {
         .handler = &exitHandler,
     });
 
-    // Everything callCompat32_4 needs is set up here, before a second guest
+    // Everything callCompat32Args needs is set up here, before a second guest
     // thread exists.
     return_thunk_id = thunks.registerThunk(.{
         .name = "__compat_return",
@@ -362,7 +362,15 @@ pub noinline fn callCompat32(target: u32, arg0: u32, arg1: u32, arg2: u32) u32 {
 }
 
 pub noinline fn callCompat32_4(target: u32, arg0: u32, arg1: u32, arg2: u32, arg3: u32) u32 {
+    return callCompat32Args(target, &.{ arg0, arg1, arg2, arg3 });
+}
+
+/// callCompat32 for any argument count the space above the entry ESP holds:
+/// the frame starts 64 bytes below the slot's top, so 14 dwords fit after the
+/// return address.
+pub noinline fn callCompat32Args(target: u32, args: []const u32) u32 {
     if (comptime !platform.is_x86_64) return 0;
+    std.debug.assert(args.len <= 14);
     // Each guard below reports itself: the caller records this return value as
     // a thread exit code, so a silent 0 is a thread that never ran and the
     // guest reads as a clean exit.
@@ -376,13 +384,10 @@ pub noinline fn callCompat32_4(target: u32, arg0: u32, arg1: u32, arg2: u32, arg
     };
     const esp: u32 = @intCast(@intFromPtr(call_stacks.ptr) + (@as(usize, slot) + 1) * CALL_STACK_SIZE - 64);
 
-    // Build stdcall frame: [ret_stub] [arg0] [arg1] [arg2] [arg3]
+    // Build stdcall frame: [ret_stub] [args...]
     const stack_ptr = @as([*]u32, @ptrFromInt(@as(usize, esp)));
     stack_ptr[0] = return_stub;
-    stack_ptr[1] = arg0;
-    stack_ptr[2] = arg1;
-    stack_ptr[3] = arg2;
-    stack_ptr[4] = arg3;
+    @memcpy(stack_ptr[1..][0..args.len], args);
 
     const save_entry = &saved_states[slot];
     save_entry.result = 0;
