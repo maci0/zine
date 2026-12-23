@@ -349,10 +349,10 @@ fn dispatchNativeCall(cpu: *Cpu) void {
     // Call the native function through a generic function pointer.
     // Single lookup to get both calling convention and param count.
     const import_info = thunks.getImportInfo(target_addr);
-    const call = thunks.callStub(import_info.call_addr, import_info.conv, import_info.param_bytes, args, cpu.ecx);
-    const result = call.eax;
+    const call = thunks.callStub(import_info.call_addr, import_info.typed_call, import_info.conv, import_info.param_bytes, args, cpu.ecx);
+    const result = call.value.eax;
 
-    cpu.eax = result;
+    call.value.store(cpu);
     cpu.eip = ret_addr;
 
     // Adjust guest ESP for callee cleanup: the PE code expects a stdcall or
