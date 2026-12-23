@@ -221,6 +221,10 @@ pub const WindowInfo = struct {
     /// The control id the guest gave: the hMenu argument of CreateWindowEx, or
     /// the id in the dialog template. `id` is the one the frontend knows.
     ctrl_id: i32 = 0,
+    /// Atom of the registered class it was created with, 0 for a system class.
+    class: u16 = 0,
+    /// cbWndExtra bytes. Windows 9x allowed 40.
+    extra: [40]u8 = @splat(0),
     /// A control of a dialog template: it paints itself.
     template: bool = false,
     // Per-window class-long storage for GetClassLong/SetClassLong:

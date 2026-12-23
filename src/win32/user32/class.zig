@@ -10,41 +10,49 @@ const user32 = @import("state.zig");
 /// ERROR_CLASS_NOT_FOUND: UnregisterClassA of a name/atom never registered.
 const ERROR_CLASS_NOT_FOUND: u32 = 1411;
 
-/// Classes registered through RegisterClassEx*. A name is live when either
-/// this table or the plain one in window.zig holds it.
-var classes_ex: window.ClassTable = .{ .first_atom = 0xD000 };
-
-/// Looks in both tables, in two separate critical sections so neither lock is
-/// held while taking the other.
-fn isRegisteredClass(name: []const u8) bool {
-    return classes_ex.find(name) != null or window.classes.find(name) != null;
-}
-
-/// Create or open a window class (extended). Implementation status: Partially implemented
-pub fn RegisterClassExA(lpwcx: usize) callconv(w32cc.WINAPI) u16 {
-    if (lpwcx == 0) return window.classAlreadyExists();
-    const wc: *const w32.WNDCLASSEXA = @ptrFromInt(trace.addr(lpwcx));
-    const name = if (wc.lpszClassName != 0) trace.c_span(wc.lpszClassName) else "";
-    if (isRegisteredClass(name)) {
-        if (trace.enable_tracing) trace.print("USER32: RegisterClassExA('{s}') -> already exists\n", .{name});
-        return window.classAlreadyExists();
-    }
-    if (trace.enable_tracing) trace.print("USER32: RegisterClassExA('{s}')\n", .{name});
-    return classes_ex.alloc(name);
-}
-
-/// Wide twin of RegisterClassExA. Implementation status: Partially implemented
-pub fn RegisterClassExW(lpwcx: usize) callconv(w32cc.WINAPI) u16 {
-    if (lpwcx == 0) return window.classAlreadyExists();
-    const wc: *const w32.WNDCLASSEXA = @ptrFromInt(trace.addr(lpwcx));
+/// The four RegisterClass calls: `class` with every string and handle still as
+/// the guest gave it.
+fn registerClass(class: w32.WNDCLASSEXA, wide: bool) u16 {
     var name_buf: [256]u8 = undefined;
-    const name = window.wideToUtf8Copy(wc.lpszClassName, &name_buf);
-    if (isRegisteredClass(name)) {
-        if (trace.enable_tracing) trace.print("USER32: RegisterClassExW -> already exists\n", .{});
-        return window.classAlreadyExists();
-    }
-    if (trace.enable_tracing) trace.print("USER32: RegisterClassExW('{s}')\n", .{name});
-    return classes_ex.alloc(name);
+    const name = user32.guestText(class.lpszClassName, wide, &name_buf);
+    const RT_MENU = @import("../../pe_resources.zig").RT_MENU;
+    const menu = if (class.lpszMenuName != 0) @import("resource.zig").find(RT_MENU, class.hInstance, class.lpszMenuName, wide) else null;
+    // A repeat of a live name leaves the first registration as it is: a guest
+    // retry (double-init, replayed setup) learns ERROR_CLASS_ALREADY_EXISTS
+    // instead of silently replacing the class.
+    const atom = window.classes.add(name, &class, menu);
+    if (trace.enable_tracing) trace.print("USER32: RegisterClass('{s}', wndproc={x}) -> {x}\n", .{ name, class.lpfnWndProc, atom });
+    return atom;
+}
+
+/// The WNDCLASSEX of a plain WNDCLASS, which lacks its first and last field.
+fn registerPlainClass(lpwc: usize, wide: bool) u16 {
+    if (lpwc == 0) return 0;
+    const wc: *align(1) const w32.WNDCLASSA = @ptrFromInt(trace.addr(lpwc));
+    var class: w32.WNDCLASSEXA = .{};
+    inline for (@typeInfo(w32.WNDCLASSA).@"struct".field_names) |name| @field(class, name) = @field(wc, name);
+    return registerClass(class, wide);
+}
+
+fn registerExClass(lpwcx: usize, wide: bool) u16 {
+    if (lpwcx == 0) return 0;
+    return registerClass(@as(*align(1) const w32.WNDCLASSEXA, @ptrFromInt(trace.addr(lpwcx))).*, wide);
+}
+
+pub fn RegisterClassA(lpWndClass: usize) callconv(w32cc.WINAPI) u16 {
+    return registerPlainClass(lpWndClass, false);
+}
+
+pub fn RegisterClassW(lpWndClass: usize) callconv(w32cc.WINAPI) u16 {
+    return registerPlainClass(lpWndClass, true);
+}
+
+pub fn RegisterClassExA(lpwcx: usize) callconv(w32cc.WINAPI) u16 {
+    return registerExClass(lpwcx, false);
+}
+
+pub fn RegisterClassExW(lpwcx: usize) callconv(w32cc.WINAPI) u16 {
+    return registerExClass(lpwcx, true);
 }
 
 var next_registered_msg: u32 = 0xC000;
@@ -121,31 +129,27 @@ pub fn RegisterClipboardFormatW(lpszFormat: usize) callconv(w32cc.WINAPI) u32 {
 }
 
 /// Frees a registered class (RegisterClass[/Ex] -> UnregisterClass cycles
-/// must recycle the bounded tables instead of filling them once).
+/// must recycle the bounded table instead of filling it once).
 /// Implementation status: Partially implemented (frees table slot; no window check)
-pub fn stub_UnregisterClassA(lpClassName: usize, hInstance: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hInstance;
-    // MAKEINTATOM: no name string to read. 0 is no atom, so it matches none.
-    if (lpClassName <= 0xFFFF) {
-        const atom: u16 = @truncate(lpClassName);
-        if (window.classes.removeAtom(atom) or classes_ex.removeAtom(atom)) {
-            if (trace.enable_tracing) trace.print("USER32: UnregisterClass(atom=0x{X}) -> 1\n", .{atom});
-            return 1;
-        }
-        kernel32_error.SetLastError(ERROR_CLASS_NOT_FOUND);
-        return 0;
-    }
-    const name = trace.c_span(lpClassName);
-    // Copy before any wide conversion can reuse a shared buffer. Truncate
-    // on a UTF-8 boundary like RegisterClassExW: a byte cut here made an
-    // overlong unregister name alias the stored prefix class.
+fn unregisterClass(lpClassName: usize, wide: bool) i32 {
     var name_buf: [256]u8 = undefined;
-    const n = text_utils.truncateUtf8(name, name_buf.len - 1).len;
-    @memcpy(name_buf[0..n], name[0..n]);
-    if (trace.enable_tracing) trace.print("USER32: UnregisterClassA('{s}')\n", .{name_buf[0..n]});
-    if (window.classes.remove(name_buf[0..n]) or classes_ex.remove(name_buf[0..n])) return 1;
-    kernel32_error.SetLastError(ERROR_CLASS_NOT_FOUND);
-    return 0;
+    // MAKEINTATOM: no name string to read. 0 is no atom, so it matches none.
+    const removed = if (lpClassName <= 0xFFFF)
+        window.classes.removeAtom(@intCast(lpClassName))
+    else
+        window.classes.remove(user32.guestText(lpClassName, wide, &name_buf));
+    if (!removed) kernel32_error.SetLastError(ERROR_CLASS_NOT_FOUND);
+    return @intFromBool(removed);
+}
+
+pub fn UnregisterClassA(lpClassName: usize, hInstance: usize) callconv(w32cc.WINAPI) i32 {
+    _ = hInstance;
+    return unregisterClass(lpClassName, false);
+}
+
+pub fn UnregisterClassW(lpClassName: usize, hInstance: usize) callconv(w32cc.WINAPI) i32 {
+    _ = hInstance;
+    return unregisterClass(lpClassName, true);
 }
 
 /// GCL_HMENU (-8): offset of the menu handle in WNDCLASS.
@@ -159,20 +163,32 @@ const GCL_WNDPROC: i32 = -24;
 /// GCL_HMODULE (-2): offset of the instance handle in WNDCLASS.
 const GCL_HMODULE: i32 = -2;
 
-/// Reads one class field already tracked host-side for GetClassLong:
-/// the registered WndProc (per-window proc, else the global class proc),
-/// the background brush, and the module handle. Returns null for
+/// Reads one class field for GetClassLong from the class as registered. The
+/// brush, and the procedure of a window of no known class, are the main
+/// window's. Returns null for
 /// indices this layer does not track, so the caller falls through to
 /// the per-window SetClassLong store instead of fabricating 0.
 fn trackedClassLong(hWnd: usize, nIndex: i32) ?u32 {
     return switch (nIndex) {
         GCL_WNDPROC => blk: {
+            if (window.classOf(hWnd)) |c| break :blk c.class.lpfnWndProc;
             if (user32.getWndProc(hWnd)) |p| break :blk @truncate(p);
             break :blk @truncate(user32.getGlobalWndproc());
         },
         GCL_HBRBACKGROUND => user32.getWndclassBgBrush(),
         GCL_HMODULE => @truncate(@import("../kernel32/state.zig").main_module_handle),
-        else => null,
+        else => {
+            const class = (window.classOf(hWnd) orelse return null).class;
+            return switch (nIndex) {
+                GCL_STYLE => class.style,
+                -12 => class.hCursor,
+                -14 => class.hIcon,
+                -18 => @bitCast(class.cbWndExtra),
+                -20 => @bitCast(class.cbClsExtra),
+                -34 => class.hIconSm,
+                else => null,
+            };
+        },
     };
 }
 
@@ -208,26 +224,21 @@ pub fn SetClassLongA(hWnd: usize, nIndex: i32, dwNewLong: u32) callconv(w32cc.WI
     return prev;
 }
 
-/// GetClassNameA — returns the class name for a window handle.
-/// Implementation status: Partially implemented (recorded control class)
-pub fn GetClassNameA(hWnd: usize, lpClassName: usize, nMaxCount: i32) callconv(w32cc.WINAPI) i32 {
+/// Copies the class name of a window: a control's, or the one registered.
+/// Implementation status: Partially implemented (no name for dialogs)
+fn getClassName(hWnd: usize, dst: usize, max: i32, comptime copy: fn ([]const u8, usize, i32) i32) i32 {
     var cls_buf: [64]u8 = undefined;
-    const name = @import("message.zig").copyControlClass(hWnd, &cls_buf) orelse "";
-    if (trace.enable_tracing) trace.print("USER32: GetClassNameA -> {d}\n", .{name.len});
-    if (lpClassName != 0 and nMaxCount > 0)
-        return user32.copyAnsiToGuest(name, lpClassName, nMaxCount);
-    return @intCast(name.len);
+    const name = @import("message.zig").copyControlClass(hWnd, &cls_buf) orelse
+        return copy(if (window.classOf(hWnd)) |c| c.name() else "", dst, max);
+    return copy(name, dst, max);
 }
 
-/// Wide twin of GetClassNameA. Implementation status: Partially implemented
-/// (recorded control class)
+pub fn GetClassNameA(hWnd: usize, lpClassName: usize, nMaxCount: i32) callconv(w32cc.WINAPI) i32 {
+    return getClassName(hWnd, lpClassName, nMaxCount, window.copyTextA);
+}
+
 pub fn GetClassNameW(hWnd: usize, lpString: usize, cchMax: i32) callconv(w32cc.WINAPI) i32 {
-    var cls_buf: [64]u8 = undefined;
-    const name = @import("message.zig").copyControlClass(hWnd, &cls_buf) orelse "";
-    if (lpString == 0 or cchMax <= 0) return @intCast(name.len);
-    const pos = user32.copyWideToGuest(name, lpString, cchMax);
-    if (trace.enable_tracing) trace.print("USER32: GetClassNameW -> {d}\n", .{pos});
-    return pos;
+    return getClassName(hWnd, lpString, cchMax, window.copyTextW);
 }
 
 /// GetClassLongA/W — returns a value from the WNDCLASS structure:
@@ -241,30 +252,45 @@ pub fn GetClassLongA(hWnd: usize, nIndex: i32) callconv(w32cc.WINAPI) u32 {
     return result;
 }
 
-/// GetClassInfoA — retrieves information about a window class.
-/// Fills the WNDCLASSA struct with default values.
-/// Returns 1 (found) for string class names, 0 for atoms.
-pub fn GetClassInfoA(hInstance: usize, lpClassName: usize, lpWndClass: usize) callconv(w32cc.WINAPI) i32 {
-    const is_string = lpClassName > 0xFFFF;
-
-    if (trace.enable_tracing) {
-        if (is_string) {
-            const name = trace.c_span(lpClassName);
-            trace.print("USER32: GetClassInfoA(hInst={x}, class='{s}', lpWndClass={x})\n", .{ hInstance, name, lpWndClass });
-        } else {
-            trace.print("USER32: GetClassInfoA(hInst={x}, atom={x}, lpWndClass={x})\n", .{ hInstance, lpClassName, lpWndClass });
+/// Fills a WNDCLASS or WNDCLASSEX with a class as it was registered. A name
+/// nobody registered fails, unless it is one of the system's, whose procedure
+/// is not the guest's to call: that reads as the main window's.
+/// Implementation status: Partially implemented
+fn getClassInfo(comptime Class: type, hInstance: usize, lpClassName: usize, lpWndClass: usize, wide: bool) i32 {
+    var name_buf: [256]u8 = undefined;
+    const name = if (lpClassName > 0xFFFF) user32.guestText(lpClassName, wide, &name_buf) else "";
+    const entry = if (lpClassName > 0xFFFF) window.classes.find(name) else window.classes.findAtom(@intCast(lpClassName));
+    const class: w32.WNDCLASSEXA = if (entry) |e| e.class else if (window.isSystemClass(name)) .{
+        .lpfnWndProc = @truncate(user32.getGlobalWndproc()),
+        .hInstance = @truncate(hInstance),
+        .hCursor = 0x10001, // fake cursor
+    } else {
+        kernel32_error.SetLastError(ERROR_CLASS_NOT_FOUND);
+        return 0;
+    };
+    if (lpWndClass != 0) {
+        const out: *align(1) Class = @ptrFromInt(trace.addr(lpWndClass));
+        inline for (@typeInfo(Class).@"struct".field_names) |field| {
+            if (comptime !std.mem.eql(u8, field, "cbSize")) @field(out, field) = @field(class, field);
         }
     }
+    return if (entry) |e| e.atom else 1;
+}
 
-    if (lpWndClass != 0) {
-        const wc: *align(1) w32.WNDCLASSA = @ptrFromInt(trace.addr(lpWndClass));
-        wc.* = std.mem.zeroes(w32.WNDCLASSA);
-        wc.lpfnWndProc = @truncate(user32.getGlobalWndproc());
-        wc.hInstance = @truncate(hInstance);
-        wc.hCursor = 0x10001; // fake cursor
-    }
+pub fn GetClassInfoA(hInstance: usize, lpClassName: usize, lpWndClass: usize) callconv(w32cc.WINAPI) i32 {
+    return getClassInfo(w32.WNDCLASSA, hInstance, lpClassName, lpWndClass, false);
+}
 
-    return if (is_string) 1 else 0;
+pub fn GetClassInfoW(hInstance: usize, lpClassName: usize, lpWndClass: usize) callconv(w32cc.WINAPI) i32 {
+    return getClassInfo(w32.WNDCLASSA, hInstance, lpClassName, lpWndClass, true);
+}
+
+pub fn GetClassInfoExA(hInstance: usize, lpszClass: usize, lpwcx: usize) callconv(w32cc.WINAPI) i32 {
+    return getClassInfo(w32.WNDCLASSEXA, hInstance, lpszClass, lpwcx, false);
+}
+
+pub fn GetClassInfoExW(hInstance: usize, lpszClass: usize, lpwcx: usize) callconv(w32cc.WINAPI) i32 {
+    return getClassInfo(w32.WNDCLASSEXA, hInstance, lpszClass, lpwcx, true);
 }
 
 test "GetClassNameA/W report the recorded control class" {
@@ -320,21 +346,21 @@ test "UnregisterClassA frees the slot so re-registering succeeds" {
     var wc: w32.WNDCLASSEXA = .{ .lpszClassName = @as(u32, @truncate(@intFromPtr("CycleExClass".ptr))) };
     const first = RegisterClassExA(@intFromPtr(&wc));
     try std.testing.expect(first != 0);
-    try std.testing.expectEqual(@as(i32, 1), stub_UnregisterClassA(@intFromPtr("CycleExClass"), 0));
+    try std.testing.expectEqual(@as(i32, 1), UnregisterClassA(@intFromPtr("CycleExClass"), 0));
     try std.testing.expect(RegisterClassExA(@intFromPtr(&wc)) != 0);
     kernel32_error.SetLastError(0);
-    try std.testing.expectEqual(@as(i32, 0), stub_UnregisterClassA(@intFromPtr("NoSuchClassZine"), 0));
+    try std.testing.expectEqual(@as(i32, 0), UnregisterClassA(@intFromPtr("NoSuchClassZine"), 0));
     try std.testing.expectEqual(ERROR_CLASS_NOT_FOUND, kernel32_error.GetLastError());
 }
 
 test "RegisterClassExA duplicate registration fails and keeps the atom" {
     if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
-    // Save/restore the whole Ex table: resetting only the count orphaned
+    // Save/restore the whole table: resetting only the count orphaned
     // entries other tests registered and leaked this test's behind, so
     // pass/fail depended on which tests ran earlier in the process.
-    const saved_classes_ex = classes_ex;
-    defer classes_ex = saved_classes_ex;
-    classes_ex.count = 0;
+    const saved_classes = window.classes;
+    defer window.classes = saved_classes;
+    window.classes.count = 0;
     const saved_error = kernel32_error.GetLastError();
     defer kernel32_error.SetLastError(saved_error);
 
