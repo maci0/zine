@@ -213,19 +213,8 @@ pub fn closeDir(dir: std.Io.Dir) void {
     dir.close(runtime.io());
 }
 
-/// Raw unlink on Linux; std.Io elsewhere.
-pub fn deleteFilePosix(path: []const u8) bool {
-    if (comptime builtin.target.os.tag == .linux) {
-        var nt: [std.posix.PATH_MAX]u8 = undefined;
-        if (path.len >= nt.len) return false;
-        @memcpy(nt[0..path.len], path);
-        nt[path.len] = 0;
-        const rc = std.os.linux.unlink(@ptrCast(&nt));
-        return @as(isize, @bitCast(rc)) == 0;
-    }
-    std.Io.Dir.cwd().deleteFile(runtime.io(), path) catch return false;
-    return true;
-}
+/// Raw unlink of a host path on Linux; std.Io elsewhere.
+pub const deleteFilePosix = posix_fs.fsDelete;
 
 /// Check if a file exists / is accessible given a Win32 path.
 /// Returns 0 if accessible, -1 if not.
@@ -247,37 +236,25 @@ pub fn stat(win32_path: []const u8) ?std.Io.File.Stat {
 pub fn deleteFile(win32_path: []const u8) bool {
     var host_buf: [1024]u8 = undefined;
     const len = path_utils.toHostPath(win32_path, &host_buf);
-    if (len == 0) return false;
-    if (comptime builtin.target.os.tag == .linux) {
-        const rc = std.os.linux.unlink(@as([*:0]const u8, @ptrCast(&host_buf)));
-        return @as(isize, @bitCast(rc)) == 0;
-    }
-    std.Io.Dir.cwd().deleteFile(runtime.io(), host_buf[0..len]) catch return false;
-    return true;
+    return len != 0 and deleteFilePosix(host_buf[0..len]);
 }
 
 /// Get the current working directory in Win32 format (C:\...).
 /// Returns the number of bytes written, or 0 on failure.
 pub fn getCwd(buf: []u8) usize {
-    if (comptime builtin.target.os.tag == .linux) {
+    const is_linux = comptime builtin.target.os.tag == .linux;
+    const cwd = if (is_linux) linux_cwd: {
         // Raw getcwd syscall: std.process.currentPathAlloc goes through
         // std.Io (TLS), which faults inside the compat signal dispatch.
         const n = std.os.linux.getcwd(buf.ptr, buf.len);
         if (std.os.linux.errno(n) != .SUCCESS or n == 0) return 0;
-        var win_buf: [1024]u8 = undefined;
-        const win_len = path_utils.posixToWin32(buf[0 .. n - 1], &win_buf) catch return 0;
-        if (win_len == 0 or win_len >= buf.len) return 0;
-        @memcpy(buf[0..win_len], win_buf[0..win_len]);
-        buf[win_len] = 0;
-        return win_len;
-    }
-    const cwd = std.process.currentPathAlloc(runtime.io(), std.heap.page_allocator) catch return 0;
-    defer std.heap.page_allocator.free(cwd);
+        break :linux_cwd buf[0 .. n - 1];
+    } else std.process.currentPathAlloc(runtime.io(), std.heap.page_allocator) catch return 0;
+    defer if (!is_linux) std.heap.page_allocator.free(cwd);
 
     var win_buf: [1024]u8 = undefined;
     const win_len = path_utils.posixToWin32(cwd, &win_buf) catch return 0;
     if (win_len == 0 or win_len >= buf.len) return 0;
-
     @memcpy(buf[0..win_len], win_buf[0..win_len]);
     buf[win_len] = 0;
     return win_len;
