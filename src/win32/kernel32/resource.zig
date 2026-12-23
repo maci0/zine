@@ -67,36 +67,24 @@ fn findResourceImpl(hModule: usize, lpName: usize, lpType: usize) usize {
         // narrowed to its low bytes below (the W entry point reaches here
         // with a wide pointer).
         const type_ptr: ?[]const u8 = if (lpType > 0xFFFF) trace.c_span(lpType) else null;
-        if (lpName <= 0xFFFF) {
+        const type_id: u32 = @intCast(lpType & 0xFFFF);
+        const found = if (lpName <= 0xFFFF) blk: {
             // Integer resource ID
-            const resource_id: u32 = @intCast(lpName & 0xFFFF);
-            if (type_ptr) |type_name| {
-                if (m.getResourceByTypeName(resource_id, type_name)) |data| {
-                    if (trace.enable_tracing) trace.print("KERNEL32: FindResource -> {x} (size={d})\n", .{ @intFromPtr(data.ptr), data.len });
-                    return cacheResourceSize(data);
-                }
-            } else {
-                const resource_type: u32 = @intCast(lpType & 0xFFFF);
-                if (m.getResource(resource_type, resource_id)) |data| {
-                    if (trace.enable_tracing) trace.print("KERNEL32: FindResource -> {x} (size={d})\n", .{ @intFromPtr(data.ptr), data.len });
-                    return cacheResourceSize(data);
-                }
-            }
-        } else {
+            const resource_id: u32 = @intCast(lpName);
+            break :blk if (type_ptr) |type_name| m.getResourceByTypeName(resource_id, type_name) else m.getResource(type_id, resource_id);
+        } else blk: {
             // String resource name — look up by name in the PE resource directory
             const name_str = trace.c_span(lpName);
-            if (type_ptr) |type_name| {
-                if (m.getResourceByTypeAndName(type_name, name_str)) |data| {
-                    if (trace.enable_tracing) trace.print("KERNEL32: FindResource('{s}') -> {x} (size={d})\n", .{ name_str, @intFromPtr(data.ptr), data.len });
-                    return cacheResourceSize(data);
-                }
-            } else {
-                const resource_type: u32 = @intCast(lpType & 0xFFFF);
-                if (m.getResourceByName(resource_type, name_str)) |data| {
-                    if (trace.enable_tracing) trace.print("KERNEL32: FindResource('{s}') -> {x} (size={d})\n", .{ name_str, @intFromPtr(data.ptr), data.len });
-                    return cacheResourceSize(data);
-                }
+            break :blk if (type_ptr) |type_name| m.getResourceByTypeAndName(type_name, name_str) else m.getResourceByName(type_id, name_str);
+        };
+        if (found) |data| {
+            if (trace.enable_tracing) {
+                if (lpName <= 0xFFFF)
+                    trace.print("KERNEL32: FindResource -> {x} (size={d})\n", .{ @intFromPtr(data.ptr), data.len })
+                else
+                    trace.print("KERNEL32: FindResource('{s}') -> {x} (size={d})\n", .{ trace.c_span(lpName), @intFromPtr(data.ptr), data.len });
             }
+            return cacheResourceSize(data);
         }
     }
     if (trace.enable_tracing) trace.print("KERNEL32: FindResource -> 0 (not found)\n", .{});
@@ -134,18 +122,16 @@ pub fn stub_SizeofResource(hModule: usize, hResInfo: usize) callconv(w32cc.WINAP
             const offset = hResInfo - base;
             // Search for a DATA_ENTRY with OffsetToData == offset
             const pe_res = @import("../../pe_resources.zig");
-            const opt_header = &m.parser.getNtHeaders().OptionalHeader;
-            const res_dir_rva = opt_header.DataDirectory[@import("../../pe.zig").IMAGE_DIRECTORY_ENTRY_RESOURCE].VirtualAddress;
-            if (res_dir_rva == 0) return 0;
+            const res_dir = m.parser.getNtHeaders().OptionalHeader.DataDirectory[@import("../../pe.zig").IMAGE_DIRECTORY_ENTRY_RESOURCE];
+            if (res_dir.VirtualAddress == 0) return 0;
             // Scan all potential data entries in the resource directory.
             // The directory RVA and size come from the PE but are not
             // covered by any image-bound check, so both the end offset
             // and the cursor are widened to u64 and clamped to the
             // mapped image before the walk starts.
-            const res_dir = opt_header.DataDirectory[@import("../../pe.zig").IMAGE_DIRECTORY_ENTRY_RESOURCE];
             const image_len: u64 = m.mapped_memory.len;
-            const res_end: u64 = @min(@as(u64, res_dir_rva) + res_dir.Size, image_len);
-            var pos: u64 = res_dir_rva;
+            const res_end: u64 = @min(@as(u64, res_dir.VirtualAddress) + res_dir.Size, image_len);
+            var pos: u64 = res_dir.VirtualAddress;
             while (pos + @sizeOf(pe_res.IMAGE_RESOURCE_DATA_ENTRY) <= res_end) : (pos += 4) {
                 const de = @as(*align(1) const pe_res.IMAGE_RESOURCE_DATA_ENTRY, @ptrCast(&m.mapped_memory[@intCast(pos)]));
                 if (de.OffsetToData == offset and de.Size > 0 and de.Size < m.mapped_memory.len) {

@@ -482,7 +482,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetLogicalDriveStringsW", stub_args2);
     try environment.addBuiltinExportComptime(m, "CreateSemaphoreW", kernel32_sync.CreateSemaphoreA);
     try environment.addBuiltinExportComptime(m, "OpenSemaphoreW", kernel32_sync.OpenSemaphoreA);
-    try environment.addBuiltinExportComptime(m, "LocalFileTimeToFileTime", kernel32_time.LocalFileTimeToFileTime);
     try environment.addBuiltinExportComptime(m, "DosDateTimeToFileTime", kernel32_time.DosDateTimeToFileTime);
 }
 

@@ -46,7 +46,7 @@ pub fn ReadConsoleW(hConsoleInput: usize, lpBuffer: [*]u16, nNumberOfCharsToRead
     const stdin = host_io.fileFromFd(0);
     var narrow_buf: [4096]u8 = undefined;
     const max_read = @min(nNumberOfCharsToRead, narrow_buf.len);
-    const bytes_read = @import("../host_io.zig").readFromFile(stdin, narrow_buf[0..max_read]) catch |err| {
+    const bytes_read = host_io.readFromFile(stdin, narrow_buf[0..max_read]) catch |err| {
         log.err("ReadConsoleW: reading up to {d} characters from stdin failed: {t}", .{ max_read, err });
         kernel32_error.SetLastError(ERROR_READ_FAULT);
         if (lpNumberOfCharsRead) |p| p.* = 0;
@@ -63,44 +63,32 @@ pub fn ReadConsoleW(hConsoleInput: usize, lpBuffer: [*]u16, nNumberOfCharsToRead
     return 1;
 }
 
+fn writeConsole(comptime api: []const u8, comptime unit: []const u8, hConsoleOutput: usize, bytes: []const u8, written: ?*u32) i32 {
+    const fd = @as(i32, @bitCast(@as(u32, @truncate(hConsoleOutput))));
+    host_io.fileFromFd(fd).writeStreamingAll(runtime.io(), bytes) catch |err| {
+        log.err(api ++ ": writing {d} " ++ unit ++ " to fd {d} failed: {t}", .{ bytes.len, fd, err });
+        kernel32_error.SetLastError(ERROR_WRITE_FAULT);
+        if (written) |p| p.* = 0;
+        return 0;
+    };
+    if (written) |p| p.* = @intCast(bytes.len);
+    return 1;
+}
+
 /// Writes a wide character string to a console screen buffer.
 pub fn WriteConsoleW(hConsoleOutput: usize, lpBuffer: [*]const u16, nNumberOfCharsToWrite: u32, lpNumberOfCharsWritten: ?*u32, lpReserved: usize) callconv(w32cc.WINAPI) i32 {
     _ = lpReserved;
-    const fd = @as(i32, @bitCast(@as(u32, @truncate(hConsoleOutput))));
     // CP1252 narrow form, surrogate pairs combined: taking the low byte
     // turned U+20AC into 0xAC and split astral characters into two bytes.
     var buf_a: [4096]u8 = undefined;
     const want: usize = @intCast(@min(nNumberOfCharsToWrite, buf_a.len));
-    const len = ansi.wideToAnsi(lpBuffer[0..want], &buf_a).len;
-    const file = host_io.fileFromFd(fd);
-    const io = runtime.io();
-    file.writeStreamingAll(io, buf_a[0..len]) catch |err| {
-        log.err("WriteConsoleW: writing {d} characters to fd {d} failed: {t}", .{ len, fd, err });
-        kernel32_error.SetLastError(ERROR_WRITE_FAULT);
-        if (lpNumberOfCharsWritten) |p| p.* = 0;
-        return 0;
-    };
-    const written = len;
-    if (lpNumberOfCharsWritten) |p| p.* = @intCast(written);
-    return 1;
+    return writeConsole("WriteConsoleW", "characters", hConsoleOutput, ansi.wideToAnsi(lpBuffer[0..want], &buf_a), lpNumberOfCharsWritten);
 }
 
 /// Writes a narrow character string to a console screen buffer.
 pub fn WriteConsoleA(hConsoleOutput: usize, lpBuffer: [*]const u8, nNumberOfCharsToWrite: u32, lpNumberOfCharsWritten: ?*u32, lpReserved: usize) callconv(w32cc.WINAPI) i32 {
     _ = lpReserved;
-    const fd = @as(i32, @bitCast(@as(u32, @truncate(hConsoleOutput))));
-    const buf = lpBuffer[0..nNumberOfCharsToWrite];
-    const file = host_io.fileFromFd(fd);
-    const io = runtime.io();
-    file.writeStreamingAll(io, buf) catch |err| {
-        log.err("WriteConsoleA: writing {d} bytes to fd {d} failed: {t}", .{ buf.len, fd, err });
-        kernel32_error.SetLastError(ERROR_WRITE_FAULT);
-        if (lpNumberOfCharsWritten) |p| p.* = 0;
-        return 0;
-    };
-    const written = buf.len;
-    if (lpNumberOfCharsWritten) |p| p.* = @intCast(written);
-    return 1;
+    return writeConsole("WriteConsoleA", "bytes", hConsoleOutput, lpBuffer[0..nNumberOfCharsToWrite], lpNumberOfCharsWritten);
 }
 
 /// Retrieves the output code page used by the console.
