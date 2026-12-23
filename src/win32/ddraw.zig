@@ -432,7 +432,7 @@ fn endRender() void {
 }
 
 fn copyUnscaled(dest: *const View, source: *const View) void {
-    _ = blit(dest, source, .unscaled(0, 0, source.w), .unscaled(0, 0, source.h), .{});
+    _ = blit(dest, source, .unscaled(0, 0, source.w), .unscaled(0, 0, source.h), .{ .keep_alpha = true });
 }
 
 /// EndScene: shows the frame if it was drawn on the primary. That of any other
@@ -575,6 +575,7 @@ fn screenChanged(area: ?Area, frame: bool) void {
 fn copyArea(this: *IDirectDrawSurface, to: Area, source: *IDirectDrawSurface, from: Area, mode_: BlitMode, key: ?u32) i32 {
     var mode = mode_;
     mode.key = key;
+    mode.keep_alpha = true;
     const dest = viewOf(this) orelse return DDERR_OUTOFMEMORY;
     const src = viewOf(source) orelse return DDERR_OUTOFMEMORY;
     const drew = blit(

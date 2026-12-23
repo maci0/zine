@@ -549,13 +549,12 @@ fn device_Present(this: *IDirect3DDevice8, pSourceRect: usize, pDestRect: usize,
     _ = hDestWindowOverride;
     _ = pDirtyRegion;
     const frame = frameSurface() orelse return @bitCast(w32.D3DERR_INVALIDCALL);
-    // surface_buffer is already BGRA (device_Clear writes B,G,R,A), and
-    // global_framebuf is BGRA: copy verbatim, preserving alpha. setResolution
-    // keeps global_framebuf at least a frame long, but a run without a GUI has
-    // none.
+    // Both are BGRA, but the top byte of a back buffer pixel is unused and that
+    // of the framebuffer is an alpha. setResolution keeps global_framebuf at
+    // least a frame long, but a run without a GUI has none.
     if (renderer.global_framebuf.len < frame.len) return 0;
-    @memcpy(renderer.global_framebuf[0..frame.len], frame);
-    renderer.pushFrame();
+    @import("display_surface.zig").unpack32Block(frame.ptr, renderer.global_framebuf.ptr, frame.len / 4);
+    renderer.presentFrame();
     return 0;
 }
 
@@ -1204,7 +1203,7 @@ test "D3D8 LockRect derives bytes-per-pixel from pitch without truncation" {
     try std.testing.expectEqual(@as(u32, @intCast(@import("../x86/memory.zig").hostToGuest(data_base + 40))), locked.pBits);
 }
 
-test "D3D8 Present copies BGRA verbatim and Clear fills each pixel" {
+test "D3D8 Present shows opaque BGRA pixels and Clear fills each pixel" {
     const old_fb = renderer.global_framebuf;
     const old_sb = surface_buffer;
     const old_w = renderer.frameWidth();
@@ -1222,10 +1221,11 @@ test "D3D8 Present copies BGRA verbatim and Clear fills each pixel" {
     renderer.setFrameWidth(3);
     renderer.setFrameHeight(2);
     try std.testing.expectEqual(@as(i32, 0), device_Present(&global_d3d8_device, 0, 0, 0, 0));
-    try std.testing.expectEqualSlices(u8, &sb, &fb);
+    const shown = [_]u8{ 1, 2, 3, 255, 5, 6, 7, 255, 9, 10, 11, 255, 13, 14, 15, 255, 17, 18, 19, 255, 21, 22, 23, 255 };
+    try std.testing.expectEqualSlices(u8, &shown, &fb);
     try std.testing.expectEqual(@as(i32, 0), device_Clear(&global_d3d8_device, 0, 0, 3, 0x00A1B2C3, 0, 0));
     for (0..6) |i| try std.testing.expectEqualSlices(u8, &[_]u8{ 0xC3, 0xB2, 0xA1, 255 }, sb[i * 4 ..][0..4]);
-    try std.testing.expectEqualSlices(u8, &[_]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24 }, &fb);
+    try std.testing.expectEqualSlices(u8, &shown, &fb);
     // Without a GUI there is no framebuffer to present to.
     renderer.global_framebuf = &.{};
     try std.testing.expectEqual(@as(i32, 0), device_Present(&global_d3d8_device, 0, 0, 0, 0));

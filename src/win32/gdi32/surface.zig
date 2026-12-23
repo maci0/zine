@@ -615,7 +615,8 @@ pub const BlitMode = struct {
     /// COLORREF of its pattern.
     ternary: ?u8 = null,
     pattern: u32 = 0,
-    /// Whether a 32bpp source pixel keeps its top byte in a plain copy.
+    /// Whether a 32bpp source pixel keeps its top byte in a plain copy. On the
+    /// screen that is an alpha, and as most guests leave it 0, none is kept.
     keep_alpha: bool = false,
     /// COLORREFs of the destination and source DC, for a monochrome bitmap: its
     /// 0 and 1 bits show as the destination's text and background color, and
@@ -657,7 +658,7 @@ pub fn blit(dest: *const Surface, source: *const Surface, x: Axis, y: Axis, mode
     if (dest.format != .bgr32 or mode.key != null or mode.ternary != null) {
         const mono_key = if (dest.isMono() and !src.isMono()) mode.src_bk_color else null;
         run.anyFormat(mode, if (mono_key) |key| colorPixel(key) else null);
-    } else if (src.format == .bgr32 and mode.op == .copy_ and mode.keep_alpha) {
+    } else if (src.format == .bgr32 and mode.op == .copy_ and mode.keep_alpha and !dest.is_screen) {
         run.toBgr32(.bgr32, .copy_, true);
     } else switch (src.format) {
         inline else => |format| switch (mode.op) {

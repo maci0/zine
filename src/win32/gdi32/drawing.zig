@@ -1013,6 +1013,25 @@ test "a copy between surfaces of one format is the one of the raster operation's
     }
 }
 
+test "a 32bpp copy is opaque on the screen and keeps the top byte elsewhere" {
+    // The top byte of a BI_RGB pixel is unused, so guests leave it 0. The
+    // framebuffer's is an alpha.
+    var px = [_]u32{ 0x00112233, 0x44556677, 0x00112233 };
+    const src: Surface = .{ .buf = std.mem.sliceAsBytes(px[0..2]), .w = 2, .h = 1, .is_screen = false };
+    for ([_]struct { bool, i64, [3]u32 }{
+        .{ false, 2, .{ 0x00112233, 0x44556677, 0 } },
+        .{ true, 2, .{ 0xFF112233, 0xFF556677, 0 } },
+        .{ false, 3, .{ 0x00112233, 0x00112233, 0x44556677 } },
+        .{ true, 3, .{ 0xFF112233, 0xFF112233, 0xFF556677 } },
+    }) |case| {
+        const is_screen, const width, const want = case;
+        var got: [3]u32 = @splat(0);
+        const dest: Surface = .{ .buf = std.mem.asBytes(&got), .w = 3, .h = 1, .is_screen = is_screen };
+        try testing.expect(surface.blit(&dest, &src, .{ .dst = 0, .dst_len = width, .src = 0, .src_len = 2 }, .unscaled(0, 0, 1), .{ .keep_alpha = true }));
+        try testing.expectEqual(want, got);
+    }
+}
+
 test "pixel formats store the bits a DIB documents" {
     var buf: [8]u8 = undefined;
     const red = 0x000000FF; // COLORREF
