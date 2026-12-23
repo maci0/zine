@@ -267,6 +267,12 @@ These are the open items; see [`TODO.md`](TODO.md) for the prioritized list.
 - **wasmtime text-mode stdio** — no longer a gap: `fopen("r")` + `fgets`
   read-back is a byte-at-a-time `host_io` translate, and the STD suite section
   asserts it on every mode, wasmtime included.
+- **DirectX and GDI rendering** — unsupported: textures, lights and materials of
+  Direct3D 3/7 (primitives are drawn in their vertex colors), state blocks and
+  vertices passed one by one (both fail), YUV and compressed DirectDraw surfaces,
+  overlays; pens wider than a pixel or dashed (drawn thin and solid) and pattern or
+  hatched brushes. Setting a texture, light, material, pen or brush succeeds, as
+  guests give up when it fails; reading a light or material back fails.
 - **zine-host CLI toolchain** — CL.EXE reaches the C1.DLL spawn under
   zine-host but the child spawn fails (pre-existing zine-host spawn/file gap,
   unrelated to JIT).
