@@ -33,7 +33,7 @@ const text_utils = @import("../../text_utils.zig");
 var dlg_result_mutex: runtime.Mutex = .{};
 
 /// Woken after every store to those slots.
-var dlg_result_event: user32_state.WakeEvent = .{};
+var dlg_result_event: runtime.Condition = .{};
 
 var dialog_cancelled: bool = false;
 var pending_file_path: ?[]const u8 = null;
@@ -57,7 +57,7 @@ fn resetResult(pending: anytype) void {
 }
 
 fn storeResult(pending: anytype, result: anytype) void {
-    defer dlg_result_event.wake();
+    defer dlg_result_event.broadcast();
     dlg_result_mutex.lock();
     defer dlg_result_mutex.unlock();
     pending.* = result;
@@ -87,23 +87,23 @@ fn waitForDialog(comptime callback_name: []const u8, handler: anytype, pending: 
     callback.* = handler;
     renderer.on_cancel_dialog = &handleCancelDialog;
     while (true) {
-        const seen = dlg_result_event.epoch();
+        const seen = dlg_result_event.current();
         if (dialogDone(pending)) break;
-        _ = dlg_result_event.wait(seen, null, 10 * std.time.ns_per_ms);
+        _ = dlg_result_event.idle(seen, null, 10 * std.time.ns_per_ms);
     }
     callback.* = prev_callback;
     renderer.on_cancel_dialog = prev_cancel;
 }
 
 fn handleCancelDialog() void {
-    defer dlg_result_event.wake();
+    defer dlg_result_event.broadcast();
     dlg_result_mutex.lock();
     defer dlg_result_mutex.unlock();
     dialog_cancelled = true;
 }
 
 fn handleFileUploaded(path: []const u8) void {
-    defer dlg_result_event.wake();
+    defer dlg_result_event.broadcast();
     dlg_result_mutex.lock();
     defer dlg_result_mutex.unlock();
     const owned = file_path_allocator.dupe(u8, path) catch return;

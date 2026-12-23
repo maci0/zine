@@ -269,7 +269,7 @@ pub fn GetMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFilt
     if (trace.enable_tracing) trace.print("USER32: GetMessageA called\n", .{});
     var waited_ns: u64 = 0;
     while (true) {
-        const epoch = user32.queue_event.epoch();
+        const epoch = user32.queue_event.current();
         const result = PeekMessageA(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, w32.PM_REMOVE);
         if (result != 0) {
             // GetMessage returns 0 when it retrieves WM_QUIT — this is how the
@@ -302,7 +302,7 @@ pub fn GetMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFilt
         // Flush any pending screen updates while idle
         renderer.flushScreenIfDirty();
         // Due timers wake this through the dispatcher thread's post.
-        waited_ns += user32.queue_event.wait(epoch, paint_interval_ns - waited_ns, idle_poll_ns);
+        waited_ns += user32.queue_event.idle(epoch, paint_interval_ns - waited_ns, idle_poll_ns);
     }
 }
 
@@ -1817,10 +1817,10 @@ fn messageDelivered(result: isize, lpdwResult: ?*align(1) u32) isize {
 /// Real Windows has no time limit. Here the guest's next PeekMessage also
 /// flushes what its other threads drew, which wakes nobody.
 pub fn WaitMessage() callconv(w32cc.WINAPI) i32 {
-    var seen = user32.queue_event.epoch();
+    var seen = user32.queue_event.current();
     // A stale epoch returns at once, yet still charges a virtual clock.
     if (queuedInput() != 0) seen -%= 1;
-    _ = user32.queue_event.wait(seen, paint_interval_ns, 10 * std.time.ns_per_ms);
+    _ = user32.queue_event.idle(seen, paint_interval_ns, 10 * std.time.ns_per_ms);
     return 1; // TRUE = success
 }
 
@@ -1881,11 +1881,10 @@ pub fn MsgWaitForMultipleObjects(nCount: u32, pHandles: usize, fWaitAll: i32, dw
     // A set naming a process whose exit reaches no event is looked at again
     // every millisecond.
     const handles: [*]align(1) const u32 = @ptrFromInt(if (nCount != 0) trace.addr(pHandles) else 1);
-    const poll_handles = !user32.WakeEvent.has_futex or for (handles[0..nCount]) |h| {
+    const poll_handles = for (handles[0..nCount]) |h| {
         if (@import("../kernel32/process.zig").exitNeedsPolling(h)) break true;
     } else false;
     while (true) {
-        const epoch = user32.queue_event.epoch();
         const seen = runtime.object_signaled.current(); // Queue wakes reach it too.
         const has_input = (queuedInput() & dwWakeMask) != 0;
         if (nCount != 0 and (fWaitAll == 0 or has_input)) {
@@ -1896,18 +1895,10 @@ pub fn MsgWaitForMultipleObjects(nCount: u32, pHandles: usize, fWaitAll: i32, dw
         if (dwMilliseconds == 0) return WAIT_TIMEOUT;
         const left_ms: u64 = @intCast(@max(0, deadline_ms - runtime.monoMilliTimestamp()));
         if (left_ms == 0) return WAIT_TIMEOUT;
-        if (nCount != 0 and !poll_handles) {
-            if (!runtime.advanceVirtualClock(std.time.ns_per_ms))
-                runtime.object_signaled.park(seen, if (dwMilliseconds == INFINITE) null else left_ms * std.time.ns_per_ms);
-            continue;
-        }
         const poll_ms: u64 = @min(@as(u64, if (nCount != 0) 1 else 10), left_ms);
-        const limit_ms: ?u64 = if (nCount != 0) poll_ms else if (dwMilliseconds == INFINITE) null else left_ms;
-        _ = user32.queue_event.wait(
-            epoch,
-            if (limit_ms) |ms| ms * std.time.ns_per_ms else null,
-            poll_ms * std.time.ns_per_ms,
-        );
+        const limit_ms: ?u64 = if (poll_handles) poll_ms else if (dwMilliseconds == INFINITE) null else left_ms;
+        const limit_ns = if (limit_ms) |ms| ms * std.time.ns_per_ms else null;
+        _ = runtime.object_signaled.idle(seen, limit_ns, poll_ms * std.time.ns_per_ms);
     }
 }
 
@@ -2541,28 +2532,28 @@ test "tree items append and read back through their own struct layout" {
     try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x1105, 0, 0)); // TVM_GETCOUNT
 }
 
-test "WakeEvent: a wake after the epoch reading ends the wait" {
-    var event: user32.WakeEvent = .{};
+test "idle: a signal after the epoch reading ends the wait" {
+    var event: runtime.Condition = .{};
     // Woken before the sleep starts: an unbounded wait must not block.
-    const seen = event.epoch();
-    event.wake();
-    _ = event.wait(seen, null, 1);
+    const seen = event.current();
+    event.broadcast();
+    _ = event.idle(seen, null, 1);
 
     // Woken from another thread while (or before) this one sleeps.
-    const waker = try std.Thread.spawn(.{}, user32.WakeEvent.wake, .{&event});
+    const waker = try std.Thread.spawn(.{}, runtime.Condition.broadcast, .{&event});
     defer waker.join();
-    const before = event.epoch();
-    while (event.epoch() == seen +% 1) _ = event.wait(before, null, std.time.ns_per_ms);
-    try testing.expectEqual(seen +% 2, event.epoch());
+    const before = event.current();
+    while (event.current() == seen +% 1) _ = event.idle(before, null, std.time.ns_per_ms);
+    try testing.expectEqual(seen +% 2, event.current());
 }
 
-test "WakeEvent: a virtual clock is charged the poll and never the limit" {
+test "idle: a virtual clock is charged the poll and never the limit" {
     var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
     runtime.installVirtualClock(&clock);
     defer runtime.useHostClock();
-    var event: user32.WakeEvent = .{};
-    try testing.expectEqual(@as(u64, 5), event.wait(event.epoch(), null, 5));
-    try testing.expectEqual(@as(u64, 5), event.wait(event.epoch() -% 1, 99, 5));
+    var event: runtime.Condition = .{};
+    try testing.expectEqual(@as(u64, 5), event.idle(event.current(), null, 5));
+    try testing.expectEqual(@as(u64, 5), event.idle(event.current() -% 1, 99, 5));
     try testing.expectEqual(@as(i128, 1_700_000_000_000_000_010), clock.now_ns);
     // WaitMessage and an expiring MsgWait charge what they always did.
     _ = WaitMessage();

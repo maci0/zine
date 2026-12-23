@@ -89,11 +89,9 @@ pub fn writeCliOut(bytes: []const u8) void {
 /// `futexWake`, a host signal, or `timeout_ns`. Returns early without saying
 /// why, so callers re-check their condition in a loop.
 ///
-/// Neither backend touches TLS or errno: the Linux call is a raw syscall and
-/// the Darwin one runs with NO_ERRNO. Compat-mode stubs run inside the SIGSEGV
-/// dispatch handler with FS at the guest TEB, where `std.Io` futexes (which
-/// read `Io.Threaded.Thread.current`) crash or deadlock. WASI has no second
-/// thread to wake a parked one, so there the caller's loop polls.
+/// Neither backend touches errno: the Linux call is a raw syscall and the
+/// Darwin one runs with NO_ERRNO. WASI has no second thread to wake a parked
+/// one, so there the caller's loop polls.
 fn futexWait(ptr: *const std.atomic.Value(u32), expected: u32, timeout_ns: ?u64) void {
     switch (comptime builtin.os.tag) {
         .wasi => hostSleep(@min(timeout_ns orelse std.math.maxInt(u64), 10 * std.time.ns_per_ms)),
@@ -282,9 +280,8 @@ pub fn pauseOrAdvance(ns: u64) void {
 /// by SIGSEGV/SIGALRM delivery and must resume from the unslept remainder
 /// instead of returning early.
 ///
-/// Raw nanosleep: std.Io reads per-thread TLS and is unsafe inside the
-/// compat-mode dispatch handler. Lives here rather than in the platform backends,
-/// which alias it: they import this module, so the reverse closes a cycle.
+/// Lives here rather than in the platform backends, which alias it: they
+/// import this module, so the reverse closes a cycle.
 pub fn hostSleep(ns: u64) void {
     switch (comptime builtin.os.tag) {
         .wasi => {
@@ -473,13 +470,10 @@ pub fn monoMilliTimestamp() i64 {
     return hostMonoMilliTimestamp();
 }
 
-/// Milliseconds on the host monotonic clock, without touching `std.Io`.
-/// `std.Io.Timestamp.now` reads per-thread TLS, which faults inside the
-/// compat-mode dispatch handler (FS points at the guest TEB). A raw
-/// `clock_gettime` does not, so the timer bookkeeping that runs there can
-/// share this clock with the message pump's `monoMilliTimestamp` readings:
-/// the two diff `last_fire`, and a split source makes that delta the host's
-/// boot offset instead of the elapsed time.
+/// Milliseconds on the host monotonic clock. The timer bookkeeping and the
+/// message pump's `monoMilliTimestamp` readings share it: the two diff
+/// `last_fire`, and a split source makes that delta the host's boot offset
+/// instead of the elapsed time.
 fn hostMonoMilliTimestamp() i64 {
     if (comptime @import("builtin").target.os.tag == .linux) {
         var ts: std.os.linux.timespec = .{ .sec = 0, .nsec = 0 };
@@ -490,10 +484,7 @@ fn hostMonoMilliTimestamp() i64 {
     return ts.toMilliseconds();
 }
 
-/// Nanoseconds on the host monotonic clock, without touching `std.Io`
-/// (see `hostMonoMilliTimestamp` for why the raw syscall matters here:
-/// guest RDTSC and timer deltas are read from inside the compat-mode
-/// dispatch handler, where TLS-based `std.Io.Timestamp.now` faults).
+/// Nanoseconds on the host monotonic clock.
 /// Pairs with `hostMonoMilliTimestamp` (same clock, nanosecond grain).
 fn hostMonoNanoTimestampRaw() i128 {
     if (comptime @import("builtin").target.os.tag == .linux) {
@@ -550,8 +541,26 @@ pub const Condition = struct {
             std.atomic.spinLoopHint();
         }
         // Counted only now, so a signal that lands during the spin makes no
-        // syscall. One that misses this count has already moved the epoch,
-        // which the host re-checks before it blocks the thread.
+        // syscall.
+        self.block(seen, timeout_ns);
+    }
+    /// `park` for an idle loop, whose wakeups lie milliseconds apart: blocks
+    /// without spinning first and returns the nanoseconds waited. A virtual
+    /// clock is charged `poll_ns` instead, so simulated time depends on the
+    /// number of idle passes and never on the host. WASI, which has no thread
+    /// to signal, sleeps `poll_ns`, and the caller polls.
+    pub fn idle(self: *Condition, seen: u32, max_ns: ?u64, poll_ns: u64) u64 {
+        if (builtin.os.tag == .wasi or useVirtualClock()) {
+            pauseOrAdvance(poll_ns);
+            return poll_ns;
+        }
+        const start = hostMonoNanoTimestamp();
+        self.block(seen, max_ns);
+        return @intCast(hostMonoNanoTimestamp() - start);
+    }
+    fn block(self: *Condition, seen: u32, timeout_ns: ?u64) void {
+        // A signal that misses this count has already moved the epoch, which
+        // the host re-checks before it blocks the thread.
         _ = self.waiters.fetchAdd(1, .seq_cst);
         futexWait(&self.epoch, seen, timeout_ns);
         _ = self.waiters.fetchSub(1, .monotonic);

@@ -87,18 +87,14 @@ pub var timers_mutex: runtime.Mutex = .{};
 /// exactly once regardless of which thread gets there first.
 var timer_thread_started: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
 
-/// Io-free millisecond timestamp (safe on the guest thread inside the signal
-/// dispatch context — runtime.milliTimestamp uses std.Io which reads TLS).
 /// Monotonic clock: timer bookkeeping diffs these values against readings in
-/// user32/message.zig, and neither side may step with the wall clock. Both
-/// sides read `runtime.monoMilliTimestamp`, whose host fallback is itself
-/// Io-free, so the delta is elapsed time on one clock.
+/// user32/message.zig, and neither side may step with the wall clock.
 fn safeMilliTs() i64 {
     return @import("../../runtime.zig").monoMilliTimestamp();
 }
 
 /// Woken when a timer is armed, so the dispatcher re-reads its next due time.
-var timer_event: user32.WakeEvent = .{};
+var timer_event: @import("../../runtime.zig").Condition = .{};
 
 /// Spawn the WM_TIMER dispatcher thread on first SetTimer. It sleeps until
 /// the next due time, posts WM_TIMER for expired timers, and needs no guest
@@ -180,7 +176,7 @@ pub fn claimDueTimer(now: i64) ?DueTimer {
 
 fn timerThread() void {
     while (true) {
-        const epoch = timer_event.epoch();
+        const epoch = timer_event.current();
         const now = safeMilliTs();
         // Collect under the lock, post after releasing it. Unlocking per timer
         // and resuming the same walk let SetTimer reuse a slot the scan had
@@ -209,7 +205,7 @@ fn timerThread() void {
         // Under a virtual clock each pass advances simulated time instead of
         // sleeping, so WM_TIMER fires after a count of passes that does not
         // depend on how fast the host is.
-        _ = timer_event.wait(epoch, next_ns, 10 * std.time.ns_per_ms);
+        _ = timer_event.idle(epoch, next_ns, 10 * std.time.ns_per_ms);
     }
 }
 
@@ -229,7 +225,7 @@ pub fn SetTimer(hWnd: usize, nIDEvent: usize, uElapse: u32, lpTimerFunc: usize) 
 /// TimerEntry (new id paired with the old hwnd) and post a WM_TIMER carrying a
 /// mix of two timers' identity.
 fn armTimer(hWnd: usize, nIDEvent: usize, uElapse: u32, callback: usize) usize {
-    defer timer_event.wake(); // After the unlock: the dispatcher takes the lock.
+    defer timer_event.broadcast(); // After the unlock: the dispatcher takes the lock.
     timers_mutex.lock();
     defer timers_mutex.unlock();
 
