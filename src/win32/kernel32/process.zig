@@ -48,7 +48,7 @@ fn terminateChild(child: *std.process.Child) !void {
     signalChildGroup(pid, .TERM);
     signalChildGroup(pid, .CONT); // A suspended child gets no other signal.
     for (0..100) |_| {
-        if (pollChildExit(pid) != .running) {
+        if (pollChildExit(pid, std.posix.W.NOHANG) != .running) {
             child.id = null;
             return;
         }
@@ -61,16 +61,18 @@ fn terminateChild(child: *std.process.Child) !void {
 
 const ChildPoll = union(enum) { running, exited: u32, unknown };
 
-/// Reaps `pid` when it has ended, without blocking.
-fn pollChildExit(pid: i32) ChildPoll {
+/// Reaps `pid` when it has ended: without blocking for NOHANG, and for UNTRACED
+/// after it has ended or stopped.
+fn pollChildExit(pid: i32, options: u32) ChildPoll {
     var status: i32 = 0;
     const waited = if (comptime @import("builtin").target.os.tag == .linux) blk: {
-        const rc = std.os.linux.waitpid(pid, &status, std.posix.W.NOHANG);
+        const rc = std.os.linux.waitpid(pid, &status, options);
         break :blk @as(i32, @truncate(@as(isize, @bitCast(rc))));
-    } else std.c.waitpid(pid, &status, std.posix.W.NOHANG);
+    } else std.c.waitpid(pid, &status, @bitCast(options));
     if (waited == 0) return .running;
     if (waited != pid) return .unknown;
     const bits: u32 = @bitCast(status);
+    if (std.posix.W.IFSTOPPED(bits)) return .running;
     return .{ .exited = if (std.posix.W.IFEXITED(bits)) std.posix.W.EXITSTATUS(bits) else 1 };
 }
 
@@ -853,7 +855,7 @@ pub fn reapExitedChildren() void {
         if (cp.reserved or cp.handle == 0 or cp.exitCode() != null) continue;
         const child = &(cp.child orelse continue);
         const id = child.id orelse continue;
-        switch (pollChildExit(id)) {
+        switch (pollChildExit(id, std.posix.W.NOHANG)) {
             .exited => |code| cp.setExitCode(code),
             .running, .unknown => continue,
         }
@@ -1323,6 +1325,8 @@ fn createProcess(
         putEnvironmentBlock(u8, &child_env, @ptrFromInt(lpEnvironment));
     }
     putChildSettings(&child_env);
+    const create_suspended = dwCreationFlags & CREATE_SUSPENDED != 0;
+    if (create_suspended) putChildSetting(&child_env, "ZINE_SUSPENDED", "");
     if (!putChildDirectory(&child_env, current_directory)) {
         log.warn("CreateProcessA('{s}'): current directory '{s}' unusable", .{ target_path, current_directory.? });
         kernel32_error.SetLastError(267); // ERROR_DIRECTORY
@@ -1382,9 +1386,13 @@ fn createProcess(
     child_procs_mutex.lock();
     const proc_handle = adoptReservedChild(reserved_slot, child);
     child_procs_mutex.unlock();
-    // The child emulator is only starting up here, long before it runs any
-    // guest code. spawn's own option would deadlock: it waits for the exec.
-    if (dwCreationFlags & CREATE_SUSPENDED != 0) _ = changeChildSuspension(proc_handle + child_thread_offset, true);
+    // The child emulator stops itself before it loads the guest. ResumeThread
+    // must find it stopped, or it would stop only after that.
+    if (create_suspended) switch (pollChildExit(child.id.?, std.posix.W.UNTRACED)) {
+        .exited => |code| reserved_slot.setExitCode(code),
+        .running => _ = changeChildSuspension(proc_handle + child_thread_offset, true),
+        .unknown => log.warn("CreateProcessA('{s}'): cannot tell whether the child is suspended", .{target_path}),
+    };
 
     if (lpProcessInformation) |info| {
         // Guest-visible ids are guest handles, not the host pid: the host
