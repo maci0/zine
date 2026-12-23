@@ -49,52 +49,66 @@ pub fn CreateCompatibleDC(hdc: usize) callconv(w32cc.WINAPI) usize {
 /// Implementation status: Fully implemented (removes the DC from the global table)
 pub fn stub_DeleteDC(hdc: usize) callconv(w32cc.WINAPI) i32 {
     _ = state.unregisterDc(hdc);
+    state.gdi_mutex.lock();
+    defer state.gdi_mutex.unlock();
+    _ = dropSaved(hdc, 1);
     return 1;
 }
 
-// --- SaveDC / RestoreDC ---
-// Simple DC save stack (max 32 saved states per DC)
-var saved_dc_stack: [32]state.DeviceContext = undefined;
+/// Saved states of every DC, oldest first; each names its DC by `handle`.
+var saved_dcs: [32]state.DeviceContext = undefined;
 var saved_dc_count: usize = 0;
 
-/// Saves the current state of the specified device context (DC) by copying
-/// its attributes to a stack.
-/// Implementation status: Partially implemented (uses a fixed-size global stack of 32 states)
-pub fn SaveDC(hdc: usize) callconv(w32cc.WINAPI) i32 {
-    // Save stack is process-global (not per-DC); gdi_mutex serializes
-    // concurrent SaveDC/RestoreDC from guest threads. getDc (unlocked
-    // find) is safe here because the lock is already held.
-    state.gdi_mutex.lock();
-    defer state.gdi_mutex.unlock();
-    if (state.getDc(hdc)) |entry| {
-        if (saved_dc_count < saved_dc_stack.len) {
-            saved_dc_stack[saved_dc_count] = entry.*;
-            saved_dc_count += 1;
-            return @intCast(saved_dc_count); // 1-based save ID
-        }
-    }
-    return 0; // failure
+/// Number of states saved for a DC. Caller holds `gdi_mutex`.
+fn savedLevels(hdc: usize) i32 {
+    var levels: i32 = 0;
+    for (saved_dcs[0..saved_dc_count]) |*saved| levels += @intFromBool(saved.handle == hdc);
+    return levels;
 }
 
-/// Restores a device context (DC) to the specified state.
-/// Implementation status: Partially implemented (restores attributes from the global save stack)
+/// Saves the current state of the specified device context (DC) by copying
+/// its attributes to a stack. Returns how many states the DC now has saved.
+/// Implementation status: Partially implemented (32 states shared by all DCs)
+pub fn SaveDC(hdc: usize) callconv(w32cc.WINAPI) i32 {
+    state.gdi_mutex.lock();
+    defer state.gdi_mutex.unlock();
+    const dc = state.getDc(hdc) orelse return 0;
+    if (saved_dc_count == saved_dcs.len) return 0;
+    saved_dcs[saved_dc_count] = dc.*;
+    saved_dc_count += 1;
+    return savedLevels(hdc);
+}
+
+/// Restores a DC to a state saved for it: the `nSavedDC`th, or counted back
+/// from the latest (-1). That one and every later one are dropped.
+/// Implementation status: Fully implemented
 pub fn RestoreDC(hdc: usize, nSavedDC: i32) callconv(w32cc.WINAPI) i32 {
     state.gdi_mutex.lock();
     defer state.gdi_mutex.unlock();
-    if (state.getDc(hdc)) |entry| {
-        if (nSavedDC == -1 and saved_dc_count > 0) {
-            // Restore most recently saved
-            saved_dc_count -= 1;
-            entry.* = saved_dc_stack[saved_dc_count];
-            return 1;
-        } else if (nSavedDC > 0 and @as(usize, @intCast(nSavedDC)) <= saved_dc_count) {
-            const idx: usize = @intCast(nSavedDC - 1);
-            entry.* = saved_dc_stack[idx];
-            saved_dc_count = idx;
-            return 1;
+    const dc = state.getDc(hdc) orelse return 0;
+    const levels = savedLevels(hdc);
+    const target = if (nSavedDC > 0) nSavedDC else levels +| 1 +| nSavedDC;
+    if (target < 1 or target > levels) return 0;
+    dc.* = dropSaved(hdc, target).?;
+    return 1;
+}
+
+/// Drops the states saved for a DC from level `target` on, and returns that one.
+fn dropSaved(hdc: usize, target: i32) ?state.DeviceContext {
+    var found: ?state.DeviceContext = null;
+    var level: i32 = 0;
+    var kept: usize = 0;
+    for (saved_dcs[0..saved_dc_count]) |saved| {
+        if (saved.handle == hdc) {
+            level += 1;
+            if (level == target) found = saved;
+            if (level >= target) continue;
         }
+        saved_dcs[kept] = saved;
+        kept += 1;
     }
-    return 0;
+    saved_dc_count = kept;
+    return found;
 }
 
 /// Stores `value` in an attribute of the DC and returns the previous one, or
@@ -183,8 +197,9 @@ pub fn GetTextMetricsA(hdc: usize, lptm: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 /// Retrieves the metrics for the selected font (Unicode).
-/// Implementation status: Partially implemented (alias to ANSI)
+/// Implementation status: Partially implemented (the ANSI metrics; TEXTMETRICW is 4 bytes longer and the fields that differ are 0)
 pub fn GetTextMetricsW(hdc: usize, lptm: usize) callconv(w32cc.WINAPI) i32 {
+    if (lptm != 0) @as(*align(1) u32, @ptrFromInt(trace.addr(lptm + @sizeOf(w32.TEXTMETRICA)))).* = 0;
     return GetTextMetricsA(hdc, lptm);
 }
 
@@ -270,7 +285,7 @@ pub fn GetTextExtentExPointA(hdc: usize, _: usize, cchString: i32, _: i32, lpnFi
 
 /// Retrieves character placement information (Unicode).
 /// Implementation status: Stub
-pub fn stub_GetCharacterPlacementW(_: usize, _: usize, _: i32, _: i32, _: usize, _: u32, _: usize) callconv(w32cc.WINAPI) u32 {
+pub fn stub_GetCharacterPlacementW(_: usize, _: usize, _: i32, _: i32, _: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     return 0;
 }
 
@@ -336,14 +351,10 @@ pub fn GetBkColor(hdc: usize) callconv(w32cc.WINAPI) u32 {
 }
 
 /// Retrieves the current position in logical coordinates for the specified DC.
-/// Implementation status: Stub (always returns 0,0)
+/// Implementation status: Fully implemented
 pub fn GetCurrentPositionEx(hdc: usize, lppt: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hdc;
     if (trace.enable_tracing) trace.print("GDI32: GetCurrentPositionEx\n", .{});
-    if (lppt != 0) {
-        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt))).* = 0; // x
-        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt + 4))).* = 0; // y
-    }
+    if (lppt != 0) @as(*align(1) w32.POINT, @ptrFromInt(trace.addr(lppt))).* = (state.copyDc(hdc) orelse state.empty_dc).position;
     return 1;
 }
 
@@ -392,11 +403,46 @@ pub fn GetTextFaceW(hdc: usize, c: i32, lpName: usize) callconv(w32cc.WINAPI) i3
     return @intCast(face.len);
 }
 
-test "DeleteDC removes DC entries so create/delete cycles stay bounded" {
-    const saved_dcs = state.dc_entries;
+test "SaveDC and RestoreDC keep the states of each DC apart" {
+    const saved_dcs_table = state.dc_entries;
     const saved_count = state.dc_count;
     defer {
-        state.dc_entries = saved_dcs;
+        state.dc_entries = saved_dcs_table;
+        state.dc_count = saved_count;
+    }
+    const testing = std.testing;
+    const a = CreateCompatibleDC(0);
+    const b = CreateCompatibleDC(0);
+    _ = SetTextColor(a, 1);
+    try testing.expectEqual(@as(i32, 1), SaveDC(a));
+    _ = SetTextColor(a, 2);
+    try testing.expectEqual(@as(i32, 2), SaveDC(a));
+    _ = SetTextColor(b, 9);
+    try testing.expectEqual(@as(i32, 1), SaveDC(b));
+    _ = SetTextColor(a, 3);
+    try testing.expectEqual(@as(i32, 1), RestoreDC(a, -1));
+    try testing.expectEqual(@as(u32, 2), GetTextColor(a));
+    try testing.expectEqual(@as(i32, 0), RestoreDC(a, 2));
+    try testing.expectEqual(@as(i32, 0), RestoreDC(a, 0));
+    try testing.expectEqual(@as(i32, 2), SaveDC(a));
+    try testing.expectEqual(@as(i32, 1), RestoreDC(a, 1));
+    try testing.expectEqual(@as(u32, 1), GetTextColor(a));
+    try testing.expectEqual(@as(i32, 0), RestoreDC(a, -1));
+    _ = SetTextColor(b, 8);
+    try testing.expectEqual(@as(i32, 1), RestoreDC(b, -1));
+    try testing.expectEqual(@as(u32, 9), GetTextColor(b));
+    // A deleted DC leaves nothing saved.
+    _ = SaveDC(b);
+    _ = stub_DeleteDC(b);
+    try testing.expectEqual(@as(usize, 0), saved_dc_count);
+    _ = stub_DeleteDC(a);
+}
+
+test "DeleteDC removes DC entries so create/delete cycles stay bounded" {
+    const saved_entries = state.dc_entries;
+    const saved_count = state.dc_count;
+    defer {
+        state.dc_entries = saved_entries;
         state.dc_count = saved_count;
     }
 

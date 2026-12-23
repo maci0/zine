@@ -242,7 +242,7 @@ pub const Surface = struct {
     /// Write one horizontal run `[x0, x1)` on row `y`, with one clip instead of
     /// `setPixel`'s bounds test per pixel.
     pub fn fillSpan(self: *const Surface, x0: i32, x1: i32, y: i32, color: u32) void {
-        self.fillRect(x0, y, x1 -| x0, 1, color);
+        self.fillArea(x0, y, x1, @as(i64, y) + 1, color);
     }
 
     pub fn getPixel(self: *const Surface, x: i32, y: i32) u32 {
@@ -258,6 +258,8 @@ pub const Surface = struct {
     }
 
     pub fn drawLine(self: *const Surface, x0: i32, y0: i32, x1: i32, y1: i32, color: u32) void {
+        // A horizontal or vertical line is a clipped fill, however long.
+        if (y0 == y1 or x0 == x1) return self.fillArea(@min(x0, x1), @min(y0, y1), @as(i64, @max(x0, x1)) + 1, @as(i64, @max(y0, y1)) + 1, color);
         var cx = x0;
         var cy = y0;
         // i64: a full-width line needs 2*|dx| + |dy| headroom, which is 33
@@ -288,14 +290,19 @@ pub const Surface = struct {
     }
 
     pub fn fillRect(self: *const Surface, x: i32, y: i32, w: i32, h: i32, color: u32) void {
+        self.fillArea(x, y, @as(i64, x) + w, @as(i64, y) + h, color);
+    }
+
+    /// Fills columns `[left, right)` of rows `[top, bottom)`, clipped.
+    fn fillArea(self: *const Surface, left: i64, top: i64, right: i64, bottom: i64, color: u32) void {
         if (self.buf.len == 0) return; // headless (.none backend): no framebuffer
-        const x0: usize = @intCast(@max(0, x));
-        const y0: usize = @intCast(@max(0, y));
-        const x1: usize = @intCast(std.math.clamp(@as(i64, x) + w, 0, self.w));
-        const y1: usize = @intCast(std.math.clamp(@as(i64, y) + h, 0, self.h));
-        if (x1 <= x0) return;
+        const x0: usize = @intCast(std.math.clamp(left, 0, self.w));
+        const x1: usize = @intCast(std.math.clamp(right, 0, self.w));
+        const y0: usize = @intCast(std.math.clamp(top, 0, self.h));
+        const y1: usize = @intCast(std.math.clamp(bottom, 0, self.h));
+        if (x1 <= x0 or y1 <= y0) return;
         const v = self.valueOf(color);
-        for (y0..@max(y0, y1)) |row| self.fillPixels(x0, x1 - x0, row, v);
+        for (y0..y1) |row| self.fillPixels(x0, x1 - x0, row, v);
     }
 
     fn sameFormat(self: *const Surface, other: *const Surface) bool {

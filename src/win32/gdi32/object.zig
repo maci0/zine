@@ -4,6 +4,7 @@ const trace = @import("../../trace.zig");
 const state = @import("state.zig");
 const kernel32_error = @import("../kernel32/error.zig");
 const text_utils = @import("../../text_utils.zig");
+const ansi = @import("../../ansi.zig");
 
 const ERROR_NOT_ENOUGH_MEMORY = 8;
 const log = @import("../../log.zig");
@@ -35,6 +36,14 @@ fn setFaceName(fd: *state.FontData, face: *const [32]u8) void {
     const stored = text_utils.truncateUtf8(face[0..len], 31);
     @memcpy(fd.face_name[0..stored.len], stored);
     fd.face_len = @intCast(stored.len);
+}
+
+/// Stores the guest's wide face name, up to 32 units, as CP1252.
+fn setWideFaceName(fd: *state.FontData, face: [*]align(1) const u16) void {
+    var wide: [32]u16 = undefined;
+    var len: usize = 0;
+    while (len < wide.len and face[len] != 0) : (len += 1) wide[len] = face[len];
+    fd.face_len = @intCast(ansi.wideToAnsi(wide[0..len], fd.face_name[0..31]).len);
 }
 
 /// Retrieve a handle to one of the stock GDI objects.
@@ -130,7 +139,7 @@ test "DeleteObject removes entries so create/delete cycles stay bounded" {
     try std.testing.expectEqual(@as(usize, 0), state.gdi_object_count);
 }
 
-test "LoadImageA handles are registered so DeleteObject frees their slot" {
+test "region handles are registered so DeleteObject frees their slot" {
     const saved_objects = state.gdi_objects;
     const saved_count = state.gdi_object_count;
     defer {
@@ -139,7 +148,7 @@ test "LoadImageA handles are registered so DeleteObject frees their slot" {
     }
     state.gdi_object_count = 0;
     for (0..8) |_| {
-        const h = stub_LoadImageA(0, 0, 1, 0, 0, 0);
+        const h = stub_CreateRectRgn(0, 0, 1, 1);
         try std.testing.expect(h != 0);
         try std.testing.expectEqual(@as(i32, 1), stub_DeleteObject(h));
     }
@@ -147,7 +156,7 @@ test "LoadImageA handles are registered so DeleteObject frees their slot" {
     for (0..state.gdi_objects.len) |i| {
         _ = CreateSolidBrush(@intCast(i));
     }
-    try std.testing.expectEqual(@as(usize, 0), stub_LoadImageA(0, 0, 1, 0, 0, 0));
+    try std.testing.expectEqual(@as(usize, 0), stub_CreateRectRgn(0, 0, 1, 1));
 }
 
 test "GetObjectType reports the OBJ_ constant for each registered type" {
@@ -223,20 +232,28 @@ pub fn CreatePen(iStyle: i32, cWidth: i32, crColor: u32) callconv(w32cc.WINAPI) 
 /// Create a logical font from a LOGFONT structure.
 /// Implementation status: Partially implemented (stores height, weight, face name for metrics)
 pub fn CreateFontIndirectA(lplf: ?*align(1) const w32.LOGFONTA) callconv(w32cc.WINAPI) usize {
-    var fd = state.FontData{};
-    if (lplf) |font| {
-        // Delphi can place LOGFONT in a packed record, so field reads must allow byte alignment.
-        fd.height = font.lfHeight;
-        fd.width = font.lfWidth;
-        fd.weight = font.lfWeight;
-        fd.italic = font.lfItalic != 0;
-        fd.charset = font.lfCharSet;
-        setFaceName(&fd, &font.lfFaceName);
-        if (trace.enable_tracing) trace.print("GDI32: CreateFontIndirectA(face='{s}', h={d})\n", .{ fd.face_name[0..fd.face_len], fd.height });
-    } else {
-        if (trace.enable_tracing) trace.print("GDI32: CreateFontIndirectA(NULL)\n", .{});
-    }
-    return createObject("CreateFontIndirectA", .Font, .{ .font = fd });
+    var fd = logFontData(lplf);
+    if (lplf) |font| setFaceName(&fd, &font.lfFaceName);
+    return createLogFont("CreateFontIndirectA", fd);
+}
+
+/// CreateFontIndirectA for a LOGFONTW, which has the same fields up to the
+/// face name of 32 wide characters.
+pub fn CreateFontIndirectW(lplf: ?*align(1) const w32.LOGFONTA) callconv(w32cc.WINAPI) usize {
+    var fd = logFontData(lplf);
+    if (lplf) |font| setWideFaceName(&fd, @ptrCast(&font.lfFaceName));
+    return createLogFont("CreateFontIndirectW", fd);
+}
+
+fn logFontData(lplf: ?*align(1) const w32.LOGFONTA) state.FontData {
+    // Delphi can place LOGFONT in a packed record, so field reads must allow byte alignment.
+    const font = lplf orelse return .{};
+    return .{ .height = font.lfHeight, .width = font.lfWidth, .weight = font.lfWeight, .italic = font.lfItalic != 0, .charset = font.lfCharSet };
+}
+
+fn createLogFont(api: []const u8, fd: state.FontData) usize {
+    if (trace.enable_tracing) trace.print("GDI32: {s}(face='{s}', h={d})\n", .{ api, fd.face_name[0..fd.face_len], fd.height });
+    return createObject(api, .Font, .{ .font = fd });
 }
 
 /// Create a bitmap compatible with the device that is associated with the specified DC.
@@ -463,6 +480,22 @@ pub fn GetObjectA(h: usize, c: i32, pv: usize) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
 
+/// GetObjectA, with a LOGFONTW for a font.
+pub fn GetObjectW(h: usize, c: i32, pv: usize) callconv(w32cc.WINAPI) i32 {
+    const face_offset = @offsetOf(w32.LOGFONTA, "lfFaceName");
+    const size = face_offset + 32 * 2;
+    const obj = state.copyObject(h);
+    if (c <= 0 or obj == null or obj.?.obj_type != .Font) return GetObjectA(h, c, pv);
+    if (pv != 0 and c >= size) {
+        _ = GetObjectA(h, @sizeOf(w32.LOGFONTA), pv);
+        const face = @as(*align(1) [32]u16, @ptrFromInt(trace.addr(pv + face_offset)));
+        face.* = @splat(0);
+        const fd = obj.?.data.font;
+        for (fd.face_name[0..fd.face_len], face[0..fd.face_len]) |byte, *unit| unit.* = @intCast(ansi.byteToCodepoint(byte));
+    }
+    return size;
+}
+
 /// Retrieve the type of the specified GDI object.
 /// Implementation status: Partially implemented
 pub fn GetObjectType(h: usize) callconv(w32cc.WINAPI) u32 {
@@ -497,20 +530,6 @@ pub fn GetCurrentObject(hdc: usize, tp: u32) callconv(w32cc.WINAPI) usize {
         };
     }
     return 0;
-}
-
-/// Load an icon, cursor, animated cursor, or bitmap.
-/// Implementation status: Stub
-pub fn stub_LoadImageA(_: usize, _: usize, tp: u32, _: i32, _: i32, _: u32) callconv(w32cc.WINAPI) usize {
-    if (trace.enable_tracing) trace.print("GDI32: LoadImageA(type={d})\n", .{tp});
-    // Register the handle so DeleteObject/DestroyIcon can free it: handing
-    // out a bare counter value left every LoadImage* call permanently
-    // consuming handle space, and a create/delete loop in the guest
-    // exhausted the 512-entry table even though each delete freed nothing.
-    // IMAGE_ICON=1, IMAGE_CURSOR=2, IMAGE_BITMAP=0 (real LoadImage types);
-    // the tracked types have no draw path here, so register the closest
-    // GDI object kind (bitmap for all) purely as a lifecycle slot.
-    return createObject("LoadImageA", .Bitmap, .{ .bitmap = .{ .handle = 0, .buffer = 0, .width = 0, .height = 0, .bpp = 0 } });
 }
 
 /// Create a logical palette.
@@ -568,24 +587,16 @@ pub fn CreatePenIndirect(lplgpn: usize) callconv(w32cc.WINAPI) usize {
 
 /// Create a logical font with the specified characteristics.
 /// Implementation status: Partially implemented (stores height, weight, face for metrics)
-pub fn CreateFontA(nHeight: i32, nWidth: i32, nEscapement: i32, nOrientation: i32, fnWeight: i32, fdwItalic: u32, fdwUnderline: u32, fdwStrikeOut: u32, fdwCharSet: u32, fdwOutputPrecision: u32, fdwClipPrecision: u32, fdwQuality: u32, fdwPitchAndFamily: u32, lpszFace: usize) callconv(w32cc.WINAPI) usize {
-    _ = nEscapement;
-    _ = nOrientation;
-    _ = fdwUnderline;
-    _ = fdwStrikeOut;
-    _ = fdwOutputPrecision;
-    _ = fdwClipPrecision;
-    _ = fdwQuality;
-    _ = fdwPitchAndFamily;
-    var fd = state.FontData{};
-    fd.height = nHeight;
-    fd.width = nWidth;
-    fd.weight = fnWeight;
-    fd.italic = (fdwItalic != 0);
-    fd.charset = fdwCharSet;
+pub fn CreateFontA(nHeight: i32, nWidth: i32, _: i32, _: i32, fnWeight: i32, fdwItalic: u32, _: u32, _: u32, fdwCharSet: u32, _: u32, _: u32, _: u32, _: u32, lpszFace: usize) callconv(w32cc.WINAPI) usize {
+    var fd: state.FontData = .{ .height = nHeight, .width = nWidth, .weight = fnWeight, .italic = fdwItalic != 0, .charset = fdwCharSet };
     if (lpszFace != 0) setFaceName(&fd, @ptrFromInt(trace.addr(lpszFace)));
-    if (trace.enable_tracing) trace.print("GDI32: CreateFontA(h={d}, face='{s}')\n", .{ nHeight, fd.face_name[0..fd.face_len] });
-    return createObject("CreateFontA", .Font, .{ .font = fd });
+    return createLogFont("CreateFontA", fd);
+}
+
+pub fn CreateFontW(nHeight: i32, nWidth: i32, _: i32, _: i32, fnWeight: i32, fdwItalic: u32, _: u32, _: u32, fdwCharSet: u32, _: u32, _: u32, _: u32, _: u32, lpszFace: usize) callconv(w32cc.WINAPI) usize {
+    var fd: state.FontData = .{ .height = nHeight, .width = nWidth, .weight = fnWeight, .italic = fdwItalic != 0, .charset = fdwCharSet };
+    if (lpszFace != 0) setWideFaceName(&fd, @ptrFromInt(trace.addr(lpszFace)));
+    return createLogFont("CreateFontW", fd);
 }
 
 /// Set RGB (red, green, blue) color values and flags in a range of entries in a logical palette.
@@ -745,4 +756,28 @@ test "CreateFontIndirectA accepts byte-aligned Delphi records" {
     try std.testing.expectEqual(@as(i32, 700), obj.data.font.weight);
     try std.testing.expect(obj.data.font.italic);
     try std.testing.expectEqualStrings("Arial", obj.data.font.face_name[0..obj.data.font.face_len]);
+}
+
+test "the wide font calls keep the whole face name" {
+    const w = std.unicode.utf8ToUtf16LeStringLiteral;
+    var wide: extern struct { head: [28]u8, face: [32]u16 } align(4) = undefined;
+    const ansi_font: w32.LOGFONTA = .{ .lfHeight = -12, .lfWeight = 700 };
+    wide.head = std.mem.asBytes(&ansi_font)[0..28].*;
+    wide.face = @splat(0);
+    @memcpy(wide.face[0..6], w("Tahoma"));
+    const fonts = [_]usize{
+        CreateFontIndirectW(@ptrCast(&wide)),
+        CreateFontW(-12, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 0, 0, @intFromPtr(w("Tahoma"))),
+    };
+    for (fonts) |font| {
+        defer _ = stub_DeleteObject(font);
+        try std.testing.expectEqual(@as(i32, 92), GetObjectW(font, 92, 0));
+        var narrow: w32.LOGFONTA = undefined;
+        try std.testing.expectEqual(@as(i32, 60), GetObjectA(font, 60, @intFromPtr(&narrow)));
+        try std.testing.expectEqualStrings("Tahoma", std.mem.sliceTo(&narrow.lfFaceName, 0));
+        var out: @TypeOf(wide) = undefined;
+        try std.testing.expectEqual(@as(i32, 92), GetObjectW(font, 92, @intFromPtr(&out)));
+        try std.testing.expectEqual(wide.head, out.head);
+        try std.testing.expectEqual(wide.face, out.face);
+    }
 }

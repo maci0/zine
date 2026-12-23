@@ -5,6 +5,7 @@ const state = @import("state.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const surface = @import("surface.zig");
+const ansi = @import("../../ansi.zig");
 const Surface = surface.Surface;
 const Axis = surface.Axis;
 
@@ -15,6 +16,11 @@ pub const FramebufferInfo = Surface;
 /// BS_HATCHED, which does fill, so it must never read as null.
 fn brushIsNull(style: i32) bool {
     return style == 1;
+}
+
+/// PS_NULL (=5) draws no line.
+fn penDraws(pen: state.PenData) bool {
+    return pen.style != 5;
 }
 
 /// Performs a bit-block transfer of the color data corresponding to a rectangle of pixels
@@ -166,36 +172,54 @@ fn selectedBrush(dc: state.DeviceContext) state.BrushData {
     return .{ .color = 0x00FFFFFF, .style = 0 };
 }
 
+/// Longest run one text call draws.
+const max_text = 4096;
+
 pub fn TextOutA(hdc: usize, x: i32, y: i32, lpString: usize, c: i32) callconv(w32cc.WINAPI) i32 {
     if (lpString == 0 or c <= 0) return 1;
+    // lpString is a guest VA (usize param — not auto-translated).
+    drawText(hdc, x, y, @as([*]const u8, @ptrFromInt(trace.addr(lpString)))[0..@min(@as(u32, @intCast(c)), max_text)]);
+    return 1;
+}
+
+pub fn TextOutW(hdc: usize, x: i32, y: i32, lpString: usize, c: i32) callconv(w32cc.WINAPI) i32 {
+    if (lpString == 0 or c <= 0) return 1;
+    // Narrow each wchar to its CP1252 byte. One without a byte has no glyph in
+    // the 5x7 face: mapping it to '?' keeps a Cyrillic or CJK run from drawing
+    // the low byte of an unrelated letter.
+    const wide = @as([*]align(1) const u16, @ptrFromInt(trace.addr(lpString)))[0..@min(@as(u32, @intCast(c)), max_text)];
+    var narrow: [max_text]u8 = undefined;
+    for (wide, narrow[0..wide.len]) |unit, *byte| byte.* = ansi.codepointToByte(unit) orelse '?';
+    drawText(hdc, x, y, narrow[0..wide.len]);
+    return 1;
+}
+
+/// Draws CP1252 text with the reference point the DC's text alignment names.
+fn drawText(hdc: usize, x: i32, y: i32, text: []const u8) void {
     const fb = surfaceForDc(hdc);
     const font = @import("font5x7.zig");
     const dc = dcState(hdc);
-
-    // lpString is a guest VA (usize param — not auto-translated).
-    const src = @as([*]const u8, @ptrFromInt(trace.addr(lpString)));
-    const count: usize = @intCast(@min(c, 4096));
+    const width = @as(i32, @intCast(text.len)) * font.glyph_width;
+    const left = x -| switch (dc.text_align & 6) {
+        2 => width, // TA_RIGHT
+        6 => @divTrunc(width, 2), // TA_CENTER
+        else => 0, // TA_LEFT
+    };
+    // TA_BOTTOM (8) and TA_BASELINE (24): the face has no descenders.
+    const top = if (dc.text_align & 8 != 0) y -| font.glyph_height else y;
 
     // Draw opaque background over the whole text run first.
-    if (dc.bk_mode == 2) {
-        const width = @as(i32, @intCast(count)) * font.glyph_width;
-        fb.fillRect(x, y, width, font.glyph_height, dc.bk_color);
-    }
+    if (dc.bk_mode == 2) fb.fillRect(left, top, width, font.glyph_height, dc.bk_color);
 
-    // Render each glyph with the 5x7 bitmap font. Each row of a glyph
-    // is a 5-bit mask: consecutive set bits form one run written with a
-    // single clipped span fill (same pixels, same order as the
-    // per-pixel setPixel walk), so TextOutA pays one bounds test per
-    // run instead of one per pixel.
-    var gx: i32 = x;
-    for (0..count) |i| {
-        const ch = src[i];
+    // Each row of a glyph is a 5-bit mask: consecutive set bits form one run
+    // written with a single clipped span fill, so a glyph pays one bounds test
+    // per run instead of one per pixel.
+    var gx = left;
+    for (text) |ch| {
         if (ch == '\n' or ch == '\r') continue;
-        const rows = font.glyphForChar(ch);
-        var row: i32 = 0;
-        while (row < font.glyph_height) : (row += 1) {
+        for (font.glyphForChar(ch), 0..) |glyph_row, row| {
             // The face keeps the leftmost pixel in bit 4; the walk wants it in bit 0.
-            const bits = @bitReverse(@as(u5, @truncate(rows[@intCast(row)])));
+            const bits = @bitReverse(@as(u5, @truncate(glyph_row)));
             var col: i32 = 0;
             while (col < 5) {
                 if ((bits >> @intCast(col)) & 1 == 0) {
@@ -204,29 +228,13 @@ pub fn TextOutA(hdc: usize, x: i32, y: i32, lpString: usize, c: i32) callconv(w3
                 }
                 var run_end: i32 = col + 1;
                 while (run_end < 5 and (bits >> @intCast(run_end)) & 1 != 0) run_end += 1;
-                fb.fillSpan(gx + col, gx + run_end, y + row, dc.text_color);
+                fb.fillSpan(gx +| col, gx +| run_end, top +| @as(i32, @intCast(row)), dc.text_color);
                 col = run_end;
             }
         }
-        gx += font.glyph_width;
+        gx +|= font.glyph_width;
     }
     if (fb.is_screen) renderer.markScreenDirty();
-    return 1;
-}
-
-pub fn TextOutW(hdc: usize, x: i32, y: i32, lpString: usize, c: i32) callconv(w32cc.WINAPI) i32 {
-    // Narrow each wchar that the 5x7 face covers (CP1252) to its byte, then
-    // reuse the A renderer. A wchar above that range has no glyph: mapping it
-    // to '?' keeps a Cyrillic or CJK run from drawing the low byte of an
-    // unrelated letter.
-    if (lpString == 0 or c <= 0) return 1;
-    var narrow_buf: [4096]u8 = undefined;
-    const count: usize = @intCast(@min(c, 4096));
-    const wsrc = @as([*]align(1) const u16, @ptrFromInt(trace.addr(lpString)));
-    for (0..count) |i| {
-        narrow_buf[i] = if (wsrc[i] <= 0xFF) @intCast(wsrc[i]) else '?';
-    }
-    return TextOutA(hdc, x, y, @intFromPtr(&narrow_buf), @intCast(count));
 }
 
 pub fn SetPixel(hdc: usize, x: i32, y: i32, color: u32) callconv(w32cc.WINAPI) u32 {
@@ -240,37 +248,29 @@ pub fn GetPixel(hdc: usize, x: i32, y: i32) callconv(w32cc.WINAPI) u32 {
     return surfaceForDc(hdc).getPixel(x, y);
 }
 
-// Map DC handle to its current path position. Process-global today (should
-// be per-DC), so the x/y pair is read and written under gdi_mutex: two guest
-// threads drawing at once otherwise tore the pair (x of one LineTo, y of
-// another) and drew from a point neither moved to.
-var current_pos_x: i32 = 0;
-var current_pos_y: i32 = 0;
-
+/// Moves the DC's current position and reports the previous one.
+/// Implementation status: Fully implemented
 pub fn MoveToEx(hdc: usize, x: i32, y: i32, lppt: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hdc;
+    const old = movePosition(hdc, .{ .x = x, .y = y });
+    if (lppt != 0) @as(*align(1) w32.POINT, @ptrFromInt(trace.addr(lppt))).* = old;
+    return 1;
+}
+
+/// Replaces the current position of a DC under one lock, so that two guest
+/// threads cannot tear the pair. An unknown handle has none and is at 0,0.
+fn movePosition(hdc: usize, to: w32.POINT) w32.POINT {
     state.gdi_mutex.lock();
     defer state.gdi_mutex.unlock();
-    if (lppt != 0) {
-        const pt = @as(*align(1) w32.POINT, @ptrFromInt(trace.addr(lppt)));
-        pt.x = current_pos_x;
-        pt.y = current_pos_y;
-    }
-    current_pos_x = x;
-    current_pos_y = y;
-    return 1;
+    const dc = state.getDc(hdc) orelse return .{};
+    defer dc.position = to;
+    return dc.position;
 }
 
 pub fn LineTo(hdc: usize, x: i32, y: i32) callconv(w32cc.WINAPI) i32 {
     const fb = surfaceForDc(hdc);
     const pen = selectedPen(dcState(hdc));
-    state.gdi_mutex.lock();
-    const from_x = current_pos_x;
-    const from_y = current_pos_y;
-    current_pos_x = x;
-    current_pos_y = y;
-    state.gdi_mutex.unlock();
-    fb.drawLine(from_x, from_y, x, y, pen.color);
+    const from = movePosition(hdc, .{ .x = x, .y = y });
+    if (penDraws(pen)) fb.drawLine(from.x, from.y, x, y, pen.color);
     if (fb.is_screen) renderer.markScreenDirty();
     return 1;
 }
@@ -281,20 +281,17 @@ pub fn Rectangle(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callc
     const pen = selectedPen(dc);
     const brush = selectedBrush(dc);
 
-    const w = if (right > left) right - left else 0;
-    const h = if (bottom > top) bottom - top else 0;
-
-    // BS_NULL/BS_HOLLOW (style 1) draws no fill; BS_HATCHED (5) does.
     if (!brushIsNull(brush.style)) {
-        fb.fillRect(left + 1, top + 1, w - 2, h - 2, brush.color);
+        fb.fillRect(left +| 1, top +| 1, right -| left -| 2, bottom -| top -| 2, brush.color);
     }
 
-    // Draw Outline (if pen not NULL)
-    if (pen.style != 5) {
-        fb.drawLine(left, top, right - 1, top, pen.color); // Top
-        fb.drawLine(right - 1, top, right - 1, bottom - 1, pen.color); // Right
-        fb.drawLine(right - 1, bottom - 1, left, bottom - 1, pen.color); // Bottom
-        fb.drawLine(left, bottom - 1, left, top, pen.color); // Left
+    if (penDraws(pen)) {
+        const last_x = right -| 1;
+        const last_y = bottom -| 1;
+        fb.drawLine(left, top, last_x, top, pen.color); // Top
+        fb.drawLine(last_x, top, last_x, last_y, pen.color); // Right
+        fb.drawLine(last_x, last_y, left, last_y, pen.color); // Bottom
+        fb.drawLine(left, last_y, left, top, pen.color); // Left
     }
 
     if (fb.is_screen) renderer.markScreenDirty();
@@ -356,25 +353,24 @@ pub fn PatBlt(hdc: usize, x: i32, y: i32, w: i32, h: i32, rop: u32) callconv(w32
 /// Implementation status: Partially implemented (delegates to TextOutA after optional opaque rect)
 pub fn ExtTextOutA(hdc: usize, x: i32, y: i32, options: u32, lprect: usize, lpString: usize, c: u32, lpDx: usize) callconv(w32cc.WINAPI) i32 {
     _ = lpDx;
-    // ETO_OPAQUE = 0x0002
-    if (options & 0x0002 != 0 and lprect != 0) {
-        // Fill opaque background rectangle
-        const fb = surfaceForDc(hdc);
-        const left = @as(*align(1) const i32, @ptrFromInt(trace.addr(lprect))).*;
-        const top = @as(*align(1) const i32, @ptrFromInt(trace.addr(lprect + 4))).*;
-        const right = @as(*align(1) const i32, @ptrFromInt(trace.addr(lprect + 8))).*;
-        const bot = @as(*align(1) const i32, @ptrFromInt(trace.addr(lprect + 12))).*;
-        const w: i32 = @intCast(@min(@as(i64, right) - left, std.math.maxInt(i32)));
-        const h: i32 = @intCast(@min(@as(i64, bot) - top, std.math.maxInt(i32)));
-        fb.fillRect(left, top, @max(w, 0), @max(h, 0), dcState(hdc).bk_color);
-        if (fb.is_screen) renderer.markScreenDirty();
-    }
-    return TextOutA(hdc, x, y, lpString, @intCast(c));
+    fillOpaqueRect(hdc, options, lprect);
+    return TextOutA(hdc, x, y, lpString, @min(c, max_text));
 }
 
-/// ExtTextOutW: Unicode variant delegates to ExtTextOutA.
+/// ExtTextOutW: Unicode variant of ExtTextOutA.
 pub fn ExtTextOutW(hdc: usize, x: i32, y: i32, options: u32, lprect: usize, lpString: usize, c: u32, lpDx: usize) callconv(w32cc.WINAPI) i32 {
-    return ExtTextOutA(hdc, x, y, options, lprect, lpString, c, lpDx);
+    _ = lpDx;
+    fillOpaqueRect(hdc, options, lprect);
+    return TextOutW(hdc, x, y, lpString, @min(c, max_text));
+}
+
+/// The ETO_OPAQUE (2) rectangle of ExtTextOut, in the background color.
+fn fillOpaqueRect(hdc: usize, options: u32, lprect: usize) void {
+    if (options & 2 == 0 or lprect == 0) return;
+    const rect = @as(*align(1) const w32.RECT, @ptrFromInt(trace.addr(lprect))).*;
+    const fb = surfaceForDc(hdc);
+    fb.fillRect(rect.left, rect.top, rect.right -| rect.left, rect.bottom -| rect.top, dcState(hdc).bk_color);
+    if (fb.is_screen) renderer.markScreenDirty();
 }
 
 pub fn stub_IntersectClipRect(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callconv(w32cc.WINAPI) i32 {
@@ -457,6 +453,7 @@ pub fn Ellipse(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callcon
             const span: i32 = @intCast(@min(@as(i64, x_span) * 2 + 1, std.math.maxInt(i32)));
             fb.fillRect(cx - x_span, yy, span, 1, brush.color);
         }
+        if (!penDraws(pen)) continue;
         fb.setPixel(cx + x_span, yy, pen.color);
         fb.setPixel(cx - x_span, yy, pen.color);
     }
@@ -540,10 +537,10 @@ pub fn Polygon(hdc: usize, apt: usize, cpt: i32) callconv(w32cc.WINAPI) i32 {
     }
 
     // Draw outline
-    for (0..count) |i| {
+    if (penDraws(pen)) for (0..count) |i| {
         const j = (i + 1) % count;
         fb.drawLine(pts[i].x, pts[i].y, pts[j].x, pts[j].y, pen.color);
-    }
+    };
 
     if (fb.is_screen) renderer.markScreenDirty();
     return 1;
@@ -557,9 +554,9 @@ pub fn Polyline(hdc: usize, apt: usize, cpt: i32) callconv(w32cc.WINAPI) i32 {
 
     const pts = @as([*]align(1) const w32.POINT, @ptrFromInt(trace.addr(apt)));
     const count: usize = @intCast(cpt);
-    for (1..count) |i| {
+    if (penDraws(pen)) for (1..count) |i| {
         fb.drawLine(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, pen.color);
-    }
+    };
 
     if (fb.is_screen) renderer.markScreenDirty();
     return 1;
@@ -626,6 +623,101 @@ test "TextOutA: glyphs read left to right" {
     };
     for (px, 0..) |got, i| {
         try testing.expectEqual(@as(u32, if (want[i / 12][i % 12] == '#') 0xFFFFFFFF else 0), got);
+    }
+}
+
+test "text: extended output, alignment and wide characters" {
+    const saved: SavedTables = .take();
+    defer saved.restore();
+    var px: [16 * 16]u32 = undefined;
+    const hdc = try testDc(&px, 16);
+    const dc = state.getDc(hdc).?;
+    dc.bk_color = 0x00FF0000;
+    dc.text_color = 0x00FFFFFF;
+    const Reference = struct {
+        /// Lowest coordinates and number of white pixels, and number of background ones.
+        fn scan(pixels: []const u32) [4]usize {
+            var out: [4]usize = .{ 99, 99, 0, 0 };
+            for (pixels, 0..) |p, i| {
+                if (p == 0xFF0000FF) out[3] += 1;
+                if (p != 0xFFFFFFFF) continue;
+                out[0] = @min(out[0], i % 16);
+                out[1] = @min(out[1], i / 16);
+                out[2] += 1;
+            }
+            return out;
+        }
+    };
+    // ETO_OPAQUE fills the rectangle; the count is a UINT and does not trap.
+    const rect: w32.RECT = .{ .left = 0, .top = 0, .right = 16, .bottom = 16 };
+    dc.bk_mode = 1;
+    for ([_]bool{ false, true }) |wide| {
+        px = @splat(0);
+        const text = [_]u16{'L'} ++ @as([4]u16, @splat(0));
+        const rc = if (wide)
+            ExtTextOutW(hdc, 2, 3, 2, @intFromPtr(&rect), @intFromPtr(&text), 1, 0)
+        else
+            ExtTextOutA(hdc, 2, 3, 2, @intFromPtr(&rect), @intFromPtr("L"), 1, 0);
+        try testing.expectEqual(@as(i32, 1), rc);
+        try testing.expectEqual([4]usize{ 2, 3, 11, 256 - 11 }, Reference.scan(&px));
+    }
+    try testing.expectEqual(@as(i32, 1), ExtTextOutA(hdc, 0, 0, 2, @intFromPtr(&rect), 0, 0xFFFFFFFF, 0));
+    // TA_RIGHT | TA_BASELINE measure back from the reference point.
+    px = @splat(0);
+    dc.text_align = 2 | 24;
+    _ = TextOutA(hdc, 12, 12, @intFromPtr("L"), 1);
+    try testing.expectEqual([4]usize{ 6, 5, 11, 0 }, Reference.scan(&px));
+    dc.text_align = 0;
+    // U+2019 has the CP1252 byte 0x92, U+0416 has none.
+    const wide = [2]u16{ 0x2019, 0x0416 };
+    var narrow: [16 * 16]u32 = @splat(0);
+    const other = try testDc(&narrow, 16);
+    state.getDc(other).?.* = blk: {
+        var copy = state.getDc(hdc).?.*;
+        copy.handle = other;
+        copy.bitmap = state.getDc(other).?.bitmap;
+        break :blk copy;
+    };
+    px = @splat(0);
+    _ = TextOutW(hdc, 0, 0, @intFromPtr(&wide), 2);
+    _ = TextOutA(other, 0, 0, @intFromPtr("\x92?"), 2);
+    try testing.expectEqual(narrow, px);
+}
+
+test "lines: the current position belongs to its DC, and a null pen draws nothing" {
+    const saved: SavedTables = .take();
+    defer saved.restore();
+    var px: [2][4 * 4]u32 = @splat(@splat(0));
+    const a = try testDc(&px[0], 4);
+    const b = try testDc(&px[1], 4);
+    var old: w32.POINT = undefined;
+    _ = MoveToEx(a, 1, 2, 0);
+    _ = MoveToEx(b, 3, 3, @intFromPtr(&old));
+    try testing.expectEqual(w32.POINT{ .x = 0, .y = 0 }, old);
+    _ = @import("dc.zig").GetCurrentPositionEx(a, @intFromPtr(&old));
+    try testing.expectEqual(w32.POINT{ .x = 1, .y = 2 }, old);
+    _ = LineTo(a, 3, 2);
+    for (px[0], 0..) |p, i| try testing.expectEqual(i >= 9 and i <= 11, p != 0);
+    try testing.expectEqual(@as([16]u32, @splat(0)), px[1]);
+
+    const pen = state.nextHandle();
+    try testing.expect(state.registerObject(.{ .handle = pen, .obj_type = .Pen, .data = .{ .pen = .{ .color = 0, .width = 0, .style = 5 } } }));
+    const brush = state.nextHandle();
+    try testing.expect(state.registerObject(.{ .handle = brush, .obj_type = .Brush, .data = .{ .brush = .{ .color = 0, .style = 1 } } }));
+    state.getDc(b).?.pen = pen;
+    state.getDc(b).?.brush = brush;
+    const points = [3]w32.POINT{ .{ .x = 0, .y = 0 }, .{ .x = 3, .y = 0 }, .{ .x = 3, .y = 3 } };
+    _ = LineTo(b, 0, 0);
+    _ = Polyline(b, @intFromPtr(&points), 3);
+    _ = Polygon(b, @intFromPtr(&points), 3);
+    _ = Ellipse(b, 0, 0, 4, 4);
+    try testing.expectEqual(@as([16]u32, @splat(0)), px[1]);
+
+    // Extreme rectangles clip instead of overflowing or walking every pixel.
+    const min = std.math.minInt(i32);
+    const max = std.math.maxInt(i32);
+    for ([_][4]i32{ .{ min, min, max, max }, .{ min, min, min, min }, .{ max, max, max, max }, .{ max, max, min, min } }) |r| {
+        try testing.expectEqual(@as(i32, 1), Rectangle(a, r[0], r[1], r[2], r[3]));
     }
 }
 

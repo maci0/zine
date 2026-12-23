@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const runtime = @import("../../runtime.zig");
+const w32 = @import("../constants.zig");
 
 /// Shared handle counter for GDI objects. Atomic: two guest threads
 /// creating objects at once read-modify-wrote it and got the same handle.
@@ -481,6 +482,8 @@ pub const DeviceContext = struct {
     text_align: u32,
     /// Mapping mode (MM_TEXT = 1 default).
     map_mode: i32,
+    /// Where LineTo starts.
+    position: w32.POINT = .{},
 };
 
 /// A DC slot that belongs to no handle: handle 0 with the Win32 defaults for
