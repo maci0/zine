@@ -187,6 +187,20 @@ fn setFindName(find_data: *align(1) w32.WIN32_FIND_DATAA, name: []const u8) void
     @memcpy(find_data.cFileName[0..cut.len], cut);
 }
 
+/// Splits an inode number, which can take 64 bits on btrfs and overlayfs.
+fn setFileIndex(file_info: *w32.BY_HANDLE_FILE_INFORMATION, inode: std.Io.File.INode) void {
+    const index: u64 = @intCast(inode);
+    file_info.nFileIndexHigh = @truncate(index >> 32);
+    file_info.nFileIndexLow = @truncate(index);
+}
+
+test "a file index keeps all 64 bits of the inode" {
+    var file_info: w32.BY_HANDLE_FILE_INFORMATION = .{};
+    setFileIndex(&file_info, 0x1234_8765_4321);
+    try std.testing.expectEqual(0x1234, file_info.nFileIndexHigh);
+    try std.testing.expectEqual(0x8765_4321, file_info.nFileIndexLow);
+}
+
 /// Retrieves file information for the specified file.
 /// Implementation status: Partially implemented
 pub fn GetFileInformationByHandle(hFile: usize, file_info: *w32.BY_HANDLE_FILE_INFORMATION) callconv(w32cc.WINAPI) i32 {
@@ -201,9 +215,7 @@ pub fn GetFileInformationByHandle(hFile: usize, file_info: *w32.BY_HANDLE_FILE_I
             file_info.nFileSizeHigh = @intCast(stat.size >> 32);
             file_info.nFileSizeLow = @intCast(stat.size & 0xFFFFFFFF);
             file_info.nNumberOfLinks = 1;
-            const inode: u64 = @intCast(stat.inode);
-            file_info.nFileIndexHigh = @truncate(inode >> 32);
-            file_info.nFileIndexLow = @truncate(inode);
+            setFileIndex(file_info, stat.inode);
             file_info.ftCreationTime = fileTimeFromNs(stat.ctime.nanoseconds);
             if (stat.atime) |atime| file_info.ftLastAccessTime = fileTimeFromNs(atime.nanoseconds);
             file_info.ftLastWriteTime = fileTimeFromNs(stat.mtime.nanoseconds);
@@ -1374,6 +1386,8 @@ const WildcardMatch = union(enum) {
     all,
     /// "*" and a literal tail, the usual "*.ext".
     suffix: []const u8,
+    /// "name.": a name without an extension.
+    bare: []const u8,
     glob: []const u8,
 };
 
@@ -1381,6 +1395,7 @@ fn prepWildcard(pattern: []const u8, key_buf: []u8) WildcardMatch {
     // "*.*" is every name, one without a dot included.
     if (std.mem.eql(u8, pattern, "*") or std.mem.eql(u8, pattern, "*.*")) return .all;
     const key = text_utils.foldKeyUtf8(pattern, key_buf);
+    if (key.len > 1 and key[key.len - 1] == '.') return .{ .bare = key[0 .. key.len - 1] };
     if (key.len > 1 and key[0] == '*' and std.mem.findAny(u8, key[1..], "*?") == null) return .{ .suffix = key[1..] };
     return .{ .glob = key };
 }
@@ -1394,6 +1409,7 @@ fn matchWildcard(name: []const u8, wildcard: WildcardMatch) bool {
     return switch (wildcard) {
         .all => unreachable,
         .suffix => |suffix| std.mem.endsWith(u8, key, suffix),
+        .bare => |glob| std.mem.findScalar(u8, std.mem.trimEnd(u8, key, "."), '.') == null and matchGlob(key, glob),
         .glob => |glob| name.len <= 255 and matchGlob(key, glob),
     };
 }
@@ -2899,6 +2915,8 @@ test "find patterns take wildcards anywhere" {
         .{ "caf?.txt", "CAF\u{00C9}.TXT", true }, .{ "???", "ab", true },
         .{ "a*b*c", "a1b2b3c", true },            .{ "a*b*c", "a1c2b", false },
         .{ "setup.*", "setup", true },            .{ "setup.*", "setup.exe", true },
+        .{ "*.", "readme", true },                .{ "*.", "a.txt", false },
+        .{ "setup.", "SETUP", true },             .{ "setup.", "setup.exe", false },
         .{ "setup.*", "setups", false },          .{ "*.ht*", "index.HTML", true },
         .{ "a.txt", "A.TXT", true },              .{ "a.txt", "a.txt2", false },
     };
