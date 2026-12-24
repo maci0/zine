@@ -40,7 +40,7 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `FindExecutableW` | stdcall | Stub | `src/win32/shell32.zig:41` (`stub_args(3)`) |
 | `SHAddToRecentDocs` | stdcall | Stub | `src/win32/shell32.zig:42` (`stub_args(2)`) |
 | `SHBrowseForFolderW` | stdcall | Stub | `src/win32/shell32.zig:43` (`stub_args(1)`) |
-| `SHCreateDirectoryExW` | stdcall | Partially implemented | `src/win32/kernel32/path.zig:306` (`@import("kernel32/path.zig").SHCreateDirectoryExW`) |
+| `SHCreateDirectoryExW` | stdcall | Partially implemented | `src/win32/kernel32/path.zig:282` (`@import("kernel32/path.zig").SHCreateDirectoryExW`) |
 | `ShellExecuteExW` | stdcall | Stub | `src/win32/shell32.zig:45` (`stub_args(1)`) |
 | `SHGetDataFromIDListW` | stdcall | Stub | `src/win32/shell32.zig:46` (`failing(5, E_NOTIMPL)`) |
 | `SHGetDesktopFolder` | stdcall | Stub | `src/win32/shell32.zig:47` (`failing(1, E_NOTIMPL)`) |
