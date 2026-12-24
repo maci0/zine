@@ -9,7 +9,7 @@ const builtin = @import("builtin");
 
 const ansi = @import("../../ansi.zig");
 const io = @import("io.zig");
-const mem = @import("mem.zig");
+const heap = @import("mem.zig");
 const host_io = @import("../host_io.zig");
 const shared = @import("../shared.zig");
 const path_utils = @import("../../path_utils.zig");
@@ -527,8 +527,8 @@ fn spawnProgram(alloc: std.mem.Allocator, mode: SpawnMode, cmdname: []const u8, 
     // CreateProcess reads its strings in guest memory: the program, and a
     // command line whose argv[0] it does not use.
     const separator = "\x00\"\" ";
-    const text: [*]u8 = @ptrCast(mem.malloc(program.len + separator.len + cmdline.items.len + 1) orelse return error.OutOfMemory);
-    defer mem.free(text);
+    const text: [*]u8 = @ptrCast(heap.malloc(program.len + separator.len + cmdline.items.len + 1) orelse return error.OutOfMemory);
+    defer heap.free(text);
     @memcpy(text[0..program.len], program);
     @memcpy(text[program.len..][0..separator.len], separator);
     @memcpy(text[program.len + separator.len ..][0..cmdline.items.len], cmdline.items);

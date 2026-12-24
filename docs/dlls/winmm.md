@@ -3,7 +3,7 @@
 - **Registration module:** `src/win32/winmm.zig`
 - **Standalone DLL (`-Ddll=all`):** `src/dll/winmm_dll.zig`
 - **Target availability:** Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
-- **Total exports:** 60 (Full: 0, Partial: 10, Stub / No-op: 50, Data: 0)
+- **Total exports:** 66 (Full: 11, Partial: 12, Stub / No-op: 43, Data: 0)
 
 Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
@@ -11,25 +11,25 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|
-| `timeGetTime` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:28` (`stubs.timeGetTime`) |
-| `waveOutSetVolume` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:38` (`stubs.waveOutSetVolume`) |
-| `waveOutGetVolume` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:60` (`stubs.waveOutGetVolume`) |
-| `PlaySoundA` | stdcall | No-op fallback | `src/win32/winmm/multimedia.zig:70` (`stubs.stub_PlaySoundA`) |
-| `timeGetDevCaps` | stdcall | Stub | `src/win32/winmm/multimedia.zig:77` (`stubs.stub_timeGetDevCaps`) |
-| `timeBeginPeriod` | stdcall | Stub | `src/win32/winmm/multimedia.zig:87` (`stubs.stub_timeBeginPeriod`) |
-| `timeEndPeriod` | stdcall | Stub | `src/win32/winmm/multimedia.zig:92` (`stubs.stub_timeEndPeriod`) |
-| `timeSetEvent` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:227` (`stubs.timeSetEvent`) |
-| `timeKillEvent` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:287` (`stubs.timeKillEvent`) |
-| `PlaySoundW` | stdcall | No-op fallback | `src/win32/winmm/multimedia.zig:70` (`stubs.stub_PlaySoundA`) |
+| `timeGetTime` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:30` (`stubs.timeGetTime`) |
+| `waveOutSetVolume` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:40` (`stubs.waveOutSetVolume`) |
+| `waveOutGetVolume` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:62` (`stubs.waveOutGetVolume`) |
+| `PlaySoundA` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:788` (`stubs.PlaySoundA`) |
+| `timeGetDevCaps` | stdcall | Stub | `src/win32/winmm/multimedia.zig:73` (`stubs.stub_timeGetDevCaps`) |
+| `timeBeginPeriod` | stdcall | Stub | `src/win32/winmm/multimedia.zig:83` (`stubs.stub_timeBeginPeriod`) |
+| `timeEndPeriod` | stdcall | Stub | `src/win32/winmm/multimedia.zig:88` (`stubs.stub_timeEndPeriod`) |
+| `timeSetEvent` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:240` (`stubs.timeSetEvent`) |
+| `timeKillEvent` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:345` (`stubs.timeKillEvent`) |
+| `PlaySoundW` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:793` (`stubs.PlaySoundW`) |
 | `auxGetDevCapsW` | stdcall | Stub | `src/win32/winmm.zig:20` (`absent`) |
 | `mixerGetDevCapsW` | stdcall | Stub | `src/win32/winmm.zig:24` (`absent`) |
-| `waveOutGetNumDevs` | stdcall | No-op fallback | `src/win32/winmm/multimedia.zig:308` (`stubs.stub_waveOutGetNumDevs`) |
+| `waveOutGetNumDevs` | stdcall | No-op fallback | `src/win32/winmm/multimedia.zig:365` (`stubs.stub_waveOutGetNumDevs`) |
 | `waveInGetNumDevs` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args0`) |
 | `mixerGetNumDevs` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args0`) |
 | `mixerGetControlDetailsW` | stdcall | Stub | `src/win32/winmm.zig:36` (`absent`) |
 | `mixerGetLineControlsW` | stdcall | Stub | `src/win32/winmm.zig:39` (`absent`) |
 | `mixerSetControlDetails` | stdcall | Stub | `src/win32/winmm.zig:43` (`absent`) |
-| `waveOutGetDevCapsW` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:419` (`stubs.waveOutGetDevCapsW`) |
+| `waveOutGetDevCapsW` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:752` (`stubs.waveOutGetDevCapsW`) |
 | `midiOutGetDevCapsW` | stdcall | Stub | `src/win32/winmm.zig:23` (`absent`) |
 | `midiOutGetNumDevs` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args0`) |
 | `mixerOpen` | stdcall | Stub | `src/win32/winmm.zig:25` (`absent`) |
@@ -40,15 +40,15 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `mixerClose` | stdcall | Stub | `src/win32/winmm.zig:27` (`absent`) |
 | `mixerGetLineInfoW` | stdcall | Stub | `src/win32/winmm.zig:41` (`absent`) |
 | `mixerMessage` | stdcall | Stub | `src/win32/winmm.zig:42` (`absent`) |
-| `waveOutOpen` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:320` (`stubs.waveOutOpen`) |
-| `waveOutClose` | stdcall | Stub | `src/win32/winmm/multimedia.zig:343` (`stubs.stub_waveOutClose_`) |
-| `waveOutReset` | stdcall | Stub | `src/win32/winmm/multimedia.zig:349` (`stubs.stub_waveOutReset`) |
-| `waveOutWrite` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:355` (`stubs.waveOutWrite`) |
-| `waveOutPrepareHeader` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:373` (`stubs.waveOutPrepareHeader`) |
-| `waveOutUnprepareHeader` | stdcall | Stub | `src/win32/winmm/multimedia.zig:383` (`stubs.stub_waveOutUnprepareHeader`) |
-| `waveOutGetDevCapsA` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:414` (`stubs.waveOutGetDevCapsA`) |
-| `waveOutGetID` | stdcall | Stub | `src/win32/winmm/multimedia.zig:424` (`stubs.stub_waveOutGetID`) |
-| `midiOutOpen` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:433` (`stubs.midiOutOpen`) |
+| `waveOutOpen` | stdcall | Fully implemented | `src/win32/winmm/multimedia.zig:550` (`stubs.waveOutOpen`) |
+| `waveOutClose` | stdcall | Fully implemented | `src/win32/winmm/multimedia.zig:583` (`stubs.waveOutClose`) |
+| `waveOutReset` | stdcall | Fully implemented | `src/win32/winmm/multimedia.zig:606` (`stubs.waveOutReset`) |
+| `waveOutWrite` | stdcall | Fully implemented | `src/win32/winmm/multimedia.zig:672` (`stubs.waveOutWrite`) |
+| `waveOutPrepareHeader` | stdcall | Fully implemented | `src/win32/winmm/multimedia.zig:693` (`stubs.waveOutPrepareHeader`) |
+| `waveOutUnprepareHeader` | stdcall | Fully implemented | `src/win32/winmm/multimedia.zig:698` (`stubs.waveOutUnprepareHeader`) |
+| `waveOutGetDevCapsA` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:747` (`stubs.waveOutGetDevCapsA`) |
+| `waveOutGetID` | stdcall | Fully implemented | `src/win32/winmm/multimedia.zig:716` (`stubs.waveOutGetID`) |
+| `midiOutOpen` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:921` (`stubs.midiOutOpen`) |
 | `midiOutClose` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args1`) |
 | `midiOutReset` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args1`) |
 | `midiOutShortMsg` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args2`) |
@@ -71,3 +71,9 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `waveInUnprepareHeader` | stdcall | Stub | `src/win32/winmm.zig:33` (`absent`) |
 | `joyGetPosEx` | stdcall | Stub | `src/win32/winmm.zig:47` (`absent`) |
 | `joyGetDevCapsA` | stdcall | Stub | `src/win32/winmm.zig:34` (`absent`) |
+| `sndPlaySoundA` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:799` (`stubs.sndPlaySoundA`) |
+| `sndPlaySoundW` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:804` (`stubs.sndPlaySoundW`) |
+| `waveOutPause` | stdcall | Fully implemented | `src/win32/winmm/multimedia.zig:621` (`stubs.waveOutPause`) |
+| `waveOutRestart` | stdcall | Fully implemented | `src/win32/winmm/multimedia.zig:631` (`stubs.waveOutRestart`) |
+| `waveOutBreakLoop` | stdcall | Fully implemented | `src/win32/winmm/multimedia.zig:641` (`stubs.waveOutBreakLoop`) |
+| `waveOutGetPosition` | stdcall | Fully implemented | `src/win32/winmm/multimedia.zig:650` (`stubs.waveOutGetPosition`) |

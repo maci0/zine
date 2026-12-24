@@ -124,7 +124,7 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `WaitForMultipleObjectsEx` | stdcall | Partially implemented | `src/win32/kernel32.zig:494` (`WaitForMultipleObjectsEx`) |
 | `SetVolumeLabelA` | stdcall | Stub | `src/win32/shared.zig` (`stub_args2`) |
 | `QueryDosDeviceW` | stdcall | Stub | `src/win32/shared.zig` (`stub_args3`) |
-| `OpenMutexA` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1258` (`kernel32_sync.OpenMutexA`) |
+| `OpenMutexA` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1263` (`kernel32_sync.OpenMutexA`) |
 | `GetVolumeInformationA` | stdcall | Stub | `src/win32/shared.zig` (`stub_args8`) |
 | `GetShortPathNameA` | stdcall | Partially implemented | `src/win32/kernel32/path.zig:363` (`kernel32_path.GetShortPathNameA`) |
 | `GetProfileIntA` | stdcall | Partially implemented | `src/win32/kernel32/profile.zig:735` (`kernel32_profile.GetProfileIntA`) |
@@ -134,7 +134,7 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `EnumSystemCodePagesA` | stdcall | Stub | `src/win32/shared.zig` (`stub_args2`) |
 | `EnumResourceNamesA` | stdcall | Stub | `src/win32/shared.zig` (`stub_args4`) |
 | `SetVolumeLabelW` | stdcall | Stub | `src/win32/shared.zig` (`stub_args2`) |
-| `DuplicateHandle` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1367` (`kernel32_sync.DuplicateHandle`) |
+| `DuplicateHandle` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1382` (`kernel32_sync.DuplicateHandle`) |
 | `ReadProcessMemory` | stdcall | Stub | `src/win32/shared.zig` (`stub_args5`) |
 | `GenerateConsoleCtrlEvent` | stdcall | Stub | `src/win32/shared.zig` (`stub_args2`) |
 | `FindFirstFileW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1682` (`kernel32_file.FindFirstFileW`) |
@@ -155,39 +155,39 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `DeleteCriticalSection` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:182` (`kernel32_sync.DeleteCriticalSection`) |
 | `InterlockedIncrement` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:56` (`kernel32_sync.InterlockedIncrement`) |
 | `InterlockedDecrement` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:60` (`kernel32_sync.InterlockedDecrement`) |
-| `InterlockedExchange` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1420` (`kernel32_sync.InterlockedExchange`) |
-| `CreateEventA` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:624` (`kernel32_sync.CreateEventA`) |
-| `SetEvent` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:644` (`kernel32_sync.SetEvent`) |
-| `ResetEvent` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:663` (`kernel32_sync.ResetEvent`) |
-| `OpenEventA` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:701` (`kernel32_sync.OpenEventA`) |
-| `CreateMutexA` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1240` (`kernel32_sync.CreateMutexA`) |
-| `ReleaseMutex` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1276` (`kernel32_sync.ReleaseMutex`) |
-| `CreateSemaphoreA` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1295` (`kernel32_sync.CreateSemaphoreA`) |
-| `OpenSemaphoreA` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1318` (`kernel32_sync.OpenSemaphoreA`) |
-| `WaitForSingleObject` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:721` (`kernel32_sync.WaitForSingleObject`) |
-| `WaitForMultipleObjects` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1001` (`kernel32_sync.WaitForMultipleObjects`) |
-| `ReleaseSemaphore` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1336` (`kernel32_sync.ReleaseSemaphore`) |
-| `TlsAlloc` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1169` (`kernel32_sync.TlsAlloc`) |
-| `TlsGetValue` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1185` (`kernel32_sync.TlsGetValue`) |
-| `TlsSetValue` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1197` (`kernel32_sync.TlsSetValue`) |
-| `TlsFree` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1219` (`kernel32_sync.TlsFree`) |
+| `InterlockedExchange` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1435` (`kernel32_sync.InterlockedExchange`) |
+| `CreateEventA` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:629` (`kernel32_sync.CreateEventA`) |
+| `SetEvent` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:649` (`kernel32_sync.SetEvent`) |
+| `ResetEvent` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:668` (`kernel32_sync.ResetEvent`) |
+| `OpenEventA` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:706` (`kernel32_sync.OpenEventA`) |
+| `CreateMutexA` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1245` (`kernel32_sync.CreateMutexA`) |
+| `ReleaseMutex` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1281` (`kernel32_sync.ReleaseMutex`) |
+| `CreateSemaphoreA` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1310` (`kernel32_sync.CreateSemaphoreA`) |
+| `OpenSemaphoreA` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1333` (`kernel32_sync.OpenSemaphoreA`) |
+| `WaitForSingleObject` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:726` (`kernel32_sync.WaitForSingleObject`) |
+| `WaitForMultipleObjects` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1006` (`kernel32_sync.WaitForMultipleObjects`) |
+| `ReleaseSemaphore` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1351` (`kernel32_sync.ReleaseSemaphore`) |
+| `TlsAlloc` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1174` (`kernel32_sync.TlsAlloc`) |
+| `TlsGetValue` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1190` (`kernel32_sync.TlsGetValue`) |
+| `TlsSetValue` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1202` (`kernel32_sync.TlsSetValue`) |
+| `TlsFree` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1224` (`kernel32_sync.TlsFree`) |
 | `GetTickCount` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:153` (`kernel32_time.GetTickCount`) |
-| `GetTickCount64` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:166` (`kernel32_time.GetTickCount64`) |
-| `Sleep` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:174` (`kernel32_time.Sleep`) |
+| `GetTickCount64` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:168` (`kernel32_time.GetTickCount64`) |
+| `Sleep` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:176` (`kernel32_time.Sleep`) |
 | `QueryPerformanceCounter` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:28` (`kernel32_time.QueryPerformanceCounter`) |
 | `QueryPerformanceFrequency` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:40` (`kernel32_time.QueryPerformanceFrequency`) |
 | `GetLocalTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:79` (`kernel32_time.GetLocalTime`) |
-| `GetSystemTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:250` (`kernel32_time.GetSystemTime`) |
+| `GetSystemTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:252` (`kernel32_time.GetSystemTime`) |
 | `GetSystemTimeAsFileTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:135` (`kernel32_time.GetSystemTimeAsFileTime`) |
 | `GetSystemTimeAdjustment` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:145` (`kernel32_time.GetSystemTimeAdjustment`) |
 | `GetTimeZoneInformation` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:18` (`kernel32_time.GetTimeZoneInformation`) |
-| `SystemTimeToFileTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:259` (`kernel32_time.SystemTimeToFileTime`) |
-| `FileTimeToSystemTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:291` (`kernel32_time.FileTimeToSystemTime`) |
-| `FileTimeToLocalFileTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:367` (`kernel32_time.FileTimeToLocalFileTime`) |
-| `LocalFileTimeToFileTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:381` (`kernel32_time.LocalFileTimeToFileTime`) |
-| `SystemTimeToTzSpecificLocalTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:394` (`kernel32_time.SystemTimeToTzSpecificLocalTime`) |
-| `TzSpecificLocalTimeToSystemTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:411` (`kernel32_time.TzSpecificLocalTimeToSystemTime`) |
-| `GetVersion` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:189` (`kernel32_time.GetVersion`) |
+| `SystemTimeToFileTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:261` (`kernel32_time.SystemTimeToFileTime`) |
+| `FileTimeToSystemTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:293` (`kernel32_time.FileTimeToSystemTime`) |
+| `FileTimeToLocalFileTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:369` (`kernel32_time.FileTimeToLocalFileTime`) |
+| `LocalFileTimeToFileTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:383` (`kernel32_time.LocalFileTimeToFileTime`) |
+| `SystemTimeToTzSpecificLocalTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:396` (`kernel32_time.SystemTimeToTzSpecificLocalTime`) |
+| `TzSpecificLocalTimeToSystemTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:413` (`kernel32_time.TzSpecificLocalTimeToSystemTime`) |
+| `GetVersion` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:191` (`kernel32_time.GetVersion`) |
 | `GetVersionExA` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:50` (`kernel32_time.GetVersionExA`) |
 | `GetUserDefaultLangID` | stdcall | Partially implemented | `src/win32/kernel32/locale.zig:952` (`kernel32_locale.GetUserDefaultLangID`) |
 | `GetACP` | stdcall | Fully implemented | `src/win32/kernel32/locale.zig:61` (`kernel32_locale.GetACP`) |
@@ -282,7 +282,7 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `OpenFile` | stdcall | Stub | `src/win32/kernel32/file.zig:1703` (`kernel32_file.stub_OpenFile`) |
 | `DeviceIoControl` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:558` (`kernel32_file.DeviceIoControl`) |
 | `GetModuleHandleW` | stdcall | Partially implemented | `src/win32/kernel32/process.zig:442` (`kernel32_process.GetModuleHandleW`) |
-| `CreateEventW` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:631` (`kernel32_sync.CreateEventW`) |
+| `CreateEventW` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:636` (`kernel32_sync.CreateEventW`) |
 | `GetStartupInfoW` | stdcall | Partially implemented | `src/win32/kernel32/process.zig:431` (`kernel32_process.GetStartupInfoA`) |
 | `GlobalReAlloc` | stdcall | Partially implemented | `src/win32/kernel32/mem.zig:601` (`kernel32_mem.GlobalReAlloc`) |
 | `GetProfileIntW` | stdcall | Partially implemented | `src/win32/kernel32/profile.zig:741` (`kernel32_profile.GetProfileIntW`) |
@@ -315,8 +315,8 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `FillConsoleOutputCharacterW` | stdcall | Stub | `src/win32/shared.zig` (`stub_args5`) |
 | `SetConsoleCursorPosition` | stdcall | Stub | `src/win32/shared.zig` (`stub_args2`) |
 | `ReadConsoleW` | stdcall | Partially implemented | `src/win32/kernel32/console.zig:40` (`kernel32_console.ReadConsoleW`) |
-| `SetLocalTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:225` (`kernel32_time.SetLocalTime`) |
-| `SetSystemTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:239` (`kernel32_time.SetSystemTime`) |
+| `SetLocalTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:227` (`kernel32_time.SetLocalTime`) |
+| `SetSystemTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:241` (`kernel32_time.SetSystemTime`) |
 | `SetConsoleMode` | stdcall | No-op fallback | `src/win32/kernel32/console.zig:113` (`kernel32_console.stub_ret_true_2`) |
 | `GetVDMCurrentDirectories` | stdcall | Stub | `src/win32/shared.zig` (`stub_args2`) |
 | `GetBinaryTypeW` | stdcall | Stub | `src/win32/shared.zig` (`stub_args2`) |
@@ -334,7 +334,7 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `CopyFileW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1569` (`kernel32_file.CopyFileW`) |
 | `RemoveDirectoryW` | stdcall | Partially implemented | `src/win32/kernel32/path.zig:320` (`kernel32_path.RemoveDirectoryW`) |
 | `RemoveDirectoryA` | stdcall | Fully implemented | `src/win32/kernel32/path.zig:301` (`kernel32_path.RemoveDirectoryA`) |
-| `CompareFileTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:200` (`kernel32_time.CompareFileTime`) |
+| `CompareFileTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:202` (`kernel32_time.CompareFileTime`) |
 | `GetConsoleOutputCP` | stdcall | Fully implemented | `src/win32/kernel32/locale.zig:61` (`kernel32_locale.GetACP`) |
 | `SetThreadLocale` | stdcall | No-op fallback | `src/win32/kernel32/console.zig:107` (`kernel32_console.stub_ret_true_1`) |
 | `CmdBatNotification` | stdcall | Stub | `src/win32/shared.zig` (`stub_args1`) |
@@ -342,8 +342,8 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `GetDiskFreeSpaceExW` | stdcall | Stub | `src/win32/shared.zig` (`stub_args4`) |
 | `GetTempPathW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:798` (`kernel32_file.GetTempPathW`) |
 | `GetTempFileNameW` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:813` (`kernel32_file.GetTempFileNameW`) |
-| `CreateMutexW` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1247` (`kernel32_sync.CreateMutexW`) |
-| `OpenMutexW` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1267` (`kernel32_sync.OpenMutexW`) |
+| `CreateMutexW` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1252` (`kernel32_sync.CreateMutexW`) |
+| `OpenMutexW` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1272` (`kernel32_sync.OpenMutexW`) |
 | `SetProcessShutdownParameters` | stdcall | No-op fallback | `src/win32/kernel32/console.zig:113` (`kernel32_console.stub_ret_true_2`) |
 | `GetPriorityClass` | stdcall | Stub | `src/win32/kernel32/process.zig:2034` (`kernel32_process.stub_GetPriorityClass`) |
 | `SetProcessAffinityMask` | stdcall | No-op fallback | `src/win32/kernel32/console.zig:113` (`kernel32_console.stub_ret_true_2`) |
@@ -354,30 +354,30 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `GlobalGetAtomNameW` | stdcall | Stub | `src/win32/shared.zig` (`stub_args3`) |
 | `EnumDateFormatsW` | stdcall | Stub | `src/win32/shared.zig` (`stub_args3`) |
 | `EnumTimeFormatsW` | stdcall | Stub | `src/win32/shared.zig` (`stub_args3`) |
-| `InterlockedCompareExchange` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1413` (`kernel32_sync.InterlockedCompareExchange`) |
+| `InterlockedCompareExchange` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1428` (`kernel32_sync.InterlockedCompareExchange`) |
 | `FreeResource` | stdcall | Fully implemented | `src/win32/kernel32/resource.zig:123` (`kernel32_resource.FreeResource`) |
-| `FindFirstChangeNotificationW` | stdcall | No-op fallback | `src/win32/kernel32/sync.zig:1431` (`kernel32_sync.stub_FindFirstChangeNotificationW`) |
-| `FindNextChangeNotification` | stdcall | No-op fallback | `src/win32/kernel32/sync.zig:1441` (`kernel32_sync.stub_FindNextChangeNotification`) |
+| `FindFirstChangeNotificationW` | stdcall | No-op fallback | `src/win32/kernel32/sync.zig:1446` (`kernel32_sync.stub_FindFirstChangeNotificationW`) |
+| `FindNextChangeNotification` | stdcall | No-op fallback | `src/win32/kernel32/sync.zig:1456` (`kernel32_sync.stub_FindNextChangeNotification`) |
 | `FindCloseChangeNotification` | stdcall | Stub | `src/win32/shared.zig` (`stub_args1`) |
 | `GetLongPathNameW` | stdcall | Partially implemented | `src/win32/kernel32/path.zig:354` (`kernel32_path.GetLongPathNameW`) |
 | `GetPrivateProfileSectionW` | stdcall | Partially implemented | `src/win32/kernel32/profile.zig:302` (`kernel32_profile.GetPrivateProfileSectionW`) |
 | `WritePrivateProfileSectionW` | stdcall | Partially implemented | `src/win32/kernel32/profile.zig:560` (`kernel32_profile.stub_WritePrivateProfileSectionW`) |
 | `TerminateThread` | stdcall | Stub | `src/win32/shared.zig` (`stub_args2`) |
-| `FileTimeToDosDateTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:326` (`kernel32_time.FileTimeToDosDateTime`) |
+| `FileTimeToDosDateTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:328` (`kernel32_time.FileTimeToDosDateTime`) |
 | `LoadLibraryExW` | stdcall | Partially implemented | `src/win32/kernel32/process.zig:221` (`kernel32_process.LoadLibraryExW`) |
 | `GetModuleHandleExW` | stdcall | Partially implemented | `src/win32/kernel32/process.zig:449` (`kernel32_process.GetModuleHandleExW`) |
 | `IsDebuggerPresent` | stdcall | Partially implemented | `src/win32/kernel32/process.zig:2040` (`kernel32_process.IsDebuggerPresent`) |
 | `GetNativeSystemInfo` | stdcall | Partially implemented | `src/win32/kernel32/sysinfo.zig:30` (`kernel32_sysinfo.GetNativeSystemInfo`) |
-| `InitializeSListHead` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1449` (`kernel32_sync.InitializeSListHead`) |
-| `InterlockedFlushSList` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1457` (`kernel32_sync.InterlockedFlushSList`) |
-| `InitializeCriticalSectionEx` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1470` (`kernel32_sync.InitializeCriticalSectionEx`) |
-| `InitializeCriticalSectionAndSpinCount` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1477` (`kernel32_sync.InitializeCriticalSectionAndSpinCount`) |
-| `EncodePointer` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1486` (`kernel32_sync.EncodePointer`) |
-| `DecodePointer` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1491` (`kernel32_sync.DecodePointer`) |
-| `FlsAlloc` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1514` (`kernel32_sync.FlsAlloc`) |
-| `FlsGetValue` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1533` (`kernel32_sync.FlsGetValue`) |
-| `FlsSetValue` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1548` (`kernel32_sync.FlsSetValue`) |
-| `FlsFree` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1560` (`kernel32_sync.FlsFree`) |
+| `InitializeSListHead` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1464` (`kernel32_sync.InitializeSListHead`) |
+| `InterlockedFlushSList` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1472` (`kernel32_sync.InterlockedFlushSList`) |
+| `InitializeCriticalSectionEx` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1485` (`kernel32_sync.InitializeCriticalSectionEx`) |
+| `InitializeCriticalSectionAndSpinCount` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1492` (`kernel32_sync.InitializeCriticalSectionAndSpinCount`) |
+| `EncodePointer` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1501` (`kernel32_sync.EncodePointer`) |
+| `DecodePointer` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1506` (`kernel32_sync.DecodePointer`) |
+| `FlsAlloc` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1529` (`kernel32_sync.FlsAlloc`) |
+| `FlsGetValue` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1548` (`kernel32_sync.FlsGetValue`) |
+| `FlsSetValue` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1563` (`kernel32_sync.FlsSetValue`) |
+| `FlsFree` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1575` (`kernel32_sync.FlsFree`) |
 | `GetFileSizeEx` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:1438` (`kernel32_file.GetFileSizeEx`) |
 | `SetFilePointerEx` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1449` (`kernel32_file.SetFilePointerEx`) |
 | `FindFirstFileExW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1458` (`kernel32_file.FindFirstFileExW`) |
@@ -394,12 +394,12 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `K32GetModuleFileNameExW` | stdcall | Stub | `src/win32/shared.zig` (`stub_args4`) |
 | `RtlCaptureContext` | stdcall | Stub | `src/win32/shared.zig` (`stub_args1`) |
 | `RtlCaptureStackBackTrace` | stdcall | Stub | `src/win32/shared.zig` (`stub_args4`) |
-| `OpenEventW` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:710` (`kernel32_sync.OpenEventW`) |
+| `OpenEventW` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:715` (`kernel32_sync.OpenEventW`) |
 | `OpenFileMappingW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1401` (`kernel32_file.OpenFileMappingW`) |
 | `GetDiskFreeSpaceW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1427` (`kernel32_file.GetDiskFreeSpaceA`) |
 | `GetLogicalDriveStringsW` | stdcall | Stub | `src/win32/shared.zig` (`stub_args2`) |
-| `CreateSemaphoreW` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1302` (`kernel32_sync.CreateSemaphoreW`) |
-| `OpenSemaphoreW` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1327` (`kernel32_sync.OpenSemaphoreW`) |
-| `LocalFileTimeToFileTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:381` (`kernel32_time.LocalFileTimeToFileTime`) |
-| `DosDateTimeToFileTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:353` (`kernel32_time.DosDateTimeToFileTime`) |
-| `PulseEvent` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:676` (`kernel32_sync.PulseEvent`) |
+| `CreateSemaphoreW` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1317` (`kernel32_sync.CreateSemaphoreW`) |
+| `OpenSemaphoreW` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1342` (`kernel32_sync.OpenSemaphoreW`) |
+| `LocalFileTimeToFileTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:383` (`kernel32_time.LocalFileTimeToFileTime`) |
+| `DosDateTimeToFileTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:355` (`kernel32_time.DosDateTimeToFileTime`) |
+| `PulseEvent` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:681` (`kernel32_sync.PulseEvent`) |

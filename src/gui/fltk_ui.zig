@@ -532,6 +532,16 @@ fn editTextCallback(text: [*c]const u8) callconv(.c) void {
     renderer.setEditTextFromUi(std.mem.span(text));
 }
 
+/// The user changed an edit control of a dialog. The guest reads line ends as CR LF.
+fn controlTextCallback(id: c_int, text: [*c]const u8) callconv(.c) void {
+    var buf: [1024]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buf);
+    for (std.mem.span(text)) |char| {
+        out.writeAll(if (char == '\n') "\r\n" else &.{char}) catch break;
+    }
+    if (renderer.on_control_text) |cb| cb(@bitCast(id), out.buffered());
+}
+
 fn fltkEventLoop() void {
     if (!build_options.use_fltk) return;
 
@@ -583,6 +593,7 @@ pub fn init(allocator: std.mem.Allocator) !void {
         .find = &findCallback,
         .page_setup = &pageSetupCallback,
         .edit_text = &editTextCallback,
+        .control_text = &controlTextCallback,
     });
     c.fltk_show_window();
 

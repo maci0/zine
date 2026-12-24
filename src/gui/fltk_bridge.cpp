@@ -613,6 +613,11 @@ static void ctrl_cb(Fl_Widget* w, void*) {
     emit(FLTK_EVT_MENU_CMD, ctrl_id_of(w), 0);
 }
 
+/* Reports the text on each change by the user; value() from the guest calls nothing. */
+static void edit_ctrl_cb(Fl_Widget* w, void*) {
+    g_cb.control_text(ctrl_id_of(w), ((Fl_Input*)w)->value());
+}
+
 /* Only the captions of buttons and statics have mnemonics: there '&' marks the
    next letter. Everywhere else it is part of the text. FLTK itself reads the
    marker in a button's label (`is_button`), as Win32 does, but not in a box's. */
@@ -691,6 +696,10 @@ static Fl_Widget* make_control(Fl_Group* parent, const char* cls, int id, int x,
         if (style & 0x20) in->type(FL_SECRET_INPUT); /* ES_PASSWORD */
         era_well(in);
         in->value(label);
+        in->maximum_size(512); /* what the guest's edit control holds */
+        in->readonly((style & 0x800) != 0); /* ES_READONLY */
+        in->callback(edit_ctrl_cb);
+        in->when(FL_WHEN_CHANGED);
         in->tooltip(caption ? caption : "Text input");
         wid = in;
     } else if (strstr(cls, "ListBox") || strstr(cls, "SysListView32") || strstr(cls, "SysTreeView32")) {

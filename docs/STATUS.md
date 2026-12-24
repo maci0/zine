@@ -118,7 +118,8 @@ each Win32 message/control op is implemented once and rendered by both.
   pump and WM_TIMER is still delivered there.
 - **Edit controls** — WM_CHAR insertion into the control buffer, WM_GETTEXT /
   GetWindowText read-back (edit + main-window title), EM_SETSEL/EM_GETSEL/
-  EM_REPLACESEL/EM_LIMITTEXT/EM_SETREADONLY + WM_COPY.
+  EM_REPLACESEL/EM_LIMITTEXT/EM_SETREADONLY + WM_COPY. Text typed in a dialog
+  reaches its edit control with `EN_CHANGE`; one holds 512 bytes at most.
 - **RichEdit** — `RichEdit20A`/`RICHEDIT`/`RichEdit` class detection (shares
   the EDIT text machinery, as real RichEdit is an EDIT superset) plus the
   RichEdit 2.0 EM_* messages: EM_EXGETSEL/EM_EXSETSEL (CHARRANGE),
@@ -277,8 +278,8 @@ These are the open items; see [`TODO.md`](TODO.md) for the prioritized list.
   although its draw calls succeed. The interfaces `IDirect3D`, `IDirect3D2` and
   `IDirect3DTexture` fail with `E_NOINTERFACE`. GDI keeps no clip region, mapping mode or
   palette, and `GetDeviceCaps` reports 1024x768 whatever the mode.
-- **Audio and input** — unsupported: `waveOut` callbacks and its mixing with DirectSound,
-  `PlaySound` and MIDI (both succeed silently), 3D and ADPCM sound buffers, Miles
+- **Audio and input** — unsupported: the system sounds of `PlaySound`, MIDI (succeeds
+  silently), 3D and ADPCM sound buffers, Miles
   digital output, mixer, aux, wave-in, MCI and joystick devices (all fail as absent).
 - **zine-host CLI toolchain** — CL.EXE reaches the C1.DLL spawn under
   zine-host but the child spawn fails (pre-existing zine-host spawn/file gap,

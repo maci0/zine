@@ -200,6 +200,7 @@ pub const CallbackThread = struct {
     }
 
     pub fn end(self: *const CallbackThread) void {
+        if (comptime builtin.target.os.tag == .windows) return;
         const mem = self.teb_mem orelse return;
         platform.releaseFs();
         platform.munmap(mem);
@@ -898,8 +899,10 @@ fn loadSound(comptime Char: type, name: usize, module: usize, flags: u32) ?dsoun
     return made;
 }
 
-/// A file of the guest in memory for `shared.raw_free`.
+/// A file of the guest in memory for `shared.raw_free`. A stub DLL on Windows has no
+/// files of its own to read.
 fn readFile(comptime Char: type, name: usize) ?[]u8 {
+    if (comptime builtin.target.os.tag == .windows) return null;
     const file = @import("../kernel32/file.zig");
     const create = if (Char == u8) file.CreateFileA else file.CreateFileW;
     const handle = create(name, 0x80000000, 1, 0, w32.OPEN_EXISTING, 0, 0); // GENERIC_READ, FILE_SHARE_READ

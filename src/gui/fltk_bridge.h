@@ -14,6 +14,7 @@ typedef struct {
     void (*find)(const char* action, const char* find_text, const char* replace_text, int match_case, int search_down);
     void (*page_setup)(int left, int top, int right, int bottom, int paper_w, int paper_h, int orientation);
     void (*edit_text)(const char* text);
+    void (*control_text)(int id, const char* text);  /* the user changed an edit control of a dialog */
 } fltk_callbacks;
 
 /* Initialization */

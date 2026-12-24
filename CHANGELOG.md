@@ -25,6 +25,11 @@ compatibility promise, so breaking changes take the next minor version.
   reporting success, among them mixer, aux, wave-in, MCI and joystick calls,
   unsupported display depths and `QueryInterface` for interfaces zine does not
   have. A program that stops there needs a fallback for the missing device.
+- Inserting at a taken index moves the items there down, as on Windows, instead
+  of replacing one: list and combo boxes, list views and their columns, tabs,
+  headers and menus. `AppendMenu` always adds an item, and `InsertMenu` without
+  `MF_BYPOSITION` reads its position as a command id. A program that ran its setup
+  twice has to clear the control first, or use the message that sets an item.
 
 #### Security fixes
 
@@ -49,9 +54,17 @@ compatibility promise, so breaking changes take the next minor version.
 - DirectX: 256-color modes, surfaces and palettes; surface rectangles, color
   keys, scaling, mirroring and `GetDC`; Direct3D 3 and 7 vertex buffers.
   DirectSound mixes, loops and duplicates buffers.
+- WINMM: `waveOut` plays at its own speed and tells the program when a block ends,
+  by callback, event, window or thread message; `waveOutPause`, `waveOutRestart`,
+  `waveOutBreakLoop`, `waveOutGetPosition`; `PlaySound` and `sndPlaySound` play
+  WAV files, resources and images; multimedia timers fire under WASI.
 
 #### Fixed
 
+- Text typed in a dialog reaches the program, with `EN_CHANGE`.
+- `_spawnvp` looks for its program beside the running one and in `PATH`, sets
+  `errno`, and returns at once in the modes that do not wait.
+- `PageSetupDlg` starts with the margins the program gives.
 - Threads: programs with several threads no longer crash at random on x86_64,
   with `--fltk` included; threads get a TEB of their own; an abandoned mutex is
   reported; `Sleep` lasts the full interval under WASI.

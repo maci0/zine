@@ -34,19 +34,19 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `?_C@?1??_Nullstr@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@CAPBDXZ@4DB` | cdecl | Partially implemented | `src/win32/msvcp60.zig:73` (`@intFromPtr(&nullstr)`) |
 | `??0_Lockit@std@@QAE@XZ` | cdecl | No-op fallback | `src/win32/msvcp60.zig:106` (`stub_noop_thiscall`) |
 | `??1_Lockit@std@@QAE@XZ` | cdecl | No-op fallback | `src/win32/msvcp60.zig:106` (`stub_noop_thiscall`) |
-| `??0ostrstream@std@@QAE@PADHH@Z` | thiscall | Partially implemented | `src/win32/msvcp60/strstream.zig:207` (`ss.construct`) |
-| `??1ostrstream@std@@UAE@XZ` | thiscall | No-op fallback | `src/win32/msvcp60/strstream.zig:254` (`ss.destroy`) |
-| `??1?$basic_ios@DU?$char_traits@D@std@@@std@@UAE@XZ` | thiscall | No-op fallback | `src/win32/msvcp60/strstream.zig:254` (`ss.destroy`) |
-| `??1ios_base@std@@UAE@XZ` | thiscall | No-op fallback | `src/win32/msvcp60/strstream.zig:254` (`ss.destroy`) |
-| `??6" ++ os ++ "QAEAAV01@K@Z` | thiscall | Partially implemented | `src/win32/msvcp60/strstream.zig:258` (`ss.putUnsignedLong`) |
-| `??6" ++ os ++ "QAEAAV01@I@Z` | thiscall | Partially implemented | `src/win32/msvcp60/strstream.zig:262` (`ss.putUnsignedInt`) |
-| `??6" ++ os ++ "QAEAAV01@H@Z` | thiscall | Partially implemented | `src/win32/msvcp60/strstream.zig:266` (`ss.putInt`) |
-| `??6" ++ os ++ "QAEAAV01@G@Z` | thiscall | Partially implemented | `src/win32/msvcp60/strstream.zig:270` (`ss.putUnsignedShort`) |
-| `??6" ++ os ++ "QAEAAV01@F@Z` | thiscall | Partially implemented | `src/win32/msvcp60/strstream.zig:275` (`ss.putShort`) |
-| `??6std@@YAAAV?$basic_ostream@DU?$char_traits@D@std@@@0@AAV10@D@Z` | cdecl | Partially implemented | `src/win32/msvcp60/strstream.zig:283` (`ss.putChar`) |
-| `??6std@@YAAAV?$basic_ostream@DU?$char_traits@D@std@@@0@AAV10@PBD@Z` | cdecl | Partially implemented | `src/win32/msvcp60/strstream.zig:289` (`ss.putString`) |
-| `?ends@std@@YAAAV?$basic_ostream@DU?$char_traits@D@std@@@1@AAV21@@Z` | cdecl | Partially implemented | `src/win32/msvcp60/strstream.zig:296` (`ss.ends`) |
-| `?setw@std@@YA?AU?$_Smanip@H@1@H@Z` | cdecl | Partially implemented | `src/win32/msvcp60/strstream.zig:314` (`ss.setw`) |
-| `ss.setw_fn_name` | cdecl | Partially implemented | `src/win32/msvcp60/strstream.zig:303` (`ss.setWidth`) |
+| `??0ostrstream@std@@QAE@PADHH@Z` | thiscall | Partially implemented | `src/win32/msvcp60/strstream.zig:204` (`ss.construct`) |
+| `??1ostrstream@std@@UAE@XZ` | thiscall | No-op fallback | `src/win32/msvcp60/strstream.zig:244` (`ss.destroy`) |
+| `??1?$basic_ios@DU?$char_traits@D@std@@@std@@UAE@XZ` | thiscall | No-op fallback | `src/win32/msvcp60/strstream.zig:244` (`ss.destroy`) |
+| `??1ios_base@std@@UAE@XZ` | thiscall | No-op fallback | `src/win32/msvcp60/strstream.zig:244` (`ss.destroy`) |
+| `??6" ++ os ++ "QAEAAV01@K@Z` | thiscall | Partially implemented | `src/win32/msvcp60/strstream.zig:248` (`ss.putUnsignedLong`) |
+| `??6" ++ os ++ "QAEAAV01@I@Z` | thiscall | Partially implemented | `src/win32/msvcp60/strstream.zig:252` (`ss.putUnsignedInt`) |
+| `??6" ++ os ++ "QAEAAV01@H@Z` | thiscall | Partially implemented | `src/win32/msvcp60/strstream.zig:256` (`ss.putInt`) |
+| `??6" ++ os ++ "QAEAAV01@G@Z` | thiscall | Partially implemented | `src/win32/msvcp60/strstream.zig:260` (`ss.putUnsignedShort`) |
+| `??6" ++ os ++ "QAEAAV01@F@Z` | thiscall | Partially implemented | `src/win32/msvcp60/strstream.zig:265` (`ss.putShort`) |
+| `??6std@@YAAAV?$basic_ostream@DU?$char_traits@D@std@@@0@AAV10@D@Z` | cdecl | Partially implemented | `src/win32/msvcp60/strstream.zig:273` (`ss.putChar`) |
+| `??6std@@YAAAV?$basic_ostream@DU?$char_traits@D@std@@@0@AAV10@PBD@Z` | cdecl | Partially implemented | `src/win32/msvcp60/strstream.zig:279` (`ss.putString`) |
+| `?ends@std@@YAAAV?$basic_ostream@DU?$char_traits@D@std@@@1@AAV21@@Z` | cdecl | Partially implemented | `src/win32/msvcp60/strstream.zig:284` (`ss.ends`) |
+| `?setw@std@@YA?AU?$_Smanip@H@1@H@Z` | cdecl | Partially implemented | `src/win32/msvcp60/strstream.zig:302` (`ss.setw`) |
+| `ss.setw_fn_name` | cdecl | Partially implemented | `src/win32/msvcp60/strstream.zig:291` (`ss.setWidth`) |
 | `??_7?$basic_ios@DU?$char_traits@D@std@@@std@@6B@` | data | Data export | `src/win32/msvcp60.zig:96` (`ss.vftableAddr()`) |
 | `?_Fpz@std@@3_JB` | data | Data export | `src/win32/msvcp60.zig:97` (`@intFromPtr(&ss.fpz)`) |

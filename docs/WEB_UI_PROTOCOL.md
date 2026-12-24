@@ -119,7 +119,7 @@ any time.
 | `show_color_dialog` | `initial` (0xRRGGBB) |
 | `show_context_menu` | `x`, `y`, `items` |
 | `message_box` | `title`, `text`; typed boxes add `buttons` (array of `id`, `label`), `default`, `cancel` |
-| `show_controls`, `add_control`, `set_control_checked`, `set_control_color`, `set_listbox_items`, `update_control_range`, `update_control_text`, `update_control_value` | guest control state |
+| `show_controls`, `add_control`, `set_control_checked`, `set_control_color`, `set_control_limit` (`limit` in characters), `set_control_selection` (`index`, -1 for none), `set_listbox_items`, `update_control_range`, `update_control_text`, `update_control_value` | guest control state |
 | `show_edit_control`, `set_edit_text`, `resize_edit_control`, `edit_setsel` (`start`, `end` in UTF-16 units), `edit_replacesel` | guest edit control state |
 | `custom_dialog`, `close_dialog`, `close_find_dialog` | dialog lifecycle (`custom_dialog` carries the parsed dialog object: `title`, `cx`, `cy`, `items`; `close_find_dialog` closes only the find/replace dialog) |
 | `error` | `message`: see below |
@@ -173,6 +173,7 @@ be resynchronized behind it.
 | `color_selected` | `color` (integer, required; `0x000000` to `0xFFFFFF`, a negative value means cancel) |
 | `message_box_select` | `id` (integer, required, i32 range) |
 | `listbox_select` | `id` (integer, required, u32 range), `index` (integer, required, i32 range; a value outside either range is refused with an `error` frame) |
+| `control_text` | `id` (integer, required, u32 range), `text` (string, required, at most 65536 bytes, of which an edit control keeps 512); the whole text of a dialog's edit control after each change by the user |
 | `context_menu_select` | `id` (integer, required, u32 range; 0 dismisses the menu) |
 | `cancel_dialog` | none |
 | `text_sync` | `text` (string, required, at most 65536 bytes); the guest reads each line end as CR LF |

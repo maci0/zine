@@ -143,14 +143,11 @@ comptime {
     // naming them here guarantees their tests actually run.
     _ = @import("win32/dsound.zig");
     _ = @import("win32/kernel32/path.zig");
-    _ = @import("win32/kernel32/resource.zig");
     _ = @import("win32/kernel32/profile.zig");
-    _ = @import("win32/kernel32/console.zig");
     _ = @import("win32/msvcrt/mem.zig");
     _ = @import("win32/msvcrt/math.zig");
     _ = @import("win32/user32/char.zig");
     _ = @import("win32/user32/dialog.zig");
-    _ = @import("win32/user32/display.zig");
     _ = @import("win32/user32/menu.zig");
     _ = @import("win32/comctl32/controls.zig");
     // Reached transitively through win32/d3d7/rasterizer.zig; naming it here

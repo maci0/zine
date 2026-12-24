@@ -614,7 +614,7 @@ fn setEnvironmentVariable(name: []const u8, new_value: ?[]const u8) i32 {
 /// every caller frees unconditionally and no live table slice escapes its
 /// lock. A tombstone means the guest deleted the name: it must not fall
 /// through to the inherited value. Null when absent (or allocation fails).
-fn getEnvValue(name: []const u8) ?[]const u8 {
+pub fn getEnvValue(name: []const u8) ?[]const u8 {
     // First check overridden vars under the lock and dupe the value out: a
     // concurrent putenv frees the old value in place, so the live slice
     // cannot escape the lock.

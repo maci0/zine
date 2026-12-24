@@ -1,6 +1,6 @@
 # Win32 DLL API Coverage
 
-> **Interactive Explorer:** Search, filter, and inspect all 37 DLLs and 2,076 exported Win32 symbols in the Windows 2000-themed web explorer at [maci0.github.io/zine](https://maci0.github.io/zine/) ([`docs/index.html`](index.html)).
+> **Interactive Explorer:** Search, filter, and inspect all 37 DLLs and 2,082 exported Win32 symbols in the Windows 2000-themed web explorer at [maci0.github.io/zine](https://maci0.github.io/zine/) ([`docs/index.html`](index.html)).
 
 This document indexes the 37 embedded Win32 stub modules under `src/win32/` and their standalone x86-windows DLL counterparts under `src/dll/`. Each DLL row links to its per-DLL reference under `docs/dlls/`, listing every exported function and its implementation status.
 
@@ -15,7 +15,7 @@ Counts below are measured directly from `addBuiltinExport*` / `addBuiltinDataExp
 
 - **Embedded DLL modules:** 37 (36 on native Linux & macOS, 37 on WASM)
 - **Standalone DLL builds (`-Ddll=all`):** 36 (all except `mpr`)
-- **Total exported symbols:** 2076 (Full: 200, Partial: 1031, Stub / No-op: 830, Data: 15; includes 12 variadic `VA` and 9 `__thiscall` exports)
+- **Total exported symbols:** 2082 (Full: 214, Partial: 1029, Stub / No-op: 824, Data: 15; includes 12 variadic `VA` and 9 `__thiscall` exports)
 
 ## Per-DLL Coverage
 
@@ -27,10 +27,10 @@ Counts below are measured directly from `addBuiltinExport*` / `addBuiltinDataExp
 | [`gdi32.dll`](dlls/gdi32.md) | Graphics | 151 | 0 | 0 | 0 | 18 | 64 | 69 | Yes | DCs, bitmaps, pens, brushes, fonts, text metrics, Blt, palettes |
 | [`advapi32.dll`](dlls/advapi32.md) | Security / Reg | 83 | 0 | 0 | 0 | 1 | 42 | 40 | Yes | Registry (`Reg*`, TOML-backed config), Crypto/RNG, security descriptors |
 | [`ws2_32.dll`](dlls/ws2_32.md) | Networking | 76 | 0 | 0 | 0 | 8 | 54 | 14 | Yes | Winsock 2 (raw Linux sockets on Linux; stubbed on WASM/macOS) |
-| [`winmm.dll`](dlls/winmm.md) | Multimedia | 60 | 0 | 0 | 0 | 0 | 10 | 50 | Yes | `timeGetTime`, waveOut, MIDI, joystick, mmio |
+| [`winmm.dll`](dlls/winmm.md) | Multimedia | 66 | 0 | 0 | 0 | 11 | 12 | 43 | Yes | `timeGetTime`, waveOut, MIDI, joystick, mmio |
 | [`wsock32.dll`](dlls/wsock32.md) | Networking | 62 | 0 | 0 | 0 | 8 | 54 | 0 | Yes | Winsock 1.1 forwarding to `ws2_32` |
-| [`mss32.dll`](dlls/mss32.md) | Audio | 51 | 0 | 0 | 0 | 0 | 1 | 50 | Yes | Miles Sound System (AIL) |
-| [`shlwapi.dll`](dlls/shlwapi.md) | Shell Utils | 50 | 0 | 0 | 0 | 17 | 15 | 18 | Yes | Path and string helpers |
+| [`mss32.dll`](dlls/mss32.md) | Audio | 51 | 0 | 0 | 0 | 0 | 0 | 51 | Yes | Miles Sound System (AIL) |
+| [`shlwapi.dll`](dlls/shlwapi.md) | Shell Utils | 50 | 0 | 0 | 0 | 20 | 12 | 18 | Yes | Path and string helpers |
 | [`mfc42.dll`](dlls/mfc42.md) | MFC 4.2 | 41 | 0 | 0 | 0 | 0 | 0 | 41 | Yes | 41 ordinal stubs registered dynamically |
 | [`msvcp60.dll`](dlls/msvcp60.md) | C++6 CRT | 39 | 2 | 0 | 9 | 0 | 15 | 22 | Yes | `ostrstream` inserters (thiscall members + cdecl free inserters) |
 | [`comctl32.dll`](dlls/comctl32.md) | UI Controls | 39 | 0 | 0 | 0 | 0 | 11 | 28 | Yes | ListView, TreeView, Tab, Header, Toolbar, ImageList |
