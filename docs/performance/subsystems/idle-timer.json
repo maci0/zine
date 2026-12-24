@@ -1,0 +1,88 @@
+{
+ "baseline": "baseline/zine.x86_64",
+ "candidate": "result/zine.x86_64",
+ "args": [
+  "--no-gui",
+  "./idle.exe",
+  "timer",
+  "4000"
+ ],
+ "rounds": 2,
+ "summary": {
+  "wallMs": {
+   "baseline": 4009.2648870000003,
+   "candidate": 4005.506356,
+   "ratioQuartiles": [
+    0.9989721839956085,
+    0.999062565718543,
+    0.9991529474414775
+   ]
+  },
+  "cpuMs": {
+   "baseline": 99.72149999999999,
+   "candidate": 21.2705,
+   "ratioQuartiles": [
+    0.21019548862304324,
+    0.21320497029845853,
+    0.21621445197387382
+   ]
+  },
+  "voluntary": {
+   "baseline": 3974.5,
+   "candidate": 323,
+   "ratioQuartiles": [
+    0.08120854173250358,
+    0.08126788991662007,
+    0.08132723810073657
+   ]
+  },
+  "involuntary": {
+   "baseline": 0,
+   "candidate": 0,
+   "ratioQuartiles": null
+  },
+  "rssKiB": {
+   "baseline": 16144,
+   "candidate": 16144,
+   "ratioQuartiles": [
+    1,
+    1,
+    1
+   ]
+  }
+ },
+ "samples": [
+  [
+   {
+    "wallMs": 4009.865957,
+    "cpuMs": 101.28,
+    "voluntary": 3968,
+    "involuntary": 0,
+    "rssKiB": 16144
+   },
+   {
+    "wallMs": 4008.663817,
+    "cpuMs": 98.163,
+    "voluntary": 3981,
+    "involuntary": 0,
+    "rssKiB": 16144
+   }
+  ],
+  [
+   {
+    "wallMs": 4005.382134,
+    "cpuMs": 22.203,
+    "voluntary": 322,
+    "involuntary": 0,
+    "rssKiB": 16144
+   },
+   {
+    "wallMs": 4005.630578,
+    "cpuMs": 20.338,
+    "voluntary": 324,
+    "involuntary": 0,
+    "rssKiB": 16144
+   }
+  ]
+ ]
+}

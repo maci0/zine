@@ -1,0 +1,32 @@
+{
+  "before": {
+    "build script": 1253,
+    "docs site": 2765,
+    "core, platform, CLI": 8629,
+    "web UI": 4720,
+    "native GUI and web server": 5681,
+    "JIT and WASM host": 3480,
+    "loader": 2674,
+    "other Win32 DLLs": 8627,
+    "graphics, audio, input": 8088,
+    "kernel32": 8637,
+    "C runtime": 5936,
+    "user32": 6908,
+    "x86 interpreter and thunks": 6166
+  },
+  "after": {
+    "build script": 1048,
+    "docs site": 2590,
+    "core, platform, CLI": 6437,
+    "web UI": 4046,
+    "native GUI and web server": 3829,
+    "JIT and WASM host": 2510,
+    "loader": 2060,
+    "other Win32 DLLs": 6671,
+    "graphics, audio, input": 7333,
+    "kernel32": 7012,
+    "C runtime": 4972,
+    "user32": 6673,
+    "x86 interpreter and thunks": 4368
+  }
+}
