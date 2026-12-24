@@ -17,6 +17,8 @@ compatibility promise, so breaking changes take the next minor version.
 
 ### Unreleased
 
+### 0.20.0 (2026-12-24)
+
 #### Breaking changes
 
 - `zine update` and `zine upgrade` are commands now. A program with such a name

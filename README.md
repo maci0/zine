@@ -29,18 +29,18 @@ All archives run 32-bit Windows programs and include the web UI and embedded
 Win32 stubs. The optional FLTK backend (Linux x86/x86_64 and macOS) requires a source build.
 
 Download the archive and `SHA256SUMS` into the same directory. For example,
-to verify and run the 64-bit Linux or Apple Silicon macOS build of 0.19.0:
+to verify and run the 64-bit Linux or Apple Silicon macOS build of 0.20.0:
 
 ```sh
 # Linux (x86_64)
 sha256sum --check --ignore-missing SHA256SUMS &&
-  tar -xzf zine-0.19.0-linux-x86_64-static.tar.gz &&
-  ./zine-0.19.0-linux-x86_64-static/bin/zine --version
+  tar -xzf zine-0.20.0-linux-x86_64-static.tar.gz &&
+  ./zine-0.20.0-linux-x86_64-static/bin/zine --version
 
 # macOS (Apple Silicon)
 shasum -a 256 --check --ignore-missing SHA256SUMS &&
-  tar -xzf zine-0.19.0-macos-aarch64-static.tar.gz &&
-  ./zine-0.19.0-macos-aarch64-static/bin/zine --version
+  tar -xzf zine-0.20.0-macos-aarch64-static.tar.gz &&
+  ./zine-0.20.0-macos-aarch64-static/bin/zine --version
 ```
 
 `zine update` (or `zine upgrade`) installs the latest release over a downloaded
