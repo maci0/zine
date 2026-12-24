@@ -1093,7 +1093,7 @@ fn guestEnvironment(arena: std.mem.Allocator) error{OutOfMemory}![]GuestVariable
 
 /// Gives a child emulator the environment a NULL lpEnvironment stands for: the
 /// guest's, minus every `ZINE_*` and loader variable.
-fn inheritEnvironment(arena: std.mem.Allocator, child_env: *std.process.Environ.Map) error{OutOfMemory}!void {
+pub fn inheritEnvironment(arena: std.mem.Allocator, child_env: *std.process.Environ.Map) error{OutOfMemory}!void {
     for (try guestEnvironment(arena)) |v| {
         if (std.ascii.startsWithIgnoreCase(v.name, "ZINE_") or @import("../shared.zig").isHostLoaderVar(v.name)) continue;
         try child_env.put(v.name, v.value);
@@ -1101,7 +1101,7 @@ fn inheritEnvironment(arena: std.mem.Allocator, child_env: *std.process.Environ.
 }
 
 /// Adds the parent's own effective settings to a child emulator's environment.
-fn putChildSettings(child_env: *std.process.Environ.Map) void {
+pub fn putChildSettings(child_env: *std.process.Environ.Map) void {
     putChildSetting(child_env, "ZINE_LOG_LEVEL", @tagName(log.getMinLevel()));
     // The parent's remaining effective settings propagate the same way
     // (see the MSVCRT spawner): live globals, never inherited strings a
