@@ -429,6 +429,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (profiler.enabled.load(.acquire)) profiler.start();
 
+    try kernel32_process.attachStaticImports(&environment.registry, main_module);
     if (use_jit) {
         if (comptime build_options.enable_jit_host) {
             log.info("JIT mode: compiling and executing x86 blocks via host runtime", .{});
@@ -571,6 +572,7 @@ fn spawnChild(allocator: std.mem.Allocator, cmdname: []const u8, argv_ptr: usize
     var exit_code: i32 = 0;
     stub_common.child_exit_code = &exit_code;
     stub_common.child_cpu = &cpu;
+    try kernel32_process.attachStaticImports(&child_env.registry, child_module);
     x86_execute.run(&cpu);
 
     log.info("wasm: child PE '{s}' exited with code {d}", .{ exe_name, exit_code });

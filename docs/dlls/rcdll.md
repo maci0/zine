@@ -11,5 +11,5 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|
-| `RC` | stdcall | Partially implemented | `src/win32/rcdll.zig:159` (`rc_main`) |
-| `Handler` | stdcall | No-op fallback | `src/win32/rcdll.zig:1521` (`rc_handler`) |
+| `RC` | stdcall | Partially implemented | `src/win32/rcdll.zig:175` (`rc_main`) |
+| `Handler` | stdcall | No-op fallback | `src/win32/rcdll.zig:983` (`rc_handler`) |

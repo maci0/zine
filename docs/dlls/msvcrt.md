@@ -3,7 +3,7 @@
 - **Registration module:** `src/win32/msvcrt.zig`
 - **Standalone DLL (`-Ddll=all`):** `src/dll/msvcrt_dll.zig`
 - **Target availability:** Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
-- **Total exports:** 358 (Full: 71, Partial: 230, Stub / No-op: 44, Data: 13)
+- **Total exports:** 360 (Full: 71, Partial: 232, Stub / No-op: 44, Data: 13)
 
 Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
@@ -157,28 +157,29 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `_searchenv` | cdecl | Partially implemented | `src/win32/msvcrt/path.zig:225` (`path.searchenv`) |
 | `_setmode` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:250` (`io.setmode`) |
 | `fopen` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:300` (`io.fopen`) |
-| `fclose` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:377` (`io.fclose`) |
-| `fread` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:512` (`io.fread`) |
-| `fwrite` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:557` (`io.fwrite`) |
-| `fseek` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:594` (`io.fseek`) |
-| `ftell` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:642` (`io.ftell`) |
-| `fgetc` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:691` (`io.fgetc`) |
-| `getc` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:691` (`io.fgetc`) |
-| `getchar` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:701` (`io.getchar`) |
-| `putchar` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:726` (`io.putchar`) |
-| `fputc` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:707` (`io.fputc`) |
-| `putc` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:707` (`io.fputc`) |
+| `_fdopen` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:312` (`io.fdopen`) |
+| `fclose` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:386` (`io.fclose`) |
+| `fread` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:521` (`io.fread`) |
+| `fwrite` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:566` (`io.fwrite`) |
+| `fseek` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:603` (`io.fseek`) |
+| `ftell` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:651` (`io.ftell`) |
+| `fgetc` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:700` (`io.fgetc`) |
+| `getc` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:700` (`io.fgetc`) |
+| `getchar` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:710` (`io.getchar`) |
+| `putchar` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:735` (`io.putchar`) |
+| `fputc` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:716` (`io.fputc`) |
+| `putc` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:716` (`io.fputc`) |
 | `puts` | cdecl | Fully implemented | `src/win32/msvcrt/fmt.zig:756` (`fmt.puts`) |
 | `fputs` | cdecl | Partially implemented | `src/win32/msvcrt/fmt.zig:761` (`fmt.fputs`) |
 | `ungetc` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:166` (`io.ungetc`) |
-| `fflush` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:397` (`io.fflush`) |
+| `fflush` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:406` (`io.fflush`) |
 | `_flushall` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:668` (`io._flushall`) |
-| `setvbuf` | cdecl | Stub | `src/win32/msvcrt/io.zig:456` (`io.setvbuf`) |
-| `rewind` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:617` (`io.rewind`) |
-| `ferror` | cdecl | Fully implemented | `src/win32/msvcrt/io.zig:629` (`io.ferror`) |
-| `feof` | cdecl | Fully implemented | `src/win32/msvcrt/io.zig:636` (`io.feof`) |
-| `freopen` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:486` (`io.freopen`) |
-| `fgets` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:662` (`io.fgets`) |
+| `setvbuf` | cdecl | Stub | `src/win32/msvcrt/io.zig:465` (`io.setvbuf`) |
+| `rewind` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:626` (`io.rewind`) |
+| `ferror` | cdecl | Fully implemented | `src/win32/msvcrt/io.zig:638` (`io.ferror`) |
+| `feof` | cdecl | Fully implemented | `src/win32/msvcrt/io.zig:645` (`io.feof`) |
+| `freopen` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:495` (`io.freopen`) |
+| `fgets` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:671` (`io.fgets`) |
 | `_fsopen` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:293` (`io.fsopen`) |
 | `_fcloseall` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:691` (`io._fcloseall`) |
 | `__p__iob` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:367` (`io.p_iob`) |
@@ -245,6 +246,7 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `_mbslwr` | cdecl | Partially implemented | `src/win32/msvcrt/string.zig:846` (`string.strlwr`) |
 | `_mbsupr` | cdecl | Partially implemented | `src/win32/msvcrt/string.zig:853` (`string.strupr`) |
 | `_strupr` | cdecl | Partially implemented | `src/win32/msvcrt/string.zig:853` (`string.strupr`) |
+| `_strlwr` | cdecl | Partially implemented | `src/win32/msvcrt/string.zig:846` (`string.strlwr`) |
 | `_setmbcp` | cdecl | Stub | `src/win32/msvcrt/misc.zig:102` (`misc.stub_ignore_i32`) |
 | `_getmbcp` | cdecl | Stub | `src/win32/msvcrt/misc.zig:102` (`misc.stub_ignore_i32`) |
 | `_EH_prolog` | cdecl | Partially implemented | `src/win32/msvcrt.zig:343` (`@intFromPtr(except.stub_EH_prolog)`) |
@@ -316,8 +318,8 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `cosh` | cdecl | Fully implemented | `src/win32/msvcrt/math.zig:194` (`math.cosh`) |
 | `_CItanh` | cdecl | Fully implemented | `src/win32/msvcrt/math.zig:197` (`math.tanh`) |
 | `tanh` | cdecl | Fully implemented | `src/win32/msvcrt/math.zig:197` (`math.tanh`) |
-| `_flsbuf` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:707` (`io.fputc`) |
-| `_filbuf` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:691` (`io.fgetc`) |
+| `_flsbuf` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:716` (`io.fputc`) |
+| `_filbuf` | cdecl | Partially implemented | `src/win32/msvcrt/io.zig:700` (`io.fgetc`) |
 | `_utime` | cdecl | Partially implemented | `src/win32/msvcrt/time.zig:203` (`time_mod.stub_utime`) |
 | `_futime` | cdecl | Partially implemented | `src/win32/msvcrt/time.zig:220` (`time_mod.stub_futime`) |
 | `_osver` | cdecl | No-op fallback | `src/win32/msvcrt/misc.zig:110` (`misc.stub_ignore_ptr`) |
@@ -330,8 +332,8 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `__p___wargv` | cdecl | Partially implemented | `src/win32/msvcrt/process.zig:334` (`process.p_wargv`) |
 | `__p__wpgmptr` | cdecl | No-op fallback | `src/win32/msvcrt/misc.zig:110` (`misc.stub_ignore_ptr`) |
 | `??1type_info@@UAE@XZ` | cdecl | Stub | `src/win32/msvcrt/misc.zig:102` (`misc.stub_ignore_i32`) |
-| `_CxxThrowException` | cdecl | Partially implemented | `src/win32/msvcrt.zig:403` (`CxxThrowException`) |
-| `?terminate@@YAXXZ` | cdecl | Partially implemented | `src/win32/msvcrt.zig:404` (`terminate`) |
+| `_CxxThrowException` | cdecl | Partially implemented | `src/win32/msvcrt.zig:153` (`CxxThrowException`) |
+| `?terminate@@YAXXZ` | cdecl | Partially implemented | `src/win32/msvcrt.zig:171` (`terminate`) |
 | `_wcsrev` | cdecl | No-op fallback | `src/win32/msvcrt/misc.zig:110` (`misc.stub_ignore_ptr`) |
 | `wcsspn` | cdecl | Stub | `src/win32/msvcrt/misc.zig:102` (`misc.stub_ignore_i32`) |
 | `_snwprintf` | variadic (cdecl) | Partially implemented | `src/win32/msvcrt/fmt.zig:728` (`fmt.snwprintf`) |

@@ -107,7 +107,10 @@ pub fn buildInittermTrampoline(cpu: *Cpu) void {
     const count = pending_initterm_count;
     if (count == 0) return;
 
-    const trampoline_va = cpu.memory.guestAlloc(@intCast(count * 5 + 1));
+    // From the shared heap: a callback runs on a copy of it (`callGuest`), whose
+    // blocks the stubs would hand out a second time.
+    const heap = @import("memory.zig").guest_memory orelse &cpu.memory;
+    const trampoline_va = heap.guestAlloc(@intCast(count * 5 + 1));
     if (trampoline_va == 0) return;
 
     var at = trampoline_va;

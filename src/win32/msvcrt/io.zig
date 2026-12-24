@@ -301,21 +301,30 @@ pub fn fopen(filename_ptr: usize, mode_ptr: usize) callconv(.c) ?*anyopaque {
     if (filename_ptr == 0 or mode_ptr == 0) return failOpen(22); // EINVAL
     const mode = trace.c_span(mode_ptr);
     const file = openForMode(trace.c_span(filename_ptr), mode) orelse return null;
+    return openStream(file, mode) orelse {
+        host_io.closeFile(file);
+        return null;
+    };
+}
 
+/// _fdopen. Opens a stream over an open descriptor, which stays open on failure.
+/// Implementation status: Partially implemented
+pub fn fdopen(fd: i32, mode_ptr: usize) callconv(.c) ?*anyopaque {
+    if (mode_ptr == 0) return failOpen(22); // EINVAL
+    if (fd < 0 or host_io.statFile(host_io.fileFromFd(fd)) == null) return failOpen(9); // EBADF
+    return openStream(host_io.fileFromFd(fd), trace.c_span(mode_ptr));
+}
+
+/// The stream over `file`, or null with errno set.
+fn openStream(file: std.Io.File, mode: []const u8) ?*anyopaque {
     // The slot scan, the FILE* acquisition, and the struct init are one
     // critical section, so a second fopen cannot claim the same slot or the
     // same struct while this one is still filling it in.
     file_table_mutex.lock();
     defer file_table_mutex.unlock();
-    const idx = std.mem.findScalar(usize, &file_ptrs, 0) orelse {
-        host_io.closeFile(file);
-        return failOpen(24); // EMFILE
-    };
+    const idx = std.mem.findScalar(usize, &file_ptrs, 0) orelse return failOpen(24); // EMFILE
     const ptr = takeFileSlotPtr();
-    if (ptr == 0) {
-        host_io.closeFile(file);
-        return failOpen(12); // ENOMEM
-    }
+    if (ptr == 0) return failOpen(12); // ENOMEM
     file_handles[idx] = file;
     file_ptrs[idx] = ptr;
     stream_read_bufs[idx].clear();
@@ -1185,4 +1194,23 @@ test "the inline putc and getc macros keep their order among printf and _write" 
     defer in_fd.restore();
     for ("123123\n") |c| try std.testing.expectEqual(c, inlineGetc(&iob[0], fgetc));
     try std.testing.expectEqual(-1, inlineGetc(&iob[0], fgetc));
+}
+
+test "_fdopen reads from where its descriptor stands and refuses a closed one" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "f", .data = "abc" });
+    const file = try tmp.dir.openFile(std.testing.io, "f", .{});
+    const fd: i32 = @intCast(file.handle);
+    var skipped: [1]u8 = undefined;
+    _ = try file.readStreaming(std.testing.io, &.{&skipped});
+    const stream = fdopen(fd, @intFromPtr("rb")).?;
+    try std.testing.expectEqual('b', fgetc(stream));
+    // The stream owns the descriptor.
+    try std.testing.expectEqual(0, fclose(stream));
+    try std.testing.expectEqual(null, fdopen(fd, @intFromPtr("r")));
+    try std.testing.expectEqual(9, state.getErrno());
+    try std.testing.expectEqual(null, fdopen(0, 0));
+    try std.testing.expectEqual(22, state.getErrno());
 }

@@ -6,6 +6,8 @@ const trace = @import("../../trace.zig");
 const log = @import("../../log.zig");
 const state = @import("state.zig");
 const loader = @import("../../loader/loader.zig");
+const Module = @import("../../loader/module.zig").Module;
+const Registry = @import("../../loader/registry.zig").Registry;
 const kernel32_mem = @import("mem.zig");
 const platform = @import("../../platform.zig");
 const text_utils = @import("../../text_utils.zig");
@@ -271,19 +273,35 @@ fn loadLibrary(file_name: ?[]const u8) usize {
         loader.copyModuleToGuest(mod);
     }
 
-    // Claim the attach atomically: two guest threads loading one DLL
-    // concurrently both passed the old check-then-set and ran
-    // DllMain(PROCESS_ATTACH) twice on the same module state.
-    if (mod.attached.cmpxchgStrong(false, true, .acq_rel, .acquire) == null) {
-        const opt_header = &mod.parser.getNtHeaders().OptionalHeader;
-        if (opt_header.AddressOfEntryPoint != 0) {
-            const DLL_PROCESS_ATTACH = 1;
-            const ret = @import("../com.zig").callGuest(mod.image_base + opt_header.AddressOfEntryPoint, .{ mod.image_base, DLL_PROCESS_ATTACH, 0 });
-            if (trace.enable_tracing) trace.print("KERNEL32: DllMain of {s} returned {d}\n", .{ load_name, ret });
-        }
-    }
+    attachModule(mod);
 
     return mod.image_base;
+}
+
+/// Runs DllMain(PROCESS_ATTACH) of a DLL that has not had it yet.
+fn attachModule(mod: *Module) void {
+    // Claimed atomically: two guest threads loading one DLL concurrently both
+    // passed the old check-then-set and ran DllMain twice on the same state.
+    if (mod.attached.cmpxchgStrong(false, true, .acq_rel, .acquire) != null) return;
+    const opt_header = &mod.parser.getNtHeaders().OptionalHeader;
+    if (opt_header.AddressOfEntryPoint == 0) return;
+    const DLL_PROCESS_ATTACH = 1;
+    const ret = @import("../com.zig").callGuest(mod.image_base + opt_header.AddressOfEntryPoint, .{ mod.image_base, DLL_PROCESS_ATTACH, 0 });
+    if (trace.enable_tracing) trace.print("KERNEL32: DllMain of {s} returned {d}\n", .{ mod.name, ret });
+}
+
+/// Attaches the DLLs the program links to, before its entry point runs. A
+/// module is listed before the ones it imports, so the last goes first.
+/// Implementation status: Partially implemented (guests in guest memory only;
+/// a DllMain that returns FALSE does not end the process)
+pub fn attachStaticImports(registry: *Registry, program: *const Module) !void {
+    const modules = try registry.modulesInLoadOrder(registry.allocator);
+    defer registry.allocator.free(modules);
+    var i = modules.len;
+    while (i > 0) {
+        i -= 1;
+        if (modules[i] != program) attachModule(modules[i]);
+    }
 }
 
 /// Handle of the built-in module `name`, which may have a path and lack its

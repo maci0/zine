@@ -21,25 +21,25 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `timeSetEvent` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:240` (`stubs.timeSetEvent`) |
 | `timeKillEvent` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:345` (`stubs.timeKillEvent`) |
 | `PlaySoundW` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:793` (`stubs.PlaySoundW`) |
-| `auxGetDevCapsW` | stdcall | Stub | `src/win32/winmm.zig:20` (`absent`) |
-| `mixerGetDevCapsW` | stdcall | Stub | `src/win32/winmm.zig:24` (`absent`) |
+| `auxGetDevCapsW` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `mixerGetDevCapsW` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
 | `waveOutGetNumDevs` | stdcall | No-op fallback | `src/win32/winmm/multimedia.zig:365` (`stubs.stub_waveOutGetNumDevs`) |
 | `waveInGetNumDevs` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args0`) |
 | `mixerGetNumDevs` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args0`) |
-| `mixerGetControlDetailsW` | stdcall | Stub | `src/win32/winmm.zig:36` (`absent`) |
-| `mixerGetLineControlsW` | stdcall | Stub | `src/win32/winmm.zig:39` (`absent`) |
-| `mixerSetControlDetails` | stdcall | Stub | `src/win32/winmm.zig:43` (`absent`) |
+| `mixerGetControlDetailsW` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `mixerGetLineControlsW` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `mixerSetControlDetails` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
 | `waveOutGetDevCapsW` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:752` (`stubs.waveOutGetDevCapsW`) |
-| `midiOutGetDevCapsW` | stdcall | Stub | `src/win32/winmm.zig:23` (`absent`) |
+| `midiOutGetDevCapsW` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
 | `midiOutGetNumDevs` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args0`) |
-| `mixerOpen` | stdcall | Stub | `src/win32/winmm.zig:25` (`absent`) |
-| `mixerGetID` | stdcall | Stub | `src/win32/winmm.zig:37` (`absent`) |
+| `mixerOpen` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `mixerGetID` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
 | `auxGetNumDevs` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args0`) |
-| `waveOutMessage` | stdcall | Stub | `src/win32/winmm.zig:45` (`absent`) |
-| `waveInMessage` | stdcall | Stub | `src/win32/winmm.zig:44` (`absent`) |
-| `mixerClose` | stdcall | Stub | `src/win32/winmm.zig:27` (`absent`) |
-| `mixerGetLineInfoW` | stdcall | Stub | `src/win32/winmm.zig:41` (`absent`) |
-| `mixerMessage` | stdcall | Stub | `src/win32/winmm.zig:42` (`absent`) |
+| `waveOutMessage` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `waveInMessage` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `mixerClose` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `mixerGetLineInfoW` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `mixerMessage` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
 | `waveOutOpen` | stdcall | Fully implemented | `src/win32/winmm/multimedia.zig:550` (`stubs.waveOutOpen`) |
 | `waveOutClose` | stdcall | Fully implemented | `src/win32/winmm/multimedia.zig:583` (`stubs.waveOutClose`) |
 | `waveOutReset` | stdcall | Fully implemented | `src/win32/winmm/multimedia.zig:606` (`stubs.waveOutReset`) |
@@ -55,22 +55,22 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `midiOutLongMsg` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args3`) |
 | `midiOutPrepareHeader` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args3`) |
 | `midiOutUnprepareHeader` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args3`) |
-| `auxGetDevCapsA` | stdcall | Stub | `src/win32/winmm.zig:19` (`absent`) |
-| `auxGetVolume` | stdcall | Stub | `src/win32/winmm.zig:21` (`absent`) |
-| `auxSetVolume` | stdcall | Stub | `src/win32/winmm.zig:22` (`absent`) |
-| `mixerGetControlDetailsA` | stdcall | Stub | `src/win32/winmm.zig:35` (`absent`) |
-| `mixerGetLineInfoA` | stdcall | Stub | `src/win32/winmm.zig:40` (`absent`) |
-| `mixerGetLineControlsA` | stdcall | Stub | `src/win32/winmm.zig:38` (`absent`) |
-| `mciSendCommandA` | stdcall | Stub | `src/win32/winmm.zig:46` (`absent`) |
-| `waveInOpen` | stdcall | Stub | `src/win32/winmm.zig:26` (`absent`) |
-| `waveInClose` | stdcall | Stub | `src/win32/winmm.zig:29` (`absent`) |
-| `waveInReset` | stdcall | Stub | `src/win32/winmm.zig:31` (`absent`) |
-| `waveInStart` | stdcall | Stub | `src/win32/winmm.zig:32` (`absent`) |
-| `waveInAddBuffer` | stdcall | Stub | `src/win32/winmm.zig:28` (`absent`) |
-| `waveInPrepareHeader` | stdcall | Stub | `src/win32/winmm.zig:30` (`absent`) |
-| `waveInUnprepareHeader` | stdcall | Stub | `src/win32/winmm.zig:33` (`absent`) |
-| `joyGetPosEx` | stdcall | Stub | `src/win32/winmm.zig:47` (`absent`) |
-| `joyGetDevCapsA` | stdcall | Stub | `src/win32/winmm.zig:34` (`absent`) |
+| `auxGetDevCapsA` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `auxGetVolume` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `auxSetVolume` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `mixerGetControlDetailsA` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `mixerGetLineInfoA` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `mixerGetLineControlsA` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `mciSendCommandA` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `waveInOpen` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `waveInClose` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `waveInReset` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `waveInStart` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `waveInAddBuffer` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `waveInPrepareHeader` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `waveInUnprepareHeader` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `joyGetPosEx` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
+| `joyGetDevCapsA` | stdcall | Stub | `src/win32/winmm.zig:18` (`absent`) |
 | `sndPlaySoundA` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:799` (`stubs.sndPlaySoundA`) |
 | `sndPlaySoundW` | stdcall | Partially implemented | `src/win32/winmm/multimedia.zig:804` (`stubs.sndPlaySoundW`) |
 | `waveOutPause` | stdcall | Fully implemented | `src/win32/winmm/multimedia.zig:621` (`stubs.waveOutPause`) |

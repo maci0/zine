@@ -35,6 +35,7 @@ pub fn open(win32_path: []const u8, flags: u32, mode: u32) i32 {
 }
 
 const runtime = @import("../runtime.zig");
+const wasm = @import("../platform/wasm.zig");
 
 /// Raw write wrapper: std.Io.File has no writeAll in 0.16. Bypasses the
 /// streaming Writer vtable on native targets because this is hot-path for
@@ -91,6 +92,7 @@ pub fn closeFile(file: std.Io.File) void {
         _ = std.os.linux.close(file.handle);
         return;
     }
+    if (comptime builtin.target.os.tag == .wasi) if (wasm.closeDuplicate(file.handle)) return;
     file.close(runtime.io());
 }
 
@@ -105,6 +107,7 @@ pub fn closeFileChecked(file: std.Io.File) bool {
         return @as(isize, @bitCast(rc)) >= 0;
     }
     if (comptime builtin.target.os.tag == .macos) return std.c.close(file.handle) == 0;
+    if (comptime builtin.target.os.tag == .wasi) if (wasm.closeDuplicate(file.handle)) return true;
     file.close(runtime.io());
     return true;
 }

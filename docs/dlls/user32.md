@@ -24,38 +24,38 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `AdjustWindowRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:158` (`window.AdjustWindowRect`) |
 | `SystemParametersInfoA` | stdcall | Partially implemented | `src/win32/user32/window.zig:162` (`window.SystemParametersInfoA`) |
 | `GetSystemMetrics` | stdcall | Partially implemented | `src/win32/user32/window.zig:200` (`window.GetSystemMetrics`) |
-| `SetWindowTextA` | stdcall | Partially implemented | `src/win32/user32/window.zig:617` (`window.stub_SetWindowTextA`) |
-| `RegisterClassA` | stdcall | Partially implemented | `src/win32/user32/window.zig:235` (`window.RegisterClassA`) |
-| `CreateWindowExA` | stdcall | Partially implemented | `src/win32/user32/window.zig:558` (`window.CreateWindowExA`) |
-| `ShowWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:904` (`window.stub_ShowWindow`) |
-| `DestroyWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:951` (`window.stub_DestroyWindow`) |
+| `SetWindowTextA` | stdcall | Partially implemented | `src/win32/user32/window.zig:619` (`window.stub_SetWindowTextA`) |
+| `RegisterClassA` | stdcall | Partially implemented | `src/win32/user32/window.zig:2195` (`window.RegisterClassA`) |
+| `CreateWindowExA` | stdcall | Partially implemented | `src/win32/user32/window.zig:560` (`window.CreateWindowExA`) |
+| `ShowWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:906` (`window.stub_ShowWindow`) |
+| `DestroyWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:953` (`window.stub_DestroyWindow`) |
 | `EnableWindow` | stdcall | Stub | `src/win32/user32/window.zig:945` (`window.stub_EnableWindow`) |
-| `IsWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:1018` (`window.IsWindow`) |
-| `GetClientRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:679` (`window.stub_GetClientRect`) |
-| `GetWindowRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:686` (`window.stub_GetWindowRect`) |
-| `DefWindowProcA` | stdcall | Partially implemented | `src/win32/user32/window.zig:693` (`window.stub_DefWindowProcA`) |
-| `GetWindowLongA` | stdcall | Partially implemented | `src/win32/user32/window.zig:760` (`window.stub_GetWindowLongA`) |
-| `SetWindowLongA` | stdcall | Partially implemented | `src/win32/user32/window.zig:794` (`window.stub_SetWindowLongA`) |
-| `SetWindowPos` | stdcall | Partially implemented | `src/win32/user32/window.zig:846` (`window.stub_SetWindowPos`) |
-| `MoveWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:899` (`window.stub_MoveWindow`) |
-| `ClientToScreen` | stdcall | Partially implemented | `src/win32/user32/window.zig:1095` (`window.stub_ClientToScreen`) |
-| `ScreenToClient` | stdcall | Partially implemented | `src/win32/user32/window.zig:1102` (`window.stub_ScreenToClient`) |
-| `GetForegroundWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:1030` (`window.stub_GetForegroundWindow`) |
-| `SetForegroundWindow` | stdcall | Stub | `src/win32/user32/window.zig:1034` (`window.stub_SetForegroundWindow`) |
+| `IsWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:1020` (`window.IsWindow`) |
+| `GetClientRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:681` (`window.stub_GetClientRect`) |
+| `GetWindowRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:688` (`window.stub_GetWindowRect`) |
+| `DefWindowProcA` | stdcall | Partially implemented | `src/win32/user32/window.zig:695` (`window.stub_DefWindowProcA`) |
+| `GetWindowLongA` | stdcall | Partially implemented | `src/win32/user32/window.zig:762` (`window.stub_GetWindowLongA`) |
+| `SetWindowLongA` | stdcall | Partially implemented | `src/win32/user32/window.zig:796` (`window.stub_SetWindowLongA`) |
+| `SetWindowPos` | stdcall | Partially implemented | `src/win32/user32/window.zig:848` (`window.stub_SetWindowPos`) |
+| `MoveWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:901` (`window.stub_MoveWindow`) |
+| `ClientToScreen` | stdcall | Partially implemented | `src/win32/user32/window.zig:1097` (`window.stub_ClientToScreen`) |
+| `ScreenToClient` | stdcall | Partially implemented | `src/win32/user32/window.zig:1104` (`window.stub_ScreenToClient`) |
+| `GetForegroundWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:1032` (`window.stub_GetForegroundWindow`) |
+| `SetForegroundWindow` | stdcall | Stub | `src/win32/user32/window.zig:1036` (`window.stub_SetForegroundWindow`) |
 | `GetActiveWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:973` (`window.stub_GetActiveWindow`) |
-| `GetDesktopWindow` | stdcall | Stub | `src/win32/user32/window.zig:1039` (`window.stub_GetDesktopWindow`) |
-| `SetFocus` | stdcall | Partially implemented | `src/win32/user32/window.zig:1043` (`window.stub_SetFocus`) |
-| `GetFocus` | stdcall | Partially implemented | `src/win32/user32/window.zig:1051` (`window.stub_GetFocus`) |
-| `IsIconic` | stdcall | Stub | `src/win32/user32/window.zig:1056` (`window.stub_IsIconic`) |
-| `UpdateWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:1061` (`window.stub_UpdateWindow`) |
-| `RedrawWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:1076` (`window.stub_RedrawWindow`) |
-| `InvalidateRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1088` (`window.stub_InvalidateRect`) |
+| `GetDesktopWindow` | stdcall | Stub | `src/win32/user32/window.zig:1041` (`window.stub_GetDesktopWindow`) |
+| `SetFocus` | stdcall | Partially implemented | `src/win32/user32/window.zig:1045` (`window.stub_SetFocus`) |
+| `GetFocus` | stdcall | Partially implemented | `src/win32/user32/window.zig:1053` (`window.stub_GetFocus`) |
+| `IsIconic` | stdcall | Stub | `src/win32/user32/window.zig:1058` (`window.stub_IsIconic`) |
+| `UpdateWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:1063` (`window.stub_UpdateWindow`) |
+| `RedrawWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:1078` (`window.stub_RedrawWindow`) |
+| `InvalidateRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1090` (`window.stub_InvalidateRect`) |
 | `MapWindowPoints` | stdcall | Stub | `src/win32/user32/window.zig:1056` (`window.stub_MapWindowPoints`) |
-| `FillRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1129` (`window.stub_FillRect`) |
-| `GetDC` | stdcall | Partially implemented | `src/win32/user32/window.zig:1149` (`window.stub_GetDC`) |
-| `ReleaseDC` | stdcall | Stub | `src/win32/user32/window.zig:1155` (`window.stub_ReleaseDC`) |
-| `BeginPaint` | stdcall | Partially implemented | `src/win32/user32/window.zig:1161` (`window.stub_BeginPaint`) |
-| `EndPaint` | stdcall | Partially implemented | `src/win32/user32/window.zig:1185` (`window.stub_EndPaint`) |
+| `FillRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1131` (`window.stub_FillRect`) |
+| `GetDC` | stdcall | Partially implemented | `src/win32/user32/window.zig:1151` (`window.stub_GetDC`) |
+| `ReleaseDC` | stdcall | Stub | `src/win32/user32/window.zig:1157` (`window.stub_ReleaseDC`) |
+| `BeginPaint` | stdcall | Partially implemented | `src/win32/user32/window.zig:1163` (`window.stub_BeginPaint`) |
+| `EndPaint` | stdcall | Partially implemented | `src/win32/user32/window.zig:1187` (`window.stub_EndPaint`) |
 | `PeekMessageA` | stdcall | Partially implemented | `src/win32/user32/message.zig:37` (`message.PeekMessageA`) |
 | `GetMessageA` | stdcall | Partially implemented | `src/win32/user32/message.zig:255` (`message.GetMessageA`) |
 | `TranslateMessage` | stdcall | Partially implemented | `src/win32/user32/message.zig:154` (`message.TranslateMessage`) |
@@ -94,24 +94,24 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `KillTimer` | stdcall | Partially implemented | `src/win32/user32/input.zig:256` (`input.KillTimer`) |
 | `GetQueueStatus` | stdcall | Stub | `src/win32/user32/input.zig:296` (`input.stub_GetQueueStatus`) |
 | `MessageBeep` | stdcall | Stub | `src/win32/user32/input.zig:293` (`input.stub_MessageBeep`) |
-| `SetActiveWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:1703` (`window.stub_SetActiveWindow`) |
+| `SetActiveWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:1705` (`window.stub_SetActiveWindow`) |
 | `GetSysColor` | stdcall | Partially implemented | `src/win32/user32/display.zig:42` (`display.GetSysColor`) |
 | `GetSysColorBrush` | stdcall | Partially implemented | `src/win32/user32/display.zig:79` (`display.GetSysColorBrush`) |
-| `GetParent` | stdcall | Partially implemented | `src/win32/user32/window.zig:1710` (`window.GetParent`) |
-| `FindWindowA` | stdcall | Partially implemented | `src/win32/user32/window.zig:1716` (`window.stub_FindWindowA`) |
-| `GetWindowTextA` | stdcall | Partially implemented | `src/win32/user32/window.zig:1776` (`window.stub_GetWindowTextA`) |
-| `GetWindowTextLengthA` | stdcall | Partially implemented | `src/win32/user32/window.zig:1780` (`window.stub_GetWindowTextLengthA`) |
-| `IsZoomed` | stdcall | Stub | `src/win32/user32/window.zig:1926` (`window.stub_IsZoomed`) |
+| `GetParent` | stdcall | Partially implemented | `src/win32/user32/window.zig:1712` (`window.GetParent`) |
+| `FindWindowA` | stdcall | Partially implemented | `src/win32/user32/window.zig:1718` (`window.stub_FindWindowA`) |
+| `GetWindowTextA` | stdcall | Partially implemented | `src/win32/user32/window.zig:1778` (`window.stub_GetWindowTextA`) |
+| `GetWindowTextLengthA` | stdcall | Partially implemented | `src/win32/user32/window.zig:1782` (`window.stub_GetWindowTextLengthA`) |
+| `IsZoomed` | stdcall | Stub | `src/win32/user32/window.zig:1928` (`window.stub_IsZoomed`) |
 | `RegisterWindowMessageA` | stdcall | Partially implemented | `src/win32/user32/class.zig:107` (`class.RegisterWindowMessageA`) |
-| `GetSystemMenu` | stdcall | Stub | `src/win32/user32/window.zig:1931` (`window.stub_GetSystemMenu`) |
+| `GetSystemMenu` | stdcall | Stub | `src/win32/user32/window.zig:1933` (`window.stub_GetSystemMenu`) |
 | `GetMessageTime` | stdcall | Partially implemented | `src/win32/user32/message.zig:1860` (`message.GetMessageTime`) |
 | `IsDialogMessageA` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:702` (`dialog.IsDialogMessageA`) |
 | `MsgWaitForMultipleObjects` | stdcall | Partially implemented | `src/win32/user32/message.zig:1871` (`message.MsgWaitForMultipleObjects`) |
-| `GetWindowPlacement` | stdcall | Partially implemented | `src/win32/user32/window.zig:1939` (`window.GetWindowPlacement`) |
+| `GetWindowPlacement` | stdcall | Partially implemented | `src/win32/user32/window.zig:1941` (`window.GetWindowPlacement`) |
 | `SetWindowPlacement` | stdcall | Stub | `src/win32/user32/window.zig:1952` (`window.stub_SetWindowPlacement`) |
 | `WinHelpA` | stdcall | Stub | `src/win32/user32/dialog.zig:911` (`dialog.stub_WinHelpA`) |
-| `DrawTextA` | stdcall | Partially implemented | `src/win32/user32/format.zig:56` (`format.DrawTextA`) |
-| `DrawTextW` | stdcall | Partially implemented | `src/win32/user32/format.zig:63` (`format.DrawTextW`) |
+| `DrawTextA` | stdcall | Partially implemented | `src/win32/user32/format.zig:57` (`format.DrawTextA`) |
+| `DrawTextW` | stdcall | Partially implemented | `src/win32/user32/format.zig:64` (`format.DrawTextW`) |
 | `CharLowerA` | stdcall | Partially implemented | `src/win32/user32/char.zig:76` (`char.CharLowerA`) |
 | `CharUpperA` | stdcall | Partially implemented | `src/win32/user32/char.zig:80` (`char.CharUpperA`) |
 | `CharUpperW` | stdcall | Partially implemented | `src/win32/user32/char.zig:101` (`char.CharUpperW`) |
@@ -121,9 +121,9 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `GetKeyboardLayoutList` | stdcall | Fully implemented | `src/win32/user32/input.zig:426` (`input.GetKeyboardLayoutList`) |
 | `GetDoubleClickTime` | stdcall | Stub | `src/win32/user32/input.zig:303` (`input.stub_GetDoubleClickTime`) |
 | `GetCaretBlinkTime` | stdcall | Stub | `src/win32/user32/input.zig:307` (`input.stub_GetCaretBlinkTime`) |
-| `EqualRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1579` (`window.EqualRect`) |
-| `InflateRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1585` (`window.InflateRect`) |
-| `IntersectRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1597` (`window.IntersectRect`) |
+| `EqualRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1581` (`window.EqualRect`) |
+| `InflateRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1587` (`window.InflateRect`) |
+| `IntersectRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1599` (`window.IntersectRect`) |
 | `MessageBoxIndirectA` | stdcall | Stub | `src/win32/user32/dialog.zig:849` (`dialog.stub_MessageBoxIndirectA`) |
 | `SetKeyboardState` | stdcall | Partially implemented | `src/win32/user32/input.zig:311` (`input.SetKeyboardState`) |
 | `ToAsciiEx` | stdcall | Stub | `src/win32/user32/input.zig:320` (`input.stub_ToAsciiEx`) |
@@ -131,7 +131,7 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `SetClassLongA` | stdcall | Partially implemented | `src/win32/user32/class.zig:198` (`class.SetClassLongA`) |
 | `GetClassNameA` | stdcall | Partially implemented | `src/win32/user32/class.zig:236` (`class.GetClassNameA`) |
 | `GetClassLongA` | stdcall | Partially implemented | `src/win32/user32/class.zig:248` (`class.GetClassLongA`) |
-| `GetUserObjectSecurity` | stdcall | Stub | `src/win32/user32.zig:178` (`stub_ret0_5`) |
+| `GetUserObjectSecurity` | stdcall | Stub | `src/win32/user32.zig:507` (`stub_ret0_5`) |
 | `DefDlgProcA` | stdcall | Stub | `src/win32/user32/dialog.zig:727` (`dialog.stub_DefDlgProcA`) |
 | `MapDialogRect` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:741` (`dialog.stub_MapDialogRect`) |
 | `RegisterClipboardFormatA` | stdcall | Partially implemented | `src/win32/user32/class.zig:119` (`class.RegisterClipboardFormatA`) |
@@ -151,272 +151,272 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `SetDlgItemInt` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:567` (`dialog.SetDlgItemInt`) |
 | `CreateDialogParamA` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:554` (`dialog.CreateDialogParamA`) |
 | `MessageBoxW` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:37` (`dialog.MessageBoxW`) |
-| `SetScrollInfo` | stdcall | Stub | `src/win32/user32/window.zig:1195` (`window.stub_SetScrollInfo`) |
-| `GetScrollInfo` | stdcall | Stub | `src/win32/user32/window.zig:1203` (`window.stub_GetScrollInfo`) |
-| `CopyImage` | stdcall | Partially implemented | `src/win32/user32/window.zig:1212` (`window.stub_CopyImage`) |
-| `DrawEdge` | stdcall | Partially implemented | `src/win32/user32/window.zig:1234` (`window.stub_DrawEdge`) |
-| `DrawFocusRect` | stdcall | Stub | `src/win32/user32/window.zig:1329` (`window.stub_DrawFocusRect`) |
-| `FrameRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1335` (`window.stub_FrameRect`) |
-| `EnumWindows` | stdcall | Partially implemented | `src/win32/user32/window.zig:1419` (`window.EnumWindows`) |
-| `IsChild` | stdcall | Partially implemented | `src/win32/user32/window.zig:1440` (`window.IsChild`) |
+| `SetScrollInfo` | stdcall | Stub | `src/win32/user32/window.zig:1197` (`window.stub_SetScrollInfo`) |
+| `GetScrollInfo` | stdcall | Stub | `src/win32/user32/window.zig:1205` (`window.stub_GetScrollInfo`) |
+| `CopyImage` | stdcall | Partially implemented | `src/win32/user32/window.zig:1214` (`window.stub_CopyImage`) |
+| `DrawEdge` | stdcall | Partially implemented | `src/win32/user32/window.zig:1236` (`window.stub_DrawEdge`) |
+| `DrawFocusRect` | stdcall | Stub | `src/win32/user32/window.zig:1331` (`window.stub_DrawFocusRect`) |
+| `FrameRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1337` (`window.stub_FrameRect`) |
+| `EnumWindows` | stdcall | Partially implemented | `src/win32/user32/window.zig:1421` (`window.EnumWindows`) |
+| `IsChild` | stdcall | Partially implemented | `src/win32/user32/window.zig:1442` (`window.IsChild`) |
 | `IsWindowEnabled` | stdcall | Stub | `src/win32/user32/window.zig:1454` (`window.stub_IsWindowEnabled`) |
-| `GetIconInfo` | stdcall | Stub | `src/win32/user32/window.zig:1458` (`window.stub_GetIconInfo`) |
-| `DestroyIcon` | stdcall | Stub | `src/win32/user32/window.zig:1464` (`window.stub_DestroyIcon`) |
-| `DestroyCursor` | stdcall | Stub | `src/win32/user32/window.zig:1471` (`window.stub_DestroyCursor`) |
-| `OpenClipboard` | stdcall | Stub | `src/win32/user32/window.zig:1478` (`window.stub_OpenClipboard`) |
-| `CloseClipboard` | stdcall | Stub | `src/win32/user32/window.zig:1483` (`window.stub_CloseClipboard`) |
-| `EmptyClipboard` | stdcall | Stub | `src/win32/user32/window.zig:1487` (`window.stub_EmptyClipboard`) |
-| `GetClipboardData` | stdcall | Stub | `src/win32/user32/window.zig:1491` (`window.stub_GetClipboardData`) |
-| `SetClipboardData` | stdcall | Partially implemented | `src/win32/user32/window.zig:1496` (`window.stub_SetClipboardData`) |
-| `IsClipboardFormatAvailable` | stdcall | Stub | `src/win32/user32/window.zig:1511` (`window.stub_IsClipboardFormatAvailable`) |
-| `GetClipboardOwner` | stdcall | Stub | `src/win32/user32/window.zig:1516` (`window.stub_GetClipboardOwner`) |
-| `CreateCaret` | stdcall | Stub | `src/win32/user32/window.zig:1522` (`window.stub_CreateCaret`) |
-| `DestroyCaret` | stdcall | Stub | `src/win32/user32/window.zig:1530` (`window.stub_DestroyCaret`) |
-| `SetCaretPos` | stdcall | Stub | `src/win32/user32/window.zig:1534` (`window.stub_SetCaretPos`) |
-| `ShowCaret` | stdcall | Stub | `src/win32/user32/window.zig:1540` (`window.stub_ShowCaret`) |
-| `HideCaret` | stdcall | Stub | `src/win32/user32/window.zig:1545` (`window.stub_HideCaret`) |
-| `ValidateRect` | stdcall | Stub | `src/win32/user32/window.zig:1962` (`window.stub_ValidateRect`) |
+| `GetIconInfo` | stdcall | Stub | `src/win32/user32/window.zig:1460` (`window.stub_GetIconInfo`) |
+| `DestroyIcon` | stdcall | Stub | `src/win32/user32/window.zig:1466` (`window.stub_DestroyIcon`) |
+| `DestroyCursor` | stdcall | Stub | `src/win32/user32/window.zig:1473` (`window.stub_DestroyCursor`) |
+| `OpenClipboard` | stdcall | Stub | `src/win32/user32/window.zig:1480` (`window.stub_OpenClipboard`) |
+| `CloseClipboard` | stdcall | Stub | `src/win32/user32/window.zig:1485` (`window.stub_CloseClipboard`) |
+| `EmptyClipboard` | stdcall | Stub | `src/win32/user32/window.zig:1489` (`window.stub_EmptyClipboard`) |
+| `GetClipboardData` | stdcall | Stub | `src/win32/user32/window.zig:1493` (`window.stub_GetClipboardData`) |
+| `SetClipboardData` | stdcall | Partially implemented | `src/win32/user32/window.zig:1498` (`window.stub_SetClipboardData`) |
+| `IsClipboardFormatAvailable` | stdcall | Stub | `src/win32/user32/window.zig:1513` (`window.stub_IsClipboardFormatAvailable`) |
+| `GetClipboardOwner` | stdcall | Stub | `src/win32/user32/window.zig:1518` (`window.stub_GetClipboardOwner`) |
+| `CreateCaret` | stdcall | Stub | `src/win32/user32/window.zig:1524` (`window.stub_CreateCaret`) |
+| `DestroyCaret` | stdcall | Stub | `src/win32/user32/window.zig:1532` (`window.stub_DestroyCaret`) |
+| `SetCaretPos` | stdcall | Stub | `src/win32/user32/window.zig:1536` (`window.stub_SetCaretPos`) |
+| `ShowCaret` | stdcall | Stub | `src/win32/user32/window.zig:1542` (`window.stub_ShowCaret`) |
+| `HideCaret` | stdcall | Stub | `src/win32/user32/window.zig:1547` (`window.stub_HideCaret`) |
+| `ValidateRect` | stdcall | Stub | `src/win32/user32/window.zig:1964` (`window.stub_ValidateRect`) |
 | `UnregisterClassA` | stdcall | Partially implemented | `src/win32/user32/class.zig:126` (`class.stub_UnregisterClassA`) |
 | `IsWindowVisible` | stdcall | Stub | `src/win32/user32/window.zig:1964` (`window.stub_IsWindowVisible`) |
 | `CallNextHookEx` | stdcall | Partially implemented | `src/win32/user32/hook.zig:79` (`hook.CallNextHookEx`) |
 | `MapVirtualKeyA` | stdcall | Partially implemented | `src/win32/user32/input.zig:340` (`input.stub_MapVirtualKeyA`) |
 | `RegisterClassExA` | stdcall | Partially implemented | `src/win32/user32/class.zig:50` (`class.RegisterClassExA`) |
-| `BringWindowToTop` | stdcall | Stub | `src/win32/user32/window.zig:1980` (`window.stub_BringWindowToTop`) |
+| `BringWindowToTop` | stdcall | Stub | `src/win32/user32/window.zig:1982` (`window.stub_BringWindowToTop`) |
 | `VkKeyScanA` | stdcall | Partially implemented | `src/win32/user32/input.zig:345` (`input.stub_VkKeyScanA`) |
 | `SetCursorPos` | stdcall | Stub | `src/win32/user32/input.zig:355` (`input.stub_SetCursorPos`) |
 | `SetWindowsHookExA` | stdcall | Partially implemented | `src/win32/user32/hook.zig:36` (`hook.SetWindowsHookEx`) |
 | `UnhookWindowsHookEx` | stdcall | Partially implemented | `src/win32/user32/hook.zig:65` (`hook.UnhookWindowsHookEx`) |
-| `GetWindowThreadProcessId` | stdcall | Partially implemented | `src/win32/user32/window.zig:2018` (`window.GetWindowThreadProcessId`) |
-| `GetWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:1986` (`window.GetWindow`) |
-| `GetTopWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:2013` (`window.GetTopWindow`) |
+| `GetWindowThreadProcessId` | stdcall | Partially implemented | `src/win32/user32/window.zig:2020` (`window.GetWindowThreadProcessId`) |
+| `GetWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:1988` (`window.GetWindow`) |
+| `GetTopWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:2015` (`window.GetTopWindow`) |
 | `LoadAcceleratorsA` | stdcall | Partially implemented | `src/win32/user32/resource.zig:291` (`resource.stub_LoadAcceleratorsA`) |
 | `LoadImageA` | stdcall | Partially implemented | `src/win32/user32/resource.zig:316` (`resource.stub_LoadImageA`) |
 | `RegisterClassExW` | stdcall | Partially implemented | `src/win32/user32/class.zig:54` (`class.RegisterClassExW`) |
-| `CreateWindowExW` | stdcall | Partially implemented | `src/win32/user32/window.zig:583` (`window.CreateWindowExW`) |
-| `DefWindowProcW` | stdcall | Partially implemented | `src/win32/user32/window.zig:697` (`window.DefWindowProcW`) |
+| `CreateWindowExW` | stdcall | Partially implemented | `src/win32/user32/window.zig:585` (`window.CreateWindowExW`) |
+| `DefWindowProcW` | stdcall | Partially implemented | `src/win32/user32/window.zig:699` (`window.DefWindowProcW`) |
 | `GetMessageW` | stdcall | Partially implemented | `src/win32/user32/message.zig:255` (`message.GetMessageA`) |
 | `PeekMessageW` | stdcall | Partially implemented | `src/win32/user32/message.zig:37` (`message.PeekMessageA`) |
 | `DispatchMessageW` | stdcall | Partially implemented | `src/win32/user32/message.zig:202` (`message.DispatchMessageA`) |
 | `SendMessageW` | stdcall | Partially implemented | `src/win32/user32/message.zig:316` (`message.SendMessageW`) |
 | `PostMessageW` | stdcall | Partially implemented | `src/win32/user32/message.zig:298` (`message.PostMessageA`) |
-| `TranslateAcceleratorW` | stdcall | Stub | `src/win32/user32.zig:261` (`stub_ret0_3`) |
+| `TranslateAcceleratorW` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
 | `LoadAcceleratorsW` | stdcall | Partially implemented | `src/win32/user32/resource.zig:303` (`resource.stub_LoadAcceleratorsW`) |
 | `LoadStringW` | stdcall | Partially implemented | `src/win32/user32/resource.zig:271` (`resource.LoadStringW`) |
 | `LoadCursorW` | stdcall | Stub | `src/win32/user32/resource.zig:31` (`resource.stub_LoadCursorA`) |
 | `LoadIconW` | stdcall | Partially implemented | `src/win32/user32/resource.zig:12` (`resource.LoadIconA`) |
 | `LoadImageW` | stdcall | Partially implemented | `src/win32/user32/resource.zig:331` (`resource.stub_LoadImageW`) |
-| `GetWindowLongW` | stdcall | Partially implemented | `src/win32/user32/window.zig:760` (`window.stub_GetWindowLongA`) |
-| `SetWindowLongW` | stdcall | Partially implemented | `src/win32/user32/window.zig:794` (`window.stub_SetWindowLongA`) |
-| `SetWindowTextW` | stdcall | Partially implemented | `src/win32/user32/window.zig:621` (`window.stub_SetWindowTextW`) |
-| `GetWindowTextW` | stdcall | Partially implemented | `src/win32/user32/window.zig:1785` (`window.GetWindowTextW`) |
+| `GetWindowLongW` | stdcall | Partially implemented | `src/win32/user32/window.zig:762` (`window.stub_GetWindowLongA`) |
+| `SetWindowLongW` | stdcall | Partially implemented | `src/win32/user32/window.zig:796` (`window.stub_SetWindowLongA`) |
+| `SetWindowTextW` | stdcall | Partially implemented | `src/win32/user32/window.zig:623` (`window.stub_SetWindowTextW`) |
+| `GetWindowTextW` | stdcall | Partially implemented | `src/win32/user32/window.zig:1787` (`window.GetWindowTextW`) |
 | `DialogBoxParamW` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:80` (`dialog.DialogBoxParamW`) |
 | `CreateDialogParamW` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:558` (`dialog.CreateDialogParamW`) |
 | `SetDlgItemTextW` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:446` (`dialog.SetDlgItemTextW`) |
 | `GetDlgItemTextW` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:456` (`dialog.GetDlgItemTextW`) |
 | `SendDlgItemMessageW` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:466` (`dialog.SendDlgItemMessageW`) |
 | `IsDialogMessageW` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:702` (`dialog.IsDialogMessageA`) |
-| `SetScrollPos` | stdcall | Stub | `src/win32/user32.zig:277` (`stub_ret0_4`) |
+| `SetScrollPos` | stdcall | Stub | `src/win32/user32.zig:506` (`stub_ret0_4`) |
 | `WinHelpW` | stdcall | Stub | `src/win32/user32/dialog.zig:911` (`dialog.stub_WinHelpA`) |
 | `GetDlgCtrlID` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:471` (`dialog.GetDlgCtrlID`) |
-| `ChildWindowFromPoint` | stdcall | Stub | `src/win32/user32.zig:280` (`stub_ret0_3`) |
+| `ChildWindowFromPoint` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
 | `CharNextW` | stdcall | Partially implemented | `src/win32/user32/char.zig:109` (`char.CharNextW`) |
-| `DrawTextExW` | stdcall | Stub | `src/win32/user32.zig:282` (`stub_ret0_6`) |
+| `DrawTextExW` | stdcall | Stub | `src/win32/user32.zig:508` (`stub_ret0_6`) |
 | `wsprintfW` | variadic (cdecl) | Partially implemented | `src/win32/user32/format.zig:12` (`format.wsprintfW`) |
 | `RegisterWindowMessageW` | stdcall | Partially implemented | `src/win32/user32/class.zig:114` (`class.RegisterWindowMessageW`) |
-| `CopyRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1552` (`window.stub_CopyRect`) |
-| `PtInRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1557` (`window.stub_PtInRect`) |
-| `OffsetRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1563` (`window.stub_OffsetRect`) |
-| `SetRectEmpty` | stdcall | Partially implemented | `src/win32/user32/window.zig:1568` (`window.stub_SetRectEmpty`) |
-| `IsRectEmpty` | stdcall | Partially implemented | `src/win32/user32/window.zig:1573` (`window.stub_IsRectEmpty`) |
-| `UnionRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1606` (`window.stub_UnionRect`) |
-| `SubtractRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1616` (`window.stub_SubtractRect`) |
-| `FindWindowW` | stdcall | Stub | `src/win32/user32/window.zig:1668` (`window.stub_FindWindowW`) |
-| `FindWindowExW` | stdcall | Stub | `src/win32/user32/window.zig:1675` (`window.stub_FindWindowExW`) |
+| `CopyRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1554` (`window.stub_CopyRect`) |
+| `PtInRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1559` (`window.stub_PtInRect`) |
+| `OffsetRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1565` (`window.stub_OffsetRect`) |
+| `SetRectEmpty` | stdcall | Partially implemented | `src/win32/user32/window.zig:1570` (`window.stub_SetRectEmpty`) |
+| `IsRectEmpty` | stdcall | Partially implemented | `src/win32/user32/window.zig:1575` (`window.stub_IsRectEmpty`) |
+| `UnionRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1608` (`window.stub_UnionRect`) |
+| `SubtractRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1618` (`window.stub_SubtractRect`) |
+| `FindWindowW` | stdcall | Stub | `src/win32/user32/window.zig:1670` (`window.stub_FindWindowW`) |
+| `FindWindowExW` | stdcall | Stub | `src/win32/user32/window.zig:1677` (`window.stub_FindWindowExW`) |
 | `GetClassInfoW` | stdcall | Stub | `src/win32/user32/window.zig:1648` (`window.stub_GetClassInfoW`) |
 | `GetClassInfoExW` | stdcall | Stub | `src/win32/user32/window.zig:1656` (`window.stub_GetClassInfoExW`) |
 | `SystemParametersInfoW` | stdcall | Partially implemented | `src/win32/user32/window.zig:1663` (`window.stub_SystemParametersInfoW`) |
-| `GetUpdateRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1683` (`window.stub_GetUpdateRect`) |
-| `GetWindowDC` | stdcall | Partially implemented | `src/win32/user32/window.zig:1693` (`window.stub_GetWindowDC`) |
+| `GetUpdateRect` | stdcall | Partially implemented | `src/win32/user32/window.zig:1685` (`window.stub_GetUpdateRect`) |
+| `GetWindowDC` | stdcall | Partially implemented | `src/win32/user32/window.zig:1695` (`window.stub_GetWindowDC`) |
 | `LoadMenuW` | stdcall | Partially implemented | `src/win32/user32/resource.zig:346` (`resource.stub_LoadMenuA`) |
-| `RegisterClassW` | stdcall | Partially implemented | `src/win32/user32/window.zig:235` (`window.RegisterClassA`) |
+| `RegisterClassW` | stdcall | Partially implemented | `src/win32/user32/window.zig:2195` (`window.RegisterClassA`) |
 | `LoadBitmapW` | stdcall | Partially implemented | `src/win32/user32/resource.zig:438` (`resource.LoadBitmapW`) |
 | `RegisterClipboardFormatW` | stdcall | Partially implemented | `src/win32/user32/class.zig:126` (`class.RegisterClipboardFormatW`) |
 | `RemoveMenu` | stdcall | Partially implemented | `src/win32/user32/menu.zig:621` (`menu.stub_DeleteMenu`) |
 | `AppendMenuW` | stdcall | Partially implemented | `src/win32/user32/menu.zig:286` (`menu.AppendMenuW`) |
 | `TrackPopupMenuEx` | stdcall | Partially implemented | `src/win32/user32/menu.zig:366` (`menu.TrackPopupMenuEx`) |
-| `CountClipboardFormats` | stdcall | Stub | `src/win32/user32.zig:312` (`stub_ret0_0`) |
-| `GetMessagePos` | stdcall | Stub | `src/win32/user32.zig:313` (`stub_ret0_0`) |
-| `DrawIcon` | stdcall | Stub | `src/win32/user32.zig:314` (`stub_ret0_4`) |
-| `OpenDesktopW` | stdcall | Stub | `src/win32/user32.zig:315` (`stub_ret0_4`) |
-| `CloseDesktop` | stdcall | Stub | `src/win32/user32.zig:316` (`stub_ret0_1`) |
-| `GetThreadDesktop` | stdcall | Stub | `src/win32/user32.zig:317` (`stub_ret0_1`) |
-| `GetProcessWindowStation` | stdcall | Stub | `src/win32/user32.zig:318` (`stub_ret0_0`) |
-| `SetThreadDesktop` | stdcall | Stub | `src/win32/user32.zig:319` (`stub_ret0_1`) |
-| `OpenWindowStationW` | stdcall | Stub | `src/win32/user32.zig:320` (`stub_ret0_3`) |
-| `SetProcessWindowStation` | stdcall | Stub | `src/win32/user32.zig:321` (`stub_ret0_1`) |
-| `GetUserObjectInformationW` | stdcall | Stub | `src/win32/user32.zig:322` (`stub_ret0_5`) |
-| `GrayStringA` | stdcall | Partially implemented | `src/win32/user32/format.zig:97` (`format.GrayStringA`) |
-| `GrayStringW` | stdcall | Partially implemented | `src/win32/user32/format.zig:103` (`format.GrayStringW`) |
-| `TabbedTextOutW` | stdcall | Stub | `src/win32/user32.zig:325` (`stub_ret0_8`) |
-| `GetWindowTextLengthW` | stdcall | Partially implemented | `src/win32/user32/window.zig:1790` (`window.GetWindowTextLengthW`) |
-| `IsMenu` | stdcall | Stub | `src/win32/user32.zig:327` (`stub_ret0_1`) |
+| `CountClipboardFormats` | stdcall | Stub | `src/win32/user32.zig:502` (`stub_ret0_0`) |
+| `GetMessagePos` | stdcall | Stub | `src/win32/user32.zig:502` (`stub_ret0_0`) |
+| `DrawIcon` | stdcall | Stub | `src/win32/user32.zig:506` (`stub_ret0_4`) |
+| `OpenDesktopW` | stdcall | Stub | `src/win32/user32.zig:506` (`stub_ret0_4`) |
+| `CloseDesktop` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
+| `GetThreadDesktop` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
+| `GetProcessWindowStation` | stdcall | Stub | `src/win32/user32.zig:502` (`stub_ret0_0`) |
+| `SetThreadDesktop` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
+| `OpenWindowStationW` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
+| `SetProcessWindowStation` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
+| `GetUserObjectInformationW` | stdcall | Stub | `src/win32/user32.zig:507` (`stub_ret0_5`) |
+| `GrayStringA` | stdcall | Partially implemented | `src/win32/user32/format.zig:130` (`format.GrayStringA`) |
+| `GrayStringW` | stdcall | Partially implemented | `src/win32/user32/format.zig:136` (`format.GrayStringW`) |
+| `TabbedTextOutW` | stdcall | Stub | `src/win32/user32.zig:510` (`stub_ret0_8`) |
+| `GetWindowTextLengthW` | stdcall | Partially implemented | `src/win32/user32/window.zig:1792` (`window.GetWindowTextLengthW`) |
+| `IsMenu` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
 | `GetClassNameW` | stdcall | Partially implemented | `src/win32/user32/class.zig:240` (`class.GetClassNameW`) |
-| `CharToOemBuffA` | stdcall | Partially implemented | `src/win32/user32.zig:747` (`stub_CharToOemBuffA`) |
-| `CallWindowProcW` | stdcall | Partially implemented | `src/win32/user32.zig:711` (`stub_CallWindowProcW`) |
+| `CharToOemBuffA` | stdcall | Partially implemented | `src/win32/user32.zig:746` (`stub_CharToOemBuffA`) |
+| `CallWindowProcW` | stdcall | Partially implemented | `src/win32/user32.zig:715` (`stub_CallWindowProcW`) |
 | `GetMonitorInfoW` | stdcall | Partially implemented | `src/win32/user32.zig:678` (`stub_GetMonitorInfoW`) |
 | `SendMessageTimeoutA` | stdcall | Partially implemented | `src/win32/user32/message.zig:1802` (`message.SendMessageTimeoutA`) |
 | `SendMessageTimeoutW` | stdcall | Partially implemented | `src/win32/user32/message.zig:1807` (`message.SendMessageTimeoutW`) |
-| `DdeUninitialize` | stdcall | Stub | `src/win32/user32.zig:335` (`stub_ret0_1`) |
-| `DdeFreeStringHandle` | stdcall | Stub | `src/win32/user32.zig:336` (`stub_ret0_2`) |
-| `TranslateAcceleratorA` | stdcall | Stub | `src/win32/user32.zig:337` (`stub_ret0_3`) |
-| `TranslateMDISysAccel` | stdcall | Stub | `src/win32/user32.zig:338` (`stub_ret0_2`) |
-| `SetClipboardViewer` | stdcall | Stub | `src/win32/user32.zig:339` (`stub_ret0_1`) |
-| `DdeGetLastError` | stdcall | Stub | `src/win32/user32.zig:340` (`stub_ret0_1`) |
-| `DdeCreateStringHandleA` | stdcall | Stub | `src/win32/user32.zig:341` (`stub_ret0_3`) |
-| `DdeInitializeA` | stdcall | Stub | `src/win32/user32.zig:342` (`stub_ret0_4`) |
-| `ShowScrollBar` | stdcall | Stub | `src/win32/user32.zig:343` (`stub_ret0_3`) |
-| `DefMDIChildProcA` | stdcall | Partially implemented | `src/win32/user32.zig:735` (`stub_DefMDIChildProcA`) |
-| `DefFrameProcA` | stdcall | Partially implemented | `src/win32/user32.zig:729` (`stub_DefFrameProcA`) |
-| `DdeFreeDataHandle` | stdcall | Stub | `src/win32/user32.zig:346` (`stub_ret0_1`) |
-| `DdeUnaccessData` | stdcall | Stub | `src/win32/user32.zig:347` (`stub_ret0_1`) |
-| `DdeAccessData` | stdcall | Stub | `src/win32/user32.zig:348` (`stub_ret0_2`) |
-| `DdeKeepStringHandle` | stdcall | Stub | `src/win32/user32.zig:349` (`stub_ret0_2`) |
-| `GetMenuStringA` | stdcall | Stub | `src/win32/user32.zig:350` (`stub_ret0_5`) |
-| `ChangeClipboardChain` | stdcall | Stub | `src/win32/user32.zig:351` (`stub_ret0_2`) |
-| `DdeDisconnect` | stdcall | Stub | `src/win32/user32.zig:352` (`stub_ret0_1`) |
-| `DdeSetUserHandle` | stdcall | Stub | `src/win32/user32.zig:353` (`stub_ret0_3`) |
-| `DdeConnect` | stdcall | Stub | `src/win32/user32.zig:354` (`stub_ret0_4`) |
-| `DdeClientTransaction` | stdcall | Stub | `src/win32/user32.zig:355` (`stub_ret0_8`) |
-| `DdeGetData` | stdcall | Stub | `src/win32/user32.zig:356` (`stub_ret0_4`) |
-| `SetScrollRange` | stdcall | Stub | `src/win32/user32.zig:357` (`stub_ret0_5`) |
-| `EnumClipboardFormats` | stdcall | Stub | `src/win32/user32.zig:358` (`stub_ret0_1`) |
-| `ScrollWindow` | stdcall | Stub | `src/win32/user32.zig:359` (`stub_ret0_5`) |
-| `GetClipboardFormatNameA` | stdcall | Stub | `src/win32/user32.zig:360` (`stub_ret0_3`) |
-| `GetScrollPos` | stdcall | Stub | `src/win32/user32.zig:361` (`stub_ret0_2`) |
-| `GetScrollRange` | stdcall | Stub | `src/win32/user32.zig:362` (`stub_ret0_4`) |
+| `DdeUninitialize` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
+| `DdeFreeStringHandle` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
+| `TranslateAcceleratorA` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
+| `TranslateMDISysAccel` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
+| `SetClipboardViewer` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
+| `DdeGetLastError` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
+| `DdeCreateStringHandleA` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
+| `DdeInitializeA` | stdcall | Stub | `src/win32/user32.zig:506` (`stub_ret0_4`) |
+| `ShowScrollBar` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
+| `DefMDIChildProcA` | stdcall | Partially implemented | `src/win32/user32.zig:734` (`stub_DefMDIChildProcA`) |
+| `DefFrameProcA` | stdcall | Partially implemented | `src/win32/user32.zig:728` (`stub_DefFrameProcA`) |
+| `DdeFreeDataHandle` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
+| `DdeUnaccessData` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
+| `DdeAccessData` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
+| `DdeKeepStringHandle` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
+| `GetMenuStringA` | stdcall | Stub | `src/win32/user32.zig:507` (`stub_ret0_5`) |
+| `ChangeClipboardChain` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
+| `DdeDisconnect` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
+| `DdeSetUserHandle` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
+| `DdeConnect` | stdcall | Stub | `src/win32/user32.zig:506` (`stub_ret0_4`) |
+| `DdeClientTransaction` | stdcall | Stub | `src/win32/user32.zig:510` (`stub_ret0_8`) |
+| `DdeGetData` | stdcall | Stub | `src/win32/user32.zig:506` (`stub_ret0_4`) |
+| `SetScrollRange` | stdcall | Stub | `src/win32/user32.zig:507` (`stub_ret0_5`) |
+| `EnumClipboardFormats` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
+| `ScrollWindow` | stdcall | Stub | `src/win32/user32.zig:507` (`stub_ret0_5`) |
+| `GetClipboardFormatNameA` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
+| `GetScrollPos` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
+| `GetScrollRange` | stdcall | Stub | `src/win32/user32.zig:506` (`stub_ret0_4`) |
 | `LoadBitmapA` | stdcall | Partially implemented | `src/win32/user32/resource.zig:427` (`resource.LoadBitmapA`) |
-| `DdeQueryConvInfo` | stdcall | Stub | `src/win32/user32.zig:364` (`stub_ret0_3`) |
-| `GetClipboardFormatNameW` | stdcall | Stub | `src/win32/user32.zig:365` (`stub_ret0_3`) |
-| `SetProcessDefaultLayout` | stdcall | Stub | `src/win32/user32.zig:366` (`stub_ret0_1`) |
-| `GetProcessDefaultLayout` | stdcall | Stub | `src/win32/user32.zig:367` (`stub_ret0_1`) |
-| `RegisterHotKey` | stdcall | Stub | `src/win32/user32.zig:368` (`stub_ret0_4`) |
-| `UnregisterHotKey` | stdcall | Stub | `src/win32/user32.zig:369` (`stub_ret0_2`) |
-| `OpenInputDesktop` | stdcall | Stub | `src/win32/user32.zig:370` (`stub_ret0_3`) |
-| `WindowFromPoint` | stdcall | Partially implemented | `src/win32/user32/window.zig:2147` (`window.WindowFromPoint`) |
-| `GetCaretPos` | stdcall | Stub | `src/win32/user32.zig:372` (`stub_ret0_1`) |
+| `DdeQueryConvInfo` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
+| `GetClipboardFormatNameW` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
+| `SetProcessDefaultLayout` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
+| `GetProcessDefaultLayout` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
+| `RegisterHotKey` | stdcall | Stub | `src/win32/user32.zig:506` (`stub_ret0_4`) |
+| `UnregisterHotKey` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
+| `OpenInputDesktop` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
+| `WindowFromPoint` | stdcall | Partially implemented | `src/win32/user32/window.zig:2171` (`window.WindowFromPoint`) |
+| `GetCaretPos` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
 | `SetClassLongW` | stdcall | Partially implemented | `src/win32/user32/class.zig:198` (`class.SetClassLongA`) |
-| `EnableScrollBar` | stdcall | Stub | `src/win32/user32.zig:374` (`stub_ret0_3`) |
+| `EnableScrollBar` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
 | `wvsprintfW` | stdcall | Partially implemented | `src/win32/user32/format.zig:40` (`format.wvsprintfW`) |
-| `RegisterDeviceNotificationW` | stdcall | Stub | `src/win32/user32.zig:376` (`stub_ret0_3`) |
-| `SetPropW` | stdcall | Stub | `src/win32/user32.zig:377` (`stub_ret0_3`) |
-| `RemovePropW` | stdcall | Stub | `src/win32/user32.zig:378` (`stub_ret0_2`) |
-| `MonitorFromPoint` | stdcall | Partially implemented | `src/win32/user32.zig:661` (`stub_MonitorFromPoint`) |
+| `RegisterDeviceNotificationW` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
+| `SetPropW` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
+| `RemovePropW` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
+| `MonitorFromPoint` | stdcall | Partially implemented | `src/win32/user32.zig:669` (`stub_MonitorFromPoint`) |
 | `CreateDialogIndirectParamA` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:563` (`dialog.CreateDialogIndirectParam`) |
 | `CreateDialogIndirectParamW` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:563` (`dialog.CreateDialogIndirectParam`) |
-| `UnhookWindowsHook` | stdcall | Stub | `src/win32/user32.zig:382` (`stub_ret0_2`) |
-| `SetWindowsHookW` | stdcall | Stub | `src/win32/user32.zig:383` (`stub_ret0_2`) |
+| `UnhookWindowsHook` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
+| `SetWindowsHookW` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
 | `DefDlgProcW` | stdcall | Stub | `src/win32/user32/dialog.zig:727` (`dialog.stub_DefDlgProcA`) |
-| `GetPropW` | stdcall | Stub | `src/win32/user32.zig:385` (`stub_ret0_2`) |
-| `UnregisterDeviceNotification` | stdcall | Stub | `src/win32/user32.zig:386` (`stub_ret0_1`) |
-| `InvertRect` | stdcall | Stub | `src/win32/user32.zig:387` (`stub_ret0_2`) |
-| `PostThreadMessageW` | stdcall | Stub | `src/win32/user32.zig:388` (`stub_ret0_4`) |
+| `GetPropW` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
+| `UnregisterDeviceNotification` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
+| `InvertRect` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
+| `PostThreadMessageW` | stdcall | Stub | `src/win32/user32.zig:506` (`stub_ret0_4`) |
 | `CharLowerBuffW` | stdcall | Partially implemented | `src/win32/user32/char.zig:155` (`char.CharLowerBuffW`) |
-| `GetGuiResources` | stdcall | Stub | `src/win32/user32.zig:390` (`stub_ret0_2`) |
-| `SetMenuDefaultItem` | stdcall | Stub | `src/win32/user32.zig:391` (`stub_ret0_3`) |
-| `EnumWindowStationsW` | stdcall | Stub | `src/win32/user32.zig:392` (`stub_ret0_2`) |
+| `GetGuiResources` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
+| `SetMenuDefaultItem` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
+| `EnumWindowStationsW` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
 | `GetClassLongW` | stdcall | Partially implemented | `src/win32/user32/class.zig:248` (`class.GetClassLongA`) |
-| `IsHungAppWindow` | stdcall | Stub | `src/win32/user32.zig:394` (`stub_ret0_1`) |
-| `EnumDesktopsW` | stdcall | Stub | `src/win32/user32.zig:395` (`stub_ret0_3`) |
-| `CloseWindowStation` | stdcall | Stub | `src/win32/user32.zig:396` (`stub_ret0_1`) |
-| `InternalGetWindowText` | stdcall | Stub | `src/win32/user32.zig:397` (`stub_ret0_3`) |
-| `EndTask` | stdcall | Stub | `src/win32/user32.zig:398` (`stub_ret0_3`) |
-| `ShowWindowAsync` | stdcall | Stub | `src/win32/user32.zig:399` (`stub_ret0_2`) |
-| `CascadeWindows` | stdcall | Stub | `src/win32/user32.zig:400` (`stub_ret0_5`) |
-| `TileWindows` | stdcall | Stub | `src/win32/user32.zig:401` (`stub_ret0_5`) |
-| `SwitchToThisWindow` | stdcall | Stub | `src/win32/user32.zig:402` (`stub_ret0_2`) |
-| `GetLastActivePopup` | stdcall | Partially implemented | `src/win32/user32.zig:759` (`stub_GetLastActivePopup`) |
-| `OpenIcon` | stdcall | Stub | `src/win32/user32.zig:404` (`stub_ret0_1`) |
-| `GetShellWindow` | stdcall | Stub | `src/win32/user32.zig:405` (`stub_ret0_0`) |
-| `BeginDeferWindowPos` | stdcall | Partially implemented | `src/win32/user32.zig:766` (`stub_BeginDeferWindowPos`) |
+| `IsHungAppWindow` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
+| `EnumDesktopsW` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
+| `CloseWindowStation` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
+| `InternalGetWindowText` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
+| `EndTask` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
+| `ShowWindowAsync` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
+| `CascadeWindows` | stdcall | Stub | `src/win32/user32.zig:507` (`stub_ret0_5`) |
+| `TileWindows` | stdcall | Stub | `src/win32/user32.zig:507` (`stub_ret0_5`) |
+| `SwitchToThisWindow` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
+| `GetLastActivePopup` | stdcall | Partially implemented | `src/win32/user32.zig:758` (`stub_GetLastActivePopup`) |
+| `OpenIcon` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
+| `GetShellWindow` | stdcall | Stub | `src/win32/user32.zig:502` (`stub_ret0_0`) |
+| `BeginDeferWindowPos` | stdcall | Partially implemented | `src/win32/user32.zig:765` (`stub_BeginDeferWindowPos`) |
 | `DeferWindowPos` | stdcall | Partially implemented | `src/win32/user32.zig:773` (`stub_DeferWindowPos`) |
-| `EndDeferWindowPos` | stdcall | Stub | `src/win32/user32.zig:784` (`stub_EndDeferWindowPos`) |
-| `GetMenuItemInfoW` | stdcall | Stub | `src/win32/user32.zig:409` (`stub_ret0_4`) |
-| `GetDialogBaseUnits` | stdcall | Partially implemented | `src/win32/user32.zig:704` (`stub_GetDialogBaseUnits`) |
-| `MonitorFromRect` | stdcall | Partially implemented | `src/win32/user32.zig:669` (`stub_MonitorFromRect`) |
-| `GetUpdateRgn` | stdcall | Stub | `src/win32/user32.zig:412` (`stub_ret0_3`) |
-| `GetDCEx` | stdcall | Stub | `src/win32/user32.zig:413` (`stub_ret0_3`) |
-| `AllowSetForegroundWindow` | stdcall | Stub | `src/win32/user32.zig:414` (`stub_ret0_1`) |
-| `GetMenuItemRect` | stdcall | Stub | `src/win32/user32.zig:415` (`stub_ret0_4`) |
-| `MonitorFromWindow` | stdcall | Partially implemented | `src/win32/user32.zig:654` (`stub_MonitorFromWindow`) |
-| `OemToCharBuffA` | stdcall | Partially implemented | `src/win32/user32.zig:747` (`stub_CharToOemBuffA`) |
+| `EndDeferWindowPos` | stdcall | Stub | `src/win32/user32.zig:777` (`stub_EndDeferWindowPos`) |
+| `GetMenuItemInfoW` | stdcall | Stub | `src/win32/user32.zig:506` (`stub_ret0_4`) |
+| `GetDialogBaseUnits` | stdcall | Partially implemented | `src/win32/user32.zig:707` (`stub_GetDialogBaseUnits`) |
+| `MonitorFromRect` | stdcall | Partially implemented | `src/win32/user32.zig:677` (`stub_MonitorFromRect`) |
+| `GetUpdateRgn` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
+| `GetDCEx` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
+| `AllowSetForegroundWindow` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
+| `GetMenuItemRect` | stdcall | Stub | `src/win32/user32.zig:506` (`stub_ret0_4`) |
+| `MonitorFromWindow` | stdcall | Partially implemented | `src/win32/user32.zig:662` (`stub_MonitorFromWindow`) |
+| `OemToCharBuffA` | stdcall | Partially implemented | `src/win32/user32.zig:746` (`stub_CharToOemBuffA`) |
 | `SetWindowsHookExW` | stdcall | Partially implemented | `src/win32/user32/hook.zig:36` (`hook.SetWindowsHookEx`) |
 | `GetNextDlgTabItem` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:476` (`dialog.GetNextDlgTabItem`) |
 | `CharPrevW` | stdcall | Partially implemented | `src/win32/user32/char.zig:31` (`char.CharPrevW`) |
 | `CharUpperBuffW` | stdcall | Partially implemented | `src/win32/user32/char.zig:161` (`char.CharUpperBuffW`) |
-| `CreateIconIndirect` | stdcall | Stub | `src/win32/user32.zig:424` (`stub_ret0_1`) |
+| `CreateIconIndirect` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
 | `DialogBoxIndirectParamA` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:85` (`dialog.DialogBoxIndirectParam`) |
 | `DialogBoxIndirectParamW` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:85` (`dialog.DialogBoxIndirectParam`) |
-| `DrawAnimatedRects` | stdcall | Stub | `src/win32/user32.zig:427` (`stub_ret0_4`) |
-| `GetMenuStringW` | stdcall | Stub | `src/win32/user32.zig:428` (`stub_ret0_5`) |
+| `DrawAnimatedRects` | stdcall | Stub | `src/win32/user32.zig:506` (`stub_ret0_4`) |
+| `GetMenuStringW` | stdcall | Stub | `src/win32/user32.zig:507` (`stub_ret0_5`) |
 | `InsertMenuW` | stdcall | Partially implemented | `src/win32/user32/menu.zig:547` (`menu.stub_InsertMenuW`) |
-| `IsCharAlphaNumericA` | stdcall | Partially implemented | `src/win32/user32.zig:863` (`stub_IsCharAlphaNumericA`) |
-| `IsCharAlphaNumericW` | stdcall | Partially implemented | `src/win32/user32.zig:866` (`stub_IsCharAlphaNumericW`) |
-| `IsCharLowerA` | stdcall | Partially implemented | `src/win32/user32.zig:875` (`stub_IsCharLowerA`) |
-| `IsCharLowerW` | stdcall | Partially implemented | `src/win32/user32.zig:878` (`stub_IsCharLowerW`) |
-| `IsCharUpperA` | stdcall | Partially implemented | `src/win32/user32.zig:881` (`stub_IsCharUpperA`) |
-| `IsCharUpperW` | stdcall | Partially implemented | `src/win32/user32.zig:884` (`stub_IsCharUpperW`) |
-| `IsWindowUnicode` | stdcall | Stub | `src/win32/user32/window.zig:2153` (`window.IsWindowUnicode`) |
-| `MessageBoxExW` | stdcall | Stub | `src/win32/user32.zig:437` (`stub_ret0_5`) |
+| `IsCharAlphaNumericA` | stdcall | Partially implemented | `src/win32/user32.zig:877` (`stub_IsCharAlphaNumericA`) |
+| `IsCharAlphaNumericW` | stdcall | Partially implemented | `src/win32/user32.zig:880` (`stub_IsCharAlphaNumericW`) |
+| `IsCharLowerA` | stdcall | Partially implemented | `src/win32/user32.zig:889` (`stub_IsCharLowerA`) |
+| `IsCharLowerW` | stdcall | Partially implemented | `src/win32/user32.zig:892` (`stub_IsCharLowerW`) |
+| `IsCharUpperA` | stdcall | Partially implemented | `src/win32/user32.zig:895` (`stub_IsCharUpperA`) |
+| `IsCharUpperW` | stdcall | Partially implemented | `src/win32/user32.zig:898` (`stub_IsCharUpperW`) |
+| `IsWindowUnicode` | stdcall | Stub | `src/win32/user32/window.zig:2177` (`window.IsWindowUnicode`) |
+| `MessageBoxExW` | stdcall | Stub | `src/win32/user32.zig:507` (`stub_ret0_5`) |
 | `MessageBoxIndirectW` | stdcall | Stub | `src/win32/user32/dialog.zig:849` (`dialog.stub_MessageBoxIndirectA`) |
-| `ShowOwnedPopups` | stdcall | Stub | `src/win32/user32.zig:439` (`stub_ret0_2`) |
+| `ShowOwnedPopups` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
 | `UnregisterClassW` | stdcall | Partially implemented | `src/win32/user32/class.zig:126` (`class.stub_UnregisterClassA`) |
 | `GetClassInfoA` | stdcall | Partially implemented | `src/win32/user32/class.zig:280` (`class.GetClassInfoA`) |
-| `CallWindowProcA` | stdcall | Partially implemented | `src/win32/user32.zig:924` (`stub_CallWindowProcA`) |
+| `CallWindowProcA` | stdcall | Partially implemented | `src/win32/user32.zig:711` (`stub_CallWindowProcA`) |
 | `WaitMessage` | stdcall | Partially implemented | `src/win32/user32/message.zig:1820` (`message.WaitMessage`) |
-| `WaitForInputIdle` | stdcall | Stub | `src/win32/user32.zig:446` (`stub_ret0_2`) |
-| `SetWindowRgn` | stdcall | Stub | `src/win32/user32.zig:447` (`stub_ret0_3`) |
-| `SetPropA` | stdcall | Partially implemented | `src/win32/user32/window.zig:2083` (`window.SetPropA`) |
+| `WaitForInputIdle` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
+| `SetWindowRgn` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
+| `SetPropA` | stdcall | Partially implemented | `src/win32/user32/window.zig:2085` (`window.SetPropA`) |
 | `RemovePropA` | stdcall | Partially implemented | `src/win32/user32/window.zig:2034` (`window.GetRemovePropA`) |
-| `GetWindowRgn` | stdcall | Stub | `src/win32/user32.zig:450` (`stub_ret0_2`) |
+| `GetWindowRgn` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
 | `GetPropA` | stdcall | Partially implemented | `src/win32/user32/window.zig:2034` (`window.GetRemovePropA`) |
-| `GetKeyNameTextA` | stdcall | Stub | `src/win32/user32.zig:452` (`stub_ret0_3`) |
-| `GetCursor` | stdcall | Stub | `src/win32/user32.zig:453` (`stub_ret0_0`) |
-| `EnumThreadWindows` | stdcall | Partially implemented | `src/win32/user32/window.zig:1429` (`window.EnumThreadWindows`) |
-| `CreateIcon` | stdcall | Stub | `src/win32/user32.zig:455` (`stub_ret0_7`) |
+| `GetKeyNameTextA` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
+| `GetCursor` | stdcall | Stub | `src/win32/user32.zig:502` (`stub_ret0_0`) |
+| `EnumThreadWindows` | stdcall | Partially implemented | `src/win32/user32/window.zig:1431` (`window.EnumThreadWindows`) |
+| `CreateIcon` | stdcall | Stub | `src/win32/user32.zig:509` (`stub_ret0_7`) |
 | `wvsprintfA` | stdcall | Partially implemented | `src/win32/user32/format.zig:35` (`format.wvsprintfA`) |
-| `mouse_event` | stdcall | Stub | `src/win32/user32.zig:458` (`stub_ret0_5`) |
-| `keybd_event` | stdcall | Stub | `src/win32/user32.zig:459` (`stub_ret0_4`) |
-| `ToUnicode` | stdcall | Stub | `src/win32/user32.zig:460` (`stub_ret0_6`) |
-| `ToAscii` | stdcall | Stub | `src/win32/user32.zig:461` (`stub_ret0_5`) |
-| `TabbedTextOutA` | stdcall | Stub | `src/win32/user32.zig:462` (`stub_ret0_8`) |
-| `SetParent` | stdcall | Stub | `src/win32/user32.zig:463` (`stub_ret0_2`) |
-| `SetMenuItemInfoW` | stdcall | Stub | `src/win32/user32.zig:464` (`stub_ret0_4`) |
-| `SetMenuItemInfoA` | stdcall | Stub | `src/win32/user32.zig:465` (`stub_ret0_4`) |
-| `SetMenuItemBitmaps` | stdcall | Stub | `src/win32/user32.zig:466` (`stub_ret0_5`) |
-| `OpenDesktopA` | stdcall | Stub | `src/win32/user32.zig:467` (`stub_ret0_4`) |
-| `ModifyMenuW` | stdcall | Stub | `src/win32/user32.zig:468` (`stub_ret0_5`) |
-| `ModifyMenuA` | stdcall | Stub | `src/win32/user32.zig:469` (`stub_ret0_5`) |
-| `MapVirtualKeyW` | stdcall | Stub | `src/win32/user32.zig:470` (`stub_ret0_2`) |
-| `LookupIconIdFromDirectoryEx` | stdcall | Stub | `src/win32/user32.zig:471` (`stub_ret0_5`) |
-| `LockWindowUpdate` | stdcall | Stub | `src/win32/user32.zig:472` (`stub_ret0_1`) |
-| `LoadKeyboardLayoutA` | stdcall | Stub | `src/win32/user32.zig:473` (`stub_ret0_2`) |
-| `IsCharAlphaA` | stdcall | Partially implemented | `src/win32/user32.zig:869` (`stub_IsCharAlphaA`) |
-| `IsCharAlphaW` | stdcall | Partially implemented | `src/win32/user32.zig:872` (`stub_IsCharAlphaW`) |
+| `mouse_event` | stdcall | Stub | `src/win32/user32.zig:507` (`stub_ret0_5`) |
+| `keybd_event` | stdcall | Stub | `src/win32/user32.zig:506` (`stub_ret0_4`) |
+| `ToUnicode` | stdcall | Stub | `src/win32/user32.zig:508` (`stub_ret0_6`) |
+| `ToAscii` | stdcall | Stub | `src/win32/user32.zig:507` (`stub_ret0_5`) |
+| `TabbedTextOutA` | stdcall | Stub | `src/win32/user32.zig:510` (`stub_ret0_8`) |
+| `SetParent` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
+| `SetMenuItemInfoW` | stdcall | Stub | `src/win32/user32.zig:506` (`stub_ret0_4`) |
+| `SetMenuItemInfoA` | stdcall | Stub | `src/win32/user32.zig:506` (`stub_ret0_4`) |
+| `SetMenuItemBitmaps` | stdcall | Stub | `src/win32/user32.zig:507` (`stub_ret0_5`) |
+| `OpenDesktopA` | stdcall | Stub | `src/win32/user32.zig:506` (`stub_ret0_4`) |
+| `ModifyMenuW` | stdcall | Stub | `src/win32/user32.zig:507` (`stub_ret0_5`) |
+| `ModifyMenuA` | stdcall | Stub | `src/win32/user32.zig:507` (`stub_ret0_5`) |
+| `MapVirtualKeyW` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
+| `LookupIconIdFromDirectoryEx` | stdcall | Stub | `src/win32/user32.zig:507` (`stub_ret0_5`) |
+| `LockWindowUpdate` | stdcall | Stub | `src/win32/user32.zig:503` (`stub_ret0_1`) |
+| `LoadKeyboardLayoutA` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
+| `IsCharAlphaA` | stdcall | Partially implemented | `src/win32/user32.zig:883` (`stub_IsCharAlphaA`) |
+| `IsCharAlphaW` | stdcall | Partially implemented | `src/win32/user32.zig:886` (`stub_IsCharAlphaW`) |
 | `InsertMenuItemW` | stdcall | Partially implemented | `src/win32/user32/menu.zig:595` (`menu.InsertMenuItemW`) |
-| `GetTabbedTextExtentW` | stdcall | Stub | `src/win32/user32.zig:477` (`stub_ret0_5`) |
-| `GetTabbedTextExtentA` | stdcall | Stub | `src/win32/user32.zig:478` (`stub_ret0_5`) |
+| `GetTabbedTextExtentW` | stdcall | Stub | `src/win32/user32.zig:507` (`stub_ret0_5`) |
+| `GetTabbedTextExtentA` | stdcall | Stub | `src/win32/user32.zig:507` (`stub_ret0_5`) |
 | `GetMenuItemInfoA` | stdcall | Partially implemented | `src/win32/user32/menu.zig:704` (`menu.GetMenuItemInfoA`) |
 | `GetMenuItemID` | stdcall | Partially implemented | `src/win32/user32/menu.zig:653` (`menu.GetMenuItemID`) |
-| `FindWindowExA` | stdcall | Stub | `src/win32/user32.zig:481` (`stub_ret0_4`) |
-| `EnumDesktopWindows` | stdcall | Partially implemented | `src/win32/user32/window.zig:1423` (`window.EnumDesktopWindows`) |
-| `EnumChildWindows` | stdcall | Partially implemented | `src/win32/user32/window.zig:1435` (`window.EnumChildWindows`) |
-| `DrawIconEx` | stdcall | Stub | `src/win32/user32.zig:484` (`stub_ret0_9`) |
-| `DrawFrameControl` | stdcall | Stub | `src/win32/user32.zig:485` (`stub_ret0_4`) |
-| `CreateIconFromResourceEx` | stdcall | Stub | `src/win32/user32.zig:486` (`stub_ret0_7`) |
-| `CreateAcceleratorTableA` | stdcall | Stub | `src/win32/user32.zig:487` (`stub_ret0_2`) |
+| `FindWindowExA` | stdcall | Stub | `src/win32/user32.zig:506` (`stub_ret0_4`) |
+| `EnumDesktopWindows` | stdcall | Partially implemented | `src/win32/user32/window.zig:1425` (`window.EnumDesktopWindows`) |
+| `EnumChildWindows` | stdcall | Partially implemented | `src/win32/user32/window.zig:1437` (`window.EnumChildWindows`) |
+| `DrawIconEx` | stdcall | Stub | `src/win32/user32.zig:511` (`stub_ret0_9`) |
+| `DrawFrameControl` | stdcall | Stub | `src/win32/user32.zig:506` (`stub_ret0_4`) |
+| `CreateIconFromResourceEx` | stdcall | Stub | `src/win32/user32.zig:509` (`stub_ret0_7`) |
+| `CreateAcceleratorTableA` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |
 | `CharPrevExA` | stdcall | Partially implemented | `src/win32/user32/char.zig:26` (`char.CharPrevExA`) |
 | `CharNextExA` | stdcall | Partially implemented | `src/win32/user32/char.zig:21` (`char.CharNextExA`) |
-| `AttachThreadInput` | stdcall | Stub | `src/win32/user32.zig:490` (`stub_ret0_3`) |
+| `AttachThreadInput` | stdcall | Stub | `src/win32/user32.zig:505` (`stub_ret0_3`) |
 | `CharLowerBuffA` | stdcall | Partially implemented | `src/win32/user32/char.zig:123` (`char.CharLowerBuffA`) |
 | `CharUpperBuffA` | stdcall | Partially implemented | `src/win32/user32/char.zig:129` (`char.CharUpperBuffA`) |
-| `ActivateKeyboardLayout` | stdcall | Stub | `src/win32/user32.zig:493` (`stub_ret0_2`) |
+| `ActivateKeyboardLayout` | stdcall | Stub | `src/win32/user32.zig:504` (`stub_ret0_2`) |

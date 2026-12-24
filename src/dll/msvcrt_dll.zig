@@ -34,6 +34,7 @@ comptime {
     @export(&string.strtol, .{ .name = "strtol" });
     @export(&string.atoi, .{ .name = "atoi" });
     @export(&string.strupr, .{ .name = "_strupr" });
+    @export(&string.strlwr, .{ .name = "_strlwr" });
 
     // Wide string
     @export(&string.wcslen, .{ .name = "wcslen" });

@@ -39,13 +39,14 @@ pub fn register(environment: *env.Environment) !void {
         "malloc", "calloc", "realloc", "free", "memset", "memcpy", "memmove", "memcmp", "_memicmp",
     });
     try registerNamed(environment, string, &.{
-        "strlen",      "strcpy",  "strncpy",  "strcat",  "strncat", "strcmp",    "strncmp",    "_stricmp",  "_strnicmp", "strchr",   "strrchr",  "strstr",
-        "strpbrk",     "strcspn", "strtok",   "_strdup", "_wcsdup", "atoi",      "_itoa",      "_ultoa",    "strtoul",   "strtol",   "_atoi64",  "_strtoi64",
-        "_strtoui64",  "_i64toa", "_ui64toa", "atof",    "wcslen",  "wcscpy",    "wcsncpy",    "wcscat",    "wcscmp",    "wcsncmp",  "_wcsicmp", "_wcsnicmp",
-        "wcschr",      "_wcsupr", "wcstol",   "_wtoi",   "_wtoi64", "_wcstoi64", "_wcstoui64", "_i64tow",   "_ui64tow",  "isalnum",  "isalpha",  "isdigit",
-        "isxdigit",    "isspace", "isprint",  "ispunct", "isupper", "islower",   "tolower",    "toupper",   "iswctype",  "towlower", "towupper", "_isctype",
-        "_ismbcspace", "_mbsinc", "_mbccpy",  "_mbclen", "_mbsdec", "_strupr",   "_atoldbl",   "iswspace",  "iswdigit",  "wcsrchr",  "iswalpha", "wcstoul",
-        "strspn",      "wcsspn",  "_wcsrev",  "wcstok",  "strtod",  "wcstod",    "_swab",      "iswxdigit", "wcsstr",    "_wcslwr",  "_itow",    "iscntrl",
+        "strlen",      "strcpy",  "strncpy",  "strcat",  "strncat", "strcmp",    "strncmp",    "_stricmp", "_strnicmp", "strchr",   "strrchr",  "strstr",
+        "strpbrk",     "strcspn", "strtok",   "_strdup", "_wcsdup", "atoi",      "_itoa",      "_ultoa",   "strtoul",   "strtol",   "_atoi64",  "_strtoi64",
+        "_strtoui64",  "_i64toa", "_ui64toa", "atof",    "wcslen",  "wcscpy",    "wcsncpy",    "wcscat",   "wcscmp",    "wcsncmp",  "_wcsicmp", "_wcsnicmp",
+        "wcschr",      "_wcsupr", "wcstol",   "_wtoi",   "_wtoi64", "_wcstoi64", "_wcstoui64", "_i64tow",  "_ui64tow",  "isalnum",  "isalpha",  "isdigit",
+        "isxdigit",    "isspace", "isprint",  "ispunct", "isupper", "islower",   "tolower",    "toupper",  "iswctype",  "towlower", "towupper", "_isctype",
+        "_ismbcspace", "_mbsinc", "_mbccpy",  "_mbclen", "_mbsdec", "_strupr",   "_strlwr",    "_atoldbl", "iswspace",  "iswdigit", "wcsrchr",  "iswalpha",
+        "wcstoul",     "strspn",  "wcsspn",   "_wcsrev", "wcstok",  "strtod",    "wcstod",     "_swab",    "iswxdigit", "wcsstr",   "_wcslwr",  "_itow",
+        "iscntrl",
     });
     try registerNamed(environment, path, &.{
         "_getcwd", "_searchenv", "tmpnam", "_tempnam", "_mktemp", "_splitpath", "_makepath", "_fullpath", "_getdcwd", "_wsplitpath", "_chdir", "_chdrive",
@@ -57,7 +58,7 @@ pub fn register(environment: *env.Environment) !void {
     });
     try registerNamed(environment, io, &.{
         "_setmode",  "fopen",   "fclose", "fread",  "fwrite", "fseek",   "ftell", "fgetc",   "getchar",    "putchar", "fputc", "ungetc", "fflush",
-        "_flushall", "setvbuf", "rewind", "ferror", "feof",   "freopen", "fgets", "_fsopen", "_fcloseall",
+        "_flushall", "setvbuf", "rewind", "ferror", "feof",   "freopen", "fgets", "_fsopen", "_fcloseall", "_fdopen",
     });
     try registerNamed(environment, fmt, &.{
         "__stdio_common_vfprintf", "__stdio_common_vsprintf", "__stdio_common_vfscanf", "__stdio_common_vsscanf", "puts", "fputs",

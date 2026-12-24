@@ -1097,7 +1097,8 @@ test "_initterm_e under the interpreter returns the first nonzero result" {
         try std.testing.expectEqual(0, queueCheckedInits(&funcs));
         var cpu: @import("../../x86/cpu.zig").Cpu = .{ .memory = gmem, .eip = 0, .esp = 512, .ecx = 0 };
         thunks.buildInittermTrampoline(&cpu);
-        gmem = cpu.memory;
+        // The stubs allocate from `gmem`, whichever copy the CPU runs on.
+        try std.testing.expect(gmem.guestAlloc(16) != cpu.eip);
         @import("../../x86/execute.zig").run(&cpu);
         try std.testing.expectEqual(want, cpu.eax);
         try std.testing.expectEqual(2, cpu.ecx);

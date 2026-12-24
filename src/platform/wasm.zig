@@ -138,9 +138,25 @@ pub fn pipe() ![2]i32 {
     return error.SystemResources;
 }
 
+/// Duplicates not closed yet, by descriptor.
+var duplicates: [256]u8 = @splat(0);
+
+/// WASI preview 1 has no dup. A duplicate shares the file position of its
+/// original, so the same number serves for both until each has been closed.
 pub fn dup(fd: i32) !i32 {
-    _ = fd;
-    return error.SystemResources;
+    var stat: std.os.wasi.fdstat_t = undefined;
+    if (fd < 0 or fd >= duplicates.len or std.os.wasi.fd_fdstat_get(fd, &stat) != .SUCCESS) return error.SystemResources;
+    const count = &duplicates[@intCast(fd)];
+    if (count.* == std.math.maxInt(u8)) return error.SystemResources;
+    count.* += 1;
+    return fd;
+}
+
+/// Whether a close of `fd` only ends a duplicate, which leaves the file open.
+pub fn closeDuplicate(fd: i32) bool {
+    if (fd < 0 or fd >= duplicates.len or duplicates[@intCast(fd)] == 0) return false;
+    duplicates[@intCast(fd)] -= 1;
+    return true;
 }
 
 /// Seek on WASM: the fd is a WASI fd, so delegate to fd_seek.

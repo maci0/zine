@@ -369,8 +369,10 @@ fn createWindowExInternal(
         if (is_first_or_main) {
             user32.setWindowStyle(dwStyle);
             user32.setWindowExStyle(dwExStyle);
-            user32.setWindowX(x);
-            user32.setWindowY(y);
+            // Windows places the window itself, and y has another meaning then.
+            const default_place = x == w32.CW_USEDEFAULT;
+            user32.setWindowX(if (default_place) 0 else x);
+            user32.setWindowY(if (default_place or y == w32.CW_USEDEFAULT) 0 else y);
             menu.showBar(if (hMenu != 0) hMenu else if (class) |c| menu.loadMenu(c.menu) else 0);
             if (class) |c| {
                 user32.setGlobalWndproc(c.class.lpfnWndProc);
@@ -663,7 +665,7 @@ fn offsetBy(rect: user32.RECT, dx: i32, dy: i32) user32.RECT {
 /// the frontends draw its border inside.
 pub fn clientArea(hWnd: usize) user32.RECT {
     const adj = user32.calcFrameAdjustments(user32.getWindowStyle(), user32.getWindowHasMenu(), user32.getWindowExStyle());
-    const main_area = offsetBy(.{ .left = 0, .top = 0, .right = user32.getCurrentClientWidth(), .bottom = user32.getCurrentClientHeight() }, user32.getWindowX() + adj.left, user32.getWindowY() + adj.top);
+    const main_area = offsetBy(.{ .left = 0, .top = 0, .right = user32.getCurrentClientWidth(), .bottom = user32.getCurrentClientHeight() }, user32.getWindowX() +% adj.left, user32.getWindowY() +% adj.top);
     var area: ?user32.RECT = null;
     var hwnd = hWnd;
     // As many steps as windows: a cycle of parents ends too.
@@ -678,14 +680,14 @@ pub fn clientArea(hWnd: usize) user32.RECT {
 
 pub fn stub_GetClientRect(hWnd: usize, lpRect: *align(1) user32.RECT) callconv(w32cc.WINAPI) i32 {
     const area = clientArea(hWnd);
-    lpRect.* = offsetBy(area, -area.left, -area.top);
+    lpRect.* = offsetBy(area, 0 -% area.left, 0 -% area.top);
     if (trace.enable_tracing) trace.print("USER32: GetClientRect({x}) -> {d}x{d}\n", .{ hWnd, lpRect.right, lpRect.bottom });
     return 1;
 }
 
 pub fn stub_GetWindowRect(hWnd: usize, lpRect: *align(1) user32.RECT) callconv(w32cc.WINAPI) i32 {
     const has_place = if (user32.snapshotWindowInfo(hWnd)) |info| info.rect != null else false;
-    lpRect.* = if (has_place) clientArea(hWnd) else .{ .left = user32.getWindowX(), .top = user32.getWindowY(), .right = user32.getWindowX() + user32.getWindowWidth(), .bottom = user32.getWindowY() + user32.getWindowHeight() };
+    lpRect.* = if (has_place) clientArea(hWnd) else .{ .left = user32.getWindowX(), .top = user32.getWindowY(), .right = user32.getWindowX() +% user32.getWindowWidth(), .bottom = user32.getWindowY() +% user32.getWindowHeight() };
     if (trace.enable_tracing) trace.print("USER32: GetWindowRect({x}) -> {any}\n", .{ hWnd, lpRect.* });
     return 1;
 }
@@ -1102,7 +1104,7 @@ pub fn stub_ClientToScreen(hWnd: usize, lpPoint: usize) callconv(w32cc.WINAPI) i
 pub fn stub_ScreenToClient(hWnd: usize, lpPoint: usize) callconv(w32cc.WINAPI) i32 {
     if (lpPoint == 0) return 0;
     const area = clientArea(hWnd);
-    movePoints(lpPoint, 1, -area.left, -area.top);
+    movePoints(lpPoint, 1, 0 -% area.left, 0 -% area.top);
     return 1;
 }
 
@@ -1112,8 +1114,8 @@ pub fn MapWindowPoints(hWndFrom: usize, hWndTo: usize, lpPoints: usize, cPoints:
     for ([_]usize{ hWndFrom, hWndTo }, [_]i32{ 1, -1 }) |hwnd, sign| {
         if (hwnd == 0 or hwnd == stub_GetDesktopWindow()) continue;
         const area = clientArea(hwnd);
-        offset[0] += sign * area.left;
-        offset[1] += sign * area.top;
+        offset[0] +%= sign *% area.left;
+        offset[1] +%= sign *% area.top;
     }
     if (lpPoints != 0) movePoints(lpPoints, cPoints, offset[0], offset[1]);
     return offset[1] << 16 | (offset[0] & 0xFFFF);
@@ -2116,6 +2118,28 @@ test "a window keeps its properties until they or it are removed" {
     try testing.expectEqual([2]usize{ 8, 0 }, [2]usize{ RemovePropW(hwnd, @intFromPtr(L("Data"))), GetPropA(hwnd, @intFromPtr("Data")) });
     _ = stub_DestroyWindow(hwnd);
     try testing.expectEqual(@as(usize, 0), GetPropA(hwnd, 0xC123));
+}
+
+test "a main window at the edge of the coordinates keeps its size" {
+    const saved = [_]i32{ user32.getWindowX(), user32.getWindowY(), user32.getWindowWidth(), user32.getWindowHeight(), user32.getCurrentClientWidth(), user32.getCurrentClientHeight() };
+    defer inline for (.{ user32.setWindowX, user32.setWindowY, user32.setWindowWidth, user32.setWindowHeight, user32.setCurrentClientWidth, user32.setCurrentClientHeight }, saved) |set, value| set(value);
+    setWindowSize(360, 240, 0x00CF0000, 0);
+    const client: user32.RECT = .{ .left = 0, .top = 0, .right = user32.getCurrentClientWidth(), .bottom = user32.getCurrentClientHeight() };
+    for ([_]i32{ std.math.minInt(i32), std.math.minInt(i32) + 1, std.math.maxInt(i32) }) |at| {
+        user32.setWindowX(at);
+        user32.setWindowY(at);
+        var rect: user32.RECT = undefined;
+        _ = stub_GetClientRect(0, &rect);
+        try testing.expectEqual(client, rect);
+        _ = stub_GetWindowRect(0, &rect);
+        try testing.expectEqual([2]i32{ 360, 240 }, [2]i32{ rect.right -% rect.left, rect.bottom -% rect.top });
+        const area = clientArea(0);
+        var point: w32.POINT = .{ .x = area.left, .y = area.top };
+        if (comptime @import("../../platform.zig").host_pointers_fit_u32) {
+            _ = stub_ScreenToClient(0, @intFromPtr(&point));
+            try testing.expectEqual(w32.POINT{ .x = 0, .y = 0 }, point);
+        }
+    }
 }
 
 test "a child has a place, a style and a visibility of its own" {

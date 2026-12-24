@@ -51,44 +51,77 @@ fn selectedFont(hdc: usize) ?gdi32.FontData {
     return if (object.obj_type == .Font) object.data.font else null;
 }
 
-/// DrawTextA: formats text within a rectangle, supports DT_CALCRECT and basic alignment.
-/// Implementation status: Partially implemented (calculates rect, draws placeholder)
+/// Lays text out in a rectangle, or measures it with DT_CALCRECT.
+/// Implementation status: Partially implemented (line breaks and alignment; no
+/// word wrap, tabs, ellipsis, clipping or `&` prefixes)
 pub fn DrawTextA(hdc: usize, lpchText: usize, cchText: i32, lprc: usize, fmt: u32) callconv(w32cc.WINAPI) i32 {
     const len: i32 = if (cchText >= 0) cchText else @intCast(trace.c_span(lpchText).len);
-    return drawText(hdc, lpchText, len, lprc, fmt, drawing.TextOutA);
+    return drawText(u8, hdc, lpchText, len, lprc, fmt);
 }
 
 /// Wide twin of DrawTextA: `cchText` and the measured width count UTF-16 units.
-/// Implementation status: Partially implemented (calculates rect, draws placeholder)
+/// Implementation status: Partially implemented (as DrawTextA)
 pub fn DrawTextW(hdc: usize, lpchText: usize, cchText: i32, lprc: usize, fmt: u32) callconv(w32cc.WINAPI) i32 {
     const len: i32 = if (cchText >= 0) cchText else @intCast(trace.c_span_w(lpchText).len);
-    return drawText(hdc, lpchText, len, lprc, fmt, drawing.TextOutW);
+    return drawText(u16, hdc, lpchText, len, lprc, fmt);
 }
 
-fn drawText(hdc: usize, lpchText: usize, len: i32, lprc: usize, fmt: u32, textOut: *const @TypeOf(drawing.TextOutA)) i32 {
-    // DT_CALCRECT = 0x0400 — compute rect but don't draw
-    const DT_CALCRECT: u32 = 0x0400;
+const DT_CENTER: u32 = 0x0001;
+const DT_RIGHT: u32 = 0x0002;
+const DT_VCENTER: u32 = 0x0004;
+const DT_BOTTOM: u32 = 0x0008;
+const DT_SINGLELINE: u32 = 0x0020;
+const DT_CALCRECT: u32 = 0x0400;
 
-    // Get font metrics for height calculation
-    const font = selectedFont(hdc);
-    const fh = if (font) |f| f.tmHeight() else 13;
-    const aw = if (font) |f| f.aveCharWidth() else 6;
+fn drawText(comptime Unit: type, hdc: usize, lpchText: usize, len: i32, lprc: usize, fmt: u32) i32 {
+    const face = @import("../gdi32/font5x7.zig");
+    const font = selectedFont(hdc) orelse gdi32.FontData{ .height = 13, .width = 6 };
+    const line_height = font.tmHeight();
+    if (lpchText == 0 or lprc == 0) return line_height;
+    const text = @as([*]align(1) const Unit, @ptrFromInt(trace.addr(lpchText)))[0..@intCast(len)];
+    const rect = @as(*align(1) w32.RECT, @ptrFromInt(trace.addr(lprc)));
+    const single = fmt & DT_SINGLELINE != 0;
 
-    // Calculate bounding rect
-    const text_width = len * aw;
-    const text_height = fh;
+    // Vertical alignment applies to a single line only. Placement uses the
+    // size of the drawn face, which does not follow the selected font.
+    const offset: i32 = if (!single or fmt & DT_CALCRECT != 0)
+        0
+    else if (fmt & DT_VCENTER != 0)
+        @divTrunc(rect.bottom -| rect.top -| face.glyph_height, 2)
+    else if (fmt & DT_BOTTOM != 0)
+        rect.bottom -| rect.top -| face.glyph_height
+    else
+        0;
 
-    if (lprc != 0) {
-        const rect = @as(*align(1) w32.RECT, @ptrFromInt(trace.addr(lprc)));
+    var widest: i32 = 0;
+    var height: i32 = 0;
+    var start: usize = 0;
+    while (true) {
+        const newline = if (single) null else for (text[start..], start..) |unit, i| {
+            if (unit == '\n') break i;
+        } else null;
+        var end = newline orelse text.len;
+        const next = end + 1;
+        if (newline != null and end > start and text[end - 1] == '\r') end -= 1;
+        const count: i32 = @intCast(end - start);
         if (fmt & DT_CALCRECT != 0) {
-            rect.bottom = rect.top + text_height;
-            rect.right = rect.left + text_width;
+            widest = @max(widest, font.advanceWidth(count));
         } else {
-            _ = textOut(hdc, rect.left, rect.top, lpchText, len);
+            const spare = rect.right -| rect.left -| count *| face.glyph_width;
+            const indent = if (fmt & DT_CENTER != 0) @divTrunc(spare, 2) else if (fmt & DT_RIGHT != 0) spare else 0;
+            const at = lpchText + start * @sizeOf(Unit);
+            const textOut = if (Unit == u8) drawing.TextOutA else drawing.TextOutW;
+            _ = textOut(hdc, rect.left +| indent, rect.top +| offset +| height, at, count);
         }
+        height +|= line_height;
+        if (newline == null or next == text.len) break;
+        start = next;
     }
-
-    return text_height;
+    if (fmt & DT_CALCRECT != 0) {
+        rect.right = rect.left +| widest;
+        rect.bottom = rect.top +| height;
+    }
+    return height +| offset;
 }
 
 /// Draws gray text at (X, Y), or what `lpOutputFunc(hdc, lpData, nCount)` draws
@@ -159,7 +192,6 @@ test "USER32 formatters use cdecl variadics and stdcall argument lists" {
 }
 
 test "DrawTextW measures UTF-16 units like DrawTextA measures bytes" {
-    const DT_CALCRECT: u32 = 0x0400;
     var narrow = std.mem.zeroes(w32.RECT);
     var wide = std.mem.zeroes(w32.RECT);
     _ = DrawTextA(0, @intFromPtr("Hello"), -1, @intFromPtr(&narrow), DT_CALCRECT);
@@ -167,4 +199,45 @@ test "DrawTextW measures UTF-16 units like DrawTextA measures bytes" {
     _ = DrawTextW(0, @intFromPtr(text), -1, @intFromPtr(&wide), DT_CALCRECT);
     try std.testing.expect(narrow.right > 0);
     try std.testing.expectEqual(narrow, wide);
+}
+
+test "DrawText places each line by its alignment flags" {
+    const testing = std.testing;
+    const object = @import("../gdi32/object.zig");
+    const hdc = dc.CreateCompatibleDC(0);
+    defer _ = dc.stub_DeleteDC(hdc);
+    const bitmap = object.CreateCompatibleBitmap(hdc, 40, 40);
+    defer _ = object.stub_DeleteObject(bitmap);
+    const old = object.SelectObject(hdc, bitmap);
+    defer _ = object.SelectObject(hdc, old);
+    _ = dc.SetBkMode(hdc, 1); // TRANSPARENT
+    _ = dc.SetTextColor(hdc, 0x00FFFFFF);
+
+    // "H" fills columns 0 and 4 and rows 0 to 6 of its 6x7 cell.
+    const cases = [_]struct { text: [:0]const u8, flags: u32, x: i32, y: i32 }{
+        .{ .text = "H", .flags = 0, .x = 0, .y = 0 },
+        .{ .text = "H", .flags = DT_CENTER, .x = 17, .y = 0 },
+        .{ .text = "H", .flags = DT_RIGHT, .x = 34, .y = 0 },
+        .{ .text = "H", .flags = DT_VCENTER, .x = 0, .y = 0 }, // needs DT_SINGLELINE
+        .{ .text = "H", .flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE, .x = 17, .y = 16 },
+        .{ .text = "H", .flags = DT_BOTTOM | DT_SINGLELINE, .x = 0, .y = 33 },
+        .{ .text = " \r\nH", .flags = DT_RIGHT, .x = 34, .y = 13 },
+    };
+    for (cases) |case| {
+        _ = drawing.PatBlt(hdc, 0, 0, 40, 40, 0x00000042); // BLACKNESS
+        var rect: w32.RECT = .{ .left = 0, .top = 0, .right = 40, .bottom = 40 };
+        _ = DrawTextA(hdc, @intFromPtr(case.text.ptr), -1, @intFromPtr(&rect), case.flags);
+        const first = for (0..40 * 40) |i| {
+            if (drawing.GetPixel(hdc, @intCast(i % 40), @intCast(i / 40)) & 0xFFFFFF != 0) break i;
+        } else return error.NothingDrawn;
+        try testing.expectEqual([2]i32{ case.x, case.y }, .{ @as(i32, @intCast(first % 40)), @as(i32, @intCast(first / 40)) });
+    }
+
+    var rect: w32.RECT = .{ .left = 5, .top = 5, .right = 0, .bottom = 0 };
+    const height = DrawTextA(hdc, @intFromPtr("ab\nabcd\n"), -1, @intFromPtr(&rect), DT_CALCRECT);
+    var one: w32.RECT = .{ .left = 5, .top = 5, .right = 0, .bottom = 0 };
+    const line = DrawTextA(hdc, @intFromPtr("abcd"), -1, @intFromPtr(&one), DT_CALCRECT);
+    try testing.expectEqual(2 * line, height);
+    try testing.expectEqual(one.right, rect.right);
+    try testing.expectEqual(5 + height, rect.bottom);
 }
