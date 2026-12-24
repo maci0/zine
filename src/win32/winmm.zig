@@ -1,7 +1,7 @@
 //! Windows Multimedia (WINMM.dll) implementation.
 const std = @import("std");
-const shared = @import("shared.zig");
 const env = @import("../loader/env.zig");
+const shared = @import("shared.zig");
 const trace = @import("../trace.zig");
 const renderer = @import("../gui/renderer.zig");
 const dsound_stubs = @import("dsound.zig");
@@ -54,7 +54,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "timeGetTime", stubs.timeGetTime);
     try environment.addBuiltinExportComptime(m, "waveOutSetVolume", stubs.waveOutSetVolume);
     try environment.addBuiltinExportComptime(m, "waveOutGetVolume", stubs.waveOutGetVolume);
-    try environment.addBuiltinExportComptime(m, "PlaySoundA", stubs.stub_PlaySoundA);
+    try environment.addBuiltinExportComptime(m, "PlaySoundA", stubs.PlaySoundA);
     try environment.addBuiltinExportComptime(m, "timeGetDevCaps", stubs.stub_timeGetDevCaps);
     try environment.addBuiltinExportComptime(m, "timeBeginPeriod", stubs.stub_timeBeginPeriod);
     try environment.addBuiltinExportComptime(m, "timeEndPeriod", stubs.stub_timeEndPeriod);
@@ -62,7 +62,9 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "timeKillEvent", stubs.timeKillEvent);
 
     const kernel32 = @import("kernel32.zig");
-    try environment.addBuiltinExportComptime(m, "PlaySoundW", stubs.stub_PlaySoundA);
+    try environment.addBuiltinExportComptime(m, "PlaySoundW", stubs.PlaySoundW);
+    try environment.addBuiltinExportComptime(m, "sndPlaySoundA", stubs.sndPlaySoundA);
+    try environment.addBuiltinExportComptime(m, "sndPlaySoundW", stubs.sndPlaySoundW);
     try environment.addBuiltinExportComptime(m, "waveOutGetNumDevs", stubs.stub_waveOutGetNumDevs);
     try environment.addBuiltinExportComptime(m, "waveInGetNumDevs", kernel32.stub_args0);
     try environment.addBuiltinExportComptime(m, "mixerGetNumDevs", kernel32.stub_args0);
@@ -73,13 +75,17 @@ pub fn register(environment: *env.Environment) !void {
     // --- MSS32.DLL required WINMM imports ---
     // waveOut functions
     try environment.addBuiltinExportComptime(m, "waveOutOpen", stubs.waveOutOpen);
-    try environment.addBuiltinExportComptime(m, "waveOutClose", stubs.stub_waveOutClose_);
-    try environment.addBuiltinExportComptime(m, "waveOutReset", stubs.stub_waveOutReset);
+    try environment.addBuiltinExportComptime(m, "waveOutClose", stubs.waveOutClose);
+    try environment.addBuiltinExportComptime(m, "waveOutReset", stubs.waveOutReset);
+    try environment.addBuiltinExportComptime(m, "waveOutPause", stubs.waveOutPause);
+    try environment.addBuiltinExportComptime(m, "waveOutRestart", stubs.waveOutRestart);
+    try environment.addBuiltinExportComptime(m, "waveOutBreakLoop", stubs.waveOutBreakLoop);
+    try environment.addBuiltinExportComptime(m, "waveOutGetPosition", stubs.waveOutGetPosition);
     try environment.addBuiltinExportComptime(m, "waveOutWrite", stubs.waveOutWrite);
     try environment.addBuiltinExportComptime(m, "waveOutPrepareHeader", stubs.waveOutPrepareHeader);
-    try environment.addBuiltinExportComptime(m, "waveOutUnprepareHeader", stubs.stub_waveOutUnprepareHeader);
+    try environment.addBuiltinExportComptime(m, "waveOutUnprepareHeader", stubs.waveOutUnprepareHeader);
     try environment.addBuiltinExportComptime(m, "waveOutGetDevCapsA", stubs.waveOutGetDevCapsA);
-    try environment.addBuiltinExportComptime(m, "waveOutGetID", stubs.stub_waveOutGetID);
+    try environment.addBuiltinExportComptime(m, "waveOutGetID", stubs.waveOutGetID);
 
     // midiOut functions
     try environment.addBuiltinExportComptime(m, "midiOutOpen", stubs.midiOutOpen);
@@ -143,7 +149,7 @@ test "functions of absent devices do not succeed" {
     try register(&environment);
     inline for (absent) |e| try testing.expect(e[2] != 0);
     // A guest polls the joystick until JOYERR_NOERROR, 0.
-    try testing.expectEqual(@as(usize, 167), shared.answering(2, JOYERR_UNPLUGGED, .{})(0, 0));
+    try testing.expectEqual(@as(usize, 167), shared.answering(2, JOYERR_UNPLUGGED, .{ .message = "" })(0, 0));
 }
 
 test "volume: waveOut level rounds to nearest instead of truncating" {

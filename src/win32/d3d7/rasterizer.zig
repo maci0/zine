@@ -283,7 +283,7 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
         floatChannels(v2.color),
     };
     // Use first vertex color for flat shading. The framebuffer is BGRA
-    // (byte0=B, byte2=R — see display_surface.unpack16To32 and the
+    // (byte0=B, byte2=R — see display_surface.unpack16Pixel and the
     // presenters, which swap R/B once for their RGBA targets), so an ARGB
     // word is stored as is.
     const flat_bgra_word: u32 = v0.color | 0xFF000000;

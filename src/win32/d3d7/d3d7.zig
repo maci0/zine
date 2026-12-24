@@ -866,6 +866,9 @@ test "D3D7 vtables match the SDK's slot count and argument counts" {
     try expectArity("311222", &light_vtbl);
     try expectArity("311332", &texture2_vtbl);
     try expectArity("311418238", &vertex_buffer.vtbl);
+    // Release of an interface that is never freed: no reference is left, so a
+    // guest that releases until 0 ends.
+    for ([_]u32{ d3d7_vtbl[2], d3d3_vtbl[2] }) |release| try std.testing.expectEqual(noop(1, null), release);
     // Neither keeps what it is given, so neither succeeds.
     // CreateStateBlock.
     try std.testing.expectEqual(failing(3, 0x80004001), device7_vtbl[42]);
