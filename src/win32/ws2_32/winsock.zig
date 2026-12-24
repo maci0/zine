@@ -1099,6 +1099,7 @@ test "a failing socket call records a code WSAGetLastError reports" {
 }
 
 test "a bad argument reports WSAEINVAL rather than a host code" {
+    if (comptime !has_sockets) return error.SkipZigTest;
     const saved = getWsaError();
     defer setWsaError(saved);
 
