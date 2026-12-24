@@ -1952,7 +1952,7 @@ pub fn GetWindowPlacement(hWnd: usize, lpwndpl: usize) callconv(w32cc.WINAPI) i3
         .showCmd = @intCast(styleOf(hWnd) >> 28 & 1), // WS_VISIBLE: SW_SHOWNORMAL, else SW_HIDE
         .ptMinPosition = .{ .x = -1, .y = -1 },
         .ptMaxPosition = .{ .x = -1, .y = -1 },
-        .rcNormalPosition = .{ .left = rect.left, .top = rect.top, .right = rect.right, .bottom = rect.bottom },
+        .rcNormalPosition = rect,
     };
     return 1;
 }
