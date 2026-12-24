@@ -242,7 +242,6 @@ fn replayCachedState(ws: *std.http.Server.WebSocket, arena: std.mem.Allocator) !
         // These can cover the controls the updates are for.
         inline for (.{
             &renderer.active_common_dialog,
-            &renderer.last_color_dialog_json,
             &renderer.active_find_dialog,
             &renderer.active_message_box,
         }) |field| if (field.*) |json| try records.append(arena, try arena.dupe(u8, json));
