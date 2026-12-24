@@ -537,7 +537,7 @@ function showPrintDialog(msg) {
 
 function showPageSetupDialog(msg) {
     const margins = ['left', 'top', 'right', 'bottom'].map(side => numberField('ps-' + side + '-input',
-        side[0].toUpperCase() + side.slice(1), msg[side] || 1000, '70px', 'ps-margin-error', 0, Infinity));
+        side[0].toUpperCase() + side.slice(1), msg[side] ?? 1000, '70px', 'ps-margin-error', 0, Infinity));
     const marginError = errorBox('ps-margin-error');
     function readMargin(field) {
         const n = readNumber(field, marginError);

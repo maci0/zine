@@ -820,8 +820,11 @@ fn playSound(comptime Char: type, name: usize, module: usize, flags: u32) i32 {
     if (flags & SND_NOSTOP != 0) {
         dsound.mutex.lock();
         defer dsound.mutex.unlock();
-        _ = dsound.clock();
-        if (sound) |playing| if (playing.playing) return 0;
+        if (sound) |playing| {
+            // Without the mixer only this brings it up to date with the clock.
+            _ = dsound.advancePlayCursor(playing, dsound.clock());
+            if (playing.playing) return 0;
+        }
     }
     if (name == 0 or flags & SND_PURGE != 0) {
         _ = replaceSound(null, false);
@@ -1076,7 +1079,7 @@ test "waveOutOpen takes the PCM formats, and a query opens nothing" {
     }
     try std.testing.expect(handle != 0);
     const voice = waves[handle - first_handle].voice.?;
-    try std.testing.expectEqual([3]u32{ 11025, 2, 8 }, .{ voice.sample_rate, voice.channels, voice.bits_per_sample });
+    try std.testing.expectEqual([3]u32{ 11025, 2, 8 }, [3]u32{ voice.sample_rate, voice.channels, voice.bits_per_sample });
     try std.testing.expectEqual(MMSYSERR_INVALPARAM, waveOutOpen(@intFromPtr(&handle), 0, 0, 0, 0, 0));
     try std.testing.expectEqual(0, waveOutClose(handle));
     try std.testing.expectEqual(MMSYSERR_INVALHANDLE, waveOutClose(handle));
@@ -1176,7 +1179,7 @@ test "waveOut posts to a window or a thread, and Reset gives every block back" {
         for ([5]u32{ 0x3BB, 0x3BD, 0x3BD, 0x3BD, 0x3BC }, headers, 0..) |message, header, i| {
             const got = user32.pending_messages[(first + i) % user32.pending_messages.len];
             try std.testing.expectEqual(.{ message, wave.handle, header }, .{ got.message, got.wParam, @as(usize, @intCast(got.lParam)) });
-            try std.testing.expectEqual(if (flags == 0x10000) 0x4321 else 0, got.hwnd);
+            try std.testing.expectEqual(@as(usize, if (flags == 0x10000) 0x4321 else 0), got.hwnd);
         }
         user32.pending_messages_head = first;
     }
@@ -1188,7 +1191,7 @@ test "a loop of waveOut plays its blocks as often as asked" {
     runtime.installVirtualClock(&clock);
     defer runtime.useHostClock();
     // On this clock only the test moves the time: the mixer is as if its thread ran.
-    dsound.mixing = true;
+    dsound.mixByHand(runtime.monoNanoTimestamp());
     defer dsound.mixing = false;
     const wave: TestWave = try .init(0, 0);
     defer wave.deinit();

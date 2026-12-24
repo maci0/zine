@@ -788,6 +788,20 @@ pub fn tryPostMessage(hwnd: usize, message: u32, wParam: usize, lParam: isize) b
     return enqueuePendingMessage(makeMsg(hwnd, message, wParam, lParam));
 }
 
+/// `postMessageTo`, unless the same message already waits in the queue.
+pub fn postMessageOnce(hwnd: usize, message: u32, wParam: usize, lParam: isize) void {
+    {
+        pending_command_mutex.lock();
+        defer pending_command_mutex.unlock();
+        var at = pending_messages_tail;
+        while (at != pending_messages_head) : (at = (at + 1) % pending_messages.len) {
+            const msg = &pending_messages[at];
+            if (msg.hwnd == hwnd and msg.message == message and msg.wParam == wParam and msg.lParam == lParam) return;
+        }
+    }
+    postMessageTo(hwnd, message, wParam, lParam);
+}
+
 pub fn postGenericMessage(msg_id: u32, wParam: usize, lParam: isize) void {
     postMessageTo(getGlobalHwnd(), msg_id, wParam, lParam);
 }

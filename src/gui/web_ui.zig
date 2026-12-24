@@ -232,16 +232,20 @@ fn replayCachedState(ws: *std.http.Server.WebSocket, arena: std.mem.Allocator) !
             &renderer.icon_json,
             &renderer.desktop_icons_json,
             &renderer.active_dialog,
-            &renderer.active_find_dialog,
-            &renderer.active_message_box,
             &renderer.last_window_pos_json,
             &renderer.last_title_json,
             &renderer.last_edit_control_json,
             &renderer.last_audio_format_json,
             &renderer.last_controls_json,
-            &renderer.last_color_dialog_json,
         }) |field| if (field.*) |json| try records.append(arena, try arena.dupe(u8, json));
         for (renderer.cached_control_text_updates.items) |json| try records.append(arena, try arena.dupe(u8, json));
+        // These can cover the controls the updates are for.
+        inline for (.{
+            &renderer.active_common_dialog,
+            &renderer.last_color_dialog_json,
+            &renderer.active_find_dialog,
+            &renderer.active_message_box,
+        }) |field| if (field.*) |json| try records.append(arena, try arena.dupe(u8, json));
     }
     // Without its text the user would type into an empty field, and the first
     // text_sync would erase what the guest has.
@@ -1174,6 +1178,12 @@ fn handleMessage(object: std.json.ObjectMap, kind: []const u8, reason: []u8) err
         const id = try narrow(u32, raw_id, kind, "id", reason);
         const index = try narrow(i32, raw_index, kind, "index", reason);
         if (renderer.on_listbox_select) |cb| cb(id, index);
+    } else if (std.mem.eql(u8, kind, "control_text")) {
+        // Text of a dialog's edit control after each change by the user.
+        const raw_id = jsonInt(object, "id") orelse return reject(reason, "control_text requires an integer field \"id\"");
+        const id = try narrow(u32, raw_id, kind, "id", reason);
+        const text = try syncText(object, "control_text", "Control text exceeds maximum size", reason);
+        if (renderer.on_control_text) |cb| cb(id, text);
     } else if (std.mem.eql(u8, kind, "context_menu_select")) {
         const menu_id = contextMenuId(object) orelse
             return reject(reason, "context_menu_select requires an integer field \"id\" in u32 range");

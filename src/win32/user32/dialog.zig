@@ -148,6 +148,8 @@ var popup_count: usize = 0;
 fn openPopup(hwnd: usize, json: []const u8) void {
     user32.command_target.store(hwnd, .release);
     renderer.on_cancel_dialog = &cancelPopup;
+    const infos = user32.snapshotAllWindowInfo();
+    forgetControls(infos.entries[0..infos.count], hwnd);
     renderer.showDialog(json);
     if (popup_count == popups.len) return;
     popups[popup_count] = .{ .hwnd = hwnd, .json = runtime.gpa().dupe(u8, json) catch return };
@@ -163,6 +165,14 @@ fn cancelPopup() void {
     user32.postCommand(IDCANCEL);
 }
 
+/// Drops what a frontend would be told of the controls of a dialog: a dialog
+/// starts from its template, and its ids can name controls of another window.
+fn forgetControls(infos: []const user32.WindowInfo, hwnd: usize) void {
+    for (infos) |*info| {
+        if (info.parent == hwnd) renderer.forgetControlState(info.id);
+    }
+}
+
 /// Takes a destroyed window's dialog off the screen; other windows have none.
 pub fn closePopup(hwnd: usize) void {
     const index = for (popups[0..popup_count], 0..) |popup, i| {
@@ -173,20 +183,16 @@ pub fn closePopup(hwnd: usize) void {
     std.mem.copyForwards(Popup, popups[index..popup_count], popups[index + 1 .. popup_count + 1]);
     if (index != popup_count) return;
     renderer.closeDialog();
-    const below = if (popup_count > 0) popups[popup_count - 1] else {
-        user32.command_target.store(0, .release);
-        renderer.on_cancel_dialog = null;
-        return;
-    };
-    user32.command_target.store(below.hwnd, .release);
-    renderer.showDialog(below.json);
-    // The template has the first texts and marks, the controls the current ones.
     const infos = user32.snapshotAllWindowInfo();
+    forgetControls(infos.entries[0..infos.count], hwnd);
+    const below: Popup = if (popup_count > 0) popups[popup_count - 1] else .{ .hwnd = 0, .json = "" };
+    user32.command_target.store(below.hwnd, .release);
+    if (below.hwnd != 0) renderer.showDialog(below.json) else renderer.on_cancel_dialog = null;
+    // The template has the first texts and marks, the controls the current ones.
+    // The controls of the window have lost what was dropped for their namesakes.
     for (infos.entries[0..infos.count]) |*info| {
-        if (info.parent != below.hwnd or !info.template) continue;
-        var buf: [512]u8 = undefined;
-        renderer.updateControlText(info.id, user32.hwnd_texts.copy(info.hwnd, &buf));
-        if (message.buttonChecked(info.hwnd)) |checked| renderer.updateControlChecked(info.id, checked != 0);
+        if (info.parent == hwnd) continue;
+        if (if (below.hwnd != 0) info.parent == below.hwnd else user32.childWithId(hwnd, info.id) != 0) message.showControlState(info);
     }
 }
 

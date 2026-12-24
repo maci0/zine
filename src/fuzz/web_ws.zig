@@ -46,6 +46,8 @@ pub const seeds = [_][]const u8{
     ,
     \\{"type":"listbox_select","id":101,"index":2}
     ,
+    \\{"type":"control_text","id":20,"text":"caf\u00e9\r\nline"}
+    ,
     \\{"type":"context_menu_select","id":42}
     ,
     \\{"type":"set_volume","volume":50}
@@ -77,6 +79,10 @@ pub const seeds = [_][]const u8{
     ,
     \\{"type":"no_such_type","id":1}
     ,
+    \\{"type":"control_text","id":-1,"text":"x"}
+    ,
+    \\{"type":"control_text","id":20,"text":7}
+    ,
     \\{"id":7}
     ,
     \\[1,2,3]
@@ -104,7 +110,8 @@ pub const Failure = error{
     ErrorFrameMalformed,
     /// A callback fired with a value the dispatch's own range checks forbid.
     CallbackOutOfRange,
-    /// `text_sync` content in the edit cache differs from the client's text.
+    /// `text_sync` content in the edit cache, or the text a `control_text`
+    /// handed on, differs from the client's text.
     EditCacheMismatch,
     /// Reported by the allocator, not by a dispatch contract violation.
     OutOfMemory,
@@ -131,6 +138,7 @@ const seen = struct {
     var color: u32 = 0;
     var listbox_id: u32 = 0;
     var listbox_index: i32 = 0;
+    var control_text: ?struct { id: u32, len: usize, hash: u64 } = null;
     var font_size: i32 = 0;
     var print_from: i32 = 0;
     var print_to: i32 = 0;
@@ -160,6 +168,7 @@ const seen = struct {
         color = 0;
         listbox_id = 0;
         listbox_index = 0;
+        control_text = null;
         font_size = 0;
         print_from = 0;
         print_to = 0;
@@ -212,6 +221,10 @@ const seen = struct {
         listbox_id = id;
         listbox_index = index;
     }
+    fn onControlText(id: u32, text: []const u8) void {
+        calls += 1;
+        control_text = .{ .id = id, .len = text.len, .hash = std.hash.Wyhash.hash(0, text) };
+    }
     fn onFont(_: []const u8, size: i32, _: bool, _: bool) void {
         calls += 1;
         font_size = size;
@@ -253,7 +266,9 @@ const seen = struct {
 /// - an accepted `launch`/`open_file` path stays inside the virtual drive
 ///   (recorded length > 0 only; the path bytes are stack slices the
 ///   dispatch resolved, never freed storage);
-/// - an accepted `text_sync` lands in the edit cache, unchanged but for CR LF line ends.
+/// - an accepted `text_sync` lands in the edit cache, unchanged but for CR LF line
+///   ends, and an accepted `control_text` byte for byte in its callback, at most
+///   65536 bytes of it.
 ///
 /// Malformed or refused input is not a failure: the dispatch answers it with
 /// the error envelope and drops the frame. Only a broken envelope, an
@@ -273,6 +288,7 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
         .find = renderer.on_find_action,
         .color = renderer.on_color_selected,
         .listbox = renderer.on_listbox_select,
+        .control_text = renderer.on_control_text,
         .font = renderer.on_font_chosen,
         .print = renderer.on_print_chosen,
         .page = renderer.on_page_setup_chosen,
@@ -294,6 +310,7 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
         renderer.on_find_action = saved.find;
         renderer.on_color_selected = saved.color;
         renderer.on_listbox_select = saved.listbox;
+        renderer.on_control_text = saved.control_text;
         renderer.on_font_chosen = saved.font;
         renderer.on_print_chosen = saved.print;
         renderer.on_page_setup_chosen = saved.page;
@@ -322,6 +339,7 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
     renderer.on_find_action = seen.onFind;
     renderer.on_color_selected = seen.onColor;
     renderer.on_listbox_select = seen.onListbox;
+    renderer.on_control_text = seen.onControlText;
     renderer.on_font_chosen = seen.onFont;
     renderer.on_print_chosen = seen.onPrint;
     renderer.on_page_setup_chosen = seen.onPageSetup;
@@ -364,6 +382,13 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
     // accepted text_sync, the edit cache must hold that text.
     if (std.json.parseFromSlice(std.json.Value, allocator, data, .{})) |parsed| {
         defer parsed.deinit();
+        if (seen.control_text) |typed| {
+            if (typed.len > 65536) return error.CallbackOutOfRange;
+            const object = parsed.value.object;
+            if (typed.id != object.get("id").?.integer) return error.CallbackOutOfRange;
+            const text = object.get("text").?.string;
+            if (typed.len != text.len or typed.hash != std.hash.Wyhash.hash(0, text)) return error.EditCacheMismatch;
+        }
         if (parsed.value == .object) {
             const type_value = parsed.value.object.get("type") orelse @as(std.json.Value, .null);
             if (type_value == .string and std.mem.eql(u8, type_value.string, "text_sync")) {

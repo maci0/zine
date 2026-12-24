@@ -251,25 +251,17 @@ fn releaseMenuLocked(hMenu: usize) bool {
 const MF_SEPARATOR: u32 = 0x0800;
 const at_end: u32 = std.math.maxInt(u32);
 
-/// AppendMenu / InsertMenu core. A separator goes in before `position` (an
-/// index when by_position, else the command id of the item it precedes) and
-/// moves the rest down. Other items replace one in place: the natural key is
-/// the command id when !by_position, else the position, so a retry/rerun of the
-/// same setup step replaces that item instead of stacking a second entry the
-/// user would see twice. An unknown id or an index at/past the end appends.
+/// AppendMenu / InsertMenu core. The new item goes in before `position`, an index
+/// when by_position, else a command id in the menu or its submenus, and moves the
+/// rest down. When there is no such item it goes at the end.
 fn insertPopupItem(hMenu: usize, position: u32, by_position: bool, id: i32, text: []const u8, flags: u32) bool {
     defer refreshBar(hMenu); // After the unlock: it takes the lock.
     menu_mutex.lock();
     defer menu_mutex.unlock();
-    const pm = getOrCreatePopupMenuLocked(hMenu) orelse return false;
-    const separator = (flags & MF_SEPARATOR) != 0;
-    const key: i64 = if (separator) position else id;
-    const at = if (by_position) @min(position, pm.count) else for (pm.items[0..pm.count], 0..) |*it, i| {
-        if (key >= 0 and it.id == key and (separator or (it.flags & MF_SEPARATOR) == 0)) break i;
-    } else pm.count;
-    const inserted = separator or at == pm.count;
-    const it = if (inserted) addItemLocked(hMenu, at) orelse return false else &pm.items[at];
-    if (inserted or id >= 0) it.id = id;
+    // A separator's -1 is no command id.
+    const before = if (by_position or position <= 0xFFFF) findItemLocked(hMenu, position, if (by_position) MF_BYPOSITION else 0) else null;
+    const it = (if (before) |found| addItemLocked(found.menu.hMenu, found.index) else addItemLocked(hMenu, null)) orelse return false;
+    it.id = id;
     it.flags = flags;
     it.len = @intCast(text_utils.copyCString(&it.text, text));
     return true;
@@ -281,7 +273,7 @@ fn appendMenu(hMenu: usize, uFlags: u32, uIDNewItem: usize, lpNewItem: usize, wi
     } else if (lpNewItem != 0) {
         const id: u32 = @intCast(uIDNewItem & 0xFFFF);
         var text_buf: [256]u8 = undefined;
-        if (!insertPopupItem(hMenu, 0, false, @intCast(id), user32.guestText(lpNewItem, wide, &text_buf), uFlags)) return 0;
+        if (!insertPopupItem(hMenu, at_end, true, @intCast(id), user32.guestText(lpNewItem, wide, &text_buf), uFlags)) return 0;
     }
     return 1;
 }
@@ -563,18 +555,10 @@ fn insertMenuCommon(hMenu: usize, uPosition: u32, uFlags: u32, uIDNewItem: usize
         return 1;
     }
     if (lpNewItem == 0) return 1;
-    // MF_BYCOMMAND is 0, so it cannot be told from the default by flags
-    // alone. Win32 docs: the default is by position. Guests that mean by
-    // command pass the command id in uPosition and the same id as
-    // uIDNewItem (the only usable form, since a popup handle in that slot
-    // for MF_POPUP is a different flag); when uPosition equals the id and
-    // an item with that id already exists, key by id so a rerun replaces
-    // it. Otherwise key by position (the documented default), which also
-    // keeps one item per index on rerun.
     var text_buf: [256]u8 = undefined;
     const text = user32.guestText(lpNewItem, wide, &text_buf);
     const id: i32 = @intCast(uIDNewItem & 0xFFFF);
-    const by_position = (uFlags & MF_BYPOSITION) != 0 or uPosition != uIDNewItem;
+    const by_position = (uFlags & MF_BYPOSITION) != 0;
     if (!insertPopupItem(hMenu, uPosition, by_position, id, text, uFlags)) return 0;
     return 1;
 }
@@ -768,66 +752,45 @@ test "menu text replaces invalid UTF-8 bytes instead of emitting them raw" {
     try std.testing.expectEqualStrings("caf\u{FFFD} \u{00E9}\u{FFFD}", parsed.value);
 }
 
-test "retry: AppendMenuA same id twice keeps one popup item" {
+fn expectMenu(hMenu: usize, want: []const []const u8) !void {
+    const pm = findPopupMenuLocked(hMenu).?;
+    try std.testing.expectEqual(want.len, pm.count);
+    for (want, pm.items[0..pm.count]) |text, *it| try std.testing.expectEqualStrings(text, it.text[0..it.len]);
+}
+
+test "AppendMenu adds an item even when its id is taken" {
     defer releaseForTest(0x7771);
-    const mf_string: u32 = 0x0000;
-    try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7771, mf_string, 901, @intFromPtr("Open\x00".ptr)));
-    try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7771, mf_string, 901, @intFromPtr("Open\x00".ptr)));
-    const pm = findPopupMenuLocked(0x7771).?;
-    try std.testing.expectEqual(@as(usize, 1), pm.count);
-    try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7771, mf_string, 902, @intFromPtr("Save\x00".ptr)));
-    try std.testing.expectEqual(@as(usize, 2), findPopupMenuLocked(0x7771).?.count);
-    try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7771, mf_string, 902, @intFromPtr("Save As\x00".ptr)));
-    const pm2 = findPopupMenuLocked(0x7771).?;
-    try std.testing.expectEqual(@as(usize, 2), pm2.count);
-    try std.testing.expectEqualStrings("Save As", pm2.items[1].text[0..pm2.items[1].len]);
+    for ([_][:0]const u8{ "Open", "Open", "Save" }) |text| {
+        try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7771, 0, 901, @intFromPtr(text.ptr)));
+    }
+    try expectMenu(0x7771, &.{ "Open", "Open", "Save" });
 }
 
-test "retry: InsertMenuA by position and by command keeps one item" {
+test "InsertMenu goes before the item that the position or the command id names" {
     defer releaseForTest(0x7772);
-    const mf_string: u32 = 0x0000;
-    const mf_byposition: u32 = 0x0400;
-    const mf_bycommand: u32 = 0x0000;
-    // By position: same index twice replaces, does not stack.
-    try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuA(0x7772, 0, mf_string | mf_byposition, 910, @intFromPtr("Open\x00".ptr)));
-    try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuA(0x7772, 0, mf_string | mf_byposition, 910, @intFromPtr("Open\x00".ptr)));
-    const pm = findPopupMenuLocked(0x7772).?;
-    try std.testing.expectEqual(@as(usize, 1), pm.count);
-    try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuA(0x7772, 1, mf_string | mf_byposition, 911, @intFromPtr("Save\x00".ptr)));
-    try std.testing.expectEqual(@as(usize, 2), findPopupMenuLocked(0x7772).?.count);
-    // By position at an existing index with new text replaces that slot.
-    try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuA(0x7772, 1, mf_string | mf_byposition, 911, @intFromPtr("Save As\x00".ptr)));
-    const pm2 = findPopupMenuLocked(0x7772).?;
-    try std.testing.expectEqual(@as(usize, 2), pm2.count);
-    try std.testing.expectEqualStrings("Save As", pm2.items[1].text[0..pm2.items[1].len]);
-    // By command: same id twice replaces, a new id appends.
-    try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuA(0x7772, 911, mf_string | mf_bycommand, 911, @intFromPtr("Save Now\x00".ptr)));
-    const pm3 = findPopupMenuLocked(0x7772).?;
-    try std.testing.expectEqual(@as(usize, 2), pm3.count);
-    try std.testing.expectEqualStrings("Save Now", pm3.items[1].text[0..pm3.items[1].len]);
-    try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuA(0x7772, 912, mf_string | mf_bycommand, 912, @intFromPtr("Exit\x00".ptr)));
-    try std.testing.expectEqual(@as(usize, 3), findPopupMenuLocked(0x7772).?.count);
+    const Step = struct { at: u32, flags: u32, id: usize, text: [:0]const u8 };
+    const end = std.math.maxInt(u32);
+    for ([_]Step{
+        .{ .at = 0, .flags = MF_BYPOSITION, .id = 910, .text = "Save" },
+        .{ .at = 0, .flags = MF_BYPOSITION, .id = 911, .text = "Open" },
+        .{ .at = 910, .flags = 0, .id = 912, .text = "Close" }, // MF_BYCOMMAND is 0
+        .{ .at = 912, .flags = 0, .id = 912, .text = "Print" },
+        .{ .at = 555, .flags = 0, .id = 913, .text = "Help" }, // No such id
+        .{ .at = 0, .flags = MF_BYPOSITION | MF_SEPARATOR, .id = 0, .text = "" },
+        .{ .at = end, .flags = 0, .id = 914, .text = "Info" },
+        .{ .at = end, .flags = MF_BYPOSITION, .id = 915, .text = "Exit" },
+    }) |step| try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuA(0x7772, step.at, step.flags, step.id, @intFromPtr(step.text.ptr)));
+    try expectMenu(0x7772, &.{ "", "Open", "Print", "Close", "Save", "Help", "Info", "Exit" });
 }
 
-test "retry: InsertMenuItemA by position twice keeps one item" {
+test "InsertMenuItem goes before the item that the position or the command id names" {
     if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     defer releaseForTest(0x7773);
-    var mii: MENUITEMINFO = .{ .fMask = MIIM_STATE | MIIM_ID | MIIM_STRING, .wID = 920 };
-    const label = "Print\x00";
-    mii.dwTypeData = @intCast(@intFromPtr(label.ptr));
-    const lp = @intFromPtr(&mii);
-    try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuItemA(0x7773, 0, 1, lp));
-    try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuItemA(0x7773, 0, 1, lp));
-    const pm = findPopupMenuLocked(0x7773).?;
-    try std.testing.expectEqual(@as(usize, 1), pm.count);
-    try std.testing.expectEqualStrings("Print", pm.items[0].text[0..pm.items[0].len]);
-    // By command at the same id replaces text, still one item.
-    const label2 = "Print Preview\x00";
-    mii.dwTypeData = @intCast(@intFromPtr(label2.ptr));
-    try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuItemA(0x7773, 920, 0, lp));
-    const pm2 = findPopupMenuLocked(0x7773).?;
-    try std.testing.expectEqual(@as(usize, 1), pm2.count);
-    try std.testing.expectEqualStrings("Print Preview", pm2.items[0].text[0..pm2.items[0].len]);
+    for ([_][:0]const u8{ "Print", "Open", "New" }, [_]u32{ 0, 0, 921 }, [_]i32{ 1, 1, 0 }, 920..) |text, at, by_position, id| {
+        const mii: MENUITEMINFO = .{ .fMask = MIIM_ID | MIIM_STRING, .wID = @intCast(id), .dwTypeData = @intCast(@intFromPtr(text.ptr)) };
+        try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuItemA(0x7773, at, by_position, @intFromPtr(&mii)));
+    }
+    try expectMenu(0x7773, &.{ "New", "Open", "Print" });
 }
 
 test "DeleteMenu removes the item and frees its state slot" {

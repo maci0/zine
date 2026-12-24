@@ -153,28 +153,27 @@ fn mixUntil(now: i128) void {
     const out = mixed[mixed_len..][0..if (muted) 0 else @intCast(@min(frames, mixed.len - mixed_len))];
     @memset(out, .{ 0, 0 });
     mixed_len += out.len;
-    const from = mixed_until;
     // Rounded up, so that the positions never fall just short of a sample.
     mixed_until += @divFloor(frames * std.time.ns_per_s + output_rate - 1, output_rate);
     for (buffer_pool[0..buffer_pool_count]) |*buf| {
         var rest = out;
         while (buf.playing) {
-            mixBuffer(buf, rest);
+            const heard = mixBuffer(buf, rest);
             const ended = buf.end();
             _ = advancePlayCursor(buf, mixed_until);
             if (buf.playing or !(buf.next orelse break)(buf)) break;
-            // The next block starts at the first frame after the last one.
             startPlaying(buf, false, ended);
-            rest = out[@min(out.len, @as(usize, @intCast(@divFloor((ended - from) * output_rate + std.time.ns_per_s - 1, std.time.ns_per_s))))..];
+            // Not worked out from the clock, whose rounding would leave a gap.
+            rest = rest[heard..];
         }
     }
 }
 
-/// Adds what `buf` plays from its position on.
-fn mixBuffer(buf: *const SoundBufferState, out: [][2]i32) void {
+/// Adds what `buf` plays from its position on. Returns the frames until its end.
+fn mixBuffer(buf: *const SoundBufferState, out: [][2]i32) usize {
     const frame_size: u32 = buf.block_align;
     const frames: usize = buf.size / frame_size;
-    if (frames == 0 or out.len == 0) return;
+    if (frames == 0 or out.len == 0) return 0;
     // Only a buffer of DirectSound has a vtable, and goes through the primary one.
     const primary_volume = if (buf.com_obj.lpVtbl != 0) primary_buffer.volume else 0;
     const gains: volumePanGains = .fromState(buf.volume +| primary_volume, buf.pan);
@@ -185,9 +184,9 @@ fn mixBuffer(buf: *const SoundBufferState, out: [][2]i32) void {
     var position: u64 = @intCast((ns_position << 32) / (@as(u64, frame_size) * std.time.ns_per_s));
     const second = @intFromBool(buf.channels > 1);
     switch (buf.bits_per_sample) {
-        inline 8, 16, 24, 32 => |bits| for (out) |*frame| {
+        inline 8, 16, 24, 32 => |bits| for (out, 0..) |*frame, i| {
             if (position >> 32 >= frames) {
-                if (!buf.looping) return;
+                if (!buf.looping) return i;
                 position %= @as(u64, frames) << 32;
             }
             const at: usize = @intCast(position >> 32);
@@ -203,6 +202,7 @@ fn mixBuffer(buf: *const SoundBufferState, out: [][2]i32) void {
         },
         else => {},
     }
+    return out.len;
 }
 
 /// A sample in 16 bits. One of 8 bits is unsigned.
@@ -230,6 +230,14 @@ pub fn startMixer(now: i128, stream: bool) void {
         thread.detach();
     } else multimedia.armRunDue();
     mixing = true;
+}
+
+/// For a test, which takes the place of the thread. Nothing hears it.
+pub fn mixByHand(now: i128) void {
+    mixing = true;
+    muted = true;
+    mixed_until = now;
+    mixed_len = 0;
 }
 
 /// Whether the backend knows the format of the output. It tells later clients.
@@ -638,7 +646,7 @@ fn dsbuffer_Stop(this: usize) callconv(w32cc.WINAPI) i32 {
 /// unconditional % size wrapped it to 0 and reported it still playing —
 /// a guest polling GetCurrentPosition to detect the end of a one-shot
 /// sound waited forever.
-fn advancePlayCursor(buf: *SoundBufferState, now: i128) u32 {
+pub fn advancePlayCursor(buf: *SoundBufferState, now: i128) u32 {
     if (!buf.playing or buf.bytes_per_sec == 0 or buf.size == 0) return buf.play_cursor;
     if (buf.play_cursor >= buf.size and !buf.looping) {
         buf.playing = false;
@@ -876,7 +884,7 @@ fn mixForTest(sample: i16, channels: u16, volume: i32) [2]i32 {
     var samples = [2]i16{ sample, sample };
     const buf: SoundBufferState = .{ .data = @ptrCast(&samples), .size = 4, .volume = volume, .channels = channels, .block_align = 2 * channels, .bytes_per_sec = @as(u32, output_rate * 2) * channels };
     var out = [1][2]i32{.{ 0, 0 }};
-    mixBuffer(&buf, &out);
+    _ = mixBuffer(&buf, &out);
     return out[0];
 }
 
@@ -1125,9 +1133,8 @@ const TestMixer = struct {
         const saved: TestMixer = .{ .pool = buffer_pool, .pool_count = buffer_pool_count };
         buffer_pool_count = buffers;
         for (buffer_pool[0..buffers]) |*buf| buf.* = .{ .refs = 1 };
-        mixing = true;
-        mixed_until = 0;
-        mixed_len = 0;
+        mixByHand(0);
+        muted = false;
         sent = 0;
         return saved;
     }
@@ -1221,7 +1228,7 @@ test "the mixer converts the formats of a buffer" {
         // At half the output rate, every other frame is one of the buffer.
         const buf: SoundBufferState = .{ .data = @constCast(case[1].ptr), .size = @intCast(case[1].len), .bits_per_sample = case[0], .block_align = frame_size, .bytes_per_sec = output_rate / 2 * @as(u32, frame_size) };
         var out: [4][2]i32 = @splat(.{ 0, 0 });
-        mixBuffer(&buf, &out);
+        _ = mixBuffer(&buf, &out);
         try std.testing.expectEqual(wanted, [2][2]i32{ out[0], out[2] });
         try std.testing.expectEqual(@divFloor(wanted[0][0] + wanted[1][0], 2), out[1][0]);
     }

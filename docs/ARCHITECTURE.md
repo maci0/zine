@@ -535,7 +535,7 @@ zine/
 │   │   ├── web_ui.zig       # WebSocket server & HTTP file serving
 │   │   ├── web_asset_paths.zig # The embedded-and-precompressed asset list
 │   │   ├── fltk_ui.zig      # FLTK native GUI backend
-│   │   ├── fltk_bridge.h/.cpp # C/C++ bridge to FLTK 1.3 widgets
+│   │   ├── fltk_bridge.h/.cpp # C/C++ bridge to FLTK 1.4 widgets
 │   │   ├── app.js           # Frontend JavaScript
 │   │   ├── index.html       # Frontend HTML
 │   │   ├── win2k.css        # Windows 2000 theme CSS
