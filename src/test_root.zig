@@ -55,6 +55,8 @@ comptime {
 
     // Core utility tests
     _ = @import("clispec.zig");
+    _ = @import("update.zig");
+    _ = @import("fuzz/update.zig");
     _ = @import("config.zig");
     _ = @import("trace.zig");
     _ = @import("runtime.zig");

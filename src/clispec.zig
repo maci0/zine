@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime.zig");
+const update = @import("update.zig");
 const version = @import("version.zig");
 
 pub const Mode = enum { auto, text, json };
@@ -22,6 +23,14 @@ pub fn usageExit() noreturn {
 pub fn failureExit() noreturn {
     if (mode == .json) {
         std.debug.print("{s}", .{"{\"error\":{\"kind\":\"failure\",\"message\":\"target could not be started\"}}\n"});
+    }
+    std.process.exit(@as(u8, 1));
+}
+
+/// Exit status 1 for `zine update`, with the error object in JSON mode.
+pub fn updateFailureExit() noreturn {
+    if (mode == .json) {
+        std.debug.print("{s}", .{"{\"error\":{\"kind\":\"failure\",\"message\":\"update failed\"}}\n"});
     }
     std.process.exit(@as(u8, 1));
 }
@@ -52,6 +61,15 @@ const Cmd = struct {
     body: []const u8,
 };
 
+const update_body = "\"args\":[{\"name\":\"--check\",\"short\":\"-c\",\"type\":\"boolean\",\"required\":false,\"description\":\"Report the latest release, install nothing.\"}],\"cardinality\":\"single\",\"output_fields\":[" ++
+    "{\"name\":\"tag\",\"type\":\"string\",\"description\":\"Tag of the latest release\"}," ++
+    "{\"name\":\"page\",\"type\":\"string\",\"description\":\"Its web page\"}," ++
+    "{\"name\":\"running\",\"type\":\"string\",\"description\":\"Version of this executable\"}," ++
+    "{\"name\":\"relation\",\"type\":\"string\",\"description\":\"This executable against the release: older, current, or newer\"}," ++
+    "{\"name\":\"current\",\"type\":\"boolean\",\"description\":\"Whether the two are the same version\"}," ++
+    "{\"name\":\"changed\",\"type\":\"boolean\",\"description\":\"Whether the release was installed\"}," ++
+    "{\"name\":\"path\",\"type\":\"string\",\"description\":\"The replaced executable, null when nothing was installed\"}]";
+
 const cmds = [_]Cmd{
     .{
         .name = "schema",
@@ -64,6 +82,18 @@ const cmds = [_]Cmd{
         .effects = "read_only",
         .description = "Print the zine version. Invoked with -v or --version. The bare word version is a target name.",
         .body = "\"cardinality\":\"single\",\"output_fields\":[{\"name\":\"version\",\"type\":\"string\",\"description\":\"Release version\"}]",
+    },
+    .{
+        .name = "update",
+        .effects = "idempotent",
+        .description = "Replace this executable with the latest GitHub release after checking its SHA-256. zine -- update runs a file named update.",
+        .body = update_body,
+    },
+    .{
+        .name = "upgrade",
+        .effects = "idempotent",
+        .description = "Alias of update.",
+        .body = update_body,
     },
     .{
         .name = "run",
@@ -93,11 +123,12 @@ fn render(alloc: std.mem.Allocator, filter: []const u8) ![]u8 {
         count += 1;
     }
     if (count == 0) return error.UnknownPath;
-    try list.appendSlice(alloc, "],\"errors\":[{\"kind\":\"usage\",\"exit_code\":2,\"retryable\":false,\"description\":\"The arguments are not valid, or a ZINE_* setting was rejected.\"},{\"kind\":\"failure\",\"exit_code\":1,\"retryable\":false,\"description\":\"The target could not be started. A guest exit status is not this error.\"}]}\n");
+    try list.appendSlice(alloc, "],\"errors\":[{\"kind\":\"usage\",\"exit_code\":2,\"retryable\":false,\"description\":\"The arguments are not valid, or a ZINE_* setting was rejected.\"},{\"kind\":\"failure\",\"exit_code\":1,\"retryable\":false,\"description\":\"The target could not be started, or the update failed. A guest exit status is not this error.\"}]}\n");
     return list.toOwnedSlice(alloc);
 }
 
-/// Scan argv for `-o` and `schema` before config init. Schema exits the process.
+/// Scan argv for `-o`, `schema` and `update` before config init. The two commands
+/// exit the process.
 pub fn prepare(init: std.process.Init) void {
     const alloc = init.arena.allocator();
     var args = init.minimal.args.iterateAllocator(alloc) catch {
@@ -138,6 +169,7 @@ pub fn prepare(init: std.process.Init) void {
             }
             continue;
         }
+        if (!end_of_options and !saw_positional and update.isCommand(arg)) update.main(init, &args);
         if (!end_of_options and !saw_positional and std.mem.eql(u8, arg, "schema")) {
             saw_schema = true;
             saw_positional = true;
@@ -205,5 +237,5 @@ test "render emits schema-filtered commands and the shared envelope" {
     defer alloc.free(all);
     var parsed_all = try std.json.parseFromSlice(std.json.Value, alloc, all, .{});
     defer parsed_all.deinit();
-    try std.testing.expectEqual(@as(usize, 3), parsed_all.value.object.get("commands").?.array.items.len);
+    try std.testing.expectEqual(@as(usize, 5), parsed_all.value.object.get("commands").?.array.items.len);
 }

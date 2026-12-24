@@ -106,6 +106,8 @@ if [[ "$expected_version" == zine\ * ]]; then
     # setting the build does not read is left out: listing it would promise a
     # knob the run ignores.
     for name in ZINE_LOG_LEVEL ZINE_TRACE ZINE_TRACE_INSN ZINE_PROFILE ZINE_CWD ZINE_VIRTUAL_CLOCK_NS ZINE_CLOCK_STEP_NS ZINE_SEED NO_COLOR; do
+        # The WASI build never colors its diagnostics.
+        [[ "$name" == NO_COLOR && "$1" == wasmtime ]] && continue
         if ! grep --quiet -- "$name" "$workdir/stdout"; then
             printf '%s --help must document %s\n' "$expected_version" "$name" >&2
             exit 1
@@ -190,6 +192,35 @@ if [[ "$expected_version" == zine\ * ]]; then
         esac
     done
 
+    # update and upgrade are commands of the native builds. Nothing here reaches
+    # the network: a bad argument is refused before any request.
+    if [[ "$1" != wasmtime ]]; then
+        for name in update upgrade; do
+            timeout 60 "$@" "$name" --help >"$workdir/stdout" 2>"$workdir/stderr"
+            if [[ -s "$workdir/stderr" ]] || ! grep --quiet -- '--check' "$workdir/stdout"; then
+                printf '%s --help must describe --check on stdout\n' "$name" >&2
+                exit 1
+            fi
+            status=0
+            timeout 60 "$@" "$name" --bogus >"$workdir/stdout" 2>"$workdir/stderr" || status=$?
+            if [[ "$status" != 2 || -s "$workdir/stdout" ]] || ! grep --quiet "unknown argument '--bogus'" "$workdir/stderr"; then
+                printf '%s must refuse an unknown argument with status 2 (got %s)\n' "$name" "$status" >&2
+                exit 1
+            fi
+            timeout 60 "$@" schema "$name" >"$workdir/stdout"
+            if ! grep --quiet -- "\"$name\"" "$workdir/stdout"; then
+                printf 'schema must describe %s\n' "$name" >&2
+                exit 1
+            fi
+            # After --, the word is the name of a guest program.
+            status=0
+            timeout 60 "$@" -- "$name" >"$workdir/stdout" 2>"$workdir/stderr" || status=$?
+            if [[ "$status" != 1 ]]; then
+                printf 'zine -- %s must look for a file of that name (got %s)\n' "$name" "$status" >&2
+                exit 1
+            fi
+        done
+    fi
     # The web UI bind address is native-only: WASI builds have no web server.
     if [[ "$1" != wasmtime ]]; then
         # A misspelled setting is the one misconfiguration the run cannot

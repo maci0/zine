@@ -132,6 +132,28 @@ cp app.exe drive_c/myapp/
 ./zig-out/bin/zine.x86 drive_c/myapp/app.exe
 ```
 
+### Updating
+
+`zine update` (alias `zine upgrade`) replaces the running executable with the
+latest GitHub release for its platform.
+
+```sh
+zine update --check     # print the page of the latest release, install nothing
+zine update             # install it
+zine -o json update -c  # the same report as one JSON document
+```
+
+The archive must match its line in the release's `SHA256SUMS`. The new binary
+replaces the old one in a single rename, and the old one stays as `<path>.prev`:
+move it back to undo the update. On any failure the installed file is untouched.
+Requests go to GitHub over HTTPS only. Set `GITHUB_TOKEN` if GitHub's rate limit
+refuses the lookup; it is sent to `api.github.com` only.
+
+The exit status is 0 when the check or update succeeded or nothing newer exists,
+1 on failure, and 2 for a usage error. A `-Dfltk` build refuses to update, since
+releases have no FLTK window. The WASM builds have no `update` command. A guest
+program called `update` runs as `zine -- update` or `zine ./update`.
+
 ## Runtime diagnostics
 
 Set native and WASI diagnostics through environment variables without rebuilding.
@@ -289,13 +311,13 @@ bash tests/fixture_check.sh
 
 ### Fuzzing the PE parsers
 
-`zig build fuzz` mutates the seed corpora of its 30 targets (the menu, dialog,
+`zig build fuzz` mutates the seed corpora of its 31 targets (the menu, dialog,
 icon, and PE header parsers, the string-table, resource-directory,
 export-directory, and import-descriptor walks, the batch script interpreter, the `.rc` resource
 compiler, the x86 instruction decoder and JIT translator, PE icon extraction, printf formatting
 including its wide variant, path handling, relocations, the WebSocket frame
 parser, text conversion including code-page conversion, config origin, INI parsing, the WAV files of PlaySound, JSON escaping, MSVC name
-demangling, the web UI static-asset path gate, date/time formatting, INI writing, registry lookup, and the JIT block compiler; the
+demangling, the web UI static-asset path gate, date/time formatting, INI writing, registry lookup, the JIT block compiler, and the release archive of `zine update`; the
 list is the `targets` array in `src/fuzz_main.zig`) and feeds every input to
 the parser under Zig's safety checks.
 A failing input is written to `zig-out/fuzz/<target>-<n>.bin`; minimize it, fix

@@ -39,6 +39,7 @@ const imports_fuzz = @import("imports.zig");
 const codepage_fuzz = @import("codepage.zig");
 const jit_compile_fuzz = @import("jit_compile.zig");
 const wave_fuzz = @import("wave.zig");
+const update_fuzz = @import("update.zig");
 
 /// Mutations replayed per target in CI. Small enough to keep the unit-test
 /// gate fast, large enough to reach the truncation and boundary paths.
@@ -154,6 +155,10 @@ test "fuzz: rc seeds and mutations hold the resource image contract" {
 
 test "fuzz: wave seeds and mutations hold the parser contract" {
     try replay(&wave_fuzz.seeds, wave_fuzz.harness);
+}
+
+test "fuzz: update seeds and mutations hold the parser contract" {
+    try replay(&update_fuzz.seeds, update_fuzz.harness);
 }
 
 test "fuzz: pe_icon seeds and mutations hold the extractor contract" {

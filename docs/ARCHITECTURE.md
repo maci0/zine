@@ -44,6 +44,7 @@ The native entry point handles:
   - `--argv0 <name>` (also `--argv0=<name>`) — override argv[0] passed to the target
   - `-o`, `--output <auto|text|json>` (also `--output=<fmt>`) — diagnostic output format; `auto` stays text on a pipe
   - `schema` — print the CLI Spec document and exit (as first argument; `zine -- schema` runs a file named `schema`)
+  - `update`, `upgrade`: install the latest release over this executable, or only report it with `--check` (as first argument)
   - `--fltk` — use native FLTK GUI instead of web UI
   - `--no-gui` — disable GUI (no web server), even for GUI subsystem apps
   - `-h`, `--help` — show help
@@ -405,7 +406,7 @@ zine/
 ├── build.zig               # Build configuration (x86, x86_64, aarch64, wasm32, wasm64)
 ├── build.zig.zon            # Zig package manifest
 ├── docs/                    # Documentation & interactive GitHub Pages site
-│   ├── index.html           # Interactive Win2K-themed API Coverage Explorer (docs/site/)
+│   ├── index.html           # Win2K-themed API Coverage Explorer and browser demo (docs/site/)
 │   ├── API_COVERAGE.md      # Win32 DLL export summary (per-DLL tables in docs/dlls/)
 │   ├── ARCHITECTURE.md      # This file (SVG diagrams in docs/diagrams/)
 │   ├── README.md            # Index of the docs directory
@@ -444,6 +445,7 @@ zine/
 │   ├── unicase.zig          # Case mapping tables, locale-sensitive where the language differs
 │   ├── nfd.zig              # Canonical decomposition for case-insensitive name comparison
 │   ├── clispec.zig          # CLI Spec document (`zine schema`) and -o/--output handling
+│   ├── update.zig           # `zine update`: release lookup, checksum, tar member, atomic replace
 │   ├── platform.zig         # Platform abstraction (re-export)
 │   ├── runtime.zig          # Process-global Io/allocator/env + exe dir
 │   ├── profiler.zig         # Profiling (EIP heat map, opcodes, stubs)
@@ -543,7 +545,7 @@ zine/
 │   │   ├── van.min.js       # Vendored JS runtime, SHA-256 pinned in build.zig
 │   │   ├── van.LICENSE      # VanJS license, shipped alongside the vendored copy
 │   │   └── assets/          # SVGs used by the frontend
-│   ├── fuzz/                 # Fuzz harnesses for untrusted-input parsers (30 targets in src/fuzz_main.zig)
+│   ├── fuzz/                 # Fuzz harnesses for untrusted-input parsers (31 targets in src/fuzz_main.zig)
 │   │   ├── pe.zig, resource.zig, export.zig, imports.zig, menu.zig, dialog.zig, icon.zig, loadstring.zig, bat.zig, rc.zig, decode.zig, jit.zig, jit_compile.zig, pe_icon.zig, printf_fmt.zig, wide_printf.zig, path.zig, reloc.zig, web_ws.zig, text_conv.zig, codepage.zig, config_origin.zig, ini.zig, json_escape.zig, datetime.zig, demangle.zig, web_path.zig, ini_write.zig, registry_lookup.zig
 │   │   └── mutation.zig, replay.zig, seed.zig, pool.zig
 │   └── dll/                 # Standalone DLL build sources (zig build -Ddll=all)

@@ -91,7 +91,8 @@ fn win32Argument(allocator: std.mem.Allocator, path: []const u8) ![:0]u8 {
 /// It handles CLI argument parsing, environment setup, and starts the emulation.
 pub fn main(init: std.process.Init) !void {
     runtime.init(init.io, init.gpa, init.minimal.environ);
-    // schema and -o must work with no config and no guest. This exits on schema.
+    // schema, update and -o must work with no config and no guest. This exits on
+    // the two commands.
     clispec.prepare(init);
 
     // Warm up the vDSO time path before we rewrite FS segment (TEB).
@@ -202,8 +203,12 @@ pub fn main(init: std.process.Init) !void {
                     \\  -h, --help          Show this help message
                     \\  -v, --version       Show version information
                     \\  -o, --output FMT    auto, text, or json. auto stays text on a pipe
-                    \\      schema          Print the CLI Spec document and exit
                     \\  --                  Stop processing options; zine -- schema runs a file named schema
+                    \\
+                    \\Commands:
+                    \\  schema              Print the CLI Spec document and exit
+                    \\  update, upgrade     Install the latest release over this executable;
+                    \\                      --check only reports it (see zine update --help)
                     \\
                     \\Environment:
                     \\  ZINE_TRACE          Set to any value to enable API tracing
@@ -232,6 +237,7 @@ pub fn main(init: std.process.Init) !void {
                     \\  zine -- -weird-name.exe
                     \\  zine schema
                     \\  zine -- schema
+                    \\  zine update --check
                     \\
                     \\Exit status:
                     \\  0  the guest ran and reported success
@@ -622,11 +628,10 @@ pub fn main(init: std.process.Init) !void {
 
     if (use_interpreter or use_jit) {
         // x86 software interpreter path — jump straight to the entry point.
-        // The PE entry point calls CRT init and DllMain itself, so we skip
-        // the native DllMain dispatch and CRT env logging.
         if (comptime platform.uses_guest_memory) {
             var cpu = guest_image.initCpu(main_module, thread_env);
             x86_memory.guest_memory = &cpu.memory;
+            try @import("win32/kernel32/process.zig").attachStaticImports(&environment.registry, main_module);
 
             trace.print("Interpreter (guest memory): EIP=0x{X} ESP=0x{X} fs_base=0x{X} (image base=0x{X})\n", .{ cpu.eip, cpu.esp, cpu.fs_base, guest_image.preferred_base });
 

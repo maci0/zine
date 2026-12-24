@@ -9,6 +9,7 @@
 //! the operator config and Origin allowlist,
 //! the INI profile parser,
 //! the WAV files of PlaySound,
+//! the release description, checksums and archive of `zine update`,
 //! the JSON string escapers,
 //! the MSVC name demangler,
 //! the static-asset path gate,
@@ -30,7 +31,7 @@
 //!
 //! Targets run on a worker pool (one worker per online CPU, capped at the
 //! target count) because each target already gets its own full time window:
-//! serially, 30 targets at a 60-second budget hold the gate for 30
+//! serially, 31 targets at a 60-second budget hold the gate for 31
 //! minutes on one core while the rest of the machine idles. The `path`,
 //! `registry_lookup`, and `imports` targets are the exceptions. `path` pins and restores
 //! the process-wide virtual CWD in `path_utils` (and stages through a
@@ -81,6 +82,7 @@ const imports_fuzz = @import("fuzz/imports.zig");
 const codepage_fuzz = @import("fuzz/codepage.zig");
 const jit_compile_fuzz = @import("fuzz/jit_compile.zig");
 const wave_fuzz = @import("fuzz/wave.zig");
+const update_fuzz = @import("fuzz/update.zig");
 
 /// Where failing inputs are written, relative to the working directory.
 const crash_dir = "zig-out/fuzz";
@@ -122,6 +124,7 @@ const targets = [_]Target{
     .{ .name = "codepage", .seeds = &codepage_fuzz.seeds, .run = codepage_fuzz.harness },
     .{ .name = "jit_compile", .seeds = &jit_compile_fuzz.seeds, .run = jit_compile_fuzz.harness },
     .{ .name = "wave", .seeds = &wave_fuzz.seeds, .run = wave_fuzz.harness },
+    .{ .name = "update", .seeds = &update_fuzz.seeds, .run = update_fuzz.harness },
 };
 
 pub fn main(init: std.process.Init) !void {

@@ -54,6 +54,16 @@ Entry points that accept data from outside the process:
   The pre-config scan honours `-o`/`--output` only before the target
   positional (`src/clispec.zig:130`): a guest argument after the target
   is not consumed as a host output mode (`069d197`).
+- **The updater.** `zine update` (`src/update.zig`) is the only code that
+  makes outbound requests on the operator's behalf, and only when named as the
+  command; no guest reaches it. It accepts `https` on port 443 of
+  `github.com`, `api.github.com` and `*.githubusercontent.com`, redirects
+  included (`trustedUri`), bounds the size of each download and the total time,
+  and installs an archive only when its SHA-256 matches the release's
+  `SHA256SUMS`. The sums come from the same release, so they catch a damaged
+  download, not a compromised release: trust rests on the GitHub account.
+  `GITHUB_TOKEN` goes to `api.github.com` alone. The tar reader is fuzzed
+  (`src/fuzz/update.zig`).
 - **The native web UI.** `serverLoop` (`src/gui/web_ui.zig:275`) binds
   from `config.web_server`, which defaults to `127.0.0.1:1995`
   (`src/config.zig:19`, `src/config.zig:20`). One thread serves each
