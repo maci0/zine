@@ -466,8 +466,8 @@ const Wave = struct {
     fn notify(self: Wave, handle_: u32, message: Message, header: u32) void {
         const user32 = @import("../user32/state.zig");
         switch (self.notify_by) {
-            .window => user32.postMessageTo(self.callback, @backingInt(message), handle_, @intCast(header)),
-            .thread => user32.postMessageTo(0, @backingInt(message), handle_, @intCast(header)),
+            .window => user32.postMessageTo(self.callback, @backingInt(message), handle_, @bitCast(@as(usize, header))),
+            .thread => user32.postMessageTo(0, @backingInt(message), handle_, @bitCast(@as(usize, header))),
             .function => _ = callGuest(self.callback, .{ handle_, @backingInt(message), self.instance, header, 0 }),
             .event => _ = @import("../kernel32/sync.zig").SetEvent(self.callback),
             .none, _ => {},
