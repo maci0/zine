@@ -26,7 +26,8 @@ pub fn register(environment: *env.Environment) !void {
     // Wire up renderer input callbacks
     const renderer = @import("../gui/renderer.zig");
     renderer.on_command = &handleCommand;
-    renderer.on_listbox_select = &handleListboxSelect;
+    renderer.on_listbox_select = &message.setListboxCursor;
+    renderer.on_control_text = &message.setTypedText;
     renderer.on_context_menu_chosen = &handleContextMenuChosen;
     renderer.on_resize = &handleExternalResize;
     renderer.on_key_event = &handleKeyEvent;
@@ -524,11 +525,6 @@ fn handleCommand(id: u32) void {
 
 fn handleContextMenuChosen() void {
     state.queue_event.wake();
-}
-
-fn handleListboxSelect(id: u32, index: i32) void {
-    const msg_mod = @import("user32/message.zig");
-    msg_mod.setListboxCursor(id, index);
 }
 
 fn handleClose() void {

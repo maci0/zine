@@ -69,10 +69,13 @@ static void gb_cart_ram_write(struct gb_s *gb, const uint_fast32_t addr, const u
     if (p->ram && addr < p->ram_size) p->ram[addr] = val;
 }
 
+/* Peanut-GB tells the compiler that this does not return: a ROM with an invalid
+ * opcode ends the program. */
 static void gb_error_cb(struct gb_s *gb, const enum gb_error_e err, const uint16_t val) {
     (void)gb;
     (void)err;
     (void)val;
+    ExitProcess(7);
 }
 
 static void lcd_draw_line(struct gb_s *gb, const uint8_t pixels[LCD_WIDTH], const uint_fast8_t line) {
@@ -119,22 +122,6 @@ static uint32_t parse_u32(const char *s) {
     return v;
 }
 
-static void copy_str(char *dst, size_t cap, const char *src) {
-    size_t i = 0;
-    if (cap == 0) return;
-    while (src[i] && i + 1 < cap) {
-        dst[i] = src[i];
-        i++;
-    }
-    dst[i] = '\0';
-}
-
-static void append_str(char *dst, size_t cap, const char *src) {
-    size_t len = 0;
-    while (len < cap && dst[len]) len++;
-    if (len < cap) copy_str(dst + len, cap - len, src);
-}
-
 static void parse_args(const char *cmd, char *rom_out, size_t rom_cap, uint32_t *max_frames) {
     const char *p = cmd;
     int arg_idx = 0;
@@ -159,13 +146,13 @@ static void parse_args(const char *cmd, char *rom_out, size_t rom_cap, uint32_t 
             if (starts_with(tok, "--frames=")) {
                 *max_frames = parse_u32(tok + 9);
             } else if (rom_out[0] == '\0') {
-                copy_str(rom_out, rom_cap, tok);
+                lstrcpynA(rom_out, tok, (int)rom_cap);
             }
         }
         arg_idx++;
     }
     if (rom_out[0] == '\0') {
-        copy_str(rom_out, rom_cap, "C:\\game.gb");
+        lstrcpynA(rom_out, "C:\\game.gb", (int)rom_cap);
     }
 }
 
@@ -229,8 +216,7 @@ void WinMainCRTStartup(void) {
     wc.lpszClassName = "ZinePeanutGB";
     RegisterClassA(&wc);
 
-    copy_str(title, sizeof(title), "Peanut-GB (Win32) - ");
-    append_str(title, sizeof(title), cart_title[0] ? cart_title : "Game Boy");
+    wsprintfA(title, "Peanut-GB (Win32) - %s", cart_title[0] ? cart_title : "Game Boy");
 
     hwnd = CreateWindowExA(
         0, "ZinePeanutGB", title,

@@ -30,7 +30,7 @@
 | [JIT.md](JIT.md) | x86-to-WASM basic-block JIT architecture and roadmap |
 | [cross-boundary-data-design.md](cross-boundary-data-design.md) | Guest/host pointer and data marshalling design |
 | [DX_VTABLES.md](DX_VTABLES.md) | DirectX COM vtable layouts (`ddraw`, `d3d7`, `d3d8`, `dinput`, `dsound`) |
-| [FLTK_PLAN.md](FLTK_PLAN.md) | Native FLTK 1.3 GUI backend (Linux x86_64) |
+| [FLTK_PLAN.md](FLTK_PLAN.md) | Native FLTK 1.4 GUI backend (Linux x86_64) |
 | [WEB_UI_PROTOCOL.md](WEB_UI_PROTOCOL.md) | Web UI HTTP routes and WebSocket message schema |
 | [WEBGPU_TRANSLATION.md](WEBGPU_TRANSLATION.md) | DirectDraw/D3D to WebGPU translation proposal |
 | [CLI_STATUS.md](CLI_STATUS.md) | Per-binary MSVC 6.0 CLI toolchain tracker |

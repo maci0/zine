@@ -21,7 +21,7 @@ for (const id of ['asset-van', 'asset-app']) {
         }
     });
 }
-const {div, span, button, input, select, option, label, fieldset, legend,
+const {div, span, button, input, textarea, select, option, label, fieldset, legend,
        u, img} = van.tags;
 // Disarm the watchdog now that this script's own chunk handlers are
 // attached and `van` is live; a missing watchdog.js (the test harness
@@ -785,6 +785,7 @@ function closeDialogFromHost(kind) {
         const at = coveredDialogs.findLastIndex(dialog => dialog.kind === kind);
         if (at >= 0) coveredDialogs.splice(at, 1);
     }
+    if (dialogShown()) gid('dialog-content').firstChild._uncovered = true;
 }
 function closeDialog(suppressBackend = false) {
     // Offline, keep the dialog up: hiding first made Cancel/Escape/X look
@@ -1004,15 +1005,21 @@ function siblingCaption(item, allItems) {
 function markChosenRow(row) {
     const parent = row.parentElement;
     if (!parent) return;
+    unmarkRows(parent);
+    const isTab = row.classList.contains('win2k-tab');
+    row.classList.add(isTab ? 'active' : 'selected');
+    if (row.hasAttribute('aria-selected')) row.setAttribute('aria-selected', 'true');
+    if (isTab) {
+        row.tabIndex = 0;
+        namePanelByTab(row.getAttribute('aria-controls'), row.id);
+    }
+}
+function unmarkRows(parent) {
     parent.querySelectorAll('.selected, .active').forEach(el => {
         el.classList.remove('selected', 'active');
         if (el.hasAttribute('aria-selected')) el.setAttribute('aria-selected', 'false');
         if (el.getAttribute('role') === 'tab') el.tabIndex = -1;
     });
-    const isTab = row.classList.contains('win2k-tab');
-    row.classList.add(isTab ? 'active' : 'selected');
-    if (row.hasAttribute('aria-selected')) row.setAttribute('aria-selected', 'true');
-    if (isTab) row.tabIndex = 0;
 }
 /** Choose a list, tree or tab row and tell the guest which one. A pointer and
  * the keyboard share this path, so both move the painted mark and the
@@ -1020,10 +1027,19 @@ function markChosenRow(row) {
  * aria-controls already points at the panel, so the name follows the tab. */
 function chooseListRow(row, id, index) {
     markChosenRow(row);
-    if (row.getAttribute('role') === 'tab') namePanelByTab(row.getAttribute('aria-controls'), row.id);
     row.focus();
-    sendCommand(id);
-    sendMessage({type: 'listbox_select', id, index});
+    sendSelection(id, index);
+}
+/** The guest hears of the choice after it can read it back. */
+function sendSelection(id, index) {
+    sendMessage({type: 'listbox_select', id, index}, 'The choice was not sent.');
+}
+/** Show the row, tab or option the guest selected; -1 is none. */
+function showSelection(el, index) {
+    if (el.tagName === 'SELECT') { el.selectedIndex = index; return; }
+    const rows = el.querySelectorAll('[role="option"], [role="treeitem"], [role="tab"]');
+    if (rows[index]) markChosenRow(rows[index]);
+    else if (rows[0]) unmarkRows(rows[0].parentElement);
 }
 /** Row index that an arrow, Home or End key asks for from row `at` (-1: none),
  * before the list clamps or wraps it; undefined for any other key. */
@@ -1071,10 +1087,8 @@ function fillControl(el, id, items) {
         namePanelByTab(panelId, 'tab-' + id + '-0');
     } else if (el.tagName === 'SELECT') {
         refill(el, (it, idx) => option({value: String(idx)}, it));
-        el.onchange = (e) => {
-            sendCommand(id);
-            sendMessage({type: 'listbox_select', id, index: parseInt(e.target.value, 10) || 0});
-        };
+        el.selectedIndex = -1; // as the guest has it until it selects one
+        el.onchange = () => sendSelection(id, el.selectedIndex);
     }
 }
 /** Name a tab panel by the tab itself, in step with aria-selected, rather
@@ -1593,8 +1607,14 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     }
     // Edit
     if (cls === 'Edit') {
-        return input({type: 'text', class: 'win2k-edit', style: absPos, dir: 'auto', value: item.text,
-            "aria-label": nameOr('Text input'), "data-id": item.id});
+        const multiline = sty & 4; // ES_MULTILINE
+        const edit = (multiline ? textarea : input)({...(!multiline && {type: sty & 0x20 ? 'password' : 'text'}), // ES_PASSWORD
+            class: 'win2k-edit', style: absPos + (multiline ? ' resize:none;' : ''), dir: 'auto', value: item.text,
+            maxLength: 512, readOnly: !!(sty & 0x800), // ES_READONLY
+            "aria-label": nameOr('Text input'), "data-id": item.id,
+            oninput: () => sendMessage({type: 'control_text', id: item.id,
+                text: edit.value.replace(/\n/g, '\r\n')}, 'The text was not sent.')});
+        return edit;
     }
     // ListBox
     if (cls === 'ListBox') {
@@ -1917,6 +1937,9 @@ function connect() {
                     renderMenu(msg.menu);
                 } else if (msg.type === "check_menu_item") {
                     setMenuItemState(msg.id, 'checked', !!msg.checked, 0x0008, 0x0008);
+                } else if (controlsQueuePending && (msg.type === 'message_box' || DIALOG_BUILDERS.has(msg.type))) {
+                    // It goes over a guest dialog that still waits for its sheet.
+                    queueControlsBuild(() => ws.onmessage(event));
                 } else if (msg.type === "message_box") {
                     // A long guest message used to grow the dialog past the
                     // viewport, buttons included and unreachable. Cap the
@@ -1942,7 +1965,6 @@ function connect() {
                     const answer = (id) => {
                         if (sendMessage({type: 'message_box_select', id}, 'Your answer was not sent.')) hideDialog();
                     };
-                    dialogCancel = null;
                     const btnRow = div({style: 'text-align:center; padding:0 8px 4px; display:flex; gap:6px; justify-content:center;'},
                         ...buttons.map(b => button({
                             class: 'win2k-button',
@@ -1964,9 +1986,14 @@ function connect() {
                     queueControlsBuild(() => {
                         const dlgW = Math.round(msg.cx * DIALOG_UNIT_X);
                         const dlgH = Math.round(msg.cy * DIALOG_UNIT_Y);
+                        // The host shows the dialog below again for UIs that
+                        // keep one at a time; here it is back, lists and all.
+                        const top = gid('dialog-content').firstChild;
+                        if (dialogShown() && top._uncovered && top._source === event.data) { top._uncovered = false; return; }
                         const container = div({style: `position:relative; width:${dlgW}px; height:${dlgH}px; background-color:var(--sys-face);`},
                             ...(msg.items || []).map(item => DialogControl(item, DIALOG_UNIT_X, DIALOG_UNIT_Y, msg.items))
                         );
+                        container._source = event.data;
                         showDialog(msg.title, container);
                         setDialogWidth(dlgW + 14);
                     });
@@ -2019,7 +2046,8 @@ function connect() {
                             // routes the same way).
                             if (el.tagName === 'SELECT') { /* chosen entry: options carry it */ }
                             // '&' is an accelerator mark only in a caption.
-                            else el.value = msg.text;
+                            // Writing the value moves the caret.
+                            else if (el.value !== msg.text.replace(/\r\n/g, '\n')) el.value = msg.text;
                         } else if (el.matches('.win2k-progress, .win2k-trackbar, .win2k-updown, .win2k-dtp')) {
                             // Value control: the guest text is the current
                             // value. Speak it as the value (spinbutton /
@@ -2055,7 +2083,11 @@ function connect() {
                         el.style.backgroundColor = 'rgb(' + r + ',' + g + ',' + b + ')';
                     });
                 } else if (msg.type === "set_listbox_items") {
-                    updateControl(msg.id, (el) => fillControl(el, msg.id, (msg.items || '').split('\n')));
+                    updateControl(msg.id, (el) => fillControl(el, msg.id, msg.items ? msg.items.split('\n') : []));
+                } else if (msg.type === "set_control_selection") {
+                    updateControl(msg.id, (el) => showSelection(el, msg.index));
+                } else if (msg.type === "set_control_limit") {
+                    updateControl(msg.id, (el) => { el.maxLength = msg.limit; });
                 } else if (msg.type === "set_control_checked") {
                     // Checkbox/radio checked state pushed from the backend.
                     updateControl(msg.id, (el) => {

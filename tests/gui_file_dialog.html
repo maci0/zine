@@ -57,6 +57,16 @@
         function assert(condition, message) {
             if (!condition) throw new Error(message);
         }
+        function press(el, key) {
+            el.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true}));
+        }
+        function dialogButton(caption) {
+            return [...document.querySelectorAll('#dialog-content button')].find(el => el.textContent === caption);
+        }
+        /** The field has one visible label, with this text in it. */
+        function assertLabel(el, text, message) {
+            assert(el && el.labels.length === 1 && el.labels[0].textContent.includes(text), message);
+        }
         function receive(message) {
             socket.onmessage({data: JSON.stringify(message)});
         }
@@ -79,8 +89,7 @@
                 sent.length = 0;
                 receive({type: 'open_file_dialog', mode, path: 'Desktop', folders: ['Documents'], files: ['old.txt']});
                 const filename = document.getElementById('dialog_filename');
-                const action = [...document.querySelectorAll('#dialog-content button')]
-                    .find(el => el.textContent === (mode === 'save' ? 'Save' : 'Open'));
+                const action = dialogButton(mode === 'save' ? 'Save' : 'Open');
                 document.querySelector('[data-type="file"]').click();
                 assert(filename.value === 'old.txt', 'File selection must set the filename');
                 const folder = document.querySelector('[data-type="folder"]');
@@ -98,90 +107,16 @@
                 closeDialog();
             }
             document.getElementById('result').textContent = 'RUNNING';
-            block2();
-            block3();
-            block4();
-            block5();
-            block6();
-            block7();
-            block8();
-            block9();
-            block10();
-            block11();
-            await settleControls();
-            block12();
-            await settleControls();
-            block13();
-            await settleControls();
-            block14();
-            await settleControls();
-            block15();
-            await settleControls();
-            block16();
-            await settleControls();
-            block17();
-            await settleControls();
-            block18();
-            block19();
-            await settleControls();
-            block20();
-            block21();
-            await settleControls();
-            block22();
-            block23();
-            block24();
-            block25();
-            block26();
-            await settleControls();
-            block27();
-            block28();
-            block29();
-            block30();
-            block31();
-            await settleControls();
-            block32();
-            await settleControls();
-            block33();
-            await settleControls();
-            block34();
-            await settleControls();
-            block35();
-            await settleControls();
-            block36();
-            await settleControls();
-            block37();
-            await settleControls();
-            block38();
-            await settleControls();
-            block39();
-            await settleControls();
-            block40();
-            await settleControls();
-            block41();
-            await settleControls();
-            block42();
-            await settleControls();
-            block43();
-            await settleControls();
-            block44();
-            await settleControls();
-            block45();
-            await settleControls();
-            block46();
-            await settleControls();
-            block47();
-            await settleControls();
-            block48();
-            await settleControls();
-            block49();
-            await settleControls();
-            block50();
-            await settleControls();
-            block51();
-            await settleControls();
-            block52();
-            await settleControls();
-            block53();
+            for (const block of [
+                block2, block3, block4, block5, block6, block7, block8, block9, block10, block11, block12,
+                block13, block14, block15, block16, block17, block18, block19, block20, block21, block22,
+                block23, block24, block25, block26, block27, block28, block29, block30, block31, block32,
+                block33, block34, block35, block36, block37, block38, block39, block40, block41, block42,
+                block43, block44, block45, block46, block47, block48, block49, block50, block51, block52,
+                block53, block54]) {
+                await block();
+                await settleControls();
+            }
             document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name, nested menu keyboard, hover expanded, disabled row inert, accelerator-marker drop, queued fills, canvas label halves, desktop icon selected state, message box default, up-down steps, trackbar range, offline retry, control window text, control captions, deferred stylesheets, trackbar face, forced colors, error descriptions';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
@@ -226,7 +161,7 @@
             sent.length = 0;
             receive({type: 'show_print_dialog', from: 1, to: 1, copies: 1, min: 1, max: 9});
             const [fromIn, toIn] = document.querySelectorAll('#dialog-content input');
-            const print = [...document.querySelectorAll('#dialog-content button')].find(b => b.textContent === 'Print');
+            const print = dialogButton('Print');
             const err = document.querySelector('#dialog-content .dlg-error');
             fromIn.value = '5';
             fromIn.dispatchEvent(new Event('change'));
@@ -248,7 +183,7 @@
             sent.length = 0;
             receive({type: 'open_font_dialog', face: 'Arial', size: 10});
             const styleIn = document.querySelectorAll('#dialog-content .fontdlg-body input')[1];
-            const ok = [...document.querySelectorAll('#dialog-content button')].find(b => b.textContent === 'OK');
+            const ok = dialogButton('OK');
             styleIn.value = 'Bold Italic';
             styleIn.dispatchEvent(new Event('change'));
             ok.click();
@@ -296,8 +231,7 @@
                 receive({type: 'open_file_dialog', mode, path: 'Desktop', folders: [], files: []});
                 const filename = document.getElementById('dialog_filename');
                 const err = document.querySelector('#dialog-content .dlg-error');
-                const action = [...document.querySelectorAll('#dialog-content button')]
-                    .find(el => el.textContent === (mode === 'save' ? 'Save' : 'Open'));
+                const action = dialogButton(mode === 'save' ? 'Save' : 'Open');
                 action.click();
                 assert(sent.length === 0, 'An empty name must not reach the guest');
                 assert(err.style.display === 'block' && err.textContent.length > 0,
@@ -320,7 +254,7 @@
                 folders: ['Documents'], files: ['old.txt']});
             const filename = document.getElementById('dialog_filename');
             filename.value = 'old.txt';
-            filename.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+            press(filename, 'Enter');
             assert(sent.length === 1 && sent[0].type === 'open_file' && sent[0].filename === 'old.txt',
                 'Enter must open the named file, got ' + JSON.stringify(sent));
             closeDialog();
@@ -344,8 +278,7 @@
         // Escape dismisses the find dialog the way its Cancel button does, and
         // a modal dialog it cancels instead
         function block8() {
-            const escape = () => document.dispatchEvent(
-                new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+            const escape = () => press(document, 'Escape');
 
             sent.length = 0;
             receive({type: 'open_find_dialog', mode: 'find', findText: 'note'});
@@ -400,11 +333,11 @@
             const fileMenu = bar.querySelector('.menu-item');
             assert(fileMenu.getAttribute('role') === 'menuitem', 'A menu title must be a menuitem');
             assert(fileMenu.getAttribute('aria-haspopup') === 'menu', 'A menu title must say it opens a menu');
-            fileMenu.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}));
+            press(fileMenu, 'ArrowDown');
             const openItem = fileMenu.querySelector('.popup-item');
             assert(fileMenu.classList.contains('open'), 'ArrowDown must open the menu');
             assert(document.activeElement === openItem, 'ArrowDown must move focus into the menu');
-            openItem.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}));
+            press(openItem, 'ArrowRight');
             const editMenu = bar.querySelectorAll('.menu-item')[1];
             assert(document.activeElement === editMenu, 'ArrowRight must move to the next menu');
             assert(!fileMenu.classList.contains('open'), 'Leaving a menu must close it');
@@ -415,7 +348,7 @@
             assert(startMenu.getAttribute('role') === 'menu', 'The Start menu must be a menu');
             assert(document.activeElement === startMenu.querySelector('[role="menuitem"]:not([aria-disabled="true"])'),
                 'Opening Start must move focus onto its first item');
-            document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+            press(document, 'Escape');
             assert(startMenu.style.display !== 'block', 'Escape must close the Start menu');
             assert(document.activeElement === document.getElementById('start-button'),
                 'Closing Start must return focus to the Start button');
@@ -469,9 +402,9 @@
                 assert(rows[2].getAttribute('aria-selected') === 'true' && rows[1].getAttribute('aria-selected') === 'false',
                     'Choosing a ' + cls + ' row must move aria-selected with the mark');
                 el.focus();
-                el.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}));
+                press(el, 'ArrowDown');
                 assert(document.activeElement === rows[0], 'ArrowDown must move into the first ' + cls + ' row');
-                rows[0].dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+                press(rows[0], 'Enter');
                 assert(rows[0].getAttribute('aria-selected') === 'true',
                     'Enter must choose the focused ' + cls + ' row');
             }
@@ -597,12 +530,12 @@
             assert(activeRow && activeRow.textContent === 'Arial',
                 'The active row must be the initial font, got ' + (activeRow && activeRow.textContent));
             fontList.focus();
-            fontList.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}));
+            press(fontList, 'ArrowDown');
             const nextId = fontList.getAttribute('aria-activedescendant');
             assert(nextId !== activeId, 'ArrowDown must move the active descendant');
             assert(document.getElementById(nextId).textContent === 'Arial Black',
                 'ArrowDown must move to the next font, got ' + document.getElementById(nextId).textContent);
-            fontList.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+            press(fontList, 'Enter');
             const preview = document.querySelector('.fontdlg-preview');
             assert(preview && preview.style.fontFamily.includes('Arial Black'),
                 'Enter must choose the active font, preview got ' + (preview && preview.style.fontFamily));
@@ -620,7 +553,7 @@
             const firstItem = ctxMenu.querySelector('[role="menuitem"]');
             assert(firstItem && document.activeElement === firstItem,
                 'Opening the context menu must focus its first enabled item');
-            firstItem.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+            press(firstItem, 'Enter');
             assert(sent.some(m => m.type === 'context_menu_select' && m.id === 301),
                 'Enter must activate the focused context-menu item, got ' + JSON.stringify(sent));
             assert(!document.getElementById('context-menu-overlay'),
@@ -643,13 +576,13 @@
             assert(spin.getAttribute('aria-valuemax') === '100',
                 'The spinbutton must expose its maximum');
             spin.focus();
-            spin.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowUp', bubbles: true}));
+            press(spin, 'ArrowUp');
             assert(spin.getAttribute('aria-valuenow') === '1' && spin.textContent === '1',
                 'ArrowUp must step the spinbutton, got ' + spin.getAttribute('aria-valuenow'));
             // A host-pushed value must become the next keyboard step's base,
             // or the keypress jumps back to the stale local value.
             receive({type: 'update_control_value', id: 95, value: 40});
-            spin.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowUp', bubbles: true}));
+            press(spin, 'ArrowUp');
             assert(spin.getAttribute('aria-valuenow') === '41',
                 'A host-pushed spinbutton value must be the keyboard base, got ' + spin.getAttribute('aria-valuenow'));
             document.getElementById('controls-container').remove();
@@ -658,12 +591,8 @@
             // announce their purpose through their visible labels, and the
             // folder readout is a status.
             receive({type: 'open_file_dialog', mode: 'save', path: 'Desktop', folders: [], files: []});
-            assert(document.getElementById('dialog_filename').labels.length === 1 &&
-                   document.getElementById('dialog_filename').labels[0].textContent.includes('File'),
-                'The file-name field must carry its visible label');
-            assert(document.getElementById('dialog_filetype').labels.length === 1 &&
-                   document.getElementById('dialog_filetype').labels[0].textContent.includes('Save as'),
-                'The file-type selector must carry its visible label');
+            assertLabel(document.getElementById('dialog_filename'), 'File', 'The file-name field must carry its visible label');
+            assertLabel(document.getElementById('dialog_filetype'), 'Save as', 'The file-type selector must carry its visible label');
             const lookIn = document.querySelector('.comdlg-lookin');
             assert(lookIn.getAttribute('role') === 'status',
                 'The current-folder readout must be a status region');
@@ -750,21 +679,15 @@
             // Host dialog fields carry their visible labels.
             receive({type: 'open_font_dialog', face: 'Arial', size: 12, bold: false, italic: false});
             const fontInput = document.getElementById('fontdlg-font-input');
-            assert(fontInput && fontInput.labels.length === 1 &&
-                   fontInput.labels[0].textContent.includes('Font'),
-                'The font field must carry its visible label');
+            assertLabel(fontInput, 'Font', 'The font field must carry its visible label');
             closeDialog();
             receive({type: 'show_page_setup_dialog', left: 1000, top: 1000, right: 1000, bottom: 1000, orientation: 0});
             const land = document.getElementById('ps-landscape');
-            assert(land && land.labels.length === 1 &&
-                   land.labels[0].textContent.includes('Landscape'),
-                'The Landscape checkbox must carry its visible label');
+            assertLabel(land, 'Landscape', 'The Landscape checkbox must carry its visible label');
             closeDialog();
             receive({type: 'open_find_dialog', mode: 'find', findText: '', replaceText: ''});
             const findInputEl = document.getElementById('find-input');
-            assert(findInputEl && findInputEl.labels.length === 1 &&
-                   findInputEl.labels[0].textContent.includes('Find what'),
-                'The find field must carry its visible label');
+            assertLabel(findInputEl, 'Find what', 'The find field must carry its visible label');
             closeDialog();
         }
 
@@ -1008,7 +931,7 @@
             sent.length = 0;
             receive({type: 'show_print_dialog', from: 1, to: 1, copies: 1, min: 1, max: 9});
             const fromIn = document.getElementById('print-from-input');
-            const printBtn = [...document.querySelectorAll('#dialog-content button')].find(b => b.textContent === 'Print');
+            const printBtn = dialogButton('Print');
             const printErr = document.getElementById('print-range-error');
             fromIn.value = '2x';
             printBtn.click();
@@ -1027,7 +950,7 @@
             sent.length = 0;
             receive({type: 'show_page_setup_dialog', left: 100, top: 100, right: 100, bottom: 100});
             const leftIn = document.getElementById('ps-left-input');
-            const okBtn = [...document.querySelectorAll('#dialog-content button')].find(b => b.textContent === 'OK');
+            const okBtn = dialogButton('OK');
             leftIn.value = '250';
             okBtn.click();
             assert(sent.length === 1 && sent[0].type === 'page_setup_chosen' && sent[0].left === 250,
@@ -1037,7 +960,7 @@
             sent.length = 0;
             receive({type: 'show_page_setup_dialog', left: 100, top: 100, right: 100, bottom: 100});
             document.getElementById('ps-left-input').value = 'abc';
-            [...document.querySelectorAll('#dialog-content button')].find(b => b.textContent === 'OK').click();
+            dialogButton('OK').click();
             const psErr = document.getElementById('ps-margin-error');
             assert(sent.length === 0, 'Page Setup must reject a non-numeric margin typed into OK');
             assert(psErr.style.display === 'block' && psErr.textContent.includes('Left'),
@@ -1048,7 +971,7 @@
             receive({type: 'show_page_setup_dialog', left: 100, top: 100, right: 100, bottom: 100, orientation: 1});
             assert(document.getElementById('ps-landscape').checked === true,
                 'Page Setup must open checked for a landscape setup');
-            [...document.querySelectorAll('#dialog-content button')].find(b => b.textContent === 'OK').click();
+            dialogButton('OK').click();
             assert(sent.length === 1 && sent[0].type === 'page_setup_chosen' && sent[0].orientation === 1,
                 'Page Setup must keep landscape untouched, got ' + JSON.stringify(sent));
             closeDialog(true);
@@ -1057,7 +980,7 @@
             receive({type: 'open_font_dialog', face: 'Arial', size: 10});
             const sizeIn = document.getElementById('fontdlg-size-input');
             const fontErr = document.getElementById('font-error');
-            const fontOk = [...document.querySelectorAll('#dialog-content button')].find(b => b.textContent === 'OK');
+            const fontOk = dialogButton('OK');
             sizeIn.value = 'abc';
             fontOk.click();
             assert(sent.length === 0, 'Font must reject a non-numeric size typed straight into OK');
@@ -1151,7 +1074,7 @@
             assert(spin && spin.getAttribute('aria-valuetext') === '0',
                 'The spinbutton must start with aria-valuetext, got "' + (spin && spin.getAttribute('aria-valuetext')) + '"');
             spin.focus();
-            spin.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowUp', bubbles: true}));
+            press(spin, 'ArrowUp');
             assert(spin.getAttribute('aria-valuenow') === '1' && spin.getAttribute('aria-valuetext') === '1',
                 'Arrow Up must move the spinbutton value and text, got now="' + spin.getAttribute('aria-valuenow') + '" text="' + spin.getAttribute('aria-valuetext') + '"');
             const apply = document.querySelector('#controls-container button[data-id="403"]');
@@ -1176,13 +1099,13 @@
             assert(spin.getAttribute('aria-valuemin') === '5' && spin.getAttribute('aria-valuemax') === '9',
                 'Update_control_range must set spinbutton valuemin/max, got "' + spin.getAttribute('aria-valuemin') + '"/"' + spin.getAttribute('aria-valuemax') + '"');
             spin.focus();
-            spin.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowUp', bubbles: true}));
+            press(spin, 'ArrowUp');
             assert(spin.getAttribute('aria-valuenow') === '9',
                 'Spinbutton must clamp ArrowUp at valuemax, got "' + spin.getAttribute('aria-valuenow') + '"');
-            spin.dispatchEvent(new KeyboardEvent('keydown', {key: 'End', bubbles: true}));
+            press(spin, 'End');
             assert(spin.getAttribute('aria-valuenow') === '9',
                 'Spinbutton End must go to valuemax, got "' + spin.getAttribute('aria-valuenow') + '"');
-            spin.dispatchEvent(new KeyboardEvent('keydown', {key: 'Home', bubbles: true}));
+            press(spin, 'Home');
             assert(spin.getAttribute('aria-valuenow') === '5',
                 'Spinbutton Home must go to valuemin, got "' + spin.getAttribute('aria-valuenow') + '"');
             document.getElementById('controls-container').remove();
@@ -1207,7 +1130,7 @@
             receive({type: 'open_font_dialog', face: 'Arial', size: 12, bold: false, italic: false});
             const fontList = document.querySelector('#dialog-content [aria-label="Font"]');
             fontList.focus();
-            fontList.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}));
+            press(fontList, 'ArrowDown');
             const activeId = fontList.getAttribute('aria-activedescendant');
             const activeRow = activeId ? document.getElementById(activeId) : null;
             assert(activeRow && activeRow.getAttribute('aria-selected') === 'true' &&
@@ -1327,9 +1250,7 @@
 
             receive({type: 'show_color_dialog', initial: 0});
             const colorInput = document.getElementById('color-picker');
-            assert(colorInput && colorInput.labels.length === 1 &&
-                   colorInput.labels[0].textContent.includes('Color'),
-                'The color field must carry its visible label');
+            assertLabel(colorInput, 'Color', 'The color field must carry its visible label');
             closeDialog();
 
             receive({type: 'open_file_dialog', mode: 'open', path: 'Desktop', folders: [], files: []});
@@ -1393,10 +1314,10 @@
                 'A nested submenu header must be a menu item with a popup');
             header.focus();
             const row = ctx.querySelector('[role^="menuitem"]:not(.popup-header)');
-            header.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+            press(header, 'Enter');
             assert(document.activeElement === row,
                 'Enter on a submenu header must move focus to its first row, got "' + (document.activeElement && document.activeElement.textContent) + '"');
-            row.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}));
+            press(row, 'ArrowDown');
             assert(document.activeElement && document.activeElement.getAttribute('role') &&
                    document.activeElement.getAttribute('role').startsWith('menuitem'),
                 'ArrowDown inside a nested submenu must stay on a menu row');
@@ -1913,6 +1834,77 @@
             document.querySelector('#dialog-content [data-dialog-default]').click();
             assert(sent.length === 1 && sent[0].findText === ' ', 'Find must search for a space, got ' + JSON.stringify(sent));
             receive({type: 'close_find_dialog'});
+        }
+
+        // block54: the guest's selection shows, the user's is reported once and
+        // not echoed, and typed text reaches the guest with its line ends.
+        async function block54() {
+            const el = id => document.querySelector(`[data-id="${id}"]`);
+            const marked = id => [...el(id).querySelectorAll('.selected, .active')].map(row => row.textContent + row.getAttribute('aria-selected')).join();
+            const add = (id, cls, items) => {
+                receive({type: 'add_control', class: cls, id, x: 0, y: 0, cx: 90, cy: 60, style: 0, text: ''});
+                receive({type: 'set_listbox_items', id, items});
+            };
+            const select = (id, index) => receive({type: 'set_control_selection', id, index});
+            add(5400, 'ListBox', 'a\nb');
+            add(5401, 'SysListView32', 'a\nb');
+            add(5402, 'SysTabControl32', 'a\nb');
+            add(5403, 'ComboBox', 'a\nb');
+            assert(el(5403).selectedIndex === -1, 'A combo box must show no entry until the guest selects one');
+            for (const id of [5400, 5401, 5402, 5403]) select(id, 1);
+            assert([5400, 5401, 5402].every(id => marked(id) === 'btrue') && el(5403).selectedIndex === 1, 'The guest selection must show');
+            assert(el('5402').querySelector('[role="tabpanel"]').getAttribute('aria-labelledby') === 'tab-5402-1', 'The panel must be named by the selected tab');
+            select(5400, -1);
+            select(5403, -1);
+            assert(marked(5400) === '' && el(5403).selectedIndex === -1, 'A cleared selection must show');
+            receive({type: 'set_listbox_items', id: 5400, items: ''});
+            assert(el(5400).childElementCount === 0, 'An emptied list must have no row');
+            sent.length = 0;
+            el(5401).firstElementChild.click();
+            el(5403).selectedIndex = 0;
+            el(5403).dispatchEvent(new Event('change'));
+            assert(JSON.stringify(sent) === '[{"type":"listbox_select","id":5401,"index":0},{"type":"listbox_select","id":5403,"index":0}]',
+                'A choice must be one message, got ' + JSON.stringify(sent));
+
+            const edit = (id, style) => ({id, class: 'Edit', x: 0, y: 0, cx: 80, cy: 14, style, text: ''});
+            const form = {type: 'custom_dialog', title: 'Typing', cx: 200, cy: 80, items: [edit(5410, 0), edit(5411, 0x20), edit(5412, 4), edit(5413, 0x800)]};
+            receive(form);
+            const type = (id, text) => { el(id).value = text; el(id).dispatchEvent(new Event('input')); };
+            sent.length = 0;
+            type(5410, 'caf\u00e9 & co');
+            type(5412, 'a\nb');
+            assert(JSON.stringify(sent.map(({type, id, text}) => [type, id, text])) === JSON.stringify([['control_text', 5410, 'caf\u00e9 & co'], ['control_text', 5412, 'a\r\nb']]),
+                'Typed text must be sent, got ' + JSON.stringify(sent));
+            assert(el(5411).type === 'password' && el(5413).readOnly && !el(5410).readOnly, 'ES_PASSWORD and ES_READONLY must hold');
+            el(5412).setSelectionRange(1, 1);
+            receive({type: 'update_control_text', id: 5412, text: 'a\r\nb'});
+            assert(el(5412).selectionStart === 1, 'The same text must leave the caret alone');
+            receive({type: 'update_control_text', id: 5410, text: 'guest & co'});
+            assert(el(5410).value === 'guest & co', 'The guest text must show');
+            receive({type: 'set_control_limit', id: 5410, limit: 3});
+            assert(el(5410).maxLength === 3, 'EM_LIMITTEXT must hold');
+
+            // The host closes the inner dialog, then shows the outer one again.
+            const title = () => dialogShown() ? document.getElementById('dialog-title').textContent : '';
+            receive({type: 'custom_dialog', title: 'Inner', cx: 90, cy: 40, items: [edit(5410, 0)]});
+            receive({type: 'close_dialog'});
+            receive(form);
+            assert(title() === 'Typing' && el(5410).value === 'guest & co', 'The outer dialog must come back as it was, got "' + title() + '"');
+            receive({type: 'close_dialog'});
+            assert(title() === '', 'The outer dialog must not have a copy below it, got "' + title() + '"');
+
+            receive({type: 'show_page_setup_dialog', left: 0, top: 500, right: 0, bottom: 1, paperW: 8500, paperH: 11000, orientation: 0, units: 'in'});
+            assert(['left', 'top', 'right', 'bottom'].map(side => document.getElementById(`ps-${side}-input`).value).join() === '0,500,0,1', 'A margin of 0 must show as 0');
+            receive({type: 'close_dialog'});
+
+            controlsCssReady = false; // as in the first guest dialog of a page
+            receive(form);
+            receive({type: 'message_box', title: 'Over it', text: '', buttons: [{id: 1, label: 'OK'}], default: 1, cancel: 1});
+            await settleControls();
+            controlsCssReady = true;
+            assert(title() === 'Over it', 'A message box must open over the dialog sent before it, got "' + title() + '"');
+            document.querySelector('#dialog-overlay [data-dialog-default]').click();
+            receive({type: 'close_dialog'});
         }
     </script>
 </body>

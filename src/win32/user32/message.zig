@@ -405,6 +405,14 @@ fn sendMessage(comptime api: []const u8, hWnd: usize, Msg: u32, wParam: usize, l
 
     if (Msg == 0x000E) return getWindowText(hWnd, 0, 0, wide); // WM_GETTEXTLENGTH
 
+    if (Msg == 0x00C5) { // EM_LIMITTEXT: 0 is no limit, but the text store has one
+        var class_buf: [max_control_class_len]u8 = undefined;
+        if (std.ascii.eqlIgnoreCase(copyControlClass(hWnd, &class_buf) orelse "", "Edit")) {
+            renderer.setControlLimit(controlIdOf(hWnd), if (wParam == 0) 512 else @intCast(@min(wParam, 512)));
+            return 1;
+        }
+    }
+
     // ListBox messages (LB_*)
     if (handleListBoxMsg(hWnd, Msg, wParam, lParam, wide)) |lb_result| {
         return lb_result;
@@ -848,19 +856,42 @@ fn notifyButtonParent(hwnd: usize, ctrl_id: i32) void {
 /// id and notify the renderer. Called from the renderer click path before the
 /// WM_COMMAND is delivered, so the app sees the updated BM_GETCHECK state.
 pub fn toggleAutoButton(ctrl_id: u32) void {
-    const all_infos = user32.snapshotAllWindowInfo();
+    const hwnd = (frontendControl(ctrl_id, &.{"Button"}) orelse return).hwnd;
+    const bs = applyAutoButtonClickLocked(hwnd) orelse return;
+    if (buttonTypeOf(hwnd) == 9) uncheckRadioGroup(hwnd);
+    renderer.updateControlChecked(@bitCast(ctrl_id), bs.checked != 0);
+}
+
+/// The control of one of the `classes` that the frontend calls `id`: in the
+/// popup in front when there is one.
+fn frontendControl(id: u32, classes: []const []const u8) ?user32.WindowInfo {
+    const all = user32.snapshotAllWindowInfo();
     const popup = user32.command_target.load(.acquire);
-    for (all_infos.entries[0..all_infos.count]) |*entry| {
-        if (entry.id != @as(i32, @intCast(ctrl_id)) or (popup != 0 and entry.parent != popup)) continue;
-        const hwnd = entry.hwnd;
-        var cls_buf: [max_control_class_len]u8 = undefined;
-        const cls = copyControlClass(hwnd, &cls_buf) orelse continue;
-        if (!std.ascii.eqlIgnoreCase(cls, "Button")) continue;
-        const bs = applyAutoButtonClickLocked(hwnd) orelse return;
-        if (buttonTypeOf(hwnd) == 9) uncheckRadioGroup(hwnd);
-        renderer.updateControlChecked(@intCast(ctrl_id), bs.checked != 0);
-        return;
+    for (all.entries[0..all.count]) |*entry| {
+        if (@as(u32, @bitCast(entry.id)) != id or (popup != 0 and entry.parent != popup)) continue;
+        var buf: [max_control_class_len]u8 = undefined;
+        const class = copyControlClass(entry.hwnd, &buf) orelse continue;
+        for (classes) |known| if (std.ascii.eqlIgnoreCase(class, known)) return entry.*;
     }
+    return null;
+}
+
+/// Text the user typed in an edit control: the guest reads it back and hears
+/// EN_CHANGE. A text over the store's size comes back to the page as kept.
+pub fn setTypedText(ctrl_id: u32, text: []const u8) void {
+    const control = frontendControl(ctrl_id, &.{"Edit"}) orelse return;
+    user32.hwnd_texts.set(control.hwnd, text);
+    var buf: [512]u8 = undefined;
+    const kept = user32.hwnd_texts.copy(control.hwnd, &buf);
+    if (kept.len < text.len) renderer.updateControlText(control.id, kept) else renderer.rememberControlText(control.id, kept);
+    postNotification(&control, 0x0300); // EN_CHANGE
+}
+
+/// WM_COMMAND from a control to its parent. One that still waits is not posted
+/// again: it tells the guest to look, and there is one state to see.
+fn postNotification(control: *const user32.WindowInfo, code: usize) void {
+    const id: usize = @as(u16, @truncate(@as(u32, @bitCast(control.ctrl_id))));
+    user32.postMessageOnce(control.parent, w32.WM_COMMAND, code << 16 | id, @bitCast(control.hwnd));
 }
 
 pub fn isButton(hwnd: usize) bool {
@@ -980,6 +1011,21 @@ fn notifyListboxItems(st: *const ListBoxState) void {
         pos += n;
     }
     renderer.setControlItems(id, joined[0..pos]);
+    if (st.cursor >= 0) renderer.setControlSelection(true, id, st.cursor); // New rows show none.
+}
+
+/// Shows the state of a control in a frontend that builds it anew.
+pub fn showControlState(info: *const user32.WindowInfo) void {
+    var buf: [512]u8 = undefined;
+    renderer.updateControlText(info.id, user32.hwnd_texts.copy(info.hwnd, &buf));
+    if (buttonChecked(info.hwnd)) |checked| renderer.updateControlChecked(info.id, checked != 0);
+    if (listbox_states.find(info.hwnd)) |st| notifyListboxItems(st);
+}
+
+fn setCursor(st: *ListBoxState, index: i32) void {
+    if (st.cursor == index) return;
+    st.cursor = index;
+    renderer.setControlSelection(true, controlIdOf(st.hwnd), index);
 }
 
 /// LB_ADDSTRING/INSERTSTRING core: adds `text` at `idx` (-1 = append).
@@ -1047,6 +1093,8 @@ fn guestItemText(lParam: isize, mask_off: usize, mask_bit: u32, psz_off: usize, 
     return if ((mask & mask_bit) != 0 and psz != 0) user32.guestText(psz, false, buf) else "";
 }
 
+const LVIS_SELECTED = 2;
+
 /// Handle ListBox (LB_*) messages. Returns null if the message isn't LB_*.
 fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: bool) ?isize {
     var class_buf: [max_control_class_len]u8 = undefined;
@@ -1095,12 +1143,23 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: b
             0x1008 => 0x0182, // LVM_DELETEITEM (returns TRUE)
             0x1009 => 0x0184, // LVM_DELETEALLITEMS
             0x101B => 0x01A2, // LVM_INSERTCOLUMNA (count columns)
-            0x102B => { // LVM_SETITEMSTATE: select item (wParam = index)
-                const idx: usize = @intCast(wParam);
-                if (idx < st.count) st.cursor = @intCast(idx);
+            0x100C => { // LVM_GETNEXTITEM: after wParam, any item or by LVNI_FOCUSED | LVNI_SELECTED
+                const next = w32val(wParam) + 1;
+                if (lParam & 3 != 0) return if (st.cursor >= next) st.cursor else -1;
+                return if (next < st.count) next else -1;
+            },
+            0x102B => { // LVM_SETITEMSTATE: LVITEM* state at +12, stateMask at +16; item -1 is all
+                if (lParam == 0) return 0;
+                const item = @as([*]const u8, @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam)))));
+                const index = w32val(wParam);
+                if (index < -1 or index >= st.count) return 0;
+                if (std.mem.readInt(u32, item[16..20], .little) & LVIS_SELECTED == 0) return 1;
+                if (std.mem.readInt(u32, item[12..16], .little) & LVIS_SELECTED != 0) {
+                    if (index >= 0) setCursor(st, index);
+                } else if (index == -1 or index == st.cursor) setCursor(st, -1);
                 return 1;
             },
-            0x102C => return if (st.cursor >= 0) @as(isize, 1) else 0, // LVM_GETITEMSTATE (selected)
+            0x102C => return if (st.cursor >= 0 and st.cursor == w32val(wParam)) lParam & LVIS_SELECTED else 0, // LVM_GETITEMSTATE: lParam is the mask
             0x102D => 0x0189, // LVM_GETITEMTEXTA (LVITEM* in lParam)
             0x102E => 0x01A3, // LVM_SETITEMTEXTA (LVITEM* in lParam)
             0x1032 => return if (st.cursor >= 0) @as(isize, 1) else 0, // LVM_GETSELECTEDCOUNT
@@ -1149,7 +1208,11 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: b
         // and returns that index. An index at/past the end appends.
         0x01A5 => return if (lParam == 0) 0 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x2, 8, &text_buf)), // HDM_INSERTITEMA: HDITEM*
         0x01A1 => return if (lParam == 0) -1 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x1, 20, &text_buf)), // LVM_INSERTITEMA: LVITEM*
-        0x01A0 => return if (lParam == 0) -1 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x1, 12, &text_buf)), // TCM_INSERTITEMA: TCITEM*
+        0x01A0 => { // TCM_INSERTITEMA: TCITEM*. The first tab is the current one.
+            if (lParam == 0) return -1;
+            if (st.count == 0) st.cursor = 0;
+            return listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x1, 12, &text_buf));
+        },
         0x01A4 => return if (lParam == 0) 0 else listBoxAddString(st, -1, guestItemText(lParam, 8, 0x1, 24, &text_buf)), // TVM_INSERTITEMA: TVINSERTSTRUCT*
         0x01A2 => { // LVM_INSERTCOLUMNA: index is the natural key, per control.
             // A retry/rerun at an existing index replaces that column (same
@@ -1205,10 +1268,10 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: b
             const prev = st.cursor;
             const index = w32val(wParam);
             if (index < -1 or index >= @as(i32, @intCast(st.count))) {
-                if (is_cb) st.cursor = -1; // Only a combo box drops its selection.
+                if (is_cb) setCursor(st, -1); // Only a combo box drops its selection.
                 return -1;
             }
-            st.cursor = index;
+            setCursor(st, index);
             // TCM_SETCURSEL returns the previous tab, the others the new one.
             return if (is_tab) prev else index;
         },
@@ -1257,7 +1320,7 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: b
             for (0..st.count) |n| {
                 const at = (first + n) % st.count;
                 if (!listBoxStartsWith(st.items[at][0..st.item_lens[at]], prefix)) continue;
-                if (op == 0x018C) st.cursor = @intCast(at);
+                if (op == 0x018C) setCursor(st, @intCast(at));
                 return @intCast(at);
             }
             return failed;
@@ -1344,21 +1407,22 @@ pub fn applyCtlColor(control_hwnd: usize, class_name: []const u8) u32 {
     return color;
 }
 
-/// Set the listbox cursor for a control id (used by the web/FLTK click path).
+/// A row, tab or entry the user chose in the page: the guest reads it back and
+/// hears LBN_SELCHANGE or CBN_SELCHANGE, a list box only with LBS_NOTIFY. The
+/// common controls send a plain WM_COMMAND: WM_NOTIFY is not implemented.
 pub fn setListboxCursor(ctrl_id: u32, index: i32) void {
-    const all_infos = user32.snapshotAllWindowInfo();
-    const popup = user32.command_target.load(.acquire);
-    for (all_infos.entries[0..all_infos.count]) |*entry| {
-        if (entry.id != @as(i32, @intCast(ctrl_id)) or (popup != 0 and entry.parent != popup)) continue;
-        var cls_buf: [max_control_class_len]u8 = undefined;
-        const class = copyControlClass(entry.hwnd, &cls_buf) orelse continue;
-        if (!std.ascii.eqlIgnoreCase(class, "ListBox")) continue;
-        const st = listBoxStateOf(entry.hwnd) orelse return;
-        if (index >= 0 and @as(usize, @intCast(index)) < st.count) {
-            st.cursor = index;
-        }
-        return;
-    }
+    const boxes = [_][]const u8{ "ListBox", "ComboBox" };
+    const common = [_][]const u8{ "SysTabControl32", "SysListView32", "SysTreeView32" };
+    const box = frontendControl(ctrl_id, &boxes);
+    const control = box orelse frontendControl(ctrl_id, &common) orelse return;
+    const st = listBoxStateOf(control.hwnd) orelse return;
+    if (index < 0 or index >= st.count) return;
+    st.cursor = index;
+    renderer.setControlSelection(false, control.id, index);
+    if (box == null) return user32.postCommand(ctrl_id);
+    const LBS_NOTIFY = 1;
+    const is_combo = frontendControl(ctrl_id, boxes[1..]) != null;
+    if (is_combo or control.style & LBS_NOTIFY != 0) postNotification(&control, 1);
 }
 
 const ProgressState = struct { hwnd: usize, min: i32 = 0, max: i32 = 100, pos: i32 = 0, step: i32 = 10 };
@@ -2932,4 +2996,118 @@ test "an event ends an infinite MsgWaitForMultipleObjects without a poll" {
     }.run, .{event});
     defer setter.join();
     try testing.expectEqual(@as(u32, 0), MsgWaitForMultipleObjects(1, @intFromPtr(&event), 0, 0xFFFFFFFF, 0));
+}
+
+test "a choice and typed text of the page reach the guest and stay for replay" {
+    const saved_queue = QueueSnapshot.take();
+    defer saved_queue.restore();
+    const saved_count = user32.window_info_count;
+    const saved_target = user32.command_target.load(.acquire);
+    const saved_updates = renderer.cached_control_text_updates;
+    const saved_allocator = renderer.swapAllocatorForTest(testing.allocator);
+    defer {
+        user32.window_info_count = saved_count;
+        user32.command_target.store(saved_target, .release);
+        for (renderer.cached_control_text_updates.items) |old| testing.allocator.free(old);
+        renderer.cached_control_text_updates.deinit(testing.allocator);
+        renderer.cached_control_text_updates = saved_updates;
+        renderer.restoreAllocatorForTest(saved_allocator);
+    }
+    user32.window_info_count = 0;
+    renderer.cached_control_text_updates = .empty;
+    QueueSnapshot.clear();
+    const parent: usize = 0xB2F0;
+    const list: usize = 0xB200;
+    const combo = list + 1;
+    const edit = list + 2;
+    for ([_][]const u8{ "ListBox", "COMBOBOX", "Edit" }, 0..) |class, i| {
+        setControlClass(list + i, class);
+        user32.updateWindowInfo(list + i, .id, @intCast(600 + i));
+        user32.updateWindowInfo(list + i, .ctrl_id, @intCast(600 + i));
+        user32.updateWindowInfo(list + i, .parent, @bitCast(@as(isize, @intCast(parent))));
+    }
+    defer for ([_]usize{ list, combo, edit }) |hwnd| {
+        releaseControlState(hwnd);
+        user32.hwnd_texts.remove(hwnd);
+    };
+    user32.command_target.store(parent, .release);
+    for ([_]usize{ list, combo }) |hwnd| {
+        const add: u32 = if (hwnd == list) 0x0180 else 0x0143;
+        for ([_][]const u8{ "a\x00", "b\x00" }) |text| _ = sendText(&SendMessageA, hwnd, add, 0, text.ptr);
+    }
+
+    // LB_SETCURSEL and CB_SETCURSEL show, and later items do not hide it.
+    _ = SendMessageA(list, 0x0186, 1, 0);
+    _ = SendMessageA(combo, 0x014E, 1, 0);
+    _ = sendText(&SendMessageA, list, 0x0180, 0, "c\x00");
+    try expectReplay("{\"type\":\"set_control_selection\",\"id\":600,\"index\":1}", true);
+
+    // Without LBS_NOTIFY the choice is silent; an index out of range is none.
+    setListboxCursor(600, 0);
+    setListboxCursor(600, 3);
+    setListboxCursor(3_000_000_000, 0);
+    toggleAutoButton(3_000_000_000);
+    try testing.expectEqual(@as(isize, 0), SendMessageA(list, 0x0188, 0, 0));
+    try testing.expectEqual(user32.pending_messages_tail, user32.pending_messages_head);
+    setListboxCursor(601, 0);
+    try testing.expectEqual(@as(isize, 0), SendMessageA(combo, 0x0147, 0, 0));
+    try expectReplay("{\"type\":\"set_control_selection\",\"id\":601,\"index\":0}", true);
+
+    // Two keystrokes before the guest looks are one EN_CHANGE.
+    setTypedText(602, "caf");
+    setTypedText(602, "caf\u{e9}\r\n\"q\"");
+    var buf: [16]u8 = undefined;
+    try testing.expectEqual(@as(isize, 9), SendMessageA(edit, 0x000D, buf.len, @bitCast(@intFromPtr(&buf)))); // WM_GETTEXT
+    try testing.expectEqualStrings("caf\xe9\r\n\"q\"", buf[0..9]);
+    try expectReplay("{\"type\":\"update_control_text\",\"id\":602,\"text\":\"caf\u{e9}\\n\\\"q\\\"\"}", false);
+    var long: [600]u8 = @splat('\n');
+    setTypedText(602, &long);
+    try testing.expectEqual(@as(isize, 512), SendMessageA(edit, 0x000E, 0, 0)); // WM_GETTEXTLENGTH
+    try testing.expectEqual(@as(usize, 512), std.mem.count(u8, renderer.cached_control_text_updates.items[renderer.cached_control_text_updates.items.len - 1], "\\n"));
+
+    const at = user32.pending_messages_tail;
+    try testing.expectEqual((at + 2) % user32.pending_messages.len, user32.pending_messages_head);
+    for ([_]usize{ 1 << 16 | 601, 0x0300 << 16 | 602 }, [_]usize{ combo, edit }, 0..) |wparam, control, i| {
+        const msg = user32.pending_messages[(at + i) % user32.pending_messages.len];
+        try testing.expectEqual([4]usize{ parent, w32.WM_COMMAND, wparam, control }, [4]usize{ msg.hwnd, msg.message, msg.wParam, @intCast(msg.lParam) });
+    }
+}
+
+/// The replay has `json`; `last` says after the items of its list too.
+fn expectReplay(json: []const u8, last: bool) !void {
+    const items = renderer.cached_control_text_updates.items;
+    const at = for (items, 0..) |item, i| {
+        if (std.mem.eql(u8, item, json)) break i;
+    } else return error.NotReplayed;
+    if (!last) return;
+    const id = json[std.mem.find(u8, json, "\"id\"").?..std.mem.findLast(u8, json, ",").?];
+    for (items[at + 1 ..]) |item| try testing.expect(std.mem.find(u8, item, id) == null);
+}
+
+test "list view items are selected and found by their state" {
+    const hwnd: usize = 0xB280;
+    setControlClass(hwnd, "SysListView32");
+    defer releaseControlState(hwnd);
+    const st = listBoxStateOf(hwnd).?;
+    st.count = 3;
+    var item: [10]u32 = @splat(0); // LVITEM: state at 3, stateMask at 4
+    const lp: isize = @bitCast(@intFromPtr(&item));
+    const LVNI_SELECTED = 2;
+    try testing.expectEqual(@as(isize, -1), SendMessageA(hwnd, 0x100C, std.math.maxInt(usize), LVNI_SELECTED));
+    item[3] = LVIS_SELECTED;
+    item[4] = LVIS_SELECTED;
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x102B, 2, lp));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x102B, 3, lp));
+    try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x100C, std.math.maxInt(usize), LVNI_SELECTED));
+    try testing.expectEqual(@as(isize, -1), SendMessageA(hwnd, 0x100C, 2, LVNI_SELECTED));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x100C, std.math.maxInt(usize), 0));
+    try testing.expectEqual(@as(isize, -1), SendMessageA(hwnd, 0x100C, 2, 0));
+    try testing.expectEqual(@as(isize, LVIS_SELECTED), SendMessageA(hwnd, 0x102C, 2, LVIS_SELECTED));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x102C, 1, LVIS_SELECTED));
+    // MFC clears the selection with state 0 under the mask, for one item or all.
+    item[3] = 0;
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x102B, 1, lp));
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1032, 0, 0)); // LVM_GETSELECTEDCOUNT
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x102B, std.math.maxInt(usize), lp));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x1032, 0, 0));
 }

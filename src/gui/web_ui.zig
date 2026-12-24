@@ -239,23 +239,12 @@ fn replayCachedState(ws: *std.http.Server.WebSocket, allocator: std.mem.Allocato
         &renderer.icon_json,
         &renderer.desktop_icons_json,
         &renderer.active_dialog,
-        &renderer.active_find_dialog,
-        &renderer.active_message_box,
         &renderer.last_window_pos_json,
         &renderer.last_title_json,
         &renderer.last_edit_control_json,
         &renderer.last_audio_format_json,
         &renderer.last_controls_json,
-        &renderer.last_color_dialog_json,
-    }) |field| {
-        // copyCached dupes into the connection arena, which lives until
-        // disconnect; free each copy after sending or every reconnect
-        // strands one copy of every cached field for that connection's life.
-        if (copyCached(allocator, field)) |json| {
-            defer allocator.free(json);
-            try ws.writeMessage(json, .text);
-        }
-    }
+    }) |field| try replayField(ws, allocator, field);
 
     // The replay list is capped, so one lock for the whole batch costs less
     // than one per entry and still leaves the sends outside the critical
@@ -293,6 +282,23 @@ fn replayCachedState(ws: *std.http.Server.WebSocket, allocator: std.mem.Allocato
     }
 
     for (updates.items) |json| try ws.writeMessage(json, .text);
+
+    // These can cover the controls the updates are for.
+    inline for (.{
+        &renderer.active_common_dialog,
+        &renderer.last_color_dialog_json,
+        &renderer.active_find_dialog,
+        &renderer.active_message_box,
+    }) |field| try replayField(ws, allocator, field);
+}
+
+fn replayField(ws: *std.http.Server.WebSocket, allocator: std.mem.Allocator, field: *?[]const u8) !void {
+    // copyCached dupes into the connection arena, which lives until
+    // disconnect; free each copy after sending or every reconnect
+    // strands one copy of every cached field for that connection's life.
+    const json = copyCached(allocator, field) orelse return;
+    defer allocator.free(json);
+    try ws.writeMessage(json, .text);
 }
 
 fn serverLoop() void {
@@ -1314,6 +1320,12 @@ fn handleMessage(object: std.json.ObjectMap, kind: []const u8, reason: []u8) err
         const id = try narrow(u32, raw_id, kind, "id", reason);
         const index = try narrow(i32, raw_index, kind, "index", reason);
         if (renderer.on_listbox_select) |cb| cb(id, index);
+    } else if (std.mem.eql(u8, kind, "control_text")) {
+        // Text of a dialog's edit control after each change by the user.
+        const raw_id = jsonInt(object, "id") orelse return reject(reason, "control_text requires an integer field \"id\"");
+        const id = try narrow(u32, raw_id, kind, "id", reason);
+        const text = try syncText(object, "control_text", "Control text exceeds maximum size", reason);
+        if (renderer.on_control_text) |cb| cb(id, text);
     } else if (std.mem.eql(u8, kind, "context_menu_select")) {
         const menu_id = contextMenuId(object) orelse
             return reject(reason, "context_menu_select requires an integer field \"id\" in u32 range");

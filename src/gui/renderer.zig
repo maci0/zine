@@ -133,6 +133,8 @@ pub var dynamic_menu_json: ?[]const u8 = null;
 pub var icon_json: ?[]const u8 = null;
 /// Cached JSON representation of the active dialog.
 pub var active_dialog: ?[]const u8 = null;
+/// Cached common dialog, which can be open over a dialog of the guest.
+pub var active_common_dialog: ?[]const u8 = null;
 /// Cached modeless find dialog, replayed like a modal one so a reconnecting
 /// client gets its find window back. Kept apart from active_dialog: closing
 /// the find dialog must not drop a modal prompt cached behind it.
@@ -225,6 +227,8 @@ pub var on_color_selected: ?*const fn (u32) void = null;
 
 /// Callback for listbox item selection (web/FLTK click).
 pub var on_listbox_select: ?*const fn (u32, i32) void = null;
+/// Callback for text typed in an edit control of a dialog.
+pub var on_control_text: ?*const fn (u32, []const u8) void = null;
 
 /// Message-box answer (Win32 id) reported by the frontend. Atomic for the
 /// same reason as the context-menu pair: backend threads store it while the
@@ -472,13 +476,26 @@ fn cacheControlState(key: []const u8, json: []const u8) void {
     if (!g_allocator_ready) return;
     cache_mutex.lock();
     defer cache_mutex.unlock();
-    for (cached_control_text_updates.items, 0..) |old, i| {
-        if (!std.mem.startsWith(u8, old, key)) continue;
-        if (std.mem.eql(u8, old, json) and i + 1 == cached_control_text_updates.items.len) return;
-        g_allocator.free(cached_control_text_updates.orderedRemove(i));
-        break;
-    }
+    dropControlStateLocked(key);
     cacheControlUpdateLocked(json);
+}
+
+fn dropControlStateLocked(key: []const u8) void {
+    for (cached_control_text_updates.items, 0..) |old, i| {
+        if (std.mem.startsWith(u8, old, key)) return g_allocator.free(cached_control_text_updates.orderedRemove(i));
+    }
+}
+
+/// Forgets what the controls called `id` show, not that they are there. A dialog
+/// and the window under it may both have the id.
+pub fn forgetControlState(id: i32) void {
+    if (!g_allocator_ready) return;
+    cache_mutex.lock();
+    defer cache_mutex.unlock();
+    inline for (.{ "update_control_text", "update_control_value", "update_control_range", "set_control_checked", "set_control_color", "set_control_limit", "set_listbox_items", "set_control_selection" }) |kind| {
+        var buf: [64]u8 = undefined;
+        dropControlStateLocked(std.mem.print(&buf, "{{\"type\":\"" ++ kind ++ "\",\"id\":{d},", .{id}) catch unreachable);
+    }
 }
 
 fn cacheControlUpdateLocked(json: []const u8) void {
@@ -674,24 +691,21 @@ fn pushReplayed(cache: *?[]const u8, comptime max: usize, comptime fmt: []const 
     web_ui.pushMessage(json);
 }
 
-/// Caches a control update for replay on reconnect, whatever the backend, and
-/// sends it to the web clients.
-fn updateControl(comptime fmt: []const u8, args: anytype) void {
-    var buf: [1024]u8 = undefined;
-    const json = std.mem.print(&buf, fmt, args) catch return;
-    cacheControlUpdate(json);
-    if (active_backend == .web_ui) web_ui.pushMessage(json);
+/// Sends a state to the web clients and keeps its last record for replay on
+/// reconnect, whatever the backend. The key ends with a comma.
+fn updateControlState(comptime key_fmt: []const u8, key: anytype, comptime fmt: []const u8, args: anytype) void {
+    putControlState(true, key_fmt, key, fmt, args);
 }
 
-/// `updateControl` for a state only the last record of matters: `fmt` starts with
-/// the key, up to and including its last comma.
-fn updateControlState(comptime key_fmt: []const u8, key: anytype, comptime fmt: []const u8, args: anytype) void {
-    var buf: [1024]u8 = undefined;
+/// `updateControlState` that with `push` off only keeps the record: the state
+/// came from the page, which would undo a later choice or keystroke with it.
+fn putControlState(push: bool, comptime key_fmt: []const u8, key: anytype, comptime fmt: []const u8, args: anytype) void {
+    var buf: [4096]u8 = undefined;
     const prefix = std.mem.print(&buf, key_fmt, key) catch return;
     const rest = std.mem.print(buf[prefix.len..], fmt, args) catch return;
     const json = buf[0 .. prefix.len + rest.len];
     cacheControlState(prefix, json);
-    if (active_backend == .web_ui) web_ui.pushMessage(json);
+    if (push and active_backend == .web_ui) web_ui.pushMessage(json);
 }
 
 // --- Output: Window Chrome ---
@@ -1133,10 +1147,29 @@ pub fn addControl(class: []const u8, hwnd_id: usize, x: i32, y: i32, w: i32, h: 
 
 /// Update the text of an existing control by its dialog item ID.
 pub fn updateControlText(nIDDlgItem: i32, text: []const u8) void {
-    var escaped: [512]u8 = undefined;
-    const esc_text = escapeInto(text, &escaped);
-    updateControl("{{\"type\":\"update_control_text\",\"id\":{d},\"text\":\"{s}\"}}", .{ nIDDlgItem, esc_text });
+    putControlText(true, nIDDlgItem, text);
     if (active_backend == .fltk) fltk_ui.updateControlText(nIDDlgItem, text);
+}
+
+/// Keeps text that the page already shows, for a client that connects later.
+pub fn rememberControlText(id: i32, text: []const u8) void {
+    putControlText(false, id, text);
+}
+
+fn putControlText(push: bool, id: i32, text: []const u8) void {
+    var escaped: [3584]u8 = undefined; // 512 bytes, each a \u00XX escape at worst
+    putControlState(push, "{{\"type\":\"update_control_text\",\"id\":{d},", .{id}, "\"text\":\"{s}\"}}", .{escapeInto(text, &escaped)});
+}
+
+/// Selects the row, tab or entry at `index` of a control, -1 for none. With
+/// `push` off the page made the choice. The FLTK UI does not show it.
+pub fn setControlSelection(push: bool, id: i32, index: i32) void {
+    putControlState(push, "{{\"type\":\"set_control_selection\",\"id\":{d},", .{id}, "\"index\":{d}}}", .{index});
+}
+
+/// EM_LIMITTEXT: the most characters the user can type. Not in the FLTK UI.
+pub fn setControlLimit(id: i32, limit: u32) void {
+    updateControlState("{{\"type\":\"set_control_limit\",\"id\":{d},", .{id}, "\"limit\":{d}}}", .{limit});
 }
 
 /// Update the value (position) of a control, e.g. progress-bar fill.
@@ -1145,12 +1178,7 @@ pub fn updateControlText(nIDDlgItem: i32, text: []const u8) void {
 pub fn updateControlColor(nIDDlgItem: i32, color: u32) void {
     if (color == 0xFFFFFFFF) return;
     switch (active_backend) {
-        .web_ui => {
-            var buf: [256]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"set_control_color\",\"id\":{d},\"color\":{d}}}", .{ nIDDlgItem, color }) catch return;
-            cacheControlUpdate(json);
-            web_ui.pushMessage(json);
-        },
+        .web_ui => updateControlState("{{\"type\":\"set_control_color\",\"id\":{d},", .{nIDDlgItem}, "\"color\":{d}}}", .{color}),
         .fltk => fltk_ui.setControlColor(nIDDlgItem, color),
         .none, .browser_wasm => {},
     }
@@ -1190,11 +1218,12 @@ pub fn setControlItems(nIDDlgItem: i32, items: []const u8) void {
             var esc: [8192]u8 = undefined;
             const esc_text = escapeWarned("listbox items", items, &esc);
             var buf: [16384]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"set_listbox_items\",\"id\":{d},\"items\":\"{s}\"}}", .{ nIDDlgItem, esc_text }) catch {
+            const key_fmt = "{{\"type\":\"set_listbox_items\",\"id\":{d},";
+            const json = std.mem.print(&buf, key_fmt ++ "\"items\":\"{s}\"}}", .{ nIDDlgItem, esc_text }) catch {
                 log.warn("WebUI: set_listbox_items frame did not fit its buffer (id {d}, items {d} bytes); listbox update dropped", .{ nIDDlgItem, items.len });
                 return;
             };
-            cacheControlUpdate(json);
+            cacheControlState(json[0..std.fmt.count(key_fmt, .{nIDDlgItem})], json);
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setListboxItems(nIDDlgItem, items),
@@ -1204,18 +1233,18 @@ pub fn setControlItems(nIDDlgItem: i32, items: []const u8) void {
 
 /// Updates the checked state of a checkbox/radio button control.
 pub fn updateControlChecked(nIDDlgItem: i32, checked: bool) void {
-    updateControl("{{\"type\":\"set_control_checked\",\"id\":{d},\"checked\":{}}}", .{ nIDDlgItem, checked });
+    updateControlState("{{\"type\":\"set_control_checked\",\"id\":{d},", .{nIDDlgItem}, "\"checked\":{}}}", .{checked});
     if (active_backend == .fltk) fltk_ui.updateControlChecked(nIDDlgItem, checked);
 }
 
 pub fn updateControlValue(nIDDlgItem: i32, value: i32) void {
-    updateControl("{{\"type\":\"update_control_value\",\"id\":{d},\"value\":{d}}}", .{ nIDDlgItem, value });
+    updateControlState("{{\"type\":\"update_control_value\",\"id\":{d},", .{nIDDlgItem}, "\"value\":{d}}}", .{value});
     if (active_backend == .fltk) fltk_ui.updateControlValue(nIDDlgItem, value);
 }
 
 /// Update the range (min/max) of a control, e.g. progress-bar bounds.
 pub fn updateControlRange(nIDDlgItem: i32, min: i32, max: i32) void {
-    updateControl("{{\"type\":\"update_control_range\",\"id\":{d},\"min\":{d},\"max\":{d}}}", .{ nIDDlgItem, min, max });
+    updateControlState("{{\"type\":\"update_control_range\",\"id\":{d},", .{nIDDlgItem}, "\"min\":{d},\"max\":{d}}}", .{ min, max });
     if (active_backend == .fltk) fltk_ui.updateControlRange(nIDDlgItem, min, max);
 }
 
@@ -1232,7 +1261,7 @@ pub fn openFileDialog(filters: ?[]const u8, is_save: bool) void {
                 log.err("open file dialog: JSON build failed ({t}); dialog not sent", .{e});
                 return;
             }
-            cacheReplace(&active_dialog, files_json.items);
+            cacheReplace(&active_common_dialog, files_json.items);
             web_ui.pushMessage(files_json.items);
         },
         .fltk => fltk_ui.openFileDialog(filters, is_save),
@@ -1382,7 +1411,7 @@ pub fn openFontDialog(face_name: []const u8, point_size: i32, bold: bool, italic
             var esc_face: [512]u8 = undefined;
             const esc_first = escapeInto(face_name, &esc_face);
             pushReplayed(
-                &active_dialog,
+                &active_common_dialog,
                 1024,
                 "{{\"type\":\"open_font_dialog\",\"face\":\"{s}\",\"size\":{d},\"bold\":{},\"italic\":{}}}",
                 .{ esc_first, point_size, bold, italic },
@@ -1398,7 +1427,7 @@ pub fn openPrintDialog(from_page: i32, to_page: i32, min_page: i32, max_page: i3
     switch (active_backend) {
         .web_ui => {
             pushReplayed(
-                &active_dialog,
+                &active_common_dialog,
                 256,
                 "{{\"type\":\"show_print_dialog\",\"from\":{d},\"to\":{d},\"min\":{d},\"max\":{d},\"copies\":{d}}}",
                 .{ from_page, to_page, min_page, max_page, copies },
@@ -1438,7 +1467,7 @@ pub fn openPageSetupDialog(left: i32, top: i32, right: i32, bottom: i32, paper_w
             var esc_label: [64]u8 = undefined;
             const esc_units = escapeInto(units_label, &esc_label);
             pushReplayed(
-                &active_dialog,
+                &active_common_dialog,
                 512,
                 "{{\"type\":\"show_page_setup_dialog\",\"left\":{d},\"top\":{d},\"right\":{d},\"bottom\":{d},\"paperW\":{d},\"paperH\":{d},\"orientation\":{d},\"units\":\"{s}\"}}",
                 .{ left, top, right, bottom, paper_w, paper_h, orientation, esc_units },
@@ -1461,14 +1490,14 @@ pub fn closeFindDialog() void {
     }
 }
 
-/// Closes the active dialog.
+/// Closes the modal dialog in front.
 pub fn closeDialog() void {
     // Drop the cached dialog under the lock, then send outside it.
     // cache_mutex guards the cached_*_json fields and is a plain spinlock;
     // web_ui.pushMessage takes its own registry lock and then blocks on a
     // socket write, so sending while holding cache_mutex would stall every
     // other cache writer (the guest thread) behind one slow client.
-    cacheClear(&active_dialog);
+    cacheClear(if (active_common_dialog != null) &active_common_dialog else &active_dialog);
     switch (active_backend) {
         .web_ui => web_ui.pushMessage("{\"type\":\"close_dialog\"}"),
         .fltk => fltk_ui.closeDialog(),
@@ -1876,6 +1905,56 @@ test "a client that connects later gets the last menu and status bar state" {
     const got = cached_control_text_updates.items;
     try std.testing.expectEqual(want.len, got.len);
     for (want, got) |w, g| try std.testing.expectEqualStrings(w, g);
+}
+
+test "progress updates do not push the controls out of the replay" {
+    const saved_allocator = swapAllocatorForTest(std.testing.allocator);
+    const saved_updates = cached_control_text_updates;
+    const saved_backend = active_backend;
+    defer {
+        for (cached_control_text_updates.items) |old| std.testing.allocator.free(old);
+        cached_control_text_updates.deinit(std.testing.allocator);
+        cached_control_text_updates = saved_updates;
+        active_backend = saved_backend;
+        restoreAllocatorForTest(saved_allocator);
+    }
+    active_backend = .web_ui;
+    cached_control_text_updates = .empty;
+    addControl("msctls_progress32", 310, 0, 0, 10, 10, 0, "");
+    for (0..2 * MAX_CACHED_CONTROL_UPDATES) |i| updateControlValue(310, @intCast(i % 100));
+    updateControlText(31, "other");
+    setControlSelection(false, 310, 2);
+    var got = cached_control_text_updates.items;
+    try std.testing.expectEqual(@as(usize, 4), got.len);
+    try std.testing.expect(std.mem.find(u8, got[0], "add_control") != null);
+    try std.testing.expectEqualStrings("{\"type\":\"update_control_value\",\"id\":310,\"value\":11}", got[1]);
+
+    // A dialog with a control 310 of its own takes over the state, not the control.
+    forgetControlState(310);
+    got = cached_control_text_updates.items;
+    try std.testing.expectEqual(@as(usize, 2), got.len);
+    try std.testing.expect(std.mem.find(u8, got[1], "other") != null);
+}
+
+test "closing a common dialog keeps the guest dialog below it for replay" {
+    const saved_allocator = swapAllocatorForTest(std.testing.allocator);
+    const saved_backend = active_backend;
+    const saved_dialogs = .{ active_dialog, active_common_dialog };
+    defer {
+        restoreAllocatorForTest(saved_allocator);
+        active_backend = saved_backend;
+        active_dialog, active_common_dialog = saved_dialogs;
+    }
+    active_backend = .web_ui;
+    active_dialog = null;
+    active_common_dialog = null;
+    showDialog("{\"type\":\"custom_dialog\"}");
+    openPrintDialog(1, 2, 1, 9, 1);
+    closeDialog();
+    try std.testing.expect(active_common_dialog == null);
+    try std.testing.expectEqualStrings("{\"type\":\"custom_dialog\"}", active_dialog orelse return error.DialogLost);
+    closeDialog();
+    try std.testing.expect(active_dialog == null);
 }
 
 test "closeColorDialog drops the color replay cache" {
