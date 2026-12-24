@@ -25,7 +25,7 @@ pub const DIALOG_HWND: usize = 0x00000456;
 
 /// One running DialogBox call, on its own stack frame. A dialog can open
 /// another, which waits in front of it.
-const Modal = struct { hwnd: usize = 0, result: isize = 0, ended: bool = false, outer: ?*Modal };
+const Modal = struct { hwnd: usize = 0, result: isize = 0, ended: std.atomic.Value(bool) = .init(false), outer: ?*Modal };
 /// The innermost one. Guest threads only.
 var modal: ?*Modal = null;
 
@@ -339,7 +339,7 @@ fn modalMessageLoop(self: *const Modal) void {
     const hwnd = self.hwnd;
     while (true) {
         const epoch = user32.queue_event.current();
-        if (self.ended or user32.findWindowInfo(hwnd) == null) return;
+        if (self.ended.load(.acquire) or user32.findWindowInfo(hwnd) == null) return;
         var msg = takeModalMessage() orelse {
             // Avoid busy-waiting; the wait is simulated time under a virtual
             // clock, so a modal dialog advances the guest's timeline the same
@@ -388,7 +388,8 @@ pub fn EndDialog(hDlg: usize, nResult: isize) callconv(w32cc.WINAPI) i32 {
     while (next) |m| : (next = m.outer) {
         if (m.hwnd != hDlg) continue;
         m.result = nResult;
-        m.ended = true;
+        m.ended.store(true, .release);
+        user32.wakeQueue(); // Another thread may run the dialog.
         return 1;
     }
     return 0;
@@ -794,8 +795,11 @@ test "EndDialog ends the dialog it names" {
     var inner: Modal = .{ .hwnd = 0x5B21, .outer = &outer };
     defer modal = outer.outer;
     modal = &inner;
+    const epoch = user32.queue_event.current();
     try std.testing.expectEqual([2]i32{ 1, 0 }, [2]i32{ EndDialog(0x5B20, 7), EndDialog(0x5B22, 8) });
-    try std.testing.expect(outer.ended and outer.result == 7 and !inner.ended);
+    try std.testing.expect(outer.ended.load(.acquire) and outer.result == 7 and !inner.ended.load(.acquire));
+    // The loop of the dialog waits for this without a time limit.
+    try std.testing.expect(user32.queue_event.current() != epoch);
 }
 
 test "the close button of a dialog sends IDCANCEL unless Cancel is disabled" {
