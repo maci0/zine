@@ -877,6 +877,7 @@ test "D3D7 vtables match the SDK's slot count and argument counts" {
 }
 
 test "a vertex buffer keeps its vertices, draws them and transforms them" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const testing = std.testing;
     init();
     const saved_buf = display_surface.buffer;

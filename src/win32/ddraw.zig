@@ -1646,6 +1646,7 @@ fn fillEffect(color: u32) [25]u32 {
 }
 
 test "a surface handed out by Lock lies below 4 GiB, and a rectangle's pixels are at its corner" {
+    if (comptime !@import("../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     var screen: TestScreen = undefined;
     screen.init();
     defer screen.deinit();
@@ -1662,6 +1663,7 @@ test "a surface handed out by Lock lies below 4 GiB, and a rectangle's pixels ar
 }
 
 test "a surface larger than the viewport gets a buffer of its own size" {
+    if (comptime !@import("../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     var screen: TestScreen = undefined;
     screen.init();
     defer screen.deinit();
@@ -1756,6 +1758,7 @@ test "Blt and BltFast between surfaces draw the rectangles they are given" {
 }
 
 test "the primary shows Blt, BltFast and Unlock where the guest drew" {
+    if (comptime !@import("../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     var screen: TestScreen = undefined;
     screen.init();
     defer screen.deinit();
@@ -1945,6 +1948,7 @@ test "the queries of DirectDraw answer or fail, and never succeed without an ans
 }
 
 test "an 8bpp mode keeps indices, and the screen follows the palette" {
+    if (comptime !@import("../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     var screen: TestScreen = undefined;
     screen.init();
     defer screen.deinit();

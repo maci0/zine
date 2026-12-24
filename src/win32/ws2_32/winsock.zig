@@ -6,11 +6,12 @@ const w32cc = @import("../../calling_convention.zig");
 const platform = @import("../../platform.zig");
 const text_utils = @import("../../text_utils.zig");
 const linux = std.os.linux;
+const has_sockets = @import("builtin").target.os.tag == .linux;
 const runtime = @import("../../runtime.zig");
 
 /// WS2_32.dll — Winsock 2 (primary implementation on Win2K)
-/// These stubs provide REAL networking on native targets via direct Linux syscalls,
-/// falling back to no-op stubs on WASM/freestanding.
+/// These stubs provide REAL networking on Linux via direct syscalls; elsewhere the
+/// calls on sockets fail.
 const INVALID_SOCKET: usize = @as(usize, @bitCast(@as(isize, -1)));
 const SOCKET_ERROR: i32 = -1;
 
@@ -134,14 +135,14 @@ const SockaddrIn = linux.sockaddr.in;
 // Helpers: convert between native fd and guest SOCKET handle
 
 /// On native, SOCKET values are the raw posix fd cast to usize.
-inline fn socketToFd(s: usize) if (platform.is_native) i32 else void {
-    if (comptime !platform.is_native) return {};
+inline fn socketToFd(s: usize) if (has_sockets) i32 else void {
+    if (comptime !has_sockets) return {};
     // A SOCKET is a 32-bit guest value; INVALID_SOCKET arrives as 0xFFFFFFFF.
     return @bitCast(@as(u32, @truncate(s)));
 }
 
-inline fn fdToSocket(fd: if (platform.is_native) i32 else void) usize {
-    if (comptime !platform.is_native) return 0;
+inline fn fdToSocket(fd: if (has_sockets) i32 else void) usize {
+    if (comptime !has_sockets) return 0;
     return @as(usize, @bitCast(@as(isize, fd)));
 }
 
@@ -215,7 +216,7 @@ pub fn stub_WSASetLastError(iError: i32) callconv(w32cc.WINAPI) void {
 /// Implementation status: Partially implemented
 pub fn socket(af: i32, sock_type: i32, protocol: i32) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("WS2_32: socket(af={d}, type={d}, proto={d})\n", .{ af, sock_type, protocol });
-    if (comptime !platform.is_native) return wsaFailSocket(WSAENOTSOCK);
+    if (comptime !has_sockets) return wsaFailSocket(WSAENOTSOCK);
     // SOCK_CLOEXEC: a guest socket must not survive into a child zine
     // spawned by CreateProcess/_spawnvp, or the child keeps the port
     // bound after the guest closes its copy.
@@ -231,7 +232,7 @@ pub fn socket(af: i32, sock_type: i32, protocol: i32) callconv(w32cc.WINAPI) usi
 /// Implementation status: Partially implemented
 pub fn bind(s: usize, name: usize, namelen: i32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("WS2_32: bind(s={d})\n", .{s});
-    if (comptime !platform.is_native) return wsaFail(WSAENOTSOCK);
+    if (comptime !has_sockets) return wsaFail(WSAENOTSOCK);
     const addr = guestSockaddr(name, namelen) orelse return SOCKET_ERROR;
     _ = hostResult("bind", linux.bind(socketToFd(s), addr, @sizeOf(SockaddrIn))) orelse return SOCKET_ERROR;
     return 0;
@@ -240,7 +241,7 @@ pub fn bind(s: usize, name: usize, namelen: i32) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Partially implemented
 pub fn listen(s: usize, backlog: i32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("WS2_32: listen(s={d}, backlog={d})\n", .{ s, backlog });
-    if (comptime !platform.is_native) return wsaFail(WSAENOTSOCK);
+    if (comptime !has_sockets) return wsaFail(WSAENOTSOCK);
     _ = hostResult("listen", linux.listen(socketToFd(s), @bitCast(backlog))) orelse return SOCKET_ERROR;
     return 0;
 }
@@ -248,7 +249,7 @@ pub fn listen(s: usize, backlog: i32) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Partially implemented
 pub fn accept(s: usize, addr: usize, addrlen: usize) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("WS2_32: accept(s={d})\n", .{s});
-    if (comptime !platform.is_native) return wsaFailSocket(WSAENOTSOCK);
+    if (comptime !has_sockets) return wsaFailSocket(WSAENOTSOCK);
     if (!AddressOut.fits(addr, addrlen)) return INVALID_SOCKET;
     var peer: AddressOut = .{};
     const new_fd: i32 = @intCast(hostResult("accept", linux.accept4(socketToFd(s), peer.any(), &peer.len, linux.SOCK.CLOEXEC)) orelse return INVALID_SOCKET);
@@ -260,7 +261,7 @@ pub fn accept(s: usize, addr: usize, addrlen: usize) callconv(w32cc.WINAPI) usiz
 /// Implementation status: Partially implemented
 pub fn connect(s: usize, name: usize, namelen: i32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("WS2_32: connect(s={d})\n", .{s});
-    if (comptime !platform.is_native) return wsaFail(WSAENOTSOCK);
+    if (comptime !has_sockets) return wsaFail(WSAENOTSOCK);
     const addr = guestSockaddr(name, namelen) orelse return SOCKET_ERROR;
     _ = hostResult("connect", linux.connect(socketToFd(s), addr, @sizeOf(SockaddrIn))) orelse return SOCKET_ERROR;
     return 0;
@@ -285,7 +286,7 @@ fn sendFlags(flags: i32) u32 {
 
 /// Implementation status: Partially implemented
 pub fn send(s: usize, buf: usize, len: i32, flags: i32) callconv(w32cc.WINAPI) i32 {
-    if (comptime platform.is_native) {
+    if (comptime has_sockets) {
         const data = guestBuffer(buf, len) orelse return SOCKET_ERROR;
         const sent = hostResult("send", linux.sendto(socketToFd(s), data.ptr, data.len, sendFlags(flags), null, 0)) orelse return SOCKET_ERROR;
         return @intCast(sent);
@@ -297,7 +298,7 @@ pub fn send(s: usize, buf: usize, len: i32, flags: i32) callconv(w32cc.WINAPI) i
 
 /// Implementation status: Partially implemented
 pub fn sendto(s: usize, buf: usize, len: i32, flags: i32, to: usize, tolen: i32) callconv(w32cc.WINAPI) i32 {
-    if (comptime !platform.is_native) return wsaFail(WSAENOTSOCK);
+    if (comptime !has_sockets) return wsaFail(WSAENOTSOCK);
     const data = guestBuffer(buf, len) orelse return SOCKET_ERROR;
     const dest_len: linux.socklen_t = if (to != 0) @bitCast(tolen) else 0;
     const sent = hostResult("sendto", linux.sendto(socketToFd(s), data.ptr, data.len, sendFlags(flags), @ptrFromInt(to), dest_len)) orelse return SOCKET_ERROR;
@@ -306,7 +307,7 @@ pub fn sendto(s: usize, buf: usize, len: i32, flags: i32, to: usize, tolen: i32)
 
 /// Implementation status: Partially implemented
 pub fn recv(s: usize, buf: usize, len: i32, flags: i32) callconv(w32cc.WINAPI) i32 {
-    if (comptime !platform.is_native) return wsaFail(WSAENOTSOCK);
+    if (comptime !has_sockets) return wsaFail(WSAENOTSOCK);
     const buffer = guestBuffer(buf, len) orelse return SOCKET_ERROR;
     const received = hostResult("recv", linux.recvfrom(socketToFd(s), buffer.ptr, buffer.len, @bitCast(flags), null, null)) orelse return SOCKET_ERROR;
     return @intCast(received);
@@ -314,7 +315,7 @@ pub fn recv(s: usize, buf: usize, len: i32, flags: i32) callconv(w32cc.WINAPI) i
 
 /// Implementation status: Partially implemented
 pub fn recvfrom(s: usize, buf: usize, len: i32, flags: i32, from: usize, fromlen: usize) callconv(w32cc.WINAPI) i32 {
-    if (comptime !platform.is_native) return wsaFail(WSAENOTSOCK);
+    if (comptime !has_sockets) return wsaFail(WSAENOTSOCK);
     const buffer = guestBuffer(buf, len) orelse return SOCKET_ERROR;
     if (!AddressOut.fits(from, fromlen)) return SOCKET_ERROR;
     var source: AddressOut = .{};
@@ -326,14 +327,14 @@ pub fn recvfrom(s: usize, buf: usize, len: i32, flags: i32, from: usize, fromlen
 /// Implementation status: Partially implemented
 pub fn closesocket(s: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("WS2_32: closesocket(s={d})\n", .{s});
-    if (comptime !platform.is_native) return wsaFail(WSAENOTSOCK);
+    if (comptime !has_sockets) return wsaFail(WSAENOTSOCK);
     _ = hostResult("closesocket", linux.close(socketToFd(s))) orelse return SOCKET_ERROR;
     return 0;
 }
 
 /// Implementation status: Partially implemented
 pub fn stub_shutdown(s: usize, how: i32) callconv(w32cc.WINAPI) i32 {
-    if (comptime !platform.is_native) return wsaFail(WSAENOTSOCK);
+    if (comptime !has_sockets) return wsaFail(WSAENOTSOCK);
     // Win32 SD_RECEIVE=0, SD_SEND=1, SD_BOTH=2 — same as POSIX SHUT_*
     _ = hostResult("shutdown", linux.shutdown(socketToFd(s), how)) orelse return SOCKET_ERROR;
     return 0;
@@ -385,7 +386,7 @@ fn clampFdCount(set: usize) u32 {
 /// Implementation status: Partially implemented
 pub fn select(nfds: i32, readfds: usize, writefds: usize, exceptfds: usize, timeout: usize) callconv(w32cc.WINAPI) i32 {
     _ = nfds;
-    if (comptime !platform.is_native) return wsaFail(WSAENOTSOCK);
+    if (comptime !has_sockets) return wsaFail(WSAENOTSOCK);
     // Win32 fd_set layout: { u32 fd_count; SOCKET fd_array[fd_setsize]; }
     // We translate to poll() since Win32 and POSIX fd_set layouts differ.
     const POLL = std.posix.POLL;
@@ -456,7 +457,7 @@ const WinLinger = packed struct(u32) { onoff: u16, linger: u16 };
 
 /// Implementation status: Partially implemented
 pub fn setsockopt(s: usize, level: i32, optname: i32, optval: usize, optlen: i32) callconv(w32cc.WINAPI) i32 {
-    if (comptime !platform.is_native) return wsaFail(WSAENOTSOCK);
+    if (comptime !has_sockets) return wsaFail(WSAENOTSOCK);
     const value: []const u8 = guestBuffer(optval, optlen) orelse return SOCKET_ERROR;
     const native_level = translateSockLevel(level);
     const native_optname = translateSockOpt(native_level, optname);
@@ -483,7 +484,7 @@ pub fn setsockopt(s: usize, level: i32, optname: i32, optval: usize, optlen: i32
 
 /// Implementation status: Partially implemented
 pub fn getsockopt(s: usize, level: i32, optname: i32, optval: usize, optlen: usize) callconv(w32cc.WINAPI) i32 {
-    if (comptime !platform.is_native) return wsaFail(WSAENOTSOCK);
+    if (comptime !has_sockets) return wsaFail(WSAENOTSOCK);
     if (optval == 0 or optlen == 0) return wsaFail(WSAEINVAL);
     const guest_len = @as(*align(1) u32, @ptrFromInt(optlen));
     const native_level = translateSockLevel(level);
@@ -514,7 +515,7 @@ pub fn getsockopt(s: usize, level: i32, optname: i32, optval: usize, optlen: usi
 
 /// Implementation status: Partially implemented
 pub fn ioctlsocket(s: usize, cmd: i32, argp: usize) callconv(w32cc.WINAPI) i32 {
-    if (comptime !platform.is_native) return wsaFail(WSAENOTSOCK);
+    if (comptime !has_sockets) return wsaFail(WSAENOTSOCK);
     if (argp == 0) return wsaFail(WSAEFAULT);
     const arg = @as(*align(1) u32, @ptrFromInt(argp));
     switch (@as(u32, @bitCast(cmd))) {
@@ -536,7 +537,7 @@ pub fn ioctlsocket(s: usize, cmd: i32, argp: usize) callconv(w32cc.WINAPI) i32 {
 
 /// Implementation status: Partially implemented
 pub fn getpeername(s: usize, name: usize, namelen: usize) callconv(w32cc.WINAPI) i32 {
-    if (comptime !platform.is_native) return wsaFail(WSAENOTSOCK);
+    if (comptime !has_sockets) return wsaFail(WSAENOTSOCK);
     if (name == 0 or namelen == 0) return wsaFail(WSAEFAULT);
     if (!AddressOut.fits(name, namelen)) return SOCKET_ERROR;
     var addr: AddressOut = .{};
@@ -547,7 +548,7 @@ pub fn getpeername(s: usize, name: usize, namelen: usize) callconv(w32cc.WINAPI)
 
 /// Implementation status: Partially implemented
 pub fn getsockname(s: usize, name: usize, namelen: usize) callconv(w32cc.WINAPI) i32 {
-    if (comptime !platform.is_native) return wsaFail(WSAENOTSOCK);
+    if (comptime !has_sockets) return wsaFail(WSAENOTSOCK);
     if (name == 0 or namelen == 0) return wsaFail(WSAEFAULT);
     if (!AddressOut.fits(name, namelen)) return SOCKET_ERROR;
     var addr: AddressOut = .{};
@@ -850,7 +851,7 @@ test "a guest fd_set cannot claim more entries than the fd_array holds" {
 }
 
 test "select under a virtual clock charges its timeout without blocking" {
-    if (comptime !platform.is_native) return error.SkipZigTest;
+    if (comptime !has_sockets) return error.SkipZigTest;
     var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
     runtime.installVirtualClock(&clock);
     defer runtime.useHostClock();
@@ -875,7 +876,7 @@ test "select under a virtual clock charges its timeout without blocking" {
 }
 
 test "select on the host clock waits its timeout once" {
-    if (comptime !platform.is_native) return error.SkipZigTest;
+    if (comptime !has_sockets) return error.SkipZigTest;
     const fd: linux.fd_t = @intCast(linux.eventfd(0, 0));
     defer _ = linux.close(fd);
     var set = extern struct { count: u32, sockets: [fd_setsize]u32 }{ .count = 1, .sockets = @splat(0) };
@@ -1142,6 +1143,7 @@ test "inet_addr takes the parts and bases of the Internet dot notation" {
 }
 
 test "a result in static storage is guest memory that later calls overwrite" {
+    if (comptime !platform.host_pointers_fit_u32) return error.SkipZigTest;
     const first = inet_ntoa(@bitCast([4]u8{ 192, 168, 100, 200 }));
     try testing.expectEqualStrings("192.168.100.200", trace.c_span(first));
     try testing.expectEqual(first, inet_ntoa(0));
@@ -1156,7 +1158,7 @@ test "a result in static storage is guest memory that later calls overwrite" {
 }
 
 test "unknown sockets, requests and options fail" {
-    if (comptime !platform.is_native) return error.SkipZigTest;
+    if (comptime !has_sockets) return error.SkipZigTest;
     try testing.expectEqual(SOCKET_ERROR, closesocket(0xFFFFFFFF));
     try testing.expectEqual(WSAENOTSOCK, getWsaError());
     const s = socket(AF_INET, 2, 0);

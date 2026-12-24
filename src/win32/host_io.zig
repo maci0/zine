@@ -104,6 +104,7 @@ pub fn closeFileChecked(file: std.Io.File) bool {
         const rc = std.os.linux.close(file.handle);
         return @as(isize, @bitCast(rc)) >= 0;
     }
+    if (comptime builtin.target.os.tag == .macos) return std.c.close(file.handle) == 0;
     file.close(runtime.io());
     return true;
 }

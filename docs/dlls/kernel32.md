@@ -12,46 +12,46 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|
 | `CreateFileA` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:264` (`kernel32_file.CreateFileA`) |
-| `CreateFileW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1368` (`kernel32_file.CreateFileW`) |
+| `CreateFileW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1380` (`kernel32_file.CreateFileW`) |
 | `CloseHandle` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:615` (`kernel32_file.CloseHandle`) |
 | `ReadFile` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:733` (`kernel32_file.ReadFile`) |
-| `WriteFile` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:1347` (`kernel32_file.WriteFile`) |
+| `WriteFile` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:1359` (`kernel32_file.WriteFile`) |
 | `SetFilePointer` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:667` (`kernel32_file.SetFilePointer`) |
 | `SetEndOfFile` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:918` (`kernel32_file.SetEndOfFile`) |
 | `GetFileSize` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:144` (`kernel32_file.GetFileSize`) |
 | `GetFileType` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:159` (`kernel32_file.GetFileType`) |
 | `GetFileInformationByHandle` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:245` (`kernel32_file.GetFileInformationByHandle`) |
 | `GetFileAttributesA` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:79` (`kernel32_file.GetFileAttributesA`) |
-| `GetFileAttributesW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1420` (`kernel32_file.GetFileAttributesW`) |
-| `SetFileAttributesA` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1476` (`kernel32_file.SetFileAttributesA`) |
+| `GetFileAttributesW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1432` (`kernel32_file.GetFileAttributesW`) |
+| `SetFileAttributesA` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1488` (`kernel32_file.SetFileAttributesA`) |
 | `GetStdHandle` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:774` (`kernel32_file.GetStdHandle`) |
-| `SetStdHandle` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:1640` (`kernel32_file.SetStdHandle`) |
-| `FlushFileBuffers` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1494` (`kernel32_file.FlushFileBuffers`) |
+| `SetStdHandle` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:1652` (`kernel32_file.SetStdHandle`) |
+| `FlushFileBuffers` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1506` (`kernel32_file.FlushFileBuffers`) |
 | `DeleteFileA` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:896` (`kernel32_file.DeleteFileA`) |
-| `FindFirstFileA` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1255` (`kernel32_file.FindFirstFileA`) |
-| `FindNextFileA` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1303` (`kernel32_file.FindNextFileA`) |
-| `FindClose` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:1322` (`kernel32_file.FindClose`) |
+| `FindFirstFileA` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1261` (`kernel32_file.FindFirstFileA`) |
+| `FindNextFileA` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1315` (`kernel32_file.FindNextFileA`) |
+| `FindClose` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:1334` (`kernel32_file.FindClose`) |
 | `CreateFileMappingA` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:443` (`kernel32_file.CreateFileMappingA`) |
-| `MapViewOfFile` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1377` (`kernel32_file.MapViewOfFile`) |
+| `MapViewOfFile` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1389` (`kernel32_file.MapViewOfFile`) |
 | `MapViewOfFileEx` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:487` (`kernel32_file.MapViewOfFileEx`) |
 | `UnmapViewOfFile` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:586` (`kernel32_file.UnmapViewOfFile`) |
-| `OpenFileMappingA` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1386` (`kernel32_file.stub_OpenFileMappingA`) |
-| `CopyFileA` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:1564` (`kernel32_file.CopyFileA`) |
+| `OpenFileMappingA` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1398` (`kernel32_file.stub_OpenFileMappingA`) |
+| `CopyFileA` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:1576` (`kernel32_file.CopyFileA`) |
 | `SearchPathA` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:938` (`kernel32_file.SearchPathA`) |
 | `GetTempPathA` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:790` (`kernel32_file.GetTempPathA`) |
 | `GetTempFileNameA` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:807` (`kernel32_file.GetTempFileNameA`) |
-| `GetSystemDirectoryA` | stdcall | Stub | `src/win32/kernel32/file.zig:1335` (`kernel32_file.GetSystemDirectoryA`) |
-| `GetDiskFreeSpaceA` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1427` (`kernel32_file.GetDiskFreeSpaceA`) |
-| `GetFileTime` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1515` (`kernel32_file.GetFileTime`) |
-| `SetFileTime` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1541` (`kernel32_file.stub_SetFileTime`) |
-| `SetHandleCount` | stdcall | Stub | `src/win32/kernel32/file.zig:1675` (`kernel32_file.SetHandleCount`) |
+| `GetSystemDirectoryA` | stdcall | Stub | `src/win32/kernel32/file.zig:1347` (`kernel32_file.GetSystemDirectoryA`) |
+| `GetDiskFreeSpaceA` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1439` (`kernel32_file.GetDiskFreeSpaceA`) |
+| `GetFileTime` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1527` (`kernel32_file.GetFileTime`) |
+| `SetFileTime` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1553` (`kernel32_file.stub_SetFileTime`) |
+| `SetHandleCount` | stdcall | Stub | `src/win32/kernel32/file.zig:1687` (`kernel32_file.SetHandleCount`) |
 | `SetCommBreak` | stdcall | Stub | `src/win32/shared.zig` (`stub_args1`) |
 | `ClearCommBreak` | stdcall | Stub | `src/win32/shared.zig` (`stub_args1`) |
 | `GetCommState` | stdcall | Stub | `src/win32/shared.zig` (`stub_args2`) |
 | `SetCommState` | stdcall | Stub | `src/win32/shared.zig` (`stub_args2`) |
 | `SetCommTimeouts` | stdcall | Stub | `src/win32/shared.zig` (`stub_args2`) |
 | `GetOverlappedResult` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:724` (`kernel32_file.GetOverlappedResult`) |
-| `CreateFileMappingW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1411` (`kernel32_file.CreateFileMappingW`) |
+| `CreateFileMappingW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1423` (`kernel32_file.CreateFileMappingW`) |
 | `DeleteFileW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:901` (`kernel32_file.DeleteFileW`) |
 | `HeapCreate` | stdcall | Stub | `src/win32/kernel32/mem.zig:254` (`kernel32_mem.HeapCreate`) |
 | `HeapDestroy` | stdcall | Stub | `src/win32/kernel32/mem.zig:264` (`kernel32_mem.HeapDestroy`) |
@@ -137,8 +137,8 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `DuplicateHandle` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1382` (`kernel32_sync.DuplicateHandle`) |
 | `ReadProcessMemory` | stdcall | Stub | `src/win32/shared.zig` (`stub_args5`) |
 | `GenerateConsoleCtrlEvent` | stdcall | Stub | `src/win32/shared.zig` (`stub_args2`) |
-| `FindFirstFileW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1682` (`kernel32_file.FindFirstFileW`) |
-| `FindNextFileW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1693` (`kernel32_file.FindNextFileW`) |
+| `FindFirstFileW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1694` (`kernel32_file.FindFirstFileW`) |
+| `FindNextFileW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1705` (`kernel32_file.FindNextFileW`) |
 | `GetExitCodeThread` | stdcall | Partially implemented | `src/win32/kernel32/process.zig:2181` (`kernel32_process.GetExitCodeThread`) |
 | `SetThreadAffinityMask` | stdcall | Stub | `src/win32/shared.zig` (`stub_args2`) |
 | `SignalObjectAndWait` | stdcall | Partially implemented | `src/win32/kernel32.zig:500` (`SignalObjectAndWait`) |
@@ -267,7 +267,7 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `LoadLibraryExA` | stdcall | Partially implemented | `src/win32/kernel32/process.zig:214` (`kernel32_process.LoadLibraryExA`) |
 | `GetDriveTypeA` | stdcall | No-op fallback | `src/win32/kernel32/path.zig:343` (`kernel32_path.stub_GetDriveTypeA`) |
 | `MoveFileA` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:849` (`kernel32_file.MoveFileA`) |
-| `FindFirstFileExA` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1466` (`kernel32_file.FindFirstFileExA`) |
+| `FindFirstFileExA` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1478` (`kernel32_file.FindFirstFileExA`) |
 | `SleepEx` | stdcall | Partially implemented | `src/win32/kernel32/sysinfo.zig:190` (`kernel32_sysinfo.SleepEx`) |
 | `GlobalMemoryStatusEx` | stdcall | Partially implemented | `src/win32/kernel32/sysinfo.zig:167` (`kernel32_sysinfo.GlobalMemoryStatusEx`) |
 | `GetPrivateProfileStringA` | stdcall | Partially implemented | `src/win32/kernel32/profile.zig:207` (`kernel32_profile.GetPrivateProfileStringA`) |
@@ -279,7 +279,7 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `LoadResource` | stdcall | Partially implemented | `src/win32/kernel32/resource.zig:83` (`kernel32_resource.LoadResource`) |
 | `SizeofResource` | stdcall | Fully implemented | `src/win32/kernel32/resource.zig:93` (`kernel32_resource.stub_SizeofResource`) |
 | `LockResource` | stdcall | Partially implemented | `src/win32/kernel32/resource.zig:116` (`kernel32_resource.LockResource`) |
-| `OpenFile` | stdcall | Stub | `src/win32/kernel32/file.zig:1703` (`kernel32_file.stub_OpenFile`) |
+| `OpenFile` | stdcall | Stub | `src/win32/kernel32/file.zig:1715` (`kernel32_file.stub_OpenFile`) |
 | `DeviceIoControl` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:558` (`kernel32_file.DeviceIoControl`) |
 | `GetModuleHandleW` | stdcall | Partially implemented | `src/win32/kernel32/process.zig:442` (`kernel32_process.GetModuleHandleW`) |
 | `CreateEventW` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:636` (`kernel32_sync.CreateEventW`) |
@@ -309,7 +309,7 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `SetConsoleTitleW` | stdcall | Stub | `src/win32/shared.zig` (`stub_args1`) |
 | `GetWindowsDirectoryW` | stdcall | Partially implemented | `src/win32/kernel32/path.zig:176` (`kernel32_path.GetWindowsDirectoryW`) |
 | `GetFullPathNameW` | stdcall | Partially implemented | `src/win32/kernel32/path.zig:192` (`kernel32_path.GetFullPathNameW`) |
-| `GetSystemDirectoryW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1340` (`kernel32_file.GetSystemDirectoryW`) |
+| `GetSystemDirectoryW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1352` (`kernel32_file.GetSystemDirectoryW`) |
 | `GlobalCompact` | stdcall | Stub | `src/win32/shared.zig` (`stub_args1`) |
 | `FlushConsoleInputBuffer` | stdcall | No-op fallback | `src/win32/kernel32/console.zig:107` (`kernel32_console.stub_ret_true_1`) |
 | `FillConsoleOutputCharacterW` | stdcall | Stub | `src/win32/shared.zig` (`stub_args5`) |
@@ -330,8 +330,8 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `ScrollConsoleScreenBufferW` | stdcall | Stub | `src/win32/shared.zig` (`stub_args5`) |
 | `SetConsoleTextAttribute` | stdcall | Stub | `src/win32/shared.zig` (`stub_args2`) |
 | `FillConsoleOutputAttribute` | stdcall | Stub | `src/win32/shared.zig` (`stub_args5`) |
-| `SetFileAttributesW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1482` (`kernel32_file.SetFileAttributesW`) |
-| `CopyFileW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1569` (`kernel32_file.CopyFileW`) |
+| `SetFileAttributesW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1494` (`kernel32_file.SetFileAttributesW`) |
+| `CopyFileW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1581` (`kernel32_file.CopyFileW`) |
 | `RemoveDirectoryW` | stdcall | Partially implemented | `src/win32/kernel32/path.zig:320` (`kernel32_path.RemoveDirectoryW`) |
 | `RemoveDirectoryA` | stdcall | Fully implemented | `src/win32/kernel32/path.zig:301` (`kernel32_path.RemoveDirectoryA`) |
 | `CompareFileTime` | stdcall | Partially implemented | `src/win32/kernel32/time.zig:202` (`kernel32_time.CompareFileTime`) |
@@ -378,9 +378,9 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `FlsGetValue` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1548` (`kernel32_sync.FlsGetValue`) |
 | `FlsSetValue` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1563` (`kernel32_sync.FlsSetValue`) |
 | `FlsFree` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1575` (`kernel32_sync.FlsFree`) |
-| `GetFileSizeEx` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:1438` (`kernel32_file.GetFileSizeEx`) |
-| `SetFilePointerEx` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1449` (`kernel32_file.SetFilePointerEx`) |
-| `FindFirstFileExW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1458` (`kernel32_file.FindFirstFileExW`) |
+| `GetFileSizeEx` | stdcall | Fully implemented | `src/win32/kernel32/file.zig:1450` (`kernel32_file.GetFileSizeEx`) |
+| `SetFilePointerEx` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1461` (`kernel32_file.SetFilePointerEx`) |
+| `FindFirstFileExW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1470` (`kernel32_file.FindFirstFileExW`) |
 | `LCMapStringEx` | stdcall | Partially implemented | `src/win32/kernel32/locale.zig:595` (`kernel32_locale.LCMapStringEx`) |
 | `EnumSystemLocalesW` | stdcall | Partially implemented | `src/win32/kernel32/locale.zig:580` (`kernel32_locale.EnumSystemLocalesW`) |
 | `AcquireSRWLockExclusive` | stdcall | Fully implemented | `src/win32/kernel32/sync.zig:215` (`kernel32_sync.AcquireSRWLockExclusive`) |
@@ -395,8 +395,8 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `RtlCaptureContext` | stdcall | Stub | `src/win32/shared.zig` (`stub_args1`) |
 | `RtlCaptureStackBackTrace` | stdcall | Stub | `src/win32/shared.zig` (`stub_args4`) |
 | `OpenEventW` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:715` (`kernel32_sync.OpenEventW`) |
-| `OpenFileMappingW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1401` (`kernel32_file.OpenFileMappingW`) |
-| `GetDiskFreeSpaceW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1427` (`kernel32_file.GetDiskFreeSpaceA`) |
+| `OpenFileMappingW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1413` (`kernel32_file.OpenFileMappingW`) |
+| `GetDiskFreeSpaceW` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:1439` (`kernel32_file.GetDiskFreeSpaceA`) |
 | `GetLogicalDriveStringsW` | stdcall | Stub | `src/win32/shared.zig` (`stub_args2`) |
 | `CreateSemaphoreW` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1317` (`kernel32_sync.CreateSemaphoreW`) |
 | `OpenSemaphoreW` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1342` (`kernel32_sync.OpenSemaphoreW`) |

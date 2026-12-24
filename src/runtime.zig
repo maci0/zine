@@ -65,7 +65,9 @@ pub fn io() std.Io {
 
 /// Process-wide general-purpose allocator.
 pub fn gpa() std.mem.Allocator {
-    return gpa_instance orelse @panic("runtime.gpa accessed before runtime.init");
+    // The test runner starts a new process after a crash, so no test can count
+    // on an earlier one for `init`.
+    return gpa_instance orelse if (@import("builtin").is_test) std.testing.allocator else @panic("runtime.gpa accessed before runtime.init");
 }
 
 /// Process-wide environment.

@@ -1680,7 +1680,7 @@ test "the counted copies and compares read no source past count" {
     const pages = std.heap.pageSize();
     const mapping = try std.posix.mmap(null, 2 * pages, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
     defer std.posix.munmap(mapping);
-    try std.testing.expectEqual(0, std.os.linux.mprotect(mapping[pages..].ptr, pages, .{}));
+    try @import("../../platform.zig").mprotect(@intFromPtr(mapping[pages..].ptr), pages, false, false, false);
     const last: *[2]u16 = @ptrCast(@alignCast(mapping[pages - 4 ..][0..4]));
     last.* = .{ 'a', 'b' };
     var copied: [4]u16 = @splat(0xFFFF);

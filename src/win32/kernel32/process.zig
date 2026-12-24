@@ -2700,6 +2700,7 @@ test "interpreted threads and callbacks run on guest addresses" {
         const thread = CreateThread(0, 0, case[0], case[1], 0, 0x402010);
         defer _ = closeThreadHandle(thread);
         try std.testing.expect(memory.read32(0x402010) != 0);
+        try std.testing.expectEqual(0, @import("sync.zig").WaitForSingleObject(thread, 10_000));
         try std.testing.expectEqual(1, GetExitCodeThread(thread, @ptrFromInt(trace.addr(0x402020))));
         try std.testing.expectEqual(case[2], memory.read32(0x402020));
     }
@@ -2710,6 +2711,7 @@ test "interpreted threads and callbacks run on guest addresses" {
     try std.testing.expectEqual(1, GetExitCodeThread(thread, @ptrFromInt(trace.addr(0x402020))));
     try std.testing.expectEqual(259, memory.read32(0x402020)); // STILL_ACTIVE
     try std.testing.expectEqual(1, ResumeThread(thread));
+    try std.testing.expectEqual(0, @import("sync.zig").WaitForSingleObject(thread, 10_000));
     try std.testing.expectEqual(1, GetExitCodeThread(thread, @ptrFromInt(trace.addr(0x402020))));
     try std.testing.expectEqual(8, memory.read32(0x402020));
 }
@@ -2842,6 +2844,7 @@ test "a child starts in the directory it is given" {
 }
 
 test "UnhandledExceptionFilter reads 32-bit exception pointers" {
+    if (comptime !platform.host_pointers_fit_u32) return error.SkipZigTest;
     if (comptime !platform.is_native) return error.SkipZigTest;
     const teb = @import("../../teb_layout.zig");
     const mem = try platform.mmap(null, 4096, false, -1, 0, false, false);

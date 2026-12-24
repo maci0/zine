@@ -795,6 +795,7 @@ fn guestAddress(slice: anytype) u32 {
 }
 
 test "find text is cut to the caller's buffer, which may be empty" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const buf = try guestBuffer(u8, 8);
     writeFindField(guestAddress(buf), 0, "needle");
     try std.testing.expectEqual(@as(u8, 0xAA), buf[0]);
@@ -807,6 +808,7 @@ test "find text is cut to the caller's buffer, which may be empty" {
 }
 
 test "closing the find dialog reports FR_DIALOGTERM and leaves the strings alone" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const saved_pfr = find_pfr;
     const saved_owner = find_owner;
     defer {
@@ -830,6 +832,7 @@ test "closing the find dialog reports FR_DIALOGTERM and leaves the strings alone
 }
 
 test "a chosen file name arrives in the API's character set" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     inline for (.{ u8, u16 }) |C| {
         const file = try guestBuffer(C, 32);
         const title = try guestBuffer(C, 16);

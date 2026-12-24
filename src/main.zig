@@ -563,7 +563,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Initialize TEB/PEB
     const thread_env = try teb.initTEB();
-    teb_layout.setTebBaseAddr(@intFromPtr(thread_env));
+    teb_layout.setTebBaseAddr(x86_memory.hostToGuest(@intFromPtr(thread_env)));
 
     // On x86_64, set very wide stack bounds to cover all MAP_32BIT allocations.
     // Multiple stacks are used (callCompat32 shared stack, enterCompatMode guest

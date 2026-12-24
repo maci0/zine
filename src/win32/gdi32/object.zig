@@ -663,6 +663,7 @@ test "GetObjectA sizes a halftone palette as LOGPALETTE" {
 }
 
 test "CreateDIBSection gives the guest its bits, color table and row order" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const drawing = @import("drawing.zig");
     const dc = @import("dc.zig");
     const saved_objects = state.gdi_objects;

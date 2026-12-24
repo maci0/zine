@@ -101,15 +101,15 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `FindWindowA` | stdcall | Partially implemented | `src/win32/user32/window.zig:1716` (`window.stub_FindWindowA`) |
 | `GetWindowTextA` | stdcall | Partially implemented | `src/win32/user32/window.zig:1776` (`window.stub_GetWindowTextA`) |
 | `GetWindowTextLengthA` | stdcall | Partially implemented | `src/win32/user32/window.zig:1780` (`window.stub_GetWindowTextLengthA`) |
-| `IsZoomed` | stdcall | Stub | `src/win32/user32/window.zig:1925` (`window.stub_IsZoomed`) |
+| `IsZoomed` | stdcall | Stub | `src/win32/user32/window.zig:1926` (`window.stub_IsZoomed`) |
 | `RegisterWindowMessageA` | stdcall | Partially implemented | `src/win32/user32/class.zig:107` (`class.RegisterWindowMessageA`) |
-| `GetSystemMenu` | stdcall | Stub | `src/win32/user32/window.zig:1930` (`window.stub_GetSystemMenu`) |
+| `GetSystemMenu` | stdcall | Stub | `src/win32/user32/window.zig:1931` (`window.stub_GetSystemMenu`) |
 | `GetMessageTime` | stdcall | Partially implemented | `src/win32/user32/message.zig:1860` (`message.GetMessageTime`) |
 | `IsDialogMessageA` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:702` (`dialog.IsDialogMessageA`) |
 | `MsgWaitForMultipleObjects` | stdcall | Partially implemented | `src/win32/user32/message.zig:1871` (`message.MsgWaitForMultipleObjects`) |
-| `GetWindowPlacement` | stdcall | Partially implemented | `src/win32/user32/window.zig:1938` (`window.GetWindowPlacement`) |
+| `GetWindowPlacement` | stdcall | Partially implemented | `src/win32/user32/window.zig:1939` (`window.GetWindowPlacement`) |
 | `SetWindowPlacement` | stdcall | Stub | `src/win32/user32/window.zig:1952` (`window.stub_SetWindowPlacement`) |
-| `WinHelpA` | stdcall | Stub | `src/win32/user32/dialog.zig:909` (`dialog.stub_WinHelpA`) |
+| `WinHelpA` | stdcall | Stub | `src/win32/user32/dialog.zig:911` (`dialog.stub_WinHelpA`) |
 | `DrawTextA` | stdcall | Partially implemented | `src/win32/user32/format.zig:56` (`format.DrawTextA`) |
 | `DrawTextW` | stdcall | Partially implemented | `src/win32/user32/format.zig:63` (`format.DrawTextW`) |
 | `CharLowerA` | stdcall | Partially implemented | `src/win32/user32/char.zig:76` (`char.CharLowerA`) |
@@ -175,20 +175,20 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `SetCaretPos` | stdcall | Stub | `src/win32/user32/window.zig:1534` (`window.stub_SetCaretPos`) |
 | `ShowCaret` | stdcall | Stub | `src/win32/user32/window.zig:1540` (`window.stub_ShowCaret`) |
 | `HideCaret` | stdcall | Stub | `src/win32/user32/window.zig:1545` (`window.stub_HideCaret`) |
-| `ValidateRect` | stdcall | Stub | `src/win32/user32/window.zig:1961` (`window.stub_ValidateRect`) |
+| `ValidateRect` | stdcall | Stub | `src/win32/user32/window.zig:1962` (`window.stub_ValidateRect`) |
 | `UnregisterClassA` | stdcall | Partially implemented | `src/win32/user32/class.zig:126` (`class.stub_UnregisterClassA`) |
 | `IsWindowVisible` | stdcall | Stub | `src/win32/user32/window.zig:1964` (`window.stub_IsWindowVisible`) |
 | `CallNextHookEx` | stdcall | Partially implemented | `src/win32/user32/hook.zig:79` (`hook.CallNextHookEx`) |
 | `MapVirtualKeyA` | stdcall | Partially implemented | `src/win32/user32/input.zig:340` (`input.stub_MapVirtualKeyA`) |
 | `RegisterClassExA` | stdcall | Partially implemented | `src/win32/user32/class.zig:50` (`class.RegisterClassExA`) |
-| `BringWindowToTop` | stdcall | Stub | `src/win32/user32/window.zig:1979` (`window.stub_BringWindowToTop`) |
+| `BringWindowToTop` | stdcall | Stub | `src/win32/user32/window.zig:1980` (`window.stub_BringWindowToTop`) |
 | `VkKeyScanA` | stdcall | Partially implemented | `src/win32/user32/input.zig:345` (`input.stub_VkKeyScanA`) |
 | `SetCursorPos` | stdcall | Stub | `src/win32/user32/input.zig:355` (`input.stub_SetCursorPos`) |
 | `SetWindowsHookExA` | stdcall | Partially implemented | `src/win32/user32/hook.zig:36` (`hook.SetWindowsHookEx`) |
 | `UnhookWindowsHookEx` | stdcall | Partially implemented | `src/win32/user32/hook.zig:65` (`hook.UnhookWindowsHookEx`) |
-| `GetWindowThreadProcessId` | stdcall | Partially implemented | `src/win32/user32/window.zig:2017` (`window.GetWindowThreadProcessId`) |
-| `GetWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:1985` (`window.GetWindow`) |
-| `GetTopWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:2012` (`window.GetTopWindow`) |
+| `GetWindowThreadProcessId` | stdcall | Partially implemented | `src/win32/user32/window.zig:2018` (`window.GetWindowThreadProcessId`) |
+| `GetWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:1986` (`window.GetWindow`) |
+| `GetTopWindow` | stdcall | Partially implemented | `src/win32/user32/window.zig:2013` (`window.GetTopWindow`) |
 | `LoadAcceleratorsA` | stdcall | Partially implemented | `src/win32/user32/resource.zig:291` (`resource.stub_LoadAcceleratorsA`) |
 | `LoadImageA` | stdcall | Partially implemented | `src/win32/user32/resource.zig:316` (`resource.stub_LoadImageA`) |
 | `RegisterClassExW` | stdcall | Partially implemented | `src/win32/user32/class.zig:54` (`class.RegisterClassExW`) |
@@ -216,7 +216,7 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `SendDlgItemMessageW` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:466` (`dialog.SendDlgItemMessageW`) |
 | `IsDialogMessageW` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:702` (`dialog.IsDialogMessageA`) |
 | `SetScrollPos` | stdcall | Stub | `src/win32/user32.zig:277` (`stub_ret0_4`) |
-| `WinHelpW` | stdcall | Stub | `src/win32/user32/dialog.zig:909` (`dialog.stub_WinHelpA`) |
+| `WinHelpW` | stdcall | Stub | `src/win32/user32/dialog.zig:911` (`dialog.stub_WinHelpA`) |
 | `GetDlgCtrlID` | stdcall | Partially implemented | `src/win32/user32/dialog.zig:471` (`dialog.GetDlgCtrlID`) |
 | `ChildWindowFromPoint` | stdcall | Stub | `src/win32/user32.zig:280` (`stub_ret0_3`) |
 | `CharNextW` | stdcall | Partially implemented | `src/win32/user32/char.zig:109` (`char.CharNextW`) |
@@ -302,7 +302,7 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `RegisterHotKey` | stdcall | Stub | `src/win32/user32.zig:368` (`stub_ret0_4`) |
 | `UnregisterHotKey` | stdcall | Stub | `src/win32/user32.zig:369` (`stub_ret0_2`) |
 | `OpenInputDesktop` | stdcall | Stub | `src/win32/user32.zig:370` (`stub_ret0_3`) |
-| `WindowFromPoint` | stdcall | Partially implemented | `src/win32/user32/window.zig:2145` (`window.WindowFromPoint`) |
+| `WindowFromPoint` | stdcall | Partially implemented | `src/win32/user32/window.zig:2147` (`window.WindowFromPoint`) |
 | `GetCaretPos` | stdcall | Stub | `src/win32/user32.zig:372` (`stub_ret0_1`) |
 | `SetClassLongW` | stdcall | Partially implemented | `src/win32/user32/class.zig:198` (`class.SetClassLongA`) |
 | `EnableScrollBar` | stdcall | Stub | `src/win32/user32.zig:374` (`stub_ret0_3`) |
@@ -365,7 +365,7 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `IsCharLowerW` | stdcall | Partially implemented | `src/win32/user32.zig:878` (`stub_IsCharLowerW`) |
 | `IsCharUpperA` | stdcall | Partially implemented | `src/win32/user32.zig:881` (`stub_IsCharUpperA`) |
 | `IsCharUpperW` | stdcall | Partially implemented | `src/win32/user32.zig:884` (`stub_IsCharUpperW`) |
-| `IsWindowUnicode` | stdcall | Stub | `src/win32/user32/window.zig:2151` (`window.IsWindowUnicode`) |
+| `IsWindowUnicode` | stdcall | Stub | `src/win32/user32/window.zig:2153` (`window.IsWindowUnicode`) |
 | `MessageBoxExW` | stdcall | Stub | `src/win32/user32.zig:437` (`stub_ret0_5`) |
 | `MessageBoxIndirectW` | stdcall | Stub | `src/win32/user32/dialog.zig:849` (`dialog.stub_MessageBoxIndirectA`) |
 | `ShowOwnedPopups` | stdcall | Stub | `src/win32/user32.zig:439` (`stub_ret0_2`) |
@@ -375,7 +375,7 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `WaitMessage` | stdcall | Partially implemented | `src/win32/user32/message.zig:1820` (`message.WaitMessage`) |
 | `WaitForInputIdle` | stdcall | Stub | `src/win32/user32.zig:446` (`stub_ret0_2`) |
 | `SetWindowRgn` | stdcall | Stub | `src/win32/user32.zig:447` (`stub_ret0_3`) |
-| `SetPropA` | stdcall | Partially implemented | `src/win32/user32/window.zig:2082` (`window.SetPropA`) |
+| `SetPropA` | stdcall | Partially implemented | `src/win32/user32/window.zig:2083` (`window.SetPropA`) |
 | `RemovePropA` | stdcall | Partially implemented | `src/win32/user32/window.zig:2034` (`window.GetRemovePropA`) |
 | `GetWindowRgn` | stdcall | Stub | `src/win32/user32.zig:450` (`stub_ret0_2`) |
 | `GetPropA` | stdcall | Partially implemented | `src/win32/user32/window.zig:2034` (`window.GetRemovePropA`) |

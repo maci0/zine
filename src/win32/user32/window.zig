@@ -1827,6 +1827,7 @@ test "relations between windows follow creation order" {
 }
 
 test "IsWindow is false once a window is destroyed" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const child = CreateWindowExA(0, @intFromPtr("Button"), @intFromPtr("OK"), w32.WS_CHILD, 1, 2, 30, 12, 0x456, 78, 0, 0);
     try testing.expectEqual([2]i32{ 1, 0 }, [2]i32{ IsWindow(child), IsWindow(0) });
     _ = stub_DestroyWindow(child);
@@ -2118,6 +2119,7 @@ test "a window keeps its properties until they or it are removed" {
 }
 
 test "a child has a place, a style and a visibility of its own" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const child = CreateWindowExA(0, @intFromPtr("Static"), 0, w32.WS_CHILD | user32.WS_VISIBLE, 10, 20, 30, 40, 0x5C20, 5, 0, 0);
     defer _ = stub_DestroyWindow(child);
     const inner = CreateWindowExA(0, @intFromPtr("Static"), 0, w32.WS_CHILD | user32.WS_VISIBLE, 1, 2, 3, 4, child, 6, 0, 0);
@@ -2215,6 +2217,7 @@ test "wideToUtf8Copy cuts on a code point boundary" {
 }
 
 test "creating a standard control child returns and records its id" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const child = CreateWindowExA(0, @intFromPtr("Button"), @intFromPtr("OK"), w32.WS_CHILD, 1, 2, 30, 12, 0x456, 77, 0, 0);
     defer _ = stub_DestroyWindow(child);
     const info = user32.snapshotWindowInfo(child).?;
@@ -2245,6 +2248,7 @@ test "SetWindowTextW sets the text of the window it names" {
 }
 
 test "WM_SETTEXT and WM_GETTEXT share the SetWindowText stores" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const L = std.unicode.utf8ToUtf16LeStringLiteral;
     const message = @import("message.zig");
     const child: usize = 0x779D;

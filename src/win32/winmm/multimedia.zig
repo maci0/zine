@@ -1141,6 +1141,7 @@ const TestWave = struct {
 };
 
 test "a block of waveOut goes back when it has played, and the guest is told" {
+    if (comptime !platform.host_pointers_fit_u32) return error.SkipZigTest;
     if (comptime !platform.is_native) return error.SkipZigTest;
     const sync = @import("../kernel32/sync.zig");
     const event = sync.CreateEventA(0, 0, 0, 0);
@@ -1167,6 +1168,7 @@ test "a block of waveOut goes back when it has played, and the guest is told" {
 }
 
 test "waveOut posts to a window or a thread, and Reset gives every block back" {
+    if (comptime !platform.host_pointers_fit_u32) return error.SkipZigTest;
     if (comptime !platform.is_native) return error.SkipZigTest;
     const user32 = @import("../user32/state.zig");
     for ([_]u32{ 0x10000, 0x20000 }) |flags| {
@@ -1189,6 +1191,7 @@ test "waveOut posts to a window or a thread, and Reset gives every block back" {
 }
 
 test "a loop of waveOut plays its blocks as often as asked" {
+    if (comptime !platform.host_pointers_fit_u32) return error.SkipZigTest;
     if (comptime !platform.is_native) return error.SkipZigTest;
     var clock: runtime.VirtualClock = .{ .now_ns = std.time.ns_per_s, .step_ns = 0 };
     runtime.installVirtualClock(&clock);

@@ -1477,6 +1477,7 @@ test "lstrcmpiW folds astral letters as code points" {
 }
 
 test "FormatMessageA returns a caller's string whole and terminated" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const cases = [_][:0]const u8{ "hello", "" };
     for (cases) |text| {
         var out: [16]u8 = @splat(0xAA);

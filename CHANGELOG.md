@@ -65,6 +65,9 @@ compatibility promise, so breaking changes take the next minor version.
 - `_spawnvp` looks for its program beside the running one and in `PATH`, sets
   `errno`, and returns at once in the modes that do not wait.
 - `PageSetupDlg` starts with the margins the program gives.
+- macOS: calls on sockets fail with an error instead of ending the process,
+  `FindFirstFile` returns a file's name as it is on disk, and `_close` reports a
+  bad descriptor.
 - Threads: programs with several threads no longer crash at random on x86_64,
   with `--fltk` included; threads get a TEB of their own; an abandoned mutex is
   reported; `Sleep` lasts the full interval under WASI.

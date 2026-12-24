@@ -113,6 +113,7 @@ pub fn CommandLineToArgvW(lpCmdLine: usize, pNumArgs: ?*align(1) i32) callconv(w
 }
 
 test "CommandLineToArgvW takes the arguments a command line was built from" {
+    if (comptime !@import("../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const process = @import("kernel32/process.zig");
     const texts = [_]?[*:0]const u8{ "Z:\\my dir\\a.exe", "", "a b", "a\"b", "a\\", "a b\\", "a\\\\\"b", "\u{20AC}" };
     var line: [128]u8 = undefined;

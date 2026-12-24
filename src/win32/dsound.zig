@@ -956,6 +956,7 @@ test "DirectSound vtables match the SDK's slot count and argument counts" {
 }
 
 test "buffers handed out by Lock lie below 4 GiB" {
+    if (comptime !platform.host_pointers_fit_u32) return error.SkipZigTest;
     const state = @import("kernel32/state.zig");
     var environment = env.Environment.init(std.heap.page_allocator);
     defer environment.deinit();
@@ -975,6 +976,7 @@ test "buffers handed out by Lock lie below 4 GiB" {
 }
 
 test "the primary buffer does not stand in for the first secondary buffer" {
+    if (comptime !platform.host_pointers_fit_u32) return error.SkipZigTest;
     const state = @import("kernel32/state.zig");
     var environment = env.Environment.init(std.heap.page_allocator);
     defer environment.deinit();
@@ -1075,6 +1077,7 @@ test "a sound buffer lives until its last reference is released" {
 }
 
 test "a sound buffer has the size the guest asked for, or none" {
+    if (comptime !platform.host_pointers_fit_u32) return error.SkipZigTest;
     var environment = env.Environment.init(std.testing.allocator);
     defer environment.deinit();
     const state = @import("kernel32/state.zig");
@@ -1284,6 +1287,7 @@ test "the blocks of a stream follow each other without a gap" {
 }
 
 test "a duplicate shares the samples and plays by itself" {
+    if (comptime !platform.host_pointers_fit_u32) return error.SkipZigTest;
     const state = @import("kernel32/state.zig");
     var environment = env.Environment.init(std.heap.page_allocator);
     defer environment.deinit();

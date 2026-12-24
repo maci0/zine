@@ -112,6 +112,7 @@ test "UuidCreate: seeded draws replay byte-for-byte and successive GUIDs differ"
 }
 
 test "UuidToString reads the fields as little-endian integers" {
+    if (comptime !@import("../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const testing = std.testing;
     const uuid = [16]u8{ 0x33, 0x22, 0x11, 0x00, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF };
     var string: u32 = 0;

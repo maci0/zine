@@ -545,6 +545,7 @@ test "RtlEqualSid compares correctly" {
 }
 
 test "RtlAllocateAndInitializeSid stores every subauthority, not only the first four" {
+    if (comptime !platform.host_pointers_fit_u32) return error.SkipZigTest;
     // NTSTATUS RtlAllocateAndInitializeSid(..., PSID *Sid): the SID comes back
     // through the eleventh parameter, the return value is the status.
     const auth = [_]u8{ 0, 0, 0, 0, 0, 5 };

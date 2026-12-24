@@ -421,6 +421,7 @@ pub fn tryCreateWbemLocator(rclsid: usize, ppv: usize) bool {
 }
 
 test "WMI vtables hold 32-bit slots whose methods pop their own arguments" {
+    if (comptime platform.uses_guest_memory) return error.SkipZigTest;
     registerVtables();
     var ppv: u32 = 0;
     try std.testing.expect(tryCreateWbemLocator(@intFromPtr(&CLSID_WbemContext1), @intFromPtr(&ppv)));

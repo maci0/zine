@@ -1109,6 +1109,12 @@ const FindSearch = struct {
         return 0;
     }
 
+    /// The entry with this spelling, or else the first one.
+    fn nameLike(self: *const FindSearch, name: []const u8) []const u8 {
+        for (self.entries.items) |entry| if (std.mem.eql(u8, entry.name, name)) return name;
+        return self.entries.items[0].name;
+    }
+
     const Scan = struct {
         search: *FindSearch,
         wildcard: WildcardMatch,
@@ -1277,7 +1283,13 @@ fn findFirstFile(file_name: ?[]const u8, find_data: *align(1) w32.WIN32_FIND_DAT
         const stat = posix_fs.fsStat(found) orelse return invalid(openErrorCode(found));
         find_data.* = .{ .dwFileAttributes = fileAttributesForKind(stat.kind) };
         stampFindData(find_data, host_io.guestStat(stat));
-        setFindName(find_data, std.fs.path.basenamePosix(found));
+        var name = std.fs.path.basenamePosix(found);
+        if (comptime platform.case_insensitive_fs) {
+            // The file system took any case; only the directory has the name.
+            if (search.fill(std.fs.path.dirnamePosix(found) orelse ".", name) == 0) name = search.nameLike(name);
+            search.next = search.entries.items.len;
+        }
+        setFindName(find_data, name);
         return addSearch(search);
     }
 

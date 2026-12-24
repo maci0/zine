@@ -826,6 +826,7 @@ test "EndDialog ends the dialog it names" {
 }
 
 test "the close button of a dialog sends IDCANCEL unless Cancel is disabled" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const testing = std.testing;
     const saved = user32.pending_command;
     defer user32.pending_command = saved;
@@ -856,6 +857,7 @@ test "closing a popup dialog brings back the one below" {
 }
 
 test "GetDlgItem finds every 16-bit control id and no missing one" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const saved_error = kernel32_error.GetLastError();
     defer kernel32_error.SetLastError(saved_error);
     const dlg: usize = 0x5B40;
@@ -913,6 +915,7 @@ pub fn stub_WinHelpA(hWndMain: usize, lpszHelp: usize, uCommand: u32, dwData: us
 }
 
 test "GetDlgItemInt reports an overflowing decimal as untranslated" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const dlg: usize = 0x5B41;
     const control = window.CreateWindowExA(0, @intFromPtr("Static"), 0, w32.WS_CHILD, 0, 0, 9, 9, dlg, 9101, 0, 0);
     defer _ = window.stub_DestroyWindow(control);
