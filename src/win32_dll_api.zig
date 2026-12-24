@@ -23,6 +23,7 @@ pub const kernel32 = struct {
 pub const advapi32 = @import("win32/advapi32.zig");
 
 pub const user32 = struct {
+    pub const class = @import("win32/user32/class.zig");
     pub const window = @import("win32/user32/window.zig");
     pub const message = @import("win32/user32/message.zig");
     pub const resource = @import("win32/user32/resource.zig");
