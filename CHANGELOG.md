@@ -2,8 +2,9 @@
 
 The historical `v1` tag (2026-03-22) marks the **Win32 Compatibility
 Milestone**. SemVer releases began at **0.2.0** after that milestone. Treat
-`v1` only as the milestone. `v0.2.0` and `v0.8.0` have no tags (verify with
-`git tag -l`). Identify untagged releases by their headings and commits.
+`v1` only as the milestone. `v0.2.0`, `v0.8.0`, `v0.15.0` and `v0.18.0` have no
+tags (verify with `git tag -l`). Identify untagged releases by their headings
+and commits.
 `build.zig.zon` records the current package version. Pin a commit to reproduce
 a build. The project documents no deprecation, support-window, or
 security-backport policy.
@@ -15,6 +16,11 @@ Never edit a released version retroactively. `0.x` versions carry no
 compatibility promise, so breaking changes take the next minor version.
 
 ### Unreleased
+
+### 0.19.0 (2026-12-24)
+
+No behavior changes since 0.18.0, which was never tagged or published. This
+release ships the 0.18.0 changes below.
 
 ### 0.18.0 (2026-12-24)
 
