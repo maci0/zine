@@ -9,6 +9,8 @@ const builtin = @import("builtin");
 
 const ansi = @import("../../ansi.zig");
 const io = @import("io.zig");
+const mem = @import("mem.zig");
+const host_io = @import("../host_io.zig");
 const shared = @import("../shared.zig");
 const path_utils = @import("../../path_utils.zig");
 const platform = @import("../../platform.zig");
@@ -395,13 +397,12 @@ pub fn beginthreadex(
     thrdaddr: usize,
 ) callconv(.c) usize {
     _ = security;
-    _ = initflag;
     if (trace.enable_tracing) trace.print("MSVCRT: _beginthreadex(start={x}, arg={x})\n", .{ start_address, arglist });
 
     // CreateThread via the shared.zig slot kernel32.zig publishes at
     // registration, not by importing kernel32/process.zig from this stub.
     const create_thread = shared.create_thread_handler orelse return 0;
-    return create_thread(stack_size, start_address, arglist, 0, thrdaddr);
+    return create_thread(stack_size, start_address, arglist, initflag, thrdaddr);
 }
 
 /// Splits `cmdline` into arguments by the VC6 CRT's `parse_cmdline` rules and
@@ -468,76 +469,133 @@ fn siblingJoin(alloc: std.mem.Allocator, exe_path: []const u8, cmdname: []const 
     return std.fs.path.join(alloc, &.{ dir, cmdname }) catch null;
 }
 
-/// Implementation status: Partially implemented
-pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 {
-    if (comptime !platform.is_native) {
-        // WASM mode: use the spawn handler to load and run the child PE in-process
-        if (shared.spawn_handler) |handler| {
-            if (cmdname_ptr == 0) return -1;
-            const cmdname = trace.c_span(cmdname_ptr);
-            if (trace.enable_tracing) trace.print("MSVCRT: _spawnvp(mode={d}, cmd='{s}') [WASM in-process]\n", .{ mode, cmdname });
-            return handler(cmdname, argv_ptr);
-        }
-        _ = .{ mode, cmdname_ptr, argv_ptr };
-        if (trace.enable_tracing) trace.print("MSVCRT: _spawnvp not supported on this platform\n", .{});
+/// The `mode` argument of the _spawn functions.
+const SpawnMode = enum(i32) { wait, nowait, overlay, nowaito, detach, _ };
+
+/// Runs a program and returns its exit code; the modes that do not wait return
+/// its process handle, and detach 0. Returns -1 with errno on failure.
+/// Implementation status: Partially implemented (without host processes, on
+/// WASM, every mode runs the child to its end and returns its exit code)
+pub fn spawnvp(mode_arg: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 {
+    const mode: SpawnMode = @fromBackingInt(@intCast(mode_arg));
+    if (cmdname_ptr == 0 or mode_arg < 0 or mode_arg > @backingInt(SpawnMode.detach)) {
+        msvcrt.setErrno(22); // EINVAL
         return -1;
     }
-    // Every string below is built for the child's argv/envp and dies with the
-    // call: the slices are re-sliced (quote and drive-letter stripping), so a
-    // per-string free cannot name the right pointer. One arena releases them
-    // together once the child has been reaped, instead of leaking a page per
-    // spawn for the life of the emulator.
+    const cmdname = trace.c_span(cmdname_ptr);
+    if (trace.enable_tracing) trace.print("MSVCRT: _spawnvp(mode={d}, cmd='{s}')\n", .{ mode_arg, cmdname });
+    if (comptime !platform.is_native) {
+        const handler = shared.spawn_handler orelse {
+            msvcrt.setErrno(8); // ENOEXEC
+            return -1;
+        };
+        return handler(cmdname, argv_ptr);
+    }
+    // Holds every string built for the child's argv and environment.
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
-    const alloc = arena.allocator();
+    const guest_argv: [*]const u32 = if (argv_ptr != 0) @ptrFromInt(trace.addr(argv_ptr)) else &.{0};
+    const result = spawnProgram(arena.allocator(), mode, cmdname, guest_argv) catch |err| {
+        log.warn("MSVCRT: _spawnvp cannot run '{s}': {t}", .{ cmdname, err });
+        msvcrt.setErrno(switch (err) {
+            error.FileNotFound => 2, // ENOENT
+            error.OutOfMemory => 12, // ENOMEM
+            else => 8, // ENOEXEC
+        });
+        return -1;
+    };
+    if (mode == .overlay) quickExit(result); // The child took this process's place.
+    return result;
+}
 
+fn spawnProgram(alloc: std.mem.Allocator, mode: SpawnMode, cmdname: []const u8, guest_argv: [*]const u32) !i32 {
+    const kernel32_process = @import("../kernel32/process.zig");
+    const path = kernel32_process.getEnvValue("PATH");
+    defer if (path) |value| std.heap.page_allocator.free(value);
+    const program = try findProgram(alloc, cmdname, path orelse "") orelse return error.FileNotFound;
+    // The command line Windows would hand the child: argv joined by spaces.
+    var cmdline: std.ArrayList(u8) = .empty;
+    if (guest_argv[0] != 0) {
+        var i: usize = 1;
+        while (guest_argv[i] != 0) : (i += 1) {
+            if (i > 1) try cmdline.append(alloc, ' ');
+            try cmdline.appendSlice(alloc, trace.c_span(guest_argv[i]));
+        }
+    }
+    if (mode == .wait or mode == .overlay) return runChild(alloc, program, guest_argv[0], cmdline.items);
+
+    // CreateProcess reads its strings in guest memory: the program, and a
+    // command line whose argv[0] it does not use.
+    const separator = "\x00\"\" ";
+    const text: [*]u8 = @ptrCast(mem.malloc(program.len + separator.len + cmdline.items.len + 1) orelse return error.OutOfMemory);
+    defer mem.free(text);
+    @memcpy(text[0..program.len], program);
+    @memcpy(text[program.len..][0..separator.len], separator);
+    @memcpy(text[program.len + separator.len ..][0..cmdline.items.len], cmdline.items);
+    text[program.len + separator.len + cmdline.items.len] = 0;
+    const address = x86_memory.hostToGuest(@intFromPtr(text));
+    var info: @import("../constants.zig").PROCESS_INFORMATION = undefined;
+    if (kernel32_process.CreateProcessA(address, address + program.len + 1, 0, 0, 1, 0, 0, 0, null, &info) == 0) return error.SpawnFailed;
+    if (mode != .detach) return @bitCast(info.hProcess);
+    _ = kernel32_process.closeChildProcHandle(info.hProcess);
+    return 0;
+}
+
+/// The guest path of the program that `cmdname` names, or null: beside this
+/// program and in the current directory, then in the directories of `path`.
+/// `.exe` is tried first for a name without an extension.
+fn findProgram(alloc: std.mem.Allocator, cmdname: []const u8, path: []const u8) !?[]const u8 {
+    const bare = std.mem.findAny(u8, cmdname, "/\\:") == null;
+    if (bare and msvcrt.global_argc > 0) if (msvcrt.global_argv[0]) |program| {
+        if (siblingJoin(alloc, std.mem.span(program), cmdname)) |sibling| {
+            if (try existingProgram(alloc, sibling)) |found| return found;
+        }
+    };
+    if (try existingProgram(alloc, cmdname)) |found| return found;
+    const name = cmdname[if (std.mem.findLastAny(u8, cmdname, "/\\:")) |i| i + 1 else 0..];
+    // The child emulator looks for the name of a missing path there too.
+    var dirs = @import("../../runner.zig").splitPathValue(path, true);
+    while (dirs.next()) |dir| {
+        if (try existingProgram(alloc, try std.mem.concat(alloc, u8, &.{ dir, "/", name }))) |found| return found;
+    }
+    return null;
+}
+
+/// `path`, with `.exe` appended if that is what exists.
+fn existingProgram(alloc: std.mem.Allocator, path: []const u8) !?[]const u8 {
+    const name = path[if (std.mem.findLastAny(u8, path, "/\\:")) |i| i + 1 else 0..];
+    if (name.len == 0) return null;
+    const with_exe = try std.mem.concat(alloc, u8, &.{ path, ".exe" });
+    for ([_][]const u8{ with_exe, path }) |candidate| {
+        if (candidate.ptr == with_exe.ptr and std.mem.findScalar(u8, name, '.') != null) continue;
+        const st = host_io.stat(candidate) orelse continue;
+        if (st.kind != .directory) return candidate;
+    }
+    return null;
+}
+
+/// Runs the guest path `program` in an emulator of its own and returns its exit
+/// code. `argv0` is the guest's string for the child's argv[0], if any.
+fn runChild(alloc: std.mem.Allocator, program: []const u8, argv0: u32, cmdline: []const u8) !i32 {
     var args: std.ArrayList([]const u8) = .empty;
-    defer args.deinit(alloc);
-
-    if (cmdname_ptr == 0) return -1;
-    const cmdname = trace.c_span(cmdname_ptr);
-    if (trace.enable_tracing) trace.print("spawnvp cmd: {s}\n", .{cmdname});
-
     if (comptime builtin.target.os.tag == .linux) {
         // Raw readlink: std.process.executablePathAlloc goes through std.Io
         // (TLS), which faults inside the compat-mode SIGSEGV dispatch handler.
-        var exe_buf: [4096]u8 = undefined;
-        const rl = std.os.linux.readlink("/proc/self/exe", &exe_buf, exe_buf.len);
-        const rl_signed: isize = @bitCast(rl);
-        if (rl_signed > 0) {
-            args.append(alloc, alloc.dupe(u8, exe_buf[0..rl]) catch return -1) catch return -1;
-        } else {
-            args.append(alloc, "zine") catch return -1;
-        }
+        const exe_buf = try alloc.alloc(u8, 4096);
+        const len: isize = @bitCast(std.os.linux.readlink("/proc/self/exe", exe_buf.ptr, exe_buf.len));
+        try args.append(alloc, if (len > 0) exe_buf[0..@intCast(len)] else "zine");
     } else {
-        args.append(alloc, std.process.executablePathAlloc(runtime.io(), alloc) catch "zine") catch return -1;
+        try args.append(alloc, std.process.executablePathAlloc(runtime.io(), alloc) catch "zine");
     }
-    if (trace.enable_tracing) {
-        args.append(alloc, "--trace") catch return -1;
-    }
+    if (trace.enable_tracing) try args.append(alloc, "--trace");
 
-    // A 64-bit host (x86_64 or wasm64) holds guest argv entries as u32.
-    const guest_argv: ?[*]const u32 = @ptrFromInt(argv_ptr);
-    if (guest_argv) |argv| {
-        if (argv[0] != 0) {
-            const arg0 = trace.c_span(argv[0]);
-            var clean_arg0 = alloc.dupe(u8, arg0) catch return -1;
-            std.mem.replaceScalar(u8, clean_arg0, '/', '\\');
-            // Strip surrounding quotes (the CRT/tool may pass argv[0] quoted).
-            if (clean_arg0.len >= 2 and clean_arg0[0] == '"' and clean_arg0[clean_arg0.len - 1] == '"') {
-                clean_arg0 = clean_arg0[1 .. clean_arg0.len - 1];
-            }
-            if (std.mem.findScalarLast(u8, clean_arg0, '\\')) |idx| {
-                clean_arg0 = clean_arg0[idx + 1 ..];
-            }
-            _ = std.ascii.lowerString(clean_arg0, clean_arg0);
-            if (std.ascii.endsWithIgnoreCase(clean_arg0, ".exe")) {
-                clean_arg0 = clean_arg0[0 .. clean_arg0.len - 4];
-            }
-
-            args.append(alloc, "--argv0") catch return -1;
-            args.append(alloc, clean_arg0) catch return -1;
-        }
+    if (argv0 != 0) {
+        // The bare lower-case name. The CRT or tool may pass argv[0] quoted.
+        var name: []const u8 = trace.c_span(argv0);
+        if (name.len >= 2 and name[0] == '"' and name[name.len - 1] == '"') name = name[1 .. name.len - 1];
+        if (std.mem.findLastAny(u8, name, "/\\")) |separator| name = name[separator + 1 ..];
+        if (std.ascii.endsWithIgnoreCase(name, ".exe")) name = name[0 .. name.len - 4];
+        try args.appendSlice(alloc, &.{ "--argv0", try std.ascii.allocLowerString(alloc, name) });
     }
 
     // Everything from here is guest-supplied (the PE path and its argv). End
@@ -545,278 +603,76 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
     // treats every leading "--*" as its own flag (--trace, --jit, --output,
     // ...). A spawned program whose path or argv begins with one of those
     // would otherwise reconfigure or abort the emulator instead of receiving
-    // the argument. "--argv0" above stays before the separator because it is a
-    // host option.
-    args.append(alloc, "--") catch return -1;
+    // the argument.
+    try args.append(alloc, "--");
 
-    var resolved = false;
-    const has_sep = std.mem.findAny(u8, cmdname, "/\\") != null;
+    // A guest path: `..\..\evil.exe` anchors in drive_c/ as for every other
+    // loader.
+    const host_buf = try alloc.alloc(u8, 1024);
+    const host_len = path_utils.toHostPath(program, host_buf);
+    if (host_len == 0) return error.FileNotFound;
+    try args.append(alloc, host_buf[0..host_len]);
+    try appendCrtArgs(alloc, &args, cmdline);
+    if (trace.enable_tracing) for (args.items) |arg| traceResponseFile(arg);
 
-    if (!has_sep and msvcrt.global_argc > 0 and msvcrt.global_argv[0] != null) {
-        const exe_path = trace.c_span(@intFromPtr(msvcrt.global_argv[0].?));
-        if (siblingJoin(alloc, exe_path, cmdname)) |fc| {
-            // `fc` is still a guest path: drive letters, `.`/`..`
-            // and backslashes in cmdname survive the join above
-            // (cmdname is bare but the directory came from guest
-            // argv[0]). Run it through the one translation every
-            // other loader uses, so `C:\app\..\evil.exe` anchors
-            // in drive_c/ the same way CreateProcessA does instead
-            // of handing the host a raw relative path.
-            var host_buf: [1024]u8 = undefined;
-            const host_len = path_utils.toHostPath(fc, &host_buf);
-            if (host_len > 0) {
-                const hosted = alloc.dupe(u8, host_buf[0..host_len]) catch return -1;
-                args.append(alloc, hosted) catch return -1;
-                resolved = true;
-            }
-        }
-    }
-
-    // Let standard PATH resolution handle it if it wasn't a relative sibling.
-    // The fallback still translates through toHostPath: handing the child a
-    // lightly-stripped guest path would let `..\\..\\evil.exe` or an
-    // absolute host path resolve against the host working directory instead
-    // of anchoring in drive_c/ like every other loader path. A bare name is
-    // searched by the child under the virtual CWD, matching spawnvp's PATH
-    // step without exposing host directories.
-    if (!resolved) {
-        var host_buf: [1024]u8 = undefined;
-        const host_len = path_utils.toHostPath(cmdname, &host_buf);
-        if (host_len == 0) return -1;
-        const hosted = alloc.dupe(u8, host_buf[0..host_len]) catch return -1;
-        if (trace.enable_tracing) trace.print("spawnvp resolved: {s}\n", .{hosted});
-        args.append(alloc, hosted) catch return -1;
-    }
-
-    if (guest_argv) |argv| {
-        // Rebuild the command line Windows would hand the child, then split it
-        // into host-owned copies: the guest strings live in the parent's heap.
-        var cmdline: std.ArrayList(u8) = .empty;
-        if (argv[0] != 0) {
-            var i: usize = 1;
-            while (argv[i] != 0) : (i += 1) {
-                if (i > 1) cmdline.append(alloc, ' ') catch return -1;
-                cmdline.appendSlice(alloc, trace.c_span(argv[i])) catch return -1;
-            }
-        }
-        appendCrtArgs(alloc, &args, cmdline.items) catch return -1;
-    }
-
-    // Prepare argv array for execvpe
-    var c_args: std.ArrayList(?[*:0]const u8) = .empty;
-    defer c_args.deinit(alloc);
-    for (args.items) |arg| {
-        // execve reads C strings; the slices in `args` carry no terminator.
-        c_args.append(alloc, (alloc.dupeSentinel(u8, arg, 0) catch return -1).ptr) catch return -1;
-
-        if (trace.enable_tracing and arg.len > 1 and arg[0] == '@') {
-            // A guest-chosen response-file name goes through toHostPath
-            // like every other guest path: `C:\\x\\@rsp` and relative
-            // names anchor in drive_c/ (or at the virtual CWD) instead of
-            // resolving verbatim against the host working directory, so
-            // `@..\\..\\secret` cannot walk out unresolved. The bytes are
-            // read only to be traced by size; nothing reaches the child.
-            var rsp_host_buf: [1024]u8 = undefined;
-            const rsp_host_len = path_utils.toHostPath(arg[1..], &rsp_host_buf);
-            if (rsp_host_len == 0) continue;
-            const rsp_file = rsp_host_buf[0..rsp_host_len];
-            if (comptime builtin.target.os.tag == .linux) {
-                // Raw open/read/close (std.Io touches TLS in the signal context).
-                rsp_host_buf[rsp_host_len] = 0;
-                const orc = std.os.linux.open(@ptrCast(&rsp_host_buf), .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
-                const ofd: isize = @bitCast(orc);
-                if (ofd >= 0) {
-                    var buf: [4096]u8 = undefined;
-                    const rr: isize = @bitCast(std.os.linux.read(@intCast(ofd), &buf, buf.len));
-                    if (rr > 0) trace.responseFile(rsp_file, @intCast(rr));
-                    _ = std.os.linux.close(@intCast(ofd));
-                }
-            } else if (std.Io.Dir.cwd().openFile(runtime.io(), rsp_file, .{})) |file| {
-                var buf: [4096]u8 = undefined;
-                const rb = file.readPositionalAll(runtime.io(), &buf, 0) catch 0;
-                trace.responseFile(rsp_file, rb);
-                file.close(runtime.io());
-            } else |_| {}
-        }
-    }
-
-    const rt_io = runtime.io();
-    var new_env_map = std.process.Environ.Map.init(alloc);
-    defer new_env_map.deinit();
-
-    // Host loader variables must not reach a spawned child either: a guest
-    // putenv("LD_PRELOAD=...") forwarded into execve would load the guest's
-    // library into the fresh emit's host process before it starts, escaping
-    // the guest/host boundary the ZINE_* filter below exists to keep. The
-    // child of a CreateProcess is a new emit, so these names are its own
-    // loader surface, not guest configuration.
-    const isHostLoaderVar = shared.isHostLoaderVar;
-
-    // Snapshot the override table under its lock: another guest thread may
-    // putenv (update in place / append) while this spawn reads it. The copy
-    // is arena-owned, so the lock is dropped before any use of the slices.
-    const override_snapshot: []msvcrt.EnvVar = blk: {
-        msvcrt.env_vars_mutex.lock();
-        defer msvcrt.env_vars_mutex.unlock();
-        const snap = alloc.dupe(msvcrt.EnvVar, msvcrt.msvcrt_env_vars.items) catch return -1;
-        for (snap) |*v| {
-            v.key = alloc.dupe(u8, v.key) catch return -1;
-            v.val = alloc.dupe(u8, v.val) catch return -1;
-        }
-        break :blk snap;
-    };
-    // An override with different letter-case than the inherited entry must
-    // replace it for children: env lookup in the child is first-match, so
-    // keeping both entries would hand the child the stale inherited value.
-    const overrideShadows = struct {
-        fn f(vars: []const msvcrt.EnvVar, key: []const u8) bool {
-            for (vars) |v| {
-                // Fold like the env lookup itself, or an accented
-                // override fails to shadow its inherited twin and the
-                // child sees both, first-match stale.
-                if (text_utils.eqlIgnoreCaseName(v.key, key)) return true;
-            }
-            return false;
-        }
-    }.f;
-
-    var env_i: usize = 0;
-    while (msvcrt.global_envp[env_i]) |e_ptr| : (env_i += 1) {
-        const e_str = trace.c_span(@intFromPtr(e_ptr));
-        if (std.mem.findScalar(u8, e_str, '=')) |eq_idx| {
-            const key = e_str[0..eq_idx];
-            const val = e_str[eq_idx + 1 ..];
-            // ZINE_* configures the emulator, not the guest: the child is a
-            // fresh zine that reads these at startup (ZINE_CWD relocates its
-            // filesystem root, ZINE_TRACE dumps guest memory to stderr). The
-            // guest can set them with putenv, so forwarding one would hand it
-            // the host's own settings. The child inherits the operator's
-            // environment from the process it was forked out of.
-            // Fold case like the guest-visible filter (getEnvValue): the
-            // child reads its block case-insensitively as a guest, so a
-            // differently-cased guest `ZINE_` name must not ride along.
-            if (std.ascii.startsWithIgnoreCase(key, "ZINE_")) continue;
-            if (isHostLoaderVar(key)) continue;
-            if (overrideShadows(override_snapshot, key)) continue;
-            // Dropping the entry would hand the child an environment missing
-            // a variable the parent set, with no error the caller can see.
-            new_env_map.put(key, val) catch return -1;
-        }
-    }
-
-    for (override_snapshot) |v| {
-        if (v.deleted) continue;
-        // See the inherited-environment loop: a guest-set ZINE_* variable
-        // configures the child emulator, so it is not an environment variable
-        // the child program may receive.
-        if (std.ascii.startsWithIgnoreCase(v.key, "ZINE_")) continue;
-        if (isHostLoaderVar(v.key)) continue;
-        new_env_map.put(v.key, v.val) catch return -1;
-    }
-    // Both loops above drop every ZINE_* variable, so the child emulator
-    // would run on defaults the operator never chose for it: wrong log
-    // level, no tracing, a different web bind, or (WASI) a different guest
-    // root. Re-add the parent's *effective* settings from the live globals
-    // (which already fold in --quiet/--trace/--profile), never the raw
-    // inherited strings: a guest putenv of any of these names is dropped
-    // above, so only the operator's own values can reach the child.
-    // Diagnostics and the web bind are presence/value settings the child
-    // re-validates at startup; trace/profile ride as presence-only, the
-    // form main already accepts (`ZINE_TRACE=` enables). Child process
-    // env only; the guest-visible filters above still strip ZINE_*.
-    new_env_map.put("ZINE_LOG_LEVEL", @tagName(log.getMinLevel())) catch return -1;
-    {
-        const cfg = @import("../../config.zig");
-        const prof = @import("../../profiler.zig");
-        if (trace.enable_tracing) new_env_map.put("ZINE_TRACE", "") catch return -1;
-        if (trace.enable_instructions) new_env_map.put("ZINE_TRACE_INSN", "") catch return -1;
-        if (prof.enabled.load(.acquire)) new_env_map.put("ZINE_PROFILE", "") catch return -1;
-        _ = @import("../kernel32/process.zig").putChildDirectory(&new_env_map, null);
-        // Only a non-default bind needs telling: the child defaults to
-        // loopback:1995 itself, and re-sending the default would look
-        // configured on a run that happens to bind elsewhere by default.
-        const web = cfg.web_server;
-        if (!std.mem.eql(u8, web.host(), cfg.default_host) or web.port != cfg.default_port) {
-            new_env_map.put("ZINE_WEB_HOST", web.host()) catch return -1;
-            const port_text = alloc.print("{d}", .{web.port}) catch return -1;
-            new_env_map.put("ZINE_WEB_PORT", port_text) catch return -1;
-        }
-        // Deterministic-run settings propagate like the log level: without
-        // them the child emulator replays host time/random while the parent
-        // is seeded/virtual, so one seed cannot replay the whole run.
-        if (runtime.nextChildGuestSeed()) |seed| {
-            const text = alloc.print("{d}", .{seed}) catch return -1;
-            new_env_map.put("ZINE_SEED", text) catch return -1;
-        }
-        if (cfg.clock.start_ns) |start_ns| {
-            const text = alloc.print("{d}", .{start_ns}) catch return -1;
-            new_env_map.put("ZINE_VIRTUAL_CLOCK_NS", text) catch return -1;
-            const step_text = alloc.print("{d}", .{cfg.clock.step_ns}) catch return -1;
-            new_env_map.put("ZINE_CLOCK_STEP_NS", step_text) catch return -1;
-        }
-    }
+    const kernel32_process = @import("../kernel32/process.zig");
+    var environment = std.process.Environ.Map.init(alloc);
+    try kernel32_process.inheritEnvironment(alloc, &environment);
+    kernel32_process.putChildSettings(&environment);
+    _ = kernel32_process.putChildDirectory(&environment, null);
 
     if (comptime builtin.target.os.tag == .linux) {
         // Raw fork/execve/waitpid: std.process.spawn goes through std.Io
         // (TLS), which faults inside the compat-mode SIGSEGV dispatch handler.
         // All allocations happen before fork; the child only calls execve.
-        var envp_items: std.ArrayList(?[*:0]const u8) = .empty;
-        defer envp_items.deinit(alloc);
-        var env_it = new_env_map.iterator();
-        while (env_it.next()) |entry| {
-            const kv = alloc.printSentinel("{s}={s}", .{ entry.key_ptr.*, entry.value_ptr.* }, 0) catch return -1;
-            envp_items.append(alloc, kv.ptr) catch return -1;
-        }
-        // Windows expects a sorted environment block (see main.zig); sort the
-        // shadow copy so a guest reading its own environment replays in
-        // ZINE_SEED runs instead of hash order. The ZINE_* entries sort with
-        // the rest: a child emulator reads them by name, so order is inert.
-        std.mem.sort(?[*:0]const u8, envp_items.items, {}, struct {
-            fn lessThan(_: void, lhs: ?[*:0]const u8, rhs: ?[*:0]const u8) bool {
-                return std.ascii.orderIgnoreCase(std.mem.span(lhs.?), std.mem.span(rhs.?)) == .lt;
-            }
-        }.lessThan);
-        envp_items.append(alloc, null) catch return -1;
-        c_args.append(alloc, null) catch return -1;
+        var argv: std.ArrayList(?[*:0]const u8) = .empty;
+        for (args.items) |arg| try argv.append(alloc, try alloc.dupeSentinel(u8, arg, 0));
+        var envp: std.ArrayList(?[*:0]const u8) = .empty;
+        var it = environment.iterator();
+        while (it.next()) |entry| try envp.append(alloc, try alloc.printSentinel("{s}={s}", .{ entry.key_ptr.*, entry.value_ptr.* }, 0));
+        const argv_z = try argv.toOwnedSliceSentinel(alloc, null);
+        const envp_z = try envp.toOwnedSliceSentinel(alloc, null);
 
-        const pid = std.os.linux.fork();
-        const pid_signed: isize = @bitCast(pid);
-        if (pid_signed < 0) return -1;
-        if (pid_signed == 0) {
-            // Child: exec the loader (no allocation, no locks).
-            const argv_z: [*:null]const ?[*:0]const u8 = @ptrCast(c_args.items.ptr);
-            const envp_z: [*:null]const ?[*:0]const u8 = @ptrCast(envp_items.items.ptr);
-            _ = std.os.linux.execve(c_args.items[0].?, argv_z, envp_z);
+        const pid: isize = @bitCast(std.os.linux.fork());
+        if (pid < 0) return error.ForkFailed;
+        if (pid == 0) {
+            _ = std.os.linux.execve(argv_z[0].?, argv_z, envp_z);
             _ = std.os.linux.exit(127);
         }
         var wait_status: i32 = 0;
         // Retry on EINTR: an interrupted wait dropped here abandons the
         // child unreaped (zombie) while reporting failure to the guest.
-        while (true) {
-            const wrc = std.os.linux.waitpid(@intCast(pid), &wait_status, 0);
-            if (std.os.linux.errno(wrc) == .INTR) continue;
-            if (@as(isize, @bitCast(wrc)) < 0) return -1;
-            break;
-        }
+        while (true) switch (std.os.linux.errno(std.os.linux.waitpid(@intCast(pid), &wait_status, 0))) {
+            .SUCCESS => break,
+            .INTR => {},
+            else => return error.WaitFailed,
+        };
         const status: u32 = @bitCast(wait_status);
-        if (std.posix.W.IFEXITED(status)) return std.posix.W.EXITSTATUS(status);
-        return -1;
+        return if (std.posix.W.IFEXITED(status)) std.posix.W.EXITSTATUS(status) else error.ChildKilled;
     }
 
-    var child = std.process.spawn(rt_io, .{ .argv = args.items, .environ_map = &new_env_map }) catch return -1;
-    const term = child.wait(rt_io) catch |err| {
+    var child = try std.process.spawn(runtime.io(), .{ .argv = args.items, .environ_map = &environment });
+    const term = child.wait(runtime.io()) catch |err| {
         // A failed wait must not abandon a live child: kill it, then reap
         // best-effort so no zombie outlives this call.
-        child.kill(rt_io);
-        _ = child.wait(rt_io) catch |reap_err| {
+        child.kill(runtime.io());
+        _ = child.wait(runtime.io()) catch |reap_err| {
             log.err("MSVCRT spawn: child {d} could not be reaped after kill (wait: {t}; reap: {t})", .{ child.id orelse -1, err, reap_err });
         };
-        return -1;
+        return err;
     };
-    switch (term) {
-        .exited => |code| return @intCast(code),
-        else => return -1,
-    }
+    return if (term == .exited) @intCast(term.exited) else error.ChildKilled;
+}
+
+/// Traces the size of the response file `arg` names, if it names one.
+fn traceResponseFile(arg: []const u8) void {
+    if (arg.len < 2 or arg[0] != '@') return;
+    const fd = host_io.open(arg[1..], host_io.O_RDONLY, 0);
+    if (fd < 0) return;
+    const file = host_io.fileFromFd(fd);
+    defer host_io.closeFile(file);
+    var buf: [4096]u8 = undefined;
+    trace.responseFile(arg[1..], host_io.readFromFile(file, &buf) catch return);
 }
 
 /// Implementation status: Partially implemented
@@ -1095,6 +951,37 @@ test "siblingJoin folds guest backslashes before dirname" {
     const joined = siblingJoin(alloc, "C:\\tools\\CL.EXE", "LINK.EXE").?;
     try std.testing.expectEqualStrings("C:/tools/LINK.EXE", joined);
     try std.testing.expect(siblingJoin(alloc, "CL.EXE", "LINK.EXE") == null);
+}
+
+test "_spawnvp finds its program and reports a missing one" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "Tool.exe", .data = "" });
+    try tmp.dir.createDir(std.testing.io, "folder", .default_dir);
+    var dir_buf: [1024]u8 = undefined;
+    const dir = dir_buf[0..try tmp.dir.realPath(std.testing.io, &dir_buf)];
+
+    const by_path = try std.mem.concat(alloc, u8, &.{ dir, "/Tool" });
+    const want = try std.mem.concat(alloc, u8, &.{ dir, "/Tool.exe" });
+    try std.testing.expectEqualStrings(want, (try findProgram(alloc, by_path, "")).?);
+    try std.testing.expectEqualStrings(want, (try findProgram(alloc, "Tool.exe", try std.mem.concat(alloc, u8, &.{ "C:\\none;", dir }))).?);
+    try std.testing.expectEqual(null, try findProgram(alloc, "Tool.exe", "C:\\none"));
+    try std.testing.expectEqual(null, try findProgram(alloc, try std.mem.concat(alloc, u8, &.{ dir, "/folder" }), ""));
+
+    if (comptime platform.uses_guest_memory) return;
+    const saved_errno = msvcrt.getErrno();
+    defer msvcrt.setErrno(saved_errno);
+    for ([_]i32{ 0, 1, 2, 3, 4 }) |mode| {
+        msvcrt.setErrno(0);
+        try std.testing.expectEqual(-1, spawnvp(mode, @intFromPtr("no such program.exe"), 0));
+        try std.testing.expectEqual(2, msvcrt.getErrno()); // ENOENT
+    }
+    try std.testing.expectEqual(-1, spawnvp(5, @intFromPtr("no such program.exe"), 0));
+    try std.testing.expectEqual(22, msvcrt.getErrno()); // EINVAL
 }
 
 test "__wgetmainargs hands out UTF-16 behind 32-bit pointers" {
