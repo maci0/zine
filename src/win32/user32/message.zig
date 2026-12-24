@@ -132,7 +132,9 @@ fn peekMessage(lpMsg: *user32.MSG, filter: Filter, remove: bool) i32 {
     }
 
     // Multimedia timer callbacks fire directly from the timer thread
-    // (with FS base save/restore for TEB access), so no dispatch here.
+    // (with FS base save/restore for TEB access), so no dispatch here. Without
+    // threads they fire now.
+    if (comptime @import("builtin").os.tag == .wasi) @import("../../platform.zig").yield();
 
     // No messages — flush any pending screen updates
     renderer.flushScreenIfDirty();

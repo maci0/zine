@@ -275,6 +275,11 @@ pub fn pauseOrAdvance(ns: u64) void {
     if (!advanceVirtualClock(ns)) hostSleep(ns);
 }
 
+/// On WASI, which has no threads: waits for the time given and meanwhile runs the
+/// multimedia timers and the sound, whose callbacks a thread makes elsewhere. Null
+/// while there are none.
+pub var run_due: ?*const fn (u64) void = null;
+
 /// Suspends the calling thread for `ns`. Covers the full interval: zine
 /// installs its own signal handlers, so a guest Sleep() is routinely cut short
 /// by SIGSEGV/SIGALRM delivery and must resume from the unslept remainder
@@ -285,6 +290,7 @@ pub fn pauseOrAdvance(ns: u64) void {
 pub fn hostSleep(ns: u64) void {
     switch (comptime builtin.os.tag) {
         .wasi => {
+            if (run_due) |run| return run(ns);
             // The browser host cuts a sleep at one second, and either host can
             // return early.
             const deadline = hostMonoNanoTimestamp() + ns;

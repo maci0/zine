@@ -151,6 +151,8 @@ pub fn GetSystemTimeAdjustment(lpTimeAdjustment: usize, lpTimeIncrement: usize, 
 
 /// Implementation status: Partially implemented
 pub fn GetTickCount() callconv(w32cc.WINAPI) u32 {
+    // A guest without threads can wait for a sound with no other call.
+    if (comptime @import("builtin").os.tag == .wasi) platform.yield();
     // Guests compute elapsed durations from tick deltas; a wall-clock step
     // would make those negative or huge. Monotonic keeps deltas sane.
     // Saturate like GetTickCount64: masking a negative virtual-clock reading

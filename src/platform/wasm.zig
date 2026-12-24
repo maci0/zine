@@ -18,7 +18,8 @@ pub const StackBounds = struct {
 };
 
 pub fn yield() void {
-    // No-op on WASM
+    // There is no other thread, but a timer or a sound can be due.
+    if (runtime.run_due) |run| run(0);
 }
 
 pub const sleep = runtime.hostSleep;

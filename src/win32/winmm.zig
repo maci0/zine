@@ -1,7 +1,7 @@
 //! Windows Multimedia (WINMM.dll) implementation.
 const std = @import("std");
 const env = @import("../loader/env.zig");
-const com = @import("com.zig");
+const shared = @import("shared.zig");
 const trace = @import("../trace.zig");
 const renderer = @import("../gui/renderer.zig");
 const dsound_stubs = @import("dsound.zig");
@@ -16,35 +16,35 @@ const MCIERR_DEVICE_NOT_INSTALLED = 306;
 
 /// Functions of devices there are none of, with their argument count and result.
 const absent = .{
-    .{ "auxGetDevCapsA", "3", MMSYSERR_BADDEVICEID },
-    .{ "auxGetDevCapsW", "3", MMSYSERR_BADDEVICEID },
-    .{ "auxGetVolume", "2", MMSYSERR_BADDEVICEID },
-    .{ "auxSetVolume", "2", MMSYSERR_BADDEVICEID },
-    .{ "midiOutGetDevCapsW", "3", MMSYSERR_BADDEVICEID },
-    .{ "mixerGetDevCapsW", "3", MMSYSERR_BADDEVICEID },
-    .{ "mixerOpen", "5", MMSYSERR_BADDEVICEID },
-    .{ "waveInOpen", "6", MMSYSERR_BADDEVICEID },
-    .{ "mixerClose", "1", MMSYSERR_INVALHANDLE },
-    .{ "waveInAddBuffer", "3", MMSYSERR_INVALHANDLE },
-    .{ "waveInClose", "1", MMSYSERR_INVALHANDLE },
-    .{ "waveInPrepareHeader", "3", MMSYSERR_INVALHANDLE },
-    .{ "waveInReset", "1", MMSYSERR_INVALHANDLE },
-    .{ "waveInStart", "1", MMSYSERR_INVALHANDLE },
-    .{ "waveInUnprepareHeader", "3", MMSYSERR_INVALHANDLE },
-    .{ "joyGetDevCapsA", "3", MMSYSERR_NODRIVER },
-    .{ "mixerGetControlDetailsA", "3", MMSYSERR_NODRIVER },
-    .{ "mixerGetControlDetailsW", "3", MMSYSERR_NODRIVER },
-    .{ "mixerGetID", "3", MMSYSERR_NODRIVER },
-    .{ "mixerGetLineControlsA", "3", MMSYSERR_NODRIVER },
-    .{ "mixerGetLineControlsW", "3", MMSYSERR_NODRIVER },
-    .{ "mixerGetLineInfoA", "3", MMSYSERR_NODRIVER },
-    .{ "mixerGetLineInfoW", "3", MMSYSERR_NODRIVER },
-    .{ "mixerMessage", "4", MMSYSERR_NODRIVER },
-    .{ "mixerSetControlDetails", "3", MMSYSERR_NODRIVER },
-    .{ "waveInMessage", "4", MMSYSERR_NOTSUPPORTED },
-    .{ "waveOutMessage", "4", MMSYSERR_NOTSUPPORTED },
-    .{ "mciSendCommandA", "4", MCIERR_DEVICE_NOT_INSTALLED },
-    .{ "joyGetPosEx", "2", JOYERR_UNPLUGGED },
+    .{ "auxGetDevCapsA", 3, MMSYSERR_BADDEVICEID },
+    .{ "auxGetDevCapsW", 3, MMSYSERR_BADDEVICEID },
+    .{ "auxGetVolume", 2, MMSYSERR_BADDEVICEID },
+    .{ "auxSetVolume", 2, MMSYSERR_BADDEVICEID },
+    .{ "midiOutGetDevCapsW", 3, MMSYSERR_BADDEVICEID },
+    .{ "mixerGetDevCapsW", 3, MMSYSERR_BADDEVICEID },
+    .{ "mixerOpen", 5, MMSYSERR_BADDEVICEID },
+    .{ "waveInOpen", 6, MMSYSERR_BADDEVICEID },
+    .{ "mixerClose", 1, MMSYSERR_INVALHANDLE },
+    .{ "waveInAddBuffer", 3, MMSYSERR_INVALHANDLE },
+    .{ "waveInClose", 1, MMSYSERR_INVALHANDLE },
+    .{ "waveInPrepareHeader", 3, MMSYSERR_INVALHANDLE },
+    .{ "waveInReset", 1, MMSYSERR_INVALHANDLE },
+    .{ "waveInStart", 1, MMSYSERR_INVALHANDLE },
+    .{ "waveInUnprepareHeader", 3, MMSYSERR_INVALHANDLE },
+    .{ "joyGetDevCapsA", 3, MMSYSERR_NODRIVER },
+    .{ "mixerGetControlDetailsA", 3, MMSYSERR_NODRIVER },
+    .{ "mixerGetControlDetailsW", 3, MMSYSERR_NODRIVER },
+    .{ "mixerGetID", 3, MMSYSERR_NODRIVER },
+    .{ "mixerGetLineControlsA", 3, MMSYSERR_NODRIVER },
+    .{ "mixerGetLineControlsW", 3, MMSYSERR_NODRIVER },
+    .{ "mixerGetLineInfoA", 3, MMSYSERR_NODRIVER },
+    .{ "mixerGetLineInfoW", 3, MMSYSERR_NODRIVER },
+    .{ "mixerMessage", 4, MMSYSERR_NODRIVER },
+    .{ "mixerSetControlDetails", 3, MMSYSERR_NODRIVER },
+    .{ "waveInMessage", 4, MMSYSERR_NOTSUPPORTED },
+    .{ "waveOutMessage", 4, MMSYSERR_NOTSUPPORTED },
+    .{ "mciSendCommandA", 4, MCIERR_DEVICE_NOT_INSTALLED },
+    .{ "joyGetPosEx", 2, JOYERR_UNPLUGGED },
 };
 
 /// Registers WINMM.dll functions with the environment.
@@ -54,7 +54,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "timeGetTime", stubs.timeGetTime);
     try environment.addBuiltinExportComptime(m, "waveOutSetVolume", stubs.waveOutSetVolume);
     try environment.addBuiltinExportComptime(m, "waveOutGetVolume", stubs.waveOutGetVolume);
-    try environment.addBuiltinExportComptime(m, "PlaySoundA", stubs.stub_PlaySoundA);
+    try environment.addBuiltinExportComptime(m, "PlaySoundA", stubs.PlaySoundA);
     try environment.addBuiltinExportComptime(m, "timeGetDevCaps", stubs.stub_timeGetDevCaps);
     try environment.addBuiltinExportComptime(m, "timeBeginPeriod", stubs.stub_timeBeginPeriod);
     try environment.addBuiltinExportComptime(m, "timeEndPeriod", stubs.stub_timeEndPeriod);
@@ -62,7 +62,9 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "timeKillEvent", stubs.timeKillEvent);
 
     const kernel32 = @import("kernel32.zig");
-    try environment.addBuiltinExportComptime(m, "PlaySoundW", stubs.stub_PlaySoundA);
+    try environment.addBuiltinExportComptime(m, "PlaySoundW", stubs.PlaySoundW);
+    try environment.addBuiltinExportComptime(m, "sndPlaySoundA", stubs.sndPlaySoundA);
+    try environment.addBuiltinExportComptime(m, "sndPlaySoundW", stubs.sndPlaySoundW);
     try environment.addBuiltinExportComptime(m, "waveOutGetNumDevs", stubs.stub_waveOutGetNumDevs);
     try environment.addBuiltinExportComptime(m, "waveInGetNumDevs", kernel32.stub_args0);
     try environment.addBuiltinExportComptime(m, "mixerGetNumDevs", kernel32.stub_args0);
@@ -73,13 +75,17 @@ pub fn register(environment: *env.Environment) !void {
     // --- MSS32.DLL required WINMM imports ---
     // waveOut functions
     try environment.addBuiltinExportComptime(m, "waveOutOpen", stubs.waveOutOpen);
-    try environment.addBuiltinExportComptime(m, "waveOutClose", stubs.stub_waveOutClose_);
-    try environment.addBuiltinExportComptime(m, "waveOutReset", stubs.stub_waveOutReset);
+    try environment.addBuiltinExportComptime(m, "waveOutClose", stubs.waveOutClose);
+    try environment.addBuiltinExportComptime(m, "waveOutReset", stubs.waveOutReset);
+    try environment.addBuiltinExportComptime(m, "waveOutPause", stubs.waveOutPause);
+    try environment.addBuiltinExportComptime(m, "waveOutRestart", stubs.waveOutRestart);
+    try environment.addBuiltinExportComptime(m, "waveOutBreakLoop", stubs.waveOutBreakLoop);
+    try environment.addBuiltinExportComptime(m, "waveOutGetPosition", stubs.waveOutGetPosition);
     try environment.addBuiltinExportComptime(m, "waveOutWrite", stubs.waveOutWrite);
     try environment.addBuiltinExportComptime(m, "waveOutPrepareHeader", stubs.waveOutPrepareHeader);
-    try environment.addBuiltinExportComptime(m, "waveOutUnprepareHeader", stubs.stub_waveOutUnprepareHeader);
+    try environment.addBuiltinExportComptime(m, "waveOutUnprepareHeader", stubs.waveOutUnprepareHeader);
     try environment.addBuiltinExportComptime(m, "waveOutGetDevCapsA", stubs.waveOutGetDevCapsA);
-    try environment.addBuiltinExportComptime(m, "waveOutGetID", stubs.stub_waveOutGetID);
+    try environment.addBuiltinExportComptime(m, "waveOutGetID", stubs.waveOutGetID);
 
     // midiOut functions
     try environment.addBuiltinExportComptime(m, "midiOutOpen", stubs.midiOutOpen);
@@ -91,7 +97,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "midiOutUnprepareHeader", kernel32.stub_args3);
 
     // There is no mixer, auxiliary, recording, MCI or joystick device.
-    inline for (absent) |e| try environment.addBuiltinExportComptime(m, e[0], @field(com.Answering(e[2], "WINMM: " ++ e[0]), e[1]));
+    inline for (absent) |e| try environment.addBuiltinExportComptime(m, e[0], shared.answering(e[1], e[2], .{ .message = "WINMM: " ++ e[0] }));
 
     renderer.on_volume_change = &handleVolumeFromUI;
 }
@@ -143,7 +149,7 @@ test "functions of absent devices do not succeed" {
     try register(&environment);
     inline for (absent) |e| try testing.expect(e[2] != 0);
     // A guest polls the joystick until JOYERR_NOERROR, 0.
-    try testing.expectEqual(@as(usize, 167), com.Answering(JOYERR_UNPLUGGED, null).@"2"(0, 0));
+    try testing.expectEqual(@as(usize, 167), shared.answering(2, JOYERR_UNPLUGGED, .{ .message = "" })(0, 0));
 }
 
 test "volume: waveOut level rounds to nearest instead of truncating" {

@@ -543,7 +543,7 @@ zine/
 │   │   ├── van.min.js       # Vendored JS runtime, SHA-256 pinned in build.zig
 │   │   ├── van.LICENSE      # VanJS license, shipped alongside the vendored copy
 │   │   └── assets/          # SVGs used by the frontend
-│   ├── fuzz/                 # Fuzz harnesses for untrusted-input parsers (29 targets in src/fuzz_main.zig)
+│   ├── fuzz/                 # Fuzz harnesses for untrusted-input parsers (30 targets in src/fuzz_main.zig)
 │   │   ├── pe.zig, resource.zig, export.zig, imports.zig, menu.zig, dialog.zig, icon.zig, loadstring.zig, bat.zig, rc.zig, decode.zig, jit.zig, jit_compile.zig, pe_icon.zig, printf_fmt.zig, wide_printf.zig, path.zig, reloc.zig, web_ws.zig, text_conv.zig, codepage.zig, config_origin.zig, ini.zig, json_escape.zig, datetime.zig, demangle.zig, web_path.zig, ini_write.zig, registry_lookup.zig
 │   │   └── mutation.zig, replay.zig, seed.zig, pool.zig
 │   └── dll/                 # Standalone DLL build sources (zig build -Ddll=all)

@@ -2,12 +2,14 @@ const std = @import("std");
 const builtin = @import("builtin");
 const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
+const log = @import("../../log.zig");
 const renderer = @import("../../gui/renderer.zig");
 const dsound = @import("../dsound.zig");
 const platform = @import("../../platform.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const callGuest = @import("../com.zig").callGuest;
+const shared = @import("../shared.zig");
 
 /// waveOut volume: low word = left (0-0xFFFF), high word = right (0-0xFFFF).
 /// Owned here rather than in the winmm.zig registration barrel so the volume
@@ -66,12 +68,6 @@ pub fn waveOutGetVolume(_: u32, pdwVolume: usize) callconv(w32cc.WINAPI) u32 {
     return 0; // MMSYSERR_NOERROR
 }
 
-/// Implementation status: No-op fallback
-pub fn stub_PlaySoundA(_: usize, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("WINMM: PlaySoundA\n", .{});
-    return 1;
-}
-
 /// --- Timer functions for Europa 1400 ---
 /// Implementation status: Stub
 pub fn stub_timeGetDevCaps(ptc: usize, _: u32) callconv(w32cc.WINAPI) u32 {
@@ -108,6 +104,8 @@ pub const MmTimer = struct {
     action: enum { call, set, pulse } = .call,
     user_data: usize = 0,
     periodic: bool = false,
+    /// When it fires next, without a thread.
+    due_ns: i128 = 0,
     /// Bumped every time the slot is killed or reissued, and the futex word the
     /// timer thread waits on. A thread that outlives its timer compares this
     /// against the generation it was spawned with and exits, so the stale
@@ -182,23 +180,38 @@ fn fireTimer(timer: MmTimer) void {
     if (trace.enable_tracing) trace.print("WINMM: TimeProc returned (timer {d})\n", .{timer.id});
 }
 
-fn mmTimerThread(idx: usize, generation: u32) void {
-    const teb = @import("../teb.zig");
-    // The callback reads a TEB through FS. A killed timer's thread can still
-    // be inside one when its slot is reissued, so the thread owns it. Windows
-    // gives the thread of a stub DLL its own.
-    var teb_mem: ?[]align(4096) u8 = null;
-    const own_teb = comptime !platform.uses_guest_memory and builtin.target.os.tag != .windows;
-    if (own_teb and @import("../../teb_layout.zig").tebBaseAddr() != 0) {
-        if (teb.allocNativeTeb()) |mem| {
-            teb_mem = mem;
-            teb.startThread(mem, generation, @frameAddress()) catch return;
-        } else |err| return @import("../../log.zig").err("WINMM: no TEB for a timer thread: {t}", .{err});
+/// A host thread that calls the guest. A callback reads a TEB through FS, which
+/// the thread owns. Windows gives the thread of a stub DLL its own.
+pub const CallbackThread = struct {
+    teb_mem: ?[]align(4096) u8 = null,
+
+    /// Before each call. False when there is no memory for the TEB.
+    fn ready(self: *CallbackThread, id: u32) bool {
+        if (comptime platform.uses_guest_memory or builtin.target.os.tag == .windows) return true;
+        if (self.teb_mem != null or @import("../../teb_layout.zig").tebBaseAddr() == 0) return true;
+        const teb = @import("../teb.zig");
+        const mem = teb.allocNativeTeb() catch |err| {
+            log.err("WINMM: no TEB for a callback thread: {t}", .{err});
+            return false;
+        };
+        self.teb_mem = mem;
+        teb.startThread(mem, id, @frameAddress()) catch return false;
+        return true;
     }
-    defer if (teb_mem) |mem| {
+
+    pub fn end(self: *const CallbackThread) void {
+        const mem = self.teb_mem orelse return;
         platform.releaseFs();
         platform.munmap(mem);
-    };
+    }
+};
+
+fn mmTimerThread(idx: usize, generation: u32) void {
+    // A killed timer's thread can still be inside its callback when the slot is
+    // reissued, so it shares nothing with the next one.
+    var caller: CallbackThread = .{};
+    defer caller.end();
+    if (!caller.ready(generation)) return;
     while (liveTimer(idx, generation)) |armed| {
         waitPeriod(idx, generation, @as(u64, armed.delay_ms) * std.time.ns_per_ms);
         // Re-read after the wait: the timer may have been killed, or the slot
@@ -265,21 +278,66 @@ pub fn timeSetEvent(uDelay: u32, _: u32, fptc: usize, dwUser: usize, fuEvent: u3
         .user_data = dwUser,
         .periodic = (fuEvent & TIME_PERIODIC) != 0,
         .generation = generation,
+        .due_ns = runtime.monoNanoTimestamp() + @as(i128, @max(uDelay, 1)) * std.time.ns_per_ms,
         .thread = if (platform.is_native) null else {},
     };
 
-    // Spawn timer thread (only on native — WASM is single-threaded)
     if (comptime platform.is_native) {
         mm_timers[idx].thread = std.Thread.spawn(.{}, mmTimerThread, .{ idx, generation }) catch |err| {
-            @import("../../log.zig").err("WINMM: timeSetEvent: cannot spawn timer thread: {t}", .{err});
+            log.err("WINMM: timeSetEvent: cannot spawn timer thread: {t}", .{err});
             mm_timers[idx].active.store(false, .release);
             return 0;
         };
-    }
-    // On WASM there is no thread to spawn, so the timer never fires; the
-    // slot stays active until killed, matching timeKillEvent's scan.
+    } else armRunDue();
 
     return id;
+}
+
+// --- Without threads ---
+//
+// What a thread does elsewhere happens on wasm while the guest waits, pumps
+// messages or reads the time.
+
+var running_due = false;
+
+/// Has `runDue` called from now on.
+pub fn armRunDue() void {
+    // One that runs decides for itself when it is done.
+    if (!running_due) runtime.run_due = runDue;
+}
+
+/// Waits for `ns` and meanwhile calls the timers that expire and mixes the sound.
+/// A callback that waits in turn does not come back here.
+fn runDue(ns: u64) void {
+    const static = struct {
+        var samples: dsound.Output = undefined;
+    };
+    runtime.run_due = null;
+    running_due = true;
+    const deadline = runtime.hostMonoNanoTimestamp() + ns;
+    var caller: CallbackThread = .{};
+    const armed = while (true) {
+        for (&mm_timers) |*slot| {
+            const timer = slot.*;
+            const now = runtime.monoNanoTimestamp();
+            if (!timer.active.load(.monotonic) or now < timer.due_ns) continue;
+            const period = @as(i128, timer.delay_ms) * std.time.ns_per_ms;
+            // The callbacks it is late for are left out.
+            slot.due_ns += @divFloor(now - timer.due_ns, period) * period + period;
+            if (!timer.periodic) slot.active.store(false, .monotonic);
+            if (timer.callback != 0) fireTimer(timer);
+        }
+        if (dsound.mixing) _ = dsound.mix(&static.samples, &caller);
+        var wait: ?u64 = if (dsound.mixing) dsound.untilMix() else null;
+        for (&mm_timers) |*timer| {
+            if (timer.active.load(.monotonic)) wait = @min(wait orelse std.math.maxInt(u64), std.math.lossyCast(u64, timer.due_ns - runtime.monoNanoTimestamp()));
+        }
+        const left = deadline - runtime.hostMonoNanoTimestamp();
+        if (left <= 0) break wait != null;
+        runtime.hostSleep(@min(std.math.lossyCast(u64, left), wait orelse std.math.maxInt(u64)));
+    };
+    running_due = false;
+    if (armed) runtime.run_due = runDue;
 }
 
 /// Implementation status: Partially implemented
@@ -302,89 +360,364 @@ pub fn timeKillEvent(uTimerID: u32) callconv(w32cc.WINAPI) u32 {
     return 0; // TIMERR_NOERROR
 }
 
-/// --- waveOut stubs for MSS32.DLL ---
 /// Implementation status: No-op fallback
 pub fn stub_waveOutGetNumDevs() callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("WINMM: waveOutGetNumDevs -> 1\n", .{});
     return 1; // One audio device available
 }
 
-/// What waveOutWrite sends, from the last waveOutOpen. Guarded by
-/// `waveout_format_mutex`, as guest threads open and write concurrently.
-var waveout_format: dsound.OutputFormat = .{};
-var waveout_format_mutex: runtime.Mutex = .{};
+const MMSYSERR_NOERROR = 0;
+const MMSYSERR_BADDEVICEID = 2;
+const MMSYSERR_ALLOCATED = 4;
+const MMSYSERR_INVALHANDLE = 5;
+const MMSYSERR_NOMEM = 7;
+const MMSYSERR_INVALPARAM = 11;
+const WAVERR_BADFORMAT = 32;
+const WAVERR_STILLPLAYING = 33;
+const WAVERR_UNPREPARED = 34;
+
+/// A block of samples in guest memory. From waveOutWrite until WHDR_DONE it belongs
+/// to the device, which links its queue through `lpNext`.
+const WAVEHDR = extern struct {
+    lpData: u32 = 0,
+    dwBufferLength: u32 = 0,
+    dwBytesRecorded: u32 = 0,
+    dwUser: u32 = 0,
+    dwFlags: u32 = 0,
+    dwLoops: u32 = 0,
+    lpNext: u32 = 0,
+    reserved: u32 = 0,
+
+    const DONE = 1;
+    const PREPARED = 2;
+    const BEGINLOOP = 4;
+    const ENDLOOP = 8;
+    const INQUEUE = 0x10;
+
+    fn at(address: usize) *align(1) WAVEHDR {
+        return @ptrFromInt(trace.addr(address));
+    }
+};
+
+/// A waveOut device that is open. Guarded by `dsound.mutex`.
+const Wave = struct {
+    /// Null for a free slot. It plays one block at a time.
+    voice: ?*dsound.SoundBufferState = null,
+    callback: usize = 0,
+    instance: usize = 0,
+    notify_by: Callback = .none,
+    /// The queue: blocks that ended but still have to go back to the guest, then
+    /// from `keep()` on the ones to play. Guest addresses, 0 for none.
+    head: u32 = 0,
+    tail: u32 = 0,
+    current: u32 = 0,
+    /// First block of the loop that plays, and how often it is still to play.
+    loop: u32 = 0,
+    loops: u32 = 0,
+    paused: bool = false,
+    /// Bytes of the blocks before `current`.
+    played: u64 = 0,
+    /// Calls of the guest that have not returned, and the thread of the last one.
+    calls: u32 = 0,
+    caller: std.Thread.Id = 0,
+
+    const Callback = enum(u32) { none = 0, window = 1, thread = 2, function = 3, event = 5, _ };
+    const Message = enum(u32) { open = 0x3BB, close = 0x3BC, done = 0x3BD };
+
+    fn handle(self: *const Wave) u32 {
+        return first_handle + @as(u32, @intCast(self - &waves[0]));
+    }
+
+    /// First block that is not finished.
+    fn keep(self: *const Wave) u32 {
+        return if (self.loop != 0) self.loop else self.current;
+    }
+
+    /// Makes the first block from `block` on that has samples the one to play.
+    fn load(self: *Wave, block: u32) bool {
+        const voice = self.voice.?;
+        voice.play_cursor = 0;
+        voice.play_remainder = 0;
+        self.current = block;
+        while (self.current != 0) {
+            const header = WAVEHDR.at(self.current);
+            if (header.dwFlags & WAVEHDR.BEGINLOOP != 0 and self.loop != self.current) {
+                self.loop = self.current;
+                self.loops = header.dwLoops;
+            }
+            voice.size = header.dwBufferLength - header.dwBufferLength % voice.block_align;
+            if (voice.size != 0 and header.lpData != 0) {
+                voice.data = @ptrFromInt(trace.addr(header.lpData));
+                return true;
+            }
+            self.current = header.lpNext;
+        }
+        self.loop = 0;
+        return false;
+    }
+
+    fn start(self: *Wave, now: i128) void {
+        if (self.current != 0) dsound.startPlaying(self.voice.?, false, now);
+        dsound.startMixer(now, true);
+    }
+
+    /// Tells the guest, without a lock held.
+    fn notify(self: Wave, handle_: u32, message: Message, header: u32) void {
+        const user32 = @import("../user32/state.zig");
+        switch (self.notify_by) {
+            .window => user32.postMessageTo(self.callback, @backingInt(message), handle_, @intCast(header)),
+            .thread => user32.postMessageTo(0, @backingInt(message), handle_, @intCast(header)),
+            .function => _ = callGuest(self.callback, .{ handle_, @backingInt(message), self.instance, header, 0 }),
+            .event => _ = @import("../kernel32/sync.zig").SetEvent(self.callback),
+            .none, _ => {},
+        }
+    }
+};
+
+const first_handle = 0xBEEF0040;
+var waves: [8]Wave = @splat(.{});
+/// Signalled when a callback of a device returns.
+var call_returned: runtime.Condition = .{};
+
+/// The device of a handle, up to date with the clock. The caller unlocks
+/// `dsound.mutex`, unless this returns null.
+fn lockWave(handle: usize) ?*Wave {
+    dsound.mutex.lock();
+    if (handle >= first_handle and handle < first_handle + waves.len and waves[handle - first_handle].voice != null) {
+        _ = dsound.clock();
+        return &waves[handle - first_handle];
+    }
+    dsound.mutex.unlock();
+    return null;
+}
+
+/// The mixer calls this when a block has played.
+fn nextBlock(voice: *dsound.SoundBufferState) bool {
+    const wave = for (&waves) |*w| {
+        if (w.voice == voice) break w;
+    } else return false;
+    const header = WAVEHDR.at(wave.current);
+    wave.played += voice.size;
+    if (header.dwFlags & WAVEHDR.ENDLOOP != 0) {
+        if (wave.loop != 0 and wave.loops > 1) {
+            wave.loops -= 1;
+            return wave.load(wave.loop);
+        }
+        wave.loop = 0;
+    }
+    return wave.load(header.lpNext);
+}
+
+/// Whether `returnBlocks` has something to do. Caller holds `dsound.mutex`.
+pub fn hasEndedBlocks() bool {
+    for (&waves) |*wave| {
+        if (wave.voice != null and wave.head != wave.keep()) return true;
+    }
+    return false;
+}
+
+/// Gives the guest the blocks that ended, of one device or of all. A block is the
+/// device's until then, so that the guest cannot free it while it is linked.
+/// `caller` is null on a thread of the guest.
+pub fn returnBlocks(only: ?*Wave, caller: ?*CallbackThread) void {
+    for (&waves) |*wave| {
+        if (only != null and wave != only) continue;
+        while (true) {
+            dsound.mutex.lock();
+            if (wave.voice == null or wave.head == wave.keep()) break dsound.mutex.unlock();
+            const block = wave.head;
+            const header = WAVEHDR.at(block);
+            wave.head = header.lpNext;
+            if (wave.head == 0) wave.tail = 0;
+            header.lpNext = 0;
+            header.dwFlags = (header.dwFlags & ~@as(u32, WAVEHDR.INQUEUE)) | WAVEHDR.DONE;
+            wave.calls += 1;
+            wave.caller = runtime.currentThreadId();
+            const told = wave.*;
+            dsound.mutex.unlock();
+            if (told.notify_by != .function or caller == null or caller.?.ready(first_handle)) told.notify(wave.handle(), .done, block);
+            dsound.mutex.lock();
+            wave.calls -= 1;
+            dsound.mutex.unlock();
+            call_returned.broadcast();
+        }
+    }
+}
 
 /// MMRESULT waveOutOpen(LPHWAVEOUT phwo, UINT uDeviceID, LPCWAVEFORMATEX pwfx, DWORD_PTR dwCallback, DWORD_PTR dwInstance, DWORD fdwOpen)
-/// Implementation status: Partially implemented (no callback)
-pub fn waveOutOpen(phwo: usize, _: u32, pwfx: usize, _: usize, _: usize, fdwOpen: u32) callconv(w32cc.WINAPI) u32 {
+/// Implementation status: Fully implemented
+pub fn waveOutOpen(phwo: usize, device: u32, pwfx: usize, dwCallback: usize, dwInstance: usize, fdwOpen: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("WINMM: waveOutOpen\n", .{});
-    if (pwfx == 0) return 11; // MMSYSERR_INVALPARAM
-    // Without the cbSize that a PCMWAVEFORMAT lacks.
-    const format = @as([*]align(1) const u16, @ptrFromInt(trace.addr(pwfx)))[0..8];
-    const WAVE_FORMAT_PCM = 1;
-    const opened: dsound.OutputFormat = .{ .channels = format[1], .rate = @bitCast(format[2..4].*), .bits = format[7] };
-    // The formats waveOutGetDevCaps lists, at any rate.
-    if (format[0] != WAVE_FORMAT_PCM or opened.rate == 0 or (opened.channels != 1 and opened.channels != 2) or (opened.bits != 8 and opened.bits != 16))
-        return 32; // WAVERR_BADFORMAT
+    const WAVE_MAPPER = 0xFFFFFFFF;
     const WAVE_FORMAT_QUERY = 1;
-    if (fdwOpen & WAVE_FORMAT_QUERY != 0) return 0; // MMSYSERR_NOERROR
-    waveout_format_mutex.lock();
-    waveout_format = opened;
-    waveout_format_mutex.unlock();
-    // Write a fake handle to *phwo
-    if (phwo != 0) {
-        @as(*align(1) u32, @ptrFromInt(trace.addr(phwo))).* = 0xBEEF0040;
-    }
-    return 0; // MMSYSERR_NOERROR
+    if (device != 0 and device != WAVE_MAPPER) return MMSYSERR_BADDEVICEID;
+    const query = fdwOpen & WAVE_FORMAT_QUERY != 0;
+    if (pwfx == 0 or (phwo == 0 and !query)) return MMSYSERR_INVALPARAM;
+    var made: dsound.SoundBufferState = .{ .refs = 1, .next = nextBlock };
+    // The formats waveOutGetDevCaps lists, at any rate.
+    if (!dsound.parseWaveFormatInto(&made, trace.addr(pwfx)) or made.channels > 2 or made.bits_per_sample > 16) return WAVERR_BADFORMAT;
+    if (query) return MMSYSERR_NOERROR;
+    dsound.mutex.lock();
+    const wave = for (&waves) |*w| {
+        if (w.voice == null) break w;
+    } else {
+        dsound.mutex.unlock();
+        return MMSYSERR_ALLOCATED;
+    };
+    const voice = dsound.claimBufferLocked() orelse {
+        dsound.mutex.unlock();
+        return MMSYSERR_NOMEM;
+    };
+    voice.* = made;
+    wave.* = .{ .voice = voice, .callback = dwCallback, .instance = dwInstance, .notify_by = @fromBackingInt(fdwOpen >> 16 & 7), .calls = wave.calls, .caller = wave.caller };
+    const opened = wave.*;
+    dsound.mutex.unlock();
+    @as(*align(1) u32, @ptrFromInt(trace.addr(phwo))).* = wave.handle();
+    opened.notify(wave.handle(), .open, 0);
+    return MMSYSERR_NOERROR;
 }
 
-/// Implementation status: Stub
-pub fn stub_waveOutClose_(_: u32) callconv(w32cc.WINAPI) u32 {
+/// MMRESULT waveOutClose(HWAVEOUT hwo)
+/// Implementation status: Fully implemented
+pub fn waveOutClose(hwo: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("WINMM: waveOutClose\n", .{});
-    return 0; // MMSYSERR_NOERROR
+    const wave = lockWave(hwo) orelse return MMSYSERR_INVALHANDLE;
+    if (wave.keep() != 0) {
+        dsound.mutex.unlock();
+        return WAVERR_STILLPLAYING;
+    }
+    dsound.mutex.unlock();
+    returnBlocks(wave, null);
+    dsound.mutex.lock();
+    // The guest may free what the callback uses after this. A callback that closes
+    // its own device does not wait for itself.
+    while (wave.calls != 0 and wave.caller != runtime.currentThreadId()) call_returned.wait(&dsound.mutex, null);
+    const closed = wave.*;
+    if (closed.voice) |voice| voice.* = .{};
+    wave.voice = null;
+    dsound.mutex.unlock();
+    closed.notify(wave.handle(), .close, 0);
+    return MMSYSERR_NOERROR;
 }
 
-/// Implementation status: Stub
-pub fn stub_waveOutReset(_: u32) callconv(w32cc.WINAPI) u32 {
-    return 0;
+/// MMRESULT waveOutReset(HWAVEOUT hwo)
+/// Implementation status: Fully implemented
+pub fn waveOutReset(hwo: usize) callconv(w32cc.WINAPI) u32 {
+    if (trace.enable_tracing) trace.print("WINMM: waveOutReset\n", .{});
+    const wave = lockWave(hwo) orelse return MMSYSERR_INVALHANDLE;
+    wave.voice.?.playing = false;
+    wave.current = 0;
+    wave.loop = 0;
+    wave.paused = false;
+    wave.played = 0;
+    dsound.mutex.unlock();
+    returnBlocks(wave, null);
+    return MMSYSERR_NOERROR;
+}
+
+/// MMRESULT waveOutPause(HWAVEOUT hwo)
+/// Implementation status: Fully implemented
+pub fn waveOutPause(hwo: usize) callconv(w32cc.WINAPI) u32 {
+    const wave = lockWave(hwo) orelse return MMSYSERR_INVALHANDLE;
+    defer dsound.mutex.unlock();
+    wave.voice.?.playing = false;
+    wave.paused = true;
+    return MMSYSERR_NOERROR;
+}
+
+/// MMRESULT waveOutRestart(HWAVEOUT hwo)
+/// Implementation status: Fully implemented
+pub fn waveOutRestart(hwo: usize) callconv(w32cc.WINAPI) u32 {
+    const wave = lockWave(hwo) orelse return MMSYSERR_INVALHANDLE;
+    defer dsound.mutex.unlock();
+    if (wave.paused) wave.start(dsound.clock());
+    wave.paused = false;
+    return MMSYSERR_NOERROR;
+}
+
+/// MMRESULT waveOutBreakLoop(HWAVEOUT hwo)
+/// Implementation status: Fully implemented
+pub fn waveOutBreakLoop(hwo: usize) callconv(w32cc.WINAPI) u32 {
+    const wave = lockWave(hwo) orelse return MMSYSERR_INVALHANDLE;
+    defer dsound.mutex.unlock();
+    wave.loops = 1;
+    return MMSYSERR_NOERROR;
+}
+
+/// MMRESULT waveOutGetPosition(HWAVEOUT hwo, LPMMTIME pmmt, UINT cbmmt)
+/// Implementation status: Fully implemented (a format it has not becomes TIME_BYTES)
+pub fn waveOutGetPosition(hwo: usize, pmmt: usize, cbmmt: u32) callconv(w32cc.WINAPI) u32 {
+    const wave = lockWave(hwo) orelse return MMSYSERR_INVALHANDLE;
+    defer dsound.mutex.unlock();
+    if (pmmt == 0 or cbmmt < 8) return MMSYSERR_INVALPARAM;
+    const voice = wave.voice.?;
+    const frames = (wave.played + voice.play_cursor) / voice.block_align;
+    // wType, and the value in its unit.
+    const time: *align(1) [2]u32 = @ptrFromInt(trace.addr(pmmt));
+    const TIME_MS = 1;
+    const TIME_SAMPLES = 2;
+    const TIME_BYTES = 4;
+    if (time[0] != TIME_MS and time[0] != TIME_SAMPLES) time[0] = TIME_BYTES;
+    time[1] = @truncate(switch (time[0]) {
+        TIME_MS => frames * 1000 / voice.sample_rate,
+        TIME_SAMPLES => frames,
+        else => frames * voice.block_align,
+    });
+    return MMSYSERR_NOERROR;
 }
 
 /// MMRESULT waveOutWrite(HWAVEOUT hwo, LPWAVEHDR pwh, UINT cbwh)
-/// Implementation status: Partially implemented
-pub fn waveOutWrite(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u32 {
-    if (pwh != 0) {
-        // WAVEHDR: lpData +0, dwBufferLength +4, dwFlags +16.
-        const lp_data = @as(*align(1) u32, @ptrFromInt(trace.addr(pwh))).*;
-        const buf_len = @as(*align(1) u32, @ptrFromInt(trace.addr(pwh + 4))).*;
-        waveout_format_mutex.lock();
-        const format = waveout_format;
-        waveout_format_mutex.unlock();
-        if (lp_data != 0) dsound.pushSamples(format, @as([*]const u8, @ptrFromInt(trace.addr(lp_data)))[0..buf_len]);
-        // Mark the buffer as done immediately (set WHDR_DONE flag = 0x1)
-        const flags_ptr = @as(*align(1) u32, @ptrFromInt(trace.addr(pwh + 16))); // dwFlags offset in WAVEHDR
-        flags_ptr.* |= 0x1; // WHDR_DONE
-    }
-    return 0;
+/// Implementation status: Fully implemented
+pub fn waveOutWrite(hwo: usize, pwh: usize, cbwh: u32) callconv(w32cc.WINAPI) u32 {
+    const wave = lockWave(hwo) orelse return MMSYSERR_INVALHANDLE;
+    defer dsound.mutex.unlock();
+    if (pwh == 0 or cbwh < @sizeOf(WAVEHDR)) return MMSYSERR_INVALPARAM;
+    const header = WAVEHDR.at(pwh);
+    if (header.dwFlags & WAVEHDR.PREPARED == 0) return WAVERR_UNPREPARED;
+    if (header.dwFlags & WAVEHDR.INQUEUE != 0) return WAVERR_STILLPLAYING;
+    header.dwFlags = (header.dwFlags & ~@as(u32, WAVEHDR.DONE)) | WAVEHDR.INQUEUE;
+    header.lpNext = 0;
+    const block: u32 = @intCast(pwh);
+    if (wave.tail != 0) WAVEHDR.at(wave.tail).lpNext = block else wave.head = block;
+    wave.tail = block;
+    if (wave.current != 0) return MMSYSERR_NOERROR;
+    _ = wave.load(block);
+    // The mixer also gives back a block without samples.
+    if (!wave.paused or wave.current == 0) wave.start(dsound.clock());
+    return MMSYSERR_NOERROR;
 }
 
 /// MMRESULT waveOutPrepareHeader(HWAVEOUT hwo, LPWAVEHDR pwh, UINT cbwh)
-/// Implementation status: Partially implemented
-pub fn waveOutPrepareHeader(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u32 {
-    // Set WHDR_PREPARED flag
-    if (pwh != 0) {
-        const flags_ptr = @as(*align(1) u32, @ptrFromInt(trace.addr(pwh + 16)));
-        flags_ptr.* |= 0x2; // WHDR_PREPARED
-    }
-    return 0;
+/// Implementation status: Fully implemented
+pub fn waveOutPrepareHeader(hwo: usize, pwh: usize, cbwh: u32) callconv(w32cc.WINAPI) u32 {
+    return prepareHeader(hwo, pwh, cbwh, true);
 }
 
-/// Implementation status: Stub
-pub fn stub_waveOutUnprepareHeader(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u32 {
-    if (pwh != 0) {
-        const flags_ptr = @as(*align(1) u32, @ptrFromInt(trace.addr(pwh + 16)));
-        flags_ptr.* &= ~@as(u32, 0x2); // Clear WHDR_PREPARED
-    }
-    return 0;
+/// Implementation status: Fully implemented
+pub fn waveOutUnprepareHeader(hwo: usize, pwh: usize, cbwh: u32) callconv(w32cc.WINAPI) u32 {
+    return prepareHeader(hwo, pwh, cbwh, false);
+}
+
+fn prepareHeader(hwo: usize, pwh: usize, cbwh: u32, prepared: bool) u32 {
+    // A guest without another wait can loop on WAVERR_STILLPLAYING.
+    platform.yield();
+    _ = lockWave(hwo) orelse return MMSYSERR_INVALHANDLE;
+    defer dsound.mutex.unlock();
+    if (pwh == 0 or cbwh < @sizeOf(WAVEHDR)) return MMSYSERR_INVALPARAM;
+    const header = WAVEHDR.at(pwh);
+    if (header.dwFlags & WAVEHDR.INQUEUE != 0) return WAVERR_STILLPLAYING;
+    if (prepared) header.dwFlags |= WAVEHDR.PREPARED else header.dwFlags &= ~@as(u32, WAVEHDR.PREPARED);
+    return MMSYSERR_NOERROR;
+}
+
+/// MMRESULT waveOutGetID(HWAVEOUT hwo, LPUINT puDeviceID)
+/// Implementation status: Fully implemented
+pub fn waveOutGetID(hwo: usize, puDeviceID: usize) callconv(w32cc.WINAPI) u32 {
+    _ = lockWave(hwo) orelse return MMSYSERR_INVALHANDLE;
+    defer dsound.mutex.unlock();
+    if (puDeviceID == 0) return MMSYSERR_INVALPARAM;
+    @as(*align(1) u32, @ptrFromInt(trace.addr(puDeviceID))).* = 0;
+    return MMSYSERR_NOERROR;
 }
 
 /// MMRESULT waveOutGetDevCaps(UINT uDeviceID, LPWAVEOUTCAPS pwoc, UINT cbwoc), with
@@ -419,12 +752,162 @@ pub fn waveOutGetDevCapsW(_: u32, pwoc: usize, cbwoc: u32) callconv(w32cc.WINAPI
     return waveOutCaps(u16, pwoc, cbwoc);
 }
 
-/// Implementation status: Stub
-pub fn stub_waveOutGetID(_: u32, puDeviceID: usize) callconv(w32cc.WINAPI) u32 {
-    if (puDeviceID != 0) {
-        @as(*align(1) u32, @ptrFromInt(trace.addr(puDeviceID))).* = 0; // Device ID 0
+// --- PlaySound ---
+
+/// The one sound of PlaySound, or the last one. Guarded by `dsound.mutex`.
+var sound: ?*dsound.SoundBufferState = null;
+/// Moves when another sound replaces it.
+var sound_changed: runtime.Condition = .{};
+
+/// The parts of a WAV file. The bytes come from a file or the guest.
+pub const WaveFile = struct {
+    /// At least the 16 bytes of a PCMWAVEFORMAT.
+    format: []const u8,
+    samples: []const u8,
+
+    /// Null without a format before the samples. A file that was cut off has the
+    /// samples that are there.
+    pub fn parse(bytes: []const u8) ?WaveFile {
+        if (bytes.len < 12 or !std.mem.eql(u8, bytes[0..4], "RIFF") or !std.mem.eql(u8, bytes[8..12], "WAVE")) return null;
+        var format: ?[]const u8 = null;
+        var rest = bytes[12..];
+        while (rest.len >= 8) {
+            const size = std.mem.readInt(u32, rest[4..8], .little);
+            const chunk = rest[8..][0..@min(size, rest.len - 8)];
+            if (std.mem.eql(u8, rest[0..4], "data")) return .{ .format = format orelse return null, .samples = chunk };
+            if (std.mem.eql(u8, rest[0..4], "fmt ") and chunk.len >= 16) format = chunk;
+            // Chunks are padded to 2 bytes.
+            rest = rest[8..][@min(@as(u64, size) + size % 2, rest.len - 8)..];
+        }
+        return null;
     }
-    return 0;
+};
+
+/// Implementation status: Partially implemented (no system sounds, only PCM)
+pub fn PlaySoundA(pszSound: usize, hmod: usize, fdwSound: u32) callconv(w32cc.WINAPI) i32 {
+    return playSound(u8, pszSound, hmod, fdwSound);
+}
+
+/// Implementation status: Partially implemented (no system sounds, only PCM)
+pub fn PlaySoundW(pszSound: usize, hmod: usize, fdwSound: u32) callconv(w32cc.WINAPI) i32 {
+    return playSound(u16, pszSound, hmod, fdwSound);
+}
+
+/// PlaySound without its resources and aliases.
+/// Implementation status: Partially implemented (no system sounds, only PCM)
+pub fn sndPlaySoundA(pszSound: usize, fuSound: u32) callconv(w32cc.WINAPI) i32 {
+    return playSound(u8, pszSound, 0, fuSound & 0xFFFF);
+}
+
+/// Implementation status: Partially implemented (no system sounds, only PCM)
+pub fn sndPlaySoundW(pszSound: usize, fuSound: u32) callconv(w32cc.WINAPI) i32 {
+    return playSound(u16, pszSound, 0, fuSound & 0xFFFF);
+}
+
+const SND_ASYNC = 1;
+const SND_MEMORY = 4;
+const SND_LOOP = 8;
+const SND_NOSTOP = 0x10;
+const SND_PURGE = 0x40;
+const SND_ALIAS = 0x10000;
+/// Without the bit of SND_MEMORY that the SDK's constant has too.
+const SND_RESOURCE = 0x40000;
+
+/// TRUE for a sound that plays, or played, and for one that was to stop. There are
+/// no system sounds, so none stands in for a sound that is not found.
+fn playSound(comptime Char: type, name: usize, module: usize, flags: u32) i32 {
+    if (trace.enable_tracing) trace.print("WINMM: PlaySound" ++ (if (Char == u8) "A" else "W") ++ "(0x{x}, flags=0x{x})\n", .{ name, flags });
+    if (flags & SND_NOSTOP != 0) {
+        dsound.mutex.lock();
+        defer dsound.mutex.unlock();
+        _ = dsound.clock();
+        if (sound) |playing| if (playing.playing) return 0;
+    }
+    if (name == 0 or flags & SND_PURGE != 0) {
+        _ = replaceSound(null, false);
+        return 1;
+    }
+    const made = loadSound(Char, name, module, flags) orelse {
+        _ = replaceSound(null, false);
+        return 0;
+    };
+    const async = flags & SND_ASYNC != 0;
+    const serial = replaceSound(made, async and flags & SND_LOOP != 0) orelse return 0;
+    if (!async) while (sound_changed.current() == serial) {
+        dsound.mutex.lock();
+        const now = dsound.clock();
+        const left = if (sound) |playing| if (playing.playing) playing.end() - now else 0 else 0;
+        dsound.mutex.unlock();
+        if (left <= 0) break;
+        // The clock can count whole frames, so it gets there up to a frame late.
+        const wait: u64 = @intCast(left + std.time.ns_per_ms);
+        _ = sound_changed.idle(serial, wait, wait);
+    };
+    return 1;
+}
+
+/// Ends the sound that plays and starts `new`. Returns the new value of
+/// `sound_changed`, or null when there is no buffer for the sound.
+fn replaceSound(new: ?dsound.SoundBufferState, looping: bool) ?u32 {
+    dsound.mutex.lock();
+    const now = dsound.clock();
+    const old = if (sound) |playing| playing.* else null;
+    if (sound) |playing| playing.* = .{};
+    sound = if (new != null) dsound.claimBufferLocked() else null;
+    if (sound) |playing| {
+        playing.* = new.?;
+        dsound.startMixer(now, false);
+        dsound.startPlaying(playing, looping, dsound.clock());
+    }
+    const failed = new != null and sound == null;
+    sound_changed.broadcast();
+    const serial = sound_changed.current();
+    dsound.mutex.unlock();
+    // Outside the lock, as the allocator may contend.
+    if (old) |ended| shared.raw_free(ended.data);
+    if (failed) shared.raw_free(new.?.data);
+    return if (failed) null else serial;
+}
+
+/// A buffer with a copy of the samples, so that the guest can free its own.
+fn loadSound(comptime Char: type, name: usize, module: usize, flags: u32) ?dsound.SoundBufferState {
+    var file: ?[]u8 = null;
+    defer if (file) |bytes| shared.raw_free(bytes.ptr);
+    const bytes: []const u8 = if (flags & SND_RESOURCE != 0) blk: {
+        const state = @import("../kernel32/state.zig");
+        const owner = state.moduleForInstance(if (module == 0) state.main_module_handle else module) orelse return null;
+        break :blk owner.getResourceByKeys(.{ .name = "WAVE" }, @import("../kernel32/resource.zig").resourceKey(Char, name)) orelse return null;
+    } else if (flags & SND_MEMORY != 0) blk: {
+        const image: [*]const u8 = @ptrFromInt(trace.addr(name));
+        if (!std.mem.eql(u8, image[0..4], "RIFF")) return null;
+        break :blk image[0..@as(usize, std.mem.readInt(u32, image[4..8], .little)) +| 8];
+    } else if (flags & SND_ALIAS != 0) return null else blk: {
+        file = readFile(Char, name);
+        break :blk file orelse return null;
+    };
+    const wave = WaveFile.parse(bytes) orelse return null;
+    var made: dsound.SoundBufferState = .{ .refs = 1 };
+    if (!dsound.parseWaveFormatInto(&made, @intFromPtr(wave.format.ptr))) return null;
+    made.size = std.math.lossyCast(u32, wave.samples.len - wave.samples.len % made.block_align);
+    if (made.size == 0) return null;
+    made.data = @ptrCast(shared.raw_alloc(made.size) orelse return null);
+    @memcpy(made.data, wave.samples[0..made.size]);
+    return made;
+}
+
+/// A file of the guest in memory for `shared.raw_free`.
+fn readFile(comptime Char: type, name: usize) ?[]u8 {
+    const file = @import("../kernel32/file.zig");
+    const create = if (Char == u8) file.CreateFileA else file.CreateFileW;
+    const handle = create(name, 0x80000000, 1, 0, w32.OPEN_EXISTING, 0, 0); // GENERIC_READ, FILE_SHARE_READ
+    if (@as(u32, @truncate(handle)) == 0xFFFFFFFF) return null;
+    defer _ = file.CloseHandle(handle);
+    const size = file.GetFileSize(handle, 0);
+    if (size == 0xFFFFFFFF) return null;
+    const bytes: [*]u8 = @ptrCast(shared.raw_alloc(size) orelse return null);
+    var read: u32 = 0;
+    _ = file.ReadFile(handle, bytes, size, &read, 0);
+    return bytes[0..read];
 }
 
 /// MMRESULT midiOutOpen(LPHMIDIOUT phmo, UINT uDeviceID, DWORD_PTR dwCallback, DWORD_PTR dwInstance, DWORD fdwOpen)
@@ -576,9 +1059,6 @@ test "waveOutSetVolume averages channels without an f32 half-LSB loss" {
 }
 
 test "waveOutOpen takes the PCM formats, and a query opens nothing" {
-    const saved = waveout_format;
-    defer waveout_format = saved;
-    waveout_format = .{};
     var handle: u32 = 0;
     const cases = [_]struct { u32, u32, u16, u16, u32, u16 }{
         // result, flags, tag, channels, rate, bits
@@ -592,12 +1072,194 @@ test "waveOutOpen takes the PCM formats, and a query opens nothing" {
         const want, const flags, const tag, const channels, const rate, const bits = case;
         const format: w32.WAVEFORMATEX = .{ .wFormatTag = tag, .nChannels = channels, .nSamplesPerSec = rate, .wBitsPerSample = bits };
         try std.testing.expectEqual(@as(u32, 0), handle);
-        try std.testing.expectEqual(dsound.OutputFormat{}, waveout_format);
         try std.testing.expectEqual(want, waveOutOpen(@intFromPtr(&handle), 0, @intFromPtr(&format), 0, 0, flags));
     }
-    try std.testing.expectEqual(dsound.OutputFormat{ .rate = 11025, .channels = 2, .bits = 8 }, waveout_format);
     try std.testing.expect(handle != 0);
-    try std.testing.expectEqual(@as(u32, 11), waveOutOpen(@intFromPtr(&handle), 0, 0, 0, 0, 0));
+    const voice = waves[handle - first_handle].voice.?;
+    try std.testing.expectEqual([3]u32{ 11025, 2, 8 }, .{ voice.sample_rate, voice.channels, voice.bits_per_sample });
+    try std.testing.expectEqual(MMSYSERR_INVALPARAM, waveOutOpen(@intFromPtr(&handle), 0, 0, 0, 0, 0));
+    try std.testing.expectEqual(0, waveOutClose(handle));
+    try std.testing.expectEqual(MMSYSERR_INVALHANDLE, waveOutClose(handle));
+    // Every device, and then none.
+    const format: w32.WAVEFORMATEX = .{ .wFormatTag = 1, .nChannels = 1, .nSamplesPerSec = 8000, .wBitsPerSample = 8 };
+    for (0..waves.len) |_| try std.testing.expectEqual(0, waveOutOpen(@intFromPtr(&handle), 0xFFFFFFFF, @intFromPtr(&format), 0, 0, 0));
+    try std.testing.expectEqual(MMSYSERR_ALLOCATED, waveOutOpen(@intFromPtr(&handle), 0, @intFromPtr(&format), 0, 0, 0));
+    for (first_handle..first_handle + waves.len) |open| try std.testing.expectEqual(0, waveOutClose(open));
+}
+
+/// A waveOut device of 8000 bytes per second, and blocks in guest memory.
+const TestWave = struct {
+    handle: u32,
+    guest: *Guest,
+
+    const Guest = extern struct { headers: [3]WAVEHDR, samples: [800]u8 };
+
+    fn init(callback: usize, flags: u32) !TestWave {
+        const guest: *Guest = @ptrCast(@alignCast(shared.raw_alloc(@sizeOf(Guest)) orelse return error.OutOfMemory));
+        guest.* = .{ .headers = @splat(.{}), .samples = @splat(128) };
+        var wave: TestWave = .{ .handle = 0, .guest = guest };
+        const format: w32.WAVEFORMATEX = .{ .wFormatTag = 1, .nChannels = 1, .nSamplesPerSec = 8000, .wBitsPerSample = 8 };
+        try std.testing.expectEqual(0, waveOutOpen(@intFromPtr(&wave.handle), 0, @intFromPtr(&format), callback, 0, flags));
+        for (0..3) |i| {
+            guest.headers[i].lpData = @intCast(@intFromPtr(&guest.samples));
+            guest.headers[i].dwBufferLength = 400;
+            try std.testing.expectEqual(0, waveOutPrepareHeader(wave.handle, wave.header(i), 32));
+        }
+        return wave;
+    }
+
+    fn header(self: *const TestWave, i: usize) usize {
+        return @intFromPtr(&self.guest.headers[i]);
+    }
+
+    fn write(self: *const TestWave, i: usize) u32 {
+        return waveOutWrite(self.handle, self.header(i), 32);
+    }
+
+    fn done(self: *const TestWave, i: usize) bool {
+        return @atomicLoad(u32, &self.guest.headers[i].dwFlags, .acquire) & (WAVEHDR.DONE | WAVEHDR.INQUEUE) == WAVEHDR.DONE;
+    }
+
+    /// Position in samples.
+    fn position(self: *const TestWave) !u32 {
+        var time: [3]u32 = .{ 2, 0, 0 };
+        try std.testing.expectEqual(0, waveOutGetPosition(self.handle, @intFromPtr(&time), 12));
+        return time[1];
+    }
+
+    fn deinit(self: *const TestWave) void {
+        _ = waveOutReset(self.handle);
+        _ = waveOutClose(self.handle);
+        shared.raw_free(self.guest);
+    }
+};
+
+test "a block of waveOut goes back when it has played, and the guest is told" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const sync = @import("../kernel32/sync.zig");
+    const event = sync.CreateEventA(0, 0, 0, 0);
+    defer _ = @import("../kernel32/file.zig").CloseHandle(event);
+    const wave: TestWave = try .init(event, 0x50000);
+    defer wave.deinit();
+    try std.testing.expectEqual(0, sync.WaitForSingleObject(event, 0)); // WOM_OPEN
+    const start = runtime.hostMonoNanoTimestamp();
+    try std.testing.expectEqual(0, wave.write(0));
+    try std.testing.expectEqual(0, wave.write(1));
+    try std.testing.expect(!wave.done(0));
+    try std.testing.expectEqual(WAVERR_STILLPLAYING, wave.write(1));
+    try std.testing.expectEqual(WAVERR_STILLPLAYING, waveOutUnprepareHeader(wave.handle, wave.header(1), 32));
+    try std.testing.expectEqual(WAVERR_STILLPLAYING, waveOutClose(wave.handle));
+    // Each lasts 50 ms.
+    try std.testing.expectEqual(0, sync.WaitForSingleObject(event, 5000));
+    try std.testing.expect(wave.done(0));
+    try std.testing.expect(runtime.hostMonoNanoTimestamp() - start >= 50 * std.time.ns_per_ms);
+    while (!wave.done(1)) try std.testing.expectEqual(0, sync.WaitForSingleObject(event, 5000));
+    try std.testing.expect(runtime.hostMonoNanoTimestamp() - start >= 100 * std.time.ns_per_ms);
+    try std.testing.expectEqual(800, try wave.position());
+    try std.testing.expectEqual(0, waveOutUnprepareHeader(wave.handle, wave.header(1), 32));
+    try std.testing.expectEqual(WAVERR_UNPREPARED, wave.write(1));
+}
+
+test "waveOut posts to a window or a thread, and Reset gives every block back" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const user32 = @import("../user32/state.zig");
+    for ([_]u32{ 0x10000, 0x20000 }) |flags| {
+        const first = user32.pending_messages_head;
+        const wave: TestWave = try .init(0x4321, flags);
+        // Paused, so that none of them plays.
+        _ = waveOutPause(wave.handle);
+        for (0..3) |i| try std.testing.expectEqual(0, wave.write(i));
+        try std.testing.expectEqual(0, waveOutReset(wave.handle));
+        for (0..3) |i| try std.testing.expect(wave.done(i));
+        const headers = [5]usize{ 0, wave.header(0), wave.header(1), wave.header(2), 0 };
+        wave.deinit();
+        for ([5]u32{ 0x3BB, 0x3BD, 0x3BD, 0x3BD, 0x3BC }, headers, 0..) |message, header, i| {
+            const got = user32.pending_messages[(first + i) % user32.pending_messages.len];
+            try std.testing.expectEqual(.{ message, wave.handle, header }, .{ got.message, got.wParam, @as(usize, @intCast(got.lParam)) });
+            try std.testing.expectEqual(if (flags == 0x10000) 0x4321 else 0, got.hwnd);
+        }
+        user32.pending_messages_head = first;
+    }
+}
+
+test "a loop of waveOut plays its blocks as often as asked" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    var clock: runtime.VirtualClock = .{ .now_ns = std.time.ns_per_s, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
+    // On this clock only the test moves the time: the mixer is as if its thread ran.
+    dsound.mixing = true;
+    defer dsound.mixing = false;
+    const wave: TestWave = try .init(0, 0);
+    defer wave.deinit();
+    // Twice blocks 0 and 1, then block 2.
+    wave.guest.headers[0].dwFlags |= WAVEHDR.BEGINLOOP;
+    wave.guest.headers[0].dwLoops = 2;
+    wave.guest.headers[1].dwFlags |= WAVEHDR.ENDLOOP;
+    _ = try wave.position();
+    for (0..3) |i| try std.testing.expectEqual(0, wave.write(i));
+    const device = &waves[wave.handle - first_handle];
+    // Block and position at 25 ms in each of the five blocks.
+    for ([5]usize{ 0, 1, 0, 1, 2 }, 0..) |block, i| {
+        _ = runtime.advanceVirtualClock(25 * std.time.ns_per_ms);
+        try std.testing.expectApproxEqAbs(@as(f32, @floatFromInt(200 + 400 * i)), @as(f32, @floatFromInt(try wave.position())), 1);
+        try std.testing.expectEqual(wave.header(block), device.current);
+        // The blocks of the loop go back when it is over.
+        try std.testing.expectEqual(i == 4, hasEndedBlocks());
+        _ = runtime.advanceVirtualClock(25 * std.time.ns_per_ms + std.time.ns_per_us);
+    }
+    try std.testing.expectApproxEqAbs(@as(f32, 2000), @as(f32, @floatFromInt(try wave.position())), 1);
+    returnBlocks(null, null);
+    for (0..3) |i| try std.testing.expect(wave.done(i));
+    // While it is paused the time stands still.
+    try std.testing.expectEqual(0, wave.write(2));
+    try std.testing.expectEqual(0, waveOutPause(wave.handle));
+    const paused = try wave.position();
+    _ = runtime.advanceVirtualClock(std.time.ns_per_s);
+    try std.testing.expectEqual(paused, try wave.position());
+    try std.testing.expectEqual(0, waveOutRestart(wave.handle));
+    _ = runtime.advanceVirtualClock(std.time.ns_per_s);
+    try std.testing.expectEqual(2400, try wave.position());
+}
+
+/// A WAV file of 50 ms with a chunk of odd size before the samples.
+const test_wav = "RIFF" ++ .{ 0xBE, 1, 0, 0 } ++ "WAVE" ++
+    "fmt " ++ .{ 16, 0, 0, 0 } ++ .{ 1, 0, 1, 0, 0x40, 0x1F, 0, 0, 0x40, 0x1F, 0, 0, 1, 0, 8, 0 } ++
+    "LIST" ++ .{ 1, 0, 0, 0, 'x', 0 } ++ "data" ++ .{ 0x90, 1, 0, 0 } ++ @as([400]u8, @splat(200));
+
+test "PlaySound plays a WAV image to its end, or in the background" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const image: [*]u8 = @ptrCast(shared.raw_alloc(test_wav.len) orelse return error.OutOfMemory);
+    defer shared.raw_free(image);
+    @memcpy(image, test_wav);
+    const wav = @intFromPtr(image);
+    const start = runtime.hostMonoNanoTimestamp();
+    try std.testing.expectEqual(1, PlaySoundA(wav, 0, SND_MEMORY));
+    try std.testing.expect(runtime.hostMonoNanoTimestamp() - start >= 50 * std.time.ns_per_ms);
+    // The next one may start now, and only the one after that finds one that plays.
+    try std.testing.expectEqual(1, sndPlaySoundW(wav, SND_MEMORY | SND_ASYNC | SND_LOOP | SND_NOSTOP));
+    try std.testing.expect(sound.?.looping);
+    try std.testing.expectEqual(0, sndPlaySoundA(wav, SND_MEMORY | SND_ASYNC | SND_NOSTOP));
+    try std.testing.expect(sound.?.looping);
+    try std.testing.expectEqual(1, PlaySoundW(0, 0, 0));
+    try std.testing.expectEqual(null, sound);
+    // There is none of these.
+    try std.testing.expectEqual(0, PlaySoundA(@intFromPtr("no such.wav"), 0, SND_ASYNC));
+    try std.testing.expectEqual(0, PlaySoundA(@intFromPtr("SystemExit"), 0, SND_ALIAS | SND_ASYNC));
+    try std.testing.expectEqual(0, PlaySoundA(1, 0, SND_RESOURCE | SND_MEMORY));
+    image[8] = 'X';
+    try std.testing.expectEqual(0, PlaySoundA(wav, 0, SND_MEMORY));
+}
+
+test "a WAV file is read up to its samples, however it is cut off" {
+    const wave = WaveFile.parse(test_wav).?;
+    try std.testing.expectEqual(16, wave.format.len);
+    try std.testing.expectEqual(400, wave.samples.len);
+    const start = test_wav.len - 400;
+    for (0..test_wav.len) |len| {
+        const cut = WaveFile.parse(test_wav[0..len]);
+        try std.testing.expectEqual(if (len < start) null else len - start, if (cut) |c| c.samples.len else null);
+    }
 }
 
 test "waveOutGetDevCaps fills the structure of either width" {

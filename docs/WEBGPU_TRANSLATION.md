@@ -329,7 +329,7 @@ DirectDraw's native pixel format is BGRA (32bpp) or BGR (24bpp), and the most
 common WebGPU canvas format is `bgra8unorm`. This means:
 
 - **32bpp DirectDraw surfaces can be uploaded with zero pixel conversion**
-- The current per-pixel BGR→RGB loop in `display_surface.pushFrame()` is eliminated
+- No per-pixel conversion is left in the present path
 - `device.queue.writeTexture()` handles the DMA efficiently
 
 ### Zig-Side Changes (stub integration)

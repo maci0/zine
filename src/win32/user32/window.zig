@@ -608,16 +608,8 @@ pub fn CreateWindowExW(
 }
 
 fn fillFramebufWhite() void {
-    const fb = renderer.global_framebuf;
-    const total_pixels = renderer.frameWidth() * renderer.frameHeight();
-    // One memset over the visible bytes: every channel of a white pixel is
-    // 0xFF, so the per-pixel loop (four strided stores per pixel, up to
-    // 1M pixels) collapses to a single fill the compiler turns into wide
-    // stores. Same bytes: the old loop wrote exactly the first
-    // min(total_pixels*4, fb.len) bytes (it stopped when i*4+3 reached
-    // fb.len, and fb.len is a multiple of 4).
-    const nbytes = @min(@as(u64, total_pixels) * 4, @as(u64, fb.len));
-    if (nbytes > 0) @memset(fb[0..@intCast(nbytes)], 0xFF);
+    const screen = @import("../gdi32/surface.zig").screenSurface();
+    screen.fillRect(0, 0, @intCast(screen.w), @intCast(screen.h), 0xFFFFFF);
     // Ensure WM_ERASEBKGND fires on next BeginPaint to fill with correct color
     user32.setBgNeedsErase(true);
 }
@@ -2278,4 +2270,23 @@ test "WM_SETTEXT and WM_GETTEXT share the SetWindowText stores" {
     // A guest WndProc that forwards the message gets the same answers.
     try testing.expectEqual(@as(isize, 1), DefWindowProcW(0, 0x000C, 0, @bitCast(@intFromPtr(L("Other title")))));
     try testing.expectEqual(@as(isize, 11), stub_DefWindowProcA(0, 0x000E, 0, 0));
+}
+
+test "a new window whitens an 8bpp primary, not the framebuffer behind it" {
+    const surface = @import("../gdi32/surface.zig");
+    const Screen = struct {
+        var indices: [8]u8 = undefined;
+        // White is the color of index 3.
+        const palette = [_]u32{ 0, 0xFF0000, 0x00FF00, 0xFFFFFF } ++ @as([252]u32, @splat(0));
+
+        fn get() ?surface.Surface {
+            return .{ .buf = &indices, .w = 4, .h = 2, .format = .index8, .palette = &palette, .is_screen = true };
+        }
+    };
+    Screen.indices = @splat(1);
+    const saved = surface.indexed_screen;
+    defer surface.indexed_screen = saved;
+    surface.indexed_screen = Screen.get;
+    fillFramebufWhite();
+    try std.testing.expectEqual(@as([8]u8, @splat(3)), Screen.indices);
 }
