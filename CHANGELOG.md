@@ -16,6 +16,8 @@ compatibility promise, so breaking changes take the next minor version.
 
 ### Unreleased
 
+### 0.18.0 (2026-12-24)
+
 #### Breaking changes
 
 - `ExitThread` ends the calling thread, the main thread too: the process then
