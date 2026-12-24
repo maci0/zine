@@ -2,7 +2,7 @@
 
 `foldKeyUtf8` lowercases ASCII directly and retains Unicode normalization and CP1252 handling for other input. The regression test checks all 128 ASCII values against the Unicode iterator and tests truncation. A generated PE loaded its DLL through a differently cased PATH directory.
 
-The comparison uses the original baseline `049c046`, the accepted duplicate-scan change `3dbc4a2`, and the ASCII folding candidate. All are static safe-mode x86 builds with Zig 0.17.1 on the same Ryzen 9 9950X and Linux 7.3.10 host as the [previous cycle](loader-startup.md). Hyperfine 2.0.0 ran each build through warm filesystem caches with the host PATH.
+The comparison uses the original baseline `7f86d95`, the accepted duplicate-scan change `c849d29`, and the ASCII folding candidate. All are static safe-mode x86 builds with Zig 0.17.1 on the same Ryzen 9 9950X and Linux 7.3.10 host as the [previous cycle](loader-startup.md). Hyperfine 2.0.0 ran each build through warm filesystem caches with the host PATH.
 
 | Workload | Runs per build | Original median | Accepted median | ASCII median | Reduction from accepted | Elapsed SD accepted → ASCII |
 |---|---:|---:|---:|---:|---:|---:|

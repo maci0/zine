@@ -1,6 +1,6 @@
 {
-  "label": "baseline-e991b42",
-  "git_rev": "e991b42c491d834b8912587fb60edf868dfc0c3b",
+  "label": "baseline-3ef8a24",
+  "git_rev": "3ef8a2490259d1d123a5856fe0cc9b039b3c564f",
   "optimize": "ReleaseSafe",
   "timestamp_utc": "2026-12-22T09:57:39Z",
   "benchmarks": {

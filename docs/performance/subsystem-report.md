@@ -1,6 +1,6 @@
 # Subsystem pass: CPU, idle power proxies and code size
 
-**Baseline:** `56050e1` (0.17.1 plus the measuring scripts). **Result:** `845cd8b`.
+**Baseline:** `c04d5cf` (0.17.1 plus the measuring scripts). **Result:** `affabd6`.
 **Host:** 4-core x86_64 Linux VM, no RAPL and no hardware counters. CPU time and
 voluntary context switches stand in for energy; no power was measured.
 **Data:** [subsystems/](subsystems/).

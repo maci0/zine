@@ -2128,7 +2128,7 @@ test "static asset responses carry an etag and 304 on a matching If-None-Match" 
 /// theme had no room for, and again for the print dialog's numeric-field
 /// validation (it now explains a non-number instead of clamping to page 1),
 /// and again for the dialog HTML-sink closure and add_control dedupe
-/// (28052a8, d704568), which left app.js 12 bytes over its limit,
+/// (7a4d54b, cddc23e), which left app.js 12 bytes over its limit,
 /// and for frame-coalesced drag/resize writes in the script.
 /// Then again for one shared disconnected-input notice on the canvas
 /// handlers, which used to drop clicks and keys without a word.
@@ -2164,7 +2164,7 @@ test "static asset responses carry an etag and 304 on a matching If-None-Match" 
 /// out of the interactive total.
 const budget_document: usize = 3 * 1024;
 const budget_stylesheet: usize = 7 * 1024;
-/// Remeasured for the keyboard nested-menu pass (74e29f2): app.js gzip
+/// Remeasured for the keyboard nested-menu pass (2c2e184): app.js gzip
 /// is 20534 bytes against the old 20 KiB ceiling.
 /// Raised 20 -> 21 KiB for the controls-build queue and the tray-volume
 /// strip work; app.js measures 20684 bytes gzip after those land, inside

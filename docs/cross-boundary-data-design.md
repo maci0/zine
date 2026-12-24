@@ -497,7 +497,7 @@ Current thunk behavior in [`src/loader/env.zig`](../src/loader/env.zig):
 The original proposal temporarily enabled both thunk translation and stub-side
 `trace.addr()`. The non-variadic handler deliberately leaves integers untranslated
 because overlapping guest and host address ranges would cause double translation
-(see commit `11b4da3` and the handler's integer branch). This is not a prerequisite
+(see commit `5a56cc9` and the handler's integer branch). This is not a prerequisite
 for migrating individual signatures. The separate variadic behavior above remains
 an exception to the target design.
 

@@ -11,7 +11,7 @@
   <rect x="0" y="0" width="1240" height="780" fill="#ffffff"/>
 
   <text x="32" y="38" font-size="22" font-weight="700">End-to-End Workload Gains &amp; Binary Size Reduction</text>
-  <text x="32" y="60" font-size="13" class="muted">Baseline (e991b42) vs Optimized (c5442f1) on Apple M4 Pro (Darwin 27.3.0 arm64).</text>
+  <text x="32" y="60" font-size="13" class="muted">Baseline (3ef8a24) vs Optimized (c80b7af) on Apple M4 Pro (Darwin 27.3.0 arm64).</text>
   <rect x="32" y="84" width="580" height="380" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
   <text x="48" y="110" font-size="14.5" font-weight="700">A. Speedup Factor (higher is better)</text>
   <rect x="372" y="98" width="12" height="10" fill="#0ea5e9"/>

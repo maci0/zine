@@ -1,6 +1,6 @@
 {
   "label": "optimized",
-  "git_rev": "c5442f1abc735d834838d8733e0e6a0079da91e6",
+  "git_rev": "c80b7afbc569d1a911f9ab1314f02fd70ee0fdfb",
   "optimize": "ReleaseSafe",
   "timestamp_utc": "2026-12-22T13:15:25Z",
   "benchmarks": {

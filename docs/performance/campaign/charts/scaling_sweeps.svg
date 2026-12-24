@@ -11,7 +11,7 @@
   <rect x="0" y="0" width="1402" height="1549" fill="#ffffff"/>
 
   <text x="32" y="36" font-size="22" font-weight="700">Zine 1 to 100B Scaling Sweeps (ReleaseSafe)</text>
-  <text x="32" y="58" font-size="13" class="muted">Baseline (e991b42) vs Optimized (c5442f1) across 13 core subsystems. Solid line + filled circle = Measured (M); dashed line + hollow diamond = Projected (P); shaded region = N/A.</text>
+  <text x="32" y="58" font-size="13" class="muted">Baseline (3ef8a24) vs Optimized (c80b7af) across 13 core subsystems. Solid line + filled circle = Measured (M); dashed line + hollow diamond = Projected (P); shaded region = N/A.</text>
   <line x1="32" y1="76" x2="56" y2="76" stroke="#dc2626" stroke-width="2.5"/>
   <circle cx="44" cy="76" r="3.5" fill="#dc2626"/>
   <text x="62" y="80" font-size="12" class="muted">Baseline (M)</text>

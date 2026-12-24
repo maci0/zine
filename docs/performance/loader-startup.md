@@ -2,7 +2,7 @@
 
 The Linux loader rescans only when case-insensitive parent lookup returns a differently spelled directory. Startup tracing of a synthetic PE importing only `ExitProcess` recorded 308 → 218 `getdents64` calls.
 
-Baseline commit `049c04634c9300d185ad1c7bc61ffb8d86f4aeee`. The candidate changes the fallback in `src/loader/registry.zig`. Both measurements use static x86 Linux builds in safe mode with Zig 0.17.1 on a Ryzen 9 9950X, Linux 7.3.10-1-cachyos. Hyperfine 2.0.0 ran the native guests in separate processes with warm filesystem caches under the host PATH. Timings include process startup. The MSVC workload used the local VC98 compiler and compiled `int f(int a){ return a*3; }` with `/nologo /c /O2`. The benchmark compared the generated `.text` sections byte for byte.
+Baseline commit `7f86d956aac1b6452f8d5ab8f6c8b7b300b11012`. The candidate changes the fallback in `src/loader/registry.zig`. Both measurements use static x86 Linux builds in safe mode with Zig 0.17.1 on a Ryzen 9 9950X, Linux 7.3.10-1-cachyos. Hyperfine 2.0.0 ran the native guests in separate processes with warm filesystem caches under the host PATH. Timings include process startup. The MSVC workload used the local VC98 compiler and compiled `int f(int a){ return a*3; }` with `/nologo /c /O2`. The benchmark compared the generated `.text` sections byte for byte.
 
 | Workload | Runs per build | Baseline median | Candidate median | Change | Elapsed SD before → after |
 |---|---:|---:|---:|---:|---:|

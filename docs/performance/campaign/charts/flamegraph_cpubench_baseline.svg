@@ -11,7 +11,7 @@
   <rect x="0" y="0" width="1200" height="341" fill="#ffffff"/>
 
   <text x="20" y="30" font-size="18" font-weight="700">CPU Flamegraph (Baseline): CPU Fixed (x86 ALU + Sieve + REP)</text>
-  <text x="20" y="50" font-size="12" class="muted">macOS /usr/bin/sample (1 ms) on baseline e991b42 (1,688 samples)</text>
+  <text x="20" y="50" font-size="12" class="muted">macOS /usr/bin/sample (1 ms) on baseline 3ef8a24 (1,688 samples)</text>
   <g class="frame">
     <title>all (1688 samples, 100.00%)</title>
     <rect x="20.00" y="296" width="1159.40" height="17.5" rx="2" fill="#e2e8f0" stroke="#ffffff" stroke-width="0.5"/>

@@ -1,7 +1,7 @@
 # Zine Performance Optimization Campaign Report
 
-**Baseline commit:** `e991b42c491d834b8912587fb60edf868dfc0c3b` (`e991b42`)
-**Final optimization commit:** `c5442f1abc735d834838d8733e0e6a0079da91e6` (`c5442f1`; Waves 1-4 in `352bf8f`, `c69b021`, `ae42bf8`, `7a146af`, `b2e1481`, plus `c5442f1` JIT-host fix)
+**Baseline commit:** `3ef8a2490259d1d123a5856fe0cc9b039b3c564f` (`3ef8a24`)
+**Final optimization commit:** `c80b7afbc569d1a911f9ab1314f02fd70ee0fdfb` (`c80b7af`; Waves 1-4 in `4c3dd29`, `6475cb1`, `551b955`, `d945821`, `f3a8e1d`, plus `c80b7af` JIT-host fix)
 **Interactive dashboard:** [charts/index.html](campaign/charts/index.html)
 
 ## Executive summary
@@ -44,7 +44,7 @@ bun tests/performance/generate_charts.ts
 
 ## End-to-end results
 
-### Standalone suite (baseline `e991b42` vs optimized `c5442f1`)
+### Standalone suite (baseline `3ef8a24` vs optimized `c80b7af`)
 
 ![E2E speedup, retired instructions, and binary sizes](campaign/charts/e2e_summary.svg)
 
@@ -105,11 +105,11 @@ Symbolicated macOS `/usr/bin/sample` profiles (1 ms interval) before and after o
 
 | Stage | Commit | `startup` Insns | `startup` RSS | `cpubench_fixed` Insns | `gdi_bench` Insns | Highlights |
 |---|---|---:|---:|---:|---:|---|
-| Baseline | `e991b42` | 126.8M | 163.8 MiB | 1,073.9M | 1,055.1M | Starting point |
-| Wave 1A | `352bf8f` | 135.5M | 163.6 MiB | 737.9M | 1,039.7M | DecodeCache fast 16B word-validated `lookupInsn`/`storeInsn`, bulk `REP MOVS`/`STOS`/`SCAS`/`CMPS`, lazy flags fast paths, hot interpreter loop |
-| Wave 1B + 2 | `c69b021`, `ae42bf8` | 44.1M | 3.7 MiB | 650.4M | 951.4M | Lazy 128 MiB profiler table + on-demand guest memory & static BSS cuts (-97.7% native RSS, -80.5% wasm32 RSS), `O(1)` thunk table dispatch eliminating `findImport` |
-| Wave 3 | `7a146af` | 43.7M | 3.7 MiB | 650.1M | 466.4M | Comptime-specialized GDI `blitDIBScaled`/`BitBlt`/`PatBlt`, D3D7 early-Z + edge stepping + exact `/255` alpha blend, `display_surface` word loops, `json_escape` span copies, web UI reusable arena + build-time SHA-256 digests, browser `Atomics.notify` |
-| Wave 4 + fix | `b2e1481`, `c5442f1` | 43.6M | 3.5 MiB | 650.1M | 466.5M | `unicase` 256B LUTs, `nfd` ASCII fast paths, `text_utils` UTF-16 ASCII fast compare, `bat.zig` `EnvMap` hash table (`O(N^2)->O(N)`), streaming `dialog_parser`/`menu_parser` & single-alloc `icon_parser`, reusable JIT buffers + Knuth hash, `posix_fs` lazy lowering, `path_utils` cached CWD/preopens, lazy `registry_config` TOML parse, `resource.zig` 64-entry size cache |
+| Baseline | `3ef8a24` | 126.8M | 163.8 MiB | 1,073.9M | 1,055.1M | Starting point |
+| Wave 1A | `4c3dd29` | 135.5M | 163.6 MiB | 737.9M | 1,039.7M | DecodeCache fast 16B word-validated `lookupInsn`/`storeInsn`, bulk `REP MOVS`/`STOS`/`SCAS`/`CMPS`, lazy flags fast paths, hot interpreter loop |
+| Wave 1B + 2 | `6475cb1`, `551b955` | 44.1M | 3.7 MiB | 650.4M | 951.4M | Lazy 128 MiB profiler table + on-demand guest memory & static BSS cuts (-97.7% native RSS, -80.5% wasm32 RSS), `O(1)` thunk table dispatch eliminating `findImport` |
+| Wave 3 | `d945821` | 43.7M | 3.7 MiB | 650.1M | 466.4M | Comptime-specialized GDI `blitDIBScaled`/`BitBlt`/`PatBlt`, D3D7 early-Z + edge stepping + exact `/255` alpha blend, `display_surface` word loops, `json_escape` span copies, web UI reusable arena + build-time SHA-256 digests, browser `Atomics.notify` |
+| Wave 4 + fix | `f3a8e1d`, `c80b7af` | 43.6M | 3.5 MiB | 650.1M | 466.5M | `unicase` 256B LUTs, `nfd` ASCII fast paths, `text_utils` UTF-16 ASCII fast compare, `bat.zig` `EnvMap` hash table (`O(N^2)->O(N)`), streaming `dialog_parser`/`menu_parser` & single-alloc `icon_parser`, reusable JIT buffers + Knuth hash, `posix_fs` lazy lowering, `path_utils` cached CWD/preopens, lazy `registry_config` TOML parse, `resource.zig` 64-entry size cache |
 
 ## 1 to 100B subsystem scaling study
 
@@ -400,4 +400,4 @@ Every power of ten from `10^0` to `10^11` is labeled:
   - `Bun.Transpiler` syntax checks on all 3 TypeScript harnesses (`tests/performance/{bench_e2e,bench_scaling,generate_charts}.ts`) and the inline `<script>` inside `docs/performance/campaign/charts/index.html`
   - `xmllint --noout` strict XML validation on all 10 generated SVGs under `docs/performance/campaign/charts/`
 - **Linux CI verification (GitHub Actions `ci` + `Docs Pages`):**
-  - Linux-only gates (`hardening` via `readelf`, x86/x86_64 `test-cli`, Linux FLTK `check_cxx`, `reproducible`, `check_sbom`, 60 s `fuzz`) run on GitHub Actions Linux runners for each pushed commit (`9460fe2` and the final campaign commit).
+  - Linux-only gates (`hardening` via `readelf`, x86/x86_64 `test-cli`, Linux FLTK `check_cxx`, `reproducible`, `check_sbom`, 60 s `fuzz`) run on GitHub Actions Linux runners for each pushed commit (`358dea9` and the final campaign commit).
