@@ -1,0 +1,14 @@
+<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges">
+  <title>Tiny C Compiler</title>
+  <path d="M5 2h18v28h-18z" fill="#FFFFFF"/>
+  <path d="M5 2h18v1h-18z" fill="#404040"/>
+  <path d="M5 29h22v1h-22z" fill="#404040"/>
+  <path d="M5 2h1v28h-1z" fill="#404040"/>
+  <path d="M26 7h1v23h-1z" fill="#404040"/>
+  <path d="M23 3h4v27h-4z" fill="#FFFFFF"/>
+  <path d="M22 2h1v5h-1z" fill="#404040"/>
+  <path d="M22 7h5v1h-5z" fill="#404040"/>
+  <path d="M11 11h10v3h-10z" fill="#0A246A"/>
+  <path d="M9 13h3v10h-3z" fill="#0A246A"/>
+  <path d="M11 22h10v3h-10z" fill="#0A246A"/>
+</svg>

@@ -1,0 +1,15 @@
+<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges">
+  <title>Plasma</title>
+  <path d="M2 5h28v20h-28z" fill="#404040"/>
+  <path d="M4 7h4v16h-4z" fill="#FF3030"/>
+  <path d="M8 7h4v16h-4z" fill="#FF9020"/>
+  <path d="M12 7h4v16h-4z" fill="#F0F030"/>
+  <path d="M16 7h4v16h-4z" fill="#30D040"/>
+  <path d="M20 7h4v16h-4z" fill="#30B0F0"/>
+  <path d="M24 7h4v16h-4z" fill="#7040F0"/>
+  <path d="M4 13h8v4h-8z" fill="#7040F0"/>
+  <path d="M12 11h8v4h-8z" fill="#30B0F0"/>
+  <path d="M20 15h8v4h-8z" fill="#FF3030"/>
+  <path d="M12 25h8v2h-8z" fill="#808080"/>
+  <path d="M8 27h16v2h-16z" fill="#D4D0C8"/>
+</svg>

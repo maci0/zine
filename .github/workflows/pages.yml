@@ -38,7 +38,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ steps.zig-version.outputs.version }}
-      - name: Build zine.wasm32.wasm, Win32 demos, and pinned open-source GB ROMs
+      - name: Build zine.wasm32.wasm, Win32 demos, and pinned third-party programs
         run: |
           set -euo pipefail
           zig build -Darch=wasm32 -Dbrowser_ui=true -Doptimize=safe
@@ -64,9 +64,22 @@ jobs:
             -Wl,--subsystem,windows -Wl,--entry,WinMainCRTStartup \
             -o _site/site/gbemu.exe
 
+          # Minesweeper and Plasma (MIT, in-repo)
+          zig cc -target x86-windows-gnu -Os -fno-builtin -c docs/site/mines.c -o _gb_build/mines.obj
+          zig cc -target x86-windows-gnu -nostdlib _gb_build/mines.obj \
+            -lgdi32 -luser32 -lkernel32 \
+            -Wl,--subsystem,windows -Wl,--entry,WinMainCRTStartup \
+            -o _site/site/mines.exe
+          zig cc -target x86-windows-gnu -O2 -fno-builtin -c docs/site/plasma.c -o _gb_build/plasma.obj
+          zig cc -target x86-windows-gnu -nostdlib _gb_build/plasma.obj \
+            -lwinmm -lgdi32 -luser32 -lkernel32 \
+            -Wl,--subsystem,windows -Wl,--entry,WinMainCRTStartup \
+            -o _site/site/plasma.exe
+
           # Open-source Game Boy ROMs (pinned commit + SHA-256):
           # - 2048.gb (Zlib License, Sanqui/2048-gb)
           # - tobu.gb (MIT License, Tangram Games / SimonLarsen/tobutobugirl)
+          # - libbet.gb (Zlib License, pinobatch/libbet)
           curl -fsSL \
             "https://raw.githubusercontent.com/gbdev/database/d345ef2a03a97ede6977c7130e7055e065afa87d/entries/2048gb/2048.gb" \
             -o _site/site/2048.gb
@@ -76,6 +89,28 @@ jobs:
             "https://raw.githubusercontent.com/gbdev/database/d345ef2a03a97ede6977c7130e7055e065afa87d/entries/tobutobugirl/tobu.gb" \
             -o _site/site/tobu.gb
           echo "5d3871cae77db2287807e8914fd21f76203e73aa3fec20955489d45cb4571d8f  _site/site/tobu.gb" | sha256sum -c -
+
+          curl -fsSL \
+            "https://raw.githubusercontent.com/gbdev/database/d345ef2a03a97ede6977c7130e7055e065afa87d/entries/libbet/libbet.gb" \
+            -o _site/site/libbet.gb
+          echo "079d161bf2bff4f3baec01339b4f6f02ff6f966c69456885a165b97aac11fa12  _site/site/libbet.gb" | sha256sum -c -
+
+          # Unmodified upstream Windows binaries, unpacked by the page itself:
+          # - SQLite 3.7.17 shell (public domain)
+          # - Tiny C Compiler 0.9.27 (LGPL 2.1), served with its source archive
+          fetch() {
+            curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 "$2" -o "_site/site/$1"
+            echo "$3  _site/site/$1" | sha256sum -c -
+          }
+          fetch sqlite-shell-win32-x86-3071700.zip \
+            "https://www.sqlite.org/2013/sqlite-shell-win32-x86-3071700.zip" \
+            8f9e74cb2dc5a853e409c2b2d277e82acc60b3f99da4575250a0f3bf2093cfb6
+          fetch tcc-0.9.27-win32-bin.zip \
+            "https://download-mirror.savannah.gnu.org/releases/tinycc/tcc-0.9.27-win32-bin.zip" \
+            02e2bfe8c272a549b15e4bfa4507bd7e05304692af1761db6c1e8e88af675651
+          fetch tcc-0.9.27.tar.bz2 \
+            "https://download-mirror.savannah.gnu.org/releases/tinycc/tcc-0.9.27.tar.bz2" \
+            de23af78fca90ce32dff2dd45b3432b2334740bb9bb7b05bf60fdbfc396ceb9c
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:

@@ -14,7 +14,7 @@
     <header class="win2k-titlebar">
       <div class="titlebar-left">
         <span class="titlebar-icon" aria-hidden="true"></span>
-        <span class="titlebar-text">Zine — Win32 API Coverage &amp; Architecture Explorer (<span id="version-badge">v0.16.0</span>)</span>
+        <span class="titlebar-text">Zine: Win32 API Coverage &amp; Architecture Explorer (<span id="version-badge">v0.19.0</span>)</span>
       </div>
       <div class="titlebar-buttons">
         <a class="win2k-cap-btn" href="https://github.com/maci0/zine/releases" target="_blank" rel="noopener noreferrer" title="GitHub Releases" aria-label="GitHub Releases">?</a>
@@ -35,7 +35,7 @@
     <div class="win2k-toolbar" role="search">
       <label class="toolbar-label" for="global-search">Address / Search:</label>
       <div class="search-wrap">
-        <input id="global-search" class="win2k-input" type="search" placeholder="Search 2,082 Win32 APIs or 37 DLLs (press / to focus)..." autocomplete="off" spellcheck="false">
+        <input id="global-search" class="win2k-input" type="search" placeholder="Search 2,084 Win32 APIs or 37 DLLs (press / to focus)..." autocomplete="off" spellcheck="false">
       </div>
       <button id="clear-search" class="win2k-btn" type="button">Clear</button>
     </div>
@@ -65,12 +65,12 @@
             </div>
             <div class="kpi-card">
               <span class="kpi-label">Exported Symbols</span>
-              <strong class="kpi-value" id="kpi-exports">2,082</strong>
+              <strong class="kpi-value" id="kpi-exports">2,084</strong>
               <span class="kpi-sub">Across all modules</span>
             </div>
             <div class="kpi-card">
               <span class="kpi-label">Implemented (Full + Partial)</span>
-              <strong class="kpi-value kpi-good" id="kpi-impl">1,243</strong>
+              <strong class="kpi-value kpi-good" id="kpi-impl">1,245</strong>
               <span class="kpi-sub" id="kpi-impl-pct">59.7% of exports</span>
             </div>
             <div class="kpi-card">
@@ -231,49 +231,64 @@
       <section id="view-demo" class="view hidden" aria-label="Live Browser WASM Sandbox">
         <div class="section-intro">
           <h1>Live Browser WASM Sandbox</h1>
-          <p class="subtitle">Run real 32-bit x86 Windows PE GUI and console executables inside <code>zine.wasm32.wasm</code> (<code>-Dbrowser_ui=true</code>) in a client-side Web Worker.</p>
+          <p class="subtitle">32-bit x86 Windows programs, interpreted by <code>zine.wasm32.wasm</code> in a Web Worker. No server, no Windows, no Wine.</p>
         </div>
 
-        <div class="win2k-callout">
-          <strong>Interactive Win32 GUI in WebAssembly:</strong> The Game Boy presets run a real 25 KB 32-bit Windows PE binary (<code>gbemu.exe</code>, built from MIT-licensed <a href="https://github.com/deltabeard/Peanut-GB" target="_blank" rel="noopener noreferrer">Peanut-GB</a> + Win32 GDI) executing open-source DMG ROMs (<a href="https://github.com/Sanqui/2048-gb" target="_blank" rel="noopener noreferrer">2048</a> / Zlib and <a href="https://github.com/SimonLarsen/tobutobugirl" target="_blank" rel="noopener noreferrer">Tobu Tobu Girl</a> / MIT) through Zine&apos;s x86 interpreter and Win32 stubs. You can also drop your own local <code>.exe</code>, <code>.dll</code>, or <code>.gb</code> files into the virtual <code>C:\</code> below (nothing is uploaded).
-        </div>
+        <div id="desk" class="desk">
+          <div id="desk-area" class="desk-area">
+            <nav id="desk-icons" class="desk-icons" aria-label="Programs"></nav>
 
-        <fieldset class="win2k-groupbox">
-          <legend>Launch Presets</legend>
-          <div class="demo-actions">
-            <button id="demo-run-2048" class="win2k-btn" type="button">Play 2048 (Game Boy / Zlib)</button>
-            <button id="demo-run-tobu" class="win2k-btn" type="button">Play Tobu Tobu Girl (Game Boy / MIT)</button>
-            <button id="demo-run-pe" class="win2k-btn" type="button">Run Console PE (demo.exe)</button>
-            <button id="demo-run-version" class="win2k-btn" type="button">zine --version</button>
-            <button id="demo-stop" class="win2k-btn" type="button" disabled>Stop</button>
-            <label class="demo-check">
-              <input id="demo-trace" type="checkbox">
-              <span><code>ZINE_TRACE=1</code></span>
-            </label>
-          </div>
-        </fieldset>
-
-        <div class="demo-split">
-          <fieldset class="win2k-groupbox demo-display-box">
-            <legend>Win32 Guest Display</legend>
-            <div class="guest-win2k-frame">
-              <div class="guest-titlebar">
-                <span id="demo-win-title" class="guest-title-text">No Win32 window active</span>
-                <span id="demo-win-stats" class="guest-stats">160x144</span>
+            <section id="win-source" class="desk-window" data-window="source" aria-label="Source" hidden>
+              <div class="desk-titlebar">
+                <span id="source-title" class="guest-title-text">Source</span>
+                <span class="desk-caps">
+                  <button type="button" class="win2k-cap-btn" data-act="min" aria-label="Minimize">_</button>
+                  <button type="button" class="win2k-cap-btn" data-act="close" aria-label="Close">&times;</button>
+                </span>
               </div>
               <div class="guest-canvas-toolbar">
-                <div class="guest-scale-group" role="group" aria-label="Display scale">
-                  <button type="button" class="win2k-btn demo-scale-btn" data-scale="2">2x</button>
-                  <button type="button" class="win2k-btn demo-scale-btn" data-scale="3" aria-pressed="true">3x</button>
-                  <button type="button" class="win2k-btn demo-scale-btn" data-scale="4">4x</button>
+                <label for="source-pick">File:</label>
+                <select id="source-pick" class="win2k-select"></select>
+                <button id="source-run" class="win2k-btn" type="button">Run</button>
+                <button id="source-reset" class="win2k-btn" type="button">Reset</button>
+              </div>
+              <textarea id="source-text" class="win2k-input source-text" aria-label="Source text" spellcheck="false" autocomplete="off" wrap="off"></textarea>
+            </section>
+
+            <section id="win-console" class="desk-window" data-window="console" aria-label="Command Prompt" hidden>
+              <div class="desk-titlebar">
+                <span class="guest-title-text">Command Prompt</span>
+                <span class="desk-caps">
+                  <button type="button" class="win2k-cap-btn" data-act="min" aria-label="Minimize">_</button>
+                  <button type="button" class="win2k-cap-btn" data-act="close" aria-label="Close">&times;</button>
+                </span>
+              </div>
+              <pre id="demo-console" class="win2k-console" aria-live="polite"></pre>
+            </section>
+
+            <section id="win-guest" class="desk-window" data-window="guest" aria-label="Program" hidden>
+              <div class="desk-titlebar">
+                <span id="demo-win-title" class="guest-title-text">Program</span>
+                <span class="desk-caps">
+                  <button type="button" class="win2k-cap-btn" data-act="min" aria-label="Minimize">_</button>
+                  <button type="button" class="win2k-cap-btn" data-act="close" aria-label="Close">&times;</button>
+                </span>
+              </div>
+              <div class="guest-canvas-toolbar">
+                <div class="guest-scale-group">
+                  <button type="button" class="win2k-btn demo-scale-btn" data-scale="1" aria-label="Display scale 1x">1x</button>
+                  <button type="button" class="win2k-btn demo-scale-btn" data-scale="2" aria-label="Display scale 2x">2x</button>
+                  <button type="button" class="win2k-btn demo-scale-btn" data-scale="3" aria-label="Display scale 3x">3x</button>
+                  <button type="button" class="win2k-btn demo-scale-btn" data-scale="4" aria-label="Display scale 4x">4x</button>
                 </div>
+                <span id="demo-win-stats" class="guest-stats"></span>
                 <span id="demo-input-badge" class="meta-chip">Checking input...</span>
                 <button id="demo-enable-input" class="win2k-btn hidden" type="button">Reload for Keyboard</button>
               </div>
               <div class="guest-canvas-wrap win2k-sunken">
-                <canvas id="demo-canvas" width="160" height="144" tabindex="0" aria-label="Win32 guest framebuffer display"></canvas>
+                <canvas id="demo-canvas" width="160" height="144" tabindex="0" aria-label="Program display"></canvas>
               </div>
-              <div class="gamepad-strip" aria-label="On-screen Game Boy controls">
+              <div id="demo-pad" class="gamepad-strip" hidden>
                 <div class="gamepad-dpad">
                   <span></span>
                   <button type="button" class="win2k-btn pad-btn" data-vk="38" aria-label="Up">&#9650;</button>
@@ -294,34 +309,106 @@
                   <button type="button" class="win2k-btn pad-btn pad-round" data-vk="90">A</button>
                 </div>
               </div>
-              <p class="gamepad-hint">Click the display or use the pad. Keys: <code>Arrows</code> / <code>WASD</code> = D-Pad, <code>Z</code> / <code>Space</code> = A, <code>X</code> = B, <code>Enter</code> = Start, <code>Shift</code> = Select, <code>Esc</code> = Quit.</p>
+            </section>
+          </div>
+
+          <div id="start-menu" class="start-menu" hidden>
+            <div class="start-banner" aria-hidden="true">Zine</div>
+            <div class="start-list">
+              <div id="start-programs"></div>
+              <hr>
+              <button id="demo-run-version" class="start-item" type="button">zine --version</button>
             </div>
-          </fieldset>
-
-          <div class="demo-side-col">
-            <fieldset class="win2k-groupbox">
-              <legend>Bring Your Own Win32 PE &amp; ROMs (Virtual C:\)</legend>
-              <div class="demo-upload-row">
-                <label class="win2k-btn" for="demo-file-input">Add .exe / .dll / .gb files...</label>
-                <input id="demo-file-input" class="sr-only" type="file" multiple>
-                <div class="demo-args-wrap">
-                  <label for="demo-args">Args:</label>
-                  <input id="demo-args" class="win2k-input" type="text" placeholder="Optional args (e.g. C:\myrom.gb)" autocomplete="off" spellcheck="false">
-                </div>
-                <button id="demo-run-custom" class="win2k-btn" type="button" disabled>Run .exe</button>
-                <button id="demo-run-custom-rom" class="win2k-btn" type="button" disabled>Run .gb in Peanut-GB</button>
-                <button id="demo-clear-files" class="win2k-btn" type="button">Clear VFS</button>
-              </div>
-              <div id="demo-file-list" class="demo-file-list">No custom files loaded in virtual <code>/drive_c/</code>.</div>
-            </fieldset>
-
-            <fieldset class="win2k-groupbox">
-              <legend>Command Prompt — zine.wasm32.wasm</legend>
-              <pre id="demo-console" class="win2k-console" aria-live="polite">C:\&gt; Click "Play 2048" or "Play Tobu Tobu Girl" to run a 32-bit Win32 Game Boy emulator inside WebAssembly.
-</pre>
-            </fieldset>
+          </div>
+          <div class="taskbar">
+            <button id="start-btn" class="win2k-btn start-btn" type="button" aria-expanded="false" aria-controls="start-menu">Start</button>
+            <button class="win2k-btn task-btn" type="button" data-window="guest" hidden>Program</button>
+            <button class="win2k-btn task-btn" type="button" data-window="source" hidden>Source</button>
+            <button class="win2k-btn task-btn" type="button" data-window="console" hidden>Command Prompt</button>
+            <span id="desk-clock" class="desk-clock"></span>
           </div>
         </div>
+        <p class="gamepad-hint">Double-click an icon, or tap it. Minesweeper: left click digs, right click flags. Keys: <code>Arrows</code> / <code>WASD</code> = D-Pad, <code>Z</code> / <code>Space</code> = A (dig), <code>X</code> = B (flag), <code>Enter</code> = Start (new game), <code>Shift</code> = Select, <code>Esc</code> = Quit.</p>
+
+        <fieldset class="win2k-groupbox">
+          <legend>Your Own Programs</legend>
+          <div class="demo-upload-row">
+            <label class="win2k-btn" for="demo-file-input">Add files...</label>
+            <input id="demo-file-input" class="sr-only" type="file" multiple>
+            <div class="demo-args-wrap">
+              <label for="demo-args">Args:</label>
+              <input id="demo-args" class="win2k-input" type="text" placeholder="Optional arguments for your .exe" autocomplete="off" spellcheck="false">
+            </div>
+            <button id="demo-clear-files" class="win2k-btn" type="button">Remove All</button>
+            <button id="demo-stop" class="win2k-btn" type="button" disabled>Stop Program</button>
+            <label class="demo-check">
+              <input id="demo-trace" type="checkbox">
+              <span><code>ZINE_TRACE=1</code></span>
+            </label>
+          </div>
+          <p class="demo-file-list">Add or drop <code>.exe</code>, <code>.dll</code>, <code>.gb</code> or <code>.zip</code> files. Each program gets an icon on the desktop. Nothing is uploaded.</p>
+          <div id="demo-file-list" class="demo-file-list"></div>
+        </fieldset>
+
+        <fieldset class="win2k-groupbox">
+          <legend>What Is on the Desktop</legend>
+          <div class="win2k-listview">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Program</th>
+                  <th scope="col">What it runs on</th>
+                  <th scope="col">License</th>
+                  <th scope="col">Source</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Minesweeper, Plasma, Console demo</td>
+                  <td>USER32 and GDI32; DIB section and waveOut; KERNEL32</td>
+                  <td>MIT</td>
+                  <td><a href="https://github.com/maci0/zine/tree/main/docs/site" target="_blank" rel="noopener noreferrer">maci0/zine</a></td>
+                </tr>
+                <tr>
+                  <td>Tiny C Compiler 0.9.27</td>
+                  <td>Original Windows binary; compiles to memory and runs the result</td>
+                  <td>LGPL 2.1</td>
+                  <td><a href="https://bellard.org/tcc/" target="_blank" rel="noopener noreferrer">bellard.org/tcc</a>, <a href="site/tcc-0.9.27.tar.bz2">source archive</a></td>
+                </tr>
+                <tr>
+                  <td>SQLite 3.7.17</td>
+                  <td>Original Windows binary, in-memory database</td>
+                  <td>Public domain</td>
+                  <td><a href="https://www.sqlite.org/copyright.html" target="_blank" rel="noopener noreferrer">sqlite.org</a></td>
+                </tr>
+                <tr>
+                  <td>gbemu.exe (Peanut-GB)</td>
+                  <td>Game Boy emulator that plays the three games below</td>
+                  <td>MIT</td>
+                  <td><a href="https://github.com/deltabeard/Peanut-GB" target="_blank" rel="noopener noreferrer">deltabeard/Peanut-GB</a></td>
+                </tr>
+                <tr>
+                  <td>2048</td>
+                  <td>Game Boy ROM</td>
+                  <td>zlib</td>
+                  <td><a href="https://github.com/Sanqui/2048-gb" target="_blank" rel="noopener noreferrer">Sanqui/2048-gb</a></td>
+                </tr>
+                <tr>
+                  <td>Tobu Tobu Girl</td>
+                  <td>Game Boy ROM</td>
+                  <td>MIT</td>
+                  <td><a href="https://github.com/SimonLarsen/tobutobugirl" target="_blank" rel="noopener noreferrer">SimonLarsen/tobutobugirl</a></td>
+                </tr>
+                <tr>
+                  <td>Libbet and the Magic Floor</td>
+                  <td>Game Boy ROM</td>
+                  <td>zlib</td>
+                  <td><a href="https://github.com/pinobatch/libbet" target="_blank" rel="noopener noreferrer">pinobatch/libbet</a></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </fieldset>
       </section>
 
       <section id="view-architecture" class="view hidden" aria-label="Architecture Diagrams">
@@ -466,7 +553,7 @@
 
     <footer class="win2k-statusbar">
       <div class="status-pane status-pane-grow" id="status-message">Ready</div>
-      <div class="status-pane" id="status-totals">37 DLLs / 2,082 Exports</div>
+      <div class="status-pane" id="status-totals">37 DLLs / 2,084 Exports</div>
       <div class="status-pane">
         <a href="https://github.com/maci0/zine/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
       </div>
@@ -475,5 +562,6 @@
   </div>
 
   <script src="site/app.js" defer></script>
+  <script src="site/desktop.js" type="module"></script>
 </body>
 </html>

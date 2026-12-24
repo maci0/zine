@@ -1,0 +1,13 @@
+<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges">
+  <title>SQLite</title>
+  <path d="M6 4h20v24h-20z" fill="#0A246A"/>
+  <path d="M8 3h16v1h-16z" fill="#0A246A"/>
+  <path d="M8 28h16v1h-16z" fill="#0A246A"/>
+  <path d="M7 5h18v4h-18z" fill="#A6CAF0"/>
+  <path d="M7 10h18v5h-18z" fill="#2F5D8A"/>
+  <path d="M7 16h18v5h-18z" fill="#2F5D8A"/>
+  <path d="M7 22h18v5h-18z" fill="#2F5D8A"/>
+  <path d="M9 12h3v1h-3z" fill="#FFFFFF"/>
+  <path d="M9 18h3v1h-3z" fill="#FFFFFF"/>
+  <path d="M9 24h3v1h-3z" fill="#FFFFFF"/>
+</svg>

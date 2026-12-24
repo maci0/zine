@@ -141,8 +141,7 @@ code {
   border-color: var(--sys-dk-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-dk-shadow);
 }
 
-.win2k-window,
-.guest-win2k-frame {
+.win2k-window {
   border: 1px solid;
   border-color: var(--sys-light) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-light);
 }
@@ -161,8 +160,7 @@ code {
   flex-direction: column;
 }
 
-.win2k-titlebar,
-.guest-titlebar {
+.win2k-titlebar {
   background: linear-gradient(90deg, var(--sys-title) 0%, var(--sys-title-grad) 100%);
   color: var(--sys-title-text);
   display: flex;
@@ -395,6 +393,7 @@ h1 {
 
 /* Etched GroupBox */
 .win2k-groupbox {
+  min-width: 0;
   margin: 0 0 14px;
   padding: 10px 12px 12px;
   border: 1px solid var(--sys-shadow);
@@ -687,7 +686,7 @@ h1 {
 }
 
 /* Live WASM Demo Console & VFS */
-.demo-actions, .demo-upload-row {
+.demo-upload-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -742,30 +741,224 @@ h1 {
   color: #7CE87C;
 }
 
-/* Win2K Guest Display & Gamepad Controls */
-.demo-split {
+/* Desktop: icons, windows and a taskbar around the guest display */
+.desk {
+  position: relative;
+  border: 2px solid;
+  border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+  background: var(--sys-desktop);
+}
+
+.desk-area {
+  position: relative;
+  height: 620px;
+  overflow: hidden;
+}
+
+.desk-icons {
   display: grid;
-  grid-template-columns: minmax(320px, auto) minmax(300px, 1fr);
-  gap: 12px;
-  align-items: start;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(7, 80px);
+  grid-auto-columns: 84px;
+  gap: 4px;
+  width: max-content;
+  padding: 8px;
 }
 
-.demo-side-col {
-  min-width: 0;
+.desk-icon {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 2px;
+  border: 0;
+  background: none;
+  color: var(--sys-hilight);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.3;
+  user-select: none;
+  touch-action: manipulation;
 }
 
-.guest-win2k-frame {
-  background: var(--sys-face);
-  box-shadow:
-    inset 1px 1px 0 var(--sys-hilight),
-    inset -1px -1px 0 var(--sys-shadow);
+.desk-icon img {
+  width: 40px;
+  height: 40px;
+}
+
+.desk-icon span {
+  max-width: 100%;
+  padding: 0 3px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.desk-icon:focus {
+  outline: none;
+}
+
+.desk-icon:focus span {
+  background: var(--sys-sel);
+  outline: 1px dotted var(--sys-hilight);
+}
+
+.desk-window {
+  position: absolute;
+  max-width: 100%;
   padding: 3px;
+  background: var(--sys-face);
+  border: 1px solid;
+  border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
+  box-shadow: inset -1px -1px 0 var(--sys-shadow);
 }
 
-.guest-titlebar {
-  padding: 3px 6px;
+.desk-window[hidden],
+.desk-window.minimized,
+.gamepad-strip[hidden] {
+  display: none;
+}
+
+#win-guest {
+  left: 200px;
+  top: 16px;
+}
+
+#win-guest.beside {
+  left: min(640px, calc(100% - 500px));
+}
+
+#win-source {
+  left: 200px;
+  top: 40px;
+  width: 430px;
+}
+
+#win-console {
+  right: 16px;
+  bottom: 16px;
+  width: 480px;
+}
+
+.desk-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 3px 2px 6px;
+  background: linear-gradient(90deg, #6A6A6A 0%, #8A8A8A 100%);
+  color: var(--sys-title-text);
   font-size: 11.5px;
   font-weight: 700;
+  user-select: none;
+  touch-action: none;
+}
+
+.desk-window.active .desk-titlebar {
+  background: linear-gradient(90deg, var(--sys-title) 0%, var(--sys-title-grad) 100%);
+}
+
+.desk-caps {
+  display: flex;
+  gap: 2px;
+}
+
+.desk-caps .win2k-cap-btn {
+  padding: 0;
+}
+
+.source-text {
+  display: block;
+  width: 100%;
+  height: 420px;
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.35;
+  tab-size: 4;
+}
+
+.taskbar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 4px;
+  background: var(--sys-face);
+  border-top: 1px solid var(--sys-hilight);
+}
+
+.start-btn {
+  font-weight: 700;
+}
+
+.task-btn {
+  flex: 0 1 160px;
+  justify-content: flex-start;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.task-btn[hidden] {
+  display: none;
+}
+
+.desk-clock {
+  margin-left: auto;
+  padding: 3px 8px;
+  border: 1px solid;
+  border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+}
+
+.start-menu {
+  position: absolute;
+  bottom: 32px;
+  left: 2px;
+  z-index: 100000;
+  display: flex;
+  width: 210px;
+  padding: 3px;
+  background: var(--sys-face);
+  border: 1px solid;
+  border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
+}
+
+.start-menu[hidden] {
+  display: none;
+}
+
+.start-banner {
+  display: flex;
+  align-items: center;
+  padding: 8px 3px;
+  background: linear-gradient(0deg, var(--sys-title) 0%, var(--sys-title-grad) 100%);
+  color: var(--sys-title-text);
+  font-size: 15px;
+  font-weight: 700;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+}
+
+.start-list {
+  flex: 1;
+}
+
+.start-item {
+  display: block;
+  width: 100%;
+  padding: 5px 10px;
+  border: 0;
+  background: none;
+  color: var(--sys-text);
+  font: inherit;
+  text-align: left;
+}
+
+.start-item:hover,
+.start-item:focus-visible {
+  background: var(--sys-sel);
+  color: var(--sys-sel-text);
+  outline: none;
 }
 
 .guest-title-text {
@@ -804,17 +997,14 @@ h1 {
   align-items: center;
   justify-content: center;
   background: #101814;
-  padding: 6px;
+  padding: 2px;
   overflow: auto;
 }
 
 #demo-canvas {
   display: block;
-  width: 480px;
-  height: 432px;
   max-width: 100%;
   image-rendering: pixelated;
-  image-rendering: crisp-edges;
   background: #081820;
   outline: none;
 }
@@ -880,9 +1070,40 @@ h1 {
   color: var(--sys-gray-text);
 }
 
-@media (max-width: 960px) {
-  .demo-split {
-    grid-template-columns: 1fr;
+/* Narrow screens stack the windows, the program first. */
+@media (max-width: 860px) {
+  .desk-area {
+    display: flex;
+    flex-direction: column;
+    height: auto;
+    min-height: 420px;
+    padding-bottom: 8px;
+  }
+  .desk-icons {
+    grid-auto-flow: row;
+    grid-template-rows: none;
+    grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+    grid-auto-columns: auto;
+    width: auto;
+  }
+  #win-guest,
+  #win-source,
+  #win-console {
+    position: static;
+    width: auto;
+    margin: 0 6px 8px;
+  }
+  #win-guest {
+    order: 1;
+  }
+  #win-source {
+    order: 2;
+  }
+  #win-console {
+    order: 3;
+  }
+  .source-text {
+    height: 240px;
   }
 }
 

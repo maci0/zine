@@ -17,6 +17,33 @@ compatibility promise, so breaking changes take the next minor version.
 
 ### Unreleased
 
+#### Breaking changes
+
+- `zine update` and `zine upgrade` are commands now. A program with such a name
+  runs as `zine -- update` or `zine ./update`.
+
+#### Added
+
+- `zine update` (alias `upgrade`) installs the latest release over the running
+  executable after checking it against `SHA256SUMS`, and keeps the old one as
+  `<path>.prev`. `--check` only reports the latest release.
+- The browser demo is a desktop with an icon per program. New are Minesweeper,
+  Plasma, Libbet, SQLite, and the Tiny C Compiler with an editor that compiles
+  and runs C in the page. Your own programs, also from a `.zip`, get icons too.
+- MSVCRT `_strlwr` and `_fdopen`, and `_dup` on WASM.
+- `DrawText` breaks lines and honors `DT_CENTER`, `DT_RIGHT`, `DT_VCENTER`,
+  `DT_BOTTOM` and `DT_SINGLELINE`.
+
+#### Fixed
+
+- In the WASM and macOS builds, the DLLs a program links to get their
+  `DllMain(DLL_PROCESS_ATTACH)` before the program starts, so their C runtime
+  and static constructors are set up.
+- `LoadLibrary` of a DLL with static constructors no longer crashes in those
+  builds.
+- A main window created at `CW_USEDEFAULT` no longer crashes zine.
+- The browser demo swapped red and blue.
+
 ### 0.19.0 (2026-12-24)
 
 No behavior changes since 0.18.0, which was never tagged or published. This

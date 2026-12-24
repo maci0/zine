@@ -1,0 +1,17 @@
+<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges">
+  <title>Console program</title>
+  <path d="M2 4h28v24h-28z" fill="#D4D0C8"/>
+  <path d="M2 4h28v1h-28z" fill="#FFFFFF"/>
+  <path d="M2 27h28v1h-28z" fill="#404040"/>
+  <path d="M29 4h1v24h-1z" fill="#404040"/>
+  <path d="M4 6h24v3h-24z" fill="#0A246A"/>
+  <path d="M4 10h24v16h-24z" fill="#000000"/>
+  <path d="M6 13h3v1h-3z" fill="#C0C0C0"/>
+  <path d="M6 16h3v1h-3z" fill="#C0C0C0"/>
+  <path d="M6 13h1v4h-1z" fill="#C0C0C0"/>
+  <path d="M10 14h1v1h-1z" fill="#C0C0C0"/>
+  <path d="M10 16h1v1h-1z" fill="#C0C0C0"/>
+  <path d="M12 13h1v2h-1z" fill="#C0C0C0"/>
+  <path d="M13 15h1v2h-1z" fill="#C0C0C0"/>
+  <path d="M16 17h4v1h-4z" fill="#C0C0C0"/>
+</svg>
