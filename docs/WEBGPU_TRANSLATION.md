@@ -1,18 +1,19 @@
-# Translating DirectDraw / Direct3D to WebGPU
+# Translating DirectDraw and Direct3D to WebGPU
 
-> **Status: Proposal, nothing here is implemented yet.** Checked 2026-09-27.
-> No WebGPU code exists in the tree, and the browser frontend itself is not
-> started (see the status table in [`WASM_PLAN.md`](WASM_PLAN.md) and
-> [`STATUS.md`](STATUS.md)). Current rendering goes over WebSocket as described
-> in [`ARCHITECTURE.md`](ARCHITECTURE.md) §GUI/Renderer. The tiers below are a
-> forward-looking design, not shipped behavior.
+> Status: this is a proposal. None of the tiers below is implemented (checked
+> 2026-09-27), and no WebGPU code exists in the tree. The native web backend
+> sends frames over a WebSocket, as described in
+> [`ARCHITECTURE.md`](ARCHITECTURE.md) §GUI/Renderer; the browser demo in
+> `docs/site/` runs the `-Dbrowser_ui=true` wasm32 build in a worker and draws
+> its frames on a 2D canvas. For the state of the WASM target see
+> [`WASM_PLAN.md`](WASM_PLAN.md) and [`STATUS.md`](STATUS.md).
 
-The proposal targets browser-hosted WASM and covers existing `ddraw`, `d3d7`,
-`d3d8`, and `gdi32` stubs. The `d3d9`, `d3d10`, `d3d10_1`, `d3d11`,
-`d3d12`, and `vulkan-1` tiers first require their stub modules, as their
+The proposal targets browser-hosted WASM and covers the existing `ddraw`,
+`d3d7`, `d3d8`, and `gdi32` stubs. The `d3d9`, `d3d10`, `d3d10_1`, `d3d11`,
+`d3d12`, and `vulkan-1` tiers first need their stub modules, as their
 checklists record.
 
-The Direct3D versions covered span a wide range of Windows gaming eras:
+The APIs covered, with their eras and typical games:
 
 | API | Shader Model | Era | Key Games |
 |---|---|---|---|
@@ -25,44 +26,42 @@ The Direct3D versions covered span a wide range of Windows gaming eras:
 | Direct3D 12 | SM 5.1–6.x | 2015+ | Forza Horizon 4, Cyberpunk 2077, Halo Infinite |
 | Vulkan | SPIR-V | 2016+ | Doom (2016), Wolfenstein II, Baldur's Gate 3 |
 
-## Table of Contents
+## Table of contents
 
-1. [Current Architecture](#current-architecture)
+1. [Current architecture](#current-architecture)
 2. [Why WebGPU](#why-webgpu)
-3. [Translation Strategy Overview](#translation-strategy-overview)
-4. [Tier 1: Framebuffer Presentation](#tier-1-framebuffer-presentation)
-   - JS-Side Setup · WGSL Fullscreen Quad Shader · Frame Upload Path · BGRA Format Match · Zig-Side Changes
-5. [Tier 2: GPU-Accelerated Blitting](#tier-2-gpu-accelerated-blitting)
-   - Surface Model · DirectDraw API → WebGPU Mapping · RGB565 Compute Shader · Color-Keyed Blit · Palette Support
-6. [Tier 3: Fixed-Function Pipeline (D3D7, then D3D8)](#tier-3-fixed-function-pipeline-emulation-d3d7-then-d3d8)
-   - 3a. D3D7 — Architecture · API Mapping · Shared WGSL Shaders · Blend Factors · Pipeline Caching
-   - 3b. D3D8 — Additions Over D3D7 · API Mapping
-7. [Tier 4: D3D9 Programmable Shaders](#tier-4-d3d9-programmable-shader-emulation)
-   - What's New · Architecture · Shader Translation (Bytecode → WGSL) · SM2/SM3 Instructions · Vertex Declarations · Type Mapping · API Mapping · Sampler States · Fixed-Function Fallback
-8. [Tier 5: D3D10 Modern Pipeline](#tier-5-d3d10-modern-pipeline-emulation)
-   - What's New · Why D3D10 Maps Well · Architecture · API Mapping · Constant Buffers · Geometry Shader Emulation · SM4 Bytecode · DXGI Format Table
-9. [Tier 6: D3D11 Full Pipeline](#tier-6-d3d11-full-pipeline-emulation)
-   - What's New · Tessellation Emulation · Compute Shaders · Device/Context Split · Feature Levels · API Mapping
-10. [Tier 7: D3D12 Explicit Pipeline](#tier-7-d3d12-explicit-pipeline-emulation)
-    - What's New · Why D3D12 Maps Well to WebGPU · Architecture · Command Lists · PSOs · Root Signatures · API Mapping
+3. [Translation strategy overview](#translation-strategy-overview)
+4. [Tier 1: framebuffer presentation](#tier-1-framebuffer-presentation)
+   - JS-side setup, WGSL fullscreen quad shader, frame upload path, BGRA format match, Zig-side changes
+5. [Tier 2: GPU-accelerated blitting](#tier-2-gpu-accelerated-blitting)
+   - Surface model, DirectDraw API mapping, RGB565 compute shader, color-keyed blit, palette support
+6. [Tier 3: fixed-function pipeline (D3D7, then D3D8)](#tier-3-fixed-function-pipeline-emulation-d3d7-then-d3d8)
+   - 3a. D3D7: architecture, API mapping, shared WGSL shaders, blend factors, pipeline caching
+   - 3b. D3D8: additions over D3D7, API mapping
+7. [Tier 4: D3D9 programmable shaders](#tier-4-d3d9-programmable-shader-emulation)
+   - Differences from D3D8, architecture, bytecode to WGSL translation, SM2/SM3 instructions, vertex declarations, type mapping, API mapping, sampler states, fixed-function fallback
+8. [Tier 5: D3D10 pipeline](#tier-5-d3d10-pipeline-emulation)
+   - Differences from D3D9, why D3D10 maps well, architecture, API mapping, constant buffers, geometry shader emulation, SM4 bytecode, DXGI format table
+9. [Tier 6: D3D11 pipeline](#tier-6-d3d11-pipeline-emulation)
+   - Differences from D3D10, device/context split, tessellation emulation, compute shaders, API mapping, feature levels
+10. [Tier 7: D3D12 explicit pipeline](#tier-7-d3d12-explicit-pipeline-emulation)
+    - Differences from D3D11, why D3D12 maps well to WebGPU (command lists, PSOs, root signatures), architecture, API mapping, resource barriers
 11. [Tier 8: Vulkan](#tier-8-vulkan-emulation)
-    - Why Vulkan Maps to WebGPU · Architecture · SPIR-V → WGSL · Descriptor Sets · API Mapping
-12. [Cross-Cutting Concerns](#cross-cutting-concerns)
-    - Frame Pacing & VSync · Alpha Test Emulation · Compressed Textures (DXT/BC) · Device Loss Recovery · MSAA
-13. [Integration with WASM Architecture](#integration-with-wasm-architecture)
-    - JS Import/Export Interface · Conditional Compilation · Fallback (`pushFrame` Software Path)
-14. [Implementation Phases](#implementation-phases)
-    - Phase A (Tier 1) · Phase B (Tier 2) · Phase C (D3D7/8) · Phase D (D3D9) · Phase E (D3D10) · Phase F (D3D11) · Phase G (D3D12) · Phase H (Vulkan) · Phase I (Refinement)
-15. [Open Questions](#open-questions)
-16. [Alternative: wgpu-native for Desktop Rendering](#alternative-wgpu-native-for-desktop-rendering)
-17. [Alternative: DXVK as Universal Translation Layer](#alternative-dxvk-as-universal-translation-layer)
+    - Why Vulkan maps to WebGPU (including descriptor sets), architecture, SPIR-V to WGSL, API mapping
+12. [Cross-tier concerns](#cross-tier-concerns)
+    - Frame pacing and VSync, alpha test emulation, compressed textures (DXT/BC), device loss recovery, MSAA
+13. [Integration with the WASM architecture](#integration-with-the-wasm-architecture)
+    - JS import/export interface, conditional compilation, fallback (`pushFrame` software path)
+14. [Implementation phases](#implementation-phases)
+    - Phase A (Tier 1), B (Tier 2), C (D3D7/8), D (D3D9), E (D3D10), F (D3D11), G (D3D12), H (Vulkan), I (refinement)
+15. [Open questions](#open-questions)
+16. [Alternative: wgpu-native for desktop rendering](#alternative-wgpu-native-for-desktop-rendering)
+17. [Alternative: DXVK as universal translation layer](#alternative-dxvk-as-universal-translation-layer)
 18. [References](#references)
 
----
+## Current architecture
 
-## Current Architecture
-
-Today, all three rendering paths converge on a shared CPU-side framebuffer:
+All three rendering paths end in one CPU-side framebuffer:
 
 ```
 Guest App
@@ -73,86 +72,90 @@ Guest App
                                                    WebSocket → browser canvas
 ```
 
-Every rendering path currently:
+In the native web backend each path:
+
 1. Writes BGRA/RGB565 pixels into a CPU buffer
 2. Converts to BGRA in `renderer.global_framebuf`
 3. Pushes the frame over WebSocket as raw pixel data
 
-This is inherently slow — all pixel conversion and blitting happens on the CPU
-inside the WASM interpreter, and the entire framebuffer is serialized over a
-WebSocket every frame.
-
----
+This is slow: all pixel conversion and blitting happens on the CPU, and every
+changed frame sends the entire framebuffer over a WebSocket. The browser demo
+skips the WebSocket, but still converts and copies every frame on the CPU.
 
 ## Why WebGPU
 
-WebGPU is the successor to WebGL, offering:
+WebGPU is the successor to WebGL. What it offers here:
 
 | Feature | Benefit for Zine |
 |---|---|
 | Compute shaders | Pixel format conversion on the GPU (BGR→RGB, 16bpp→32bpp) |
-| GPUBuffer / GPUTexture | Zero-copy surface management — guest writes to mapped buffer, GPU reads directly |
+| GPUBuffer / GPUTexture | Zero-copy surface management: guest writes to mapped buffer, GPU reads directly |
 | Render pipelines + WGSL shaders | D3D7/8/9 fixed-function pipeline can be reimplemented as WGSL vertex/fragment shaders |
 | `copyExternalImageToTexture` / `writeTexture` | Efficient CPU→GPU texture upload without readback |
 | Full browser support (2025+) | Chrome 113+, Firefox 141+, Safari 26, Edge 113+ (~83% global coverage) |
 
-> **Note — WebGPU limitations:** WebGPU deliberately omits several features
-> present in native APIs. The most impactful for this project are:
-> - **No tessellation shaders** (hull/domain) — must emulate via compute
-> - **No geometry shaders** — must emulate via compute or vertex shader tricks
-> - **No push constants** (Vulkan) — use uniform buffers; "immediate data" is
->   under active spec development
-> - **No multi-queue** — single `GPUQueue` per device
-> - **No sparse/tiled resources** — all textures must be fully committed
+> WebGPU deliberately omits several features of the native APIs. The ones that
+> matter most here:
+>
+> - No tessellation shaders (hull/domain): must emulate via compute.
+> - No geometry shaders: must emulate via compute or vertex shader tricks.
+> - No push constants (Vulkan): use uniform buffers. "Immediate data" is under
+>   active spec development.
+> - No multi-queue: a single `GPUQueue` per device.
+> - No sparse/tiled resources: all textures must be fully committed.
 
-The key insight: **most games we emulate don't need the full complexity of their
-D3D version**. They either software-render to a framebuffer (DirectDraw
-Lock/Unlock pattern), use only basic fixed-function features (D3D7/8), or use a
-subset of programmable shaders (D3D9). We can handle all of these efficiently
-with WebGPU.
+Most games we emulate don't need the full complexity of their D3D version. They
+either software-render to a framebuffer (the DirectDraw Lock/Unlock pattern), use
+only basic fixed-function features (D3D7/8), or use a subset of programmable
+shaders (D3D9). WebGPU can handle all of these efficiently.
 
----
+## Translation strategy overview
 
-## Translation Strategy Overview
+The design has eight tiers of increasing complexity, implemented one at a time.
 
-Eight tiers of complexity, implemented incrementally:
+### Tier 1: framebuffer presentation (replaces current `pushFrame`)
 
-### Tier 1: Framebuffer Presentation (replaces current `pushFrame`)
-- Guest writes to a CPU buffer → upload to `GPUTexture` → fullscreen quad
-- Handles: DirectDraw Lock/Unlock, GDI BitBlt/StretchDIBits, software rendering
-- **Immediate benefit**: eliminates per-pixel CPU conversion and WebSocket overhead
+- The guest writes to a CPU buffer, which is uploaded to a `GPUTexture` and drawn as a fullscreen quad
+- Handles DirectDraw Lock/Unlock, GDI BitBlt/StretchDIBits, and software rendering
+- Removes per-pixel CPU conversion and WebSocket overhead
 
-### Tier 2: GPU-Accelerated Blitting (replaces DirectDraw Blt/BltFast/Flip)
+### Tier 2: GPU-accelerated blitting (replaces DirectDraw Blt/BltFast/Flip)
+
 - Surface operations mapped to GPU texture copies and compute shader transforms
 - Color key transparency via fragment shader discard
 - Palette lookups via 256-entry texture or uniform buffer
 
-### Tier 3: D3D7/D3D8 Fixed-Function Emulation
+### Tier 3: D3D7/D3D8 fixed-function emulation
+
 - Transform + lighting via WGSL vertex shader with uniform matrices
 - Texture mapping, alpha blending, fog via fragment shader
 - Vertex/index buffers mapped to `GPUBuffer`
 - D3D7 and D3D8 share the same emulation layer (nearly identical fixed-function model)
 
-### Tier 4: D3D9 Programmable Shaders
-- HLSL vertex/pixel shaders (SM 2.0–3.0) translated to WGSL
+### Tier 4: D3D9 programmable shaders
+
+- HLSL vertex/pixel shaders (SM 2.0-3.0) translated to WGSL
 - Vertex declarations replace FVF for flexible vertex layout
 - Multiple render targets, sRGB, and extended blend states
 
-### Tier 5: D3D10 Modern Pipeline
+### Tier 5: D3D10 pipeline
+
 - SM 4.0 shaders (vertex, geometry, pixel) translated to WGSL
 - Constant buffers map directly to WebGPU uniform buffers
-- Geometry shader emulation (limited — expand to vertex shader or compute pass)
+- Limited geometry shader emulation (expand to a vertex shader or compute pass)
 - Fully explicit state objects match WebGPU's immutable pipeline model
 
-### Tier 6: D3D11 Full Pipeline
+### Tier 6: D3D11 pipeline
+
 - SM 5.0 shaders with tessellation (hull/domain) and compute shaders
 - Tessellation emulated via compute pre-pass generating tessellated geometry
 - Compute shaders map directly to WebGPU compute pipelines
 - Device/context split maps to WebGPU's device + command encoder model
-- Feature levels allow a single D3D11 API to target D3D9–11 hardware
+- Feature levels allow a single D3D11 API to target D3D9-11 hardware
 
-### Tier 7: D3D12 Explicit Pipeline
-- Low-level explicit API — maps very naturally to WebGPU's design
+### Tier 7: D3D12 explicit pipeline
+
+- The low-level explicit API is close to WebGPU's design
 - Pipeline State Objects (PSOs) map 1:1 to `GPURenderPipeline`
 - Command lists map to `GPUCommandEncoder` + `GPUCommandBuffer`
 - Root signatures map to `GPUPipelineLayout` + `GPUBindGroupLayout`
@@ -160,20 +163,20 @@ Eight tiers of complexity, implemented incrementally:
 - Explicit memory management and synchronization
 
 ### Tier 8: Vulkan
-- The closest native API to WebGPU — nearly 1:1 conceptual mapping
+
+- The native API closest to WebGPU, with a nearly 1:1 conceptual mapping
 - SPIR-V shaders translated to WGSL via naga (trivially convertible by design)
 - `VkDescriptorSet` maps to `GPUBindGroup`; `VkPipelineLayout` maps to `GPUPipelineLayout`
 - Command buffers, render passes, and pipelines map directly
-- Vulkan's explicit memory and synchronization simplified by WebGPU's automation
+- WebGPU manages the memory and synchronization that Vulkan makes explicit
 
----
+## Tier 1: framebuffer presentation
 
-## Tier 1: Framebuffer Presentation
+This replaces `renderer.pushFrame()`, the 32bpp pixel copy in
+`d3d8.zig::device_Present()` (`display_surface.zig::unpack32Block()`), and the
+pixel conversion of the DirectDraw blits in `ddraw.zig`.
 
-This replaces `renderer.pushFrame()` and the pixel-conversion loops in
-`display_surface.zig::pushFrame()` and `d3d8.zig::device_Present()`.
-
-**Implementation Checklist:**
+Implementation checklist:
 - [ ] Add WebGPU canvas context setup in `host.js` (`requestAdapter`, `requestDevice`, `configure`)
 - [ ] Create fullscreen quad WGSL shader module
 - [ ] Create render pipeline with fullscreen quad vertex/fragment shaders
@@ -182,12 +185,12 @@ This replaces `renderer.pushFrame()` and the pixel-conversion loops in
 - [ ] Add `presentFrame` extern import in `platform/wasm.zig`
 - [ ] Wire ddraw `Unlock`/`Flip` to call `presentFrame` (WASM path)
 - [ ] Wire d3d8 `Present` to call `presentFrame` (WASM path)
-- [ ] Handle BGRA→bgra8unorm zero-conversion path (32bpp)
+- [ ] Handle the BGRA to bgra8unorm path without conversion (32bpp)
 - [ ] Handle RGB565 CPU fallback conversion (16bpp)
 - [ ] Handle canvas resize on `SetDisplayMode` / resolution change
 - [ ] Verify with a DirectDraw Lock/Unlock game
 
-### JS-Side Setup
+### JS-side setup
 
 ```javascript
 // host.js — WebGPU initialization
@@ -223,7 +226,7 @@ const sampler = device.createSampler({
 });
 ```
 
-### WGSL Fullscreen Quad Shader
+### WGSL fullscreen quad shader
 
 ```wgsl
 // Vertex shader: generates a fullscreen triangle (no vertex buffer needed)
@@ -261,10 +264,10 @@ fn fs_main(in: VsOutput) -> @location(0) vec4f {
 }
 ```
 
-### Frame Upload Path
+### Frame upload path
 
-When the guest calls `Unlock()` (DirectDraw) or `Present()` (D3D8), instead of
-the current per-pixel CPU loop, we:
+When the guest calls `Unlock()` (DirectDraw) or `Present()` (D3D8), this function
+replaces the current per-pixel CPU loop:
 
 ```javascript
 // Called from WASM via JS import
@@ -323,16 +326,14 @@ function presentFrame(bufferPtr, width, height, format) {
 }
 ```
 
-### Key Optimization: BGRA Format Match
+### BGRA format match
 
 DirectDraw's native pixel format is BGRA (32bpp) or BGR (24bpp), and the most
-common WebGPU canvas format is `bgra8unorm`. This means:
+common WebGPU canvas format is `bgra8unorm`. A 32bpp DirectDraw surface can
+therefore be uploaded with zero pixel conversion, which leaves no per-pixel work
+in the present path. `device.queue.writeTexture()` handles the DMA efficiently.
 
-- **32bpp DirectDraw surfaces can be uploaded with zero pixel conversion**
-- No per-pixel conversion is left in the present path
-- `device.queue.writeTexture()` handles the DMA efficiently
-
-### Zig-Side Changes (stub integration)
+### Zig-side changes (stub integration)
 
 The WASM platform backend needs a new JS import for frame presentation:
 
@@ -347,6 +348,7 @@ extern "webgpu" fn presentFrame(
 ```
 
 The ddraw and d3d8 stubs change from:
+
 ```zig
 // Before: CPU pixel conversion + pushFrame
 fn pushSurfaceFrameFrom(src: [*]u8, declared_w: u32, declared_h: u32, src_len: usize) void {
@@ -354,7 +356,9 @@ fn pushSurfaceFrameFrom(src: [*]u8, declared_w: u32, declared_h: u32, src_len: u
     renderer.pushFrame();
 }
 ```
+
 to:
+
 ```zig
 // After: direct GPU upload
 fn pushSurfaceFrameFrom(src: [*]u8, declared_w: u32, declared_h: u32, src_len: usize) void {
@@ -363,14 +367,12 @@ fn pushSurfaceFrameFrom(src: [*]u8, declared_w: u32, declared_h: u32, src_len: u
 }
 ```
 
----
+## Tier 2: GPU-accelerated blitting
 
-## Tier 2: GPU-Accelerated Blitting
+The DirectDraw `Blt`, `BltFast`, and `Flip` operations become GPU texture
+operations, with GPU-side format conversion for 16bpp modes.
 
-This replaces the DirectDraw `Blt`, `BltFast`, and `Flip` operations with GPU
-texture operations, and adds GPU-side format conversion for 16bpp modes.
-
-**Implementation Checklist:**
+Implementation checklist:
 - [ ] Create `DDSurface` class wrapping `GPUTexture` + staging buffer
 - [ ] Implement `createSurface` / `destroySurface` JS imports
 - [ ] Implement `lockSurface` / `unlockSurface` (staging buffer map → `writeTexture`)
@@ -385,7 +387,7 @@ texture operations, and adds GPU-side format conversion for 16bpp modes.
 - [ ] Handle `GetDC`/`ReleaseDC` (lock to CPU, apply GDI, upload on release)
 - [ ] Verify with a multi-surface DirectDraw game (e.g., Age of Empires)
 
-### Surface Model
+### Surface model
 
 Each DirectDraw surface becomes a `GPUTexture`:
 
@@ -415,7 +417,7 @@ class DDSurface {
 }
 ```
 
-### DirectDraw API → WebGPU Mapping
+### DirectDraw API to WebGPU mapping
 
 | DirectDraw Call | WebGPU Equivalent |
 |---|---|
@@ -429,21 +431,20 @@ class DDSurface {
 | `GetDC()` / `ReleaseDC()` | Lock to CPU buffer, apply GDI ops, upload on release |
 | `SetClipper(hwnd)` | Set scissor rect on render pass |
 
-### Why DirectDraw Is Awkward on WebGPU
+### Why DirectDraw is awkward on WebGPU
 
-DirectDraw is a 2D blitting API being mapped onto a 3D GPU pipeline. The
-fundamental mismatch creates several pain points:
+Mapping a 2D blitting API onto a 3D GPU pipeline causes several problems:
 
 | Challenge | Problem | Mitigation |
 |---|---|---|
-| **CPU-side pixel access** | Games call `Lock()` to get a CPU pointer and write pixels directly. WebGPU textures can't be memory-mapped for random access. | Use staging buffers: `Lock()` returns WASM memory, `Unlock()` triggers `writeTexture()` upload. |
-| **Frequent Lock/Unlock** | Some games lock/unlock every frame (software rendering). Each cycle requires a CPU→GPU upload. | Batch uploads, use `writeTexture()` which is faster than `mapAsync()`. |
-| **Pixel format zoo** | DirectDraw supports 8bpp palettized, RGB555, RGB565, XRGB888, ARGB8888. WebGPU has a fixed set of texture formats. | Compute shaders for format conversion; palette lookup shader for 8bpp. |
-| **Arbitrary Blt operations** | `Blt()` can do stretch, mirror, rotate, color key, and color fill in one call. WebGPU has no "blit" primitive. | Decompose into `copyTextureToTexture` (simple), render pass + fragment shader (color key/stretch). |
-| **GDI interop** | `GetDC()` returns an HDC for GDI drawing on a surface. GDI can't draw into GPU textures. | Lock surface to CPU, let GDI draw, re-upload on `ReleaseDC()`. Slow but correct. |
-| **Primary surface = screen** | DirectDraw's primary surface represents the display. There's no explicit "present" call in many code paths. | Detect writes to primary surface and trigger presentation. |
+| CPU-side pixel access | Games call `Lock()` to get a CPU pointer and write pixels directly. WebGPU textures can't be memory-mapped for random access. | Use staging buffers: `Lock()` returns WASM memory, `Unlock()` triggers `writeTexture()` upload. |
+| Frequent Lock/Unlock | Some games lock/unlock every frame (software rendering). Each cycle requires a CPU→GPU upload. | Batch uploads, use `writeTexture()` which is faster than `mapAsync()`. |
+| Pixel format zoo | DirectDraw supports 8bpp palettized, RGB555, RGB565, XRGB888, ARGB8888. WebGPU has a fixed set of texture formats. | Compute shaders for format conversion; palette lookup shader for 8bpp. |
+| Arbitrary Blt operations | `Blt()` can do stretch, mirror, rotate, color key, and color fill in one call. WebGPU has no "blit" primitive. | Decompose into `copyTextureToTexture` (simple), render pass + fragment shader (color key/stretch). |
+| GDI interop | `GetDC()` returns an HDC for GDI drawing on a surface. GDI can't draw into GPU textures. | Lock surface to CPU, let GDI draw, re-upload on `ReleaseDC()`. Slow but correct. |
+| Primary surface = screen | DirectDraw's primary surface represents the display. There's no explicit "present" call in many code paths. | Detect writes to primary surface and trigger presentation. |
 
-### RGB565 → BGRA8888 Compute Shader
+### RGB565 to BGRA8888 compute shader
 
 For 16bpp DirectDraw modes, a compute shader converts in-place on the GPU:
 
@@ -472,10 +473,11 @@ fn convert_rgb565(@builtin(global_invocation_id) gid: vec3u) {
 }
 ```
 
-### Color-Keyed Blit Shader
+### Color-keyed blit shader
 
 DirectDraw's `DDBLT_KEYSRC` flag enables source color key transparency. In
-WebGPU, this becomes a render pass with a fragment shader that discards:
+WebGPU, this becomes a render pass whose fragment shader discards pixels of the
+key color:
 
 ```wgsl
 @group(0) @binding(0) var src_sampler: sampler;
@@ -493,9 +495,10 @@ fn fs_colorkey(in: VsOutput) -> @location(0) vec4f {
 }
 ```
 
-### Palette Support (8bpp modes)
+### Palette support (8bpp modes)
 
-Some older DirectDraw games use 8bpp palettized modes. This maps to:
+Some older DirectDraw games use 8bpp palettized modes. The fragment shader looks
+each index up in the palette:
 
 ```wgsl
 @group(0) @binding(0) var<storage, read> palette: array<u32, 256>;  // BGRA entries
@@ -514,76 +517,73 @@ fn fs_palettized(in: VsOutput) -> @location(0) vec4f {
 }
 ```
 
----
+## Tier 3: fixed-function pipeline emulation (D3D7, then D3D8)
 
-## Tier 3: Fixed-Function Pipeline Emulation (D3D7, then D3D8)
+D3D7 has a fixed-function 3D pipeline: transforms (world/view/projection),
+per-vertex lighting, texture mapping, fog, and alpha blending. D3D8 kept the same
+pipeline and added optional shader programs (VS/PS 1.0-1.4). Both map to the same
+WebGPU emulation layer.
 
-D3D7 introduced the fixed-function 3D pipeline: transforms
-(world/view/projection), per-vertex lighting, texture mapping, fog, and alpha
-blending. D3D8 kept the same pipeline and added optional shader programs
-(VS/PS 1.0–1.4). For our purposes, both map to the same WebGPU emulation layer.
-
-**Implementation Checklist (D3D7):**
+Implementation checklist (D3D7):
 
 The `d3d7` stub module and its `IDirect3D7` / `IDirect3DDevice7` COM
 interfaces already exist (`src/win32/d3d7/`), with software rasterization in
-`d3d7/rasterizer.zig`. What is still open is replacing that software path with
-WebGPU.
+`d3d7/rasterizer.zig`. Replacing that software path with WebGPU is still open.
 
 - [ ] Create `SceneUniforms` uniform buffer (transforms, lights, materials, fog)
 - [ ] Write `vs_fixed` WGSL vertex shader (transform + lighting)
 - [ ] Write `fs_fixed` WGSL fragment shader (texture sampling + fog)
 - [x] Create `d3d7.zig` stub module with `IDirect3D7` / `IDirect3DDevice7` COM interfaces
-- [ ] Port `SetTransform` (`d3d7.zig:889`) to write the matrix into the uniform buffer
+- [ ] Port `SetTransform` (`d3d7.zig:497`) to write the matrix into the uniform buffer
 - [ ] Implement `SetLight` / `LightEnable` → update light array in uniform buffer
 - [ ] Implement `SetMaterial` → write material data to uniform buffer
 - [ ] Port `SetRenderState` → update pipeline state flags
 - [ ] Port `SetTexture` / `SetTextureStageState` → update bind group
-- [ ] Port `DrawPrimitive` (`d3d7/rasterizer.zig:295`) to `pass.draw()`
+- [ ] Port `DrawPrimitive` (`d3d7/rasterizer.zig:592`) to `pass.draw()`
 - [ ] Implement `DrawPrimitiveVB` (vertex buffer path → `pass.draw()`)
 - [ ] Port `DrawIndexedPrimitive` to an indexed draw
 - [ ] Implement `DrawIndexedPrimitiveVB`
 - [ ] Implement FVF parsing → `GPUVertexBufferLayout` creation
 - [ ] Implement pipeline state cache (keyed on blend/cull/depth state)
-- [x] Implement `BeginScene` / `EndScene` (`d3d7.zig:708`/`:714`) → render pass lifecycle
-- [x] Implement `Clear` (`d3d7.zig:721`) → render pass clear values
+- [x] Implement `BeginScene` / `EndScene` (`d3d7.zig:661`/`:403`) → render pass lifecycle
+- [x] Implement `Clear` (`d3d7.zig:474`) → render pass clear values
 - [ ] Port `SetViewport` → `pass.setViewport()`
 - [ ] Verify with a D3D7 game (e.g., Gothic, Deus Ex)
 
-**Implementation Checklist (D3D8 additions):**
+Implementation checklist (D3D8 additions):
 
 The `d3d8` stub module exists (`src/win32/d3d8.zig`) and presents through
 `display_surface`; it does not yet share a WebGPU backend with D3D7.
 
 - [x] Create `d3d8.zig` stub sharing the same software backend as D3D7
-- [x] Implement `IDirect3D8::CreateDevice` (`d3d8.zig:447`, separate from DirectDraw)
+- [x] Implement `IDirect3D8::CreateDevice` (`d3d8.zig:251`, separate from DirectDraw)
 - [ ] Port `CreateVertexBuffer` / `CreateIndexBuffer` → `GPUBuffer`
 - [ ] Implement `SetStreamSource` / `SetIndices`
 - [ ] Implement `SetVertexShader(fvf)` → FVF parsing (fixed-function path)
 - [ ] Implement `DrawPrimitiveUP` / `DrawIndexedPrimitiveUP` (inline data)
-- [x] Implement `Present` (`d3d8.zig:518`) → `device.queue.submit()`
-- [ ] Stub VS/PS 1.0–1.4 creation (log + fall back to fixed-function)
+- [x] Implement `Present` (`d3d8.zig:335`) → `device.queue.submit()`
+- [ ] Stub VS/PS 1.0-1.4 creation (log + fall back to fixed-function)
 - [ ] Verify with a D3D8 game (e.g., Morrowind, GTA Vice City)
 
-### Why D3D7/8 Fixed-Function Is Hard on WebGPU
+### Why D3D7/8 fixed-function is hard on WebGPU
 
-WebGPU has **no fixed-function pipeline**. Every stage that D3D7/8 handles
+WebGPU has no fixed-function pipeline. Every stage that D3D7/8 handles
 automatically (transform, lighting, fog, texture combiners) must be emulated
-in WGSL shaders. This creates several challenges:
+in WGSL shaders:
 
 | Challenge | Problem | Mitigation |
 |---|---|---|
-| **No T&L hardware** | WebGPU has no built-in transform and lighting. D3D7/8 games expect the driver to handle `SetTransform`, `SetLight`, `SetMaterial`. | Emulate entirely in vertex shader with a `SceneUniforms` uniform buffer. |
-| **Texture stage combiners** | D3D7/8 have up to 8 texture stages with configurable ops (MODULATE, ADD, BLEND, etc.). Each combo is a different shader. | Generate shader variants per texture stage config, or use a über-shader with branches. |
-| **Mutable pipeline state** | D3D7/8 let you change blend/cull/depth state per-draw with `SetRenderState()`. WebGPU pipelines are immutable. | Pipeline state cache keyed on state bits — may create hundreds of pipelines. |
-| **FVF complexity** | Flexible Vertex Format allows arbitrary vertex layouts described by flag bits. Each combo needs a different `GPUVertexBufferLayout`. | Parse FVF flags → build layout descriptor at `SetVertexShader(fvf)` time. |
-| **Inline vertex data** | D3D7's `DrawPrimitive` passes vertex data inline (no buffer). WebGPU requires GPU buffers. | Upload inline data to a transient vertex buffer per draw call. |
-| **D3D7+DirectDraw coupling** | D3D7 devices are obtained from DirectDraw surfaces. Surface management, display mode, and rendering are intertwined. | Maintain a unified surface → texture mapping shared between DDraw and D3D7 stubs. |
-| **State blocks** | D3D7 has `ApplyStateBlock()` that batch-applies captured render state. Need to replay these efficiently. | Store state block as a delta to apply to current state. |
+| No T&L hardware | WebGPU has no built-in transform and lighting. D3D7/8 games expect the driver to handle `SetTransform`, `SetLight`, `SetMaterial`. | Emulate entirely in vertex shader with a `SceneUniforms` uniform buffer. |
+| Texture stage combiners | D3D7/8 have up to 8 texture stages with configurable ops (MODULATE, ADD, BLEND, etc.). Each combo is a different shader. | Generate shader variants per texture stage config, or use a über-shader with branches. |
+| Mutable pipeline state | D3D7/8 let you change blend/cull/depth state per-draw with `SetRenderState()`. WebGPU pipelines are immutable. | Pipeline state cache keyed on state bits; may create hundreds of pipelines. |
+| FVF complexity | Flexible Vertex Format allows arbitrary vertex layouts described by flag bits. Each combo needs a different `GPUVertexBufferLayout`. | Parse FVF flags → build layout descriptor at `SetVertexShader(fvf)` time. |
+| Inline vertex data | D3D7's `DrawPrimitive` passes vertex data inline (no buffer). WebGPU requires GPU buffers. | Upload inline data to a transient vertex buffer per draw call. |
+| D3D7+DirectDraw coupling | D3D7 devices are obtained from DirectDraw surfaces. Surface management, display mode, and rendering are intertwined. | Maintain a unified surface → texture mapping shared between DDraw and D3D7 stubs. |
+| State blocks | D3D7 has `ApplyStateBlock()` that batch-applies captured render state. Need to replay these efficiently. | Store state block as a delta to apply to current state. |
 
-### 3a. D3D7 — The Base Fixed-Function API
+### 3a. D3D7: the base fixed-function API
 
-D3D7 is tightly integrated with DirectDraw — a game creates an IDirectDraw7
+D3D7 is tightly integrated with DirectDraw: a game creates an IDirectDraw7
 object, then obtains an IDirect3DDevice7 from it. All rendering uses the
 fixed-function pipeline; there are no programmable shaders.
 
@@ -607,7 +607,7 @@ D3D7 App
   └── Flip() / Present via DirectDraw        →  Submit command buffer
 ```
 
-#### D3D7 API → WebGPU Mapping
+#### D3D7 API to WebGPU mapping
 
 | D3D7 Call | WebGPU Action |
 |---|---|
@@ -632,12 +632,12 @@ D3D7 App
 | `Load(dstTex, dstPoint, srcTex, srcRect, flags)` | `copyTextureToTexture()` |
 | `ApplyStateBlock(handle)` | Batch-apply cached render states |
 
-#### Shared WGSL Shaders (used by D3D7 and D3D8)
+#### Shared WGSL shaders (used by D3D7 and D3D8)
 
-These shaders emulate the fixed-function transform & lighting pipeline. They
-are used by both D3D7 (always) and D3D8 (when no programmable shaders are set).
+These shaders emulate the fixed-function transform and lighting pipeline, for
+D3D7 always and for D3D8 when no programmable shaders are set.
 
-##### Uniform Buffer Layout
+##### Uniform buffer layout
 
 ```wgsl
 struct SceneUniforms {
@@ -681,7 +681,7 @@ struct Light {
 };
 ```
 
-##### Vertex Shader (Fixed-Function Emulation)
+##### Vertex shader (fixed-function emulation)
 
 ```wgsl
 @group(0) @binding(0) var<uniform> scene: SceneUniforms;
@@ -752,7 +752,7 @@ fn vs_fixed(in: VertexInput) -> VertexOutput {
 }
 ```
 
-##### Fragment Shader (Fixed-Function Emulation)
+##### Fragment shader (fixed-function emulation)
 
 ```wgsl
 @group(0) @binding(0) var<uniform> scene: SceneUniforms;
@@ -777,7 +777,7 @@ fn fs_fixed(in: VertexOutput) -> @location(0) vec4f {
 }
 ```
 
-#### Blend Factor Mapping (shared by D3D7/8/9)
+#### Blend factor mapping (shared by D3D7/8/9)
 
 | D3DBLEND | WebGPU GPUBlendFactor |
 |---|---|
@@ -792,10 +792,10 @@ fn fs_fixed(in: VertexOutput) -> @location(0) vec4f {
 | `D3DBLEND_DESTCOLOR` | `'dst'` |
 | `D3DBLEND_INVDESTCOLOR` | `'one-minus-dst'` |
 
-#### Pipeline State Caching (shared by D3D7/8)
+#### Pipeline state caching (shared by D3D7/8)
 
-D3D7 and D3D8 allow changing render states call-by-call, but WebGPU pipelines
-are immutable. We need a pipeline cache keyed on the mutable state bits:
+D3D7 and D3D8 allow changing render states call by call, but WebGPU pipelines
+are immutable, so we need a pipeline cache keyed on the mutable state bits:
 
 ```javascript
 // Key: blend_enable | blend_src | blend_dst | cull_mode | depth_enable | depth_func
@@ -836,14 +836,14 @@ function getPipeline(state) {
 }
 ```
 
-### 3b. D3D8 — Additions Over D3D7
+### 3b. D3D8: additions over D3D7
 
 D3D8 separated Direct3D from DirectDraw into its own IDirect3D8 interface and
-added optional programmable vertex/pixel shaders (SM 1.0–1.4). The fixed-function
-pipeline remains identical — D3D8 games that don't use shaders are handled by
-the same `vs_fixed`/`fs_fixed` WGSL shaders above.
+added optional programmable vertex/pixel shaders (SM 1.0-1.4). The fixed-function
+pipeline is identical, so the `vs_fixed`/`fs_fixed` WGSL shaders above also
+handle D3D8 games that don't use shaders.
 
-**What D3D8 adds:**
+What D3D8 adds:
 
 | Feature | Change from D3D7 |
 |---|---|
@@ -852,9 +852,9 @@ the same `vs_fixed`/`fs_fixed` WGSL shaders above.
 | Pixel shaders (PS 1.0–1.4) | Optional replacement for fixed-function texture stages |
 | `CreateVertexBuffer` / `CreateIndexBuffer` | Explicit GPU buffer objects (D3D7 had these too via DirectDraw) |
 | `SetVertexShader(fvf_or_handle)` | Dual-purpose: FVF code for fixed-function, handle for programmable |
-| `Present()` | Replaces DirectDraw's `Flip()` — same WebGPU action |
+| `Present()` | Replaces DirectDraw's `Flip()`; same WebGPU action |
 
-#### D3D8 API → WebGPU Mapping (additions over D3D7)
+#### D3D8 API to WebGPU mapping (additions over D3D7)
 
 D3D8 inherits all D3D7 mappings. These are the calls with changed or new semantics:
 
@@ -874,16 +874,13 @@ D3D8 inherits all D3D7 mappings. These are the calls with changed or new semanti
 | `Present(src, dst, hwnd, dirty)` | `device.queue.submit(...)` |
 | `SetRenderState(D3DRS_*, val)` | Same as D3D7 but with D3DRS_* constants (numerically different) |
 
----
+## Tier 4: D3D9 programmable shader emulation
 
-## Tier 4: D3D9 Programmable Shader Emulation
+Direct3D 9 adds HLSL (High-Level Shader Language) with Shader Model 2.0-3.0,
+vertex declarations, multiple render targets, and many texture and blend states.
+Many late-era Win32 games (2004-2009 and beyond) use D3D9.
 
-Direct3D 9 extends D3D8 significantly by adding HLSL (High-Level Shader Language)
-with Shader Model 2.0–3.0, vertex declarations, multiple render targets, and
-numerous texture/blend state additions. Many late-era Win32 games (2004–2009 and
-beyond) use D3D9.
-
-**Implementation Checklist:**
+Implementation checklist:
 - [ ] Create `d3d9.zig` stub module with `IDirect3D9` / `IDirect3DDevice9` COM interfaces
 - [ ] Build SM2/SM3 bytecode → WGSL translator (register-based ISA, ~100 opcodes)
 - [ ] Implement `CreateVertexShader` / `CreatePixelShader` → translate + `createShaderModule()`
@@ -904,7 +901,7 @@ beyond) use D3D9.
 - [ ] Verify with a D3D9 fixed-function game
 - [ ] Verify with a D3D9 shader-based game (e.g., Half-Life 2)
 
-### What's New in D3D9 vs D3D8
+### D3D9 compared with D3D8
 
 | Feature | D3D8 | D3D9 |
 |---|---|---|
@@ -918,22 +915,21 @@ beyond) use D3D9.
 | Texture formats | ~20 common | ~40 + compressed (DXT1-5), floating-point formats |
 | Shared resources | No | Cross-process texture/buffer sharing |
 
-### Why D3D9 Is the Hardest Translation
+### Why D3D9 is the hardest translation
 
-D3D9 is arguably the most difficult API to translate to WebGPU. It combines
-an implicit, mutable state machine with programmable shaders, creating a
-"worst of both worlds" situation:
+D3D9 is arguably the most difficult API to translate to WebGPU, because it
+combines an implicit, mutable state machine with programmable shaders:
 
 | Challenge | Problem | Mitigation |
 |---|---|---|
-| **Implicit state machine** | D3D9 has hundreds of render states that can be changed individually between draw calls. WebGPU needs all state up front in immutable pipelines. | Massive pipeline cache. Hot path: hash current state → lookup/create pipeline. |
-| **Shader bytecode (SM2/3)** | D3D9 uses a proprietary register-based bytecode. No existing WASM-targeting translator exists. | Build a custom bytecode → WGSL translator (~100 opcodes, feasible but significant work). |
-| **Mixed fixed-function + shader** | D3D9 games can use fixed-function for some passes and shaders for others, even in the same frame. `SetVertexShader(NULL)` reverts to fixed-function. | Support both paths: fixed-function `vs_fixed`/`fs_fixed` from Tier 3, plus translated shaders. |
-| **Immediate mode drawing** | `DrawPrimitiveUP` passes raw vertex arrays on the stack. No pre-created GPU buffers. | Upload to a ring buffer of transient vertex buffers each frame. |
-| **Texture stage state (FFP)** | When using fixed-function, D3D9 still has texture stage states (COLOROP, ALPHAOP, etc.) controlling pixel blending. | Same über-shader approach as Tier 3, expanded for D3D9's additional ops. |
-| **SetRenderState sprawl** | Over 200 render state values control everything from alpha test to stencil ops to fog density. Each change may require a pipeline rebuild. | Classify states into pipeline-affecting (need rebuild) vs uniform-only (cheap update). |
-| **Swizzled/compressed textures** | D3D9 games create textures in many formats including DXT1-5, V8U8 (signed normal), L8 (luminance), A8P8 (palettized+alpha). | Map common formats directly; decompress/convert rare formats on CPU. |
-| **Query objects** | Occlusion queries (`D3DQUERYTYPE_OCCLUSION`) used for lens flare, etc. | WebGPU supports occlusion queries natively — one of the easier parts. |
+| Implicit state machine | D3D9 has hundreds of render states that can be changed individually between draw calls. WebGPU needs all state up front in immutable pipelines. | Massive pipeline cache. Hot path: hash current state → lookup/create pipeline. |
+| Shader bytecode (SM2/3) | D3D9 uses a proprietary register-based bytecode. No existing WASM-targeting translator exists. | Build a custom bytecode → WGSL translator (~100 opcodes, feasible but significant work). |
+| Mixed fixed-function + shader | D3D9 games can use fixed-function for some passes and shaders for others, even in the same frame. `SetVertexShader(NULL)` reverts to fixed-function. | Support both paths: fixed-function `vs_fixed`/`fs_fixed` from Tier 3, plus translated shaders. |
+| Immediate mode drawing | `DrawPrimitiveUP` passes raw vertex arrays on the stack. No pre-created GPU buffers. | Upload to a ring buffer of transient vertex buffers each frame. |
+| Texture stage state (FFP) | When using fixed-function, D3D9 still has texture stage states (COLOROP, ALPHAOP, etc.) controlling pixel blending. | Same über-shader approach as Tier 3, expanded for D3D9's additional ops. |
+| SetRenderState sprawl | Over 200 render state values control everything from alpha test to stencil ops to fog density. Each change may require a pipeline rebuild. | Classify states into pipeline-affecting (need rebuild) vs uniform-only (cheap update). |
+| Swizzled/compressed textures | D3D9 games create textures in many formats including DXT1-5, V8U8 (signed normal), L8 (luminance), A8P8 (palettized+alpha). | Map common formats directly; decompress/convert rare formats on CPU. |
+| Query objects | Occlusion queries (`D3DQUERYTYPE_OCCLUSION`) used for lens flare, etc. | WebGPU supports occlusion queries natively. One of the easier parts. |
 
 ### Architecture
 
@@ -952,16 +948,17 @@ D3D9 App
   └── DrawPrimitive / DrawIndexedPrimitive  →  Same as D3D8
 ```
 
-### Shader Translation: D3D9 Bytecode → WGSL
+### Shader translation: D3D9 bytecode to WGSL
 
-D3D9 shaders can be provided as either:
-1. **Pre-compiled bytecode** (output of `D3DXCompileShader` or `fxc.exe`)
-2. **HLSL source** (compiled at runtime via `D3DXCompileShader`)
+A D3D9 game ships its shaders as either:
 
-For our emulator, the guest app passes bytecode to `CreateVertexShader()` /
-`CreatePixelShader()`. We need to translate this bytecode to WGSL.
+1. Pre-compiled bytecode (output of `D3DXCompileShader` or `fxc.exe`)
+2. HLSL source (compiled at runtime via `D3DXCompileShader`)
 
-**SM2/SM3 bytecode** is a simple register-based ISA with ~100 opcodes:
+Either way the guest app passes bytecode to `CreateVertexShader()` /
+`CreatePixelShader()`, and we need to translate that bytecode to WGSL.
+
+SM2/SM3 bytecode is a simple register-based ISA with ~100 opcodes:
 
 ```
 ; Example: ps_2_0 bytecode (disassembled)
@@ -973,7 +970,7 @@ mul r0, r0, c0       ; modulate by constant
 mov oC0, r0          ; output color
 ```
 
-This translates mechanically to WGSL:
+It translates mechanically to WGSL:
 
 ```wgsl
 // Translated from ps_2_0 bytecode
@@ -994,7 +991,7 @@ fn fs_translated(in: PsInput) -> @location(0) vec4f {
 }
 ```
 
-### Key SM2/SM3 Instructions → WGSL
+### Key SM2/SM3 instructions in WGSL
 
 | D3D9 SM Instruction | WGSL Equivalent |
 |---|---|
@@ -1013,7 +1010,7 @@ fn fs_translated(in: PsInput) -> @location(0) vec4f {
 | `rep count ... endrep` | `for (var i = 0u; i < count; i++) { ... }` |
 | `m4x4 dst, src, mat` | `dst = mat * src` (4 dp4 instructions) |
 
-### D3D9 Vertex Declarations → GPUVertexBufferLayout
+### D3D9 vertex declarations to GPUVertexBufferLayout
 
 D3D9 introduced `D3DVERTEXELEMENT9` arrays for flexible vertex format description:
 
@@ -1040,7 +1037,7 @@ const vertexBufferLayout = {
 };
 ```
 
-### D3D9 Type Mapping
+### D3D9 type mapping
 
 | D3DDECLTYPE | WebGPU Format |
 |---|---|
@@ -1058,7 +1055,7 @@ const vertexBufferLayout = {
 | `D3DDECLTYPE_FLOAT16_2` | `'float16x2'` |
 | `D3DDECLTYPE_FLOAT16_4` | `'float16x4'` |
 
-### D3D9 API → WebGPU Mapping (additions over D3D8)
+### D3D9 API to WebGPU mapping (additions over D3D8)
 
 | D3D9 Call | WebGPU Action |
 |---|---|
@@ -1080,7 +1077,7 @@ const vertexBufferLayout = {
 | `SetScissorRect(rect)` | `pass.setScissorRect(x, y, w, h)` |
 | `CreateQuery(D3DQUERYTYPE_OCCLUSION, ...)` | `pass.beginOcclusionQuery()` / `endOcclusionQuery()` |
 
-### Sampler State Mapping
+### Sampler state mapping
 
 | D3DSAMPLERSTATETYPE | WebGPU GPUSamplerDescriptor Field |
 |---|---|
@@ -1094,22 +1091,19 @@ const vertexBufferLayout = {
 | `D3DSAMP_MIPMAPLODBIAS` | `lodMinClamp` / `lodMaxClamp` (approximate) |
 | `D3DSAMP_BORDERCOLOR` | Not directly supported in WebGPU; use `'clamp-to-edge'` |
 
-### Fixed-Function Fallback for D3D9
+### Fixed-function fallback for D3D9
 
-Many D3D9 games still use the fixed-function pipeline (no custom shaders). When
-`SetVertexShader(NULL)` is called, D3D9 falls back to fixed-function T&L — we
-use the same WGSL shaders from Tier 3 (`vs_fixed` / `fs_fixed`).
+Many D3D9 games still use the fixed-function pipeline (no custom shaders). After
+`SetVertexShader(NULL)`, D3D9 falls back to fixed-function T&L; for that we use
+the WGSL shaders from Tier 3 (`vs_fixed` / `fs_fixed`).
 
----
+## Tier 5: D3D10 pipeline emulation
 
-## Tier 5: D3D10 Modern Pipeline Emulation
+Direct3D 10 removes the fixed-function pipeline entirely, requires Shader
+Model 4.0 for all rendering, introduces geometry shaders, and uses explicit state
+objects, which map well to WebGPU's design.
 
-Direct3D 10 represents a major architectural shift. It removes the fixed-function
-pipeline entirely, requires Shader Model 4.0 for all rendering, introduces
-geometry shaders, and uses an explicit state-object model that actually maps well
-to WebGPU's design.
-
-**Implementation Checklist:**
+Implementation checklist:
 - [ ] Create `d3d10.zig` stub module with `ID3D10Device` COM interface
 - [ ] Build SM4 bytecode (DXBC) → WGSL translator
 - [ ] Implement `CreateVertexShader` / `CreatePixelShader` → translate + `createShaderModule()`
@@ -1136,38 +1130,36 @@ to WebGPU's design.
 - [ ] Support independent blend per render target (D3D10.1)
 - [ ] Verify with a D3D10 game (e.g., Assassin's Creed)
 
-### What's New in D3D10 vs D3D9
+### D3D10 compared with D3D9
 
 | Feature | D3D9 | D3D10 |
 |---|---|---|
-| Fixed-function pipeline | Available as fallback | **Removed entirely** |
-| Shader model | SM 2.0–3.0 | **SM 4.0 required** |
+| Fixed-function pipeline | Available as fallback | Removed entirely |
+| Shader model | SM 2.0–3.0 | SM 4.0 required |
 | Shader language | HLSL (compiled to SM bytecode) | HLSL (compiled to SM4 bytecode) |
-| Geometry shader | Not available | **New pipeline stage** |
+| Geometry shader | Not available | New pipeline stage |
 | Input layout | Vertex declarations / FVF | `ID3D10InputLayout` |
-| Constant management | `SetXxxShaderConstantF()` registers | **Constant buffers** (structured) |
+| Constant management | `SetXxxShaderConstantF()` registers | Constant buffers (structured) |
 | Resource binding | Slots per stage | Resource views (SRV, RTV, DSV, UAV) |
-| State objects | Per-call render states | **Immutable state objects** |
-| Resource access | `Lock()` / `Unlock()` | **`Map()` / `Unmap()`** |
-| Validation | Runtime, often at draw time | **Creation-time validation** |
+| State objects | Per-call render states | Immutable state objects |
+| Resource access | `Lock()` / `Unlock()` | `Map()` / `Unmap()` |
+| Validation | Runtime, often at draw time | Creation-time validation |
 | Texture arrays | No | Texture2DArray, volume textures |
 | Stream output | No | Geometry shader → buffer output |
 
-### Why D3D10 Maps Well to WebGPU
+### Why D3D10 maps well to WebGPU
 
-D3D10's design philosophy is remarkably similar to WebGPU's:
-
-1. **Immutable state objects**: D3D10's `ID3D10BlendState`, `ID3D10RasterizerState`,
+1. The immutable state objects `ID3D10BlendState`, `ID3D10RasterizerState`, and
    `ID3D10DepthStencilState` map directly to WebGPU's pipeline descriptor fields.
-   No more pipeline cache hacking — the app already creates explicit state objects.
+   The app already creates explicit state objects, so the pipeline cache of the
+   earlier tiers is not needed.
 
-2. **Constant buffers**: D3D10's `ID3D10Buffer` with constant buffer usage maps
-   1:1 to WebGPU's `GPUBuffer` with `UNIFORM` usage.
+2. An `ID3D10Buffer` with constant buffer usage maps 1:1 to a `GPUBuffer` with
+   `UNIFORM` usage.
 
-3. **Resource views**: D3D10's Shader Resource Views (SRV) correspond to WebGPU's
-   `GPUTextureView` + bind groups.
+3. Shader Resource Views (SRV) correspond to `GPUTextureView` + bind groups.
 
-4. **Input layouts**: `ID3D10InputLayout` maps directly to `GPUVertexBufferLayout`.
+4. `ID3D10InputLayout` maps directly to `GPUVertexBufferLayout`.
 
 ### Architecture
 
@@ -1195,7 +1187,7 @@ D3D10 App
   └── DrawIndexed(indexCount, startIdx, baseV)→  pass.drawIndexed()
 ```
 
-### D3D10 API → WebGPU Mapping
+### D3D10 API to WebGPU mapping
 
 | D3D10 Call | WebGPU Action |
 |---|---|
@@ -1233,10 +1225,10 @@ D3D10 App
 | `ClearRenderTargetView(rtv, color)` | `loadOp: 'clear', clearValue: color` |
 | `ClearDepthStencilView(dsv, flags, d, s)` | `depthClearValue: d, stencilClearValue: s` |
 
-### D3D10 Constant Buffers → WebGPU Uniform Buffers
+### D3D10 constant buffers to WebGPU uniform buffers
 
-D3D10 replaced per-register shader constants with structured constant buffers.
-This maps very naturally to WebGPU:
+D3D10 replaced per-register shader constants with structured constant buffers,
+which correspond to WebGPU uniform buffers:
 
 ```c
 // D3D10: App creates a constant buffer
@@ -1260,17 +1252,17 @@ struct PerFrame {
 The app calls `UpdateSubresource()` or `Map()/Unmap()` to update the buffer,
 which becomes `queue.writeBuffer()` in WebGPU.
 
-### Geometry Shader Emulation
+### Geometry shader emulation
 
-WebGPU does **not** have geometry shaders. D3D10 geometry shaders must be
-emulated. Fortunately, most D3D10 games use geometry shaders sparingly, for:
+WebGPU does not have geometry shaders, so D3D10 geometry shaders must be
+emulated. Most D3D10 games use them sparingly, for:
 
-1. **Point sprite expansion** (point → quad): Emit 4 vertices per point
-2. **Billboard generation**: Similar to point sprites
-3. **Shadow volume extrusion**: Extrude silhouette edges
-4. **Single-pass cubemap rendering**: Render to 6 faces using `SV_RenderTargetArrayIndex`
+1. Point sprite expansion (point to quad): emits 4 vertices per point
+2. Billboard generation: similar to point sprites
+3. Shadow volume extrusion: extrudes silhouette edges
+4. Single-pass cubemap rendering: renders to 6 faces using `SV_RenderTargetArrayIndex`
 
-**Emulation strategies**:
+Emulation strategies:
 
 | GS Use Case | WebGPU Emulation |
 |---|---|
@@ -1280,7 +1272,7 @@ emulated. Fortunately, most D3D10 games use geometry shaders sparingly, for:
 | Render target array indexing | Multiple render passes (one per layer) |
 | Complex topology changes | Compute shader pre-pass generating output vertex buffer |
 
-For the compute-based approach:
+The compute-based approach:
 
 ```wgsl
 // Compute shader emulating a geometry shader that expands points to quads
@@ -1311,7 +1303,7 @@ fn gs_point_to_quad(@builtin(global_invocation_id) gid: vec3u) {
 }
 ```
 
-### SM4 Bytecode Translation
+### SM4 bytecode translation
 
 SM4 bytecode (DXBC format) is more complex than SM2/3 but still translatable:
 
@@ -1328,26 +1320,26 @@ SM4 bytecode (DXBC format) is more complex than SM2/3 but still translatable:
 | `discard` (clip/texkill) | `discard` statement |
 | Dynamic indexing of constant buffers | Array indexing in uniform struct |
 
-### D3D10.1 Additions (Shader Model 4.1)
+### D3D10.1 additions (Shader Model 4.1)
 
 D3D10.1 is a minor revision shipped with Windows Vista SP1. Most D3D10 games
-also work on D3D10.1 hardware. The additions are small but some games require
+also work on D3D10.1 hardware. The additions are small, but some games require
 them:
 
 | D3D10.1 Feature | WebGPU Mapping | Notes |
 |---|---|---|
-| **SM 4.1** (vs_4_1, ps_4_1, gs_4_1) | Extend SM4 translator with new opcodes | Adds `SampleGrad`, `Gather`, cubemap array sampling |
-| **Cubemap arrays** (`TextureCubeArray`) | `texture_cube_array<f32>` | WebGPU supports cube array textures natively |
-| **MSAA sample access** (`SV_SampleIndex`, `Sample()`) | `@builtin(sample_index)` + `textureSampleLevel()` | Per-sample shading for AA |
-| **Independent blend per RT** | `GPURenderPipeline` targets array with per-target blend | WebGPU supports independent blend per color attachment |
-| **Extended formats** | Same DXGI format table below | Adds `DXGI_FORMAT_R16G16B16A16_TYPELESS` variants |
-| **`CopySubresourceRegion1`** | `encoder.copyTextureToTexture()` with subregion | Box copy within textures |
-| **Read-only depth/stencil views** | Depth texture as both attachment and SRV | Bind depth as read-only + sample in shader |
+| SM 4.1 (vs_4_1, ps_4_1, gs_4_1) | Extend SM4 translator with new opcodes | Adds `SampleGrad`, `Gather`, cubemap array sampling |
+| Cubemap arrays (`TextureCubeArray`) | `texture_cube_array<f32>` | WebGPU supports cube array textures natively |
+| MSAA sample access (`SV_SampleIndex`, `Sample()`) | `@builtin(sample_index)` + `textureSampleLevel()` | Per-sample shading for AA |
+| Independent blend per RT | `GPURenderPipeline` targets array with per-target blend | WebGPU supports independent blend per color attachment |
+| Extended formats | Same DXGI format table below | Adds `DXGI_FORMAT_R16G16B16A16_TYPELESS` variants |
+| `CopySubresourceRegion1` | `encoder.copyTextureToTexture()` with subregion | Box copy within textures |
+| Read-only depth/stencil views | Depth texture as both attachment and SRV | Bind depth as read-only + sample in shader |
 
-**Strategy**: D3D10.1 features are handled within the Tier 5 SM4 translator —
-no separate tier needed. When a game requests a `D3D10_1` device via
-`D3D10CreateDevice1()`, we report `D3D10_FEATURE_LEVEL_10_1` and enable the
-extra opcodes in the shader translator.
+The Tier 5 SM4 translator handles D3D10.1 features, so no separate tier is
+needed. When a game requests a `D3D10_1` device via `D3D10CreateDevice1()`, we
+report `D3D10_FEATURE_LEVEL_10_1` and enable the extra opcodes in the shader
+translator.
 
 ```zig
 // d3d10.zig — handle both D3D10 and D3D10.1 device creation
@@ -1357,10 +1349,10 @@ fn D3D10CreateDevice1(adapter: ?*anyopaque, driver_type: u32, ...) u32 {
 }
 ```
 
-### DXGI Format → WebGPU Texture Format Mapping
+### DXGI format to WebGPU texture format mapping
 
 D3D10 uses `DXGI_FORMAT` enum values instead of D3D8/9's `D3DFMT_*`. The most
-common formats map as follows:
+common formats:
 
 | DXGI_FORMAT | WebGPU GPUTextureFormat | Notes |
 |---|---|---|
@@ -1388,16 +1380,14 @@ common formats map as follows:
 | `DXGI_FORMAT_BC5_UNORM` | `'bc5-rg-unorm'` | Normal map compressed |
 | `DXGI_FORMAT_BC7_UNORM` | `'bc7-rgba-unorm'` | High-quality compressed |
 
----
+## Tier 6: D3D11 pipeline emulation
 
-## Tier 6: D3D11 Full Pipeline Emulation
-
-Direct3D 11 is the most widely used D3D version for PC gaming (2009–2015+).
+Direct3D 11 is the most widely used D3D version for PC gaming (2009-2015+).
 It extends D3D10 with tessellation, compute shaders, SM 5.0, and a
-device/context architecture split. It also introduces feature levels, allowing
-a single API to target hardware from D3D9 through D3D11.
+device/context split. Its feature levels let a single API target hardware from
+D3D9 through D3D11.
 
-**Implementation Checklist:**
+Implementation checklist:
 - [ ] Create `d3d11.zig` stub module with `ID3D11Device` / `ID3D11DeviceContext` COM interfaces
 - [ ] Extend SM4 bytecode translator to support SM5 (new opcodes, doubled constant limits)
 - [ ] Implement `CreateComputeShader` → translate SM5 → WGSL, `createComputePipeline()`
@@ -1412,43 +1402,45 @@ a single API to target hardware from D3D9 through D3D11.
 - [ ] Implement `CSSetShaderResources` / `CSSetUnorderedAccessViews` → compute bind groups
 - [ ] Verify with a D3D11 game (e.g., Skyrim)
 
-### Why D3D11 Is Challenging
+### Why D3D11 is challenging
 
-D3D11 maps better than D3D9 but has two features that WebGPU fundamentally
-lacks, requiring creative emulation:
+D3D11 maps better than D3D9, but two of its features, tessellation and deferred
+contexts, are missing from WebGPU and must be emulated. They and the smaller
+problems:
 
 | Challenge | Problem | Mitigation |
 |---|---|---|
-| **Tessellation** | D3D11's hull/tessellator/domain shader pipeline has no WebGPU equivalent. This is the single biggest gap. | Compute pre-pass: run hull+tessellator+domain logic in a compute shader, output to storage buffer, draw from that buffer. |
-| **Deferred contexts** | D3D11 allows recording commands on background threads. WASM is single-threaded, so true parallelism is impossible. | Record commands to a list (in WASM linear memory), replay into a single encoder. No real performance benefit, but correct behavior. |
-| **Dynamic shader linkage** | D3D11's `ID3D11ClassLinkage` allows runtime polymorphism in shaders by swapping interface implementations. | Pre-compile all variants at shader creation time, select the right one at bind time. |
-| **Unordered Access Views (UAVs)** | UAVs on pixel shader output (`OMSetRenderTargetsAndUnorderedAccessViews`) mix render attachments and storage bindings. | Map to WebGPU storage textures/buffers in a separate bind group. |
-| **Append/Consume buffers** | `AppendStructuredBuffer` / `ConsumeStructuredBuffer` use atomic counters for producer-consumer patterns. | Emulate counters via atomic operations on a storage buffer. |
-| **SM5 scope** | SM5 adds ~40 new opcodes over SM4, plus extended resource types and doubled register counts. | Extend the SM4 translator incrementally; many SM5 opcodes are straightforward WGSL mappings. |
+| Tessellation | D3D11's hull/tessellator/domain shader pipeline has no WebGPU equivalent. This is the single biggest gap. | Compute pre-pass: run hull+tessellator+domain logic in a compute shader, output to storage buffer, draw from that buffer. |
+| Deferred contexts | D3D11 allows recording commands on background threads. WASM is single-threaded, so true parallelism is impossible. | Record commands to a list (in WASM linear memory), replay into a single encoder. No real performance benefit, but correct behavior. |
+| Dynamic shader linkage | D3D11's `ID3D11ClassLinkage` allows runtime polymorphism in shaders by swapping interface implementations. | Pre-compile all variants at shader creation time, select the right one at bind time. |
+| Unordered Access Views (UAVs) | UAVs on pixel shader output (`OMSetRenderTargetsAndUnorderedAccessViews`) mix render attachments and storage bindings. | Map to WebGPU storage textures/buffers in a separate bind group. |
+| Append/Consume buffers | `AppendStructuredBuffer` / `ConsumeStructuredBuffer` use atomic counters for producer-consumer patterns. | Emulate counters via atomic operations on a storage buffer. |
+| SM5 scope | SM5 adds ~40 new opcodes over SM4, plus extended resource types and doubled register counts. | Extend the SM4 translator incrementally; many SM5 opcodes are straightforward WGSL mappings. |
 
-### What's New in D3D11 vs D3D10
+### D3D11 compared with D3D10
 
 | Feature | D3D10 | D3D11 |
 |---|---|---|
-| Shader model | SM 4.0 | **SM 5.0** |
-| Tessellation | Not available | **Hull + Tessellator + Domain shader** |
-| Compute shaders | Limited (cs_4_0/4_1) | **Full DirectCompute (cs_5_0)** |
-| API architecture | `ID3D10Device` (unified) | **`ID3D11Device` + `ID3D11DeviceContext`** (split) |
-| Multithreaded rendering | Limited | **Deferred contexts** for true MT command recording |
-| Feature levels | D3D10 hardware only | **D3D9–D3D11 hardware** via feature levels |
-| Dynamic shader linkage | Not available | **Interface-based shader polymorphism** |
-| UAV (compute read/write) | Not available | **Unordered Access Views** on all shader stages |
-| Structured buffers | Not available | **StructuredBuffer / RWStructuredBuffer** |
-| Append/consume buffers | Not available | **AppendStructuredBuffer / ConsumeStructuredBuffer** |
-| BC6H/BC7 textures | Not available | **HDR and high-quality compression** |
+| Shader model | SM 4.0 | SM 5.0 |
+| Tessellation | Not available | Hull + Tessellator + Domain shader |
+| Compute shaders | Limited (cs_4_0/4_1) | Full DirectCompute (cs_5_0) |
+| API architecture | `ID3D10Device` (unified) | `ID3D11Device` + `ID3D11DeviceContext` (split) |
+| Multithreaded rendering | Limited | Deferred contexts for true MT command recording |
+| Feature levels | D3D10 hardware only | D3D9–D3D11 hardware via feature levels |
+| Dynamic shader linkage | Not available | Interface-based shader polymorphism |
+| UAV (compute read/write) | Not available | Unordered Access Views on all shader stages |
+| Structured buffers | Not available | StructuredBuffer / RWStructuredBuffer |
+| Append/consume buffers | Not available | AppendStructuredBuffer / ConsumeStructuredBuffer |
+| BC6H/BC7 textures | Not available | HDR and high-quality compression |
 
-### Device / Context Split → WebGPU Mapping
+### Device/context split to WebGPU mapping
 
 D3D11 split `ID3D10Device` into two objects:
-- **`ID3D11Device`** — resource creation (thread-safe)
-- **`ID3D11DeviceContext`** — command recording + submission
 
-This maps naturally to WebGPU:
+- `ID3D11Device`: resource creation (thread-safe)
+- `ID3D11DeviceContext`: command recording + submission
+
+Both have WebGPU counterparts:
 
 | D3D11 Object | WebGPU Equivalent |
 |---|---|
@@ -1457,10 +1449,10 @@ This maps naturally to WebGPU:
 | `ID3D11DeviceContext` (deferred) | Record commands into a list, replay later |
 | `ID3D11ClassLinkage` | Compile multiple WGSL shader variants, select at bind time |
 
-### Tessellation Emulation
+### Tessellation emulation
 
-D3D11 added three tessellation stages: hull shader → fixed-function tessellator
-→ domain shader. WebGPU does **not** support tessellation. Emulation options:
+D3D11 added three tessellation stages: hull shader, fixed-function tessellator,
+and domain shader. WebGPU does not support tessellation. Emulation options:
 
 | Strategy | Approach | Tradeoff |
 |---|---|---|
@@ -1509,9 +1501,9 @@ fn tessellate(@builtin(global_invocation_id) gid: vec3u) {
 }
 ```
 
-### Compute Shaders → WebGPU Compute Pipelines
+### Compute shaders to WebGPU compute pipelines
 
-D3D11 compute shaders map almost directly to WebGPU compute:
+D3D11 compute shaders map almost directly:
 
 | D3D11 Compute Concept | WebGPU Equivalent |
 |---|---|
@@ -1530,7 +1522,7 @@ D3D11 compute shaders map almost directly to WebGPU compute:
 | `SV_GroupThreadID` | `@builtin(local_invocation_id)` |
 | `SV_DispatchThreadID` | `@builtin(global_invocation_id)` |
 
-### D3D11 API → WebGPU Mapping (additions over D3D10)
+### D3D11 API to WebGPU mapping (additions over D3D10)
 
 | D3D11 Call | WebGPU Action |
 |---|---|
@@ -1547,29 +1539,26 @@ D3D11 compute shaders map almost directly to WebGPU compute:
 | `CheckFeatureSupport(feature, data)` | Return capabilities based on WebGPU limits |
 | `GetFeatureLevel()` | Return `D3D_FEATURE_LEVEL_11_0` |
 
-### Feature Levels
+### Feature levels
 
-D3D11's feature level system lets an app query hardware capability:
+D3D11's feature levels let an app query hardware capability:
 
 | Feature Level | Our Response | Rationale |
 |---|---|---|
-| `D3D_FEATURE_LEVEL_9_1` – `9_3` | Report if only Tier 3 implemented | Matches fixed-function capability |
-| `D3D_FEATURE_LEVEL_10_0` – `10_1` | Report if Tier 5 implemented | SM4 shaders available |
+| `D3D_FEATURE_LEVEL_9_1` to `9_3` | Report if only Tier 3 implemented | Matches fixed-function capability |
+| `D3D_FEATURE_LEVEL_10_0` to `10_1` | Report if Tier 5 implemented | SM4 shaders available |
 | `D3D_FEATURE_LEVEL_11_0` | Report if Tier 6 implemented | SM5, compute, (emulated) tessellation |
 
-For games that check feature level and fall back gracefully, we can initially
-report a lower level and upgrade as we implement more tiers.
+For games that check the feature level and fall back gracefully, we can
+initially report a lower level and raise it as we implement more tiers.
 
----
+## Tier 7: D3D12 explicit pipeline emulation
 
-## Tier 7: D3D12 Explicit Pipeline Emulation
+Direct3D 12 is a low-level, explicit API designed for maximum GPU efficiency. Its
+design is so close to WebGPU's that many concepts map 1:1, which makes it in some
+ways easier to translate than D3D9's implicit state machine.
 
-Direct3D 12 is a low-level, explicit API designed for maximum GPU efficiency.
-Ironically, its design philosophy is so close to WebGPU's that many concepts
-map 1:1 — making it in some ways *easier* to translate than D3D9's implicit
-state machine.
-
-**Implementation Checklist:**
+Implementation checklist:
 - [ ] Create `d3d12.zig` stub module with `ID3D12Device` / `ID3D12CommandQueue` /
       `ID3D12GraphicsCommandList` COM interfaces
 - [ ] Implement `CreateCommandAllocator` / `CreateCommandList` → `createCommandEncoder()`
@@ -1587,24 +1576,24 @@ state machine.
 - [ ] Implement swap chain creation via `IDXGISwapChain` → canvas context
 - [ ] Verify with a D3D12 game
 
-### What's New in D3D12 vs D3D11
+### D3D12 compared with D3D11
 
 | Feature | D3D11 | D3D12 |
 |---|---|---|
-| API style | High-level, driver-managed | **Low-level, app-managed** |
-| Command recording | Immediate + deferred contexts | **Command lists + command queues** |
-| Pipeline state | Separate state objects | **Monolithic PSO (Pipeline State Object)** |
-| Resource binding | Fixed slots per stage | **Root signatures + descriptor heaps** |
-| Memory management | Driver-managed (pool system) | **Explicit heaps + placed/committed resources** |
-| Synchronization | Implicit (driver handles) | **Explicit fences + barriers** |
-| Resource state | Driver-tracked | **App-managed transitions (`ResourceBarrier`)** |
-| Multi-GPU | Implicit (driver routes) | **Explicit multi-adapter** |
-| Shader model | SM 5.0 | **SM 5.1 + SM 6.x** |
-| Bundle reuse | Deferred contexts (limited) | **Bundles (lightweight secondary cmd lists)** |
+| API style | High-level, driver-managed | Low-level, app-managed |
+| Command recording | Immediate + deferred contexts | Command lists + command queues |
+| Pipeline state | Separate state objects | Monolithic PSO (Pipeline State Object) |
+| Resource binding | Fixed slots per stage | Root signatures + descriptor heaps |
+| Memory management | Driver-managed (pool system) | Explicit heaps + placed/committed resources |
+| Synchronization | Implicit (driver handles) | Explicit fences + barriers |
+| Resource state | Driver-tracked | App-managed transitions (`ResourceBarrier`) |
+| Multi-GPU | Implicit (driver routes) | Explicit multi-adapter |
+| Shader model | SM 5.0 | SM 5.1 + SM 6.x |
+| Bundle reuse | Deferred contexts (limited) | Bundles (lightweight secondary cmd lists) |
 
-### Why D3D12 Maps Well to WebGPU
+### Why D3D12 maps well to WebGPU
 
-D3D12 and WebGPU share the same design DNA (both inspired by Vulkan/Metal):
+D3D12 and WebGPU have a similar design (both inspired by Vulkan/Metal):
 
 | D3D12 Concept | WebGPU Equivalent | Notes |
 |---|---|---|
@@ -1647,7 +1636,7 @@ D3D12 App
   └── queue->ExecuteCommandLists(count, lists) →  queue.submit([cmdBuffer])
 ```
 
-### D3D12 API → WebGPU Mapping
+### D3D12 API to WebGPU mapping
 
 | D3D12 Call | WebGPU Action |
 |---|---|
@@ -1685,10 +1674,11 @@ D3D12 App
 | `swapChain->GetCurrentBackBufferIndex()` | `context.getCurrentTexture()` |
 | `swapChain->Present(interval, flags)` | (implicit when render pass uses canvas texture) |
 
-### Resource Barriers: Why They Become No-Ops
+### Why resource barriers become no-ops
 
 D3D12 requires explicit `ResourceBarrier` calls to transition resources between
-states (e.g., render target → shader resource). WebGPU handles this internally:
+states (e.g., from render target to shader resource). WebGPU handles this
+internally:
 
 ```javascript
 // D3D12: explicit barrier required
@@ -1701,23 +1691,21 @@ cmdList.ResourceBarrier(1, &CD3DX12_RESOURCE_BARRIER::Transition(
 // Just use the texture in a bind group, and WebGPU inserts barriers.
 ```
 
-Our D3D12 `ResourceBarrier` stub simply logs the transition for debugging and
-returns. This is one of the few cases where the translation *simplifies* things.
+Our D3D12 `ResourceBarrier` stub would log the transition for debugging and
+return. This is one of the few cases where the translation simplifies things.
 
----
+## Tier 8: Vulkan emulation
 
-## Tier 8: Vulkan Emulation
+WebGPU was designed as a safe, portable abstraction over Vulkan (and Metal/D3D12),
+and many concepts map 1:1 or nearly so. Some Windows games ship with Vulkan
+renderers (id Tech, Source 2, many Linux-ported titles via Proton/DXVK).
+Emulating Vulkan on WebGPU is arguably the most natural translation of all the
+APIs covered here.
 
-Vulkan is WebGPU's closest relative — WebGPU was designed as a safe, portable
-abstraction over Vulkan (and Metal/D3D12). Many concepts map 1:1 or near-1:1.
-Some Windows games ship with Vulkan renderers (id Tech, Source 2, many
-Linux-ported titles via Proton/DXVK), and emulating Vulkan on WebGPU is arguably
-the most natural translation of all the APIs covered here.
-
-**Implementation Checklist:**
+Implementation checklist:
 - [ ] Create `vulkan-1.zig` stub (Vulkan ICD / loader shim)
 - [ ] Implement `vkCreateInstance` / `vkCreateDevice` → `requestAdapter()` + `requestDevice()`
-- [ ] Implement SPIR-V → WGSL translator (via naga or Tint compiled to WASM)
+- [ ] Implement SPIR-V to WGSL translator (via naga or Tint compiled to WASM)
 - [ ] Implement `vkCreateGraphicsPipelines` → `createRenderPipeline()`
 - [ ] Implement `vkCreateComputePipelines` → `createComputePipeline()`
 - [ ] Implement `vkCreateDescriptorSetLayout` → `createBindGroupLayout()`
@@ -1736,12 +1724,11 @@ the most natural translation of all the APIs covered here.
 - [ ] Implement swap chain via `vkCreateSwapchainKHR` → canvas context
 - [ ] Verify with a Vulkan game (e.g., Doom 2016)
 
-### Why Vulkan Maps to WebGPU
+### Why Vulkan maps to WebGPU
 
-WebGPU was explicitly designed as a "Vulkan-like" API for the web. WGSL was
-designed to be "trivially convertible" to/from SPIR-V. The conceptual overlap
-is so large that the main challenge is *removing* Vulkan's complexity rather
-than *adding* missing features:
+WebGPU was explicitly designed as a "Vulkan-like" API for the web, and WGSL to be
+"trivially convertible" to/from SPIR-V. They overlap so much that the main
+challenge is removing Vulkan's complexity, not adding missing features:
 
 | Vulkan Concept | WebGPU Equivalent | Simplification |
 |---|---|---|
@@ -1752,7 +1739,7 @@ than *adding* missing features:
 | `VkCommandPool` | (internal) | WebGPU manages command memory |
 | `VkCommandBuffer` | `GPUCommandEncoder` → `GPUCommandBuffer` | Same model |
 | `VkRenderPass` + `VkFramebuffer` | `GPURenderPassDescriptor` | Merged into one object |
-| `VkPipeline` (graphics) | `GPURenderPipeline` | Same — immutable, pre-compiled |
+| `VkPipeline` (graphics) | `GPURenderPipeline` | Same: immutable, pre-compiled |
 | `VkPipeline` (compute) | `GPUComputePipeline` | Same |
 | `VkPipelineLayout` | `GPUPipelineLayout` | Same |
 | `VkDescriptorSetLayout` | `GPUBindGroupLayout` | Same |
@@ -1793,13 +1780,12 @@ Vulkan App
   └── vkQueueSubmit(queue, submits, fence)       →  queue.submit([cmdBuffer])
 ```
 
-### SPIR-V → WGSL Shader Translation
+### SPIR-V to WGSL shader translation
 
 Vulkan shaders are SPIR-V bytecode. WGSL was designed to be trivially convertible
-from SPIR-V, so this is the most straightforward shader translation of all tiers:
-
-**Translation approach**: Use naga (Rust, can compile to WASM) or Tint (C++, can
-compile to WASM) to convert SPIR-V → WGSL at `vkCreateShaderModule` time:
+from SPIR-V, so this is the most straightforward shader translation of all tiers.
+Either naga (Rust) or Tint (C++), both of which can compile to WASM, converts
+SPIR-V to WGSL at `vkCreateShaderModule` time:
 
 ```javascript
 // JS host: SPIR-V → WGSL translation
@@ -1810,7 +1796,7 @@ function createShaderModule(spirvBytes) {
 }
 ```
 
-**Key mappings in the translation:**
+Key mappings in the translation:
 
 | SPIR-V / GLSL Concept | WGSL Equivalent |
 |---|---|
@@ -1831,11 +1817,11 @@ function createShaderModule(spirvBytes) {
 | `shared` (compute) | `var<workgroup>` |
 | `barrier()` | `workgroupBarrier()` |
 
-### Vulkan-Specific Challenges
+### Vulkan-specific challenges
 
-**Push constants**: Vulkan's `vkCmdPushConstants` allows small amounts of data
-to be pushed directly without buffer allocation. WebGPU has no push constants.
-Emulate by maintaining a small dynamic uniform buffer that is updated per-draw:
+Push constants: Vulkan's `vkCmdPushConstants` pushes small amounts of data
+directly, without allocating a buffer. WebGPU has no push constants. Emulate them
+with a small dynamic uniform buffer that is updated per draw:
 
 ```javascript
 // Emulate push constants with a small uniform buffer
@@ -1850,19 +1836,19 @@ function cmdPushConstants(stageFlags, offset, size, data) {
 }
 ```
 
-**Multiple queues**: Vulkan apps may use separate graphics, compute, and transfer
-queues for async operations. WebGPU has a single queue. For our emulation, all
-queue submissions go to `device.queue`. This means async compute/transfer
-overlap won't provide performance benefits, but correctness is maintained.
+Multiple queues: Vulkan apps may use separate graphics, compute, and transfer
+queues for async operations, but WebGPU has a single queue. All queue submissions
+go to `device.queue`, so async compute/transfer overlap gives no performance
+benefit, but the results stay correct.
 
-**Render pass compatibility**: Vulkan has an elaborate render pass system with
-subpasses, dependencies, and load/store ops. WebGPU's render passes are simpler
-(no subpasses). Multi-subpass render passes must be split into multiple WebGPU
-render passes with intermediate textures.
+Render passes: Vulkan's render passes have subpasses, dependencies, and
+load/store ops. WebGPU's are simpler (no subpasses), so multi-subpass render
+passes must be split into multiple WebGPU render passes with intermediate
+textures.
 
-**Memory allocation**: Vulkan requires explicit `vkAllocateMemory` +
-`vkBindBufferMemory`/`vkBindImageMemory`. WebGPU manages memory internally.
-Our stubs simply ignore the memory allocation calls and let WebGPU handle it:
+Memory allocation: Vulkan requires explicit `vkAllocateMemory` +
+`vkBindBufferMemory`/`vkBindImageMemory`. WebGPU manages memory internally, so
+our stubs ignore the memory allocation calls:
 
 ```zig
 // vkAllocateMemory → return a dummy handle
@@ -1870,7 +1856,7 @@ Our stubs simply ignore the memory allocation calls and let WebGPU handle it:
 // vkFreeMemory → no-op
 ```
 
-### Vulkan API → WebGPU Mapping
+### Vulkan API to WebGPU mapping
 
 | Vulkan Call | WebGPU Action |
 |---|---|
@@ -1883,7 +1869,7 @@ Our stubs simply ignore the memory allocation calls and let WebGPU handle it:
 | `vkCreatePipelineLayout(dev, info)` | `createPipelineLayout(desc)` |
 | `vkCreateGraphicsPipelines(dev, cache, infos)` | `createRenderPipeline(desc)` |
 | `vkCreateComputePipelines(dev, cache, infos)` | `createComputePipeline(desc)` |
-| `vkCreateDescriptorPool(dev, info)` | (no pool needed — create bind groups directly) |
+| `vkCreateDescriptorPool(dev, info)` | (no pool needed; create bind groups directly) |
 | `vkAllocateDescriptorSets(dev, info)` | `createBindGroup(desc)` |
 | `vkUpdateDescriptorSets(dev, writes, copies)` | Recreate `createBindGroup()` with new entries |
 | `vkCreateBuffer(dev, info)` | `createBuffer({size, usage})` |
@@ -1927,33 +1913,31 @@ Our stubs simply ignore the memory allocation calls and let WebGPU handle it:
 | `vkAcquireNextImageKHR(dev, swap, ...)` | `context.getCurrentTexture()` |
 | `vkQueuePresentKHR(queue, info)` | (implicit on canvas texture) |
 
----
+## Cross-tier concerns
 
-## Cross-Cutting Concerns
+These topics apply to all tiers and D3D versions.
 
-These topics apply across all tiers and D3D versions.
-
-**Implementation Checklist:**
+Implementation checklist:
 - [ ] Implement `requestAnimationFrame`-based frame pacing (replace the `pauseOrAdvance` wait in `renderer.pushFrame()`)
 - [ ] Implement alpha test emulation via WGSL `discard` in fragment shaders
-- [ ] Implement DXT1/DXT3/DXT5 → BC1/BC2/BC3 compressed texture upload path
+- [ ] Implement the DXT1/DXT3/DXT5 to BC1/BC2/BC3 compressed texture upload path
 - [ ] Check `texture-compression-bc` feature support at adapter request time
 - [ ] Implement software DXT decompression fallback for browsers without BC support
 - [ ] Implement WebGPU device loss handler (`device.lost` promise) with auto-recovery
 - [ ] Implement MSAA texture creation and resolve pass for games requesting multisampling
 - [ ] Add VSync / frame rate cap configuration
 
-### Frame Pacing and VSync
+### Frame pacing and VSync
 
 The current native path paces frames in `renderer.pushFrame()`: it compares
 `runtime.monoMilliTimestamp()` against the last frame and, when the frame is
 early, calls `runtime.pauseOrAdvance()` for the remainder, which sleeps on the
-host clock or charges a virtual one. In the browser, this changes fundamentally:
+host clock or charges a virtual one. In the browser:
 
-- **`requestAnimationFrame`** provides natural VSync-aligned frame timing
-- The emulator's main loop must become **non-blocking** — the x86 interpreter
-  runs a time-budgeted slice per rAF callback rather than blocking in a sleep
-- Frame presentation via `device.queue.submit()` is inherently non-blocking
+- `requestAnimationFrame` provides VSync-aligned frame timing
+- The emulator's main loop must become non-blocking: the x86 interpreter runs a
+  time-budgeted slice per rAF callback instead of blocking in a sleep
+- Frame presentation via `device.queue.submit()` does not block
 
 ```javascript
 // Browser render loop
@@ -1973,24 +1957,25 @@ function gameLoop(timestamp) {
 requestAnimationFrame(gameLoop);
 ```
 
-For D3D's `Present()` and DirectDraw's `Flip()`, the call acts as the
-frame boundary. The stub signals the JS host that a frame is ready, and the
-host defers the next interpreter slice to the next rAF callback. This naturally
-implements VSync without any explicit sleep.
+D3D's `Present()` and DirectDraw's `Flip()` mark the frame boundary. The stub
+signals the JS host that a frame is ready, and the host defers the next
+interpreter slice to the next rAF callback, which gives VSync without any
+explicit sleep.
 
-**`WaitForVerticalBlank`** (DirectDraw) becomes a no-op — the rAF-driven loop
+`WaitForVerticalBlank` (DirectDraw) becomes a no-op, because the rAF-driven loop
 already synchronizes to vertical blank.
 
-### Alpha Test Emulation
+### Alpha test emulation
 
 D3D7/8/9 provide fixed-function alpha testing via render states:
-- `D3DRS_ALPHATESTENABLE` — enable/disable
-- `D3DRS_ALPHAREF` — reference value (0–255)
-- `D3DRS_ALPHAFUNC` — comparison function (NEVER, LESS, EQUAL, LEQUAL, etc.)
 
-WebGPU has **no** alpha test stage. This must be emulated in the fragment shader
-with a conditional `discard`. This is critical for correct rendering of foliage,
-fences, text sprites, and any masked geometry:
+- `D3DRS_ALPHATESTENABLE`: enable/disable
+- `D3DRS_ALPHAREF`: reference value (0-255)
+- `D3DRS_ALPHAFUNC`: comparison function (NEVER, LESS, EQUAL, LEQUAL, etc.)
+
+WebGPU has no alpha test stage, so the fragment shader must emulate it with a
+conditional `discard`. Foliage, fences, text sprites, and any other masked
+geometry need it to render correctly:
 
 ```wgsl
 // Added to all fragment shaders when alpha test is enabled
@@ -2030,16 +2015,14 @@ fn fs_fixed(in: VertexOutput) -> @location(0) vec4f {
 }
 ```
 
-**Performance note**: `discard` in fragment shaders disables early-Z on some
-GPUs. Games that abuse alpha test for large-area effects (like chain-link fences
-covering the screen) may see performance impact. This matches the cost of real
-hardware alpha test, so it's authentic behavior.
+`discard` in fragment shaders disables early-Z on some GPUs. Games that use alpha
+test for large-area effects (like chain-link fences covering the screen) may run
+slower. Real hardware alpha test has the same cost.
 
-### Compressed Texture Formats (DXT / BC)
+### Compressed texture formats (DXT / BC)
 
-Many Win32 games load DDS texture files with DXT-compressed data. These must be
-supported for correct rendering — without them, most textured 3D games will show
-solid colors or garbage.
+Many Win32 games load DDS texture files with DXT-compressed data. Without support
+for them, most textured 3D games will show solid colors or garbage.
 
 WebGPU supports BC compression via the `texture-compression-bc` device feature:
 
@@ -2059,8 +2042,8 @@ const device = await adapter.requestDevice({
 | `D3DFMT_DXT5` | `DXT5` | `'bc3-rgba-unorm'` | 4:1 compression, interpolated alpha |
 
 The compressed data from the guest's `Lock()`/`Unlock()` or `UpdateSubresource()`
-can be uploaded directly to the WebGPU texture — no decompression needed on the
-CPU side. The GPU handles decompression in hardware.
+can be uploaded directly to the WebGPU texture. The GPU decompresses it in
+hardware, so the CPU does not have to.
 
 ```javascript
 // Upload DXT-compressed texture data
@@ -2075,14 +2058,14 @@ device.queue.writeTexture(
 );
 ```
 
-**Fallback**: If `texture-compression-bc` is not available (some mobile GPU
-browsers), decompress DXT→RGBA on the CPU. Libraries like `texture2ddecoder`
-(JS) can do this. Performance cost is high but it's an edge case.
+If `texture-compression-bc` is not available (some mobile GPU browsers),
+decompress DXT to RGBA on the CPU. Libraries like `texture2ddecoder` (JS) can do
+this. The performance cost is high, but this is an edge case.
 
-### WebGPU Device Loss and Recovery
+### WebGPU device loss and recovery
 
 WebGPU devices can be lost at any time (tab backgrounded on mobile, GPU driver
-crash, OS-level GPU reset). The emulator must handle this gracefully:
+crash, OS-level GPU reset). The emulator must recover:
 
 ```javascript
 device.lost.then((info) => {
@@ -2103,18 +2086,19 @@ device.lost.then((info) => {
 });
 ```
 
-**Resource tracking**: The JS host must maintain a registry of all created GPU
-resources (textures, buffers, bind groups, pipelines) so they can be recreated
-after device loss. The guest app's CPU-side data (surface buffers in WASM linear
-memory) survives device loss — only the GPU-side mirrors need rebuilding.
+The JS host must keep a registry of all created GPU resources (textures, buffers,
+bind groups, pipelines) so they can be recreated after device loss. The guest
+app's CPU-side data (surface buffers in WASM linear memory) survives device loss;
+only the GPU-side mirrors need rebuilding.
 
-**Stale handles**: D3D8/9's `TestCooperativeLevel()` and `Reset()` map
-naturally to device loss recovery. When device is lost:
-- `TestCooperativeLevel()` → return `D3DERR_DEVICELOST`
-- Guest calls `Reset()` → trigger resource recreation
-- `TestCooperativeLevel()` → return `D3D_OK` after recovery
+D3D8/9 already have calls for a lost device, `TestCooperativeLevel()` and
+`Reset()`. When the device is lost:
 
-### Multi-Sample Anti-Aliasing (MSAA)
+- `TestCooperativeLevel()` returns `D3DERR_DEVICELOST`
+- The guest's call to `Reset()` triggers resource recreation
+- `TestCooperativeLevel()` returns `D3D_OK` after recovery
+
+### Multi-sample anti-aliasing (MSAA)
 
 D3D8/9/10 all support MSAA. WebGPU supports it via `sampleCount` (1, 4) on
 render pipelines and textures.
@@ -2147,19 +2131,17 @@ const pass = encoder.beginRenderPass({
 });
 ```
 
-**Practical note**: Most of our target games (late 90s–2000s era) won't request
-MSAA, or will check `CheckDeviceMultiSampleType()` and fall back gracefully when
-it reports limited support. We can initially report only `D3DMULTISAMPLE_NONE`
-as supported and add MSAA later when needed.
+Most of our target games (late 90s to 2000s) won't request MSAA, or will check
+`CheckDeviceMultiSampleType()` and fall back gracefully when it reports limited
+support. We can initially report only `D3DMULTISAMPLE_NONE` as supported and add
+MSAA when it is needed.
 
----
+## Integration with the WASM architecture
 
-## Integration with WASM Architecture
+### JS import/export interface
 
-### JS Import/Export Interface
-
-The WASM module exports surface data pointers; the JS host handles all WebGPU
-calls. Communication flows through a thin set of JS imports:
+The WASM module exports surface data pointers, and the JS host makes all WebGPU
+calls. They communicate through a small set of JS imports:
 
 ```javascript
 // Imports provided to the WASM module
@@ -2196,7 +2178,7 @@ const wasmImports = {
 };
 ```
 
-### Conditional Compilation in Zig
+### Conditional compilation in Zig
 
 The stubs use comptime platform selection to choose between native rendering
 (current WebSocket path) and WebGPU:
@@ -2216,14 +2198,14 @@ fn pushSurfaceFrameFrom(src: [*]u8, declared_w: u32, declared_h: u32, src_len: u
 }
 ```
 
-### Fallback: Retaining the `pushFrame` Software Path
+### Fallback: retaining the `pushFrame` software path
 
-The current CPU-side rendering path (`renderer.pushFrame()` → WebSocket → canvas)
-should be preserved as a fallback for environments where WebGPU is unavailable.
-This is also the default path during incremental development: each tier
+The current CPU-side rendering path (`renderer.pushFrame()`, then WebSocket, then
+canvas) should be kept as a fallback for environments where WebGPU is
+unavailable. It is also the default path during incremental development: each tier
 can be brought up while the fallback handles everything else.
 
-**Runtime detection on the JS side:**
+The JS side detects WebGPU at run time:
 
 ```javascript
 // host.js — detect WebGPU availability at startup
@@ -2247,9 +2229,8 @@ async function initRendering() {
 }
 ```
 
-**WASM import dispatch:** The JS host provides both backends behind the same
-import names. When WebGPU is unavailable, the imports route to the existing
-logic:
+The JS host provides both backends behind the same import names. When WebGPU is
+unavailable, the imports route to the existing logic:
 
 ```javascript
 function presentFrame(bufPtr, width, height, format) {
@@ -2275,11 +2256,11 @@ function presentFrameSoftware(bufPtr, width, height, format) {
 }
 ```
 
-**Zig-side comptime selection:** For the native Linux target, the existing
-frame presentation stays unchanged. `renderer.pushFrame()` picks the active
-backend and dispatches to `web_ui.pushFrame()` or `fltk_ui.pushFrame()`; the
-WebSocket server behind `web_ui` is native-only and does not exist in the WASM
-target. The platform abstraction selects the right path:
+On the Zig side the target is selected at comptime. The native Linux target keeps
+its existing frame presentation: `renderer.pushFrame()` picks the active backend
+and dispatches to `web_ui.pushFrame()` or `fltk_ui.pushFrame()`. The WebSocket
+server behind `web_ui` is native-only and does not exist in the WASM target. The
+platform abstraction selects the right path:
 
 ```zig
 // In any stub's frame presentation function
@@ -2296,11 +2277,11 @@ fn pushSurfaceFrameFrom(src: [*]u8, declared_w: u32, declared_h: u32, src_len: u
 }
 ```
 
-**Tier-level fallback:** Even within the WASM target, higher tiers can fall
-back to lower tiers. If Tier 3 (D3D fixed-function) encounters an unimplemented
-D3D call, it can silently render via Tier 1 (framebuffer upload) by having the
-stub write to a CPU surface buffer and calling `presentFrame`. This means
-partially-implemented D3D support still produces visible output:
+Within the WASM target, higher tiers can also fall back to lower ones. If Tier 3
+(D3D fixed-function) meets an unimplemented D3D call, the stub can write to a CPU
+surface buffer and call `presentFrame`, which silently renders via Tier 1
+(framebuffer upload). Partially implemented D3D support then still produces
+visible output:
 
 ```
 Tier 8 (Vulkan) ─unsupported──→ Tier 7 (D3D12) ─unsupported──→ Tier 6 (D3D11)
@@ -2314,44 +2295,47 @@ Tier 5 (D3D10) ─unsupported──→ Tier 4 (D3D9) ─unsupported──→ Tie
                                      Tier 1 (framebuffer upload via presentFrame)
 ```
 
----
+## Implementation phases
 
-## Implementation Phases
+### Phase A: Tier 1 only (1 week)
 
-### Phase A: Tier 1 Only (1 week)
 - Add `presentFrame` JS import to `platform/wasm.zig`
 - Implement WebGPU canvas setup + fullscreen quad pipeline in `host.js`
 - Wire up ddraw `Unlock`/`Flip` and d3d8 `Present` to call `presentFrame`
 - Result: all games that software-render work with GPU-accelerated display
 
-### Phase B: Tier 2 Surfaces (1-2 weeks)
+### Phase B: Tier 2 surfaces (1-2 weeks)
+
 - Replace the surface pool (`surface_pool[]`) with GPU-backed surfaces
 - Implement `Lock`/`Unlock` via staging buffers
 - Implement `Blt`/`BltFast` via `copyTextureToTexture`
 - Add RGB565 compute shader and color key fragment shader
 - Result: DirectDraw games with multi-surface blitting work
 
-### Phase C: Tier 3 D3D7/D3D8 Pipeline (2-3 weeks)
+### Phase C: Tier 3 D3D7/D3D8 pipeline (2-3 weeks)
+
 - Implement uniform buffer management for transforms/lights/materials
 - Write WGSL fixed-function vertex and fragment shaders
 - Implement pipeline state caching
 - Map `CreateVertexBuffer`/`CreateIndexBuffer` to GPU buffers
 - Wire up `DrawPrimitive`/`DrawIndexedPrimitive`
-- Create `d3d7.zig` stub module (IDirect3D7/IDirect3DDevice7) sharing the
+- Move the existing `d3d7.zig` stub module (IDirect3D7/IDirect3DDevice7) to the
   same WebGPU backend as D3D8
 - Result: D3D7 and D3D8 games with basic 3D rendering work
 
-### Phase D: Tier 4 D3D9 Shader Support (3-4 weeks)
-- Build SM2/SM3 bytecode translator (DXBC → WGSL)
-- Implement vertex declaration → vertex buffer layout converter
+### Phase D: Tier 4 D3D9 shader support (3-4 weeks)
+
+- Build SM2/SM3 bytecode to WGSL translator
+- Implement vertex declaration to vertex buffer layout converter
 - Add per-stage sampler state management
 - Implement shader constant register file as uniform buffers
 - Create `d3d9.zig` stub module (IDirect3D9/IDirect3DDevice9)
 - Support fixed-function fallback via Tier 3 shaders
 - Result: D3D9 games with both fixed-function and shader-based rendering work
 
-### Phase E: Tier 5 D3D10 Pipeline (4-6 weeks)
-- Build SM4 bytecode translator (DXBC → WGSL)
+### Phase E: Tier 5 D3D10 pipeline (4-6 weeks)
+
+- Build SM4 bytecode translator (DXBC to WGSL)
 - Implement constant buffer management (direct WebGPU uniform buffer mapping)
 - Implement geometry shader emulation via compute pre-pass
 - Map D3D10 state objects to WebGPU pipeline descriptors
@@ -2359,16 +2343,18 @@ Tier 5 (D3D10) ─unsupported──→ Tier 4 (D3D9) ─unsupported──→ Tie
 - Result: D3D10 games with vertex+pixel shaders work; geometry shader support
   for common patterns (point sprites, billboards)
 
-### Phase F: Tier 6 D3D11 Pipeline (6-8 weeks)
+### Phase F: Tier 6 D3D11 pipeline (6-8 weeks)
+
 - Extend SM4 translator to SM5 (new opcodes, doubled limits)
-- Implement compute shader support (DirectCompute → WebGPU compute pipelines)
+- Implement compute shader support (DirectCompute to WebGPU compute pipelines)
 - Implement tessellation emulation via compute pre-pass
 - Implement device/context split (ID3D11Device + ID3D11DeviceContext)
 - Implement feature level reporting
 - Create `d3d11.zig` stub module
 - Result: D3D11 games with VS+PS+CS work; tessellation for common patterns
 
-### Phase G: Tier 7 D3D12 Pipeline (6-10 weeks)
+### Phase G: Tier 7 D3D12 pipeline (6-10 weeks)
+
 - Map command list model to WebGPU command encoders
 - Map PSO creation to GPURenderPipeline / GPUComputePipeline
 - Map root signatures to pipeline layouts + bind group layouts
@@ -2379,18 +2365,20 @@ Tier 5 (D3D10) ─unsupported──→ Tier 4 (D3D9) ─unsupported──→ Tie
 - Create `d3d12.zig` stub module
 - Result: D3D12 games that don't use advanced features (mesh shaders, raytracing)
 
-### Phase H: Tier 8 Vulkan Pipeline (4-6 weeks)
-- Integrate naga (or Tint) SPIR-V→WGSL translator compiled to WASM
+### Phase H: Tier 8 Vulkan pipeline (4-6 weeks)
+
+- Integrate naga (or Tint) SPIR-V to WGSL translator compiled to WASM
 - Map Vulkan descriptor sets to WebGPU bind groups
 - Map Vulkan command buffers to WebGPU command encoders
-- Implement memory management stubs (VkDeviceMemory → no-ops)
+- Implement memory management stubs (VkDeviceMemory calls become no-ops)
 - Implement push constant emulation via dynamic uniform buffer
 - Implement render pass/subpass translation
-- Implement synchronization stubs (semaphores/fences → simplified)
+- Implement simplified synchronization stubs (semaphores/fences)
 - Create `vulkan-1.zig` stub module
 - Result: Vulkan games with standard features work; most concepts map 1:1
 
-### Phase I: Refinement (ongoing)
+### Phase I: refinement (ongoing)
+
 - Add texture stage state support (multiple texture stages for D3D7/8)
 - Implement more blend modes and comparison functions
 - Add specular highlights and per-pixel fog
@@ -2400,75 +2388,68 @@ Tier 5 (D3D10) ─unsupported──→ Tier 4 (D3D9) ─unsupported──→ Tie
 - Expand geometry shader emulation coverage
 - Add floating-point texture format support (D3D9/10 HDR rendering)
 
----
+## Open questions
 
-## Open Questions
+1. Vertex formats: D3D7/8 use FVF (Flexible Vertex Format) flags to describe
+   vertex layout. We need to parse FVF at `SetVertexShader(fvf)` time and create
+   matching `GPUVertexBufferLayout` descriptors. How many distinct FVF
+   combinations do our target games use?
 
-1. **Vertex format detection**: D3D7/8 use FVF (Flexible Vertex Format) flags to
-   describe vertex layout. We need to parse FVF at `SetVertexShader(fvf)` time
-   and create matching `GPUVertexBufferLayout` descriptors. How many distinct
-   FVF combinations do our target games actually use?
+2. Texture formats: D3D8 supports ~20, D3D9 ~40, D3D10 ~50+ texture formats
+   (`D3DFMT_*` / `DXGI_FORMAT_*`). We should audit which formats our target games
+   create and map only those. Priority: `A8R8G8B8`, `X8R8G8B8`, `R5G6B5`,
+   `A1R5G5B5`, `DXT1/3/5`, `R32F`, `R16F`.
 
-2. **Texture format mapping**: D3D8 supports ~20, D3D9 ~40, D3D10 ~50+ texture
-   formats (`D3DFMT_*` / `DXGI_FORMAT_*`). We should audit which formats our
-   target games create and map only those. Priority: `A8R8G8B8`, `X8R8G8B8`,
-   `R5G6B5`, `A1R5G5B5`, `DXT1/3/5`, `R32F`, `R16F`.
+3. Multi-texturing: D3D7/8 support up to 8 texture stages with configurable
+   operations (modulate, add, blend, etc.). How many stages do our target games
+   use? Most use 1-2.
 
-3. **Multi-texturing**: D3D7/8 support up to 8 texture stages with configurable
-   operations (modulate, add, blend, etc.). How many stages do our target
-   games actually use? Most use 1-2.
+4. Render targets: D3D8/9/10 games render to off-screen textures, then use those
+   as inputs. WebGPU can render to textures too, but surface management becomes
+   more complex.
 
-4. **Render targets**: D3D8/9/10 games render to off-screen textures, then
-   use those as inputs. This maps naturally to WebGPU's render-to-texture
-   capability, but adds complexity to surface management.
+5. Shader bytecode translation: SM2/3 bytecode is simple (~100 opcodes,
+   register-based). SM4 is more complex (DXBC container format, structured
+   buffers, typed resources). Should we build a standalone translator or use an
+   existing library like `spirv-cross` compiled to WASM?
 
-5. **Shader bytecode translation complexity**: SM2/3 bytecode is simple (~100
-   opcodes, register-based). SM4 is more complex (DXBC container format,
-   structured buffers, typed resources). Should we build a standalone
-   translator or use an existing library like `spirv-cross` compiled to WASM?
+6. Geometry shaders: how many of our target D3D10 games use them? If few do, we
+   can defer GS emulation and focus on VS+PS support. Games that only use GS for
+   point sprites are easy; complex topology manipulation is hard.
 
-6. **Geometry shader prevalence**: How many of our target D3D10 games actually
-   use geometry shaders? If rare, we can defer GS emulation and focus on
-   VS+PS support. Games that only use GS for point sprites are easy; complex
-   topology manipulation is hard.
+7. Tessellation: how many of our target D3D11 games use it heavily? Games that
+   only use it for terrain or water LOD may work fine with a compute pre-pass.
+   Games with heavy character tessellation (e.g., Crysis 2) will be more
+   demanding.
 
-7. **Tessellation prevalence and complexity**: How many of our target D3D11
-   games use tessellation heavily? Games that only use it for terrain or water
-   LOD may work fine with a compute pre-pass. Games with heavy character
-   tessellation (e.g., Crysis 2) will be more demanding.
+8. D3D12 command lists: D3D12 apps may submit many small command lists per frame.
+   Does WebGPU's `queue.submit()` handle this efficiently, or should we batch
+   multiple D3D12 command lists into a single `GPUCommandBuffer`?
 
-8. **D3D12 command list granularity**: D3D12 apps may submit many small command
-   lists per frame. Does WebGPU's `queue.submit()` handle this efficiently, or
-   should we batch multiple D3D12 command lists into a single `GPUCommandBuffer`?
-
-9. **SM6 features**: D3D12 games may use SM6.x features (wave intrinsics, mesh
-   shaders, raytracing). Wave intrinsics map to WGSL subgroup operations (partial
+9. SM6: D3D12 games may use SM6.x features (wave intrinsics, mesh shaders,
+   raytracing). Wave intrinsics map to WGSL subgroup operations (partial
    support). Mesh shaders and raytracing have no WebGPU equivalent. Should we
    detect and reject these, or try partial emulation?
 
-10. **Vulkan subpass emulation**: Vulkan render passes support multiple subpasses
-    with dependencies (used for deferred rendering, tiled GPUs). WebGPU has no
-    subpass concept. Should we split multi-subpass render passes into multiple
-    WebGPU render passes, or try to merge them when possible?
+10. Vulkan subpasses: Vulkan render passes support multiple subpasses with
+    dependencies (used for deferred rendering, tiled GPUs). WebGPU has no subpass
+    concept. Should we split multi-subpass render passes into multiple WebGPU
+    render passes, or try to merge them when possible?
 
-11. **SPIR-V extension coverage**: Vulkan games may use SPIR-V extensions
-    (e.g., `SPV_KHR_ray_tracing`, `SPV_KHR_mesh_shader`). The naga translator
-    handles core SPIR-V well but may not support all extensions. Which extensions
-    do our target games actually use?
+11. SPIR-V extensions: Vulkan games may use SPIR-V extensions (e.g.,
+    `SPV_KHR_ray_tracing`, `SPV_KHR_mesh_shader`). The naga translator handles
+    core SPIR-V well but may not support all extensions. Which extensions do our
+    target games use?
 
-12. **Fallback granularity**: The fallback strategy (see "Retaining the
-    `pushFrame` Software Path" section) describes runtime WebGPU detection
-    and tier-level fallback. The remaining question is: should we also support
-    **per-feature** fallback within a tier (e.g., fall back to CPU for
+12. Fallback granularity: "Fallback: retaining the `pushFrame` software path"
+    covers runtime WebGPU detection and tier-level fallback. Should we also
+    support per-feature fallback within a tier (e.g., fall back to CPU for
     unsupported texture formats while using WebGPU for everything else)?
 
----
+## Alternative: wgpu-native for desktop rendering
 
-## Alternative: wgpu-native for Desktop Rendering
-
-All the WebGPU translation work described in this document targets the browser
-via WASM. But what if we could use the **exact same WebGPU rendering code** on
-the native desktop target too? That's what wgpu-native enables.
+The translation work above targets the browser via WASM. With wgpu-native, the
+native desktop target could use the same WebGPU rendering code.
 
 ### What is wgpu-native?
 
@@ -2486,15 +2467,16 @@ calls to the platform's native API:
 
 [wgpu-native](https://github.com/gfx-rs/wgpu-native) exposes wgpu's
 functionality via a C API conforming to the
-[webgpu.h](https://github.com/webgpu-native/webgpu-headers) header — the
-emerging standard C interface for WebGPU. This means any code written against
-`webgpu.h` works on both wgpu-native (desktop) and browser WebGPU (WASM).
+[webgpu.h](https://github.com/webgpu-native/webgpu-headers) header, the
+emerging standard C interface for WebGPU. Code written against `webgpu.h` works
+on both wgpu-native (desktop) and browser WebGPU (WASM).
 
-### Why This Matters for Zine
+### What it would change for Zine
 
-Currently, Zine's native target renders via CPU pixel conversion → WebSocket →
-browser canvas. This is inherently slow and requires a browser to be open.
-With wgpu-native, we could:
+With the web backend, Zine's native target converts pixels on the CPU and sends
+them over a WebSocket to a browser canvas. That is slow and requires a browser to
+be open. (The FLTK backend draws in a native window, also from the CPU
+framebuffer.) With wgpu-native, we could render directly:
 
 ```
 Current native path:       Guest → CPU framebuffer → WebSocket → Browser canvas
@@ -2507,11 +2489,10 @@ WASM path (unchanged):     Guest → WebGPU calls → Browser WebGPU → Canvas
                                                       (fast, runs in browser)
 ```
 
-**One rendering backend, two targets** — the same `presentFrame()`,
-`drawPrimitive()`, shader translation, and pipeline management code runs on
-both WASM and native.
+The same `presentFrame()`, `drawPrimitive()`, shader translation, and pipeline
+management code would run on both WASM and native.
 
-### Architecture: Unified WebGPU Backend
+### Architecture: unified WebGPU backend
 
 ```
                     ┌─── WASM target ───────────┐
@@ -2529,7 +2510,7 @@ Zine Stubs ────┐    │                            │
               (shaders, pipelines, state management)
 ```
 
-### Zig Integration via webgpu.h
+### Zig integration via webgpu.h
 
 The `webgpu.h` header defines a standard C API that Zig can consume directly
 via `@cImport`. Both wgpu-native and Dawn (Google's C++ implementation)
@@ -2577,7 +2558,7 @@ pub fn presentFrame(device: Device, queue: Queue, texture_view: c.WGPUTextureVie
 }
 ```
 
-### Platform Abstraction
+### Platform abstraction
 
 The platform layer selects the backend at comptime:
 
@@ -2606,23 +2587,24 @@ Two major native WebGPU implementations exist:
 
 | Aspect | wgpu-native | Dawn |
 |---|---|---|
-| **Language** | Rust | C++ |
-| **Maintainer** | Mozilla / gfx-rs team | Google (Chrome team) |
-| **C API** | `webgpu.h` conformant | `webgpu.h` conformant |
-| **Backends** | Vulkan, Metal, D3D12, OpenGL (fallback) | Vulkan, Metal, D3D12 |
-| **Binary size** | ~5–10 MB (release) | ~10–15 MB (release) |
-| **Zig integration** | Easy (`@cImport` + link `libwgpu_native.a`) | Harder (C++ build system, larger) |
-| **Existing Zig bindings** | [wgpu_native_zig](https://github.com/bronter/wgpu_native_zig), [zig-wgpu-native](https://github.com/silverclaw/zig-wgpu-native) | Limited |
-| **Pre-built binaries** | Yes (all major platforms) | Build from source |
-| **WASM target** | Passes through to browser WebGPU | Passes through to browser WebGPU |
+| Language | Rust | C++ |
+| Maintainer | Mozilla / gfx-rs team | Google (Chrome team) |
+| C API | `webgpu.h` conformant | `webgpu.h` conformant |
+| Backends | Vulkan, Metal, D3D12, OpenGL (fallback) | Vulkan, Metal, D3D12 |
+| Binary size | ~5–10 MB (release) | ~10–15 MB (release) |
+| Zig integration | Easy (`@cImport` + link `libwgpu_native.a`) | Harder (C++ build system, larger) |
+| Existing Zig bindings | [wgpu_native_zig](https://github.com/bronter/wgpu_native_zig), [zig-wgpu-native](https://github.com/silverclaw/zig-wgpu-native) | Limited |
+| Pre-built binaries | Yes (all major platforms) | Build from source |
+| WASM target | Passes through to browser WebGPU | Passes through to browser WebGPU |
 
-**Recommendation**: wgpu-native is the better fit for Zine because:
+wgpu-native is the better fit for Zine because:
+
 - Zig can link it as a static library with `@cImport`
 - Pre-built binaries are available for Windows/macOS/Linux
-- Smaller binary footprint
-- Active Zig community support
+- Its binary is smaller
+- It has active Zig community support
 
-### Build Integration
+### Build integration
 
 ```zig
 // build.zig — link wgpu-native
@@ -2636,21 +2618,21 @@ if (target.cpu_arch != .wasm32) {
 }
 ```
 
-### Benefits of the Unified Approach
+### Benefits of the unified approach
 
 | Benefit | Impact |
 |---|---|
-| **Single rendering codebase** | All shader code, pipeline management, state tracking shared between WASM and native |
-| **No WebSocket dependency** | Native target renders directly to a window — no browser needed |
-| **Better native performance** | GPU-accelerated rendering with proper VSync, no WebSocket frame serialization |
-| **Easier testing** | Test rendering on desktop, deploy to browser — same code |
-| **Windowing** | Use GLFW or SDL2 on native for window management (wgpu-native supports both) |
-| **Debuggable** | WebGPU debugging tools (RenderDoc, Xcode GPU debugger) work on native |
+| Single rendering codebase | All shader code, pipeline management, state tracking shared between WASM and native |
+| No WebSocket dependency | Native target renders directly to a window, no browser needed |
+| Better native performance | GPU-accelerated rendering with proper VSync, no WebSocket frame serialization |
+| Easier testing | Test rendering on desktop, deploy to browser, same code |
+| Windowing | Use GLFW or SDL2 on native for window management (wgpu-native supports both) |
+| Debuggable | WebGPU debugging tools (RenderDoc, Xcode GPU debugger) work on native |
 
-### Native Window Setup
+### Native window setup
 
-For the native target, we need a window to render into. wgpu-native can create
-a surface from GLFW, SDL2, or raw platform handles:
+The native target needs a window to render into. wgpu-native can create a surface
+from GLFW, SDL2, or raw platform handles:
 
 ```zig
 // platform/native_webgpu.zig — window + surface setup
@@ -2679,20 +2661,17 @@ pub fn init(width: u32, height: u32) !struct { Device, Queue, Surface } {
 }
 ```
 
----
+## Alternative: DXVK as universal translation layer
 
-## Alternative: DXVK as Universal Translation Layer
-
-Instead of implementing Tiers 3–7 (D3D7 through D3D12) individually, we could
-use **DXVK** to translate all Direct3D calls into Vulkan, and then only
-implement the Vulkan → WebGPU layer (Tier 8). This dramatically reduces the
-amount of custom translation code.
+Instead of implementing Tiers 3-7 (D3D7 through D3D12) individually, we could
+use DXVK to translate all Direct3D calls into Vulkan, and implement only the
+Vulkan to WebGPU layer (Tier 8). That needs far less custom translation code.
 
 ### What is DXVK?
 
 [DXVK](https://github.com/doitsujin/dxvk) is a Vulkan-based translation layer
-for Direct3D. It's the core technology behind Steam's Proton and Wine's D3D
-support:
+for Direct3D. Steam's Proton uses it for D3D, and it can replace Wine's own D3D
+translation:
 
 | DXVK Module | Translates | Status |
 |---|---|---|
@@ -2703,12 +2682,13 @@ support:
 | `d3d8.dll` ([d3d8to9](https://github.com/crosire/d3d8to9)) | D3D8 → D3D9 | Stable |
 | `ddraw.dll` ([dxWrapper](https://github.com/elishacloud/dxwrapper)) | DDraw/D3D7 → D3D9 | Stable |
 
-With d3d8to9 + dxWrapper feeding into DXVK, the entire D3D stack (DDraw through
-D3D11) collapses into Vulkan calls.
+With d3d8to9 and dxWrapper feeding into DXVK, the entire D3D stack (DDraw through
+D3D11) becomes Vulkan calls.
 
-### Architecture: DXVK Approach vs Direct Approach
+### Architecture: DXVK approach vs direct approach
 
-**Direct approach** (Tiers 1–7, as documented above):
+Direct approach (Tiers 1-7, as documented above):
+
 ```
 Game ────┬── DDraw calls ──→ ddraw.zig stub ───→ WebGPU (Tier 1/2)
         ├── D3D7 calls  ──→ d3d7.zig stub  ───→ WebGPU (Tier 3)
@@ -2720,7 +2700,8 @@ Game ────┬── DDraw calls ──→ ddraw.zig stub ───→ Web
                          7 translation layers to build & maintain
 ```
 
-**DXVK approach** (DDraw→D3D11 all route through Vulkan):
+DXVK approach (DDraw through D3D11 all route through Vulkan):
+
 ```
 Game ────┬── DDraw calls ──→ dxWrapper ─┬──→ DXVK d3d9 ─┬──→ Vulkan calls ──→ vulkan.zig ──→ WebGPU
         ├── D3D7 calls  ──→ dxWrapper ─┘             │
@@ -2732,39 +2713,40 @@ Game ────┬── DDraw calls ──→ dxWrapper ─┬──→ DXVK 
                          1 translation layer to build (Vulkan → WebGPU)
 ```
 
-### Pros vs Cons
+### Comparison
 
 | Aspect | Direct (Tiers 3–7) | DXVK + Vulkan→WebGPU |
 |---|---|---|
-| **Translation layers to build** | 7 (one per D3D version) | 1 (Vulkan → WebGPU only) |
-| **Shader translation** | 3 bytecode formats (SM1–3, SM4, SM5) | 1 (SPIR-V → WGSL via naga) |
-| **Game compatibility** | We implement what we need | DXVK already handles thousands of games |
-| **Code to maintain** | Large (all D3D APIs) | Small (just Vulkan layer) |
-| **Correctness risk** | High (our D3D emulation may have bugs) | Low (DXVK is battle-tested) |
-| **Performance overhead** | 1 translation hop | 2 hops (D3D → Vulkan → WebGPU) |
-| **Binary size** | Smaller (Zig stubs only) | Larger (DXVK is ~5MB compiled) |
-| **Build complexity** | Simpler (pure Zig) | Harder (DXVK is C++, needs cross-compilation to WASM) |
-| **D3D12 support** | Our stubs | vkd3d-proton (separate project, also mature) |
-| **Runtime dependency** | None | DXVK + d3d8to9 + dxWrapper as WASM modules |
+| Translation layers to build | 7 (one per D3D version) | 1 (Vulkan → WebGPU only) |
+| Shader translation | 3 bytecode formats (SM1–3, SM4, SM5) | 1 (SPIR-V → WGSL via naga) |
+| Game compatibility | We implement what we need | DXVK already handles thousands of games |
+| Code to maintain | Large (all D3D APIs) | Small (just Vulkan layer) |
+| Correctness risk | High (our D3D emulation may have bugs) | Low (DXVK is widely tested) |
+| Performance overhead | 1 translation hop | 2 hops (D3D → Vulkan → WebGPU) |
+| Binary size | Smaller (Zig stubs only) | Larger (DXVK is ~5MB compiled) |
+| Build complexity | Simpler (pure Zig) | Harder (DXVK is C++, needs cross-compilation to WASM) |
+| D3D12 support | Our stubs | vkd3d-proton (separate project, also mature) |
+| Runtime dependency | None | DXVK + d3d8to9 + dxWrapper as WASM modules |
 
-### How It Would Work in Zine
+### How it would work in Zine
 
-1. **Compile DXVK to WASM**: DXVK is C++ and uses Vulkan as its backend. We
-   would compile it (or a stripped-down subset) to WASM, with the Vulkan ICD
-   (Installable Client Driver) pointing to our `vulkan-1.zig` stub.
+1. Compile DXVK (or a stripped-down subset) to WASM. DXVK is C++ and uses Vulkan
+   as its backend; the Vulkan ICD (Installable Client Driver) would point to our
+   `vulkan-1.zig` stub.
 
-2. **Load as DLL shims**: When the guest app loads `d3d9.dll`, instead of our
-   minimal Zig stub, it loads the DXVK version. DXVK internally calls Vulkan
-   functions, which our Vulkan stub translates to WebGPU.
+2. Load it as DLL shims. When the guest app loads `d3d9.dll`, it gets the DXVK
+   version instead of our minimal Zig stub. DXVK calls Vulkan functions
+   internally, which our Vulkan stub translates to WebGPU.
 
-3. **Shader pipeline**: Game → HLSL bytecode → DXVK translates to SPIR-V →
-   our Vulkan stub sends SPIR-V to naga → WGSL → WebGPU shader module.
+3. Shaders pass through both layers. DXVK translates the game's HLSL bytecode to
+   SPIR-V, and our Vulkan stub sends the SPIR-V to naga, which produces WGSL for
+   the WebGPU shader module.
 
 ```
 Game (HLSL bytecode) ──→ DXVK (SPIR-V) ──→ vulkan.zig ──→ naga (WGSL) ──→ WebGPU
 ```
 
-### Build Strategy
+### Build strategy
 
 ```bash
 # 1. Cross-compile DXVK to WASM (needs wasi-sdk or emscripten)
@@ -2781,50 +2763,50 @@ Game (HLSL bytecode) ──→ DXVK (SPIR-V) ──→ vulkan.zig ──→ naga
 #    vulkan-1.zig  →  Vulkan → WebGPU (our only custom code)
 ```
 
-### Key Challenges
+### Key challenges
 
-1. **DXVK binary size**: Full DXVK is ~5MB compiled. For WASM, every byte counts.
-   We may need to strip features (e.g., HUD overlay, advanced extension support)
-   to reduce size.
+1. Binary size: full DXVK is ~5MB compiled, which is a lot for a WASM download. We
+   may need to strip features (e.g., HUD overlay, advanced extension support).
 
-2. **C++ to WASM compilation**: DXVK uses modern C++17 with templates, smart
+2. C++ to WASM compilation: DXVK uses modern C++17 with templates, smart
    pointers, and STL. Cross-compiling to WASM via wasi-sdk or emscripten is
    feasible but requires patching platform-specific code (threading, file I/O,
    windowing).
 
-3. **Threading model**: DXVK uses a background compilation thread for shader
-   pipelines. In our single-threaded WASM environment, this must become
-   synchronous. DXVK has a `dxvk.enableAsync = false` mode for this.
+3. Threading: DXVK compiles shader pipelines on a background thread. In our
+   single-threaded WASM environment, this must become synchronous. DXVK has a
+   `dxvk.enableAsync = false` mode for this.
 
-4. **Vulkan ICD shim**: DXVK expects to load `vulkan-1.dll` at runtime via the
+4. Vulkan ICD shim: DXVK expects to load `vulkan-1.dll` at runtime via the
    loader. In our WASM build, we'd link directly against our `vulkan-1.zig`
    exports, bypassing the loader entirely.
 
-5. **vkd3d-proton for D3D12**: This is a separate project from DXVK (by the same
-   team). It translates D3D12 → Vulkan. Same build/integration challenges apply.
+5. D3D12 needs vkd3d-proton, a separate project from DXVK (by the same team) that
+   translates D3D12 to Vulkan. The same build and integration challenges apply.
 
-### Recommended Hybrid Strategy
+### Recommended hybrid strategy
 
-The most pragmatic approach combines both strategies:
+We recommend combining both approaches:
 
 | API | Strategy | Rationale |
 |---|---|---|
-| DirectDraw (2D) | **Direct** (Tiers 1–2) | Simple blitting, no 3D pipeline. DXVK overkill. |
-| D3D7 | **Direct** (Tier 3) or dxWrapper→DXVK | Few games; direct stub is simpler if scope is small. |
-| D3D8 | **d3d8to9 + DXVK** | Avoids building a separate D3D8 backend entirely. |
-| D3D9 | **DXVK** | DXVK's D3D9 support is rock-solid. Saves months of work. |
-| D3D10/10.1 | **DXVK** | Handled by same DXVK binary. |
-| D3D11 | **DXVK** | Most games. DXVK handles this perfectly. |
-| D3D12 | **vkd3d-proton** | If D3D12 games are in scope. |
-| Vulkan (native) | **Direct** (Tier 8) | Games that already use Vulkan need no DXVK. |
+| DirectDraw (2D) | Direct (Tiers 1–2) | Simple blitting, no 3D pipeline. DXVK overkill. |
+| D3D7 | Direct (Tier 3) or dxWrapper→DXVK | Few games; direct stub is simpler if scope is small. |
+| D3D8 | d3d8to9 + DXVK | Avoids building a separate D3D8 backend entirely. |
+| D3D9 | DXVK | DXVK's D3D9 support is mature. Saves months of work. |
+| D3D10/10.1 | DXVK | Handled by same DXVK binary. |
+| D3D11 | DXVK | Most games. DXVK support is mature. |
+| D3D12 | vkd3d-proton | If D3D12 games are in scope. |
+| Vulkan (native) | Direct (Tier 8) | Games that already use Vulkan need no DXVK. |
 
-This gives us:
-- **Tier 1–2**: Direct (DirectDraw → WebGPU) — small, simple
-- **Tier 3**: Direct (D3D7 → WebGPU) — only if D3D7 games are high priority
-- **DXVK**: D3D8/9/10/11 → Vulkan — battle-tested, huge game coverage
-- **Tier 8**: Direct (Vulkan → WebGPU) — the one layer we always need
+The result:
 
-### Implementation Estimate (DXVK Path)
+- Tiers 1-2, direct (DirectDraw to WebGPU): small and simple
+- Tier 3, direct (D3D7 to WebGPU): only if D3D7 games are high priority
+- DXVK (D3D8/9/10/11 to Vulkan): widely tested, with huge game coverage
+- Tier 8, direct (Vulkan to WebGPU): the one layer we always need
+
+### Implementation estimate (DXVK path)
 
 | Phase | Work | Timeline |
 |---|---|---|
@@ -2833,73 +2815,74 @@ This gives us:
 | Compile DXVK to WASM | Cross-compilation + patching | 3–4 weeks |
 | Compile d3d8to9 to WASM | Simple C++ shim | 1 week |
 | Integration testing | Wire up PE loader + DLL shims | 2–3 weeks |
-| **Total** | | **~11–16 weeks** |
+| Total | | ~11–16 weeks |
 
-Compare to the direct approach total: Phase C + D + E + F + G = 2–3 + 3–4 +
-4–6 + 6–8 + 6–10 = **21–31 weeks** for Tiers 3–7.
+The direct approach totals 21-31 weeks for Tiers 3-7 (Phases C + D + E + F + G =
+2-3 + 3-4 + 4-6 + 6-8 + 6-10).
 
-The DXVK path is roughly **half the development time** and produces better
-compatibility because DXVK has been tested against thousands of real games.
+The DXVK path takes roughly half the development time and gives better
+compatibility, because DXVK has been tested against thousands of real games.
 
-### Decision Criteria
+### Decision criteria
 
-Choose the **direct path** if:
+Choose the direct path if:
+
 - You need minimal binary size (no C++ dependencies)
 - You want full control over the translation for debugging/optimization
 - Your target game list is small and well-defined
 - You want to avoid C++ cross-compilation complexity
 
-Choose the **DXVK path** if:
-- You want maximum game compatibility with minimum effort
-- D3D9–11 games are a high priority
-- You're willing to invest in the C++ → WASM build pipeline
-- Binary size isn't a critical constraint (~5–10MB for DXVK+naga)
+Choose the DXVK path if:
 
-> **⚠ Feasibility Note:** Research indicates that compiling DXVK to WASM is
-> *theoretically possible* but faces several non-trivial challenges:
+- You want maximum game compatibility with minimum effort
+- D3D9-11 games are a high priority
+- You're willing to invest in the C++ to WASM build pipeline
+- Binary size isn't a critical constraint (~5-10MB for DXVK+naga)
+
+> Feasibility warning: research indicates that compiling DXVK to WASM is
+> theoretically possible, but several things stand in the way:
+>
 > - DXVK uses C++17 with heavy STL/template usage; emscripten can compile it
 >   but platform-specific code (threading, windowing, file I/O) must be patched
 > - DXVK expects a Vulkan ICD at link time; in WASM this becomes direct calls
 >   to our `vulkan-1.zig` exports (no loader)
 > - DXVK's async shader compilation thread must become synchronous
 >   (`dxvk.enableAsync = false`)
-> - No known project has successfully compiled DXVK to WASM as of early 2026;
->   this would be a novel effort
-> - An alternative is [vkQuake](https://github.com/nicoverbruggen/vkQuake3)
->   or other small Vulkan apps as a proof-of-concept for the Vulkan→WebGPU layer
->   before attempting DXVK
-
----
+> - No known project has successfully compiled DXVK to WASM as of early 2026, so
+>   this would be new work
+>
+> Before attempting DXVK, [vkQuake](https://github.com/nicoverbruggen/vkQuake3)
+> or another small Vulkan app could prove the Vulkan to WebGPU layer.
 
 ## References
 
 ### Specifications
 
-- [WebGPU Specification (W3C)](https://www.w3.org/TR/webgpu/) — the official API spec
-- [WGSL Specification (W3C)](https://www.w3.org/TR/WGSL/) — WebGPU Shading Language
-- [WebGPU Explainer](https://gpuweb.github.io/gpuweb/explainer/) — design rationale and overview
+- [WebGPU Specification (W3C)](https://www.w3.org/TR/webgpu/): the official API spec
+- [WGSL Specification (W3C)](https://www.w3.org/TR/WGSL/): WebGPU Shading Language
+- [WebGPU Explainer](https://gpuweb.github.io/gpuweb/explainer/): design rationale and overview
 - [SPIR-V Specification (Khronos)](https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html)
 - [Vulkan Specification (Khronos)](https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html)
 
-### Browser Support
+### Browser support
 
-- [caniuse.com — WebGPU](https://caniuse.com/webgpu) — ~83% global coverage (Dec 2025)
+- [caniuse.com, WebGPU](https://caniuse.com/webgpu): ~83% global coverage (Dec 2025)
 - Chrome: stable since v113 (Windows/macOS/ChromeOS), Android v121+
 - Firefox: stable since v141 (Windows), v145 (macOS ARM64)
 - Safari: stable since v26.0 (macOS Tahoe 26, iOS 26, iPadOS 26)
-- [WebGPU Status](https://github.com/nicoverbruggen/webgpu-status) — live tracking
+- [WebGPU Status](https://github.com/nicoverbruggen/webgpu-status): live tracking
 
-### Shader Translation Tools
+### Shader translation tools
 
-- [naga](https://github.com/gfx-rs/wgpu/tree/trunk/naga) — Rust shader translator
+- [naga](https://github.com/gfx-rs/wgpu/tree/trunk/naga): Rust shader translator
   (SPIR-V/GLSL/HLSL ↔ WGSL), part of the wgpu project. v28.0 (Dec 2025).
-  Compiles to WASM via `wasm32-unknown-unknown` target.
-- [Tint](https://dawn.googlesource.com/tint/) — Google's C++ WGSL compiler,
+  Compiles to WASM via the `wasm32-unknown-unknown` target.
+- [Tint](https://dawn.googlesource.com/tint/): Google's C++ WGSL compiler,
   part of the Dawn WebGPU implementation. Handles SPIR-V ↔ WGSL.
-- [spirv-cross](https://github.com/KhronosGroup/SPIRV-Cross) — Khronos SPIR-V
-  reflection and cross-compilation library (SPIR-V → GLSL/HLSL/MSL).
+- [spirv-cross](https://github.com/KhronosGroup/SPIRV-Cross): Khronos SPIR-V
+  reflection and cross-compilation library (SPIR-V to GLSL/HLSL/MSL).
 
-### Direct3D Documentation
+### Direct3D documentation
 
 - [DirectDraw Reference (MSDN)](https://learn.microsoft.com/en-us/windows/win32/directdraw/directdraw-reference)
 - [Direct3D 7 Reference (MSDN)](https://learn.microsoft.com/en-us/windows/win32/direct3d7/dx8-notavail)
@@ -2910,40 +2893,40 @@ Choose the **DXVK path** if:
 - [Direct3D 12 Programming Guide](https://learn.microsoft.com/en-us/windows/win32/direct3d12/directx-12-programming-guide)
 - [HLSL Shader Model Reference](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-models)
 
-### Translation Layers & Related Projects
+### Translation layers and related projects
 
-- [DXVK](https://github.com/doitsujin/dxvk) — D3D9/10/11 → Vulkan translation
+- [DXVK](https://github.com/doitsujin/dxvk): D3D9/10/11 to Vulkan translation
   layer (C++). Core of Steam Proton.
-- [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton) — D3D12 →
+- [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton): D3D12 to
   Vulkan translation layer. Fork of Wine's vkd3d.
-- [d3d8to9](https://github.com/crosire/d3d8to9) — D3D8 → D3D9 shim (C++).
-- [dxwrapper](https://github.com/elishacloud/dxwrapper) — DDraw/D3D1–7 → D3D9
+- [d3d8to9](https://github.com/crosire/d3d8to9): D3D8 to D3D9 shim (C++).
+- [dxwrapper](https://github.com/elishacloud/dxwrapper): DDraw/D3D1-7 to D3D9
   wrapper with compatibility fixes.
-- [WineD3D](https://wiki.winehq.org/WineD3D) — Wine's D3D → OpenGL translation;
+- [WineD3D](https://wiki.winehq.org/WineD3D): Wine's D3D to OpenGL translation;
   reference for API coverage and edge cases.
-- [Mesa / Zink](https://docs.mesa3d.org/drivers/zink.html) — OpenGL → Vulkan
+- [Mesa / Zink](https://docs.mesa3d.org/drivers/zink.html): OpenGL to Vulkan
   translation layer (relevant if OpenGL games are ever in scope).
-- [ANGLE](https://chromium.googlesource.com/angle/angle/) — OpenGL ES → Vulkan/
-  Metal/D3D11 translation; used by Chrome for WebGL.
+- [ANGLE](https://chromium.googlesource.com/angle/angle/): OpenGL ES to
+  Vulkan/Metal/D3D11 translation; used by Chrome for WebGL.
 
-### Native WebGPU Implementations
+### Native WebGPU implementations
 
-- [wgpu](https://github.com/gfx-rs/wgpu) — Rust WebGPU implementation by
+- [wgpu](https://github.com/gfx-rs/wgpu): Rust WebGPU implementation by
   Mozilla / gfx-rs. Backends: Vulkan, Metal, D3D12, OpenGL.
-- [wgpu-native](https://github.com/gfx-rs/wgpu-native) — C API bindings for
+- [wgpu-native](https://github.com/gfx-rs/wgpu-native): C API bindings for
   wgpu, conforming to the `webgpu.h` header. Pre-built binaries available.
-- [Dawn](https://dawn.googlesource.com/dawn/) — Google's C++ WebGPU
-  implementation, used by Chrome. Also exposes `webgpu.h` C API.
-- [webgpu.h](https://github.com/webgpu-native/webgpu-headers) — standard C
+- [Dawn](https://dawn.googlesource.com/dawn/): Google's C++ WebGPU
+  implementation, used by Chrome. Also exposes the `webgpu.h` C API.
+- [webgpu.h](https://github.com/webgpu-native/webgpu-headers): standard C
   header for native WebGPU, shared by wgpu-native and Dawn.
-- [wgpu_native_zig](https://github.com/bronter/wgpu_native_zig) — Zig bindings
+- [wgpu_native_zig](https://github.com/bronter/wgpu_native_zig): Zig bindings
   for wgpu-native (both raw C and idiomatic Zig APIs).
-- [zig-wgpu-native](https://github.com/silverclaw/zig-wgpu-native) — alternative
+- [zig-wgpu-native](https://github.com/silverclaw/zig-wgpu-native): alternative
   Zig bindings for wgpu-native.
 
-### WebGPU Learning Resources
+### WebGPU learning resources
 
-- [WebGPU Fundamentals](https://webgpufundamentals.org/) — comprehensive tutorials
-- [WebGPU Samples](https://webgpu.github.io/webgpu-samples/) — official samples
-- [Tour of WGSL](https://google.github.io/tour-of-wgsl/) — interactive WGSL learning
-- [Raw WebGPU](https://alain.xyz/blog/raw-webgpu/) — low-level tutorial
+- [WebGPU Fundamentals](https://webgpufundamentals.org/): tutorials
+- [WebGPU Samples](https://webgpu.github.io/webgpu-samples/): official samples
+- [Tour of WGSL](https://google.github.io/tour-of-wgsl/): interactive WGSL learning
+- [Raw WebGPU](https://alain.xyz/blog/raw-webgpu/): low-level tutorial
