@@ -279,6 +279,7 @@ export class Window {
 
   close() {
     if (!this.isOpen || this.opts.onClose?.() === false) return;
+    if (!this.isOpen) return; // onClose() ended a program, which closed its window
     for (const dialog of [...(this.dialogs ?? [])]) dialog.close();
     const wasActive = this.isActive;
     this.deactivate();

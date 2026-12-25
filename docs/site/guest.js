@@ -597,7 +597,7 @@ export class Guest {
         terminal.print(`\n[Process exited with status ${msg.exitCode} in ${msg.elapsedMs} ms]\n`, "meta");
         setStatus(`${this.program.label} finished (exit ${msg.exitCode}, ${msg.elapsedMs} ms)`);
         this.end();
-        if (msg.exitCode !== 0 && !this.drawn) terminal.openConsole();
+        if (msg.exitCode !== 0 && !this.drawn && !terminal.inView()) terminal.openConsole();
         break;
       case "error":
         this.fail(`WASM runtime error: ${msg.message}`);

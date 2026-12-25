@@ -55,6 +55,7 @@ LRESULT CALLBACK WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         Ellipse(dc, x, y, x + 40, y + 40);
         SelectObject(dc, GetStockObject(BLACK_BRUSH));
         DeleteObject(red);
+        r.top = 8;
         DrawTextA(dc, "Compiled by TCC in your browser", -1, &r, DT_CENTER);
         EndPaint(w, &ps);
         return 0;

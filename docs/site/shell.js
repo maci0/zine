@@ -158,7 +158,7 @@ function desktopMenu(at) {
       { label: "&Line up icons", run: () => { spots.clear(); placeIcons(); } },
       null,
       { label: "&Add files...", icon: icon16("upload"), run: pickFiles },
-      { label: "&Command prompt", icon: icon16("console"), run: () => openConsole() },
+      { label: "&Command Prompt", icon: icon16("console"), run: () => openConsole() },
       null,
       { label: "P&roperties", run: openDisplay },
     ],

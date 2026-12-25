@@ -57,6 +57,12 @@ export function openConsole(from) {
   return win.open(from);
 }
 
+/** Whether the output is on the screen, so that a failure needs no new window. */
+export function inView() {
+  const win = findWindow("console");
+  return Boolean(win?.isOpen && !win.isMin);
+}
+
 /* The prompt waits for programs without a window, as a real one does. */
 const waiting = () => [...guests].some((g) => !g.program.window && !g.win);
 export function busy() {
