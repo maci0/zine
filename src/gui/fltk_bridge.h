@@ -46,7 +46,9 @@ void fltk_check_menu_item(int id, int checked);
 /* Dialogs */
 /* Blocking message box with `n` buttons. Returns the 0-based index of the one
  * chosen: Enter runs the focused one, at first `default_index`, and Escape or
- * the close box `cancel_index`. */
+ * the close box `cancel_index`. fltk_message_box_icon() before it sets its
+ * picture by the MB_ICON* bits; without the call, or with none set, it has none. */
+void fltk_message_box_icon(int icon);
 int fltk_message_box(const char* title, const char* text, const char* const* labels, int n,
                      int default_index, int cancel_index);
 

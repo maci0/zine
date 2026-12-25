@@ -25,6 +25,7 @@
 #include <FL/Fl_Tabs.H>
 #include <FL/Fl_Tooltip.H>
 #include <FL/fl_draw.H>
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -379,6 +380,138 @@ static const char kMark32[] =
     "GWWWWWWWWWWWWWWWWWWWWWWWWWWWWWGK"
     "GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGK"
     "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK";
+static const char kInfoPicture[] =
+    "................................"
+    "............GGGGGGGG............"
+    ".........GGGWWWWWWFFKGG........."
+    ".......GGWWWWWWWWWWWWFFKG......."
+    "......GWWWWWWWWWWWWWWWWFFK......"
+    ".....GWWWWWWWWWWWWWWWWWWFFK....."
+    "....GWWWWWWWWWBBBNWWWWWWWFFK...."
+    "...GWWWWWWWWWWBNNNWWWWWWWWFFK..."
+    "..GWWWWWWWWWWWBNNNWWWWWWWWWFFK.."
+    "..GWWWWWWWWWWWNNNNWWWWWWWWWFFK.."
+    ".GWWWWWWWWWWWWWWWWWWWWWWWWWWFFK."
+    ".GWWWWWWWWWWWWWWWWWWWWWWWWWWFFK."
+    ".GWWWWWWWWWWWNNNNNWWWWWWWWWWFFK."
+    ".GWWWWWWWWWWWNNNNNWWWWWWWWWWFFK."
+    ".GWWWWWWWWWWWWBNNNWWWWWWWWWWFFK."
+    ".GWWWWWWWWWWWWBNNNWWWWWWWWWWFFK."
+    ".GFWWWWWWWWWWWBNNNWWWWWWWWWWFFK."
+    "..KWWWWWWWWWWWBNNNWWWWWWWWWFFK.."
+    "..GFWWWWWWWWWWBNNNWWWWWWWWWFFK.."
+    "...KFWWWWWWWWWBNNNWWWWWWWWFFK..."
+    "....KFWWWWWWNNNNNNNNWWWWWFFK...."
+    ".....KFWWWWWNNNNNNNNWWWWFFK....."
+    "......KFFWWWWWWWWWWWWWWFFK......"
+    ".......KKFFFWWWWWWWWWWWFFK......"
+    ".........KKKFFFFFFFFWWWFFK......"
+    "............KKKKKKKKFWWFFK......"
+    "....................KFWFFK......"
+    ".....................KFFFK......"
+    "......................KFFK......"
+    ".......................KFK......"
+    "........................K......."
+    "................................";
+static const char kQuestionPicture[] =
+    "................................"
+    "............GGGGGGGG............"
+    ".........GGGWWWWWWFFKGG........."
+    ".......GGWWWWWWWWWWWWFFKG......."
+    "......GWWWWWWWWWWWWWWWWFFK......"
+    ".....GWWWWWWWWWWWWWWWWWWFFK....."
+    "....GWWWWWWWBNNNNNWWWWWWWFFK...."
+    "...GWWWWWWWBNNWWNNNWWWWWWWFFK..."
+    "..GWWWWWWWWBNNWWNNNWWWWWWWWFFK.."
+    "..GWWWWWWWWWWWWWNNNWWWWWWWWFFK.."
+    ".GWWWWWWWWWWWWWBNNNWWWWWWWWWFFK."
+    ".GWWWWWWWWWWWWBNNNWWWWWWWWWWFFK."
+    ".GWWWWWWWWWWWBNNNWWWWWWWWWWWFFK."
+    ".GWWWWWWWWWWWBNNWWWWWWWWWWWWFFK."
+    ".GWWWWWWWWWWWBNNWWWWWWWWWWWWFFK."
+    ".GWWWWWWWWWWWWWWWWWWWWWWWWWWFFK."
+    ".GFWWWWWWWWWWWWWWWWWWWWWWWWWFFK."
+    "..KWWWWWWWWWWBBNWWWWWWWWWWWFFK.."
+    "..GFWWWWWWWWWBNNWWWWWWWWWWWFFK.."
+    "...KFWWWWWWWWBNNWWWWWWWWWWFFK..."
+    "....KFWWWWWWWWWWWWWWWWWWWFFK...."
+    ".....KFWWWWWWWWWWWWWWWWWFFK....."
+    "......KFFWWWWWWWWWWWWWWFFK......"
+    ".......KKFFFWWWWWWWWWWWFFK......"
+    ".........KKKFFFFFFFFWWWFFK......"
+    "............KKKKKKKKFWWFFK......"
+    "....................KFWFFK......"
+    ".....................KFFFK......"
+    "......................KFFK......"
+    ".......................KFK......"
+    "........................K......."
+    "................................";
+static const char kWarningPicture[] =
+    "................................"
+    "................................"
+    "...............jj..............."
+    "..............jlnK.............."
+    ".............jlffnK............."
+    ".............jlffnK............."
+    "............jlffffnK............"
+    "............jlffffnK............"
+    "...........jlffffffnK..........."
+    "...........jlffffffnK..........."
+    "..........jlffKKKKffnK.........."
+    "..........jlffKKKKffnK.........."
+    ".........jlfffKKKKfffnK........."
+    ".........jlfffKKKKfffnK........."
+    "........jlffffKKKKffffnK........"
+    "........jlffffKKKKffffnK........"
+    ".......jlfffffKKKKfffffnK......."
+    ".......jlfffffKKKKfffffnK......."
+    "......jlfffffffKKfffffffnK......"
+    "......jlfffffffKKfffffffnK......"
+    ".....jlffffffffKKffffffffnK....."
+    ".....jlffffffffffffffffffnK....."
+    "....jlffffffffffffffffffffnK...."
+    "....jlffffffffKKKKffffffffnK...."
+    "...jlfffffffffKKKKfffffffffnK..."
+    "...jlfffffffffKKKKfffffffffnK..."
+    "..jlffffffffffffffffffffffffnK.."
+    "..jlffffffffffffffffffffffffnK.."
+    ".jlnnnnnnnnnnnnnnnnnnnnnnnnnnnK."
+    "..KKKKKKKKKKKKKKKKKKKKKKKKKKKK.."
+    "................................"
+    "................................";
+static const char kErrorPicture[] =
+    "................................"
+    "..........111111111111.........."
+    ".........1222222222222K........."
+    "........123334343434442K........"
+    ".......12343434344444442K......."
+    "......1233343434344444442K......"
+    ".....123434343444444445452K....."
+    "....12333434343444444444452K...."
+    "...1234343434444444454545452K..."
+    "..123334343434444444444545452K.."
+    ".12343434WWWW4444454WWWW555552K."
+    ".123343434WWWW44444WWWW1154551K."
+    ".1234343444WWWW454WWWW11555551K."
+    ".12434343444WWWW4WWWW115455551K."
+    ".123434444444WWWWWWW1155555561K."
+    ".1243434444444WWWWW11545555551K."
+    ".1234444444454WWWWW15555556561K."
+    ".124344444444WWWWWWW4555555551K."
+    ".12444444454WWWW1WWWW555656561K."
+    ".1244444444WWWW115WWWW55555651K."
+    ".124444454WWWW11555WWWW5656561K."
+    ".12444444WWWW1154555WWWW565651K."
+    "..K24454541111555555611115661K.."
+    "...K244445454545555555565651K..."
+    "....K2545455555555656565661K...."
+    ".....K25454545555555565651K....."
+    "......K255555555656565661K......"
+    ".......K2545555555565651K......."
+    "........K25555656565661K........"
+    ".........K211111111111K........."
+    "..........KKKKKKKKKKKK.........."
+    "................................";
 
 /* 0xRRGGBBAA of a letter; a dot is clear. */
 static unsigned ink(char letter) {
@@ -1415,6 +1548,26 @@ void ZineTabs::draw() {
     }
 }
 
+/* A box that scrolls. */
+class ZineScroll : public Fl_Scroll {
+public:
+    ZineScroll(int x, int y, int w, int h) : Fl_Scroll(x, y, w, h) {
+        box(FL_FLAT_BOX);
+        era_scrollbar(scrollbar);
+        era_scrollbar(hscrollbar);
+    }
+    ~ZineScroll() override;
+
+protected:
+    void draw() override;
+};
+ZineScroll::~ZineScroll() = default;
+void ZineScroll::draw() {
+    Fl_Scroll::draw();
+    draw_scroll_arrows(scrollbar);
+    draw_scroll_arrows(hscrollbar);
+}
+
 /* A choice that owns its entries, taken from the menu under construction. */
 class ZineChoice : public Fl_Choice {
 public:
@@ -1800,7 +1953,8 @@ class ZineDialog : public Fl_Window {
 public:
     ZineButton* ok = nullptr;
     ZineButton* cancel = nullptr;
-    Fl_Box* error = nullptr; /* see add_error_slot */
+    ZineText* error = nullptr;    /* see add_error_slot */
+    Fl_Input* refused = nullptr; /* the field it is about */
 
     ZineDialog(int w, int h, const char* title);
     ~ZineDialog() override;
@@ -1857,54 +2011,85 @@ static ZineDialog* new_host_dialog(int w, int h, const char* title) {
     return new_host_dialog(slot, w, h, title);
 }
 
+/* The measures of the host dialogs, as in win2k.css and dialogs.css. */
+static const int kMargin = 11, kGap = 6;
+static const int kButtonW = 75, kButtonH = 23, kEditH = 21, kLineH = 13;
+static const int kGroupTop = 17, kGroupSide = 8; /* from the edge of a group box to what is in it */
+
 static ZineButton* add_button(int x, int y, int w, const char* label, Fl_Callback* cb, void* data = nullptr) {
-    ZineButton* b = new ZineButton(x, y, w, 23, label);
+    ZineButton* b = new ZineButton(x, y, w, kButtonH, label);
     b->callback(cb, data);
     return b;
 }
 
-static void add_confirm_cancel(ZineDialog* win, int x, int y, int w, const char* confirm, Fl_Callback* on_confirm,
+/* The default button at (x, y) and Cancel at (dx, dy) from it. */
+static void add_confirm_cancel(ZineDialog* win, int x, int y, int dx, int dy, const char* confirm, Fl_Callback* on_confirm,
                                void* data = nullptr) {
-    win->ok = add_button(x, y, w, confirm, on_confirm, data);
-    win->cancel = add_button(x + w + 10, y, w, "Cancel", [](Fl_Widget* b, void*) {
+    win->ok = add_button(x, y, kButtonW, confirm, on_confirm, data);
+    win->ok->is_default = true;
+    win->cancel = add_button(x + dx, y + dy, kButtonW, "Cancel", [](Fl_Widget* b, void*) {
         emit(FLTK_EVT_CANCEL, 0, 0);
         dialog_of(b)->close();
     });
 }
+/* The two in the bottom right corner. */
+static void add_confirm_cancel(ZineDialog* win, const char* confirm, Fl_Callback* on_confirm, void* data = nullptr) {
+    add_confirm_cancel(win, win->w() - kMargin - 2 * kButtonW - kGap, win->h() - kMargin - kButtonH, kButtonW + kGap, 0,
+                       confirm, on_confirm, data);
+}
 
-static void add_caption(int x, int y, int w, int h, const char* text, Fl_Align align) {
-    Fl_Box* b = new Fl_Box(FL_NO_BOX, x, y, w, h, nullptr);
+static void add_caption(int x, int y, int w, const char* text) {
+    ZineText* b = new ZineText(FL_NO_BOX, x, y, w, kLineH, nullptr, FL_ALIGN_LEFT);
     b->copy_label(text);
-    era_text(b);
-    b->align(align | FL_ALIGN_INSIDE);
+}
+/* A caption before the field at (x, y). */
+static void add_field_caption(int x, int y, int w, const char* text) { add_caption(x, y + (kEditH - kLineH) / 2, w, text); }
+
+static void add_group(int x, int y, int w, int h, const char* text) { (new ZineGroup(x, y, w, h, nullptr))->copy_label(text); }
+
+static ZineCheck* add_check(int x, int y, int w, const char* label, bool checked, bool is_round = false) {
+    ZineCheck* b = new ZineCheck(x, y, w, 16, label, is_round);
+    if (is_round) b->type(FL_RADIO_BUTTON);
+    b->value(checked);
+    return b;
+}
+
+/* Inline error slot, empty until a bad field needs its fix named in place, as
+   the web twins do. */
+static void add_error_slot(ZineDialog* win, int x, int y, int w) {
+    win->error = new ZineText(FL_FLAT_BOX, x, y, w, kLineH, "", FL_ALIGN_LEFT);
+    win->error->labelcolor(kError);
+}
+
+static void clear_field_error(Fl_Widget* field, void*) {
+    ZineDialog* win = dialog_of(field);
+    win->error->label("");
+    if (win->refused) win->refused->box(kEditBox);
+    if (win->refused) win->refused->redraw();
+    win->refused = nullptr;
+}
+static void field_error(Fl_Input* bad, const char* msg) {
+    clear_field_error(bad, nullptr);
+    dialog_of(bad)->error->copy_label(msg);
+    dialog_of(bad)->refused = bad;
+    bad->box(kRefusedBox);
+    bad->redraw();
+    bad->take_focus();
+    bad->insert_position(bad->size(), 0);
 }
 
 /* `name` becomes the tooltip, FLTK's only AT name: the neighboring captions
    are decoration, not associations, and an unnamed field is announced by its
    value alone (WCAG 4.1.2). */
 static Fl_Input* add_field(int x, int y, int w, const char* name, const char* value) {
-    Fl_Input* in = new Fl_Input(x, y, w, 25);
-    era_well(in);
+    Fl_Input* in = new Fl_Input(x, y, w, kEditH);
+    era_well(in, kEditBox);
     in->tooltip(name);
     in->value(value);
+    in->callback(clear_field_error);
+    in->when(FL_WHEN_CHANGED);
     return in;
 }
-
-/* Inline error slot, empty until a bad field needs its fix named in place, as
-   the web twins do. */
-static void add_error_slot(ZineDialog* win, int x, int y, int w, int h) {
-    win->error = new Fl_Box(FL_NO_BOX, x, y, w, h, "");
-    era_text(win->error);
-    win->error->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
-    win->error->labelcolor(kError);
-}
-
-static void field_error(Fl_Input* bad, const char* msg) {
-    dialog_of(bad)->error->copy_label(msg);
-    bad->take_focus();
-    bad->insert_position(0);
-}
-static void clear_field_error(Fl_Widget* field, void*) { dialog_of(field)->error->label(""); }
 
 /* A field for a whole number from `lo` to `hi`. */
 struct NumberField { Fl_Input* in; const char* name; int lo, hi; };
@@ -1946,62 +2131,213 @@ static void show_host_dialog(ZineDialog* win, Fl_Widget* first, bool modal = tru
     Fl::check();
 }
 
-/* Message box in the era bevel model, the FLTK twin of the web message box: the
-   wrapped text scrolls past its cap, so the buttons stay reachable. Buttons are
-   counted from 0; Escape and the close box answer with `cancel_index`. */
+/* The MB_ICON* bits of the next message box. */
+static int g_message_icon = 0;
+void fltk_message_box_icon(int icon) { g_message_icon = icon; }
+
+/* The picture of a message box, or null when it has none. */
+static Fl_RGB_Image* message_picture(int icon) {
+    static const char* const rows[] = {kErrorPicture, kQuestionPicture, kWarningPicture, kInfoPicture};
+    static Fl_RGB_Image* made[] = {nullptr, nullptr, nullptr, nullptr};
+    const int i = (icon >> 4 & 0xF) - 1;
+    if (i < 0 || i > 3) return nullptr;
+    if (!made[i]) made[i] = new_picture(rows[i], 32);
+    return made[i];
+}
+
+/* A message box as wide as its text, which wraps at 440px and scrolls past its
+   cap, so the buttons stay reachable. Buttons are counted from 0; Escape and the
+   close box answer with `cancel_index`. */
 int fltk_message_box(const char* title, const char* text, const char* const* labels, int n,
                      int default_index, int cancel_index) {
     static int answer;
-    const int btn_w = 80, gap = 8, pad = 12;
-    const int w = Fl::w() - 16 < 440 ? Fl::w() - 16 : 440;
-    int text_w = w - 2 * pad - Fl::scrollbar_size(), text_h = 0;
-    const int wrap_w = text_w;
-    fl_font(FL_HELVETICA, kEraTextSize);
-    fl_measure(text, text_w, text_h, 0);
-    const int cap = Fl::h() - 100 < 240 ? Fl::h() - 100 : 240;
-    const int body_h = text_h < cap ? text_h : cap;
+    Fl_RGB_Image* const picture = message_picture(g_message_icon);
+    g_message_icon = 0;
+    const int text_x = kMargin + (picture ? 32 + kMargin : 0);
+    const int most_w = Fl::w() < 520 ? Fl::w() - 80 : 440, most_h = Fl::h() < 340 ? Fl::h() - 100 : 240;
 
-    ZineDialog win(w, body_h + 26 + 3 * pad, title);
+    fl_font(FL_HELVETICA, kEraTextSize);
+    int button_w = kButtonW;
+    for (int i = 0; i < n; i++) {
+        const int label_w = (int)fl_width(labels[i]) + 20;
+        if (label_w > button_w) button_w = label_w;
+    }
+    int text_w = 0, text_h = 0;
+    fl_measure(text, text_w, text_h, 0);
+    if (text_w > most_w) {
+        text_w = most_w;
+        fl_measure(text, text_w, text_h, 0);
+    }
     /* A word wider than the box scrolls sideways. */
-    Fl_Scroll body(pad, pad, w - pad - 4, body_h);
-    body.box(FL_FLAT_BOX);
-    Fl_Box message(pad, pad, text_w > wrap_w ? text_w : wrap_w, text_h, text);
-    era_text(&message);
-    message.align(FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_INSIDE | FL_ALIGN_WRAP);
+    const int body_w = (text_w > most_w ? most_w : text_w + 2) + (text_h > most_h ? Fl::scrollbar_size() : 0);
+    const int body_h = (text_h > most_h ? most_h : text_h) + (text_w > most_w ? Fl::scrollbar_size() : 0);
+    const int row_h = picture && body_h < 32 ? 32 : body_h;
+    const int buttons_w = n * (button_w + kGap) - kGap, title_w = (int)fl_width(title) + 60;
+    int w = text_x + body_w;
+    if (w < kMargin + buttons_w) w = kMargin + buttons_w;
+    if (w < title_w && title_w <= most_w) w = title_w;
+    w += kMargin;
+
+    ZineDialog win(w, row_h + kButtonH + 3 * kMargin, title);
+    Fl_Box icon(FL_NO_BOX, kMargin, kMargin, 32, 32, nullptr);
+    icon.image(picture);
+    ZineScroll body(text_x, kMargin + (row_h - body_h) / 2, body_w, body_h);
+    ZineText message(FL_NO_BOX, body.x(), body.y(), text_w + 2, text_h, text, FL_ALIGN_TOP_LEFT | FL_ALIGN_WRAP);
     body.end();
-    int x = (w - n * (btn_w + gap) + gap) / 2;
-    for (int i = 0; i < n; i++, x += btn_w + gap) {
-        ZineButton* b = add_button(x, body_h + 2 * pad, btn_w, labels[i], [](Fl_Widget* pressed, void* index) {
+    int x = (w - buttons_w) / 2;
+    for (int i = 0; i < n; i++, x += button_w + kGap) {
+        ZineButton* b = add_button(x, row_h + 2 * kMargin, button_w, labels[i], [](Fl_Widget* pressed, void* index) {
             answer = (int)(intptr_t)index;
             dialog_of(pressed)->close();
         }, (void*)(intptr_t)i);
         if (i == default_index) win.ok = b;
         if (i == cancel_index) win.cancel = b;
     }
+    win.ok->is_default = true;
     show_host_dialog(&win, win.ok);
     while (win.shown()) Fl::wait();
     return answer;
 }
 
+/* The basic colors of the Color dialog: BASIC_COLORS in dialogs.js. */
+static const unsigned kBasicColors[] = {
+    0xFF8080, 0xFFFF80, 0x80FF80, 0x00FF80, 0x80FFFF, 0x0080FF, 0xFF80C0, 0xFF80FF,
+    0xFF0000, 0xFFFF00, 0x80FF00, 0x00FF40, 0x00FFFF, 0x0080C0, 0x8080C0, 0xFF00FF,
+    0x804040, 0xFF8040, 0x00FF00, 0x008080, 0x004080, 0x8080FF, 0x800040, 0xFF0080,
+    0x800000, 0xFF8000, 0x008000, 0x008040, 0x0000FF, 0x0000A0, 0x800080, 0x8000FF,
+    0x400000, 0x804000, 0x004000, 0x004040, 0x000080, 0x000040, 0x400040, 0x400080,
+    0x000000, 0x808000, 0x808040, 0x808080, 0x408080, 0xC0C0C0, 0x400040, 0xFFFFFF,
+};
+
+/* Rows of wells to choose a basic color from, by pointer or arrow keys. */
+class ZineSwatches : public Fl_Widget {
+public:
+    static const int kCount = 48, kColumns = 8;
+    static const int kWellW = 18, kWellH = 15, kPitchX = 26, kPitchY = 22;
+    static const int kFrame = 3; /* room around the wells for the frame of the chosen one */
+    static const int kWidth = kColumns * kPitchX - 8 + 2 * kFrame, kHeight = 6 * kPitchY - 7 + 2 * kFrame;
+
+    int chosen = -1;
+
+    ZineSwatches(int x, int y) : Fl_Widget(x - kFrame, y - kFrame, kWidth, kHeight) {}
+    ~ZineSwatches() override;
+    int handle(int event) override;
+    /* Marks the first well of that color, or none. */
+    void show_color(unsigned rgb) {
+        for (chosen = kCount - 1; chosen >= 0 && kBasicColors[chosen] != rgb; chosen--) {}
+        redraw();
+    }
+
+protected:
+    void draw() override;
+
+private:
+    void choose(int well) {
+        if (well < 0 || well >= kCount) return;
+        chosen = well;
+        redraw();
+        do_callback();
+    }
+};
+ZineSwatches::~ZineSwatches() = default;
+
+int ZineSwatches::handle(int event) {
+    if (event == FL_FOCUS || event == FL_UNFOCUS) {
+        redraw();
+        return 1;
+    }
+    if (event == FL_PUSH) {
+        const int column = (Fl::event_x() - x()) / kPitchX, row = (Fl::event_y() - y()) / kPitchY;
+        Fl::focus(this);
+        choose((row > 5 ? 5 : row) * kColumns + (column > 7 ? 7 : column));
+        return 1;
+    }
+    if (event != FL_KEYBOARD) return Fl_Widget::handle(event);
+    int step = 0;
+    switch (Fl::event_key()) {
+        case FL_Left: step = -1; break;
+        case FL_Right: step = 1; break;
+        case FL_Up: step = -kColumns; break;
+        case FL_Down: step = kColumns; break;
+        default: return 0;
+    }
+    choose(chosen < 0 ? 0 : chosen + step);
+    return 1;
+}
+
+void ZineSwatches::draw() {
+    fl_rectf(x(), y(), w(), h(), kFace);
+    for (int i = 0; i < kCount; i++) {
+        const int left = x() + kFrame + i % kColumns * kPitchX, top = y() + kFrame + i / kColumns * kPitchY;
+        draw_edge_box<edge_well>(left, top, kWellW, kWellH, (Fl_Color)(kBasicColors[i] << 8));
+        if (i == chosen) draw_frame(left - 2, top - 2, kWellW + 4, kWellH + 4, FL_BLACK, FL_BLACK);
+        if (i == (chosen < 0 ? 0 : chosen) && Fl::focus() == this) draw_focus_dots(left - 3, top - 3, kWellW + 6, kWellH + 6);
+    }
+}
+
+static Fl_Color_Chooser* g_color_chooser = nullptr;
+static ZineSwatches* g_color_basic = nullptr;
+static ZineText* g_color_sample = nullptr;
+
+static unsigned chosen_color(void) {
+    const auto channel = [](double v) { return (unsigned)(v * 255.0 + 0.5); };
+    return channel(g_color_chooser->r()) << 16 | channel(g_color_chooser->g()) << 8 | channel(g_color_chooser->b());
+}
+static void show_chosen_color(Fl_Widget*, void*) {
+    g_color_basic->show_color(chosen_color());
+    g_color_sample->color((Fl_Color)(chosen_color() << 8));
+    g_color_sample->redraw();
+}
+static void choose_color(unsigned rgb) {
+    g_color_chooser->rgb((rgb >> 16 & 0xFF) / 255.0, (rgb >> 8 & 0xFF) / 255.0, (rgb & 0xFF) / 255.0);
+}
+
 void fltk_open_color_dialog(unsigned initial) {
-    ZineDialog* win = new_host_dialog(320, 220, "Choose Color");
-    Fl_Color_Chooser* cc = new Fl_Color_Chooser(10, 10, 300, 160);
-    /* Face ground like the host window it floats on. The chooser's own
-       mode Fl_Choice is a private member the bridge cannot reach; it takes the
-       palette of set_look instead. */
-    cc->color(kFace);
+    const int right = kMargin + 200 + 18, top = 31;
+    ZineDialog* win = new_host_dialog(right + 210 + kMargin, 201, "Color");
+    add_caption(kMargin, kMargin, 200, "Basic colors:");
+    g_color_basic = new ZineSwatches(kMargin + 2, top);
+    g_color_basic->tooltip("Basic colors");
+    g_color_basic->callback([](Fl_Widget* w, void*) {
+        const int chosen = ((ZineSwatches*)w)->chosen;
+        choose_color(kBasicColors[chosen]);
+        show_chosen_color(w, nullptr);
+        ((ZineSwatches*)w)->chosen = chosen; /* two pairs of wells have the same color */
+    });
+    add_caption(right, kMargin, 200, "Custom color:");
+    g_color_chooser = new Fl_Color_Chooser(right, top, 210, 125);
     /* FLTK exposes the tooltip as the AT name; an unnamed chooser is
        announced bare, with no word for what it picks (WCAG 4.1.2). */
-    cc->tooltip("Color");
-    /* initial is 0x00RRGGBB */
-    cc->rgb(((initial >> 16) & 0xFF) / 255.0, ((initial >> 8) & 0xFF) / 255.0, (initial & 0xFF) / 255.0);
-    add_confirm_cancel(win, 150, 180, 70, "OK", [](Fl_Widget* w, void* d) {
-        const Fl_Color_Chooser* ch = (Fl_Color_Chooser*)d;
-        const auto channel = [](double v) { return (int)(v * 255.0 + 0.5); };
-        emit(FLTK_EVT_COLOR_SEL, (channel(ch->r()) << 16) | (channel(ch->g()) << 8) | channel(ch->b()), 0);
+    g_color_chooser->tooltip("Color");
+    g_color_chooser->callback(show_chosen_color);
+    g_color_chooser->mode(1); /* channels from 0 to 255 */
+    /* The chooser's own list of notations has FLTK's look, so another one stands
+       over the three fields. */
+    ZineChoice* notation = new ZineChoice(right + 152, top, 58, kEditH);
+    for (const char* name : {"rgb", "byte", "hex", "hsv"}) menu_push(name, nullptr, 0, 0, kListLabel);
+    notation->take_entries();
+    notation->value(1);
+    notation->tooltip("Notation");
+    notation->callback([](Fl_Widget* w, void*) { g_color_chooser->mode(((ZineChoice*)w)->value()); });
+    int line = top;
+    for (int i = 0; i < g_color_chooser->children(); i++) {
+        Fl_Widget* part = g_color_chooser->child(i);
+        if (dynamic_cast<Fl_Choice*>(part)) part->hide();
+        Fl_Value_Input* channel = dynamic_cast<Fl_Value_Input*>(part);
+        if (!channel) continue;
+        line += 34;
+        era_well(channel, kEditBox);
+        channel->resize(right + 152, line, 58, line == top + 102 ? 23 : kEditH);
+    }
+    add_field_caption(kMargin, 168, 36, "Color:");
+    g_color_sample = new ZineText(FL_DOWN_BOX, kMargin + 38, 167, 64, kButtonH, "", 0);
+    choose_color(initial); /* 0x00RRGGBB */
+    show_chosen_color(nullptr, nullptr);
+    add_confirm_cancel(win, "OK", [](Fl_Widget* w, void*) {
+        emit(FLTK_EVT_COLOR_SEL, (int)chosen_color(), 0);
         dialog_of(w)->close();
-    }, cc);
-    show_host_dialog(win, cc);
+    });
+    show_host_dialog(win, g_color_basic);
 }
 
 void fltk_set_control_color(int id, unsigned color) {
@@ -2182,83 +2518,126 @@ void fltk_open_file_dialog(const char* filters, int is_save) {
 
 /* ─────────────────────────────── font dialog */
 
+/* The family of a font: FLTK lists a font for each style, named "Family Style". */
+static std::string font_family(Fl_Font font, int* style) {
+    std::string name = Fl::get_font_name(font, style);
+    for (const char* word : {" Italic", " Oblique", " Bold", " Book", " Regular"}) {
+        const size_t len = strlen(word);
+        if (name.size() > len && strcasecmp(name.c_str() + name.size() - len, word) == 0) name.resize(name.size() - len);
+    }
+    return name;
+}
+
 /* The font FLTK lists for a family and style, or -1. */
 static Fl_Font find_font(const char* face, int bold, int italic) {
-    char want[160];
-    snprintf(want, sizeof(want), "%s%s%s", face, bold ? " bold" : "", italic ? " italic" : "");
-    const int count = Fl::set_fonts();
-    for (int i = 0; i < count; i++) if (strcasecmp(Fl::get_font_name(i), want) == 0) return i;
-    return -1;
-}
-
-static ZineChoice*      g_font_choice = nullptr;
-static NumberField      g_font_size;
-static Fl_Check_Button* g_font_bold   = nullptr;
-static Fl_Check_Button* g_font_italic = nullptr;
-static Fl_Box*          g_font_preview = nullptr;
-
-static void font_change_cb(Fl_Widget* changed, void*) {
-    const Fl_Font font = find_font(g_font_choice->text(), g_font_bold->value(), g_font_italic->value());
-    g_font_preview->labelfont(font >= 0 ? font : FL_HELVETICA + (g_font_bold->value() ? FL_BOLD : 0) + (g_font_italic->value() ? FL_ITALIC : 0));
-    int points = 0;
-    if (parse_number(g_font_size, &points)) {
-        g_font_preview->labelsize((points * 96 + 36) / 72); /* in pixels, at 96 dpi */
-        clear_field_error(changed, nullptr);
-    }
-    g_font_preview->redraw();
-}
-
-void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
-    ZineDialog* win = new_host_dialog(430, 300, "Choose Font");
-    g_font_choice = new ZineChoice(50, 25, 250, 25);
-    g_font_choice->tooltip("Font");
-    bool known = false;
-    /* The families: a style is a font of its own here, and the boxes below
-       choose it. */
     const int count = Fl::set_fonts();
     for (int i = 0; i < count; i++) {
         int style = 0;
-        const char* name = Fl::get_font_name(i, &style);
-        if (style) continue;
-        menu_push(name, nullptr, 0, 0, kListLabel);
-        known = known || strcasecmp(name, face) == 0;
+        const std::string family = font_family(i, &style);
+        if (style == (bold ? FL_BOLD : 0) + (italic ? FL_ITALIC : 0) && strcasecmp(family.c_str(), face) == 0) return i;
     }
+    return -1;
+}
+
+/* A field of the Font dialog over the list of what it takes. */
+struct FontColumn { Fl_Input* in; ZineList* list; };
+static FontColumn g_font_face, g_font_style, g_font_size;
+static ZineText* g_font_sample = nullptr;
+
+static const char* const kFontStyles[] = {"Regular", "Italic", "Bold", "Bold Italic"}; /* bit 0 is italic, bit 1 bold */
+
+static NumberField font_size_field(void) { return {g_font_size.in, "Size", 1, 72}; }
+
+/* The index into kFontStyles of the style named in the dialog, or -1. */
+static int font_style(void) {
+    for (int i = 0; i < 4; i++) if (strcasecmp(g_font_style.in->value(), kFontStyles[i]) == 0) return i;
+    return -1;
+}
+
+static void show_font_sample(void) {
+    const int style = font_style() < 0 ? 0 : font_style(), italic = style & 1, bold = style >> 1;
+    const Fl_Font font = find_font(g_font_face.in->value(), bold, italic);
+    g_font_sample->labelfont(font >= 0 ? font : FL_HELVETICA + (bold ? FL_BOLD : 0) + (italic ? FL_ITALIC : 0));
+    int points = 0;
+    if (parse_number(font_size_field(), &points)) g_font_sample->labelsize((points * 96 + 36) / 72); /* in pixels, at 96 dpi */
+    g_font_sample->redraw();
+}
+
+/* Selects the line of the list that reads as the field, if one does. */
+static void match_line(const FontColumn& column) {
+    column.list->deselect();
+    for (int i = 1; i <= column.list->size(); i++) {
+        if (strcasecmp(column.list->text(i), column.in->value()) != 0) continue;
+        column.list->value(i);
+        if (!column.list->displayed(i)) column.list->topline(i > 3 ? i - 3 : 1);
+        return;
+    }
+}
+
+static void add_font_column(FontColumn& column, int x, int w, const char* caption, const char* name, const char* value) {
+    add_caption(x, kMargin, w, caption);
+    column.in = add_field(x, 25, w, name, value);
+    column.in->callback([](Fl_Widget* field, void* own) {
+        clear_field_error(field, nullptr);
+        match_line(*(const FontColumn*)own);
+        show_font_sample();
+    }, &column);
+    column.list = new ZineList(x, 44, w, 95);
+    column.list->tooltip(name);
+    column.list->callback([](Fl_Widget* list, void* own) {
+        const FontColumn& from = *(const FontColumn*)own;
+        const char* line = from.list->text(from.list->value());
+        if (!line) return;
+        clear_field_error(list, nullptr);
+        from.in->value(line);
+        show_font_sample();
+    }, &column);
+}
+
+void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
+    ZineDialog* win = new_host_dialog(435, 246, "Font");
+    char points[16];
+    snprintf(points, sizeof(points), "%d", size < 1 ? 10 : size > 72 ? 72 : size);
     /* A face this host lacks stays the answer unless the user picks another. */
-    if (!known && face[0]) menu_push(face, nullptr, 0, 0, kListLabel);
-    g_font_choice->take_entries();
-    g_font_choice->value(0);
-    g_font_choice->select(face);
-    g_font_size = add_number(330, 25, 60, "Size", size >= 1 ? size : 10, 1, 72);
+    add_font_column(g_font_face, kMargin, 150, "Font:", "Font", face);
+    add_font_column(g_font_style, 171, 100, "Font style:", "Font style", kFontStyles[(bold ? 2 : 0) + (italic ? 1 : 0)]);
+    add_font_column(g_font_size, 281, 56, "Size:", "Size", points);
 
-    g_font_bold = new Fl_Check_Button(50, 65, 120, 25, "Bold");
-    era_text(g_font_bold);
-    g_font_bold->value(bold ? 1 : 0);
-    g_font_italic = new Fl_Check_Button(180, 65, 120, 25, "Italic");
-    era_text(g_font_italic);
-    g_font_italic->value(italic ? 1 : 0);
+    std::vector<std::string> families;
+    const int count = Fl::set_fonts();
+    for (int i = 0; i < count; i++) {
+        int style = 0;
+        const std::string family = font_family(i, &style);
+        if (!style && !strchr(family.c_str(), ',')) families.push_back(family); /* the commas are of set_look's list */
+    }
+    std::sort(families.begin(), families.end(), [](const std::string& a, const std::string& b) {
+        return strcasecmp(a.c_str(), b.c_str()) < 0;
+    });
+    families.erase(std::unique(families.begin(), families.end()), families.end());
+    for (const std::string& family : families) g_font_face.list->add(family.c_str());
+    for (const char* style : kFontStyles) g_font_style.list->add(style);
+    for (const char* step : {"8", "9", "10", "11", "12", "14", "16", "18", "20", "22", "24", "26", "28", "36", "48", "72"}) {
+        g_font_size.list->add(step);
+    }
 
-    /* Sunken white well like .fontdlg-preview (sys-window under a sunk
-       border), not the engraved frame FL_FRAME_BOX aliases. */
-    g_font_preview = new Fl_Box(FL_DOWN_BOX, 50, 100, 340, 90, "AaBbYyZz 0123456789");
-    g_font_preview->color(FL_WHITE);
-    g_font_preview->labelcolor(FL_BLACK);
-    g_font_preview->align(FL_ALIGN_INSIDE | FL_ALIGN_CENTER | FL_ALIGN_CLIP);
-
-    add_error_slot(win, 50, 195, 340, 18);
-    add_confirm_cancel(win, 240, 260, 70, "OK", [](Fl_Widget* w, void*) {
-        int points = 0;
-        if (!read_number(g_font_size, &points)) return;
-        g_cb.font(g_font_choice->text(), points, g_font_bold->value(), g_font_italic->value());
+    add_confirm_cancel(win, 349, 25, 0, kButtonH + 4, "OK", [](Fl_Widget* w, void*) {
+        if (!g_font_face.in->value()[0]) { field_error(g_font_face.in, "Type a font name."); return; }
+        const int style = font_style();
+        if (style < 0) { field_error(g_font_style.in, "Choose a style: Regular, Italic, Bold, Bold Italic."); return; }
+        int chosen = 0;
+        if (!read_number(font_size_field(), &chosen)) return;
+        g_cb.font(g_font_face.in->value(), chosen, style >> 1, style & 1);
         dialog_of(w)->close();
     });
-    g_font_choice->callback(font_change_cb);
-    g_font_size.in->callback(font_change_cb);
-    g_font_size.in->when(FL_WHEN_CHANGED);
-    g_font_bold->callback(font_change_cb);
-    g_font_italic->callback(font_change_cb);
-    font_change_cb(g_font_choice, nullptr);
+    add_group(kMargin, 147, 326, 71, "Sample");
+    g_font_sample = new ZineText(FL_THIN_DOWN_BOX, kMargin + kGroupSide, 147 + kGroupTop, 310, 46, "AaBbYyZz", FL_ALIGN_CENTER);
+    add_error_slot(win, kMargin, 222, 326);
 
-    show_host_dialog(win, g_font_choice);
+    match_line(g_font_face);
+    match_line(g_font_style);
+    match_line(g_font_size);
+    show_font_sample();
+    show_host_dialog(win, g_font_face.in);
 }
 
 /* ─────────────────────────────── edit / rich-edit control */
@@ -2339,21 +2718,31 @@ static NumberField g_print_from, g_print_to, g_print_copies;
 void fltk_open_print_dialog(int from_page, int to_page, int min_page, int max_page, int copies) {
     /* A guest that leaves the limits 0 has none: the fields are 16-bit. */
     const int lo = min_page > 0 ? min_page : 1, hi = max_page >= lo ? max_page : 65535;
-    ZineDialog* win = new_host_dialog(300, 168, "Print");
-    add_caption(10, 12, 60, 25, "Pages:", FL_ALIGN_RIGHT);
-    g_print_from = add_number(80, 12, 40, "From page", from_page, lo, hi);
-    g_print_to = add_number(140, 12, 40, "To page", to_page < from_page ? from_page : to_page, lo, hi);
-    add_caption(122, 12, 16, 25, "-", FL_ALIGN_CENTER);
-    add_caption(10, 50, 60, 25, "Copies:", FL_ALIGN_RIGHT);
-    g_print_copies = add_number(80, 50, 40, "Copies", copies, 1, 999);
-    add_error_slot(win, 10, 82, 280, 16);
-    add_confirm_cancel(win, 110, 122, 80, "Print", [](Fl_Widget* w, void*) {
-        int from, to, count;
+    const int w = 300, in = kMargin + kGroupSide;
+    ZineDialog* win = new_host_dialog(w + 2 * kMargin, 189, "Print");
+
+    add_group(kMargin, kMargin, w, 66, "Print range");
+    const int range = kMargin + kGroupTop, count = 85 + kGroupTop;
+    add_field_caption(in, range, 32, "From:");
+    g_print_from = add_number(in + 38, range, 48, "From page", from_page, lo, hi);
+    add_field_caption(in + 104, range, 20, "To:");
+    g_print_to = add_number(in + 128, range, 48, "To page", to_page < from_page ? from_page : to_page, lo, hi);
+    char limits[80];
+    snprintf(limits, sizeof(limits), "Enter page numbers from %d to %d.", lo, hi);
+    add_caption(in, range + kEditH + kGap, w - 2 * kGroupSide, limits);
+
+    add_group(kMargin, 85, w, 46, "Copies");
+    add_field_caption(in, count, 98, "Number of copies:");
+    g_print_copies = add_number(in + 104, count, 48, "Copies", copies, 1, 999);
+
+    add_error_slot(win, kMargin, 136, w);
+    add_confirm_cancel(win, "Print", [](Fl_Widget* button, void*) {
+        int from, to, sets;
         if (!read_number(g_print_from, &from) || !read_number(g_print_to, &to)) return;
         if (to < from) { field_error(g_print_to.in, "The \"To\" page cannot be before the \"From\" page."); return; }
-        if (!read_number(g_print_copies, &count)) return;
-        g_cb.print(from, to, count);
-        dialog_of(w)->close();
+        if (!read_number(g_print_copies, &sets)) return;
+        g_cb.print(from, to, sets);
+        dialog_of(button)->close();
     });
     show_host_dialog(win, g_print_from.in);
 }
@@ -2362,8 +2751,8 @@ void fltk_open_print_dialog(int from_page, int to_page, int min_page, int max_pa
 
 static Fl_Input* g_find_input = nullptr;
 static Fl_Input* g_repl_input = nullptr;
-static Fl_Check_Button* g_find_match = nullptr;
-static Fl_Round_Button* g_find_up = nullptr;
+static ZineCheck* g_find_match = nullptr;
+static ZineCheck* g_find_up = nullptr; /* null in Replace, which searches down */
 
 static void find_cb(Fl_Widget*, void* data) {
     const char* action = (const char*)data;
@@ -2371,12 +2760,12 @@ static void find_cb(Fl_Widget*, void* data) {
        does; a posted no-op would look like a failed search. Close always
        passes. */
     if (strcmp(action, "close") != 0 && !g_find_input->value()[0]) {
-        field_error(g_find_input, "Type text to find.");
+        field_error(g_find_input, "Type the text to find.");
         return;
     }
     clear_field_error(g_find_input, nullptr);
     g_cb.find(action, g_find_input->value(), g_repl_input ? g_repl_input->value() : "",
-              g_find_match->value(), g_find_up->value() ? 0 : 1);
+              g_find_match->value(), g_find_up && g_find_up->value() ? 0 : 1);
 }
 
 static ZineDialog* g_find_window = nullptr;
@@ -2388,80 +2777,117 @@ void fltk_close_find_dialog(void) {
 }
 
 void fltk_open_find_dialog(const char* find_text, const char* replace_text, int is_replace) {
-    const int W = 360;
-    const int H = is_replace ? 208 : 148;
-    new_host_dialog(g_find_window, W, H, is_replace ? "Replace" : "Find");
+    const int w = 402, field = 86, right = w - kMargin - kButtonW, field_w = right - 10 - field;
+    new_host_dialog(g_find_window, w, is_replace ? 126 : 102, is_replace ? "Replace" : "Find");
 
-    add_caption(10, 14, 60, 25, "Find:", FL_ALIGN_RIGHT);
-    g_find_input = add_field(80, 14, 250, "Find what", find_text);
-    g_find_input->callback(clear_field_error);
-    g_find_input->when(FL_WHEN_CHANGED);
-    add_error_slot(g_find_window, 80, 40, 250, 16);
-
-    int y = 58;
+    add_field_caption(kMargin, kMargin, field - kMargin, "Find what:");
+    g_find_input = add_field(field, kMargin, field_w, "Find what", find_text);
+    add_error_slot(g_find_window, field, 34, field_w);
     g_repl_input = nullptr;
+    g_find_up = nullptr;
     if (is_replace) {
-        add_caption(10, y, 60, 25, "Replace:", FL_ALIGN_RIGHT);
-        g_repl_input = add_field(80, y, 250, "Replace with", replace_text);
-        y += 34;
+        add_field_caption(kMargin, 49, field - kMargin, "Replace with:");
+        g_repl_input = add_field(field, 49, field_w, "Replace with", replace_text);
+    }
+    g_find_match = add_check(kMargin, 78, 120, "Match case", false);
+    if (!is_replace) {
+        const int group = right - 10 - 126;
+        add_group(group, 50, 126, 41, "Direction");
+        g_find_up = add_check(group + kGroupSide, 50 + kGroupTop, 44, "Up", false, true);
+        add_check(group + kGroupSide + 50, 50 + kGroupTop, 56, "Down", true, true);
     }
 
-    g_find_match = new Fl_Check_Button(80, y, 120, 22, "Match case");
-    era_text(g_find_match);
-    Fl_Round_Button* down = new Fl_Round_Button(210, y, 60, 22, "Down");
-    era_text(down);
-    g_find_up = new Fl_Round_Button(270, y, 60, 22, "Up");
-    era_text(g_find_up);
-    down->value(1);
-    down->type(FL_RADIO_BUTTON);
-    g_find_up->type(FL_RADIO_BUTTON);
-
-    int by = H - 40;
+    int y = kMargin;
+    const auto add = [&](const char* label, const char* action) {
+        ZineButton* b = add_button(right, y, kButtonW, label, find_cb, (void*)action);
+        y += kButtonH + 4;
+        return b;
+    };
+    g_find_window->ok = add("Find Next", "find_next");
+    g_find_window->ok->is_default = true;
     if (is_replace) {
-        add_button(10, by, 90, "Replace", find_cb, (void*)"replace");
-        add_button(105, by, 100, "Replace All", find_cb, (void*)"replace_all");
+        add("Replace", "replace");
+        add("Replace All", "replace_all");
     }
-    g_find_window->ok = add_button(210, by, 80, "Find Next", find_cb, (void*)"find_next");
-    g_find_window->cancel = add_button(295, by, 55, "Close", find_cb, (void*)"close");
+    g_find_window->cancel = add("Cancel", "close");
     show_host_dialog(g_find_window, g_find_input, false);
 }
 
 /* ─────────────────────────────── page setup dialog */
 
 static NumberField g_ps_margins[4]; /* left, top, right, bottom */
-static Fl_Check_Button* g_ps_landscape = nullptr;
+static ZineCheck* g_ps_landscape = nullptr;
 static int g_ps_paper_w = 0;
 static int g_ps_paper_h = 0;
+
+/* A small page with lines of text inside the margins of the dialog. */
+class ZinePage : public Fl_Widget {
+public:
+    ZinePage(int x, int y, int w, int h) : Fl_Widget(x, y, w, h) {}
+    ~ZinePage() override;
+
+protected:
+    void draw() override;
+};
+ZinePage::~ZinePage() = default;
+void ZinePage::draw() {
+    fl_rectf(x(), y(), w(), h(), kFace);
+    const bool wide = g_ps_landscape->value() != 0;
+    const int paper_w = wide ? g_ps_paper_h : g_ps_paper_w, paper_h = wide ? g_ps_paper_w : g_ps_paper_h;
+    const float scale = 96.0f / (paper_w > paper_h ? paper_w : paper_h);
+    const int page_w = (int)(paper_w * scale) + 2, page_h = (int)(paper_h * scale) + 2;
+    const int left = x() + (w() - page_w) / 2, top = y() + (h() - page_h) / 2;
+    fl_rectf(left + 3, top + 3, page_w, page_h, kShadow);
+    draw_edge_box<edge_line>(left, top, page_w, page_h, kHilight);
+    int inset[4];
+    for (int i = 0; i < 4; i++) {
+        int margin = 0;
+        parse_number(g_ps_margins[i], &margin);
+        const float px = margin * scale;
+        inset[i] = 1 + (px < 48 ? (int)px : 48);
+    }
+    const int text_w = page_w - inset[0] - inset[2], text_h = page_h - inset[1] - inset[3];
+    if (text_w < 3 || text_h < 3) return;
+    draw_focus_dots(left + inset[0], top + inset[1], text_w, text_h, kShadow);
+    for (int line = 4; line < text_h - 2; line += 3) fl_rectf(left + inset[0] + 3, top + inset[1] + line, text_w - 6, 1, kShadow);
+}
 
 void fltk_open_page_setup_dialog(int left, int top, int right, int bottom, int paper_w, int paper_h, int orientation, const char* units) {
     /* The dialog does not change the paper; US Letter when the guest names none. */
     g_ps_paper_w = paper_w > 0 ? paper_w : 8500;
     g_ps_paper_h = paper_h > 0 ? paper_h : 11000;
-    ZineDialog* win = new_host_dialog(320, 228, "Page Setup");
+    const int w = 340, in = kMargin + kGroupSide;
+    ZineDialog* win = new_host_dialog(w + 2 * kMargin, 320, "Page Setup");
+    static ZinePage* page;
+    page = new ZinePage(kMargin, kMargin, w, 110);
 
-    /* The web twin names the unit ("Margins (0.001 in):"); margins typed
-       without it are guesses at the guest's scale. */
+    add_group(kMargin, 129, w, 41, "Orientation");
+    g_ps_landscape = add_check(in, 129 + kGroupTop, 120, "Landscape", orientation != 0);
+    g_ps_landscape->callback([](Fl_Widget*, void*) { page->redraw(); });
+
+    /* The group names the unit, as the web twin does; margins typed without it
+       are guesses at the guest's scale. */
     char margin_title[64];
-    snprintf(margin_title, sizeof(margin_title), units[0] ? "Margins (%s):" : "Margins:", units);
-    add_caption(10, 10, 300, 18, margin_title, FL_ALIGN_LEFT);
+    snprintf(margin_title, sizeof(margin_title), units[0] ? "Margins (%s)" : "Margins", units);
+    add_group(kMargin, 178, w, 73, margin_title);
     static const char* const names[4][2] = {{"Left:", "Left margin"}, {"Top:", "Top margin"}, {"Right:", "Right margin"}, {"Bottom:", "Bottom margin"}};
     const int values[4] = {left, top, right, bottom};
     for (int i = 0; i < 4; i++) {
-        const int x = i % 2 ? 150 : 10, y = i < 2 ? 34 : 66;
-        add_caption(x, y, 60, 25, names[i][0], FL_ALIGN_RIGHT);
-        g_ps_margins[i] = add_number(x + 68, y, 60, names[i][1], values[i], 0, 999999);
+        const int x = i % 2 ? in + 128 : in, y = 178 + kGroupTop + i / 2 * (kEditH + kGap);
+        add_field_caption(x, y, 46, names[i][0]);
+        g_ps_margins[i] = add_number(x + 46, y, 64, names[i][1], values[i], 0, 999999);
+        g_ps_margins[i].in->callback([](Fl_Widget* field, void*) {
+            clear_field_error(field, nullptr);
+            page->redraw();
+        });
     }
 
-    g_ps_landscape = new Fl_Check_Button(10, 100, 120, 22, "Landscape");
-    era_text(g_ps_landscape);
-    g_ps_landscape->value(orientation ? 1 : 0);
-
-    add_error_slot(win, 10, 128, 300, 16);
-    add_confirm_cancel(win, 110, 183, 80, "OK", [](Fl_Widget* w, void*) {
+    add_error_slot(win, kMargin, 256, w);
+    add_confirm_cancel(win, "OK", [](Fl_Widget* button, void*) {
         int m[4];
         for (int i = 0; i < 4; i++) if (!read_number(g_ps_margins[i], &m[i])) return;
         g_cb.page_setup(m[0], m[1], m[2], m[3], g_ps_paper_w, g_ps_paper_h, g_ps_landscape->value());
-        dialog_of(w)->close();
+        dialog_of(button)->close();
     });
     show_host_dialog(win, g_ps_margins[0].in);
 }

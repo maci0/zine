@@ -232,6 +232,7 @@ fn processCommand(cmd: Command) void {
                 if (b.id == renderer.messageBoxDefault(u_type)) default_index = @intCast(i);
                 if (b.id == renderer.messageBoxCancelId(u_type)) cancel_index = @intCast(i);
             }
+            c.fltk_message_box_icon(@intCast(u_type & 0xF0)); // MB_ICONMASK
             const chosen = c.fltk_message_box(cString(mb.title), cString(mb.text), @ptrCast(&labels), @intCast(buttons.len), default_index, cancel_index);
             if (mb.u_type != null) renderer.answerMessageBox(buttons[@intCast(chosen)].id);
         },
