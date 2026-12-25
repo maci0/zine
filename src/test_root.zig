@@ -1,4 +1,4 @@
-//! Unified test root — imports all modules that contain embedded tests.
+//! Unified test root: imports all modules that contain embedded tests.
 //! This avoids "import of file outside module path" errors that occur
 //! when running zig test on individual files under subdirectories.
 
@@ -124,9 +124,8 @@ comptime {
 
     // Tests whose files are also reached transitively from the imports
     // above. Naming them here keeps their `test` blocks running if the
-    // importing module is ever refactored to stop referencing them --
-    // otherwise the suite passes with those tests silently gone (the
-    // AGENTS.md rule for files with test blocks).
+    // importing module stops referencing them (the AGENTS.md rule for files
+    // with test blocks).
     _ = @import("gui/renderer.zig");
     _ = @import("gui/desktop_icons.zig");
     _ = @import("jit/translate.zig");
@@ -142,7 +141,7 @@ comptime {
     // conditional import (runner.zig's `if (embed_stubs) @import(...) else
     // void`): check_tests counts a textual import as reach even when the
     // branch taken at comptime never pulls the file into the test binary, so
-    // naming them here guarantees their tests actually run.
+    // naming them here makes their tests run.
     _ = @import("win32/dsound.zig");
     _ = @import("win32/kernel32/path.zig");
     _ = @import("win32/kernel32/profile.zig");

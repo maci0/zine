@@ -24,10 +24,8 @@ pub const MAX_THUNKS = 4096;
 
 /// Directory of the main executable as a Win32 path (backslash-separated),
 /// terminated with a trailing `\`. Set at startup, before guest code runs.
-/// The slice is the value: its length is the stored extent, so the buffer
-/// and a separate length cannot drift apart. Lives here rather than in the
-/// kernel32 stub facade so low-level bridges (`win32/host_io.zig`) can read
-/// it without importing API stub modules.
+/// Lives here rather than in the kernel32 stub facade so low-level bridges
+/// (`win32/host_io.zig`) can read it without importing API stub modules.
 pub var main_exe_dir: []u8 = &.{};
 
 var main_exe_dir_buf: [512]u8 = undefined;
@@ -36,9 +34,8 @@ var main_exe_dir_buf: [512]u8 = undefined;
 /// copy into it by the room left for the trailing backslash.
 pub const main_exe_dir_capacity: usize = main_exe_dir_buf.len;
 
-/// Publishes `bytes` as the main-executable directory. The copy is what
-/// `main_exe_dir` holds, so a caller sees the new directory, not a
-/// stale length over old bytes.
+/// Publishes `bytes` as the main-executable directory. `main_exe_dir` holds the
+/// copy.
 pub fn setMainExeDir(bytes: []const u8) void {
     const n = @min(bytes.len, main_exe_dir_buf.len);
     @memcpy(main_exe_dir_buf[0..n], bytes[0..n]);
@@ -77,9 +74,9 @@ pub fn environ() std.process.Environ {
 
 /// Writes emulator-owned output (help, version) to stdout. A failed write is
 /// reported on stderr and ends the process: help and version text are the
-/// entire result of a successful run, so a partial write is a failure the
-/// caller cannot recover from. Guest output is not routed through here.
-/// Exit status 1 on failure, separate from the usage-error status 2.
+/// entire result of a successful run, so a partial write is a failure. Guest
+/// output is not routed through here. Exit status 1 on failure, separate from
+/// the usage-error status 2.
 pub fn writeCliOut(bytes: []const u8) void {
     std.Io.File.stdout().writeStreamingAll(io(), bytes) catch {
         std.debug.print("Error: failed to write to stdout.\n", .{});
@@ -135,11 +132,11 @@ const spin_limit = 100;
 
 /// Polls of a condition before parking. A handoff between two running threads
 /// arrives within microseconds and then costs neither side a syscall; at 200
-/// polls a producer/consumer guest ran three times slower than with this.
+/// polls a producer/consumer guest ran three times slower.
 const handoff_spin_limit = 1000;
 
 /// Three-state futex lock: an uncontended lock/unlock pair makes no syscall.
-/// Deliberately not `std.Io.Mutex`; see `futexWait`. Guest waits on a Win32
+/// Not `std.Io.Mutex`; see `futexWait`. Guest waits on a Win32
 /// mutex or critical section block on this lock for as long as the guest
 /// holds it, so waiters park after a bounded spin.
 pub const Mutex = struct {
@@ -231,8 +228,8 @@ pub fn installVirtualClock(clock: *VirtualClock) void {
     virtual_clock_mutex.lock();
     defer virtual_clock_mutex.unlock();
     // Saturate an out-of-range start at the same cap the readers apply:
-    // a cursor past it would trap the i64 cast in milliTimestamp on the
-    // first read instead of reading pinned at the cap.
+    // a cursor past it would trap the i64 cast in milliTimestamp on the first
+    // read.
     const cap: i128 = @as(i128, std.math.maxInt(i64)) * std.time.ns_per_ms;
     if (clock.now_ns > cap) clock.now_ns = cap;
     @atomicStore(?*VirtualClock, &virtual_clock, clock, .release);
@@ -376,10 +373,9 @@ pub fn seededMode() bool {
 
 /// Seed for a child emulator process spawned under a seeded run, or null
 /// when the run is unseeded. Each spawn advances the parent stream by one
-/// draw, so the nth child seeds deterministically from the parent seed yet
-/// no two siblings share it — handing every child the parent seed verbatim
-/// made siblings replay identical UUIDs/nonces, correlating values that
-/// must be distinct.
+/// draw, so the nth child seeds deterministically from the parent seed yet no
+/// two siblings share it. Given the parent seed verbatim, siblings would replay
+/// identical UUIDs/nonces.
 pub fn nextChildGuestSeed() ?u64 {
     guest_rng_mutex.lock();
     defer guest_rng_mutex.unlock();
@@ -396,8 +392,8 @@ pub fn nextChildGuestSeed() ?u64 {
 /// value must be unpredictable.
 ///
 /// Returns false when the host entropy source fails before filling `buf`.
-/// Callers must not report success on false: a partly-filled or untouched
-/// buffer handed to a guest as a fresh UUID is silent data corruption.
+/// Callers must not report success on false: the buffer may be partly filled or
+/// untouched.
 pub fn guestRandomBytes(buf: []u8) bool {
     guest_rng_mutex.lock();
     defer guest_rng_mutex.unlock();
@@ -406,9 +402,8 @@ pub fn guestRandomBytes(buf: []u8) bool {
         return true;
     }
     // No portable secure-RNG value in this Zig (std.crypto.random is gone):
-    // a raw getrandom syscall on Linux, where every target runs. The loop
-    // resumes after EINTR/short reads; a failing syscall reports false
-    // rather than padding the remainder with invented entropy.
+    // a raw getrandom syscall on Linux. The loop resumes after EINTR/short
+    // reads; a failing syscall reports false.
     if (comptime @import("builtin").target.os.tag == .linux) {
         var off: usize = 0;
         while (off < buf.len) {
@@ -425,10 +420,8 @@ pub fn guestRandomBytes(buf: []u8) bool {
     if (@import("builtin").target.os.tag == .wasi) {
         return std.os.wasi.random_get(buf.ptr, buf.len) == .SUCCESS;
     }
-    // Other hosts (no supported build targets one): the stdlib Io random
-    // source is the portable secure draw. A fixed-seed PRNG here would hand
-    // every such run the same bytes while claiming `production draws stay
-    // cryptographically secure` above, so it must not be the fallback.
+    // Other hosts (macOS): the stdlib Io random source is the portable secure
+    // draw.
     io().random(buf);
     return true;
 }
@@ -471,9 +464,8 @@ pub fn nanoTimestamp() i128 {
 /// wall-clock steps (NTP, manual setting). Use for measuring elapsed time;
 /// the absolute value is meaningless across processes or boots.
 pub fn monoMilliTimestamp() i64 {
-    // Floor, matching milliTimestamp: truncation toward zero would let a
-    // pre-epoch virtual cursor read 0 then step back to -1, breaking the
-    // never-backwards guarantee of the monotonic readings.
+    // Floor, matching milliTimestamp: truncation toward zero disagrees with it
+    // for a pre-epoch virtual cursor.
     if (virtualNow()) |ns| return @intCast(@divFloor(ns, std.time.ns_per_ms));
     return hostMonoMilliTimestamp();
 }
@@ -652,9 +644,8 @@ test "virtual clock: waits are charged to it and never to the host clock" {
 
     _ = nanoTimestamp();
     try testing.expect(advanceVirtualClock(std.time.ns_per_s));
-    // Exactly one virtual second plus the scripted step. A real clock could
-    // not land on that value, so it is what proves the wait was not charged
-    // to the host.
+    // Exactly one virtual second plus the scripted step. A real clock could not
+    // land on that value, so the wait was not charged to the host.
     try testing.expectEqual(@as(i128, std.time.ns_per_s + 1), nanoTimestamp());
 }
 

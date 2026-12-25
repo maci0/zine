@@ -308,9 +308,8 @@ pub const PEParser = struct {
         if (dos_header_ptr.e_magic != IMAGE_DOS_SIGNATURE) return error.InvalidDOSSignature;
 
         // The second bound is computed in usize: e_lfanew is a u32 from the
-        // file, and adding the header size in u32 wraps for a value near
-        // 0xFFFFFFFF, so the check would pass and the cast below would read a
-        // header from an arbitrary offset.
+        // file, and adding the header size in u32 would wrap for a value near
+        // 0xFFFFFFFF and pass the check.
         if (dos_header_ptr.e_lfanew >= data.len or @as(usize, dos_header_ptr.e_lfanew) + @sizeOf(IMAGE_NT_HEADERS32) > data.len) {
             return error.BufferTooSmall;
         }
@@ -574,7 +573,7 @@ test "parse: rejects a wrong NT signature" {
     dos.e_lfanew = 64;
 
     const nt: *IMAGE_NT_HEADERS32 = @ptrCast(@alignCast(buf[64..].ptr));
-    nt.Signature = 0x454C4946; // "FILE" — plausible garbage, not "PE\0\0"
+    nt.Signature = 0x454C4946; // "FILE", not "PE\0\0"
 
     try testing.expectError(error.InvalidPESignature, PEParser.parse(testing.allocator, &buf));
 }
@@ -595,19 +594,14 @@ test "parse: rejects PE32+ and unaligned image bases before mapping" {
     try testing.expectError(error.InvalidImageBase, PEParser.parse(testing.allocator, &buf));
 }
 
-/// Stack size to reserve for the main guest thread when its PE header asks
-/// for less than `minimum`, and the cap the reserve is honoured up to. The
-/// WASM combined buffer laid the guest stack out at a fixed 64KB regardless
-/// of the header, so a PE reserving the usual 1MB overflowed into the image
-/// below it (the interpreter only checks the buffer bounds, so the clobber
-/// was silently in-bounds) and `_chkstk` against zero TEB bounds never
-/// fired. The cap keeps a forged multi-gigabyte reserve from eating the
-/// heap the layout exists for; the TEB bounds tell the guest where the real
-/// edge is regardless, because the buffer is allocated at the cap.
+/// Stack size to reserve for the main guest thread: the header's
+/// `SizeOfStackReserve`, at least `minimum` and at most `maximum`. A PE that
+/// reserves more than it gets overflows into the image below its stack, and the
+/// interpreter checks only the buffer bounds. The cap keeps a forged
+/// multi-gigabyte reserve from using up the heap.
 ///
-/// `reserve` is the header's `SizeOfStackReserve`; 0 means the header was
-/// never filled in (some linkers write 0 stack fields) and the minimum
-/// stands.
+/// 0 means the header was never filled in (some linkers write 0 stack fields)
+/// and gets the minimum.
 pub fn guestStackReserve(reserve: u32) u32 {
     const minimum: u32 = 64 * 1024;
     const maximum: u32 = 16 * 1024 * 1024;
@@ -617,14 +611,9 @@ pub fn guestStackReserve(reserve: u32) u32 {
 
 /// Guest heap bytes to reserve in the WASM combined buffer. Mirrors
 /// `guestStackReserve`: the header's `SizeOfHeapReserve` floored and capped,
-/// 0 (unfilled header) taking the floor. The floor is the 128 MiB the child
-/// spawn path already proved LINK.EXE needs (its default header asks for far
-/// less, so honouring the header alone at the floor would regress spawn);
-/// the cap is the 512 MiB the main path reserved unconditionally, kept as
-/// the ceiling paired with the 2 GiB WASM max so a forged reserve cannot
-/// crowd out the image. A PE asking for more than the cap still gets the
-/// cap: its header reserve is a hint the loader honours up to the address
-/// space, not a promise the combined buffer can always keep.
+/// 0 (unfilled header) taking the floor. The floor is the 128 MiB LINK.EXE
+/// needs (its header asks for far less). The 512 MiB cap goes with the 2 GiB
+/// WASM max, so a forged reserve cannot crowd out the image.
 pub fn guestHeapReserve(reserve: u32) u32 {
     const minimum: u32 = 128 * 1024 * 1024;
     const maximum: u32 = 512 * 1024 * 1024;
@@ -633,7 +622,7 @@ pub fn guestHeapReserve(reserve: u32) u32 {
 }
 
 test "guestHeapReserve honours the header between its floor and cap" {
-    // 0 and any small header take the proved floor, never below it.
+    // 0 and any small header take the floor.
     try testing.expectEqual(@as(u32, 128 * 1024 * 1024), guestHeapReserve(0));
     try testing.expectEqual(@as(u32, 128 * 1024 * 1024), guestHeapReserve(1024 * 1024));
     try testing.expectEqual(@as(u32, 256 * 1024 * 1024), guestHeapReserve(256 * 1024 * 1024));

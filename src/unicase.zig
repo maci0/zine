@@ -2,7 +2,7 @@
 //! Win32 and MSVCRT string APIs need: LCMapString, CompareString, lstrcmpi,
 //! wcsicmp, towupper/towlower. Lives at the top level, not under `win32/`:
 //! the core text utilities (`text_utils.zig`) fold through it, so it must
-//! not sit in a layer above them. Its only dependency is `ansi.zig`.
+//! not sit in a layer above them. It depends only on `ansi.zig`.
 //!
 //! Covers ASCII, Latin-1 Supplement, Latin Extended-A, Greek and Cyrillic.
 //! Characters whose case mapping changes length (German sharp s uppercasing to
@@ -212,9 +212,9 @@ pub fn isLower(c: u16) bool {
 /// digits and punctuation inside a script's block sit outside the ranges
 /// given (for example Devanagari digits 0x0966-0x096F are excluded, and
 /// CJK punctuation 0x3000-0x303F is not in any range). This covers the
-/// scripts a guest binary most often carries text in; a letter outside
-/// them still sorts as not alphabetic rather than guessing ALPHA for
-/// every code point above U+00FF, which misclassified spaces and symbols.
+/// scripts a guest binary most often carries text in; a letter outside them is
+/// reported as not alphabetic, because treating every code point above U+00FF
+/// as ALPHA would misclassify spaces and symbols.
 fn isCaselessLetter(c: u16) bool {
     return switch (c) {
         0x0590...0x05F2, // Hebrew letters (0x05B0-0x05C7 marks are included in the block; guests rarely distinguish)
@@ -260,8 +260,7 @@ pub fn isAlphabetic(c: u16) bool {
 // The mappings above are the Unicode default ones, which Turkish and Azerbaijani
 // override for the letter I: 'I' lowercases to dotless 0x131 rather than 'i', and
 // 'i' uppercases to dotted 0x130 rather than 'I'. LCMapString and CompareString
-// take a locale for exactly this reason, so the mapping is selected by the
-// caller's locale rather than fixed.
+// take a locale, which selects the mapping.
 
 // LANG_TR and LANG_AZ share the dotted/dotless I rules.
 const LANG_TURKISH: u16 = 0x041F;
@@ -406,9 +405,9 @@ test "Greek mapping, including final sigma" {
 }
 
 test "paired blocks map in the requested direction only" {
-    // A bare partner flip sent capitals to their lowercase in toUpper and
-    // smalls up in toLower for every alternating block; pin both directions
-    // at both parities, Latin Extended-A and the odd=upper Cyrillic block.
+    // A bare partner flip would lowercase capitals in toUpper and uppercase
+    // smalls in toLower for every alternating block; pin both directions at
+    // both parities, Latin Extended-A and the odd=upper Cyrillic block.
     try testing.expectEqual(@as(u16, 0x100), toUpper(0x100));
     try testing.expectEqual(@as(u16, 0x101), toLower(0x101));
     try testing.expectEqual(@as(u16, 0x102), toUpper(0x102));
@@ -481,7 +480,7 @@ test "Turkish and Azerbaijani locales map I to dotless and i to dotted" {
     // Folding 'I' to 0x131 and 0x131 to 0x131 makes a dotted and an undotted I
     // compare equal in a Turkish locale, as NORM_IGNORECASE requires.
     try testing.expectEqual(foldKeyForLocale('I', 0x041F), foldKeyForLocale(0x131, 0x041F));
-    // Under the default mapping they do not, which is the bug this fixes.
+    // Under the default mapping they do not.
     try testing.expect(foldKey('I') != foldKey(0x131));
 }
 

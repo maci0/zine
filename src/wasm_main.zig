@@ -57,7 +57,7 @@ const runtime = @import("runtime.zig");
 
 /// Parses a `--jit-max-eip` value. A rejected value is a usage error, so the
 /// diagnostic names the option and the offending text, and the process ends
-/// with the usage status rather than continuing with the default bound.
+/// with the usage status.
 fn parseJitMaxEip(val: []const u8) u32 {
     if (val.len == 0) clispec.usageError("--jit-max-eip requires a non-empty value.");
     return std.fmt.parseInt(u32, val, 0) catch {
@@ -125,8 +125,8 @@ pub fn main(init: std.process.Init) !void {
     };
     if (config.clock.start_ns) |start_ns| {
         runtime.installConfiguredClock(start_ns, config.clock.step_ns);
-        // WARN, not INFO: see main.zig — the replay seed must survive a
-        // quiet log level on the failing run's own stderr.
+        // WARN, not INFO: the replay seed must reach stderr at a quiet log
+        // level too (see main.zig).
         log.warn("virtual clock: first read {d} ns, {d} ns per read", .{ start_ns, config.clock.step_ns });
     }
     if (config.guest_seed) |seed| {
@@ -240,7 +240,7 @@ pub fn main(init: std.process.Init) !void {
         if (target_exe_opt == null) {
             target_exe_opt = arg;
             end_of_options = true; // Stop parsing emulator flags once target is found
-            // First positional arg is the target exe — convert to Win32 path for argv[0]
+            // First positional arg is the target exe: convert to Win32 path for argv[0]
             var win_buf: [1024]u8 = undefined;
             const win_len = try path_utils.posixToWin32(argv0_opt orelse arg, &win_buf);
             try app_args.append(allocator, try allocator.dupeSentinel(u8, win_buf[0..win_len], 0));
@@ -252,8 +252,7 @@ pub fn main(init: std.process.Init) !void {
     const target_exe = target_exe_opt orelse clispec.usageError("missing required argument <target.exe>.");
 
     // The settings the run resolved, on one line, matching the native startup
-    // line: an operator reads the active configuration here rather than
-    // reconstructing it from the environment the runtime passed in.
+    // line: an operator reads the active configuration here.
     log.info("zine {s} | exe={s} | mode={s} | optimize={s} | trace={s} | profile={s} | log={s} | cwd={s}", .{
         version.string,
         std.fs.path.basename(target_exe),
@@ -288,7 +287,7 @@ pub fn main(init: std.process.Init) !void {
     state.main_module_handle = main_module.parser.getNtHeaders().OptionalHeader.ImageBase;
     state.main_module = main_module;
 
-    // WASI builds have no browser/FLTK backend — GUI apps (WinMain / windows
+    // WASI builds have no browser/FLTK backend: GUI apps (WinMain / windows
     // subsystem) run headless like native `--no-gui`. The renderer stays
     // uninitialized (g_allocator undefined); renderer cache paths check
     // g_allocator_ready, and setResolution's backend switch skips the
@@ -348,12 +347,12 @@ pub fn main(init: std.process.Init) !void {
     msvcrt_process.publishCommandLine();
 
     // Set virtual CWD so file opens resolve correctly.
-    // On WASI, realpath is not available, so we default to \".\". If the host
+    // On WASI, realpath is not available, so we default to ".". If the host
     // provides ZINE_CWD (absolute POSIX path of the working directory), use it
-    // as \"Z:\\...\" so toHostPath turns every relative path into an absolute
-    // one. That is required on runtimes whose \".\" preopen lacks write rights
+    // as "Z:\..." so toHostPath turns every relative path into an absolute
+    // one. That is required on runtimes whose "." preopen lacks write rights
     // (e.g. wasmer), where cwd()-relative file creation fails with
-    // PermissionDenied but absolute-path creation via the \"/\" preopen works.
+    // PermissionDenied but absolute-path creation via the "/" preopen works.
     {
         var cwd_buf: [config.max_guest_cwd_len + 3]u8 = undefined;
         var cwd_str: []const u8 = ".";
@@ -387,10 +386,10 @@ pub fn main(init: std.process.Init) !void {
             const win_val = if (is_path_list) try guestPathList(allocator, val) else val;
             try env_list.append(allocator, (try allocator.printSentinel("{s}={s}", .{ key, win_val }, 0)).ptr);
         }
-        // Sort like the native startup block (src/main.zig): env_map
-        // iteration is hash order, so without this the guest-visible
-        // environment block order depends on the host hash seed and a
-        // seeded/virtual-clock replay cannot reproduce it byte-for-byte.
+        // Sort like the native startup block (src/main.zig): env_map iterates
+        // in hash order, which depends on the host hash seed, so a
+        // seeded/virtual-clock replay could not reproduce the guest-visible
+        // environment block byte-for-byte.
         std.mem.sort(?[*:0]u8, env_list.items, {}, struct {
             fn lessThan(_: void, lhs: ?[*:0]u8, rhs: ?[*:0]u8) bool {
                 const l = std.mem.span(lhs.?);
@@ -611,8 +610,8 @@ fn flushJitCache() callconv(.c) void {
 fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: u32) void {
     const host_wasm = @import("jit/host_wasm.zig");
 
-    // Allocate the JitCpuState in the arena — its WASM linear memory
-    // address is used by the generated code for state transfer.
+    // Allocate the JitCpuState in the arena: the generated code transfers state
+    // through its WASM linear memory address.
     var jit_state = jit_host_mod.JitCpuState{};
     const state_addr: u32 = @intFromPtr(&jit_state);
 
@@ -673,7 +672,7 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
             const cache_idx = jit_compiler.blockCacheIndex(eip);
             var block_id: ?jit_host_mod.BlockId = null;
             if (cpu.memory.readSlice(eip, @intCast(jit_compiler.MAX_JIT_BLOCK_BYTES))) |code| {
-                // A hit means these exact bytes are what produced the block.
+                // A hit means the block was compiled from these exact bytes.
                 // Guest code patched in place, or a region remapped at the
                 // same address, misses and recompiles below.
                 if (block_index.lookup(eip, code)) |cached| {

@@ -25,7 +25,7 @@ const build_options = @import("build_options");
 /// from external DLLs at runtime (false).  Controlled by -Dexternal-stubs.
 pub const embed_stubs = build_options.embed_stubs;
 
-// DLL stub modules — only pulled in when stubs are embedded.
+// DLL stub modules, only pulled in when stubs are embedded.
 const stubs_msvcrt = if (embed_stubs) @import("win32/msvcrt.zig") else void;
 const stubs_kernel32 = if (embed_stubs) @import("win32/kernel32.zig") else void;
 const stubs_advapi32 = if (embed_stubs) @import("win32/advapi32.zig") else void;
@@ -132,7 +132,7 @@ pub fn registerAllStubs(environment: *Environment, not_implemented_addr: usize) 
 
     // MSPDB60 and RCDLL stubs. The real RCDLL.DLL fails to compile DIALOG
     // templates under the emulator on native, so register the embedded stub
-    // (which now handles STRINGTABLE + DIALOG) on every platform. MSPDB60's
+    // (which handles STRINGTABLE + DIALOG) on every platform. MSPDB60's
     // stub is only needed on WASM where the real DLL cannot run.
     if (comptime platform.is_wasm) {
         try stubs_mspdb60.register(environment);
@@ -147,10 +147,9 @@ var dll_path_buf: [std.fs.max_path_bytes]u8 = undefined;
 /// Reports a target image that failed to load and exits with status 1: the
 /// invocation was well-formed, the file it names was not usable. A mistyped path or a
 /// file that is not a PE is a user error, so the message names the argument the
-/// user typed instead of letting the Zig error trace escape. Every other cause
-/// keeps the error name, so an unreadable file, an exhausted address space, or
-/// an out-of-memory mapping is distinguishable from a malformed PE without
-/// reading the source.
+/// user typed. Every other cause keeps the error name, so an unreadable file,
+/// an exhausted address space, or an out-of-memory mapping is distinguishable
+/// from a malformed PE.
 pub fn failTargetLoad(target: []const u8, err: anyerror) noreturn {
     // `target` is operator/argv text: a script wrapper or a pasted path can
     // carry escape bytes that must not reach the terminal raw (see
@@ -243,10 +242,9 @@ fn unquotePathEntry(p: []const u8) []const u8 {
 
 /// Build a list of search paths from the host PATH environment variable.
 pub fn getHostPathDirs(allocator: std.mem.Allocator) !std.ArrayList([]const u8) {
-    // A PATH that cannot be read is not the same as a PATH that is not set: a
-    // read failure here would otherwise yield an empty search path and make
-    // every later module miss look like a missing file. A genuinely unset PATH
-    // is normal and stays silent.
+    // Log a PATH that cannot be read: an empty search path would make every
+    // later module miss look like a missing file. An unset PATH is normal and
+    // logs nothing.
     const host_path = runtime.environ().getAlloc(allocator, "PATH") catch |err| {
         log.warn("Cannot read PATH, module search falls back to the target's directory: {}", .{err});
         return .empty;
@@ -459,8 +457,8 @@ pub fn stepLinear(cpu: *x86_cpu.Cpu, decode_cache: *x86_execute.DecodeCache) u32
 }
 
 /// JIT validation loop: compiles x86 blocks to WASM while executing via
-/// the software interpreter. Compiled blocks are validated but not executed
-/// — the interpreter handles all actual instruction execution.
+/// the software interpreter. Compiled blocks are validated but not executed:
+/// the interpreter executes every instruction.
 pub fn runWithJit(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator) void {
     const blocks_compiled = validateBlocks(cpu, allocator);
     log.info("JIT: compiled {d} basic blocks", .{blocks_compiled});
@@ -522,9 +520,9 @@ fn validateBlocks(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator) u32 {
 const testing = std.testing;
 
 test "scanBlock: block ends at the terminating instruction, inclusive" {
-    // NOP; NOP; RET — the RET must be part of the returned block.
+    // NOP; NOP; RET: the RET must be part of the returned block.
     try testing.expectEqual(@as(usize, 3), scanBlock(&.{ 0x90, 0x90, 0xC3 }));
-    // NOP; JMP rel8 (2 bytes) — block includes the JMP and its operand.
+    // NOP; JMP rel8 (2 bytes): block includes the JMP and its operand.
     try testing.expectEqual(@as(usize, 3), scanBlock(&.{ 0x90, 0xEB, 0x05 }));
     // HLT alone terminates immediately.
     try testing.expectEqual(@as(usize, 1), scanBlock(&.{0xF4}));
@@ -570,7 +568,7 @@ fn freePathEntries(allocator: std.mem.Allocator, entries: [][]const u8) void {
 }
 
 test "splitPathValue: POSIX PATH splits on every colon, incl. one-char dirs" {
-    // The old drive-letter guess merged `a:b` into one bogus entry.
+    // `a:b` is two entries, not a drive letter.
     const ab = try collectPathEntries(testing.allocator, "a:b", false);
     defer freePathEntries(testing.allocator, ab);
     try expectPathEntries(ab, &.{ "a", "b" });

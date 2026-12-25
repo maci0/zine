@@ -4,8 +4,8 @@
 //! handler (`platform/native.zig`) writes the faulting context here and
 //! redirects to the registered `RaiseException` address, so it must not
 //! import the Win32 stub layer in `win32/kernel32/error.zig`, which in turn
-//! imports `platform.zig`. This module is the one-way leaf both sides share,
-//! the same role `teb_layout.zig` plays for the TEB globals.
+//! imports `platform.zig`. Both sides share this leaf module, as they do
+//! `teb_layout.zig` for the TEB globals.
 
 /// Address of KERNEL32 `RaiseException`, registered at startup by the stub
 /// layer (`win32/kernel32.zig`). 0 until registered; the signal handler

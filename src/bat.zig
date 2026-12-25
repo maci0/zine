@@ -1,6 +1,6 @@
 //! Windows batch file (.bat / .cmd) parser and environment manager.
 //!
-//! Provides variable expansion (%VAR%, %0–9, %~dp0) and a simplified
+//! Provides variable expansion (%VAR%, %0-%9, %~dp0) and a simplified
 //! interpreter for SET, CALL, and IF statements used in MSVC toolchain
 //! batch scripts (e.g. VCVARS32.BAT).
 
@@ -18,8 +18,7 @@ const max_script_dir_len = 1024;
 const max_call_depth = 16;
 
 /// Whether `path` names a batch script, by suffix case-insensitively:
-/// ".Bat"/".cMd" are batch files too, and testing only the all-lower and
-/// all-upper spellings let a mixed-case name fall through to the PE loader.
+/// ".Bat"/".cMd" are batch files too.
 pub fn isBatchFile(path: []const u8) bool {
     return std.ascii.endsWithIgnoreCase(path, ".bat") or
         std.ascii.endsWithIgnoreCase(path, ".cmd");
@@ -231,18 +230,18 @@ pub const BatEnv = struct {
 
     /// Interprets a batch script already in memory, which is what
     /// `parseFile` hands over after reading the file and resolving `%~dp0`.
-    /// Kept separate so the interpreter is reachable without touching the
-    /// filesystem: the fuzz harness under `src/fuzz` drives this entry point.
-    /// `script_dir` is the Windows-style, drive-prefixed directory `%~dp0`
-    /// expands to. The returned argument list is owned by the caller.
+    /// The fuzz harness under `src/fuzz` drives this entry point, which needs
+    /// no filesystem. `script_dir` is the Windows-style, drive-prefixed
+    /// directory `%~dp0` expands to. The returned argument list is owned by the
+    /// caller.
     pub fn runScript(self: *BatEnv, script: []const u8, script_dir: []const u8, args: [][]const u8) anyerror!?[][]const u8 {
         var line_it = std.mem.splitScalar(u8, script, '\n');
 
         while (line_it.next()) |raw_line| {
             // The command line leaves this function as C strings, so a line
             // ends at its first NUL, the way the string handed to the
-            // launcher would. Carrying the rest of the line on would put a
-            // NUL inside an argument and silently truncate it.
+            // launcher would. Keeping the rest of the line would put a NUL
+            // inside an argument and truncate it.
             const unterminated = std.mem.trim(u8, raw_line, " \r\t");
             const line = unterminated[0 .. std.mem.findScalar(u8, unterminated, 0) orelse unterminated.len];
             if (line.len == 0) continue;
@@ -325,7 +324,7 @@ pub const BatEnv = struct {
                 continue;
             }
 
-            // Unrecognized command — treat as the final executable invocation.
+            // Unrecognized command: treat as the final executable invocation.
             // Split by whitespace with basic quote stripping.
             var final_args: std.ArrayList([]const u8) = .empty;
             defer final_args.deinit(self.allocator);
@@ -564,7 +563,7 @@ test "parseFile: empty expansion of if/call lines does not crash" {
     defer tmp_dir.cleanup();
 
     // %UNDEF% expands to an empty string, leaving bare "if " / "call "
-    // commands that previously indexed past the end of the line.
+    // commands, which must not index past the end of the line.
     const bat_content =
         \\if %UNDEF%
         \\call %UNDEF%

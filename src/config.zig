@@ -2,14 +2,14 @@
 //!
 //! Every knob here is `ZINE_*` and is validated once, in `main`, before any
 //! subsystem is initialized. A bad value stops startup with a message naming
-//! the variable and the accepted values; nothing falls back to a default
-//! behind the operator's back. A `ZINE_*` variable this module does not know is
-//! a typo, and a typo leaves the default in place while the run looks
-//! configured, so it is reported at startup too. A setting a build does not
-//! read (`ZINE_WEB_HOST` and `ZINE_WEB_PORT` under WASI) is reported the same
-//! way. The parsed result is the single source of truth for the value (the
-//! listen address, the URL printed at startup, the CSP header, the WebSocket
-//! origin allowlist), so the values cannot drift apart.
+//! the variable and the accepted values; nothing falls back to a default. A
+//! `ZINE_*` variable this module does not know is reported at startup too,
+//! since a typo would leave the default in place while the run looks
+//! configured. A setting a build does not read (`ZINE_WEB_HOST` and
+//! `ZINE_WEB_PORT` under WASI) is reported the same way. The parsed result is
+//! the single source of truth for the value (the listen address, the URL
+//! printed at startup, the CSP header, the WebSocket origin allowlist), so the
+//! values cannot drift apart.
 
 const std = @import("std");
 const log = @import("log.zig");
@@ -52,10 +52,7 @@ pub const WebServer = struct {
     /// reachable from this machine. Parsed through the same `IpAddress`
     /// model the bind and the host validator use, so every spelling of a
     /// loopback literal (`::1`, `0:0:0:0:0:0:0:1`, `::ffff:127.0.0.1`,
-    /// `127.0.0.2`) classifies the same way `IpAddress.parse` does; the
-    /// previous text check accepted only the exact `::1` spelling and
-    /// misclassified the rest as non-loopback (spurious bind warning, no
-    /// loopback origin aliases).
+    /// `127.0.0.2`) classifies the same way.
     pub fn isLoopback(self: *const WebServer) bool {
         const addr = std.Io.net.IpAddress.parse(self.host(), 0) catch return false;
         return switch (addr) {
@@ -192,8 +189,8 @@ pub var guest: Guest = .{};
 /// secure randomness; a value makes every guest-visible draw replay from
 /// that one seed. A single run's seed, together with
 /// `ZINE_VIRTUAL_CLOCK_NS` when set, is what a replay is restarted from,
-/// so startup rejects a malformed value the way it rejects a bad clock:
-/// a silent fallback would replay a different run than the one that failed.
+/// so startup rejects a malformed value the way it rejects a bad clock: a
+/// fallback would replay a different run than the one that failed.
 pub var guest_seed: ?u64 = null;
 
 pub const InitError = error{
@@ -258,9 +255,8 @@ const known_env_vars = [_][]const u8{
     "ZINE_SUSPENDED",
 };
 
-/// The `ZINE_*` variables in `env` that name no setting. A misspelled knob is
-/// the one misconfiguration the run cannot detect by behaving differently: the
-/// value is never read, so the default holds and nothing else goes wrong.
+/// The `ZINE_*` variables in `env` that name no setting. A misspelled name is
+/// never read, so the default holds and nothing else shows the mistake.
 pub fn findUnknownVars(env: *const std.process.Environ.Map, allocator: std.mem.Allocator) std.mem.Allocator.Error![][]const u8 {
     var unknown: std.ArrayList([]const u8) = .empty;
     var it = env.iterator();
@@ -274,9 +270,8 @@ pub fn findUnknownVars(env: *const std.process.Environ.Map, allocator: std.mem.A
     return unknown.toOwnedSlice(allocator);
 }
 
-/// The settings only a build with a web server reads. Set in the environment
-/// of a WASI run, they name a knob the build never looks at, so the run would
-/// look configured and serve nothing.
+/// The settings only a build with a web server reads. A WASI run ignores them,
+/// so without a report it would look configured and serve nothing.
 const web_only_vars = [_][]const u8{
     "ZINE_WEB_HOST",
     "ZINE_WEB_PORT",
@@ -363,8 +358,8 @@ fn applyShared(shared: Shared) void {
 
 /// Parses `ZINE_SEED`. Base-0 parsing matches the fuzz driver's
 /// `ZINE_FUZZ_SEED`, so a seed copied from a failure line parses the same
-/// way here. An unparsable or empty value is rejected, never defaulted:
-/// replaying with a guessed stream would not be replaying at all.
+/// way here. An unparsable or empty value is rejected, never defaulted: a
+/// guessed stream replays nothing.
 fn parseGuestSeed(env: *const std.process.Environ.Map) InitError!?u64 {
     const text = env.get("ZINE_SEED") orelse return null;
     return std.fmt.parseInt(u64, text, 0) catch return error.InvalidGuestSeed;
@@ -377,15 +372,15 @@ fn parseGuestSeed(env: *const std.process.Environ.Map) InitError!?u64 {
 pub fn initClockFromEnv(env: *const std.process.Environ.Map) InitError!void {
     const shared = try parseShared(env);
     warnUnknownVars(env);
-    // These names are known ones, so the check above stays quiet about them, and
-    // an operator who exported them for a native run would get no UI and no
+    // These names are known, so the check above does not report them, and an
+    // operator who exported them for a native run would get no UI and no
     // explanation.
     warnIgnored(findWebOnlyVars(env, std.heap.page_allocator), "this build has no web server");
     applyShared(shared);
 }
 
 /// Parses `ZINE_VIRTUAL_CLOCK_NS` and `ZINE_CLOCK_STEP_NS`. A step without a
-/// start is rejected: the operator set a clock no reading would ever consult.
+/// start is rejected, because no reading would use it.
 pub fn parseClock(env: *const std.process.Environ.Map) InitError!Clock {
     var parsed = Clock{};
     var step_given = false;
@@ -539,7 +534,7 @@ test "host headers follow the configured bind, with loopback aliases" {
     try std.testing.expect(web.hostAllowed("[::1]:3000"));
     try std.testing.expect(!web.hostAllowed("127.0.0.1:1995"));
     try std.testing.expect(!web.hostAllowed("evil.example:3000"));
-    // No port names the scheme default, never the configured one.
+    // A header without a port names the scheme default, never the configured port.
     try std.testing.expect(!web.hostAllowed("localhost"));
 
     web.setHost("0.0.0.0");

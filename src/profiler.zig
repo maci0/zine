@@ -2,9 +2,9 @@
 //!
 //! Three counters, all behind a runtime `enabled` flag (zero overhead when off):
 //!
-//!   1. EIP Heat Map   — per-4KB-page instruction execution counts
-//!   2. Opcode Table   — per-opcode execution frequency
-//!   3. Stub Counters  — per-thunk-ID call counts
+//!   1. EIP Heat Map: per-4KB-page instruction execution counts
+//!   2. Opcode Table: per-opcode execution frequency
+//!   3. Stub Counters: per-thunk-ID call counts
 //!
 //! Enable via CLI (--profile) or env (ZINE_PROFILE).
 //! Reports top-N entries to stderr on dump().
@@ -15,7 +15,7 @@ const builtin = @import("builtin");
 const log = @import("log.zig");
 
 /// Set at startup before guest code runs; plain reads from guest threads
-/// after publication (release store / acquire load keeps it honest).
+/// after publication (release store / acquire load).
 pub var enabled: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
 
 // Monotonic elapsed time
@@ -23,7 +23,7 @@ pub var enabled: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
 var start_ns_plain: i128 = 0;
 
 /// Guards every counter below plus `start_ns`: tick* runs per instruction
-/// on all guest threads, and a plain += lost updates under load. Atomics
+/// on all guest threads, and a plain += would lose updates. Atomics
 /// would be cheaper but std.atomic.Value cannot hold u64/i128 on the
 /// 32-bit host target, so one spinlock covers all targets. Uncontended
 /// spin when profiling is on; zero cost when off (enabled check first).
@@ -48,7 +48,7 @@ fn getElapsedMsLocked() u64 {
     return @intCast(@as(u128, @intCast(delta)) / 1_000_000);
 }
 
-// 1. EIP Heat Map — 4KB page granularity over the 32-bit address space
+// 1. EIP Heat Map: 4KB page granularity over the 32-bit address space
 // Only the bottom 1 GB (pages 0 – 262143) is tracked to keep the array
 // size reasonable (~2 MB).  Guest code typically lives at 0x00400000+.
 const PAGE_SHIFT = 12; // 4 KB pages
@@ -117,7 +117,7 @@ const MAX_THUNKS = runtime.MAX_THUNKS;
 
 var thunk_counts_plain: [MAX_THUNKS]u64 = @splat(0);
 
-/// Names registered alongside thunks — points into thunks.zig entries.
+/// Names registered alongside thunks; they point into thunks.zig entries.
 /// Guarded by `thunk_names_mutex`: registration runs at load while guest
 /// threads may already tick, and dump reads names concurrently with ticks.
 var thunk_names: [MAX_THUNKS]?[]const u8 = @splat(null);
@@ -148,26 +148,20 @@ const TOP_N = 20;
 /// Dump a profiling report to stderr via the log module.
 ///
 /// The report is opt-in (`--profile`) and human-read, so it stays at info,
-/// but every line carries the `profiler:` prefix instead of the bare `---`
-/// headings it used to print: through `log.emit` those headings reached
-/// stderr indistinguishable from any other info line, so a captured log
-/// could not say which records were the report and which were the run. The
-/// header line keeps the totals; the top-20 tables keep their counts.
+/// but every line carries the `profiler:` prefix, so a captured log tells the
+/// report from the run. The header line holds the totals; the top-20 tables
+/// hold their counts.
 pub fn dump() void {
     if (!enabled.load(.acquire)) return;
-    // One-shot: ExitProcess, MSVCRT exit and the host run paths can all ask
-    // for a report on the way out, and the guest thread races them. Only the
-    // caller whose swap finds enabled still set proceeds; a racing second
-    // caller swaps in false over false and returns here.
+    // One-shot: ExitProcess, MSVCRT exit and the host run paths can all ask for
+    // a report on the way out. Only the caller whose swap finds enabled still
+    // set proceeds.
     if (!enabled.swap(false, .acq_rel)) return;
 
-    // Counters are incremented by every guest thread executing with the
-    // profiler on (`recordEip`/opcode/thunk paths take `counters_mutex`
-    // only on some backends). Snapshot under the lock so the report never
-    // reads a half-incremented u64 or a torn top-N table mid-update. The
-    // dump itself runs once at exit, so holding the lock for the sort is
-    // acceptable; `reset()` already takes both locks in this order
-    // (counters -> thunk_names), and dump follows the same order below.
+    // Every guest thread increments the counters under this lock. Hold it for
+    // the whole report, so no total or top-N table changes midway; the dump
+    // runs once at exit, so holding it for the sort is acceptable. Lock order,
+    // as in `reset()`: counters -> thunk_names.
     counters_mutex.lock();
     defer counters_mutex.unlock();
     const elapsed_ms = getElapsedMsLocked();
@@ -183,19 +177,16 @@ pub fn dump() void {
         if (elapsed_ms > 0) total / elapsed_ms else total,
     });
     // A debug-build profile measures the debug bytes, not the shipped
-    // binary; the mode in the header is only visible to a reader who
-    // already knows to look. Warn in the report itself.
+    // binary; the mode in the header is easy to miss, so warn.
     if (builtin.mode == .debug) {
         log.warn("profiler: this profile was taken in a debug build (optimize=debug); rebuild with -Doptimize=safe or fast before quoting these rates", .{});
     }
 
-    // — Hot pages —
+    // Hot pages
     log.info("profiler: --- Top {d} Hot Pages (4KB) ---", .{TOP_N});
     {
         // Single pass keeping the top TOP_N (index, count) pairs sorted
-        // descending by count, ties by lower index first. The old form
-        // materialised every hot page (up to MAX_PAGES u32, 1 MiB) on the
-        // stack and rescanned it TOP_N times.
+        // descending by count, ties by lower index first.
         var top_idx: [TOP_N]u32 = @splat(0);
         var top_cnt: [TOP_N]u64 = @splat(0);
         var top_n: usize = 0;
@@ -224,7 +215,7 @@ pub fn dump() void {
         }
     }
 
-    // — Top opcodes —
+    // Top opcodes
     log.info("profiler: --- Top {d} Opcodes ---", .{TOP_N});
     {
         var indices: [MAX_OPCODES]u16 = undefined;
@@ -237,7 +228,7 @@ pub fn dump() void {
         }
     }
 
-    // — Top stubs —
+    // Top stubs
     log.info("profiler: --- Top {d} Stub Calls ---", .{TOP_N});
     {
         var indices: [MAX_THUNKS]u16 = undefined;
@@ -288,8 +279,8 @@ pub fn reset() void {
 // Tests
 
 test "profiler: tick and dump" {
-    // Reset global state for a clean test — avoids contamination from
-    // other tests (e.g. execute.zig) that may have ticked counters.
+    // Reset global state: other tests (e.g. execute.zig) may have ticked
+    // counters.
     reset();
     enabled.store(true, .release);
     defer {

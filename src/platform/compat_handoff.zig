@@ -3,13 +3,11 @@
 //!
 //! Dependency-free on purpose (only its own types): the native signal
 //! handler (`platform/native.zig`) must recognise INT 0xFE faults in the
-//! compat thunk pool and dispatch them, but importing
-//! `x86/compat_thunks.zig` there closed a cycle
-//! (`native -> compat_thunks -> platform.zig -> platform/native`).
-//! So the pool publishes its range and dispatcher here at `init()`, and
-//! the signal handler reads only this leaf — the same role
-//! `platform/seh_state.zig` and `platform/interpreter_handoff.zig` play
-//! for their cross-layer callbacks.
+//! compat thunk pool and dispatch them, but importing `x86/compat_thunks.zig`
+//! there would close a cycle (`native -> compat_thunks -> platform.zig ->
+//! platform/native`). So the pool publishes its range and dispatcher here at
+//! `init()`, and the signal handler reads only this leaf, like
+//! `platform/seh_state.zig` and `platform/interpreter_handoff.zig`.
 
 const signal_context = @import("signal_context.zig");
 

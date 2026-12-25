@@ -56,11 +56,10 @@ pub fn toUtf8(ansi: []const u8, out: []u8) []const u8 {
 
 /// The number of CP1252 bytes `fromUtf8` would write for `utf8` given room:
 /// one byte per code point, with each invalid byte and each truncated tail
-/// counting one default_char, exactly as `fromUtf8` emits them. Length
-/// getters answer with this count directly instead of converting into a
-/// fixed buffer, which capped the reported length at the buffer size and
-/// left a guest that sized its buffer from the answer unable to read the
-/// tail of a long string.
+/// counting one default_char, exactly as `fromUtf8` emits them. Length getters
+/// answer with this count directly; converting into a fixed buffer would cap
+/// the reported length at the buffer size, and a guest that sizes its buffer
+/// from the answer could not read the tail.
 pub fn fromUtf8Len(utf8: []const u8) usize {
     var n: usize = 0;
     var i: usize = 0;
@@ -152,7 +151,7 @@ pub fn wideToAnsi(wide: []const u16, out: []u8) []const u8 {
 
 /// Narrow `wide` into a NUL-terminated CP1252 buffer (`buf` must be
 /// non-empty; one byte is the terminator). The shared narrow form of the
-/// kernel32 `W` twins, which each carried this copy.
+/// kernel32 `W` twins.
 pub fn narrowWide(wide: []const u16, buf: []u8) []const u8 {
     const n = wideToAnsi(wide, buf[0 .. buf.len - 1]);
     buf[n.len] = 0;
@@ -236,7 +235,7 @@ test "wideToAnsi keeps Latin-1 characters and substitutes the rest" {
     // A surrogate pair is one character, so it is one default character.
     const emoji = [_:0]u16{ 0xD83D, 0xDE00 };
     try std.testing.expectEqualStrings("?", wideToAnsi(&emoji, &out));
-    // An unpaired half is not silently dropped.
+    // An unpaired half is not dropped.
     const lone = [_:0]u16{ 'a', 0xD800, 'b' };
     try std.testing.expectEqualStrings("a?b", wideToAnsi(&lone, &out));
 }
@@ -248,10 +247,7 @@ test "wideToAnsi stops when out is full" {
 }
 
 test "fromUtf8Len counts one byte per code point past any fixed buffer" {
-    // A length getter that converted into a 1024-byte scratch buffer capped
-    // its answer there: a 2000-character title reported 1024, and the guest
-    // buffer sized from that answer never received the tail. The count must
-    // agree with fromUtf8 on every shape, long ones included.
+    // The count must agree with fromUtf8 on every shape, long ones included.
     const cases = [_][]const u8{ "", "abc", "caf\u{00E9}", "a\xC3(b", "ab\xC3", "\u{4F60}\u{597D}", "\xFF\xFE" };
     for (cases) |c| {
         var big: [4096]u8 = undefined;

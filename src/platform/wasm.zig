@@ -70,8 +70,8 @@ pub fn mmap(
     if (file_fd >= 0) {
         const file = std.Io.File{ .handle = file_fd, .flags = .{ .nonblocking = false } };
         // A short read means the file ends inside the mapping, which Windows
-        // zero-fills. A read error is different: it must not yield a mapping
-        // that looks valid but holds no file data, so it is propagated.
+        // zero-fills. A read error is different: it is propagated, or the
+        // mapping would look valid but hold no file data.
         const bytes_read = try file.readPositionalAll(runtime.io(), slice, file_offset);
         if (bytes_read < slice.len) @memset(slice[bytes_read..], 0);
     }

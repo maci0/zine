@@ -208,9 +208,8 @@ test "schema selection keeps an exact command name" {
 }
 
 test "render rejects an unknown command path instead of emitting an empty document" {
-    // prepare() maps UnknownPath to a usage exit; a render that emitted
-    // `"commands":[]` would exit 0 with a useless document, so the error
-    // is the contract, not just the filter.
+    // prepare() maps UnknownPath to a usage exit; rendering `"commands":[]`
+    // instead would exit 0 with a useless document.
     try std.testing.expectError(error.UnknownPath, render(std.testing.allocator, "bogus"));
     try std.testing.expectError(error.UnknownPath, render(std.testing.allocator, "sche"));
 }
