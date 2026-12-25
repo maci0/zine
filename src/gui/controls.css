@@ -1,12 +1,12 @@
-/* The guest's controls: the rules that nothing on the first paint uses. app.js
- * loads this sheet with the first custom_dialog, show_controls or add_control
- * message and builds the controls after it. What the volume popup, message boxes
- * and common dialogs use too (buttons, edit boxes, checkboxes, the select face,
- * the edges) is in win2k.css.
+/*
+ * Zine guest-control layout rules layered on top of win2kcss
+ * (css/controls.min.css, css/core.min.css).
+ *
+ * app.js loads this sheet with the first custom_dialog, show_controls or
+ * add_control message and builds the controls after it.
  */
 
-/* One tree of controls in the place of the canvas, or in a dialog. A window
- * smaller than its controls scrolls. */
+/* One tree of controls in place of the canvas, or in a dialog. */
 #game-container:has(#controls-container) { overflow: auto; }
 #controls-container, .guest-dialog {
     position: relative;
@@ -17,19 +17,18 @@
 
 .win2k-static { white-space: pre-wrap; overflow: hidden; line-height: 13px; }
 
-/* SS_ETCHEDFRAME, and a control of an unknown class. SS_ETCHEDHORZ and
- * SS_ETCHEDVERT are its top and its left line alone. */
-.win2k-static-frame { border: 2px solid; border-image: var(--etched-image); }
-.win2k-static-frame.horz { border-width: 2px 0 0; }
-.win2k-static-frame.vert { border-width: 0 0 0 2px; }
+/* SS_ETCHEDFRAME, SS_ETCHEDHORZ, SS_ETCHEDVERT */
+.win2k-static-frame { border: var(--win2k-edge) solid transparent; background: var(--win2k-etched); }
+.win2k-static-frame.horz { border-width: var(--win2k-edge) 0 0; }
+.win2k-static-frame.vert { border-width: 0 0 0 var(--win2k-edge); }
 
-textarea.win2k-edit { resize: none; }
+/* Guest groupbox legend offset (dialog template places controls from corner) */
+.win2k-group > legend { margin-left: 7px; padding: 0 2px; line-height: 13px; }
+.win2k-check { white-space: nowrap; }
+.win2k-check > :last-child { overflow: hidden; text-overflow: ellipsis; }
 
 /* ===================================================================
  * Tab control  (SysTabControl32)
- *
- * The strip stands on the raised edge of the page. The selected tab is 2px
- * larger on every side, covers its neighbors and opens into the page.
  * =================================================================== */
 
 .win2k-tab-control { padding-top: 22px; }
@@ -42,70 +41,39 @@ textarea.win2k-edit { resize: none; }
     padding-left: 2px;
 }
 
-.win2k-tab {
-    position: relative;
-    margin-top: 2px;
-    height: 20px;
-    padding: 0 7px;
-    line-height: 19px;
-    white-space: nowrap;
-    /* Two clipped corners: one pixel off the outline, then one inside it. */
-    background:
-        linear-gradient(var(--sys-hilight), var(--sys-hilight)) 0 100% / 1px calc(100% - 2px) no-repeat,
-        linear-gradient(var(--sys-hilight), var(--sys-hilight)) 1px 1px / 1px 1px no-repeat,
-        linear-gradient(var(--sys-hilight), var(--sys-hilight)) 2px 0 / calc(100% - 4px) 1px no-repeat,
-        linear-gradient(var(--sys-dk-shadow), var(--sys-dk-shadow)) 100% 100% / 1px calc(100% - 2px) no-repeat,
-        linear-gradient(var(--sys-dk-shadow), var(--sys-dk-shadow)) calc(100% - 1px) 1px / 1px 1px no-repeat,
-        linear-gradient(var(--sys-shadow), var(--sys-shadow)) calc(100% - 1px) 100% / 1px calc(100% - 2px) no-repeat,
-        linear-gradient(var(--sys-face), var(--sys-face)) 1px 100% / calc(100% - 3px) calc(100% - 1px) no-repeat;
-}
-
-/* A finger's worth of height (WCAG 2.5.8) */
-.win2k-tab::before { content: ''; position: absolute; inset: -2px 0; }
-
 .win2k-tab.active {
-    margin: 0 -2px;
-    height: 24px;
-    padding: 0 9px;
-    line-height: 21px;
+    position: relative;
     z-index: 1;
-}
-
-.win2k-tab:focus-visible {
-    outline: 1px dotted var(--sys-text);
-    outline-offset: -4px;
+    margin: -2px -2px -1px;
+    padding: 1px 8px 3px;
 }
 
 .tab-content {
     position: relative;
     height: 100%;
     overflow: hidden;
-    box-shadow: var(--edge-button);
 }
 .tab-content:focus-visible { outline: 1px dotted var(--sys-text); outline-offset: -4px; }
 
 /* ===================================================================
- * List box, list view (SysListView32) and tree view (SysTreeView32)
+ * List view (SysListView32) and tree view (SysTreeView32)
  * =================================================================== */
 
-.win2k-listbox,
 .win2k-listview,
 .win2k-treeview {
-    background-color: var(--sys-window);
+    background: var(--win2k-sunken), var(--sys-window);
     color: var(--sys-window-text);
-    border: 2px solid;
-    border-image: var(--well-image);
+    border: var(--win2k-edge) solid transparent;
     overflow: auto;
 }
 
 .win2k-treeview { padding: 1px 0 0 1px; }
 
-.win2k-listbox-item,
 .win2k-listview-row,
 .win2k-treeview-row {
     padding: 0 2px;
     line-height: 13px;
-    min-height: 13px;
+    min-height: max(13px, var(--win2k-target));
     white-space: nowrap;
     display: flex;
     align-items: center;
@@ -121,7 +89,7 @@ textarea.win2k-edit { resize: none; }
     position: relative;
 }
 .win2k-treeview-row::before {
-    content: '';
+    content: "";
     position: absolute;
     left: -11px;
     top: 0;
@@ -141,14 +109,10 @@ textarea.win2k-edit { resize: none; }
 }
 
 /* ===================================================================
- * Header control  (SysHeader32): one raised cell for each column
+ * Header control  (SysHeader32)
  * =================================================================== */
 
-.win2k-header {
-    display: flex;
-    overflow: hidden;
-    background-color: var(--sys-face);
-}
+.win2k-header { display: flex; overflow: hidden; background-color: var(--sys-face); }
 
 .win2k-header-item {
     display: flex;
@@ -156,17 +120,16 @@ textarea.win2k-edit { resize: none; }
     padding: 0 8px 1px 6px;
     min-height: 17px;
     min-width: 0;
-    background-color: var(--sys-face);
-    box-shadow: var(--edge-button);
+    border: var(--win2k-edge) solid transparent;
+    background: var(--win2k-raised), var(--sys-face);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
-
 .win2k-header-item:last-child { flex: 1; }
 
 /* ===================================================================
- * Status bar  (msctls_statusbar32): sunken parts and the size grip
+ * Status bar  (msctls_statusbar32)
  * =================================================================== */
 
 .win2k-statusbar {
@@ -180,7 +143,8 @@ textarea.win2k-edit { resize: none; }
 }
 
 .win2k-statusbar-pane {
-    box-shadow: var(--edge-sunken);
+    border: var(--win2k-px) solid transparent;
+    background: var(--win2k-sunken-thin);
     padding: 0 5px;
     min-width: 40px;
     line-height: 16px;
@@ -189,32 +153,13 @@ textarea.win2k-edit { resize: none; }
     text-overflow: ellipsis;
 }
 
-/* The last part reaches the right edge, as a right edge of -1 asks. */
 .win2k-statusbar-pane:last-child {
     flex: 1;
     padding-right: 16px;
-    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' shape-rendering='crispEdges'%3E%3Cpath stroke='%23fff' d='M0 12 12 0M4 12l8-8M8 12l4-4'/%3E%3Cpath stroke='gray' stroke-width='2' d='m1.5 12.5 11-11m-7 11 7-7m-3 7 3-3'/%3E%3C/svg%3E") calc(100% - 1px) calc(100% - 1px) no-repeat;
+    background:
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' shape-rendering='crispEdges'%3E%3Cpath stroke='%23fff' d='M0 12 12 0M4 12l8-8M8 12l4-4'/%3E%3Cpath stroke='gray' stroke-width='2' d='m1.5 12.5 11-11m-7 11 7-7m-3 7 3-3'/%3E%3C/svg%3E") calc(100% - 1px) calc(100% - 1px) no-repeat,
+        var(--win2k-sunken-thin);
 }
-
-/* ===================================================================
- * Progress bar  (msctls_progress32)
- *
- * Whole blocks of 8px, 2px apart, or one solid bar with PBS_SMOOTH.
- * =================================================================== */
-
-.win2k-progress {
-    box-shadow: var(--edge-sunken);
-    padding: 2px;
-}
-
-.win2k-progress-fill {
-    height: 100%;
-    width: 0;
-    background-color: var(--sys-title);
-    mask: repeating-linear-gradient(to right, #000 0 8px, transparent 0 10px);
-    clip-path: inset(0 mod(100%, 10px) 0 0);
-}
-.win2k-progress.smooth > .win2k-progress-fill { mask: none; clip-path: none; }
 
 /* ===================================================================
  * Up-down  (msctls_updown32)
@@ -223,8 +168,8 @@ textarea.win2k-edit { resize: none; }
 .win2k-updown-val {
     position: absolute;
     inset: 0;
-    background-color: var(--sys-window);
-    box-shadow: var(--edge-well);
+    border: var(--win2k-edge) solid transparent;
+    background: var(--win2k-sunken), var(--sys-window);
     padding: 0 20px 0 4px;
     display: flex;
     align-items: center;
@@ -240,59 +185,11 @@ textarea.win2k-edit { resize: none; }
     min-width: 0;
     min-height: 0;
     padding: 0;
-    background: var(--sys-face) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='5' height='3' shape-rendering='crispEdges'%3E%3Cpath d='M2 0h1v1H2zM1 1h3v1H1zM0 2h5v1H0z'/%3E%3C/svg%3E") center no-repeat;
 }
-.win2k-updown-btn:last-child {
-    top: 50%;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='5' height='3' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h5v1H0zM1 1h3v1H1zM2 2h1v1H2z'/%3E%3C/svg%3E");
-}
-.win2k-updown-btn:active { box-shadow: inset 0 0 0 1px var(--sys-shadow); padding: 0; background-position: calc(50% + 1px) calc(50% + 1px); }
-
-.narrow > .win2k-updown-val { background: none; box-shadow: none; color: transparent; }
+.win2k-updown-btn:last-child { top: 50%; }
+.narrow > .win2k-updown-val { background: none; color: transparent; }
 .narrow > .win2k-updown-btn { right: 0; top: 0; width: 100%; height: 50%; }
 .narrow > .win2k-updown-btn:last-child { top: 50%; }
-
-/* ===================================================================
- * Trackbar  (msctls_trackbar32): a pointed thumb over a row of ticks
- * =================================================================== */
-
-.win2k-trackbar { padding: 2px 8px; }
-.win2k-trackbar::after {
-    content: '';
-    display: block;
-    height: 4px;
-    margin: 0 5px;
-    background: repeating-linear-gradient(to right, var(--sys-text) 0 1px, transparent 0 10%), linear-gradient(var(--sys-text), var(--sys-text)) 100% 0 / 1px 100% no-repeat;
-}
-
-/* win2k.css paints the track and the thumb with those of the volume slider. */
-.win2k-trackbar input[type="range"] {
-    -webkit-appearance: none;
-    appearance: none;
-    background: transparent;
-    display: block;
-    width: 100%;
-    margin: 0;
-    min-height: 24px;
-}
-.win2k-trackbar input[type="range"]::-webkit-slider-runnable-track { height: 4px; }
-.win2k-trackbar input[type="range"]::-moz-range-track { height: 4px; }
-.win2k-trackbar input[type="range"]::-webkit-slider-thumb {
-    width: 11px;
-    height: 21px;
-    margin-top: -8px;
-    background-color: transparent;
-    box-shadow: none;
-    background-image: var(--thumb);
-}
-.win2k-trackbar input[type="range"]::-moz-range-thumb {
-    width: 11px;
-    height: 21px;
-    background-color: transparent;
-    box-shadow: none;
-    background-image: var(--thumb);
-}
-.win2k-trackbar { --thumb: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='11' height='21' shape-rendering='crispEdges'%3E%3Cpath fill='%23404040' d='M0 0h11v16h-1v1H9v1H8v1H7v1H6v1H5v-1H4v-1H3v-1H2v-1H1v-1H0z'/%3E%3Cpath fill='gray' d='M1 1h9v15H9v1H8v1H7v1H6v1H5v-1H4v-1H3v-1H2v-1H1z'/%3E%3Cpath fill='%23fff' d='M0 0h10v1H1v15H0zM1 16h1v1H1zM2 17h1v1H2zM3 18h1v1H3zM4 19h1v1H4z'/%3E%3Cpath fill='%23d4d0c8' d='M1 1h8v15H8v1H7v1H6v1H5v-1H4v-1H3v-1H2v-1H1z'/%3E%3C/svg%3E"); }
 
 /* ===================================================================
  * Date picker  (SysDateTimePick32)
@@ -304,5 +201,4 @@ textarea.win2k-edit { resize: none; }
     height: 17px;
     margin: 0 -2px 0 0;
     padding: 0;
-    background: var(--combo-arrow) no-repeat;
 }

@@ -575,6 +575,7 @@ function ensureControlsCss() {
     if (controlsCssPromise) return controlsCssPromise;
     controlsCssPromise = new Promise((resolve) => {
         const done = () => { controlsCssReady = true; resolve(); };
+        deferredStylesheet('asset-win2kcss-controls-css', '/win2kcss/css/controls.min.css');
         const css = deferredStylesheet('asset-controls-css', '/controls.css');
         if (css.sheet) { done(); return; }
         css.addEventListener('load', done, { once: true });
@@ -1090,6 +1091,8 @@ function queueDialogMessage(msg) {
     dialogChunkState = 'loading';
     // First, so that it is likely to land before the script that needs it. The
     // builders do not wait for it.
+    deferredStylesheet('asset-win2kcss-controls-css', '/win2kcss/css/controls.min.css');
+    deferredStylesheet('asset-win2kcss-dialogs-css', '/win2kcss/css/dialogs.min.css');
     deferredStylesheet('asset-dialogs-css', '/dialogs.css');
     const load = (src, isFallback) => {
         const el = document.createElement('script');
@@ -1301,7 +1304,9 @@ let restoreRect = null;
 let windowActive = true;
 function updateActiveWindow() {
     const active = windowActive && !isMinimized;
-    mainTitlebar.classList.toggle('inactive', !active || dialogShown() || mainWindow.classList.contains('offline'));
+    const inactive = !active || dialogShown() || mainWindow.classList.contains('offline');
+    mainWindow.classList.toggle('win2k-inactive', inactive);
+    mainTitlebar.classList.toggle('inactive', inactive);
     appButton.classList.toggle('active', active);
     appButton.setAttribute('aria-pressed', active ? 'true' : 'false');
 }
@@ -1358,11 +1363,8 @@ function sendWmSize(clientW, clientH, sizeType) {
 function updateMaximizeButton() {
     const btn = gid('maximize-button');
     if (!btn) return;
-    const glyph = btn.querySelector('.btn-glyph');
-    if (glyph) {
-        glyph.classList.toggle('btn-restore', isMaximized);
-        glyph.classList.toggle('btn-maximize', !isMaximized);
-    }
+    btn.classList.toggle('win2k-restore', isMaximized);
+    btn.classList.toggle('win2k-maximize', !isMaximized);
     btn.setAttribute('aria-label', isMaximized ? 'Restore' : 'Maximize');
     btn.setAttribute('aria-expanded', isMaximized ? 'true' : 'false');
     btn.setAttribute('aria-pressed', isMaximized ? 'true' : 'false');
@@ -2083,7 +2085,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     if (cls === 'Button') {
         const bsType = sty & 0xF;
         if (bsType === 7) { // BS_GROUPBOX
-            return fieldset({...id, class: 'win2k-group', style: absPos}, legend({dir: 'auto'}, stripAccel(item.text)));
+            return fieldset({...id, class: 'win2k-groupbox win2k-group', style: absPos}, legend({dir: 'auto'}, stripAccel(item.text)));
         }
         const isRadio = bsType === 4 || bsType === 9; // BS_RADIOBUTTON, BS_AUTORADIOBUTTON
         // BS_CHECKBOX, BS_AUTOCHECKBOX, BS_3STATE, BS_AUTO3STATE
@@ -2091,12 +2093,12 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             // The label is the target, at least 24px high (WCAG 2.5.8) around
             // the middle of the guest's box.
             const height = Math.max(24, pcy);
-            return label({class: 'win2k-check', style: place(py - Math.floor((height - pcy) / 2), pcx, height)},
-                input({type: isRadio ? 'radio' : 'checkbox', ...id, ...(isRadio && {name: radioGroupName(item, allItems)}),
+            return label({class: 'win2k-label win2k-check', style: place(py - Math.floor((height - pcy) / 2), pcx, height)},
+                input({type: isRadio ? 'radio' : 'checkbox', class: isRadio ? 'win2k-radio' : 'win2k-checkbox', ...id, ...(isRadio && {name: radioGroupName(item, allItems)}),
                     onclick: (e) => { e.stopPropagation(); sendCommand(item.id); }}),
                 span({dir: 'auto'}, stripAccel(item.text)));
         }
-        return pushButton(bsType === 1 ? ' default' : ''); // BS_DEFPUSHBUTTON
+        return pushButton(bsType === 1 ? ' win2k-default default' : ''); // BS_DEFPUSHBUTTON
     }
     const caption = (align = '') => div({class: 'win2k-static', style: absPos + align, dir: 'auto', ...id}, stripAccel(item.text));
     const frame = (kind, extra = '') => div({class: 'win2k-static-frame' + kind, style: absPos + extra});
@@ -2124,7 +2126,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     // The height of a combo box includes its list, except for CBS_SIMPLE, whose
     // list stays open.
     if (cls === 'ComboBox') {
-        return select({class: 'win2k-combo', style: absPos + ((sty & 3) === 1 ? '' : ' height:24px;'), ...id, 'aria-label': nameOr('List')});
+        return select({class: 'win2k-select win2k-combo', style: absPos + ((sty & 3) === 1 ? '' : ' height:24px;'), ...id, 'aria-label': nameOr('List')});
     }
     if (cls === 'SysHeader32') {
         return div({...id, class: 'win2k-header', role: 'row', 'aria-label': nameOr('Columns'), style: absPos},
@@ -2133,8 +2135,8 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     // The panel is named for the active tab: see namePanelByTab.
     if (cls === 'SysTabControl32') {
         return div({...id, class: 'win2k-tab-control', style: absPos},
-            div({class: 'tab-header-row', role: 'tablist', 'aria-label': nameOr('Tabs')}),
-            div({class: 'tab-content', role: 'tabpanel', id: 'tab-panel-' + item.id, tabindex: '0', 'aria-label': 'Tab panel'}));
+            div({class: 'win2k-tabs tab-header-row', role: 'tablist', 'aria-label': nameOr('Tabs')}),
+            div({class: 'win2k-tab-page tab-content', role: 'tabpanel', id: 'tab-panel-' + item.id, tabindex: '0', 'aria-label': 'Tab panel'}));
     }
     if (cls === 'SysListView32' || cls === 'SysListView') {
         return div({...id, class: 'win2k-listview', role: 'listbox', tabindex: '0', 'aria-label': nameOr('List'), style: absPos});
@@ -2145,7 +2147,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             div({class: 'win2k-statusbar-pane', dir: 'auto'}, stripAccel(item.text)));
     }
     if (cls === 'msctls_progress32') {
-        return div({...id, class: 'win2k-progress' + (sty & 1 ? ' smooth' : ''), role: 'progressbar', // PBS_SMOOTH
+        return div({...id, class: 'win2k-progress' + (sty & 1 ? ' win2k-progress-smooth smooth' : ''), role: 'progressbar', // PBS_SMOOTH
             'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0', 'aria-label': nameOr('Progress'), style: absPos},
             div({class: 'win2k-progress-fill'}));
     }
@@ -2769,10 +2771,11 @@ function showDesktopIcons(msg) {
         // A long name breaks after "_" and "-" and before a dot.
         const words = item.name.normalize('NFC').match(/\.?[^._-]*[_-]*/g)
             .flatMap((word, i) => i > 0 && word ? [wbr(), word] : word);
-        const iconEl = div({class: 'win2k-desktop-icon', tabindex: index === 0 ? '0' : '-1', role: 'button', 'aria-label': item.name, 'aria-selected': 'false',
+        const iconEl = div({class: 'win2k-icon win2k-desktop-icon', tabindex: index === 0 ? '0' : '-1', role: 'button', 'aria-label': item.name, 'aria-selected': 'false',
+            style: `--win2k-icon:url("${src}")`,
             title: 'Double-click to open ' + item.name},
             div({class: 'desktop-icon-pic', style: `--icon:url("${src}")`}, picture(src, 32)),
-            div({class: 'win2k-desktop-icon-label', dir: 'auto'}, words));
+            div({class: 'win2k-icon-label win2k-desktop-icon-label', dir: 'auto'}, words));
         iconEl.addEventListener('click', (e) => {
             e.stopPropagation();
             closeMenusOutside(e);

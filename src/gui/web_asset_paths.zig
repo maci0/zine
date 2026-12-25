@@ -18,6 +18,10 @@
 //! document can still fetch `/assets/favicon.svg` with revalidation.
 //! The 1200x630 social card uses the same digested route via `og:image`,
 //! giving link-preview crawlers the full card instead of the 16px favicon.
+//!
+//! `/win2kcss/...` routes referenced by `index.html` and `app.js` will be
+//! mounted from the `win2kcss` package's `win2kcss.zig` once its release tag
+//! is pinned in `build.zig.zon`.
 
 pub const Asset = struct {
     /// Path under `src/gui`, and the name the build's options module carries

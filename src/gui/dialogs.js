@@ -121,7 +121,7 @@ function dialogField(id, value, width, attrs) {
 }
 /** The inline alert a dialog names its bad field in. */
 function errorBox(id) {
-    return div({class: 'dlg-error', id, role: 'alert', style: 'display:none;'});
+    return div({class: 'win2k-error dlg-error', id, role: 'alert', style: 'display:none;'});
 }
 /** Show `text` in an error box, or hide the box when there is none. It is
  * emptied too: a field's description is read out even from a hidden element. */
@@ -132,22 +132,22 @@ function setError(box, text) {
 function pushButton(text, onclick, attrs) {
     return button({type: 'button', class: 'win2k-button', ...attrs, onclick}, text);
 }
-const defaultButton = (text, onclick) => pushButton(text, onclick, {'data-dialog-default': ''});
+const defaultButton = (text, onclick) => pushButton(text, onclick, {class: 'win2k-button win2k-default', 'data-dialog-default': ''});
 function okCancel(okText, onOk, onCancel = () => closeDialog()) {
     return [defaultButton(okText, onOk), pushButton('Cancel', onCancel)];
 }
 function buttonRow(...buttons) {
-    return div({class: 'dlg-buttons dlg-buttons-right'}, buttons);
+    return div({class: 'win2k-buttons dlg-buttons dlg-buttons-right'}, buttons);
 }
 function groupBox(title, ...children) {
-    return fieldset({class: 'win2k-group'}, legend(title), children);
+    return fieldset({class: 'win2k-groupbox win2k-group'}, legend(title), children);
 }
 function labelled(field, text) {
     return [label({for: field.id}, text), field];
 }
 /** A check box or radio button and its caption. */
 function checkRow(box, text) {
-    return div({class: 'win2k-check'}, box, label({for: box.id}, text));
+    return div({class: 'win2k-label win2k-check'}, box, label({for: box.id}, text));
 }
 /** Whole-field parse: "2x" is not 2, and "07" is 7. */
 function parseWholeInt(raw) {
@@ -188,7 +188,7 @@ const BASIC_COLORS = ('ff8080 ffff80 80ff80 00ff80 80ffff 0080ff ff80c0 ff80ff f
 function showColorDialog(msg) {
     const initial = '#' + (msg.initial & 0xFFFFFF).toString(16).padStart(6, '0');
     const colorInput = input({type: 'color', id: 'color-picker', class: 'win2k-color', value: initial, oninput: () => markSwatch()});
-    const swatches = BASIC_COLORS.map(hex => button({type: 'button', class: 'color-swatch', role: 'radio', style: 'background-color:#' + hex,
+    const swatches = BASIC_COLORS.map(hex => button({type: 'button', class: 'win2k-swatch color-swatch', role: 'radio', style: 'background-color:#' + hex,
         'aria-label': 'Red ' + parseInt(hex.slice(0, 2), 16) + ', green ' + parseInt(hex.slice(2, 4), 16) + ', blue ' + parseInt(hex.slice(4), 16),
         onclick: (e) => { colorInput.value = '#' + hex; markSwatch(e.currentTarget); }}));
     // The dialog has two pairs of equal colors, so the one that was clicked is marked.
@@ -209,7 +209,7 @@ function showColorDialog(msg) {
     showDialog('Color',
         div(
             div({id: 'basic-colors-label'}, 'Basic colors:'),
-            div({class: 'color-grid', role: 'radiogroup', 'aria-labelledby': 'basic-colors-label', onkeydown: (e) => {
+            div({class: 'win2k-swatches color-grid', role: 'radiogroup', 'aria-labelledby': 'basic-colors-label', onkeydown: (e) => {
                 const step = {ArrowRight: 1, ArrowLeft: -1, ArrowDown: 8, ArrowUp: -8}[e.key];
                 const next = swatches[swatches.indexOf(e.target) + step];
                 if (!step) return;
@@ -239,7 +239,7 @@ function openFileDialog(msg) {
         setError(nameErrorEl, '');
         filenameInput.setAttribute('aria-invalid', 'false');
     }
-    const fileListEl = div({class: 'comdlg-file-list', role: 'listbox', tabindex: '0', 'aria-label': 'Files', 'aria-describedby': 'file-list-hint'});
+    const fileListEl = div({class: 'win2k-listbox comdlg-file-list', role: 'listbox', tabindex: '0', 'aria-label': 'Files', 'aria-describedby': 'file-list-hint'});
     const fileListHint = div({id: 'file-list-hint', class: 'sr-only'}, 'Press Enter on a folder to open it, or on a file to choose it.');
     // A live region, so a screen reader hears which folder arrived.
     const lookInLabel = div({id: 'dialog-lookin', class: 'win2k-edit win2k-field comdlg-lookin', dir: 'auto', role: 'status',
@@ -247,19 +247,19 @@ function openFileDialog(msg) {
     // The guest sends descriptions such as "Text files (*.txt)": the pattern is
     // in the text, and activeFilter reads it from there.
     const filterOptions = (msg.filters?.length ? msg.filters : ['All Files (*.*)']).map(f => option(f));
-    const ftSel = select({id: 'dialog_filetype', class: 'win2k-edit'}, ...filterOptions);
+    const ftSel = select({id: 'dialog_filetype', class: 'win2k-select win2k-edit'}, ...filterOptions);
     let listFolders = msg.folders || [];
     let listFiles = msg.files || [];
     // While a listing is on its way the list is empty: a file of the old folder
     // under the new name would be the wrong one.
     let listingPending = false;
     const toolbarButton = (title, name, onclick) =>
-        button({type: 'button', class: 'comdlg-toolbar-btn', title, 'aria-label': title, onclick}, picture(icon(name), 16));
+        button({type: 'button', class: 'win2k-tool comdlg-toolbar-btn', title, 'aria-label': title, onclick}, picture(icon(name), 16));
     const backBtn = toolbarButton('Go To Last Folder Visited', 'back16', navigateBack);
     const upBtn = toolbarButton('Up One Level', 'up16', navigateUp);
     // The guest browses drive_c/Desktop, so of the places Windows lists only
     // that one has something behind it.
-    const desktopPlace = button({type: 'button', class: 'comdlg-place-item', dir: 'auto',
+    const desktopPlace = button({type: 'button', class: 'win2k-place comdlg-place-item', dir: 'auto',
         onclick: () => { if (currentPath !== 'Desktop') navigateTo('Desktop'); }},
         picture(icon('desktop'), 32), span('Desktop'));
 
@@ -411,7 +411,7 @@ function openFileDialog(msg) {
                 div({id: 'dialog-lookin-label'}, isSave ? ['Save ', u('i'), 'n:'] : ['Look ', u('i'), 'n:']),
                 lookInLabel,
                 backBtn, upBtn),
-            div({class: 'comdlg-places-bar'}, desktopPlace),
+            div({class: 'win2k-places comdlg-places-bar'}, desktopPlace),
             fileListEl, fileListHint,
             div({class: 'comdlg-fields'},
                 label({for: 'dialog_filename'}, 'File ', u('n'), 'ame:'),
@@ -458,7 +458,7 @@ function openFontDialog(msg) {
         setError(fontErrorEl, '');
         markInvalid(null);
     }
-    const previewEl = div({class: 'fontdlg-preview', role: 'img', 'aria-label': 'Font preview'}, 'AaBbYyZz');
+    const previewEl = div({class: 'win2k-sample fontdlg-preview', role: 'img', 'aria-label': 'Font preview'}, 'AaBbYyZz');
     function updatePreview() {
         previewEl.style.fontFamily = "'" + selFont + "', sans-serif";
         previewEl.style.fontSize = Math.min(selSize, 48) + 'pt';
@@ -480,7 +480,7 @@ function openFontDialog(msg) {
     }
     /** A list under its box. The list keeps the focus: see makeListboxKey. */
     function fontList(key, name, items, inputEl, choose) {
-        const listEl = div({class: 'fontdlg-list', role: 'listbox', tabindex: '0', 'aria-label': name});
+        const listEl = div({class: 'win2k-listbox fontdlg-list', role: 'listbox', tabindex: '0', 'aria-label': name});
         const pick = (el) => {
             const value = el.textContent;
             choose(value);
@@ -490,7 +490,7 @@ function openFontDialog(msg) {
         };
         listEl.addEventListener('keydown', makeListboxKey(listEl, pick));
         van.add(listEl, items.map(item => div({id: 'fontdlg-' + key + '-' + String(item).replace(/[^A-Za-z0-9_-]/g, ''),
-            class: 'fontdlg-list-item', role: 'option', tabindex: '-1', onclick: (e) => pick(e.currentTarget)}, String(item))));
+            class: 'win2k-listbox-item fontdlg-list-item', role: 'option', tabindex: '-1', onclick: (e) => pick(e.currentTarget)}, String(item))));
         return listEl;
     }
     const fontListEl = fontList('font', 'Font', fonts, fontInput, (v) => { selFont = v; });
@@ -599,7 +599,7 @@ function showPageSetupDialog(msg) {
     let orientation = msg.orientation || 0;
     // A small page with the margins as a dotted line, drawn from what is typed.
     const pageArea = div();
-    const page = div({class: 'pagesetup-page', 'aria-hidden': 'true'}, pageArea);
+    const page = div({class: 'win2k-paper pagesetup-page', 'aria-hidden': 'true'}, pageArea);
     function drawPage() {
         const [w, h] = orientation ? [paperH, paperW] : [paperW, paperH];
         const scale = 96 / Math.max(w, h, 1);
@@ -627,7 +627,7 @@ function showPageSetupDialog(msg) {
         if (sendMessage({ type: 'page_setup_chosen', left, top, right, bottom, paperW, paperH, orientation },
             'The page setup was not sent.')) hideDialog();
     }
-    const landscapeChk = input({type: 'checkbox', id: 'ps-landscape', checked: !!msg.orientation,
+    const landscapeChk = input({type: 'checkbox', class: 'win2k-checkbox', id: 'ps-landscape', checked: !!msg.orientation,
         onchange: (e) => { orientation = e.target.checked ? 1 : 0; drawPage(); }});
     drawPage();
     showDialog('Page Setup',
@@ -650,8 +650,8 @@ function openFindDialog(msg) {
     const findInput = dialogField('find-input', findText, '100%', {'aria-describedby': 'find-error'});
     const replaceInput = dialogField('replace-input', replaceText, '100%',
         {oninput: (e) => { replaceText = e.target.value; }});
-    const matchCaseCheck = input({type: 'checkbox', id: 'find-match-case'});
-    const searchUp = input({type: 'radio', name: 'find-dir', id: 'find-up'});
+    const matchCaseCheck = input({type: 'checkbox', class: 'win2k-checkbox', id: 'find-match-case'});
+    const searchUp = input({type: 'radio', class: 'win2k-radio', name: 'find-dir', id: 'find-up'});
     const findError = errorBox('find-error');
     findInput.addEventListener('input', () => {
         findText = findInput.value;
@@ -686,7 +686,7 @@ function openFindDialog(msg) {
                     checkRow(matchCaseCheck, 'Match case'),
                     isReplace ? '' : groupBox('Direction', div({class: 'dlg-row'},
                         checkRow(searchUp, 'Up'),
-                        checkRow(input({type: 'radio', name: 'find-dir', id: 'find-down', checked: true}), 'Down'))))),
+                        checkRow(input({type: 'radio', class: 'win2k-radio', name: 'find-dir', id: 'find-down', checked: true}), 'Down'))))),
             div({class: 'dlg-buttons-column'},
                 defaultButton('Find Next', () => sendFindAction('find_next')),
                 isReplace ? [
@@ -727,7 +727,7 @@ DIALOG_BUILDERS.set('shut_down', () => {
         ['Reconnect', 'Connects this page to Zine again. The program keeps running.', connect],
     ];
     const what = div({class: 'shutdowndlg-what', id: 'shutdown-what'}, actions[0][1]);
-    const choice = select({id: 'shutdown-choice', class: 'win2k-edit', 'aria-describedby': 'shutdown-what',
+    const choice = select({id: 'shutdown-choice', class: 'win2k-select win2k-edit', 'aria-describedby': 'shutdown-what',
         onchange: () => { what.textContent = actions[choice.selectedIndex][1]; }},
         actions.map(([name]) => option(name)));
     showOwnDialog('Shut Down Zine',
