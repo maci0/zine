@@ -632,9 +632,10 @@ gid('minimize-button').addEventListener('click', () => minimizeWindow());
 gid('maximize-button').addEventListener('click', () => maximizeWindow());
 gid('close-button').addEventListener('click', () => closeWindow());
 gid('dialog-close-button').addEventListener('click', () => dismissDialog());
-gid('tray-volume').addEventListener('click', (e) => toggleVolumePopup(e));
-gid('volume-slider').addEventListener('input', (e) => onVolumeSliderChange(e.target.value));
-gid('volume-mute').addEventListener('change', (e) => onMuteToggle(e.target.checked));
+gid('tray-volume').addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeHostMenus();
+});
 
 let statusHideTimer = null;
 /** Say something to the person at the keyboard. `look` is the kind of window:
@@ -846,20 +847,7 @@ function resumeAudio() {
 }
 document.addEventListener('click', resumeAudio);
 document.addEventListener('keydown', resumeAudio);
-// A hidden tab shows no clock, so its minute timer stops until it is shown.
-let clockTimer = null;
-function updateClock() {
-    clearTimeout(clockTimer);
-    if (document.hidden) return;
-    const now = new Date();
-    const clock = gid('taskbar-clock');
-    clock.textContent = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-    clock.title = now.toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-    const msToNextMinute = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
-    clockTimer = setTimeout(updateClock, msToNextMinute + 50);
-}
-updateClock();
-document.addEventListener('visibilitychange', updateClock);
+globalThis.win2k?.clock(gid('taskbar-clock'));
 const TASKBAR_HEIGHT = 28;
 const CAPTION_HEIGHT = 22; // with the frame above it
 // Only the title bar moves a window, so a window past the edge of the page
@@ -1324,18 +1312,9 @@ function focusGuest() {
     el.focus({ preventScroll: true });
 }
 
-/** Slide a title bar from one place to the other, as Windows did when a window
- * changed its state. */
-function zoomCaption(from, to) {
-    if (!mainWindow.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const bar = div({class: 'zoom-caption'}, gid('window-title').textContent);
-    const frame = ({ left, top, width }) => ({ left: left + 'px', top: top + 'px', width: width + 'px' });
-    document.body.appendChild(bar);
-    bar.animate([frame(from), frame(to)], 200).onfinish = () => bar.remove();
-}
 function minimizeWindow() {
     if (isMinimized) return;
-    zoomCaption(mainWindow.getBoundingClientRect(), appButton.getBoundingClientRect());
+    globalThis.win2k?.zoomTitle(mainWindow.getBoundingClientRect(), appButton.getBoundingClientRect());
     // The focus was inside the window, so it moves to the button that now
     // stands for it (WCAG 2.4.3).
     const hadFocus = mainWindow.contains(document.activeElement);
@@ -1349,7 +1328,7 @@ function activateWindow() {
     if (isMinimized) {
         isMinimized = false;
         mainWindow.style.display = 'flex';
-        zoomCaption(appButton.getBoundingClientRect(), mainWindow.getBoundingClientRect());
+        globalThis.win2k?.zoomTitle(appButton.getBoundingClientRect(), mainWindow.getBoundingClientRect());
     }
     windowActive = true;
     focusGuest();
@@ -1398,7 +1377,7 @@ function maximizeWindow() {
         });
     }
     mainWindow.classList.toggle('maximized', isMaximized);
-    zoomCaption(before, mainWindow.getBoundingClientRect());
+    globalThis.win2k?.zoomTitle(before, mainWindow.getBoundingClientRect());
     updateMaximizeButton();
 }
 // The user asked the program to close and has not worked with it since, so a
@@ -2005,9 +1984,8 @@ document.addEventListener('keydown', (e) => {
         closeStartMenu();
         return;
     }
-    if (gid('volume-popup').style.display === 'flex') {
+    if (!gid('volume-popup').hidden) {
         showVolumePopup(false);
-        gid('tray-volume').focus();
         return;
     }
     if (windowMenu.style.display === 'block') {
@@ -2206,27 +2184,22 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
 
 // ===== Volume =====
 
-function toggleVolumePopup(e) {
-    e.stopPropagation();
-    closeHostMenus();
-    const open = gid('volume-popup').style.display !== 'flex';
-    showVolumePopup(open);
-    if (!open) gid('tray-volume').focus();
-}
+const volumeControl = globalThis.win2k?.volume(gid('tray-volume'), gid('volume-popup'));
+gid('volume-popup').addEventListener('win2k:change', (e) => {
+    const { volume, muted } = e.detail;
+    audioVolume.val = volume;
+    audioMuted.val = muted;
+    applyVolume();
+    sendVolume(muted ? 0 : Math.round(volume * 100));
+});
 function showVolumePopup(open) {
-    gid('volume-popup').style.display = open ? 'flex' : 'none';
+    const popup = gid('volume-popup');
+    const inside = popup.contains(document.activeElement);
+    popup.hidden = !open;
     gid('tray-volume').setAttribute('aria-expanded', open ? 'true' : 'false');
     if (open) gid('volume-slider').focus();
+    else if (inside) gid('tray-volume').focus();
 }
-document.addEventListener('click', (e) => {
-    const popup = gid('volume-popup');
-    if (popup.style.display === 'flex' && !popup.contains(e.target) &&
-        !gid('tray-volume').contains(e.target)) {
-        const hadFocus = popup.contains(document.activeElement);
-        showVolumePopup(false);
-        if (hadFocus) gid('tray-volume').focus();
-    }
-});
 function updateVolumeIcon() {
     const muted = audioMuted.val || audioVolume.val === 0;
     gid('vol-wave1').style.display = (!muted && audioVolume.val > 0.1) ? '' : 'none';
@@ -2644,7 +2617,8 @@ const HOST_MESSAGES = {
     },
     set_volume: (msg) => {
         audioVolume.val = (msg.volume || 0) / 100.0;
-        gid('volume-slider').value = msg.volume || 0;
+        if (volumeControl) volumeControl.set({ volume: audioVolume.val });
+        else gid('volume-slider').value = msg.volume || 0;
         applyVolume();
     },
     show_edit_control: () => {

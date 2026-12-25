@@ -8,8 +8,8 @@
  *
  * This sheet keeps only Zine-specific layout/behavior (viewport, booting/ended
  * state, canvas display, edit-control overlay, status box, skip link, Zine
- * Start banner mark) and thin menu/resize bridges until win2kcss classic-script
- * JS modules replace the imperative handlers in app.js.
+ * Start banner mark) and thin menu/resize/drag bridges for handlers that stay
+ * coupled to guest state in app.js.
  */
 
 /* ===== Viewport & booting state ===== */
@@ -215,7 +215,8 @@ canvas {
 
 /* ===== Volume popup & tooltip positioning ===== */
 
-.volume-popup { display: none; z-index: 6000; }
+.volume-popup { z-index: 6000; }
+.volume-popup[hidden] { display: none; }
 
 #tooltip {
     position: fixed;
@@ -268,7 +269,7 @@ canvas {
 #start-menu .popup-menu { max-height: calc(100vh - 34px); overflow: hidden auto; min-width: 120px; }
 #start-menu .popup-note { white-space: normal; width: 210px; padding: 3px 8px; }
 
-/* ===== Temporary JS bridges (replace with win2kcss/js/{window,menu}.js) ===== */
+/* ===== Remaining JS bridges (menu/resize/selection) ===== */
 
 .resize-handle { position: absolute; z-index: 10; touch-action: none; }
 .resize-n  { top: -2px;    left: 16px;  right: 16px;  height: 6px; cursor: var(--win2k-cursor-ns, ns-resize); }
@@ -281,20 +282,6 @@ canvas {
 .resize-se { bottom: -2px; right: -2px; rotate: 180deg; cursor: var(--win2k-cursor-nwse, nwse-resize); }
 .resize-sw { bottom: -2px; left: -2px; rotate: 270deg; cursor: var(--win2k-cursor-nesw, nesw-resize); }
 .maximized > .resize-handle { display: none; }
-
-.zoom-caption {
-    position: fixed;
-    z-index: 6500;
-    height: 18px;
-    background: linear-gradient(to right, var(--sys-title), var(--sys-title-grad));
-    color: var(--sys-title-text);
-    font-weight: bold;
-    line-height: 18px;
-    padding-left: 20px;
-    overflow: hidden;
-    white-space: nowrap;
-    pointer-events: none;
-}
 
 .menu-item {
     position: relative;
