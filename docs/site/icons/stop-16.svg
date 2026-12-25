@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges">
+<title>Stop</title>
+<path fill="#780c04" d="M5 0h6v1h1v1h-1v2h4v1H1V4h1V3h1V2h1V1h1zM0 5h1v6H0z"/>
+<path fill="#000" d="M5 1h7v1h1v1h1v1h1v1h1v6h-1v1h-1v1h-1v1h-1v1h-1v1H5v-1H4v-1H3v-1H2v-1H1V5h1V4h1V3h1V2h1z"/>
+<path fill="#ff9880" d="M5 1h6v1h1v1h1v1h1v1h1v6h-1v1h-1v1h-1v1h-1v1H5v-1H4v-1H3v-1H2v-1H1V5h1V4h1V3h1V2h1z"/>
+<path fill="#e03020" d="M5 2h6v1h1v1h1v1h1v7h-1v1h-1v1H5v-1H4v-1H3v-1H2V5h1V4h1V3h1z"/>
+<path fill="#a01408" d="M14 6h1v5h-1zm-1 5h1v1h-1zm-1 1h1v1h-1zm-1 1h1v1h-1zM6 14h5v1H6z"/>
+<path fill="#fff" d="M5 5h2v1h1v1h1V6h1V5h2v1h-1v1h-1v2h1v1h1v1h-2v-1H9V9H8v1H7v1H5v-1h1V9h1V7H6V6H5z"/>
+</svg>

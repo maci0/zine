@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges">
+<title>Empty bin</title>
+<path fill="#000" d="M5 3h10v2h-1v4h-1v4h-1v2h-1v1H5z"/>
+<path fill="#384c68" d="M4 1h8v1h2v3h-1v4h-1v4h-1v2H4v-2H3V9H2V5H1V3h1V2h2z"/>
+<path fill="#d8e4f0" d="M4 2h8v1h2v2h-1v4h-1v4h-1v2H5v-2H4V9H3V5H2V3h2z"/>
+<path fill="#6080a0" d="M4 3h6v2H3V4h1zm8 6v4h-1v2H9v-1H8v-2H7v-1H6v4H5v-3H4V7h2v3h1V7h2v3h1V7h2V6h1v3zm-2 2H9v1h1z"/>
+<path fill="#fff" d="M5 7h1v3H5zM8 7h1v3H8zm3 3V7h1v3zM5 11h1v1H5zm3 0h1v3H8zm3 0h1v1h-1zM6 12h1v2H6z"/>
+<path fill="#98b0c8" d="M9 3h3v1h1v1h-2v1H5V5h5V4H9zM3 6h1v1H3zm9 1V6h1v1zm-2 5h1v2h-1zM5 14h1v1H5zm4 0h1v1H9z"/>
+</svg>

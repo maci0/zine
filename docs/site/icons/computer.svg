@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" shape-rendering="crispEdges">
+<title>Computer</title>
+<path fill="#807860" d="M7 1h21v1h1v15h2v1h1v8h-1v1h-1v1h-1v1h-1v1h-1v1H1v-1H0v-7h1v-1h1V6h1V5h1V4h1V3h1V2h1z"/>
+<path fill="#fbf8ec" d="M7 2h22v16h3v1h-2v7H2v-4h1V6h1V5h1V4h1V3h1zM27 3v15h1V3zM4 7v11h18V7z"/>
+<path fill="#3a6ea5" d="M5 8h17v10H5z"/>
+<path fill="#b0a68a" d="M26 4h1v16h-1v1h-2V6h1V5h1zm3 16h1v8h-1v1h-2v2H1v-8h26v-1h1v-1h1z"/>
+<path fill="#d8d0b8" d="M3 19h20V6h1v15H3zm20 4h3v7H1v-1h22z"/>
+<path fill="#f8cc58" d="M7 10h2v1H7z"/>
+<path fill="#0a246a" d="M10 10h9v6h-9z"/>
+<path fill="#1e4284" d="M5 8h17v1H6v9H5z"/>
+<path fill="#ece6d2" d="M3 19h20v1H3zM1 24h16v1h3v-1h5v5h-2v-1H13v1H1zm8 2H7v2h2z"/>
+<path fill="#30c030" d="M18 19h2v1h-2zM4 26h2v2H4z"/>
+<path fill="#404040" d="M13 25h10v2H13z"/>
+<path fill="#000" d="M28 2h1v16h-1zM10 12h9v4h-9zm17 6h1v1h-1zm4 0h1v8h-1zm-5 1h1v1h-1zm-1 1h1v1h-1zm0 1v1H3v-1zm5 5h1v1h-1zm-1 1h1v1h-1zm-1 1h1v1h-1zm-1 1h1v1h-1zm0 1v1H1v-1z"/>
+<path fill="#fff" d="M3 6h20v1H4v13H3zm4 6h2v1H7zm3 0h8v3h-8zM1 23h25v1H2v5H1zm12 3h10v1H13z"/>
+<path fill="#8bac0f" d="M13 13h4v1h-4zm9 4v1H6v-1z"/>
+<path fill="#b0ffa0" d="M4 26h1v1H4z"/>
+<path fill="#d4d0c8" d="M10 12h1v3h-1zM7 17h15v1H7z"/>
+</svg>

@@ -1,14 +1,14 @@
-<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges">
-  <title>Tiny C Compiler</title>
-  <path d="M5 2h18v28h-18z" fill="#FFFFFF"/>
-  <path d="M5 2h18v1h-18z" fill="#404040"/>
-  <path d="M5 29h22v1h-22z" fill="#404040"/>
-  <path d="M5 2h1v28h-1z" fill="#404040"/>
-  <path d="M26 7h1v23h-1z" fill="#404040"/>
-  <path d="M23 3h4v27h-4z" fill="#FFFFFF"/>
-  <path d="M22 2h1v5h-1z" fill="#404040"/>
-  <path d="M22 7h5v1h-5z" fill="#404040"/>
-  <path d="M11 11h10v3h-10z" fill="#0A246A"/>
-  <path d="M9 13h3v10h-3z" fill="#0A246A"/>
-  <path d="M11 22h10v3h-10z" fill="#0A246A"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" shape-rendering="crispEdges">
+<title>Tiny C Compiler</title>
+<path fill="#000" d="M3 1h16v1h1v1h1v1h1v1h1v1h1v12h6v1h1v11h-1v1H14v-1h-1v-1H3z"/>
+<path fill="gray" d="M3 1h15v1h1v5h-1v1h5v10h7v12H13v-2H3z"/>
+<path fill="#0a246a" d="M14 19h16v3H14z"/>
+<path fill="#fff" d="M4 2h14v6h5v10h-9v1h-1v9H4zM6 5v1h7V5zM27 20h2v1h-2zM6 22v1h5v-1zm8 1h16v7H14zm-4 1H6v1h4z"/>
+<path fill="#04103a" d="M9 11h9v2h-1v1h-1v-2h-5v1h-1v6h3v2h-3v-1H9z"/>
+<path fill="#d4d0c8" d="M19 7V4h2v1h1v1h1v1z"/>
+<path fill="#78b0e8" d="M9 9h7v1h1v2h-1v1h-1v-1h-1v-1h-4v1H9v5h1v1h4v1h-1v1H9v-1H8v-1H7v-7h1v-1h1zm6 7h1v1h1v1h-3v-1h1z"/>
+<path fill="#2860c0" d="M9 10h7v2h-1v-1h-5v1H9v6H8v-7h1zm6 7h1v1h-1zM9 18h1v1H9z"/>
+<path fill="#e4e0d8" d="M19 7V3h1v4zm0 2V8h4v10h-1V9zM4 27h9v1H4z"/>
+<path fill="#64800a" d="M17 24h2v1h1v1h1v1h-1v1h-1v1h-2v-1h1v-1h1v-1h-1v-1h-1zm5 4h5v1h-5z"/>
+<path fill="#103880" d="M10 10h4v1h-4zM9 11h1v1H9zm7 0h1v1h-1zM8 12h1v5H8zm2 7h3v1h-3z"/>
 </svg>

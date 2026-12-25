@@ -1,17 +1,14 @@
-<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges">
-  <title>Console program</title>
-  <path d="M2 4h28v24h-28z" fill="#D4D0C8"/>
-  <path d="M2 4h28v1h-28z" fill="#FFFFFF"/>
-  <path d="M2 27h28v1h-28z" fill="#404040"/>
-  <path d="M29 4h1v24h-1z" fill="#404040"/>
-  <path d="M4 6h24v3h-24z" fill="#0A246A"/>
-  <path d="M4 10h24v16h-24z" fill="#000000"/>
-  <path d="M6 13h3v1h-3z" fill="#C0C0C0"/>
-  <path d="M6 16h3v1h-3z" fill="#C0C0C0"/>
-  <path d="M6 13h1v4h-1z" fill="#C0C0C0"/>
-  <path d="M10 14h1v1h-1z" fill="#C0C0C0"/>
-  <path d="M10 16h1v1h-1z" fill="#C0C0C0"/>
-  <path d="M12 13h1v2h-1z" fill="#C0C0C0"/>
-  <path d="M13 15h1v2h-1z" fill="#C0C0C0"/>
-  <path d="M16 17h4v1h-4z" fill="#C0C0C0"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" shape-rendering="crispEdges">
+<title>Console program</title>
+<path fill="gray" d="M1 3h30v26H1z"/>
+<path fill="#d4d0c8" d="M3 9h26v5h-2v-4H3zM27 19h2v8h-2z"/>
+<path fill="#fff" d="M2 4h27v5H3v18H2z"/>
+<path fill="#e8e8e8" d="M3 10h23v17H3z"/>
+<path fill="#6a9ccf" d="M24 9V8h1V5h4v4zm2-3v2h2V6z"/>
+<path fill="#000" d="M1 28h29V3h1v26H1zM3 10h23v17H3zm24 1h2v2h-2zM8 17h1v-1H8v1H6v-3h2v1h1v-1H8v-1H6v1H5v3h1v1h2zm4-4v2h1v1h1v2h1v-2h-1v-1h-1v-2zm-2 1v1h1v-1zm6 0v1h1v1h-1v1h1v-1h1v-1h-1v-1zm-6 2v1h1v-1zm10 1v1h4v-1zm7 7h2v2h-2z"/>
+<path fill="#8bac0f" d="M5 20h9v1H5zm10 0h5v1h-5z"/>
+<path fill="#3a6ea5" d="M3 5h22v1h-2v2h1v1H3zM26 6V5h1v1zM4 6v2h2V6zM25 7V6h1v1zm0 2V8h1v1z"/>
+<path fill="#1e4284" d="M3 5h16v1h-1v1h1v1h-1v1H3zM20 6V5h1v1zM4 6v2h2V6zM19 7V6h1v1zm1 1V7h1v1zm0 0v1h-1V8z"/>
+<path fill="#a0a0a0" d="M5 22h6v1H5zm7 0h8v1h-8zM5 24h4v1H5z"/>
+<path fill="#0a246a" d="M3 5h10v1h-1v1h1v1h-1v1H3zM14 6V5h1v1zM4 6v2h2V6zm9 1V6h1v1zm1 1V7h1v1zm0 0v1h-1V8z"/>
 </svg>

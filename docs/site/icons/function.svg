@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" shape-rendering="crispEdges">
+<title>Function</title>
+<path fill="#000" d="M2 2h28v28H2z"/>
+<path fill="gray" d="M2 2h27v27H2z"/>
+<path fill="#fff" d="M3 3h25v25H3zM5 5v21h1V6h20V5z"/>
+<path fill="#64800a" d="M18 12h1v2h-1v5h1v2h-1v-1h-1v-1h-1v-5h1v-1h1zm4 0h1v1h1v1h1v5h-1v1h-1v1h-1v-2h1v-5h-1z"/>
+<path fill="#0a246a" d="M6 20h1v1h1v-3h1v-3h1v-1H7v-1h3v-1h1v-2h1V9h4v2h-1v-1h-2v2h-1v1h2v1h-2v1h-1v3h-1v4H6z"/>
+<path fill="#d4d0c8" d="M4 4h24v24H4zM5 5v22h22V5z"/>
+</svg>

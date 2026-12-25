@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges">
+<title>Network</title>
+<path fill="#1e4284" d="M6 0h4v1h2v7h1v2H3V8H2V4h1V2h1V1h2z"/>
+<path fill="#000" d="M6 1h5v1h2v2h1v4h-1v2h-1v1h-1v1h5v3h-5v1H6v-1H0v-3h5v-1H4V9H3V4h1V2h2z"/>
+<path fill="gray" d="M5 11h1v1h4v3H5v-1H0v-2h5zm6 1h5v2h-5z"/>
+<path fill="#2c64b8" d="M6 1h4v1h2v2h1v4h-1v2h-2v1H6v-1H4V8H3V4h1V2h2z"/>
+<path fill="#fff" d="M6 12h3v2H6z"/>
+<path fill="#d4d0c8" d="M0 12h5v1H0zm11 0h5v1h-5z"/>
+<path fill="#0a246a" d="M3 4h10v1H3zm9 3V6h1v1zM6 9h1v2H6zm5 1V9h1v1zM8 10h1v1H8z"/>
+<path fill="#4c94e0" d="M6 1h3v1h1v1h1v1h1v2h-2v1H9v2H8v1H6V9h1V8H6v1H5V8H4V7H3V4h1V2h2zm4 8V7h1v2z"/>
+<path fill="#c8c4bc" d="M7 12h2v2H7z"/>
+<path fill="#a6c820" d="M5 2h3v1H7v4H6V6H4V3h1zM7 7h1v1h1v1H8v1H7z"/>
+<path fill="#a8d4ff" d="M8 3h3v1H8zM7 4h1v1H7zM4 5h1v1H4zM8 5h1v1H8z"/>
+<path fill="#6c9010" d="M9 3h2v1h1v2h-1V5h-1V4H9zm1 6V8h1v1z"/>
+</svg>

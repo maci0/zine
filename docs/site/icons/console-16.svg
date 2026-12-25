@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges">
+<title>Console program</title>
+<path fill="#000" d="M0 1h16v14H0z"/>
+<path fill="gray" d="M0 1h15v3H1v10H0z"/>
+<path fill="#3a6ea5" d="M1 2h14v2H1z"/>
+<path fill="#0a246a" d="M1 2h8v2H1z"/>
+<path fill="#f0f0f0" d="M2 6h1v1H2zM3 7h1v1H3zM4 8h1v1H4zM3 9h1v1H3zM2 10h1v1H2zm4 0h4v1H6z"/>
+<path fill="#8bac0f" d="M2 12h7v1H2zm8 0h2v1h-2z"/>
+<path fill="#fff" d="M1 2h1v1H1zM12 3V2h2v1z"/>
+</svg>

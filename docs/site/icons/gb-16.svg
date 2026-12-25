@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges">
+<title>Game Boy game</title>
+<path fill="#9c9890" d="M2 0h11v15H2z"/>
+<path fill="#fff" d="M3 1h9v13H3z"/>
+<path fill="#50586c" d="M4 2h8v12H4z"/>
+<path fill="#9bbc0f" d="M5 3h6v4H5z"/>
+<path fill="#306230" d="M6 4h1v1h1V4h2v1H9v1h1v1H5V6h1z"/>
+<path fill="#c8c4bc" d="M4 8h8v6H4z"/>
+<path fill="#a00050" d="M10 9h2v2h-2zM8 11h2v2H8z"/>
+<path fill="#000" d="M13 1h1v13h-1zM5 9h1v1h1v1H6v1H5v-1H4v-1h1zm7 5h1v1h-1zM3 15h9v1H3z"/>
+<path fill="#6c6860" d="M2 0h11v1H3v14H2zM5 12h2v1H5z"/>
+</svg>

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges">
+<title>Tiny C Compiler</title>
+<path fill="#000" d="M1 0h10v1h1v1h1v1h1v13H1z"/>
+<path fill="gray" d="M1 0h9v1h1v3h-1v1h3v10H1z"/>
+<path fill="#e4e0d8" d="M2 1h8v4h3v10H2zm9 3V2h1v2z"/>
+<path fill="#fff" d="M2 1h8v4h1v1h1v8H2z"/>
+<path fill="#103880" d="M5 6h6v2H9V7H6v5h3v-1h2v2h-1v1H6v-1H5z"/>
+<path fill="#3c80d8" d="M6 5h4v1H6zM5 6h1v1H5zM4 7h1v5H4z"/>
+<path fill="#d4d0c8" d="M12 4V3h1v1z"/>
+</svg>

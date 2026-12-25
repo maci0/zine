@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges">
+<title>Platforms</title>
+<path fill="#e0b040" d="M3 0h1v2h2V0h1v2h2V0h1v2h2V0h1v2h1v1h2v1h-2v2h2v1h-2v2h2v1h-2v2h2v1h-2v1h-1v2h-1v-2h-2v2H9v-2H7v2H6v-2H4v2H3v-2H2v-1H0v-1h2v-2H0V9h2V7H0V6h2V4H0V3h2V2h1z"/>
+<path fill="#000" d="M2 2h12v12H2z"/>
+<path fill="#485058" d="M4 2h9v11H2V4h2z"/>
+<path fill="#98a0a8" d="M2 2h11v1H3v10H2z"/>
+<path fill="#8bac0f" d="M8 6h3v1h-1v1H9v1H8v1h4v1H4v-1h2V8h1V7h1z"/>
+<path fill="#906810" d="M15 4V3h1v1zm0 3V6h1v1zm0 3V9h1v1zm0 2h1v1h-1zM3 15h1v1H3zm3 0h1v1H6zm3 0h1v1H9zm3 0h1v1h-1z"/>
+<path fill="#c0dc40" d="M4 5h8v1h-2v1H8V6H4zM7 7h1v1H7zM6 8h1v1H6zM5 9h1v1H5z"/>
+<path fill="#fff0a0" d="M3 0h1v1H3zM6 0h1v1H6zM9 0h1v1H9zm3 1V0h1v1zM0 3h1v1H0zM0 6h1v1H0zM0 9h1v1H0zm0 3h1v1H0z"/>
+</svg>

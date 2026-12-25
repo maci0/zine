@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" shape-rendering="crispEdges">
+<title>Folder</title>
+<path fill="#a07018" d="M4 4h9v1h1v1h14v1h1v4H3V5h1zM2 11h1v16H2z"/>
+<path fill="#000" d="M4 5h10v1h1v1h14v3H4zM3 11h27v16h-1v1H3z"/>
+<path fill="#ffffdc" d="M3 11h26v16H3z"/>
+<path fill="#d8a030" d="M4 5h9v1h1v1h14v3H4zm0 7h25v15H4z"/>
+<path fill="#ecb840" d="M4 12h24v14H4z"/>
+<path fill="#f8cc58" d="M4 5h9v2H5v1h22v1H4zm0 7h24v11h-1v-1h-1v1h-1v-1h-1v1h1v1h-1v1h-1v-1h-1v1h-1v-1h-1v1h1v1H4zM26 23h1v1h-1zm-1 1h1v1h-1zm-3 1h1v1h-1zm2 0h1v1h-1zm2 0h1v1h-1z"/>
+<path fill="#ffe07c" d="M4 5h1v5H4zm0 7h14v1h1v1h-1v1h-1v-1h-1v1h-1v-1h-1v1h1v1h-1v1h-1v-1h-1v1h-1v-1h-1v1h1v1h-1v1H9v-1H8v1H7v-1H6v1H5v-1H4zm15 0h1v1h-1zm2 0h1v1h-1zm2 0h1v1h-1zm-3 1h1v1h-1zm2 0h1v1h-1zm2 0h1v1h-1zm-5 1h1v1h-1zm-3 1h1v1h-1zm2 0h1v1h-1zm2 0h1v1h-1zM9 16H8v1h1zm3 1h1v1h-1zm2 0h1v1h-1zm2 0h1v1h-1zM4 19h1v1H4zm2 0h1v1H6zm2 0h1v1H8zm2 0h1v1h-1zM5 20h1v1H5zM4 21h1v1H4zm2 0h1v1H6z"/>
+<path fill="#fff0a0" d="M5 5h8v1H5zm9 3V7h13v1zM5 12h1v1H5zm2 0h1v1H7zm2 0h1v1H9zM4 13h1v1H4zm2 0h1v1H6zm2 0h1v1H8zm2 0h1v1h-1zM5 14h1v1H5zM4 15h1v1H4zm2 0h1v1H6z"/>
+</svg>

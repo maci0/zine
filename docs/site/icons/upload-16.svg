@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges">
+<title>Add files</title>
+<path fill="#404040" d="M0 0h12v1h1v4H8v9H0z"/>
+<path fill="#0c4c10" d="M1 1h11v5h1v1h1v1h1v8h-5v-1H9v-1H2v-1H1z"/>
+<path fill="#505c70" d="M1 1h11v4h-2v1H2v7H1z"/>
+<path fill="#c8c4bc" d="M3 1h4v1h2v3H3z"/>
+<path fill="#2c3440" d="M11 5V1h1v4z"/>
+<path fill="#b0f890" d="M8 9V8h1V7h1V6h2v2h2v1z"/>
+<path fill="#000" d="M8 2h1v2H8zm7 8V9h1v1zM2 10h7v4H2zm8 6v-1h4v-5h1v6z"/>
+<path fill="#fff" d="M4 1h2v3H4zM2 6h7v1H8v1H7v2h2v3H2z"/>
+<path fill="#30b030" d="M9 9V8h1V7h3v7h-3V9z"/>
+<path fill="#107018" d="M12 8V7h1v1zm1 1V8h1v1zm0 0v5h-2v-1h1V9z"/>
+<path fill="gray" d="M4 2h2v2H4zM3 9h4v1H3zm0 2h3v1H3z"/>
+<path fill="#e03820" d="M2 7h6v1H2z"/>
+</svg>

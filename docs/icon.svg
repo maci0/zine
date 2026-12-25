@@ -1,23 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="zine icon">
-  <title>zine</title>
-  <!-- The app window at icon scale: the same raised window as
-       src/gui/assets/favicon.svg and exe.svg, in the sys tokens of
-       win2k.css (face, hilight, dk-shadow, active caption navy and its
-       gradient end). The green bar is the zine accent, the one mark that
-       is this product, not the era it runs. Flat fills, square corners:
-       the era bevel model has no radius, glow, or glass. -->
-  <rect x="16" y="16" width="224" height="224" fill="#D4D0C8" stroke="#404040" stroke-width="4"/>
-  <rect x="16" y="16" width="224" height="4" fill="#FFFFFF"/>
-  <rect x="16" y="16" width="4" height="224" fill="#FFFFFF"/>
-  <rect x="16" y="236" width="224" height="4" fill="#404040"/>
-  <rect x="236" y="16" width="4" height="224" fill="#404040"/>
-  <rect x="20" y="20" width="216" height="48" fill="#0A246A"/>
-  <rect x="20" y="20" width="216" height="8" fill="#2F5D8A"/>
-  <rect x="20" y="68" width="216" height="4" fill="#808080"/>
-  <rect x="36" y="92" width="96" height="16" fill="#8BAC0F"/>
-  <rect x="36" y="120" width="72" height="16" fill="#FFFFFF"/>
-  <rect x="36" y="120" width="72" height="4" fill="#808080"/>
-  <rect x="36" y="152" width="160" height="6" fill="#808080"/>
-  <rect x="36" y="172" width="192" height="6" fill="#808080"/>
-  <rect x="36" y="192" width="112" height="6" fill="#808080"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256" shape-rendering="crispEdges" role="img" aria-label="Zine icon">
+<title>Zine</title>
+<path fill="#000" d="M0 0h64v64H0z"/>
+<path fill="#fff" d="M0 0h63v63H0zM42 3v4h-5v2h-2v1h16V3h-1v1h-6v5h-1V3zM60 3v1h-5v5h-2v1h8V3z"/>
+<path fill="#263600" d="M7 15h48v1h1v1h1v1h1v8h-1v1h-7v7h-1v1h-7v7h-1v1h-7v4h21v1h1v1h1v1h1v8h-1v1H9v-1H8v-1H7v-1H6v-8h1v-1h7v-7h1v-1h7v-7h1v-1h7v-4H9v-1H8v-1H7v-1H6v-8h1z"/>
+<path fill="#d4d0c8" d="M36 9V4h6v5zM55 7v2h-1V4h1v1h1v2zm1-2V4h2v1zM45 7V5h3v2zM58 7V5h1v2zM37 7v1h3V7zM56 8V7h2v1zm7 2v2h-2v49H2V10zM4 60h56V14H4z"/>
+<path fill="#445c04" d="M6 17h50v1h1v8h-8v8h-8v8h-8v6h1v-1h21v2h1v1h1v8H9v-1H8V47h22V27h1v-1H9v-1H8v-1H6z"/>
+<path fill="#a6caf0" d="M2 2h60v9H2zM35 3v7h16V3zM53 3v7h8V3z"/>
+<path fill="#64800a" d="M7 15h48v8h-1v1h-7v7h-1v1h-7v7h-1v1h-7v8h3v-1h21v8h-1v1H6v-8h1v-1h7v-7h1v-1h7v-7h1v-1h7v-4h1v-3H6v-8h1z"/>
+<path fill="#8bac0f" d="M7 16h48v1h-1v6h-7v-6h-1v6h-6v1h6v7h-7v-6h-1v6h-6v1h6v7h-7v-6h-1v6h-6v1h6v7h-6v1h31v1h-1v6h-7v-6h-1v6h-7v-6h-1v6h-7v-6h-1v6h-7v-6h-1v6h-7v-6h-1v6H8v1H7v-8h8v-8h8v-8h8V17h-1v6h-7v-6h-1v6h-7v-6h-1v6H8v1H7zm31 1v6h-6v1h7v-7zM22 41v6h-6v1h7v-7z"/>
+<path fill="#6a9ccf" d="M2 2h50v1h1v1h-1v1h1v1h-1v1h1v1h-1v1h1v1h-1v1H2zM53 3V2h1v1zm2 0V2h1v1zM35 3v7h16V3zm18 7h1v1h-1zm2 0h1v1h-1z"/>
+<path fill="#a6c820" d="M15 16h33v7h-1v-6h-7v6h-1v-6h-7v6h-1v-6h-7v6h-1v-6h-7v6h-1zm16 8h7v1h-6v7h6v1h-6v6h-1zm8 0h7v1h-6v6h-1zM23 40h7v1h-6v6h-1zm-8 8h7v1h-6v6h-1zm8 0h7v1h-6v6h-1zm8 0h23v1h-6v6h-1v-6h-7v6h-1v-6h-7v6h-1z"/>
+<path fill="#3a6ea5" d="M2 2h38v1h-5v7h5v1H2zM41 3V2h1v1zm2 0V2h1v1zm-2 7h1v1h-1zm2 0h1v1h-1z"/>
+<path fill="#c0dc40" d="M7 16h47v1H8v6H7zm24 8h1v8h-1zm-8 8h8v1h-7v7h-1zm-8 8h8v1h-7v7h-1zM7 48h8v1H8v6H7zm24 0h23v1H31z"/>
+<path fill="#ecf8a0" d="M7 16h1v1H7zM23 32h1v1h-1zm-8 8h1v1h-1zM7 48h1v1H7z"/>
+<path fill="#404040" d="M3 13h57v1H4v46H3z"/>
+<path fill="gray" d="M0 0h63v63H0zM1 1v61h61V1zM36 9V8h5V4h1v5zm8 0V8h5V4h1v5zM54 9V8h5V4h1v5zm7 3v1H3v48H2V12z"/>
+<path fill="#1e4284" d="M2 2h26v1h1V2h1v1h1v1h-1v1h1v1h-1v1h1v1h-1v1h1v1h-1v1h-1v-1h-1v1H2zM31 3V2h1v1zm1 1V3h1v1zm2 0V3h1v1zM28 4v1h1V4zm3 1V4h1v1zm1 1V5h1v1zm2 0V5h1v1zM28 6v1h1V6zm3 1V6h1v1zm1 1V7h1v1zm2 0V7h1v1zM28 8v1h1V8zm3 1V8h1v1zm1 1V9h1v1zm2 0V9h1v1zm-3 0h1v1h-1z"/>
+<path fill="#0a246a" d="M2 2h14v1h1V2h1v1h1v1h-1v1h1v1h-1v1h1v1h-1v1h1v1h-1v1h-1v-1h-1v1H2zM19 3V2h1v1zm2 0V2h1v1zm0 0v1h-1V3zm1 1V3h1v1zm2 0V3h1v1zM16 4v1h1V4zm3 1V4h1v1zm2 0V4h1v1zm0 0v1h-1V5zm1 1V5h1v1zm2 0V5h1v1zM16 6v1h1V6zm3 1V6h1v1zm2 0V6h1v1zm0 0v1h-1V7zm1 1V7h1v1zm2 0V7h1v1zM16 8v1h1V8zm3 1V8h1v1zm2 0V8h1v1zm0 0v1h-1V9zm1 1V9h1v1zm2 0V9h1v1zm-5 0h1v1h-1zm2 0h1v1h-1z"/>
 </svg>

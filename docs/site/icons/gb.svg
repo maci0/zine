@@ -1,14 +1,17 @@
-<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges">
-  <title>Game Boy game</title>
-  <!-- Game Boy cartridge, the shape Zine is usually pointed at. Surface
-       colors follow the sys tokens in win2k.css; the button magenta is
-       sys-cart-button var, the one non-sys paint beside the accent. -->
-  <rect x="6" y="1" width="20" height="30" fill="#808080" stroke="#404040" stroke-width="1"/>
-  <path d="M7 2h18v1H7z" fill="#D4D0C8"/>
-  <rect x="9" y="4" width="14" height="12" fill="#8BAC0F" stroke="#404040" stroke-width="1"/>
-  <rect x="9" y="17" width="5" height="4" fill="#404040"/>
-  <rect x="11" y="19" width="1" height="9" fill="#404040"/>
-  <rect x="9" y="27" width="5" height="1" fill="#404040"/>
-  <circle cx="21" cy="21" r="3" fill="#A00050"/>
-  <circle cx="17" cy="25" r="2" fill="#A00050"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" shape-rendering="crispEdges">
+<title>Game Boy game</title>
+<path fill="#fff" d="M8 0h16v2H8v27H7V1h1z"/>
+<path fill="#000" d="M8 30H7v-1h1V2h16V1h1v1h1v25h-1v2h-1v1h-2v1H8z"/>
+<path fill="#c8c4bc" d="M8 2h17v25h-1v2H8zm3 16v2H9v2h2v2h2v-2h2v-2h-2v-2z"/>
+<path fill="gray" d="M11 18h1v1h-1zM9 20h1v1H9z"/>
+<path fill="#50586c" d="M9 5h14v10h-1v1H9z"/>
+<path fill="#6c8808" d="M21 7v8H11V7z"/>
+<path fill="#383e50" d="M9 5h14v1H9z"/>
+<path fill="#f03020" d="M10 9h1v1h-1z"/>
+<path fill="#9bbc0f" d="M12 8h9v7h-9z"/>
+<path fill="#a00050" d="M20 18h3v3h-3zm-4 3h3v3h-3z"/>
+<path fill="#306230" d="M14 10h1v1h-1zm2 0h1v1h-1zm-3 1h1v1h-1zm2 0h1v1h-1zm2 0h1v1h-1zm1 1h1v1h2v1h-9v-1h2v-1h1v1h1v-1h1v1h1z"/>
+<path fill="#f070a8" d="M20 18h1v1h-1zm-4 3h1v1h-1z"/>
+<path fill="#6c6860" d="M8 0h16v1H8zM7 1h1v1H7zM6 2h1v27H6zM21 25h1v1h-1zm-9 1h2v1h-2zm3 0h2v1h-2zm5 0h1v1h-1zm2 0h1v1h-1zm-3 1h1v1h-1zm2 0h1v1h-1z"/>
+<path fill="#9c9890" d="M8 4V3h16V2h1v25h-1V4zM8 29h14v1H8z"/>
 </svg>

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges">
+<title>Libbet</title>
+<path fill="#9058d0" d="M1 11h2v2H0v-1h1z"/>
+<path fill="#381000" d="M3 0h2v1h1v1h4V1h1V0h2v4h1v6h-1v1h2v1h1v1h-1v1h-1v1h-2v1H4v-1H2v-1H1v-1h2v-3H2V4h1z"/>
+<path fill="#d86818" d="M3 0h2v1h1v1h4V1h2v3h1v6h-1v1h-1v1H9v1H6v-1H4v-1H3v-1H2V4h1z"/>
+<path fill="#f89830" d="M3 0h2v1h1v1h5v1h1v3h-1v2h1v2h-2V9H9v1h1v1H9v1H5v-1H3v-1H2V4h1zM5 9v1h1V9z"/>
+<path fill="#ffc860" d="M3 3h4v1h1v2H7v2H4V7H3z"/>
+<path fill="#ff7858" d="M2 8h2v1H2zM12 9V8h1v1z"/>
+<path fill="#803008" d="M3 0h2v1h1v1h4v1H5V2H4v2H3zm9 3V1h-1V0h2v3zM10 2V1h1v1zM2 4h1v6H2zM9 5h1v4H9zM6 9h1v1H6zm4 1V9h1v1zM3 10h1v1H3zm4 0h2v1H7z"/>
+<path fill="#fff" d="M5 5h2v3H5zM9 5h2v3H9z"/>
+<path fill="#5c2c98" d="M1 13h2v-1h1v1h7v-1h1v-1h2v1h1v1h-1v1H1z"/>
+<path fill="#fff0b0" d="M4 4h1v2H4z"/>
+<path fill="#ffb848" d="M4 1h1v1H4zM5 2h1v1H5z"/>
+<path fill="#20a0a8" d="M4 13h7v1h1v1H4z"/>
+<path fill="#201008" d="M6 6h1v2H6zM9 6h1v2H9z"/>
+<path fill="#60e0e0" d="M4 13h3v1H6v1H4z"/>
+</svg>

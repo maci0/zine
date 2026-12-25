@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" shape-rendering="crispEdges">
+<title>Zine</title>
+<path fill="gray" d="M0 0h48v48H0z"/>
+<path fill="#445c04" d="M3 11h43v35H3z"/>
+<path fill="#64800a" d="M3 11h43v35H3zm39 3v4h-1v1h-5v5h-1v1h-5v5h-1v1h-5v6h1v-5h6v-6h6v-6h6v-6zM7 19v1h17v-1zM42 38v4h-1v1H7v1h36v-6z"/>
+<path fill="#fff" d="M1 1h45v9H2v36H1zM3 11h43v35H3zm3 1v1H5v6h2v2h16v3h-5v1h-1v5h-5v1h-1v5H6v1H5v6h2v1h36v-6h-1v-2H26v-4h5v-6h6v-6h6v-6h-1v-2z"/>
+<path fill="#404040" d="M2 2h44v8H2zM28 3v4h4V3zm5 0v4h4V3zm7 0v4h4V3z"/>
+<path fill="#000" d="M0 47h47V0h1v48H0zM29 7V4h3v3zm5 0V4h3v3zm7 0V4h3v3z"/>
+<path fill="#263600" d="M6 13h37v1H7v6H6zm37 1h1v6h-1zM7 20h22v1H7zm30 0h6v1h-5v5h-1zm-6 6h6v1h-5v5h-1zm-6 6h6v1h-5v4h17v1H7v6H6v-7h19zm18 6h1v6h-1zm0 6v1H7v-1z"/>
+<path fill="#8bac0f" d="M6 13h36v1h-1v4h-5v-4h-1v4h-4v1h4v5h-5v-4h-1v4h-4v1h4v5h-5v-4h-1v4h-4v1h4v5h-4v1h23v1h-1v4h-5v-4h-1v4h-5v-4h-1v4h-5v-4h-1v4h-5v-4h-1v4h-5v-4h-1v4H7v1H6v-6h6v-6h6v-6h6V14h-1v4h-5v-4h-1v4h-5v-4h-1v4H7v1H6zm23 1v4h-4v1h5v-5zM17 32v4h-4v1h5v-5z"/>
+<path fill="#d4d0c8" d="M31 7V6h-2V4h3v3zM42 5V4h1v1zM35 6V5h1v1zm6 0V5h1v1zm2 0V5h1v1zm0 0v1h-1V6zm3 2v2H2V8z"/>
+<path fill="#a6caf0" d="M2 2h44v7H2zM28 3v5h10V3zM40 3v5h5V3z"/>
+<path fill="#6a9ccf" d="M2 2h36v1H28v5h10v1H2zM39 9V8h-1V7h1V6h-1V5h1V4h-1V3h1V2h1v7zm2-6V2h1v1zm0 6V8h1v1z"/>
+<path fill="#3a6ea5" d="M2 2h28v1h-2v5h2v1H2zM31 3V2h1v1zm2 0V2h1v1zM31 9V8h1v1zm2 0V8h1v1z"/>
+<path fill="#a6c820" d="M12 13h25v5h-1v-4h-5v4h-1v-4h-5v4h-1v-4h-5v4h-1v-4h-5v4h-1zm12 6h5v1h-4v5h4v1h-4v4h-1zm6 0h5v1h-4v4h-1zM18 31h5v1h-4v4h-1zm-6 6h5v1h-4v4h-1zm6 0h5v1h-4v4h-1zm6 0h17v1h-4v4h-1v-4h-5v4h-1v-4h-5v4h-1z"/>
+<path fill="#1e4284" d="M2 2h20v1h1v1h-1v1h1v1h-1v1h1v1h-1v1H2zM23 3V2h1v1zm1 1V3h1v1zm2 0V3h1v1zM23 5V4h1v1zm1 1V5h1v1zm2 0V5h1v1zM23 7V6h1v1zm1 1V7h1v1zm2 0V7h1v1zM23 9V8h1v1z"/>
+<path fill="#c0dc40" d="M6 13h35v1H7v4H6zm18 6h1v6h-1zm-6 6h6v1h-5v5h-1zm-6 6h6v1h-5v5h-1zM6 37h6v1H7v4H6zm18 0h17v1H24z"/>
+<path fill="#0a246a" d="M2 2h10v1h1V2h1v1h1v1h-1v1h1v1h-1v1h1v1h-1v1h-1V8h-1v1H2zM15 3V2h1v1zm1 1V3h1v1zm2 0V3h1v1zM12 4v1h1V4zm3 1V4h1v1zm1 1V5h1v1zm2 0V5h1v1zM12 6v1h1V6zm3 1V6h1v1zm1 1V7h1v1zm2 0V7h1v1zM15 9V8h1v1z"/>
+<path fill="#ecf8a0" d="M6 13h1v1H6zM18 25h1v1h-1zm-6 6h1v1h-1zM6 37h1v1H6z"/>
+</svg>
