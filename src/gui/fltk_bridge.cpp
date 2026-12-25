@@ -33,6 +33,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <strings.h>
+#include <typeinfo>
 #include <unistd.h>
 
 #include "fltk_bridge.h"
@@ -56,6 +57,13 @@ struct CtrlEntry { int id; Fl_Widget* widget; char cls[64]; };
 static CtrlEntry* g_ctrls = nullptr;
 static int g_ctrl_count = 0;
 static int g_ctrl_cap = 0;
+
+/* The widget as a T, or null unless T is its exact class. dynamic_cast fails
+   here: zig links libc++, and the type data of FLTK's own classes, bases of
+   T, comes from the C++ library that FLTK was built with. */
+template <class T> static T* as(Fl_Widget* w) {
+    return w && typeid(*w) == typeid(T) ? static_cast<T*>(w) : nullptr;
+}
 /* ───────────────────────────────────────────────── the look */
 
 /* The system colors of win2k.css. In the 0xRRGGBB00 form FLTK takes them as they
@@ -1114,7 +1122,7 @@ int ZineButton::handle(int event) {
     if ((event != FL_FOCUS && event != FL_UNFOCUS) || !parent()) return taken;
     /* The frame moves between the default button and the one with the focus. */
     for (int i = 0; i < parent()->children(); i++) {
-        ZineButton* other = dynamic_cast<ZineButton*>(parent()->child(i));
+        ZineButton* other = as<ZineButton>(parent()->child(i));
         if (other && other->is_default) other->redraw();
     }
     return taken;
@@ -1122,7 +1130,7 @@ int ZineButton::handle(int event) {
 
 void ZineButton::draw() {
     const bool pressed = value() != 0, focused = Fl::focus() == this;
-    const ZineButton* other = dynamic_cast<ZineButton*>(Fl::focus());
+    const ZineButton* other = as<ZineButton>(Fl::focus());
     const int line = pressed || focused || (is_default && active_r() && !(other && other->window() == window()));
     fl_rectf(x(), y(), w(), h(), color());
     if (line) draw_frame(x(), y(), w(), h(), FL_BLACK, FL_BLACK);
@@ -1856,7 +1864,7 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
  * set_statusbar_parts in app.js. With no panes, part 0 is the text of the bar. */
 static ZineStatusBar* find_statusbar(void) {
     for (int i = 0; i < g_ctrl_count; i++) {
-        if (ZineStatusBar* bar = dynamic_cast<ZineStatusBar*>(g_ctrls[i].widget)) return bar;
+        if (ZineStatusBar* bar = as<ZineStatusBar>(g_ctrls[i].widget)) return bar;
     }
     return nullptr;
 }
@@ -1886,26 +1894,28 @@ void fltk_update_control_text(int id, const char* text) {
     CtrlEntry* e = find_ctrl_entry(id);
     if (!e) return;
     Fl_Widget* w = e->widget;
-    const bool is_button = dynamic_cast<Fl_Button*>(w) != nullptr;
+    const bool is_button = as<ZineButton>(w) || as<ZineCheck>(w);
     const std::string label = ctrl_text(e->cls, is_button, text);
     /* Route by kind, as the web path does (app.js update_control_text): the text
        of a value control is its value, not the tooltip name a screen reader
        speaks (WCAG 4.1.2), and Win32 keeps the text of a list or a tab control
        but never draws it. */
-    if (dynamic_cast<Fl_Hold_Browser*>(w) || dynamic_cast<Fl_Tabs*>(w) || dynamic_cast<Fl_Progress*>(w)) return;
-    if (dynamic_cast<Fl_Slider*>(w) || dynamic_cast<Fl_Spinner*>(w)) {
+    if (as<ZineList>(w) || as<ZineTabs>(w) || as<ZineProgress>(w)) return;
+    if (as<ZineTrackbar>(w) || as<ZineSpinner>(w)) {
         char* end = nullptr;
         const long v = strtol(text, &end, 10);
         if (end != text && !*end) fltk_update_control_value(id, (int)v);
         return;
     }
-    if (Fl_Input* in = dynamic_cast<Fl_Input*>(w)) {
+    Fl_Input* in = as<Fl_Input>(w);
+    if (!in) in = as<Fl_Multiline_Input>(w);
+    if (in) {
         in->value(label.c_str());
         return;
     }
     int year, month, day;
     if (strstr(e->cls, "SysDateTimePick32") && sscanf(text, "%4d-%2d-%2d", &year, &month, &day) != 3) return;
-    if (ZineChoice* ch = dynamic_cast<ZineChoice*>(w)) {
+    if (ZineChoice* ch = as<ZineChoice>(w)) {
         ch->select(label.c_str());
         return;
     }
@@ -1929,12 +1939,12 @@ static void name_progress(Fl_Progress* p) {
 
 void fltk_update_control_value(int id, int value) {
     Fl_Widget* w = find_ctrl(id);
-    if (Fl_Progress* p = dynamic_cast<Fl_Progress*>(w)) {
+    if (Fl_Progress* p = as<ZineProgress>(w)) {
         p->value((float)value);
         name_progress(p);
     }
-    if (Fl_Slider* sl = dynamic_cast<Fl_Slider*>(w)) sl->value(value);
-    if (Fl_Spinner* sp = dynamic_cast<Fl_Spinner*>(w)) sp->value(value);
+    if (Fl_Slider* sl = as<ZineTrackbar>(w)) sl->value(value);
+    if (Fl_Spinner* sp = as<ZineSpinner>(w)) sp->value(value);
 }
 
 static bool run_button(Fl_Button* b) {
@@ -1981,10 +1991,9 @@ int ZineDialog::handle(int ev) {
         return 1;
     }
     if (ev == FL_KEYDOWN && (Fl::event_key() == FL_Enter || Fl::event_key() == FL_KP_Enter)) {
-        Fl_Button* push = dynamic_cast<Fl_Button*>(Fl::focus());
-        if (dynamic_cast<Fl_Light_Button*>(push)) push = nullptr; /* a check box or radio button */
+        ZineButton* push = as<ZineButton>(Fl::focus());
         /* In a multiline field Enter is a line break. */
-        if (!dynamic_cast<Fl_Multiline_Input*>(Fl::focus()) && run_button(push ? push : ok)) return 1;
+        if (!as<Fl_Multiline_Input>(Fl::focus()) && run_button(push ? push : ok)) return 1;
     }
     return Fl_Window::handle(ev);
 }
@@ -2322,8 +2331,8 @@ void fltk_open_color_dialog(unsigned initial) {
     int line = top;
     for (int i = 0; i < g_color_chooser->children(); i++) {
         Fl_Widget* part = g_color_chooser->child(i);
-        if (dynamic_cast<Fl_Choice*>(part)) part->hide();
-        Fl_Value_Input* channel = dynamic_cast<Fl_Value_Input*>(part);
+        if (as<Fl_Choice>(part)) part->hide();
+        Flcc_Value_Input* channel = as<Flcc_Value_Input>(part);
         if (!channel) continue;
         line += 34;
         era_well(channel, kEditBox);
@@ -2350,9 +2359,9 @@ void fltk_set_control_color(int id, unsigned color) {
 void fltk_set_listbox_items(int id, const char* items, int count) {
     Fl_Widget* wid = find_ctrl(id);
     if (!wid) return;
-    Fl_Hold_Browser* lb = dynamic_cast<Fl_Hold_Browser*>(wid);
-    ZineChoice* ch = dynamic_cast<ZineChoice*>(wid);
-    ZineTabs* tabs = dynamic_cast<ZineTabs*>(wid);
+    ZineList* lb = as<ZineList>(wid);
+    ZineChoice* ch = as<ZineChoice>(wid);
+    ZineTabs* tabs = as<ZineTabs>(wid);
     if (!lb && !ch && !tabs) return;
     if (lb) lb->clear();
     if (tabs) tabs->clear();
@@ -2379,13 +2388,12 @@ void fltk_set_listbox_items(int id, const char* items, int count) {
 }
 
 void fltk_set_control_checked(int id, int checked) {
-    /* The base of both the check and the radio button. */
-    if (Fl_Light_Button* lb = dynamic_cast<Fl_Light_Button*>(find_ctrl(id))) lb->value(checked ? 1 : 0);
+    if (ZineCheck* box = as<ZineCheck>(find_ctrl(id))) box->value(checked ? 1 : 0);
 }
 
 void fltk_update_control_range(int id, int min, int max) {
     Fl_Widget* w = find_ctrl(id);
-    if (Fl_Progress* p = dynamic_cast<Fl_Progress*>(w)) {
+    if (Fl_Progress* p = as<ZineProgress>(w)) {
         /* A guest PBM_SETRANGE with max <= min has no span to fill; handing
            FLTK an inverted/degenerate range makes its draw divide by the
            (non-positive) span. Collapse to the empty interval at min, the
@@ -2395,11 +2403,11 @@ void fltk_update_control_range(int id, int min, int max) {
         name_progress(p);
     }
     /* The value moves inside the new range, as Win32 moves the position. */
-    if (Fl_Slider* sl = dynamic_cast<Fl_Slider*>(w)) {
+    if (Fl_Slider* sl = as<ZineTrackbar>(w)) {
         sl->bounds(min, max);
         sl->value(sl->clamp(sl->value()));
     }
-    if (Fl_Spinner* sp = dynamic_cast<Fl_Spinner*>(w)) {
+    if (Fl_Spinner* sp = as<ZineSpinner>(w)) {
         /* An up-down control may count downwards (min > max). */
         const int lo = min < max ? min : max, hi = min < max ? max : min;
         sp->range(lo, hi);
