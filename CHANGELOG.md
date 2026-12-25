@@ -15,6 +15,8 @@ changes take the next minor version.
 
 ### Unreleased
 
+### 0.22.0 (2026-12-25)
+
 #### Added
 
 - The website is a Win2K desktop: windows move, resize and minimize, and several
@@ -26,6 +28,8 @@ changes take the next minor version.
   Start button.
 - The FLTK window draws menus, buttons, tabs, lists, trackbars and message boxes in
   the Win2K style.
+- The website and web UI share the Win2K theme from `win2kcss` v0.1.0, pinned as a
+  Zig dependency and recorded in the CycloneDX SBOM.
 
 #### Fixed
 
