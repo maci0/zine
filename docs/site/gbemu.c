@@ -1,6 +1,6 @@
 /*
  * Win32 GDI frontend for Peanut-GB (MIT License) running inside Zine: the LCD
- * at twice its size in a bezel, and a screen that says why no game runs.
+ * at twice its size in a bezel, and an error screen when no game can run.
  * Usage: gbemu.exe [rom, C:\game.gb by default] [--frames=N to stop after N]
  * Built during GitHub Pages deployment with -DZINE_BUILD_PEANUT_GB against
  * pinned deltabeard/Peanut-GB (MIT) as a CRT-free 32-bit x86 Windows PE binary

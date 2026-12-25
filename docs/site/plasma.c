@@ -224,7 +224,7 @@ static void draw_plasma(unsigned char *bits, DWORD t) {
     }
 }
 
-/* Puts four pixels of a sprite down, where they are not 0. */
+/* Writes four pixels of a sprite, skipping those that are 0. */
 static void put(DWORD *out, DWORD four) {
     DWORD solid = ((four + 0x7F7F7F7Fu) & SHADE) >> 7;
     *out = (*out & ~(solid * 255)) | four;
@@ -271,7 +271,7 @@ static void place_text(unsigned char *bits, int scroll, DWORD t) {
     }
 }
 
-/* The rows above the shore again, upside down, squeezed and in shade. */
+/* The rows above the shore again, upside down, half as high and in shade. */
 static void draw_water(unsigned char *bits, DWORD t) {
     int x, y;
     for (y = 0; y < H - SHORE; y++) {
@@ -282,7 +282,8 @@ static void draw_water(unsigned char *bits, DWORD t) {
     }
 }
 
-/* The colors of this moment: black during the intro, then out of a flash. */
+/* Sets the color table for `ms`: black during the intro, then fading in from
+ * white. */
 static void set_colors(HDC dc, DWORD ms) {
     static DWORD colors[256];
     DWORD since = ms < INTRO_MS ? 0 : ms - INTRO_MS;

@@ -1,6 +1,6 @@
 /*
- * Console demo for Zine: a table of answers from kernel32.dll and of primes,
- * printed by a 32-bit Windows program without a C runtime.
+ * Console demo for Zine: prints a table of kernel32.dll results and prime counts
+ * from a 32-bit Windows program without a C runtime.
  * Cross-compiled in CI with:
  *   zig cc -target x86-windows-gnu -Os -fno-builtin -nostdlib -lkernel32 -Wl,--subsystem,console -Wl,--entry,mainCRTStartup docs/site/demo.c -o demo.exe
  * Also compiles cleanly under host cc -Wall -Wextra -Werror (tests/check.sh check_c).
