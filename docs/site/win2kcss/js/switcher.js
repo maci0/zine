@@ -1,4 +1,5 @@
 /** The window that Alt+Tab shows. */
+import { el } from "./dom.js";
 
 /**
  * Cycles windows via Ctrl+` (and Alt+Tab when permitted). Shift reverses;
@@ -24,25 +25,16 @@ export function switcher(desktop, { signal } = {}) {
     if (list.length === 0) return;
     // From an active window the first step goes to the one below it.
     at = list[0]?.hidden || list[0]?.classList.contains("win2k-inactive") ? -1 : 0;
-    panel = document.createElement("div");
-    panel.className = "win2k-switcher";
-    panel.popover = "manual";
-    const icons = document.createElement("div");
-    icons.className = "win2k-switcher-icons";
-    for (const win of list) {
-      const cell = document.createElement("span");
-      if (win.dataset.icon) {
-        const image = document.createElement("img");
-        image.src = win.dataset.icon;
-        image.alt = "";
-        cell.append(image);
-      }
-      icons.append(cell);
-    }
-    const name = document.createElement("div");
-    name.className = "win2k-switcher-name";
-    name.setAttribute("role", "status");
-    panel.append(icons, name);
+    panel = el(
+      "div",
+      { class: "win2k-switcher", popover: "manual" },
+      el(
+        "div",
+        { class: "win2k-switcher-icons" },
+        ...list.map((win) => el("span", {}, win.dataset.icon ? el("img", { src: win.dataset.icon, alt: "" }) : false)),
+      ),
+      el("div", { class: "win2k-switcher-name", role: "status" }),
+    );
     document.body.append(panel);
     panel.showPopover();
   };

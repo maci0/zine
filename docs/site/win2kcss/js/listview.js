@@ -1,4 +1,5 @@
 /** A list view with columns for any number of rows: only those in view exist. */
+import { closest, el, emit } from "./dom.js";
 import { track } from "./drag.js";
 import { typeahead } from "./list.js";
 
@@ -55,38 +56,29 @@ export function listview(box, { columns, sort, icon, compact, empty = "", signal
   const find = typeahead();
   const base = `win2k-lv-${Math.random().toString(36).slice(2, 8)}`;
 
-  const head = part("win2k-header", "row");
-  head.setAttribute("aria-rowindex", "1");
-  const body = part("win2k-listview-rows", "rowgroup");
+  const head = el("div", { class: "win2k-header", role: "row", "aria-rowindex": "1" });
+  const body = el("div", { class: "win2k-listview-rows", role: "rowgroup" });
 
   const heads = columns.map((column, i) => {
-    const cell = part("win2k-header-item", "columnheader");
-    if (column.numeric) cell.classList.add("win2k-listview-number");
-    if (column.compare) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = column.label;
-      button.addEventListener("click", () => sortBy(column.id));
-      cell.append(button);
-    } else cell.textContent = column.label;
-    cell.append(sizer(i));
-    return cell;
+    const button = column.compare ? el("button", { type: "button", text: column.label }) : false;
+    if (button) button.addEventListener("click", () => sortBy(column.id));
+    return el(
+      "div",
+      { class: column.numeric ? "win2k-header-item win2k-listview-number" : "win2k-header-item", role: "columnheader" },
+      button || column.label,
+      sizer(i),
+    );
   });
-
-  /** @param {string} name @param {unknown} detail @param {HTMLElement} [from] */
-  const emit = (name, detail, from = box) =>
-    from.dispatchEvent(new CustomEvent(`win2k:${name}`, { bubbles: true, detail }));
 
   /** The handle on the end of a header. @param {number} i */
   function sizer(i) {
-    const grip = document.createElement("span");
-    grip.className = "win2k-header-grip";
+    const grip = el("span", { class: "win2k-header-grip" });
     /** @param {number} width */
     const size = (width) => {
       widths[i] = Math.max(MIN_COLUMN, Math.round(width));
       applyWidths();
     };
-    const sized = () => emit("resize", { id: columns[i]?.id, width: widths[i] });
+    const sized = () => emit(box, "resize", { id: columns[i]?.id, width: widths[i] });
     grip.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
       event.preventDefault();
@@ -120,38 +112,38 @@ export function listview(box, { columns, sort, icon, compact, empty = "", signal
   /** @param {number} i */
   const makeRow = (i) => {
     const item = /** @type {T} */ (items[i]);
-    const row = part("win2k-listview-row", "row");
-    row.id = `${base}-${i}`;
-    row.dataset.index = String(i);
-    row.setAttribute("aria-rowindex", String(i + 2));
-    row.setAttribute("aria-selected", String(i === at));
-    row.style.top = `${i * height}px`;
     const second = narrow ? compact?.(item) : undefined;
-    columns.forEach((column, c) => {
-      if (second && c > 0) return;
-      const cell = part("win2k-listview-cell", "gridcell");
-      if (column.numeric && !second) cell.classList.add("win2k-listview-number");
-      if (c === 0) {
-        if (icon) {
-          const image = document.createElement("img");
-          image.src = icon(item);
-          image.alt = "";
-          cell.append(image);
-        }
-        const name = document.createElement("span");
-        name.className = "win2k-listview-label";
-        name.append(column.cell(item));
-        cell.append(name);
-      } else cell.append(column.cell(item));
-      row.append(cell);
-    });
+    const cells = (second ? columns.slice(0, 1) : columns).map((column, c) =>
+      el(
+        "div",
+        {
+          class: column.numeric && !second ? "win2k-listview-cell win2k-listview-number" : "win2k-listview-cell",
+          role: "gridcell",
+        },
+        c === 0 && icon ? el("img", { src: icon(item), alt: "" }) : false,
+        c === 0 ? el("span", { class: "win2k-listview-label" }, column.cell(item)) : column.cell(item),
+      ),
+    );
     if (second) {
-      for (const content of [second.text, second.side ?? ""]) {
-        const cell = part("win2k-listview-cell", "gridcell");
-        cell.append(content);
-        row.append(cell);
-      }
+      cells.push(
+        ...[second.text, second.side ?? ""].map((content) =>
+          el("div", { class: "win2k-listview-cell", role: "gridcell" }, content),
+        ),
+      );
     }
+    const row = el(
+      "div",
+      {
+        class: "win2k-listview-row",
+        role: "row",
+        id: `${base}-${i}`,
+        "data-index": String(i),
+        "aria-rowindex": String(i + 2),
+        "aria-selected": String(i === at),
+      },
+      ...cells,
+    );
+    row.style.top = `${i * height}px`;
     rows.set(i, row);
     return row;
   };
@@ -205,11 +197,12 @@ export function listview(box, { columns, sort, icon, compact, empty = "", signal
     draw();
     rows.get(at)?.setAttribute("aria-selected", "true");
     box.setAttribute("aria-activedescendant", `${base}-${at}`);
-    if (changed) emit("change", { items: [items[at]] });
+    if (changed) emit(box, "change", { items: [items[at]] });
   };
 
   const activate = () => {
-    if (at >= 0) emit("activate", { item: items[at] }, rows.get(at));
+    const row = rows.get(at);
+    if (at >= 0 && row) emit(row, "activate", { item: items[at] });
   };
 
   /** Replaces items, preserving selection if still present. @param {T[]} next */
@@ -232,17 +225,15 @@ export function listview(box, { columns, sort, icon, compact, empty = "", signal
     if (at < 0) {
       box.removeAttribute("aria-activedescendant");
       box.scrollTop = 0;
-      if (kept !== undefined) emit("change", { items: [] });
+      if (kept !== undefined) emit(box, "change", { items: [] });
     }
     if (items.length) {
       measure();
       if (at >= 0) go(at);
     } else if (empty) {
-      const row = part("win2k-listview-empty", "row");
-      const cell = part("", "gridcell");
-      cell.textContent = empty;
-      row.append(cell);
-      body.append(row);
+      body.append(
+        el("div", { class: "win2k-listview-empty", role: "row" }, el("div", { role: "gridcell", text: empty })),
+      );
     }
   };
 
@@ -255,11 +246,11 @@ export function listview(box, { columns, sort, icon, compact, empty = "", signal
 
   /** @param {Event} event */
   const indexAt = (event) => {
-    const row = event.target instanceof Element ? event.target.closest(".win2k-listview-row") : null;
+    const row = closest(event, ".win2k-listview-row");
     return row instanceof HTMLElement ? Number(row.dataset.index) : -1;
   };
   /** @param {Event} event */
-  const onControl = (event) => event.target instanceof Element && event.target.closest("a, button, input") !== null;
+  const onControl = (event) => closest(event, "a, button, input") !== null;
 
   body.addEventListener("pointerdown", (event) => {
     touch = event.pointerType === "touch";
@@ -331,12 +322,4 @@ export function listview(box, { columns, sort, icon, compact, empty = "", signal
     /** @returns {T | undefined} */
     selected: () => items[at],
   };
-}
-
-/** @param {string} name @param {string} role */
-function part(name, role) {
-  const el = document.createElement("div");
-  el.className = name;
-  el.setAttribute("role", role);
-  return el;
 }

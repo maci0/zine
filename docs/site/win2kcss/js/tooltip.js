@@ -1,4 +1,5 @@
 /** Tooltips in the style of the period, for the pointer and for the keyboard. */
+import { closest, el } from "./dom.js";
 
 const DELAY = 500;
 
@@ -8,11 +9,7 @@ const DELAY = 500;
  * @param {HTMLElement} [root] @param {{ signal?: AbortSignal }} [options]
  */
 export function tooltips(root = document.body, { signal } = {}) {
-  const tip = document.createElement("div");
-  tip.className = "win2k-tooltip";
-  tip.id = "win2k-tooltip";
-  tip.setAttribute("role", "tooltip");
-  tip.hidden = true;
+  const tip = el("div", { class: "win2k-tooltip", id: "win2k-tooltip", role: "tooltip", hidden: true });
   tip.style.position = "fixed";
   tip.style.pointerEvents = "none";
   document.body.append(tip);
@@ -39,8 +36,7 @@ export function tooltips(root = document.body, { signal } = {}) {
     tip.style.left = `${Math.max(0, Math.min(x, clientWidth - tip.offsetWidth))}px`;
     tip.style.top = `${Math.max(0, top)}px`;
   };
-  /** @param {Event} event */
-  const target = (event) => (event.target instanceof Element ? event.target.closest("[data-tooltip]") : null);
+  const target = (/** @type {Event} */ event) => closest(event, "[data-tooltip]");
 
   root.addEventListener(
     "pointerover",

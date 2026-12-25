@@ -2,6 +2,7 @@
  * A window manager for the `.win2k-window` elements in a `.win2k-desktop`:
  * stacking, title bar buttons, the system menu and the taskbar.
  */
+import { closest, el, emit } from "./dom.js";
 import { contextMenu, createMenu } from "./menu.js";
 import { clamp, draggable, isMaximized, moveWithKeys, resizable, toggleMaximize, zoomTitle } from "./window.js";
 
@@ -12,14 +13,10 @@ import { clamp, draggable, isMaximized, moveWithKeys, resizable, toggleMaximize,
  * @property {boolean | (() => boolean)} [outline] Drag a dotted frame instead of the window.
  */
 
-/** @param {HTMLElement} win @param {string} selector */
-const inTitle = (win, selector) => win.querySelector(`:scope > .win2k-titlebar ${selector}`);
-
 /** @param {HTMLElement} win */
-const titleRect = (win) => win.querySelector(":scope > .win2k-titlebar")?.getBoundingClientRect();
-
-/** @param {HTMLElement} win @param {string} name */
-const emit = (win, name) => win.dispatchEvent(new CustomEvent(`win2k:${name}`, { bubbles: true, cancelable: true }));
+const titleBar = (win) => win.querySelector(":scope > .win2k-titlebar");
+/** @param {HTMLElement} win @param {string} selector */
+const inTitle = (win, selector) => titleBar(win)?.querySelector(selector) ?? null;
 
 /**
  * Manages child `.win2k-window` elements of `root`: dragging, stacking, sizing
@@ -70,9 +67,9 @@ export function desktop(root, { signal, tasks, outline } = {}) {
     raise(win);
     paint();
     clamp(win);
-    zoomTitle(from, titleRect(win));
+    zoomTitle(from, titleBar(win)?.getBoundingClientRect());
     if (!win.contains(document.activeElement)) win.focus({ preventScroll: true });
-    if (shown) emit(win, "open");
+    if (shown) emit(win, "open", undefined, true);
   };
 
   /** @param {HTMLElement} win */
@@ -85,7 +82,7 @@ export function desktop(root, { signal, tasks, outline } = {}) {
 
   /** Hides a window and keeps its taskbar button. @param {HTMLElement} win */
   const minimize = (win) => {
-    const from = titleRect(win);
+    const from = titleBar(win)?.getBoundingClientRect();
     minimized.add(win);
     hide(win);
     zoomTitle(from, buttons.get(win)?.getBoundingClientRect());
@@ -93,7 +90,7 @@ export function desktop(root, { signal, tasks, outline } = {}) {
 
   /** Hides a window, unless a `win2k:close` listener prevents it. @param {HTMLElement} win */
   const close = (win) => {
-    if (!emit(win, "close")) return;
+    if (!emit(win, "close", undefined, true)) return;
     minimized.delete(win);
     hide(win);
   };
@@ -119,8 +116,7 @@ export function desktop(root, { signal, tasks, outline } = {}) {
         item.setAttribute("aria-disabled", String(off[i]));
       });
     };
-    const bar = win.querySelector(":scope > .win2k-titlebar");
-    const targets = [bar, buttons.get(win)].filter((el) => el instanceof HTMLElement);
+    const targets = [titleBar(win), buttons.get(win)].filter((el) => el instanceof HTMLElement);
     for (const target of targets) target.addEventListener("contextmenu", update, { signal });
     contextMenu(targets, menu, { signal });
     signal?.addEventListener("abort", () => menu.remove());
@@ -128,19 +124,13 @@ export function desktop(root, { signal, tasks, outline } = {}) {
 
   /** @param {HTMLElement} win */
   const taskButton = (win) => {
-    const button = document.createElement("button");
-    const text = document.createElement("span");
-    button.type = "button";
-    button.className = "win2k-button win2k-task";
-    text.textContent = win.dataset.title ?? inTitle(win, ".win2k-titlebar-text")?.textContent ?? "";
-    if (win.dataset.icon) {
-      const icon = document.createElement("img");
-      icon.src = win.dataset.icon;
-      icon.alt = "";
-      button.append(icon);
-    }
-    button.append(text);
-    button.title = text.textContent;
+    const label = win.dataset.title ?? inTitle(win, ".win2k-titlebar-text")?.textContent ?? "";
+    const button = el(
+      "button",
+      { type: "button", class: "win2k-button win2k-task", title: label },
+      win.dataset.icon ? el("img", { src: win.dataset.icon, alt: "" }) : false,
+      el("span", { text: label }),
+    );
     button.addEventListener("click", () => {
       if (!win.hidden && visible().at(-1) === win) minimize(win);
       else open(win);
@@ -162,7 +152,7 @@ export function desktop(root, { signal, tasks, outline } = {}) {
     win.addEventListener(
       "click",
       (event) => {
-        const button = event.target instanceof Element ? event.target.closest(".win2k-titlebar-btn") : null;
+        const button = closest(event, ".win2k-titlebar-btn");
         if (!button || button.closest(".win2k-window") !== win) return;
         if (button.matches(".win2k-close")) close(win);
         else if (button.matches(".win2k-minimize")) minimize(win);

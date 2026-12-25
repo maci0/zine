@@ -3,6 +3,8 @@
  * desktop icons.
  */
 
+import { closest, emit } from "./dom.js";
+
 /** @typedef {{ signal?: AbortSignal }} Options Aborting `signal` removes every listener the call added. */
 
 let ids = 0;
@@ -27,7 +29,7 @@ export function typeahead() {
     const now = performance.now();
     typed = now - at > TYPING ? key : typed + key;
     at = now;
-    // One letter repeated steps through the items that start with it.
+    // Repeated single letter cycles through matching items.
     const same = [...typed].every((c) => c === typed[0]);
     const want = (same ? key : typed).toLowerCase();
     const start = same ? from + 1 : from;
@@ -81,11 +83,10 @@ export function listbox(box, { signal } = {}) {
     }
     const after = selected();
     if (after.length !== before.length || after.some((other, i) => other !== before[i])) {
-      box.dispatchEvent(new CustomEvent("win2k:change", { bubbles: true, detail: { items: after } }));
+      emit(box, "change", { items: after });
     }
   };
-  const activate = (/** @type {HTMLElement | undefined} */ item) =>
-    item?.dispatchEvent(new CustomEvent("win2k:activate", { bubbles: true }));
+  const activate = (/** @type {HTMLElement | undefined} */ item) => item && emit(item, "activate");
 
   /** @param {Event} event */
   const hit = (event) => {
@@ -153,10 +154,8 @@ export function icons(root, { signal } = {}) {
   const all = () => /** @type {HTMLElement[]} */ ([...root.querySelectorAll(".win2k-icon")]);
   const find = typeahead();
   /** @param {Event} event */
-  const hit = (event) =>
-    /** @type {HTMLElement | null} */ (event.target instanceof Element ? event.target.closest(".win2k-icon") : null);
-  const activate = (/** @type {Element | null} */ icon) =>
-    icon?.dispatchEvent(new CustomEvent("win2k:activate", { bubbles: true }));
+  const hit = (event) => /** @type {HTMLElement | null} */ (closest(event, ".win2k-icon"));
+  const activate = (/** @type {Element | null} */ icon) => icon && emit(icon, "activate");
 
   /** @param {HTMLElement | null | undefined} icon */
   const go = (icon) => {
@@ -167,7 +166,7 @@ export function icons(root, { signal } = {}) {
 
   all().forEach((icon, i) => {
     icon.tabIndex = i === 0 ? 0 : -1;
-    // The mask for the dither of a selected icon.
+    // Icon mask for selected-state dither.
     const { src } = icon.querySelector("img") ?? {};
     if (src) icon.style.setProperty("--win2k-icon", `url("${CSS.escape(src)}")`);
   });
@@ -178,7 +177,7 @@ export function icons(root, { signal } = {}) {
       go(icon);
       const touch = event instanceof PointerEvent && event.pointerType === "touch";
       if (touch || event.detail === 0) activate(icon);
-      else if (icon) event.preventDefault(); // An icon may be a link, which a single click must not follow.
+      else if (icon) event.preventDefault(); // Single-clicking a link icon selects without navigating.
     },
     { signal },
   );
