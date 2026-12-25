@@ -21,11 +21,10 @@ const RESOURCE_OFFSET_MASK: u32 = 0x7FFFFFFF;
 
 /// Loader constant capping one PE file read whole into memory before
 /// parsing. The read is the first allocation load makes, sized by the
-/// file (user/outside-the-build input), so the bound is checked against
-/// this constant before alloc — not just against the 32-bit guest
-/// address-space limit, which would still allow a multi-gigabyte read
-/// staging bytes no valid PE image of this emulator maps. 512 MiB is far
-/// above any Win9x-era executable; larger images are refused whole.
+/// file (user/outside-the-build input), so the bound is checked before alloc:
+/// the 32-bit guest address-space limit alone would still allow a
+/// multi-gigabyte read. 512 MiB is far above any Win9x-era executable; larger
+/// images are refused whole.
 pub const max_pe_file_bytes: u64 = 512 * 1024 * 1024;
 
 /// True if `[off, off+size)` lies entirely within the mapped image. Every
@@ -38,14 +37,15 @@ fn inImage(image: []const u8, off: u64, size: u64) bool {
 
 /// CVTRES under the emulator writes resource type/name entries as string names
 /// holding the NUMERIC value in a single wchar (char 0x0006 for type 6), and
-/// byte-swaps the resource data RVA. The numeric id such a name stands for.
+/// swaps the halves of the resource data RVA. The numeric id such a name stands
+/// for.
 fn entryNameValue(stored: ?[]align(1) const u16) ?u32 {
     const name = stored orelse return null;
     return if (name.len == 1) name[0] else null;
 }
 
-/// CVTRES byte-swaps the 16-bit halves of the resource data RVA (0x9060
-/// written as 0x6090). Return a value that actually points into the image.
+/// CVTRES swaps the 16-bit halves of the resource data RVA (0x00009060 written
+/// as 0x90600000). Return the value that points into the image.
 fn fixDataRva(image: []const u8, rva: u32, size: u32) u32 {
     if (@as(u64, rva) + size <= image.len) return rva;
     const swapped = ((rva & 0xFFFF) << 16) | (rva >> 16);
@@ -53,7 +53,7 @@ fn fixDataRva(image: []const u8, rva: u32, size: u32) u32 {
     return rva;
 }
 
-/// Open a file portably — on WASI, resolves absolute paths through preopened dirs.
+/// Open a file portably. On WASI, resolves absolute paths through preopened dirs.
 fn openFilePortable(path: []const u8) !std.Io.File {
     if (comptime builtin.target.os.tag == .linux) {
         // Raw open: std.Io.Dir goes through Io.Threaded (TLS), which faults
@@ -73,9 +73,9 @@ fn openFilePortable(path: []const u8) !std.Io.File {
             const resolved = path_utils.resolveWasiPath(path) orelse return error.FileNotFound;
             return resolved.dir.openFile(runtime.io(), resolved.rel_path, .{});
         }
-        // Relative path: the WASI cwd (fd 3) may not be the actual working
-        // dir — zine-host preopens "/" at fd 3, so relative opens against the
-        // cwd fail. Try the path against every preopened dir.
+        // Relative path: the WASI cwd (fd 3) may not be the actual working dir:
+        // zine-host preopens "/" at fd 3, so relative opens against the cwd
+        // fail. Try the path against every preopened dir.
         const Opener = struct {
             path: []const u8,
             pub fn tryDir(self: @This(), dir: std.Io.Dir) ?std.Io.File {
@@ -121,13 +121,13 @@ pub const Module = struct {
     /// The PE parser instance for this module.
     parser: pe.PEParser,
     /// Whether this module's imports have been resolved. Atomic: two guest
-    /// threads racing LoadLibrary for one DLL both reach the check, and a
-    /// plain bool let both resolve (double IAT walk) while a third read a
-    /// torn claim. Claimed with cmpxchg in `resolveImports`.
+    /// threads racing LoadLibrary for one DLL both reach the check, and with a
+    /// plain bool both could resolve (double IAT walk). Claimed with cmpxchg in
+    /// `resolveImports`.
     imports_resolved: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-    /// Whether this module is attached to the environment. Atomic for the
-    /// same reason: the check-then-set in LoadLibraryA let two racing
-    /// threads both observe false and both run DllMain(PROCESS_ATTACH).
+    /// Whether this module is attached to the environment. Atomic for the same
+    /// reason: a check-then-set in LoadLibraryA would let two racing threads
+    /// both run DllMain(PROCESS_ATTACH).
     attached: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
     /// Loads a PE module from the specified path and prepares it for execution.
@@ -197,8 +197,8 @@ pub const Module = struct {
         const opt_header = &parser.getNtHeaders().OptionalHeader;
 
         // A zero SizeOfImage reaches mmap/alignment rounding as an empty
-        // range and panics the host instead of reporting a bad PE. Refuse
-        // it here, where every other layout refusal lives.
+        // range and panics the host instead of reporting a bad PE. Refuse it
+        // here.
         if (opt_header.SizeOfImage == 0) {
             log.err("Module.load: '{s}': SizeOfImage is zero", .{std.fs.path.basename(path)});
             return error.InvalidPELayout;
@@ -294,9 +294,8 @@ pub const Module = struct {
         // AddressOfEntryPoint is a header field with no lower bound, so it can
         // name an address outside the image. Callers turn it straight into an
         // EIP or a host function pointer, so require it to be mapped.
-        // The type matches `Module.entry_point` and the host-pointer-typed
-        // `image_base` beside it: the sum is a usize, which is only also a u32
-        // on a 32-bit host.
+        // The sum is a usize, like `Module.entry_point` and the
+        // host-pointer-typed `image_base`.
         const entry_rva = opt_header.AddressOfEntryPoint;
         const entry_point: ?usize = if (entry_rva != 0 and
             @as(u64, entry_rva) < mapped_slice.len)
@@ -343,9 +342,8 @@ pub const Module = struct {
 
     /// One export walk for both answers: the guest address when the export
     /// resolves in this image, else the forwarder string when it forwards.
-    /// `Registry.getExport` follows forwarder chains, so a separate walk per
-    /// question would search the same table twice for every forwarded or
-    /// absent export.
+    /// `Registry.getExport` follows forwarder chains, so two walks would search
+    /// the table twice for every forwarded or absent export.
     pub fn lookupExport(self: *Module, wanted: ExportRef) union(enum) { addr: usize, forward: []const u8, absent: void } {
         const export_dir = self.parser.getNtHeaders().OptionalHeader
             .DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_EXPORT];
@@ -412,11 +410,11 @@ pub const ResourceKey = union(enum) {
     }
 };
 
-/// The resource walk proper (Type -> Name/ID -> Language -> data), over the
+/// The resource walk itself (Type -> Name/ID -> Language -> data), over the
 /// mapped image rather than a `Module`: every offset it dereferences is
-/// PE-supplied, so the whole surface is reachable from raw bytes, and a fuzz
-/// harness can drive it without a loader. Takes the first language, and with
-/// `fallback_to_first` the first name entry when none matches.
+/// PE-supplied, and a fuzz harness can drive it without a loader. Takes the
+/// first language, and with `fallback_to_first` the first name entry when none
+/// matches.
 fn findResource(image: []const u8, res_dir_rva: u32, resource_type: ResourceKey, resource_name: ResourceKey, fallback_to_first: bool) ?[]const u8 {
     if (res_dir_rva == 0) return null;
     const types = directoryEntries(image, res_dir_rva, 0) orelse return null;
@@ -475,7 +473,7 @@ pub fn stringAtInImage(image: []const u8, rva: u32) ?[]const u8 {
     return rest[0..end];
 }
 
-/// The export walk proper, over the mapped image rather than a `Module`: it
+/// The export walk itself, over the mapped image rather than a `Module`: it
 /// reads the name, ordinal, and function tables the export directory declares,
 /// so every table offset and every count comes from the file. Returns the RVA
 /// of the export, or null when the directory is malformed or the export is
@@ -525,8 +523,8 @@ fn tableAt(comptime T: type, image: []const u8, rva: u32, count: u32) ?[]align(1
 
 /// Function-table index of the export `name`. AddressOfNames is sorted
 /// lexicographically (PE spec), so this is a binary search: import resolution
-/// resolves every import this way. A table the file left unsorted is
-/// malformed; the walk finds nothing along that path.
+/// resolves every import this way. An unsorted table is malformed, and names in
+/// it may not be found.
 fn nameIndex(image: []const u8, export_dir: *align(1) const pe.IMAGE_EXPORT_DIRECTORY, name: []const u8) ?u16 {
     const names = tableAt(u32, image, export_dir.AddressOfNames, export_dir.NumberOfNames) orelse return null;
     const ords = tableAt(u16, image, export_dir.AddressOfNameOrdinals, export_dir.NumberOfNames) orelse return null;

@@ -265,9 +265,9 @@ pub fn emitStoreOperand(body: *Body, insn: *const decoder.Instruction, idx: u1) 
 /// Emit ZF, SF and PF computation from the value currently on the Wasm stack.
 /// Consumes the value (drops it after computing flags).
 /// The value is truncated to `op_size` here (byte/word masked with
-/// `and 0xFF` / `and 0xFFFF`) so ZF/SF reflect the truncated result —
-/// e.g. `cmp bl, imm` sets SF from bit 7, not from the zero-extended
-/// 32-bit value (`0xAD` is +173 as u32 but bit 7 set => SF=1).
+/// `and 0xFF` / `and 0xFFFF`) so ZF/SF reflect the truncated result: `cmp bl,
+/// imm` sets SF from bit 7, not from the zero-extended 32-bit value (`0xAD` is
+/// +173 as u32 but bit 7 set => SF=1).
 pub fn emitUpdateZfSf(body: *Body, op_size: OpSize) !void {
     // tee to scratch for reuse
     try body.localTee(LOCAL_SCRATCH);
@@ -473,10 +473,10 @@ pub fn emitPop(body: *Body, op_size: OpSize) !void {
 
 // --- tests ---
 //
-// These assert the exact instruction stream each helper emits, not merely
-// that some plausible opcode is present: a substring search over a function
-// body also matches immediates and local indices, so it cannot tell
-// `i32_sub` the operation from `i32_sub` the byte 0x6B in a displacement.
+// These assert the exact instruction stream each helper emits. A substring
+// search over a function body also matches immediates and local indices, so it
+// cannot tell `i32_sub` the operation from the same byte (0x6B) in a
+// displacement.
 
 const Token = struct {
     op: u8,

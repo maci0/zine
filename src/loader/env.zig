@@ -41,10 +41,9 @@ pub const BuiltinExport = struct {
     /// Number of fixed params for variadic functions (0 = not variadic).
     /// Used on x86_64 compat mode to pass a guest stack pointer as the va_list arg.
     va_fixed: u8 = 0,
-    /// Calling convention, fixed at registration: the one place the cdecl /
-    /// stdcall / thiscall split is decided. Dispatch reads it from here
-    /// instead of re-deriving it from DLL+name, so registration and dispatch
-    /// cannot drift. Raw/data exports carry no typed signature; dispatch
+    /// Calling convention (cdecl / stdcall / thiscall), decided at
+    /// registration. Dispatch reads it from here instead of deriving it from
+    /// DLL+name. Raw/data exports carry no typed signature; dispatch
     /// falls back to naming for those. A C++ member (`.thiscall`) passes
     /// `this` in ECX and the callee pops the stack arguments; the stub
     /// takes `this` as its first parameter.
@@ -252,9 +251,8 @@ fn translateGuestAddr(val: u32, memory: ?*const GuestMemory) usize {
     if (val == 0) return 0;
     const offset = val -% mem.base_addr;
     if (offset >= mem.base.len) {
-        // Address outside the combined buffer — might be a
-        // host-returned pointer from a previous stub call
-        // (e.g. malloc). Pass it through as-is.
+        // Address outside the combined buffer: might be a host-returned pointer
+        // from a previous stub call (e.g. malloc). Pass it through as-is.
         return val;
     }
     return @intFromPtr(mem.base.ptr) + offset;
@@ -297,7 +295,7 @@ fn castArg(comptime T: type, val: u32, memory: ?*const GuestMemory) T {
             } else if (T == f32) {
                 break :blk @bitCast(val);
             } else {
-                // Unsupported type — return zero-initialized
+                // Unsupported type: return zero-initialized
                 break :blk std.mem.zeroes(T);
             }
         },
@@ -369,7 +367,7 @@ pub const Environment = struct {
         const created = try self.allocator.create(BuiltinModule);
         errdefer self.allocator.destroy(created);
         // Allocate a page for the fake PE header.
-        // On x86_64, this must be in low 4GB because guest code receives
+        // On x86_64, this must be in the low 4GB because guest code receives
         // the address as a module handle (HMODULE) in 32-bit registers.
         const header: []align(4096) u8 = if (comptime platform.is_x86_64)
             try platform.mmap(null, 4096, false, -1, 0, false, false)
@@ -427,10 +425,9 @@ pub const Environment = struct {
     /// Finds is_data exports in every builtin module, allocates guest memory,
     /// copies the host data, and updates the export address.
     ///
-    /// Allocation follows (module name, export name) order rather than hash
-    /// order, because the guest reads these addresses back: a guest that dumps
-    /// a pointer, or whose data references another export, must see the same
-    /// layout on every run, and hash order changes with the export set.
+    /// Allocation follows (module name, export name) order, not hash order: the
+    /// guest can see these addresses, so the layout must be the same on every
+    /// run, and hash order changes with the export set.
     pub fn relocateDataExports(self: *Environment, gmem: anytype, combined_buf: []u8, base_addr: u32) !void {
         var pending: std.ArrayList(PendingDataExport) = .empty;
         defer pending.deinit(self.allocator);
@@ -472,8 +469,8 @@ pub const Environment = struct {
     }
 
     /// Register a typed Zig function as a built-in export.
-    /// On WASM, this generates an intelligent thunk handler that unwraps
-    /// guest arguments into the native function signature safely.
+    /// On WASM, this generates a thunk handler that converts guest arguments to
+    /// the native function signature.
     pub fn addBuiltinExportComptime(self: *Environment, comptime dll: []const u8, name: []const u8, comptime func: anytype) !void {
         // The convention split lives in `isCdeclExport`, the single source
         // naming the caller-pops exports (MSVCRT, MSVCP, USER32 wsprintf*).
@@ -530,17 +527,22 @@ pub const Environment = struct {
         try self.putTypedExport(dll, name, func, conv, handler);
     }
 
-    /// Register a variadic C function (printf, sprintf, etc.) as a built-in export.
+    /// Register a variadic C function (printf, sprintf, etc.) as a built-in
+    /// export.
     ///
-    /// The Zig stub must NOT be declared as variadic (`...`). Instead, it takes
-    /// its fixed parameters followed by a final `ap: usize` parameter which will
-    /// receive a host pointer to the variadic arguments on the guest x86 stack.
+    /// Except on native x86, the stub takes its fixed parameters followed by a
+    /// final `ap: usize`, the host address of the variadic arguments on the
+    /// guest x86 stack. On native x86 guest code calls the stub directly, so it
+    /// is a C variadic (`...`) that uses @cVaStart. `Variadic` in
+    /// win32/msvcrt/fmt.zig picks the form.
     ///
-    /// Example: `printf(fmt_ptr: usize, ap: usize)` — `ap` points to the
-    /// first variadic arg on the guest stack, translated to a host address.
+    /// Example: in `fn printf(format: [*:0]const u8, ap: usize)`, `ap` is the
+    /// host address of the first variadic argument. Fixed parameters must be
+    /// pointers or sized ints, never `usize`: guest-memory builds reject it at
+    /// compile time (see below).
     ///
-    /// `fixed_params` is the number of guest-visible parameters BEFORE the varargs
-    /// (e.g., 1 for printf, 2 for sprintf, 3 for snprintf).
+    /// `fixed_params` is the number of guest-visible parameters BEFORE the
+    /// varargs (e.g., 1 for printf, 2 for sprintf, 3 for snprintf).
     pub fn addBuiltinExportComptimeVA(
         self: *Environment,
         comptime dll: []const u8,
@@ -551,14 +553,14 @@ pub const Environment = struct {
         const fn_info = @typeInfo(FnType(func)).@"fn";
 
         // On WASM, the stub must have fixed_params + 1 params (last is va_list).
-        // On native, the stub is variadic with @cVaStart — different param count.
+        // On native x86 the stub is a C variadic, so its param count differs.
         if (comptime platform.uses_guest_memory and fn_info.param_types.len != fixed_params + 1) {
             @compileError("Variadic stub must have exactly fixed_params + 1 parameters (last is va_list)");
         }
 
         // This path has no per-parameter flag: it translates every usize fixed
-        // parameter as a guest address, so a usize count or handle is silently
-        // rewritten when it happens to land in the guest VA window. Pointers
+        // parameter as a guest address, so a usize count or handle that lands
+        // in the guest VA window would be rewritten. Pointers
         // must be declared as pointers, and integers as a sized int type.
         if (comptime platform.uses_guest_memory) {
             inline for (0..fixed_params) |i| {
@@ -570,7 +572,8 @@ pub const Environment = struct {
 
         // On WASM, generate a variadic thunk handler that reads fixed params
         // from the guest stack and passes a translated va_list as the last arg.
-        // On native, thunk_handler is null — the stubs use @cVaStart directly.
+        // On native, thunk_handler is null: x86 stubs use @cVaStart, and the
+        // x86_64 compat dispatcher passes the va_list address (see va_fixed).
         const handler: ?*const fn (*Cpu) void = if (comptime platform.uses_guest_memory)
             &(struct {
                 fn thunkHandler(cpu: *Cpu) void {
@@ -607,7 +610,8 @@ pub const Environment = struct {
 
         const builtin = try self.getOrCreateModule(dll);
         // For variadic functions, param_bytes is just the fixed params
-        // (cdecl — caller cleans up, so exact byte count doesn't matter for ESP adjustment)
+        // (cdecl: the caller cleans up, so the exact byte count doesn't matter for ESP
+        // adjustment)
         try builtin.exports.put(name, .{
             .name = name,
             .addr = @intFromPtr(if (@typeInfo(@TypeOf(func)) == .@"fn") &func else func),
@@ -696,9 +700,9 @@ pub const Environment = struct {
         // Layout within page (all offsets from base):
         //   0x200: IMAGE_EXPORT_DIRECTORY (40 bytes)
         //   0x228: DLL name string (up to 64 bytes)
-        //   0x268: Thunks — 10 bytes each: FF 25 [addr32] + the 4-byte target
-        //   after: AddressOfFunctions array (n * 4) — RVAs to thunks
-        //   after: AddressOfNames array (n * 4) — RVAs to name strings
+        //   0x268: Thunks, 10 bytes each: FF 25 [addr32] + the 4-byte target
+        //   after: AddressOfFunctions array (n * 4): RVAs to thunks
+        //   after: AddressOfNames array (n * 4): RVAs to name strings
         //   after: AddressOfNameOrdinals array (n * 2)
         //   after: Name strings (packed, null-terminated)
 
@@ -750,8 +754,8 @@ pub const Environment = struct {
             @as(*align(1) u32, @ptrFromInt(base + thunk_addr + 2)).* = base32 + thunk_addr + 6;
             // The actual target address (stored at thunk+6)
             // On x86_64, stub addresses are above 4GB (in the Zig binary) and
-            // can't fit in the 32-bit jmp thunk. Truncate — these thunks are
-            // only used by games that manually parse PE exports (very rare).
+            // can't fit in the 32-bit jmp thunk. Truncate: only games that
+            // manually parse PE exports use these thunks (very rare).
             @as(*align(1) u32, @ptrFromInt(base + thunk_addr + 6)).* = @truncate(exported.addr);
 
             // Function RVA → thunk offset
@@ -776,7 +780,7 @@ pub const Environment = struct {
         @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x20)).* = names_off; // AddressOfNames RVA
         @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x24)).* = ords_off; // AddressOfNameOrdinals RVA
 
-        // Set DataDirectory[0] (Export) — at offset 0xB8 from file start
+        // Set DataDirectory[0] (Export), at offset 0xB8 from file start
         @as(*align(1) u32, @ptrFromInt(base + 0xB8)).* = export_dir_off; // VirtualAddress (RVA)
         @as(*align(1) u32, @ptrFromInt(base + 0xBC)).* = 40; // Size
 
@@ -786,9 +790,9 @@ pub const Environment = struct {
 
     /// Resolves an imported function by name from built-in stubs or loaded PE modules.
     pub fn resolveExport(self: *Environment, dll_name: []const u8, func_name: []const u8) ?BuiltinExport {
-        // Check builtin stubs FIRST — these are our verified implementations
-        // and take priority over PE exports (e.g. proxy/wrapper DLLs like
-        // dxwrapper whose forwarding thunks may point to a missing system DLL).
+        // Check builtin stubs FIRST: they take priority over PE exports (e.g.
+        // proxy/wrapper DLLs like dxwrapper whose forwarding thunks may point
+        // to a missing system DLL).
         if (self.findBuiltin(dll_name)) |builtin| {
             if (builtin.exports.get(func_name)) |exp| {
                 return exp;

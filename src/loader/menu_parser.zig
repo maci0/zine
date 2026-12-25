@@ -250,7 +250,7 @@ test "parseMenuResource: truncated input is rejected" {
 
 test "parseMenuResource: popup nesting past max_popup_depth is rejected" {
     // A crafted resource nests one popup every four bytes (MF_POPUP, an
-    // empty name). Left unbounded this recurses until the stack is gone.
+    // empty name). Without a bound this recurses until the stack overflows.
     var data: std.ArrayList(u8) = .empty;
     defer data.deinit(testing.allocator);
     try data.appendSlice(testing.allocator, &.{ 0, 0, 0, 0 });

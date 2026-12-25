@@ -94,7 +94,7 @@ pub const JitCompiler = struct {
     body: Body,
     /// EIPs a compile was attempted for. A set key suppresses another attempt
     /// at that address; nothing reads a compiled function index back out, so
-    /// no parallel value array is kept.
+    /// there are no values.
     block_cache_keys: [BLOCK_CACHE_SLOTS]u32,
     /// WASM linear memory address of the JitCpuState struct.
     state_addr: u32,
@@ -146,9 +146,8 @@ pub const JitCompiler = struct {
     pub fn compile(self: *JitCompiler, guest_eip: u32, x86_code: []const u8) ![]u8 {
         var offset: usize = 0;
         self.markCached(guest_eip);
-        // isCached() is what gates a compile attempt, so a mark left behind by
-        // a failed compile would silence this EIP for the rest of the run. The
-        // mark belongs to a block that exists only once the module is finished.
+        // isCached() gates a compile attempt, so a mark left behind by a failed
+        // compile would keep this EIP from compiling for the rest of the run.
         errdefer self.invalidateEip(guest_eip);
 
         self.module.reset();
@@ -415,7 +414,7 @@ pub const JitCompiler = struct {
                 try t.emitStoreRegDest(body, insn, t.REG_EDX);
             },
 
-            // ===== PUSHFD (9C) — 66 pushes only the low 16 bits =====
+            // ===== PUSHFD (9C); 66 pushes only the low 16 bits =====
             0x9C => {
                 try emitPackFlags(body);
                 try t.emitPush(body, insn.op_size);
@@ -489,7 +488,7 @@ pub const JitCompiler = struct {
                 try body.i32Const(insn.opcode & 1);
                 try body.localSet(t.LOCAL_DF);
             },
-            0xFA, 0xFB => {}, // CLI/STI — nop in usermode
+            0xFA, 0xFB => {}, // CLI/STI: nop in usermode
             0xF5 => { // CMC: toggle CF
                 try body.localGet(t.LOCAL_CF);
                 try body.appendOpcode(.i32_eqz);
@@ -503,7 +502,7 @@ pub const JitCompiler = struct {
                 try t.emitStoreOperand(body, insn, 0);
             },
 
-            // ===== MOVZX r, r/m8 (0F B6) / r, r/m16 (0F B7) — 66 narrows the destination to r16 =====
+            // ===== MOVZX r, r/m8 (0F B6) / r, r/m16 (0F B7); 66 narrows the destination to r16 =====
             0x0FB6, 0x0FB7 => {
                 try t.emitLoadOperand(body, insn, 1);
                 try t.emitStoreRegDest(body, insn, insn.modrm_reg);
@@ -543,7 +542,7 @@ pub const JitCompiler = struct {
                 try body.appendOpcode(.end);
             },
 
-            // ===== BSWAP (0F C8-CF) — word forms swap only the low 16 bits =====
+            // ===== BSWAP (0F C8-CF); word forms swap only the low 16 bits =====
             0x0FC8...0x0FCF => {
                 // The odd bytes are in place after a rotate one way, the even
                 // ones after a rotate the other way.
@@ -627,18 +626,18 @@ pub const JitCompiler = struct {
                 }
             },
 
-            // ===== FWAIT / NOP hints — genuinely side-effect-free, safe to drop =====
+            // ===== FWAIT / NOP hints: no side effects, safe to drop =====
             0x9B, 0x0F18...0x0F1F => {},
 
-            // ===== String ops (A4-AF) — MOVS/CMPS/STOS/LODS/SCAS with REP =====
+            // ===== String ops (A4-AF): MOVS/CMPS/STOS/LODS/SCAS with REP =====
             0xA4, 0xA5, 0xA6, 0xA7, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF => {
                 var sized = insn.*;
                 sized.op_size = stringOpSize(insn);
                 try translateStringOp(body, &sized);
             },
 
-            // ===== Untranslatable opcodes — MUST fail the block compile =====
-            // Silently skipping these corrupts guest state (e.g. a dropped
+            // ===== Untranslatable opcodes: MUST fail the block compile =====
+            // Skipping these corrupts guest state (e.g. a dropped
             // STOSB inside the statically-linked CRT printf leaves "%s" raw).
             // The caller falls back to the interpreter, which is always correct.
             // This covers segment push/pop, BCD adjust, BOUND, INS/OUTS, IN/OUT,
@@ -867,7 +866,7 @@ fn emitAluOp(body: *Body, insn: *const decoder.Instruction, group: u3) !void {
         try body.appendOpcode(t.aluGroupToWasmOp(group));
     }
 
-    // Mask the result to the operand size — byte/word ALU flags must be
+    // Mask the result to the operand size: byte/word ALU flags must be
     // computed from the truncated result (e.g. `or al,al` sees only AL).
     try t.emitTruncateToSize(body, insn.op_size);
 
@@ -970,7 +969,7 @@ fn stringOpSize(insn: *const decoder.Instruction) t.OpSize {
     };
 }
 
-/// Emit `reg += (DF ? -size : +size)` — direction-flag-aware pointer adjust.
+/// Emit `reg += (DF ? -size : +size)`, the pointer adjust that honors the direction flag.
 fn emitStringAdjust(body: *Body, reg_local: u32, size: t.OpSize) !void {
     try body.localGet(reg_local);
     // val1 = -size (picked when DF==1), val2 = +size, cond = DF
@@ -1123,9 +1122,9 @@ fn expectCodeSectionContains(wasm_bin: []const u8, opcodes: []const u8) !void {
 }
 
 /// Assert the second module's code section is strictly larger than the first's.
-/// A body that translated to nothing, or a translator that stopped at the
-/// first instruction, leaves the two equal, so a byte scan of the code section
-/// (which the prologue and epilogue already fill) cannot stand in for this.
+/// A body that translated to nothing, or a translator that stopped at the first
+/// instruction, leaves the two equal. A byte scan of the code section cannot
+/// show this, because the prologue and epilogue contain the same opcodes.
 fn expectCodeSectionGrows(base: []const u8, longer: []const u8) !void {
     const base_code = findSection(base, 10) orelse return error.TestUnexpectedResult;
     const longer_code = findSection(longer, 10) orelse return error.TestUnexpectedResult;
@@ -1147,10 +1146,9 @@ test "jit compiler basic structure" {
 
     try expectValidWasmModule(wasm_bin);
 
-    // The body has to hold the three instructions, not just a valid prologue
-    // and epilogue. Compiling the first instruction alone and comparing code
-    // section sizes catches a translator that returns early on the second
-    // instruction or on the register-register form.
+    // The body has to hold all three instructions. Comparing code section sizes
+    // with the first instruction compiled alone catches a translator that
+    // returns early on the second instruction or on the register-register form.
     compiler.module.deinit();
     compiler.module = @import("emitter.zig").WasmModule.init(std.testing.allocator);
     const first_only = [_]u8{ 0xB8, 0x01, 0x00, 0x00, 0x00 };
@@ -1231,11 +1229,11 @@ test "jit compiler stops at control flow" {
     var compiler = JitCompiler.init(std.testing.allocator, 0);
     defer compiler.deinit();
 
-    // Jcc is control flow — the compiler stops before it.
-    // Block: MOV EAX,1 + JE → only MOV is translated.
+    // Jcc is control flow, so the compiler stops before it. Block: MOV EAX,1 +
+    // JE → only MOV is translated.
     const code_with_jcc = [_]u8{
         0xB8, 0x01, 0x00, 0x00, 0x00, // MOV EAX, 1
-        0x74, 0x00, // JE +0 (control flow — compiler stops here)
+        0x74, 0x00, // JE +0 (control flow: compiler stops here)
         0xB9, 0x02, 0x00, 0x00, 0x00, // MOV ECX, 2 (not reached)
     };
 
@@ -1385,7 +1383,7 @@ test "block index: guest code patched at the same EIP misses" {
     // Same length, one byte different: the compiled block is stale.
     code[1] = 0x02;
     try std.testing.expect(index.lookup(0x401000, &code) == null);
-    // Every byte of the compiled block is validated, not just the first.
+    // Every byte of the compiled block is validated.
     code[1] = 0x01;
     code[5] = 0x90;
     try std.testing.expect(index.lookup(0x401000, &code) == null);
@@ -1415,7 +1413,7 @@ test "block index: slot aliasing evicts and never returns another EIP's block" {
     const code_b = [_]u8{0xCC};
     index.store(eip_a, &code_a, 11);
     index.store(eip_b, &code_b, 22);
-    // eip_b took the shared slot, so eip_a is gone rather than aliased.
+    // eip_b took the shared slot, so eip_a must miss.
     try std.testing.expect(index.lookup(eip_a, &code_a) == null);
     try std.testing.expectEqual(@as(u32, 22), index.lookup(eip_b, &code_b).?);
 }
@@ -1482,7 +1480,6 @@ test "compiler: a failed compile leaves no mark that would suppress a retry" {
     // fails after the mark was taken.
     try std.testing.expectError(error.UnsupportedOpcode, compiler.compile(eip, &.{0x9E}));
 
-    // The mark gated the compile attempt, so a surviving one would keep this
-    // EIP from ever being compiled again.
+    // A surviving mark would keep this EIP from being compiled again.
     try std.testing.expect(!compiler.isCached(eip));
 }

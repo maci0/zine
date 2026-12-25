@@ -28,7 +28,7 @@ pub const JitCpuState = extern struct {
     // Memory base adjustment: wasm_linear_offset - guest_va_base (offset 44).
     // Added to guest virtual addresses before WASM memory load/store ops.
     mem_base: i32 = 0,
-    // Guest FS segment base (offset 48) — TEB address. Needed for FS-relative
+    // Guest FS segment base (offset 48): TEB address. Needed for FS-relative
     // memory ops (SEH chain install/read: mov fs:[0], esp).
     fs_base: u32 = 0,
     // Padding to 64 bytes (offsets 52–63)

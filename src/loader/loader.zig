@@ -60,9 +60,8 @@ fn allocThunkCode(mem: *x86_memory.GuestMemory, thunk_id: u32) u32 {
     // The reserved thunk area holds exactly one slot per table entry
     // (x86_thunks.THUNK_RESERVE_BYTES). Writing past it would overwrite
     // the guest heap that follows; `registerThunk` fails only on the
-    // (MAX_THUNKS+1)th entry, after this write, so the bound belongs
-    // here: refuse to write outside the area and hand back a dead
-    // address the guest faults on, loudly, under trace.
+    // (MAX_THUNKS+1)th entry, after this write. So refuse here to write outside
+    // the area, and return a dead address the guest faults on.
     const limit = @as(u64, addr) + x86_thunks.THUNK_CODE_BYTES;
     const area_end = @as(u64, thunk_area_base) + x86_thunks.THUNK_RESERVE_BYTES;
     if (limit > area_end) {
@@ -90,8 +89,7 @@ pub fn copyModuleToGuest(mod: *Module) void {
     if (mod.image_base >= gmem.base_addr and mod.image_base < guest_end) return;
 
     // A SizeOfImage past 4GB has no 32-bit guest address, so the cast below
-    // would trap on a value taken from the file's header. Refuse the copy
-    // rather than abort the run over one.
+    // would trap on a value taken from the file's header. Refuse the copy.
     if (mod.mapped_memory.len > std.math.maxInt(u32)) {
         log.warn("copyModuleToGuest: {s} image of {d} bytes exceeds the 32-bit guest address space", .{ mod.name, mod.mapped_memory.len });
         return;
@@ -240,10 +238,9 @@ pub fn protectImageSections(
         if (start < preferred_base or start > image_end or end > image_end or end <= start) continue;
         if (resource_in_image and start < resource_end and resource_start < end) continue;
         if (!memory.addWritableSection(@intCast(start), @intCast(end))) {
-            // Dropping a writable section leaves the guest's writes to it
-            // silently discarded, which reads as an unrelated misbehaviour
-            // much later, so running out is fatal rather than a dropped
-            // registration.
+            // A write to an unregistered writable section is discarded, which
+            // would show up much later as unrelated misbehaviour, so running
+            // out of ranges is fatal.
             log.fatal("PE write-protection table overflow ({d} entries)", .{x86_memory.MAX_WRITABLE_SECTIONS});
         }
         registered += 1;
@@ -340,8 +337,8 @@ fn resolveImportsIndexed(env: *Environment, mod: *Module, index: *DllIndex) !voi
     // Claim atomically before walking the table: a module importing itself
     // (Zig's kernel32.dll imports KERNEL32.dll) or an import cycle returns
     // here instead of recursing without end, and two guest threads racing
-    // LoadLibrary for one DLL cannot both walk the table — the loser sees
-    // the claim and returns, treating resolution as in-progress/done.
+    // LoadLibrary for one DLL cannot both walk the table: the loser sees the
+    // claim and returns, treating resolution as in-progress/done.
     if (mod.imports_resolved.cmpxchgStrong(false, true, .acq_rel, .acquire) != null) return;
     errdefer mod.imports_resolved.store(false, .release);
 
@@ -517,7 +514,7 @@ test "applyReverseRelocations: out-of-bounds HIGHLOW entry is skipped" {
     var buf = @as([16]u8, @splat(0));
     std.mem.writeInt(u32, buf[0..4], 0, .little); // block VirtualAddress
     std.mem.writeInt(u32, buf[4..8], 10, .little); // block SizeOfBlock (1 entry)
-    const entry: u16 = (3 << 12) | 0xFC; // patch RVA 252 — far beyond 16 bytes
+    const entry: u16 = (3 << 12) | 0xFC; // patch RVA 252, far beyond 16 bytes
     std.mem.writeInt(u16, buf[8..10], entry, .little);
 
     nt.OptionalHeader.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_BASERELOC] =
@@ -535,9 +532,8 @@ test "applyReverseRelocations: a block VA that wraps past 32 bits is skipped" {
     const parser = FakeParser{ .nt = &nt };
 
     // block_va + entry offset exceeds u32. The sum is computed in u64, so the
-    // entry is recognized as out of range and dropped rather than wrapping to
-    // a small address inside the image and patching bytes the block never
-    // named.
+    // entry is out of range and dropped; a wrapped sum would patch bytes the
+    // block never named.
     var buf = @as([16]u8, @splat(0));
     std.mem.writeInt(u32, buf[0..4], 0xFFFF_FF00, .little);
     std.mem.writeInt(u32, buf[4..8], 10, .little); // SizeOfBlock (1 entry)

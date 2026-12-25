@@ -16,7 +16,7 @@
 
 const host = @import("host.zig");
 
-// Extern imports — resolved by the host at instantiation time.
+// Extern imports, resolved by the host at instantiation time.
 extern "jit" fn jit_compile(wasm_ptr: u32, wasm_len: u32) i32;
 extern "jit" fn jit_call(block_id: i32) void;
 extern "jit" fn jit_reset_blocks() void;
