@@ -165,7 +165,7 @@ Vtable layouts for `src/win32/ddraw.zig` and `src/win32/d3d7/`. The slot counts 
 | 1 | 0x04 | AddRef |
 | 2 | 0x08 | Release |
 | 3 | 0x0C | AddAttachedSurface |
-| 4 | 0x10 | AddOverlay |
+| 4 | 0x10 | AddOverlayDirtyRect |
 | 5 | 0x14 | Blt |
 | 6 | 0x18 | BltBatch |
 | 7 | 0x1C | BltFast |
