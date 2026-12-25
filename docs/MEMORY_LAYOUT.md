@@ -1,49 +1,74 @@
-# Zine Memory Layout (GuestMemory: WASI and macOS)
+# Zine memory layout (GuestMemory: WASI and macOS)
 
-> **Current.** This is the canonical combined-buffer layout for hosts where
+> Status: current. This is the canonical combined-buffer layout for hosts where
 > `platform.uses_guest_memory` is true (`wasm32`/`wasm64` WASI via
-> `src/wasm_main.zig` and `aarch64`/`x86_64` macOS via `runner.GuestImage` in
-> `src/runner.zig`). See [memory-and-thunk-dispatch.svg](diagrams/memory-and-thunk-dispatch.svg).
+> `src/wasm_main.zig` and `aarch64`/`x86_64` macOS, both through
+> `runner.GuestImage` in `src/runner.zig`). See
+> [memory-and-thunk-dispatch.svg](diagrams/memory-and-thunk-dispatch.svg).
 
 ## Overview
 
-A single host buffer backs the guest's 32-bit address space; `GuestMemory`
-translates 32-bit guest VAs so the interpreter behaves identically on WASI
-linear memory and 64-bit macOS (`__PAGEZERO` reserves low 4 GB).
+A single host buffer backs the guest's 32-bit address space. `GuestMemory`
+translates 32-bit guest addresses into it, so the interpreter behaves the same on
+WASI linear memory and on 64-bit macOS, where `__PAGEZERO` reserves the low 4 GB.
 
-## Memory Regions
+## Memory regions
 
-The combined buffer is typically laid out as follows:
+`GuestImage.prepare` lays the combined buffer out as follows:
 
 ```
 [PE Image] [Stack] [Thunks] [Heap]
 ```
 
-### 1. PE Image
-- **Location**: Starts at the preferred `ImageBase` of the main executable.
-- **Size**: `mapped_len` (`main_module.mapped_memory.len` in `wasm_main.zig`), the host-side mapped length of the loaded image, not the raw `SizeOfImage` header field — sections are laid out at their RVAs with page alignment, so the two differ for images with alignment gaps. A `mapped_len` above the 32-bit address-space limit fails the load.
-- **Purpose**: Contains the loaded sections of the main PE executable (.text, .data, .rsrc, etc.).
+A layout whose four regions together exceed the 32-bit limit fails the load with
+`error.ImageTooLarge`.
+
+### 1. PE image
+
+The image starts at the preferred `ImageBase` of the main executable and holds its
+loaded sections (.text, .data, .rsrc, and so on). Its size is
+`main_module.mapped_memory.len`, the length mapped for the header's `SizeOfImage`.
 
 ### 2. Stack
-- **Location**: Immediately follows the PE image.
-- **Size**: the PE header's `SizeOfStackReserve` (`pe.guestStackReserve` in `src/pe.zig`: floored at 64 KB, capped at 16 MB, 0 falls back to the floor). The TEB `StackBase`/`StackLimit` name this region (top just below thunks, bottom above the image), so `_chkstk` fires at the real edge.
-- **Purpose**: The guest x86 stack. `ESP` is initialized to the top of this region.
+
+The guest x86 stack follows the image directly, and `ESP` starts at its top. The
+size is the PE header's `SizeOfStackReserve` (`pe.guestStackReserve` in
+`src/pe.zig`), with a floor of 64 KB and a cap of 16 MB; 0 takes the floor. The
+TEB `StackBase` and `StackLimit` name this region, with the top just below the
+thunks and the bottom just above the image, so `_chkstk` fires at the real edge.
 
 ### 3. Thunks
-- **Location**: Follows the stack.
-- **Size**: `THUNK_RESERVE_BYTES` in `src/x86/thunks.zig` (one 6-byte slot per `MAX_THUNKS` table entry, page-rounded; 24 KB at the current 4096-entry table), pre-filled with `0xCC`. `allocThunkCode` refuses to write past the area.
-- **Purpose**: Contains generated x86 code snippets (`CD FE`, `INT 0xFE`, followed by a 4-byte little-endian thunk ID) used to bridge guest x86 calls to host WASM functions (Win32 API stubs).
+
+The thunk area follows the stack. It holds the generated x86 snippets (`CD FE`,
+which is `INT 0xFE`, then a 4-byte little-endian thunk ID) that take guest calls
+to the host-side Win32 API stubs. Its size is `THUNK_RESERVE_BYTES` in
+`src/x86/thunks.zig`: one 6-byte slot for each `MAX_THUNKS` table entry, rounded
+up to a page, which is 24 KB for the current 4096 entries. The area is pre-filled
+with `0xCC`, and `allocThunkCode` refuses to write past it.
 
 ### 4. Heap
-- **Location**: Follows the thunks.
-- **Size**: the PE header's `SizeOfHeapReserve` (`pe.guestHeapReserve` in `src/pe.zig`: floored at 128 MB, capped at 512 MB, 0 falls back to the floor). The floor is the size the child spawn path proved LINK.EXE needs; the cap is the size the main path once reserved unconditionally (raised from an earlier 32 MB because MSVC `c1.dll` requests ~50 MB+ compiler arenas), kept as the ceiling against a forged reserve. An in-process child PE spawned by `_spawnvp` gets its own buffer laid out the same way (`CHILD_HEAP`, `CHILD_STACK`, `CHILD_THUNK`).
-- **Purpose**: The guest heap, used by `HeapAlloc`, `malloc`, and other guest memory allocation functions.
 
-## Address Translation
+The heap follows the thunks and serves `HeapAlloc`, `malloc`, and the other guest
+allocation functions. The size is the PE header's `SizeOfHeapReserve`
+(`pe.guestHeapReserve` in `src/pe.zig`), with a floor of 128 MB and a cap of
+512 MB; 0 takes the floor. The floor is what LINK.EXE was shown to need when it
+runs as a child. The cap is what the main path once reserved for every program,
+raised from an earlier 32 MB because MSVC `c1.dll` requests compiler arenas of
+50 MB and more. It remains as the ceiling against a forged reserve.
 
-The `GuestMemory` structure uses a `base` pointer (to the host buffer) and a `base_addr`, the guest virtual address that maps to `base[0]`. In WASM mode `base_addr` is the PE's preferred `ImageBase` for the main image, and the raw host address of the buffer for a relocatable child spawned in process, so:
+A child PE that `_spawnvp` runs in process gets its own buffer from the same
+`GuestImage.prepare`, sized from its own header.
+
+## Address translation
+
+`GuestMemory` holds a `base` pointer to the host buffer and a `base_addr`, the
+guest virtual address that maps to `base[0]`. `base_addr` is the preferred
+`ImageBase` of the PE that owns the buffer, for the main image and for an
+in-process child alike:
 
 - `Host Address = Buffer Base + (Guest Virtual Address - base_addr)`
 - `Guest Virtual Address = base_addr + (Host Address - Buffer Base)`
 
-This allows the x86 interpreter to dereference 32-bit pointers by translating them to offsets within the host buffer (WASI linear memory or macOS 16 KB-aligned `mmap` allocation).
+The interpreter uses this to turn each 32-bit guest pointer into an offset within
+the host buffer, which is WASI linear memory or a 16 KB-aligned `mmap` allocation
+on macOS.

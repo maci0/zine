@@ -1,8 +1,8 @@
-# Zine Documentation
+# Zine documentation
 
-> **Interactive Explorer:** Browse all 37 Win32 DLLs, 2,084 exported symbols, architecture diagrams, and platform parity at [maci0.github.io/zine](https://maci0.github.io/zine/) (source: [`docs/index.html`](index.html)).
+The interactive explorer at [maci0.github.io/zine](https://maci0.github.io/zine/) (source: [`docs/index.html`](index.html)) covers all 37 Win32 DLLs, 2,084 exported symbols, the architecture diagrams, and platform parity.
 
-## Getting Started
+## Getting started
 
 | Document | What it covers |
 |---|---|
@@ -11,7 +11,7 @@
 | [tests/README.md](../tests/README.md) | Unit tests, CLI suite, CI gate, benchmarks, and fixtures |
 | [CHANGELOG.md](../CHANGELOG.md) | Release history and upgrade notes |
 
-## Architecture & API Coverage
+## Architecture and API coverage
 
 | Document | What it covers |
 |---|---|
@@ -21,7 +21,7 @@
 | [STATUS.md](STATUS.md) | Canonical implementation state and dated integration suite baseline |
 | [TODO.md](TODO.md) | Prioritized open work |
 
-## Subsystems & Internals
+## Subsystems and internals
 
 | Document | What it covers |
 |---|---|
@@ -35,7 +35,7 @@
 | [WEBGPU_TRANSLATION.md](WEBGPU_TRANSLATION.md) | DirectDraw/D3D to WebGPU translation proposal |
 | [CLI_STATUS.md](CLI_STATUS.md) | Per-binary MSVC 6.0 CLI toolchain tracker |
 
-## Performance & Security
+## Performance and security
 
 | Document | What it covers |
 |---|---|
@@ -44,7 +44,7 @@
 | [performance/ascii-folding.md](performance/ascii-folding.md) | ASCII filename folding benchmarks |
 | [performance/loader-startup.md](performance/loader-startup.md) | DLL directory scan startup benchmarks |
 
-## Historical Records
+## Historical records
 
 | Document | What it covers |
 |---|---|
