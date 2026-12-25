@@ -28,18 +28,18 @@ Get standalone builds from [GitHub Releases](https://github.com/maci0/zine/relea
 All archives run 32-bit Windows programs with the web UI and embedded Win32
 stubs. Optional FLTK (Linux x86/x86_64, macOS) requires a source build.
 
-Download an archive and `SHA256SUMS` into the same directory, verify, and run (e.g. 0.20.0):
+Download an archive and `SHA256SUMS` into the same directory, verify, and run (e.g. 0.21.0):
 
 ```sh
 # Linux (x86_64)
 sha256sum --check --ignore-missing SHA256SUMS &&
-  tar -xzf zine-0.20.0-linux-x86_64-static.tar.gz &&
-  ./zine-0.20.0-linux-x86_64-static/bin/zine --version
+  tar -xzf zine-0.21.0-linux-x86_64-static.tar.gz &&
+  ./zine-0.21.0-linux-x86_64-static/bin/zine --version
 
 # macOS (Apple Silicon)
 shasum -a 256 --check --ignore-missing SHA256SUMS &&
-  tar -xzf zine-0.20.0-macos-aarch64-static.tar.gz &&
-  ./zine-0.20.0-macos-aarch64-static/bin/zine --version
+  tar -xzf zine-0.21.0-macos-aarch64-static.tar.gz &&
+  ./zine-0.21.0-macos-aarch64-static/bin/zine --version
 ```
 
 `zine update` (alias `upgrade`) verifies the latest archive against `SHA256SUMS`,

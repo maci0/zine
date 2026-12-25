@@ -17,6 +17,10 @@ compatibility promise, so breaking changes take the next minor version.
 
 ### Unreleased
 
+### 0.21.0 (2026-12-25)
+
+Documentation and source comments are shorter. Programs run as they did in 0.20.0.
+
 ### 0.20.0 (2026-12-24)
 
 #### Breaking changes
