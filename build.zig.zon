@@ -12,10 +12,6 @@
             .url = "git+https://github.com/sam701/zig-toml.git#4a13e49ce7d19ac2df8b87962d9f23c0f5dd5bdd",
             .hash = "toml-0.3.0-bV14BRmkAQDSILPPyXc31aAXPtJa1Uh8Frug3i6InAUc",
         },
-        .win2kcss = .{
-            .url = "https://github.com/maci0/win2kcss/releases/download/v0.2.0/win2kcss-0.2.0.tar.gz",
-            .hash = "N-V-__8AACBaCgBlrY3CoT1MArz5AwGK2CsLBjUAiY9v91Dk",
-        },
     },
     .paths = .{
         "build.zig",

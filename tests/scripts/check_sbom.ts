@@ -122,9 +122,9 @@ async function checkDefault(sbomPath: string): Promise<void> {
     fail("win2kcss component missing");
   } else {
     const props = propsOf(win2kcss);
-    const zigHash = props.get("zine:zigContentHash") ?? "";
-    if (!zigHash || !zon.includes(zigHash)) {
-      fail(`win2kcss zigContentHash ${JSON.stringify(zigHash)} is not the build.zig.zon pin`);
+    const hashes = (win2kcss.hashes ?? []).map((x) => x.content);
+    if (!hashes.some((h) => /^[0-9a-f]{64}$/.test(h))) {
+      fail("win2kcss hashes missing SHA-256 digest");
     }
     const licFile = props.get("zine:licenseFile") ?? "";
     if (licFile !== "share/licenses/zine/win2kcss.LICENSE") {

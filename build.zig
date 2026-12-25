@@ -868,7 +868,7 @@ const sbom_toml_version = "0.3.0";
 // scanner would compare 64 hex characters against and never match.
 const sbom_toml_hash = "toml-0.3.0-bV14BRmkAQDSILPPyXc31aAXPtJa1Uh8Frug3i6InAUc";
 const sbom_win2kcss_version = "0.2.0";
-const sbom_win2kcss_hash = "N-V-__8AACBaCgBlrY3CoT1MArz5AwGK2CsLBjUAiY9v91Dk";
+const sbom_win2kcss_sha256 = "1d65a8090197aafd5a6f8c9c99b25a2d64a6a5a8e7587041d357d070e1990e3b";
 
 // The SHA-256 of the vendored VanJS repackaging, as hex. VanJS has no upstream
 // version recorded in this tree (the vendored file is a re-wrap, so it matches
@@ -924,14 +924,6 @@ fn addSbom(b: *std.Build, system_libraries: []const SystemLibrary) void {
     }
     if (std.mem.find(u8, zon, sbom_toml_hash) == null) {
         std.log.err("build.zig.zon no longer pins zig-toml hash {s}; update sbom_toml_hash and the SBOM in build.zig", .{sbom_toml_hash});
-        @panic("SBOM dependency hash is stale");
-    }
-    if (std.mem.find(u8, zon, "win2kcss-" ++ sbom_win2kcss_version ++ ".tar.gz") == null) {
-        std.log.err("build.zig.zon no longer resolves win2kcss {s}; update sbom_win2kcss_version and the SBOM in build.zig", .{sbom_win2kcss_version});
-        @panic("SBOM dependency version is stale");
-    }
-    if (std.mem.find(u8, zon, sbom_win2kcss_hash) == null) {
-        std.log.err("build.zig.zon no longer pins win2kcss hash {s}; update sbom_win2kcss_hash and the SBOM in build.zig", .{sbom_win2kcss_hash});
         @panic("SBOM dependency hash is stale");
     }
 
@@ -1048,13 +1040,14 @@ fn addSbom(b: *std.Build, system_libraries: []const SystemLibrary) void {
         "      \"version\": \"" ++ sbom_win2kcss_version ++ "\",\n" ++
         "      \"purl\": \"" ++ win2kcss_ref ++ "\",\n" ++
         "      \"licenses\": [ { \"license\": { \"id\": \"MIT\" } } ],\n" ++
+        "      \"hashes\": [ { \"alg\": \"SHA-256\", \"content\": \"" ++ sbom_win2kcss_sha256 ++ "\" } ],\n" ++
         "      \"externalReferences\": [\n" ++
         "        { \"type\": \"vcs\", \"url\": \"https://github.com/maci0/win2kcss\" },\n" ++
         "        { \"type\": \"distribution\", \"url\": \"https://github.com/maci0/win2kcss/releases/download/v" ++ sbom_win2kcss_version ++ "/win2kcss-" ++ sbom_win2kcss_version ++ ".tar.gz\" }\n" ++
         "      ],\n" ++
         "      \"properties\": [\n" ++
         "        { \"name\": \"zine:consumer\", \"value\": \"src/gui/web_ui.zig\" },\n" ++
-        "        { \"name\": \"zine:zigContentHash\", \"value\": \"" ++ sbom_win2kcss_hash ++ "\" },\n" ++
+        "        { \"name\": \"zine:vendored\", \"value\": \"src/gui/win2kcss\" },\n" ++
         "        { \"name\": \"zine:licenseFile\", \"value\": \"share/licenses/zine/win2kcss.LICENSE\" }\n" ++
         "      ]\n" ++
         "    }";
@@ -1076,8 +1069,8 @@ fn addSbom(b: *std.Build, system_libraries: []const SystemLibrary) void {
     sbom_step.dependOn(&install_document.step);
 }
 
-/// Builds the `win2kcss` module embedding only the dist assets served under `/win2kcss/`.
-fn createWin2kcssModule(b: *std.Build, dep: *std.Build.Dependency) *std.Build.Module {
+/// Builds the `win2kcss` module embedding the vendored dist assets served under `/win2kcss/`.
+fn createWin2kcssModule(b: *std.Build) *std.Build.Module {
     const assets = [_]struct { path: []const u8, content_type: []const u8 }{
         .{ .path = "css/tokens.min.css", .content_type = "text/css; charset=utf-8" },
         .{ .path = "css/core.min.css", .content_type = "text/css; charset=utf-8" },
@@ -1096,7 +1089,7 @@ fn createWin2kcssModule(b: *std.Build, dep: *std.Build.Dependency) *std.Build.Mo
         \\
     ) catch @panic("OOM");
     for (assets) |a| {
-        _ = wf.addCopyFile(dep.path(b.fmt("win2kcss-" ++ sbom_win2kcss_version ++ "/dist/{s}", .{a.path})), a.path);
+        _ = wf.addCopyFile(b.path(b.fmt("src/gui/win2kcss/{s}", .{a.path})), a.path);
         src.appendSlice(b.allocator, b.fmt("    .{{ .path = \"{s}\", .content_type = \"{s}\", .bytes = @embedFile(\"{s}\") }},\n", .{ a.path, a.content_type, a.path })) catch @panic("OOM");
     }
     src.appendSlice(b.allocator, "};\n") catch @panic("OOM");
@@ -1115,7 +1108,7 @@ fn addRootTest(
     web_assets: *std.Build.Step.Options,
 ) *std.Build.Step.Compile {
     const toml_dep = b.dependency("toml", .{ .target = target, .optimize = optimize });
-    const win2kcss_mod = createWin2kcssModule(b, b.dependency("win2kcss", .{}));
+    const win2kcss_mod = createWin2kcssModule(b);
     const t = b.addTest(.{
         .filters = filters,
         .root_module = b.createModule(.{
@@ -1209,14 +1202,13 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
         });
-        const win2kcss_dep = b.dependency("win2kcss", .{});
         if (a == archs_to_build[0]) {
             b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("LICENSE"), .prefix, "share/licenses/zine/LICENSE").step);
             b.getInstallStep().dependOn(&b.addInstallFileWithDir(toml_dep.path("LICENSE"), .prefix, "share/licenses/zine/zig-toml.LICENSE").step);
-            // VanJS is vendored into the binary (van.min.js); shipping the full
-            // license text alongside it keeps the attribution grant traceable.
+            // VanJS and win2kcss are vendored into the binary; shipping their
+            // license texts alongside keeps the attribution grants traceable.
             b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("src/gui/van.LICENSE"), .prefix, "share/licenses/zine/van.LICENSE").step);
-            b.getInstallStep().dependOn(&b.addInstallFileWithDir(win2kcss_dep.path("win2kcss-" ++ sbom_win2kcss_version ++ "/LICENSE"), .prefix, "share/licenses/zine/win2kcss.LICENSE").step);
+            b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("src/gui/win2kcss/LICENSE"), .prefix, "share/licenses/zine/win2kcss.LICENSE").step);
             var system_libraries: std.ArrayList(SystemLibrary) = .empty;
             if (use_fltk) system_libraries.append(b.allocator, .{
                 .name = "fltk",
@@ -1258,7 +1250,7 @@ pub fn build(b: *std.Build) void {
                 cli_test_step.dependOn(&b.addFail("test-cli requires a native or plain wasm32 target; wasm64 and jit_host need a custom runtime").step);
             }
         } else {
-            const win2kcss_mod = createWin2kcssModule(b, win2kcss_dep);
+            const win2kcss_mod = createWin2kcssModule(b);
             const exe = addNativeExe(b, a, target, optimize, toml_dep.module("toml"), win2kcss_mod, if (use_fltk) fltk else null, embed_stubs, web_assets);
             b.installArtifact(exe);
             addCliTest(b, cli_test_step, &.{"zine " ++ package_version}).addArtifactArg2(exe, .{});
@@ -1587,7 +1579,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = fuzz_optimize,
     });
-    const win2kcss_fuzz_mod = createWin2kcssModule(b, b.dependency("win2kcss", .{}));
+    const win2kcss_fuzz_mod = createWin2kcssModule(b);
     const fuzz_exe = b.addExecutable(.{
         .name = "zine-fuzz",
         .root_module = b.createModule(.{
