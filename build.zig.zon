@@ -13,8 +13,8 @@
             .hash = "toml-0.3.0-bV14BRmkAQDSILPPyXc31aAXPtJa1Uh8Frug3i6InAUc",
         },
         .win2kcss = .{
-            .url = "https://github.com/maci0/win2kcss/releases/download/v0.1.0/win2kcss-0.1.0.tar.gz",
-            .hash = "win2kcss-0.1.0-YwR60eeZCQBMeibQFkacDBjAJU9eZqrTssYj68yY8qDX",
+            .url = "https://github.com/maci0/win2kcss/releases/download/v0.1.3/win2kcss-0.1.3.tar.gz",
+            .hash = "N-V-__8AAJviCQCvetDjxwNf06BN1z5lmCaOfzIzOhqBY45O",
         },
     },
     .paths = .{

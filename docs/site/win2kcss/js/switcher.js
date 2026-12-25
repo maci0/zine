@@ -1,12 +1,11 @@
 /** The window that Alt+Tab shows. */
 
 /**
- * Steps through windows with Ctrl+` (the key over Tab), and with Alt+Tab where
- * the system leaves it to the page. Shift goes back, releasing Ctrl or Alt opens
- * the window, Escape does not. `data-icon` on a window is the URL of its
- * picture, `data-title` a shorter name. Needs extras.css.
+ * Cycles windows via Ctrl+` (and Alt+Tab when permitted). Shift reverses;
+ * releasing Ctrl/Alt activates the window; Escape cancels. Reads optional
+ * `data-icon` and `data-title` from windows. Needs `extras.css`.
  * @param {{ windows: () => HTMLElement[], open: (win: HTMLElement) => void }} desktop
- *   What `desktop()` returns, or your own: the windows from bottom to top.
+ *   From `desktop()` or custom, ordered bottom-to-top.
  * @param {{ signal?: AbortSignal }} [options]
  */
 export function switcher(desktop, { signal } = {}) {

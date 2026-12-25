@@ -1,19 +1,17 @@
 /**
- * Moving, sizing and maximizing `.win2k-window` elements.
+ * Moving, sizing, and maximizing `.win2k-window` elements.
  *
- * Geometry is written as inline left, top, width and height through the CSSOM,
- * which a `style-src 'self'` policy allows. A window moves within its offset
- * parent, or within the viewport when it is fixed or a modal dialog.
+ * Writes `left`/`top`/`width`/`height` via CSSOM (safe under `style-src 'self'`).
+ * Windows move within their offset parent, or the viewport when fixed or modal.
  */
 import { track } from "./drag.js";
 
 /** @typedef {{ left: number, top: number, width: number, height: number }} Rect */
 /**
  * @typedef {object} DragOptions
- * @property {AbortSignal} [signal] Removes every listener the call added.
+ * @property {AbortSignal} [signal] Removes added listeners.
  * @property {boolean | (() => boolean)} [outline] Drag a dotted frame and move the
- * window when it is released, as Windows does with "Show window contents while
- * dragging" off. A function is asked at the start of each drag.
+ * window on release (like disabling "Show window contents while dragging"); functions are called per drag.
  */
 
 /** SM_CXMINTRACK and SM_CYMINTRACK: the smallest size Windows lets you drag to. */
@@ -109,8 +107,8 @@ function frameOf(win) {
 }
 
 /**
- * One change of place or size, shown on the window or on a frame until it is
- * kept or undone. Keeping it fires the event `name`.
+ * Applies a move or resize to the window or an outline frame until committed or
+ * cancelled; committing emits `name`.
  * @param {HTMLElement} win @param {"move" | "resize"} name @param {DragOptions["outline"]} outline
  */
 function change(win, name, outline) {
@@ -218,9 +216,8 @@ function sized(start, edge, dx, dy) {
 }
 
 /**
- * Lets a title bar fly from one place to another, as Windows does when a window
- * is minimized, restored or maximized. `--win2k-zoom` is the time it takes; 0s
- * turns it off, and so does `prefers-reduced-motion`.
+ * Animates a flying title bar between viewport rects (minimize, restore, maximize).
+ * Duration comes from `--win2k-zoom`; `0s` or `prefers-reduced-motion` disables it.
  * @param {DOMRect | undefined} from @param {DOMRect | undefined} to In the viewport.
  */
 export function zoomTitle(from, to) {
@@ -272,10 +269,10 @@ export function toggleMaximize(win, on = !isMaximized(win)) {
 }
 
 /**
- * Moves or sizes a window from the keyboard, like Move and Size in a system
- * menu: arrow keys act, Enter keeps the result, Escape puts it back.
+ * Moves or sizes a window via keyboard (system menu Move/Size): arrow keys adjust,
+ * Enter commits, Escape cancels.
  * @param {HTMLElement} win @param {"move" | "size"} mode @param {Pick<DragOptions, "outline">} [options]
- * @returns {Promise<void>} Settles when the user is done.
+ * @returns {Promise<void>} Settles when done.
  */
 export function moveWithKeys(win, mode, { outline } = {}) {
   return new Promise((resolve) => {

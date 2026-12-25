@@ -1,9 +1,8 @@
 /** Tabs that switch pages, with arrow keys. */
 
 /**
- * Runs a `.win2k-tabs` with `role="tablist"`. Each tab names its page with
- * `aria-controls`; the pages of the other tabs get `hidden`. Fires
- * `win2k:change` on the list, with the tab as `detail.tab`.
+ * Runs `.win2k-tabs` (`role="tablist"`): toggles `hidden` on panels linked via
+ * `aria-controls` and emits `win2k:change` (`detail.tab`) on the list.
  * @param {HTMLElement} list @param {{ signal?: AbortSignal }} [options]
  */
 export function tabs(list, { signal } = {}) {

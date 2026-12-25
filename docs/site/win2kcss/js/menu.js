@@ -1,21 +1,19 @@
 /**
- * Menu bars, menu buttons and context menus, with the keys Windows gives them.
+ * Menu bars, menu buttons, and context menus with Windows keyboard behavior.
  *
- * A trigger is an element with `aria-haspopup`, followed by its `.win2k-menu`:
+ * A trigger has `aria-haspopup` followed by its `.win2k-menu`:
  *
  *     <li role="none">
  *       <button class="win2k-menubar-item" role="menuitem" aria-haspopup="menu" aria-expanded="false">File</button>
  *       <ul class="win2k-menu" role="menu">...</ul>
  *     </li>
  *
- * Choosing an item closes the menu, puts focus back where it was, changes the
- * check mark if the item has one, and then clicks the item, so a plain click
- * listener works. `win2k:select` follows, and bubbles.
+ * Choosing an item closes the menu, restores focus, toggles its check mark,
+ * clicks the item (so plain click listeners work), and emits bubbling `win2k:select`.
  */
 
 /**
- * Where focus goes when a menu closes: nowhere, to the menu's title, or to what
- * had it before.
+ * Focus target on menu close: none, menu title, or prior focus.
  * @typedef {"stay" | "title" | "back"} Refocus
  */
 /** @typedef {{ signal?: AbortSignal }} Options Aborting `signal` removes every listener the call added. */
@@ -182,8 +180,7 @@ function behave(root, { signal, button, open, close, onEdge }) {
     { signal },
   );
 
-  // In the capture phase, so the menu is gone and focus is back by the time the
-  // item's own listeners run: they may open a window that takes focus.
+  // Capture phase ensures menu closes and focus restores before item listeners run (which may focus a new window).
   root.addEventListener(
     "click",
     (event) => {
@@ -402,9 +399,9 @@ export function menuButton(button, { signal } = {}) {
 }
 
 /**
- * Opens `menu` at the pointer when a target is right-clicked or long-pressed,
- * and at the focused element for the Menu key and Shift+F10. The menu is moved
- * to the end of the body, or of the dialog the target is in.
+ * Opens `menu` at the pointer on right-click or long-press, or at the focused
+ * element on Menu key / Shift+F10. Reparents the menu to the end of `body` or
+ * the target's enclosing dialog.
  * @param {HTMLElement | HTMLElement[]} targets @param {HTMLElement} menu A `.win2k-menu`. @param {Options} [options]
  */
 export function contextMenu(targets, menu, { signal } = {}) {

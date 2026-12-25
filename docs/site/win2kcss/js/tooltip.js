@@ -3,9 +3,8 @@
 const DELAY = 500;
 
 /**
- * Shows the `data-tooltip` text of any element below `root` after the pointer
- * rests on it, or at once when it gets keyboard focus. Escape hides it. The text
- * becomes the element's description for screen readers.
+ * Displays `data-tooltip` text under `root` on hover delay or immediately on
+ * keyboard focus (Escape hides) and links it as the element's accessible description.
  * @param {HTMLElement} [root] @param {{ signal?: AbortSignal }} [options]
  */
 export function tooltips(root = document.body, { signal } = {}) {

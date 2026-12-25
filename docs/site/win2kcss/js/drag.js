@@ -4,9 +4,8 @@
 const THRESHOLD = 4;
 
 /**
- * Follows a pointer from `pointerdown` until it is released, or Escape or the
- * browser cancels it. `move` gets the distance from the start, from the first
- * `THRESHOLD` pixels on.
+ * Tracks a pointer from `pointerdown` until release, Escape, or browser cancel;
+ * invokes `move(dx, dy)` once movement passes `THRESHOLD`.
  * @param {HTMLElement} target @param {PointerEvent} down
  * @param {(dx: number, dy: number) => void} move @param {(keep: boolean) => void} done
  */
@@ -18,8 +17,7 @@ export function track(target, down, move, done) {
     ended.abort();
     done(keep);
   };
-  // WebKit would select the text the pointer passes, and the next press would
-  // drag that text instead of the window.
+  // Prevent WebKit text selection during drag (subsequent press would drag selected text).
   const pressed = new AbortController();
   for (const name of ["selectstart", "dragstart"]) {
     document.addEventListener(name, (event) => event.preventDefault(), { signal: pressed.signal });

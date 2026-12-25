@@ -867,8 +867,8 @@ const sbom_toml_version = "0.3.0";
 // as the zine:zigContentHash property rather than a SHA-256 hash entry a
 // scanner would compare 64 hex characters against and never match.
 const sbom_toml_hash = "toml-0.3.0-bV14BRmkAQDSILPPyXc31aAXPtJa1Uh8Frug3i6InAUc";
-const sbom_win2kcss_version = "0.1.0";
-const sbom_win2kcss_hash = "win2kcss-0.1.0-YwR60eeZCQBMeibQFkacDBjAJU9eZqrTssYj68yY8qDX";
+const sbom_win2kcss_version = "0.1.3";
+const sbom_win2kcss_hash = "N-V-__8AAJviCQCvetDjxwNf06BN1z5lmCaOfzIzOhqBY45O";
 
 // The SHA-256 of the vendored VanJS repackaging, as hex. VanJS has no upstream
 // version recorded in this tree (the vendored file is a re-wrap, so it matches
@@ -926,7 +926,7 @@ fn addSbom(b: *std.Build, system_libraries: []const SystemLibrary) void {
         std.log.err("build.zig.zon no longer pins zig-toml hash {s}; update sbom_toml_hash and the SBOM in build.zig", .{sbom_toml_hash});
         @panic("SBOM dependency hash is stale");
     }
-    if (std.mem.find(u8, zon, "win2kcss-" ++ sbom_win2kcss_version ++ "-") == null) {
+    if (std.mem.find(u8, zon, "win2kcss-" ++ sbom_win2kcss_version ++ ".tar.gz") == null) {
         std.log.err("build.zig.zon no longer resolves win2kcss {s}; update sbom_win2kcss_version and the SBOM in build.zig", .{sbom_win2kcss_version});
         @panic("SBOM dependency version is stale");
     }
@@ -1076,6 +1076,33 @@ fn addSbom(b: *std.Build, system_libraries: []const SystemLibrary) void {
     sbom_step.dependOn(&install_document.step);
 }
 
+/// Builds the `win2kcss` module embedding only the dist assets served under `/win2kcss/`.
+fn createWin2kcssModule(b: *std.Build, dep: *std.Build.Dependency) *std.Build.Module {
+    const assets = [_]struct { path: []const u8, content_type: []const u8 }{
+        .{ .path = "css/tokens.min.css", .content_type = "text/css; charset=utf-8" },
+        .{ .path = "css/core.min.css", .content_type = "text/css; charset=utf-8" },
+        .{ .path = "css/shell.min.css", .content_type = "text/css; charset=utf-8" },
+        .{ .path = "css/cursors.min.css", .content_type = "text/css; charset=utf-8" },
+        .{ .path = "css/extras.min.css", .content_type = "text/css; charset=utf-8" },
+        .{ .path = "css/controls.min.css", .content_type = "text/css; charset=utf-8" },
+        .{ .path = "css/dialogs.min.css", .content_type = "text/css; charset=utf-8" },
+        .{ .path = "js/global.min.js", .content_type = "application/javascript; charset=utf-8" },
+    };
+    const wf = b.addWriteFiles();
+    var src: std.ArrayList(u8) = .empty;
+    src.appendSlice(b.allocator,
+        \\pub const File = struct { path: []const u8, content_type: []const u8, bytes: []const u8 };
+        \\pub const files = [_]File{
+        \\
+    ) catch @panic("OOM");
+    for (assets) |a| {
+        _ = wf.addCopyFile(dep.path(b.fmt("win2kcss-" ++ sbom_win2kcss_version ++ "/dist/{s}", .{a.path})), a.path);
+        src.appendSlice(b.allocator, b.fmt("    .{{ .path = \"{s}\", .content_type = \"{s}\", .bytes = @embedFile(\"{s}\") }},\n", .{ a.path, a.content_type, a.path })) catch @panic("OOM");
+    }
+    src.appendSlice(b.allocator, "};\n") catch @panic("OOM");
+    return b.createModule(.{ .root_source_file = wf.add("win2kcss.zig", src.items) });
+}
+
 /// A test binary over src/test_root.zig, which reaches registry_config.zig, the
 /// one consumer of the pinned toml package: without that import the parse path
 /// is unanalyzable under `zig build test`.
@@ -1088,7 +1115,7 @@ fn addRootTest(
     web_assets: *std.Build.Step.Options,
 ) *std.Build.Step.Compile {
     const toml_dep = b.dependency("toml", .{ .target = target, .optimize = optimize });
-    const win2kcss_dep = b.dependency("win2kcss", .{});
+    const win2kcss_mod = createWin2kcssModule(b, b.dependency("win2kcss", .{}));
     const t = b.addTest(.{
         .filters = filters,
         .root_module = b.createModule(.{
@@ -1098,7 +1125,7 @@ fn addRootTest(
             .single_threaded = if (target.result.cpu.arch == .wasm32) true else null,
             .imports = &.{
                 .{ .name = "toml", .module = toml_dep.module("toml") },
-                .{ .name = "win2kcss", .module = win2kcss_dep.module("win2kcss") },
+                .{ .name = "win2kcss", .module = win2kcss_mod },
             },
         }),
     });
@@ -1189,7 +1216,7 @@ pub fn build(b: *std.Build) void {
             // VanJS is vendored into the binary (van.min.js); shipping the full
             // license text alongside it keeps the attribution grant traceable.
             b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("src/gui/van.LICENSE"), .prefix, "share/licenses/zine/van.LICENSE").step);
-            b.getInstallStep().dependOn(&b.addInstallFileWithDir(win2kcss_dep.path("LICENSE"), .prefix, "share/licenses/zine/win2kcss.LICENSE").step);
+            b.getInstallStep().dependOn(&b.addInstallFileWithDir(win2kcss_dep.path("win2kcss-" ++ sbom_win2kcss_version ++ "/LICENSE"), .prefix, "share/licenses/zine/win2kcss.LICENSE").step);
             var system_libraries: std.ArrayList(SystemLibrary) = .empty;
             if (use_fltk) system_libraries.append(b.allocator, .{
                 .name = "fltk",
@@ -1231,7 +1258,8 @@ pub fn build(b: *std.Build) void {
                 cli_test_step.dependOn(&b.addFail("test-cli requires a native or plain wasm32 target; wasm64 and jit_host need a custom runtime").step);
             }
         } else {
-            const exe = addNativeExe(b, a, target, optimize, toml_dep.module("toml"), win2kcss_dep.module("win2kcss"), if (use_fltk) fltk else null, embed_stubs, web_assets);
+            const win2kcss_mod = createWin2kcssModule(b, win2kcss_dep);
+            const exe = addNativeExe(b, a, target, optimize, toml_dep.module("toml"), win2kcss_mod, if (use_fltk) fltk else null, embed_stubs, web_assets);
             b.installArtifact(exe);
             addCliTest(b, cli_test_step, &.{"zine " ++ package_version}).addArtifactArg2(exe, .{});
 
@@ -1252,7 +1280,7 @@ pub fn build(b: *std.Build) void {
                 const run_optimize = optimize_opt orelse release_opt orelse std.lang.Optimize.debug;
                 const run_exe = if (run_optimize == optimize) exe else blk: {
                     const run_toml = b.dependency("toml", .{ .target = target, .optimize = run_optimize });
-                    break :blk addNativeExe(b, a, target, run_optimize, run_toml.module("toml"), win2kcss_dep.module("win2kcss"), if (use_fltk) fltk else null, embed_stubs, web_assets);
+                    break :blk addNativeExe(b, a, target, run_optimize, run_toml.module("toml"), win2kcss_mod, if (use_fltk) fltk else null, embed_stubs, web_assets);
                 };
                 const run_cmd = b.addRunArtifact(run_exe);
                 run_step.dependOn(&run_cmd.step);
@@ -1559,7 +1587,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = fuzz_optimize,
     });
-    const win2kcss_fuzz_dep = b.dependency("win2kcss", .{});
+    const win2kcss_fuzz_mod = createWin2kcssModule(b, b.dependency("win2kcss", .{}));
     const fuzz_exe = b.addExecutable(.{
         .name = "zine-fuzz",
         .root_module = b.createModule(.{
@@ -1568,7 +1596,7 @@ pub fn build(b: *std.Build) void {
             .optimize = fuzz_optimize,
             .imports = &.{
                 .{ .name = "toml", .module = toml_fuzz_dep.module("toml") },
-                .{ .name = "win2kcss", .module = win2kcss_fuzz_dep.module("win2kcss") },
+                .{ .name = "win2kcss", .module = win2kcss_fuzz_mod },
             },
         }),
     });

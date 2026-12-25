@@ -31,14 +31,12 @@ const MIN_COLUMN = 24;
  */
 
 /**
- * Fills an empty `.win2k-listview` that has an `aria-label`. Needs listview.css.
- * One row can be selected: with a press, the arrow keys, Home, End, Page Up,
- * Page Down or by typing. Below 460 pixels each row has two lines, if you
- * give `compact`.
+ * Populates an empty `.win2k-listview` (requires `aria-label` and `listview.css`).
+ * Supports single selection via pointer, arrows, Home/End, Page Up/Down, and
+ * typeahead; switches to two-line `compact` rows below 460 px.
  *
- * Fires `win2k:change` with `detail.items` when the selection changes,
- * `win2k:activate` with `detail.item` for Enter, a double click or a tap, and
- * `win2k:resize` with `detail.id` and `detail.width` after a column was sized.
+ * Fires `win2k:change` (`detail.items`), `win2k:activate` (`detail.item`) on
+ * Enter/double-click/tap, and `win2k:resize` (`detail.id`, `detail.width`) on column resize.
  * @template T
  * @param {HTMLElement} box @param {ListViewOptions<T>} options
  */
@@ -214,7 +212,7 @@ export function listview(box, { columns, sort, icon, compact, empty = "", signal
     if (at >= 0) emit("activate", { item: items[at] }, rows.get(at));
   };
 
-  /** Shows other items. An item that was selected and is still there stays selected. @param {T[]} next */
+  /** Replaces items, preserving selection if still present. @param {T[]} next */
   const setItems = (next) => {
     const kept = items[at];
     const column = columns.find((c) => c.id === order?.id);

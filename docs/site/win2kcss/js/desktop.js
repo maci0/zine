@@ -22,13 +22,12 @@ const titleRect = (win) => win.querySelector(":scope > .win2k-titlebar")?.getBou
 const emit = (win, name) => win.dispatchEvent(new CustomEvent(`win2k:${name}`, { bubbles: true, cancelable: true }));
 
 /**
- * Manages the windows that are children of `root`. Each one drags and stacks,
- * and sizes if it has a maximize button. All but the top one are `win2k-inactive`.
+ * Manages child `.win2k-window` elements of `root`: dragging, stacking, sizing
+ * (when a maximize button exists), and `win2k-inactive` on background windows.
  *
- * A window fires `win2k:open` when it is shown and a cancelable `win2k:close`
- * before it is hidden. Its title bar flies to its taskbar button and back, for the
- * time in `--win2k-zoom`. `data-icon` on a window is the image URL for its taskbar
- * button, `data-title` a shorter text for it.
+ * Fires `win2k:open` on show and cancelable `win2k:close` before hide. Title
+ * bars animate to/from taskbar buttons over `--win2k-zoom`. Optional `data-icon`
+ * and `data-title` customize the taskbar button.
  * @param {HTMLElement} root @param {DesktopOptions} [options]
  */
 export function desktop(root, { signal, tasks, outline } = {}) {
