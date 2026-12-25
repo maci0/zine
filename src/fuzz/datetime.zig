@@ -4,22 +4,20 @@
 //!
 //! One input is 20 guest-chosen bytes: eight `u16` `SYSTEMTIME` fields
 //! (16 bytes, exactly the struct the guest fills) plus a flags word and
-//! a capacity selector. Every field is full-range `u16` — month 0 and
-//! 65535, day 0, hour 65535, year 0 and 65535 — because the guest struct
-//! is untrusted and the stubs fold or recompute rather than validate:
-//! month folds mod 12 into the name table, a real calendar date
-//! recomputes its weekday through `daysFromCivil`, garbage dates fold
-//! the caller's weekday mod 7, and the 12-hour clock folds mod 12. A
-//! regression there indexes a name table out of bounds, traps in
-//! `getDaysInMonth`/calendar arithmetic, or writes past the caller's
-//! buffer.
+//! a capacity selector. Every field is full-range `u16` (month 0 and 65535, day
+//! 0, hour 65535, year 0 and 65535) because the guest struct is untrusted and
+//! the stubs fold or recompute rather than validate: month folds mod 12 into
+//! the name table, a real calendar date recomputes its weekday through
+//! `daysFromCivil`, garbage dates fold the caller's weekday mod 7, and the
+//! 12-hour clock folds mod 12. A mistake there indexes a name table out of
+//! bounds, traps in `getDaysInMonth`/calendar arithmetic, or writes past the
+//! caller's buffer.
 //!
 //! The stubs read the struct and write the buffer through
 //! `trace.addr`, which is the identity on native hosts, so the harness
 //! passes host pointers exactly as the locale unit tests do. The
 //! `lpFormat` picture pointer is ignored by both stubs (documented
-//! fallback), so the harness passes null and never hands the stubs a
-//! guest string to chase.
+//! fallback), so the harness passes null.
 //!
 //! Contracts checked for every flag combination the bits select:
 //!
@@ -34,7 +32,7 @@
 //!   `civil_time`: the name at `(daysFromCivil + 4) mod 7` is the one
 //!   printed (pair assertion across the formatting boundary);
 //! - the day/month names printed for garbage fields are always members
-//!   of the stub's tables (no out-of-bounds read can hide).
+//!   of the stub's tables.
 
 const std = @import("std");
 const locale = @import("../win32/kernel32/locale.zig");
@@ -130,8 +128,8 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
     const flags = readU32(data, 16);
     const st_ptr = @intFromPtr(&st);
 
-    // Date shapes: 0 = short, 0x2 = long, 0x8 = year-month. Every shape
-    // runs on every input so a mutation cannot hide outside its shape.
+    // Date shapes: 0 = short, 0x2 = long, 0x8 = year-month. Every shape runs on
+    // every input.
     const date_flags = [_]u32{ 0, 0x2, 0x8 };
     for (date_flags) |dflags| {
         const queried = locale.stub_GetDateFormatA(0, dflags, st_ptr, 0, 0, 0);
@@ -174,7 +172,7 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
         if (rc2 != queried) return error.LengthDisagrees;
         if (!std.mem.eql(u8, out2[0 .. need - 1], text)) return error.FormatNotRepeatable;
 
-        // Long date: "Weekday, Month D, YYYY" — both names must be table
+        // Long date: "Weekday, Month D, YYYY". Both names must be table
         // members, and for a real calendar date the weekday must be the
         // calendar's, recomputed independently here.
         if (dflags == 0x2) {

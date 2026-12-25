@@ -1,10 +1,9 @@
-//! The one seed the fuzz driver and the unit-test replay both stream from.
+//! The seed the fuzz driver and the unit-test replay both stream from.
 //!
 //! `zig build fuzz` prints this value when `ZINE_FUZZ_SEED` is unset, and
 //! `zig build test` mutates with the same number, so a mutation that breaks a
-//! parser contract breaks for the same reason under both gates. Two literals
-//! would let the gates explore different streams, and the input a fuzzer run
-//! blamed would not be the input the unit test re-derives.
+//! parser contract breaks under both gates, and the unit test re-derives the
+//! input a fuzzer run reported.
 
 const std = @import("std");
 const testing = std.testing;
@@ -15,8 +14,8 @@ const testing = std.testing;
 pub const default: u64 = 0x5eed_f022_1ab7_5c0d;
 
 /// Resolves the mutation stream's only entropy source. An unparsable value is
-/// rejected rather than silently falling back, which would replay a different
-/// stream than the one that failed.
+/// rejected: a fallback would replay a different stream than the one that
+/// failed.
 pub fn fromEnv(text: ?[]const u8) !u64 {
     const value = text orelse return default;
     return std.fmt.parseInt(u64, value, 0) catch error.InvalidFuzzSeed;

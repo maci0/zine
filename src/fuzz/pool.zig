@@ -93,9 +93,9 @@ test "pool claim: reused counter claims every index exactly once in the next bat
     // A pool that runs batch after batch over one counter must reset
     // between batches: without the reset every claim in batch 2 still
     // reads past its total and returns null, so the batch silently
-    // runs nothing. Pin both directions: batch 1 claims each index
-    // once, batch 2 (same counter, after reset) claims each index
-    // once again, and a claim with no reset in between stays drained.
+    // runs nothing. Batch 1 claims each index once, batch 2 (same counter,
+    // after reset) claims each index once again, and a claim with no reset in
+    // between stays drained.
     const total = 7;
     const workers = 4;
     var counter = ClaimCounter.init();

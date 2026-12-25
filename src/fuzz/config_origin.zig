@@ -2,10 +2,10 @@
 //!
 //! One input is one environment value (and, for the Origin check, one
 //! `Origin` header a browser sends on the WebSocket handshake). The
-//! values arrive from the operator's environment and from any web page
-//! the operator visits — the Origin allowlist is the only thing standing
-//! between a malicious page and example-UI drive-by control (cross-site
-//! WebSocket hijacking), so it is fuzzed as an untrusted-input surface.
+//! values arrive from the operator's environment and from any web page the
+//! operator visits. The Origin allowlist is all that keeps a malicious page
+//! from controlling the UI (cross-site WebSocket hijacking), so it is fuzzed as
+//! an untrusted-input surface.
 //!
 //! The input splits at the first NUL (when present) into a host value
 //! and an origin value; without one, the whole input is the host value
@@ -20,8 +20,8 @@
 //!   formatting into `WebServer.url`/`wsUrl` and back through
 //!   `std.Io.net.IpAddress.parse` at the configured port;
 //! - an accepted `Origin` is exactly the canonical
-//!   `http://host:port` spelling for the configured host/port, or — only
-//!   when the bind is loopback — one of the loopback aliases; no other
+//!   `http://host:port` spelling for the configured host/port, or, only when
+//!   the bind is loopback, one of the loopback aliases; no other
 //!   string is ever accepted;
 //! - hostile host bytes (spaces, brackets, ports, overlong input) are
 //!   rejected, never copied into the fixed host buffer.
@@ -114,10 +114,10 @@ fn splitFields(data: []const u8) Field {
 }
 
 /// Runs one split input through the real config parsers and checks the
-/// startup invariants. A malformed value the parser rejects is not a
-/// failure — only a rejection that half-applies, an accepted value that
-/// breaks its documented range, a host that does not round-trip, or an
-/// allowed non-canonical Origin is.
+/// startup invariants. A malformed value the parser rejects is not a failure. A
+/// rejection that half-applies, an accepted value that breaks its documented
+/// range, a host that does not round-trip, and an allowed non-canonical Origin
+/// are.
 pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
     const fields = splitFields(data);
 

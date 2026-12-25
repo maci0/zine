@@ -87,8 +87,8 @@ pub const seeds = [_][]const u8{
     &([_]u8{ 'M', 'Z' } ++ @as([62]u8, @splat(0))),
 };
 
-/// Buffer sizes the harness copies into, small enough that a length field
-/// larger than them is truncated rather than trusted.
+/// Buffer sizes the harness copies into, small enough that a larger length
+/// field is truncated.
 const narrow_buf_len = 64;
 const wide_buf_len = 64;
 

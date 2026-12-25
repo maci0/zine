@@ -5,7 +5,7 @@
 //! filename, CP1252 byte reaching a UTF-8 store), exactly as a `*A`/`W`
 //! API or a resource parser hands it to an escaper.
 //!
-//! Three escapers claim the same contract and must not drift:
+//! Three escapers share one contract and must agree:
 //! `json_escape.jsonEscape` (src/json_escape.zig) (fixed buffer), `jsonEscapeAppend`
 //! (builder), and `loader/json_utils.writeJsonString` (resource parsers).
 //! Their documented differences are only the framing ones: CR dropped by

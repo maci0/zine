@@ -2,9 +2,9 @@
 //!
 //! One input is raw bytes a guest supplies to a `W` or `*A` API: a wide
 //! string (read as little-endian UTF-16 units, two bytes each) and, in the
-//! second half, an ANSI/UTF-8 string. Every guest-visible string — window
-//! titles, file paths, module names, registry values — crosses one of
-//! these converters, and the results land in fixed-size stores, the
+//! second half, an ANSI/UTF-8 string. Every guest-visible string (window
+//! titles, file paths, module names, registry values) crosses one of these
+//! converters, and the results land in fixed-size stores, the
 //! module registry's folded keys, and the log. Surrogate halves, overlong
 //! and truncated sequences, and combining-mark runs are all guest-chosen.
 //!

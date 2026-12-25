@@ -7,8 +7,8 @@
 //! little-endian UTF-16 units. Both split halves also carry a trailing
 //! segment selecting the code page, the declared lengths, and the output
 //! capacities, so mutations reach the `-1` (NUL-terminated) lengths, the
-//! size queries, the too-small-buffer failures, and the invalid code
-//! page rejection — shapes `text_conv` never drives, because it calls
+//! size queries, the too-small-buffer failures, and the invalid code page
+//! rejection. `text_conv` never drives those shapes, because it calls
 //! the `ansi.zig`/`text_utils.zig` helpers directly and stores results
 //! in slices whose returned length is the contract. Here the contract
 //! is Win32's: the size query must agree with the conversion, a short
@@ -39,8 +39,8 @@
 //! - pair across the trust boundary: multibyte -> wide -> multibyte
 //!   reproduces the convertible text (CP1252: byte-identical except
 //!   the five undefined bytes, which become `?`; UTF-8: the valid
-//!   text, with each invalid byte replaced by U+FFFD on the way in and
-//!   therefore `?` on the way back), and wide -> multibyte -> wide
+//!   text, with each invalid byte replaced by U+FFFD), and wide -> multibyte ->
+//!   wide
 //!   reproduces the wide text modulo the documented replacements
 //!   (lone surrogates become U+FFFD/`?`, unmappable code points become
 //!   `?` in CP1252);
@@ -148,7 +148,7 @@ fn checkByteCanary(buf: []const u8, written: usize) Failure!void {
 /// stub's exact-capacity contract is checked against the window the
 /// query sized, and the slack past `need` catches writes past the
 /// reported length. Inputs reach 4096 bytes and a UTF-8 byte can widen
-/// to two units, so fixed windows overflow — size from the query.
+/// to two units, so a fixed window would overflow; size it from the query.
 fn wideWindow(allocator: std.mem.Allocator, need: usize) Failure!?[]u16 {
     const buf = allocator.alloc(u16, need + 16) catch return error.OutOfMemory;
     @memset(buf, canary_u16);
@@ -242,10 +242,8 @@ fn checkMultibyte(allocator: std.mem.Allocator, mb: []const u8, mb_nul: []const 
 /// The multibyte text a round trip must reproduce: CP1252 bytes map to
 /// the same byte except the five undefined ones, which become `?`
 /// (their C1 code points have no CP1252 byte); UTF-8 decodes per byte
-/// (invalid -> U+FFFD) and re-encodes, so invalid bytes become `?`
-/// (U+FFFD has no CP1252 byte on the way back if the return code page
-/// were 1252 — here the return uses the same page, so U+FFFD encodes
-/// EF BF BD; valid sequences reproduce exactly).
+/// (invalid -> U+FFFD) and re-encodes, so an invalid byte becomes EF BF BD and
+/// valid sequences reproduce exactly.
 fn expectedMultibyteRoundTrip(allocator: std.mem.Allocator, mb: []const u8, is_utf8: bool) Failure![]u8 {
     if (!is_utf8) {
         const out = allocator.alloc(u8, mb.len) catch return error.OutOfMemory;
@@ -268,8 +266,8 @@ fn expectedMultibyteRoundTrip(allocator: std.mem.Allocator, mb: []const u8, is_u
             continue;
         };
         if (i + seq_len > mb.len) {
-            // Truncated tail: one U+FFFD, advance one byte, retry —
-            // the stub's decodeUtf8At step, so a following ASCII byte
+            // Truncated tail: one U+FFFD, advance one byte, retry, as the
+            // stub's decodeUtf8At does, so a following ASCII byte
             // still decodes as itself.
             list.appendSlice(allocator, "\u{FFFD}") catch return error.OutOfMemory;
             i += 1;
@@ -352,8 +350,8 @@ fn checkWide(allocator: std.mem.Allocator, wide: []const u16, wide_nul: []const 
     }
 
     // `-1` form: the stub scans to the first NUL unit (embedded zeros
-    // end the string), so the count is the query over that prefix plus
-    // the terminator's single byte — equal to need+1 only when the
+    // end the string), so the count is the query over that prefix plus the
+    // terminator's single byte. That equals need+1 only when the
     // wide text holds no embedded NUL.
     const wide_prefix_len = std.mem.indexOfScalar(u16, wide, 0) orelse wide.len;
     const prefix_need = locale.WideCharToMultiByte(cp, 0, @intFromPtr(wide.ptr), @intCast(wide_prefix_len), 0, 0, null, null);
@@ -439,8 +437,8 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
     // scan for it, and the input slice itself may hold no NUL within
     // the stub's 64 KiB scan window past its end. Both scans read in
     // blocks (`trace.c_span`/`c_span_w` copy `[0..block_len]` chunks),
-    // so the copies carry zero slack past the terminator — an exact-fit
-    // allocation faults when a block copy straddles its end.
+    // so the copies carry zeroed slack past the terminator: an exact-fit
+    // allocation would fault when a block copy straddles its end.
     const mb_nul = try allocator.alloc(u8, mb.len + 65);
     defer allocator.free(mb_nul);
     @memset(mb_nul, 0);

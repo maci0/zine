@@ -6,18 +6,17 @@
 //! `printf` was handed and the scan text is whatever the guest read from a
 //! file or stdin, so widths, precisions, length modifiers, float bits and
 //! digit runs are all attacker-chosen. The formatter saturates widths and
-//! digit runs and expands floats exactly; a regression there traps
+//! digit runs and expands floats exactly; a mistake there traps
 //! (overflow panic in debug), loops on padding, or writes outside its
 //! output window.
 //!
 //! Guest pointers (`%s` strings, sscanf outputs) must lie below 4 GiB, so
-//! the harness maps pages with `platform.mmap` — the same device the unit
-//! tests in fmt.zig use — and frees them before returning, which keeps
-//! the replay's leak check meaningful under both allocators. `%s` reads up
-//! to 4096 bytes from its pointer and sscanf `%s` writes an unbounded
-//! token, so strings sit in their own page and scan targets are spaced a
-//! page apart: a runaway write then lands in a sentinel page
-//! instead of corrupting the harness.
+//! the harness maps pages with `platform.mmap`, as the unit tests in fmt.zig
+//! do, and frees them before returning, which keeps the replay's leak check
+//! meaningful under both allocators. `%s` reads up to 4096 bytes from its
+//! pointer and sscanf `%s` writes an unbounded token, so strings sit in their
+//! own page and scan targets are spaced a page apart: a runaway write then
+//! lands in a sentinel page instead of corrupting the harness.
 
 const std = @import("std");
 const fmtmod = @import("../win32/msvcrt/fmt.zig");
@@ -179,10 +178,9 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
     // Scan side: the same bytes are the text under scan, one page per
     // output slot, sentinel-filled. Slots past the reported matches must
     // be untouched; a `%s` token longer than its page would cross into the
-    // next slot's sentinel and surface as a write there only if it is also
-    // past the reported matches — the count check below is the contract
-    // sscanf itself owes, the page spacing is what keeps a bad token from
-    // segfaulting the harness before it can be reported.
+    // next slot's sentinel and show there only if it is also past the reported
+    // matches. The page spacing keeps a bad token from segfaulting the harness
+    // before the count check below can report it.
     @memset(scan_region, 0xA5);
     var scan_args: [scan_arg_slots]u32 = undefined;
     for (&scan_args, 0..) |*slot, i| {

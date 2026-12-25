@@ -170,8 +170,8 @@ fn checkToHost(data: []const u8) Failure!u64 {
             .passthrough => {
                 // Absolute POSIX input is normalized at the host root:
                 // `.`/`..`/`//` never survive, and the result stays
-                // absolute. (It used to pass through verbatim, which let
-                // `/drive_c/x/../../etc/passwd` escape unresolved.)
+                // absolute. Otherwise `/drive_c/x/../../etc/passwd` would
+                // escape unresolved.
                 if (!std.mem.startsWith(u8, result, "/")) return error.MappingWrong;
                 if (hasTraversalComponent(result)) return error.TraversalComponent;
                 // No empty components beyond the leading separator.
