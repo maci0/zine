@@ -7,10 +7,9 @@
 
 ## Overview
 
-A single host-allocated buffer represents the guest's 32-bit address space.
-`GuestMemory` translates 32-bit guest virtual addresses within it so the x86
-software interpreter works identically on WASI linear memory and 64-bit macOS
-(where `__PAGEZERO` reserves the low 4 GB).
+A single host buffer backs the guest's 32-bit address space; `GuestMemory`
+translates 32-bit guest VAs so the interpreter behaves identically on WASI
+linear memory and 64-bit macOS (`__PAGEZERO` reserves low 4 GB).
 
 ## Memory Regions
 

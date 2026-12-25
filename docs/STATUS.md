@@ -6,11 +6,7 @@ compatibility, and FLTK/web GUIs. See [ARCHITECTURE.md](ARCHITECTURE.md),
 [TODO.md](TODO.md) for remaining work, and [CLI_STATUS.md](CLI_STATUS.md) for MSVC.
 
 *Last verified: 2026-08-08 (native 158/0, native64 158/0, wasmtime 128/0, FLTK smoke 20/0)*
-
-These counts predate later guest-visible fixes and have not been re-measured:
-the suites need the external MSVC binaries under `MSVC_ROOT`, which is not
-part of this repository. Treat the numbers as a dated baseline, not a current
-run.
+Dated baseline (not re-measured; suites need external MSVC binaries under `MSVC_ROOT`).
 
 ## Verification state
 
@@ -83,9 +79,9 @@ context menu are FLTK-verified manually under Xvfb.
 
 ## Implemented Windows GUI surface (web + FLTK backends)
 
-Both backends share one command/replay protocol (`src/gui/renderer.zig` +
-`src/gui/app.js` for web, `src/gui/fltk_ui.zig` + `src/gui/fltk_bridge.{h,cpp}` for FLTK);
-each Win32 message/control op is implemented once and rendered by both.
+Both backends share `src/gui/renderer.zig` (`src/gui/app.js` for web,
+`src/gui/fltk_ui.zig` + `src/gui/fltk_bridge.{h,cpp}` for FLTK); each Win32
+op is implemented once:
 
 - **Window & framebuffer** — CreateWindowExA/SetWindowPos/MoveWindow,
   client-area derivation, title bar (SetWindowTextA), Win2K frame metrics.

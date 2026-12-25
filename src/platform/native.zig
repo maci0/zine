@@ -39,16 +39,11 @@ const max_tebs = 2 * @import("../win32/thread_limits.zig").MAX_GUEST_THREADS + 1
 const ARCH_SET_FS = 0x1002;
 const ARCH_GET_FS = 0x1003;
 
-/// The TEB each LDT entry describes, zero for a free one. The LDT is shared by
-/// the process and the kernel reloads FS from its selector at every context
-/// switch, so threads sharing an entry would all end up on the last TEB
-/// written to it. An entry stays with its TEB until `releaseFs`: thread
-/// registry slots reuse theirs, which bounds the table.
+/// TEB address owning each LDT entry (0 = free). Process-shared LDT requires
+/// one entry per TEB until `releaseFs` (slots are reused across threads).
 var ldt_tebs: [max_tebs]std.atomic.Value(u32) = @splat(.init(0));
 
-/// Host TLS base of the thread on each LDT entry. Guest code runs with FS at
-/// its TEB, all host code with FS at the host's thread-locals: `loadGuestFs`
-/// and `loadHostFs` switch where one enters the other.
+/// Host TLS base per LDT entry (`loadGuestFs`/`loadHostFs` swap at boundaries).
 var host_fs_bases: [max_tebs]usize = @splat(0);
 
 /// Selector of the calling thread's TEB, 0 for a thread without one.

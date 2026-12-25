@@ -40,12 +40,9 @@ const ERROR_ENVVAR_NOT_FOUND = 203;
 const ERROR_DIRECTORY = 267;
 const STILL_ACTIVE = 259;
 
-/// Signal a tracked child and, when it leads its own process group
-/// (`CreateProcessA` spawns with `pgid = 0`), its whole group. Killing
-/// only the leader orphaned grandchildren (helpers the child itself
-/// spawned) past host exit. A group signal fails with ESRCH when the
-/// child never became a leader (spawn raced exec, or a test fork), so
-/// fall back to the single pid: the leader still dies either way.
+/// Signals a child and (when it leads its group via `pgid = 0`) its whole
+/// process group so grandchildren are reaped on exit. Falls back to single-pid
+/// on ESRCH (spawn raced exec or test fork).
 fn signalChildGroup(pid: i32, sig: std.posix.SIG) void {
     if (pid <= 0) return;
     if (comptime @import("builtin").target.os.tag == .linux) {
@@ -60,10 +57,8 @@ fn signalChildGroup(pid: i32, sig: std.posix.SIG) void {
     std.posix.kill(pid, sig) catch {};
 }
 
-/// SIGTERM a live child, then reap it, escalating to SIGKILL (uncatchable)
-/// after a short grace: Child.kill sends SIGTERM and blocks in waitpid, so a
-/// child that ignores SIGTERM would hang this guest thread forever. Clears
-/// `child.id` once reaped; an error leaves it set beside a possible zombie.
+/// SIGTERM + wait, escalating to SIGKILL after grace period (avoids blocking
+/// forever if child ignores SIGTERM). Clears `child.id` once reaped.
 fn terminateChild(child: *std.process.Child) !void {
     const pid = child.id orelse return;
     signalChildGroup(pid, .TERM);

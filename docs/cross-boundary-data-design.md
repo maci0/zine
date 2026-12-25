@@ -11,27 +11,23 @@
 
 ## Problem Statement
 
-Guest-to-host address-space relationships differ across five contexts: **native x86**, **interpret**, **WASM**, **JIT**, and **real Windows DLL**, where Windows loads the compiled stub DLLs directly.
+Address-space relationships differ across **native x86**, **interpret**,
+**WASM**, **JIT**, and **real Windows DLL**. Ad-hoc stub workarounds
+(`trace.addr()`, `trace.c_span()`, `shared.guest_memory`, comptime platform
+guards) cause bugs and cross-mode drift (counts/lines below are historical
+unless marked otherwise).
 
-Currently, DLL stub functions contain ad-hoc workarounds (`trace.addr()`, `trace.c_span()`, `shared.guest_memory` checks, comptime platform guards). This leads to known bugs, inconsistent behavior across modes, and makes adding new stubs error-prone. (This design document predates the current stub set; the bug count and line references below are historical unless a status line says otherwise.)
-
-This document proposes a principled architecture where **DLL stub functions are plain functions with no loader dependencies** — they work identically whether called from the interpreter, a WASM thunk, or a real Windows process.
+Target design: **pure DLL stub functions with no loader dependencies**,
+identical across interpreter, WASM thunk, and real Windows.
 
 ---
 
 ## Design Constraint: Real Windows DLL Target
 
-The stubs MUST be compilable as standalone Windows .dll files (drop-in replacements for MSVCRT.dll, KERNEL32.dll, etc.) with zero loader infrastructure. This means:
+Stubs MUST compile as standalone Windows DLLs with zero loader infrastructure:
+- No `trace.addr()`, `shared.guest_memory`, `GuestMemory`, comptime `platform.is_wasm`, or `@import("../../loader/...")`.
 
-- **No `trace.addr()`** — doesn't exist on real Windows
-- **No `shared.guest_memory`** — doesn't exist on real Windows
-- **No `GuestMemory`** — doesn't exist on real Windows
-- **No comptime `platform.is_wasm` guards** — the same code runs everywhere
-- **No `@import("../../loader/...")`** — stubs can't depend on the loader
-
-Parameters arrive as raw pointers. `@ptrFromInt(param)` works directly. Return values are raw pointers. `malloc` returns a host pointer. The stubs are regular C-callable functions.
-
-**The test for this design: if it would not work as a real Windows DLL, the design is wrong.**
+Params and returns are raw C-callable pointers (`@ptrFromInt(param)` works directly). **Test: if it fails as a real Windows DLL, the design is wrong.**
 
 ---
 

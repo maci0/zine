@@ -5,19 +5,16 @@
 Use exactly [Zig 0.17.1](https://ziglang.org/download/), as the gate enforces.
 Builds default to safe. Use `-Doptimize=debug` for debugging.
 
-All non-debug builds strip debug info. Debug DWARF records absolute checkout
-and toolchain library paths, so debug builds differ across checkouts. A cold
-build verified that Zig 0.17.1 ignores `BUILD_PATH_PREFIX_MAP` for DWARF.
-The build maps the physical checkout, symlinked `$PWD`, and toolchain library
-directory for the C++ bridge with `-ffile-prefix-map`, `-fdebug-prefix-map`,
-and `-fmacro-prefix-map`. Section inspection confirmed the shipped bridge
-object contains neither checkout nor toolchain paths. Shipped `zine-host`
-objects are also stripped.
+Non-debug builds strip debug info. Debug DWARF embeds absolute checkout and
+toolchain paths, so debug builds vary across checkouts (Zig 0.17.1 ignores
+`BUILD_PATH_PREFIX_MAP` for DWARF). The C++ bridge applies `-ffile-prefix-map`,
+`-fdebug-prefix-map`, and `-fmacro-prefix-map` for the physical checkout,
+symlinked `$PWD`, and toolchain library directory (verified clean of checkout
+and toolchain paths). Shipped `zine-host` objects are also stripped.
 
-The `reproducible` gate builds both native executables from two copies at
-different paths, varying locale, timezone, and `SOURCE_DATE_EPOCH`. It
-requires byte-identical installed files. Only shipped, stripped modes carry
-this guarantee.
+`reproducible` builds both native executables from two paths with different
+locale, timezone, and `SOURCE_DATE_EPOCH`, requiring byte-identical output.
+Only shipped, stripped modes guarantee this.
 
 ```sh
 # Default (32-bit x86 on Linux, host architecture on macOS)
@@ -143,16 +140,14 @@ zine update             # install it
 zine -o json update -c  # the same report as one JSON document
 ```
 
-The archive must match its line in the release's `SHA256SUMS`. The new binary
-replaces the old one in a single rename, and the old one stays as `<path>.prev`:
-move it back to undo the update. On any failure the installed file is untouched.
-Requests go to GitHub over HTTPS only. Set `GITHUB_TOKEN` if GitHub's rate limit
-refuses the lookup; it is sent to `api.github.com` only.
+The archive must match `SHA256SUMS`. Replacement is a single rename; the old
+binary stays at `<path>.prev` for rollback. Failures leave the installed file
+untouched. Requests use HTTPS to GitHub only. `GITHUB_TOKEN` (for rate limits)
+is sent only to `api.github.com`.
 
-The exit status is 0 when the check or update succeeded or nothing newer exists,
-1 on failure, and 2 for a usage error. A `-Dfltk` build refuses to update, since
-releases have no FLTK window. The WASM builds have no `update` command. A guest
-program called `update` runs as `zine -- update` or `zine ./update`.
+Exit status: `0` success/up-to-date, `1` failure, `2` usage error. `-Dfltk`
+builds refuse to update (releases omit FLTK). WASM builds omit `update`. Run a
+guest named `update` as `zine -- update` or `zine ./update`.
 
 ## Runtime diagnostics
 
@@ -175,84 +170,44 @@ color detection. Pass WASI variables through the runtime's environment options, 
 | `ZINE_SEED` | Unsigned integer seed (decimal or `0x`-prefixed) for guest-visible randomness (`UuidCreate`); unset keeps host secure randomness |
 | `NO_COLOR` | Any value disables native diagnostic colors; WASI never emits colors |
 
-`ZINE_LOG_LEVEL` filters structured diagnostics on stderr. The default does not
-itself enable API or instruction tracing. Values are case-sensitive; empty or
-unknown log levels exit with status 2 and list the accepted values before guest
-loading. `ZINE_LOG_LEVEL=warn ./zig-out/bin/zine.x86 --version` checks startup
-validation without running a guest. `zine --quiet` (also `-q`) raises the level
-to `warn` for the rest of the run and wins over `ZINE_LOG_LEVEL`, so a script can
-quiet a noisy environment without rewriting it.
+`ZINE_LOG_LEVEL` filters stderr diagnostics (case-sensitive; empty/unknown exits
+2 before guest load and lists accepted values; default `trace` does not enable
+API/instruction tracing). `zine -q`/`--quiet` forces `warn` and overrides
+`ZINE_LOG_LEVEL`.
 
-The host home directory is redacted from every diagnostic before it reaches
-stderr, so a trace pasted into a bug report does not carry the local account
-name. Only that prefix changes: `CreateFileA('/home/jane/notes.txt')` is
-recorded as `CreateFileA('/~/notes.txt')`, and the `Z:\home\jane\...` form the
-guest sees is redacted the same way. A run whose environment has neither `HOME`
-nor `USERPROFILE` records paths unchanged.
+Diagnostic redaction: host home prefixes (`HOME`/`USERPROFILE`) become `/~/`
+(and matching `Z:\...` form); env lookups for `USER`, `USERNAME`, `LOGNAME`,
+and `EMAIL` emit `<redacted>`. Other vars (e.g. `PATH`) print verbatim.
 
-Environment lookups add a second rule: `USER`, `USERNAME`, `LOGNAME`, and
-`EMAIL` record `<redacted>` in place of the value, because those carry the
-account name bare rather than inside a path. `getenv('PATH')` and every other
-variable still record their value, so the trace stays useful for module
-resolution.
+`ZINE_WEB_HOST`/`ZINE_WEB_PORT` validate at startup (empty/malformed exits 2).
+Concurrent runs need distinct ports. Default binds loopback; non-loopback warns
+and restricts accepted WebSocket origins to that address.
 
-`ZINE_WEB_HOST` and `ZINE_WEB_PORT` are read and validated at startup, before
-the guest loads, and the startup log line and banner print the resolved URL.
-An empty or malformed value exits with status 2 instead of falling back to the
-default; two concurrent runs therefore need distinct ports:
-
-```sh
-ZINE_WEB_PORT=3000 ./zig-out/bin/zine.x86_64 drive_c/myapp/app.exe
-```
-
-The default binds loopback only. A non-loopback `ZINE_WEB_HOST` exposes the
-emulator's screen and accepts synthetic input from the network, so it logs a
-warning and restricts the accepted WebSocket origins to that address.
-
-`ZINE_VIRTUAL_CLOCK_NS` replaces the host clock the guest reads through
-`GetTickCount`, `GetSystemTime`, `QueryPerformanceCounter`, `time`, and the
-rest, with a cursor that starts at the given number of nanoseconds since the
-Unix epoch and advances by `ZINE_CLOCK_STEP_NS` on every read. A guest wait
-(`Sleep`, `SleepEx`, `WaitForSingleObject`, `select`, a Win32 timer) advances
-that cursor by the duration it asked for instead of blocking the host, as does
-a host-waiting poll (the empty `GetMessage` queue, a modal dialog or file
-dialog awaiting the frontend, the context menu, frame pacing), so a replay
-reaches the same clock values without spending the run's worth of real time in
-sleeps:
+`ZINE_VIRTUAL_CLOCK_NS` replaces guest clocks (`GetTickCount`, `GetSystemTime`,
+`QueryPerformanceCounter`, `time`, etc.) with a cursor starting at that Unix ns
+timestamp, advancing by `ZINE_CLOCK_STEP_NS` per read. Guest waits (`Sleep`,
+`SleepEx`, `WaitForSingleObject`, `select`, Win32 timers) and host-waiting polls
+(`GetMessage`, modal/file dialogs, context menu, frame pacing) advance the
+cursor instead of blocking:
 
 ```sh
 ZINE_VIRTUAL_CLOCK_NS=1700000000000000000 ./zig-out/bin/zine.x86_64 drive_c/myapp/app.exe
 ```
 
-Emulator instrumentation (log timestamps, the profiler) always reads the host
-clock, so simulated time never distorts the measurements of the run itself.
-The identifiers the guest reads are emulated too: `GetCurrentProcessId` and
-`GetCurrentThreadId` report a fixed process id and a per-thread id taken from
-the thread registry in creation order, never the host's pid or pthread ids,
-which differ on every run and on every backend. `ZINE_CLOCK_STEP_NS` without
-`ZINE_VIRTUAL_CLOCK_NS` exits with status 2, as does a negative or malformed
-value for either variable. The clock covers time only: file contents, network
-results, and OS thread interleaving still come from the host, so a replay is
-byte-for-byte reproducible only for a guest whose behavior does not depend on
-them.
+Instrumentation (log timestamps, profiler) stays on the host clock. Guest IDs
+(`GetCurrentProcessId`, `GetCurrentThreadId`) use a fixed PID and creation-order
+thread IDs. `ZINE_CLOCK_STEP_NS` without `ZINE_VIRTUAL_CLOCK_NS`, or negative/
+malformed values, exit 2. Files, network, and OS thread interleaving still come
+from the host.
 
-`ZINE_SEED` seeds the one stream behind guest-visible randomness
-(`UuidCreate`, `CryptGenRandom`, `rand`). With it set, successive draws are the replay of that seed's
-stream; unset, draws keep the host's secure randomness. A malformed value
-exits with status 2 rather than falling back to a guessed stream. Together,
-`ZINE_VIRTUAL_CLOCK_NS` and `ZINE_SEED` are the single seed a replay is
-restarted from: the first line of a seeded run logs both, so the seed to
-replay from is on the failure's own output. File metadata follows the same
-rule: under a virtual clock the stamps a guest reads (`GetFileTime`,
-`FindFirstFile`, `GetFileInformationByHandle`) come from the simulated
-clock and the file index is a fixed constant, never the host's atime, ctime,
-or inode, which change between runs.
+`ZINE_SEED` seeds guest randomness (`UuidCreate`, `CryptGenRandom`, `rand`);
+unset keeps host secure randomness; malformed exits 2. Seeded runs log both
+`ZINE_VIRTUAL_CLOCK_NS` and `ZINE_SEED` on line 1. Under a virtual clock, file
+timestamps (`GetFileTime`, `FindFirstFile`, `GetFileInformationByHandle`) use
+the simulated clock and a constant file index.
 
-`ZINE_CWD` is how a WASI runtime tells the build where the guest should run,
-since WASI has no `realpath`. It must be an absolute POSIX path; a relative or
-empty value exits with status 2 instead of silently running the guest in `.`.
-The native build reads it too: a guest that starts a program in a directory
-names it with this variable, so `drive_c/` stays where the first one found it.
+`ZINE_CWD` sets the guest working directory (required absolute POSIX path;
+empty/relative exits 2) on WASI and native (so spawned children keep `drive_c/`).
 
 ## Build options
 

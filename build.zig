@@ -38,10 +38,8 @@ else
         "along with X11 dev packages (libx11-dev libxext-dev libxft-dev libfontconfig1-dev " ++
         "libxinerama-dev libxcursor-dev libxrender-dev libxfixes-dev; for -Darch=x86 add :i386 or lib32 equivalents)";
 
-/// The first layout whose FL/Fl.H exists AND whose Enumerations.H declares
-/// FLTK 1.4 (FL_MAJOR_VERSION 1, FL_MINOR_VERSION 4). Existing candidate
-/// include directories are registered as configure dependencies so installing
-/// the headers invalidates a cached configuration that found none.
+/// First layout whose FL/Fl.H exists and Enumerations.H declares FLTK 1.4.
+/// Existing include dirs are registered as configure deps.
 fn findFltk(b: *std.Build) ?FltkLayout {
     for (fltk_layouts) |layout| {
         std.Io.Dir.accessAbsolute(b.graph.io, layout.include_dir, .{}) catch continue;
@@ -60,8 +58,7 @@ fn findFltk(b: *std.Build) ?FltkLayout {
 
 const wasmer_header = usr_include ++ std.fs.path.sep_str ++ "wasmer.h";
 
-/// Fails configure with the missing -Dhost dependency named, before the SBOM
-/// reads the header's version or translate-c its declarations.
+/// Fails configure naming the missing -Dhost dependency before SBOM/translate-c.
 fn requireWasmer(b: *std.Build) void {
     std.Io.Dir.accessAbsolute(b.graph.io, wasmer_header, .{}) catch {
         std.log.err("Wasmer C API header not found at {s}. Install the Wasmer C API headers and library (provides -lwasmer), or drop -Dhost.", .{wasmer_header});
@@ -76,14 +73,9 @@ fn requireWasmer(b: *std.Build) void {
     }
 }
 
-/// The version the header's <prefix>_MAJOR_VERSION/_MINOR_/_PATCH_ (FLTK) or
-/// <prefix>_VERSION_MAJOR/_MINOR/_PATCH (Wasmer) macros declare, as
-/// "major.minor.patch", or null when the header does not parse. The SBOM names
-/// this exact version: these are unpinned system libraries, a series-only entry
-/// would describe a different library on every other host, and a scanner cannot
-/// match a CVE against a component with no version. The header is a configure
-/// dependency, so installing a different library invalidates a cached
-/// configuration the way findFltk's directory does.
+/// Parses "major.minor.patch" from <prefix>_MAJOR_VERSION/_MINOR_/_PATCH_ (FLTK)
+/// or <prefix>_VERSION_MAJOR/_MINOR/_PATCH (Wasmer), or null on parse failure.
+/// Registers the header as a configure dep so upgrades invalidate the cache.
 fn declaredVersion(b: *std.Build, header_path: []const u8, comptime prefix: []const u8) ?[]const u8 {
     b.dependOnFileContents(b.graph.cwdRelativePath(header_path));
     const file = std.Io.Dir.openFileAbsolute(b.graph.io, header_path, .{}) catch return null;

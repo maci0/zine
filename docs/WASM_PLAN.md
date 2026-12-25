@@ -7,14 +7,10 @@
 
 ## Goal
 
-Run unmodified 32-bit Windows PE executables entirely in the browser by combining:
-- The existing Win32 API stub layer (no hardware/kernel emulation needed)
-- An x86 software interpreter compiled to WASM via Zig's wasm32-wasi target
-- An x86-to-WASM JIT compiler for hot code paths
-
-For this use case, Win32 API stubs skip hardware and kernel emulation,
-outperforming v86, qemu-wasm, and Boxedwine. CheerpX applies the same approach
-one layer lower at Linux syscalls.
+Run unmodified 32-bit Windows PEs in the browser via Win32 API stubs (no
+hardware/kernel emulation), the x86 interpreter on `wasm32-wasi`, and the
+x86-to-WASM JIT (same layer-skip idea as CheerpX, one layer higher than
+Linux syscalls).
 
 ---
 
@@ -161,25 +157,13 @@ use `base_addr = @intFromPtr(child_buf.ptr)`; fixed-base PEs use the PE's prefer
 
 ## In-Process Child PE Execution
 
-MSVC tools like DUMPBIN, LIB, and EDITBIN are thin wrappers that call
-`_spawnvp("link.exe", argv)`. On native, this spawns a child zine process.
-On WASM, `_spawnvp` loads the child PE in-process:
+MSVC wrappers (DUMPBIN, LIB, EDITBIN) call `_spawnvp("link.exe", argv)`. On
+native this spawns a child `zine`; on WASM it runs in-process:
 
-1. Resolve PE path (Win32 → POSIX conversion)
-2. Translate parent argv from guest VAs to host strings
-3. Allocate a fresh combined buffer for the child
-4. Load PE, resolve imports, set up thunks (same as main PE)
-5. Copy argv strings into child's guest heap
-6. Run interpreter with a new CPU instance
-7. `ExitProcess`/`exit()` in child mode sets `cpu.halted` + stores exit code
-8. Restore parent state (guest_memory, argv, thunks, command line cache)
-
-This enables DUMPBIN /EXPORTS to work on WASM (spawns LINK.EXE → runs
-the `/dump /exports` command → produces output → returns exit code).
-
-The child runs with the parent's environment, but the parent CPU, guest
-memory, thunks, argv, command line, and cwd are saved and restored around
-the run, so the child cannot corrupt the parent's state even when it fails.
+1. Resolve PE path (Win32 → POSIX) and translate parent argv to host strings.
+2. Allocate a fresh combined buffer, load PE, resolve imports/thunks, copy argv.
+3. Run a new CPU instance (`ExitProcess`/`exit()` sets `cpu.halted` + exit code).
+4. Save/restore parent CPU, guest memory, thunks, argv, command line, and cwd around the run so a failing child cannot corrupt parent state.
 
 ---
 

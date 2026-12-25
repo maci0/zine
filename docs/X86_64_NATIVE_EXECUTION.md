@@ -81,17 +81,11 @@ When the 32-bit application wants to call a Win32 API (e.g., `kernel32.dll!GetVe
 
 ### Phase 5 — Signal-Based INT 0xFE Dispatch (Implemented)
 
-The original plan outlined phases 1–4 with `lcall`/`lret` far-call trampolines. The actual
-implementation uses a simpler signal-based approach that reuses the existing `INT 0xFE + thunk_id`
-mechanism from the WASM/interpreter path. This avoids complex GDT manipulation and far calls.
-
-**How it works:**
-1. On x86_64, `INT 0xFE` in 32-bit compatibility mode (CS=0x23) raises SIGSEGV.
-2. The signal handler detects `CD FE` at the faulting IP and reads the 4-byte thunk ID.
-3. `compat_thunks.dispatchFromSignal()` reads 32-bit args from the guest stack (via RSP in ucontext),
-   calls the 64-bit Zig stub, writes the result to RAX, adjusts RSP for stdcall, and sets RIP to the
-   return address. The signal handler returns, resuming the guest in 32-bit compat mode.
-4. Each API call costs one kernel signal entry/exit (~2-5µs), acceptable for I/O-bound CLI tools.
+`INT 0xFE + thunk_id` dispatch replaced the original `lcall`/`lret` sketch,
+reusing the WASM/interpreter thunk model without GDT manipulation:
+1. On x86_64, `INT 0xFE` in compat mode (`CS=0x23`) raises SIGSEGV.
+2. Signal handler detects `CD FE`, reads the 4-byte thunk ID, and calls `compat_thunks.dispatchFromSignal()`.
+3. Dispatcher reads 32-bit args from guest stack (`RSP` in ucontext), calls the 64-bit Zig stub, writes `RAX`, adjusts `RSP` (stdcall), and advances `RIP` to resume compat mode (~2–5 µs/call).
 
 **Key files:**
 | File | Change |
@@ -146,17 +140,16 @@ The most significant hurdle is the difference between the **Windows x64 calling 
 - **Missing**: Zine's stubs already declare `callconv(w32cc.WINAPI)`, which `src/calling_convention.zig` maps to `.winapi` (= Win64) on x86_64, so the convention itself is handled. What remains is auditing `loader/env.zig`'s function-pointer typedefs and every stub for hardcoded 32-bit types, and ensuring Zig allocates the 32-byte shadow space when a Win64 stub calls back into native code (callbacks in the GUI and event loops).
 
 ### 3. SEH Exception Handling (64-bit)
-On 32-bit Windows, SEH uses a dynamic linked list stored in `FS:0`. On 64-bit Windows, SEH is fundamentally different.
-- **Current State**: `sigsegvHandler` and exception dispatching in `teb.zig` rely entirely on the 32-bit `FS:0` linked list.
-- **Missing**: 64-bit Windows uses **table-based SEH**. The exceptions are resolved by looking up the faulting instruction pointer in the `IMAGE_DIRECTORY_ENTRY_EXCEPTION` table (`.pdata` section), looking at the unwind codes in `.rdata`. A full stack unwinder must parse these tables and invoke the appropriate handlers. Reading `FS:0` alone does not work.
+- **Current State**: `sigsegvHandler`/`teb.zig` only support 32-bit `FS:0` list SEH.
+- **Missing**: 64-bit table-based SEH via `IMAGE_DIRECTORY_ENTRY_EXCEPTION` (`.pdata`) and unwind codes (`.rdata`), requiring a full stack unwinder.
 
 ### 4. PEB and TEB Structures
-- **Current State**: `teb.zig` defines `TEB` and `PEB` as 32-bit structures with 32-bit pointers. They are accessed via the `FS` register.
-- **Missing**: 64-bit definitions for `TEB64` and `PEB64`. On 64-bit Windows, the TEB is accessed via the **GS** segment register (`GS:0x30` for PEB), not `FS`. Linux setup uses `arch_prctl(ARCH_SET_GS)` to set the base address.
+- **Current State**: `teb.zig` defines 32-bit `TEB`/`PEB` accessed via `FS`.
+- **Missing**: 64-bit `TEB64`/`PEB64` accessed via `GS` (`GS:0x30` for PEB) using `arch_prctl(ARCH_SET_GS)`.
 
 ### 5. Memory Allocation
-- **Current State**: Zine implicitly expects the entire memory space limits of 32-bit.
-- **Missing**: Ensure all pointers throughout Zine's loading layers support 64-bit addresses. Standard Zig `usize` pointer types handle this, but audit anywhere hardcoded 32-bit assumptions were made. Apply this to stack limits, image bases, and allocations.
+- **Current State**: Loader implicitly assumes 32-bit space limits.
+- **Missing**: Audit hardcoded 32-bit assumptions (stack limits, image bases, allocations) for 64-bit addresses.
 
 ## Implementation Plan & Checklist for 64-bit Applications
 

@@ -11,12 +11,12 @@ Zine runs Win98/Win2K-era 32-bit Windows apps and games on Linux, macOS, and in
 the browser without Windows or Wine. It includes a software x86 CPU, PE loader,
 Win32 stubs, native FLTK (Linux and macOS), and a web UI served by the native process.
 
-Supported hosts are x86/x86_64 Linux, aarch64/x86_64 macOS, and wasm32/wasm64
-WASI. Linux x86 runs guests directly (requiring host IA32 emulation); Linux
-x86_64 uses 32-bit compatibility mode (`CS=0x23` + `MAP_32BIT`); macOS and WASI
-run guests through the software x86 interpreter with `GuestMemory` address
-translation (`src/platform/macos.zig`, `src/platform/wasm.zig`). Windows, BSD,
-and Alpine/musl-native hosts are outside the project’s claims.
+Supported hosts: x86/x86_64 Linux, aarch64/x86_64 macOS, wasm32/wasm64 WASI.
+Linux x86 runs guests directly (needs host IA32 emulation); Linux x86_64 uses
+32-bit compat mode (`CS=0x23` + `MAP_32BIT`); macOS and WASI use the software
+x86 interpreter with `GuestMemory` translation (`src/platform/macos.zig`,
+`src/platform/wasm.zig`). Windows, BSD, and Alpine/musl-native hosts are
+unsupported.
 
 ## Downloads
 
@@ -25,11 +25,10 @@ Get standalone builds from [GitHub Releases](https://github.com/maci0/zine/relea
 - **Linux (static):** `linux-x86_64-static` (64-bit) or `linux-x86-static` (32-bit)
 - **macOS (standalone, links `/usr/lib/libSystem.B.dylib` only):** `macos-aarch64-static` (Apple Silicon) or `macos-x86_64-static` (Intel)
 
-All archives run 32-bit Windows programs and include the web UI and embedded
-Win32 stubs. The optional FLTK backend (Linux x86/x86_64 and macOS) requires a source build.
+All archives run 32-bit Windows programs with the web UI and embedded Win32
+stubs. Optional FLTK (Linux x86/x86_64, macOS) requires a source build.
 
-Download the archive and `SHA256SUMS` into the same directory. For example,
-to verify and run the 64-bit Linux or Apple Silicon macOS build of 0.20.0:
+Download an archive and `SHA256SUMS` into the same directory, verify, and run (e.g. 0.20.0):
 
 ```sh
 # Linux (x86_64)
@@ -43,30 +42,24 @@ shasum -a 256 --check --ignore-missing SHA256SUMS &&
   ./zine-0.20.0-macos-aarch64-static/bin/zine --version
 ```
 
-`zine update` (or `zine upgrade`) installs the latest release over a downloaded
-binary: it checks the archive against `SHA256SUMS` and keeps the old executable
-as `<path>.prev`. `zine update --check` only prints the release page.
+`zine update` (alias `upgrade`) verifies the latest archive against `SHA256SUMS`,
+replaces the binary, and saves the old one as `<path>.prev`.
+`zine update --check` only prints the release page.
 
-To try zine without installing it, open the
-[browser demo](https://maci0.github.io/zine/#demo): a desktop with a few games,
-SQLite and a C compiler, which also runs your own `.exe` files.
+Try the [browser demo](https://maci0.github.io/zine/#demo) (games, SQLite, C
+compiler, or your own `.exe` files).
 
 ## What works
 
-- MSVC 6.0 toolchain: CL.EXE, LINK.EXE, RC.EXE, and NMAKE.EXE run to completion, and the
-  other utilities in `docs/CLI_STATUS.md` print help or delegate as recorded there
-- Unit tests run on the host with `zig build test`; the gate in `tests/check.sh` adds
-  the CLI suites on native x86 and x86_64
-- Integration suites need the external MSVC binaries, so their last recorded counts
-  and date live in `docs/STATUS.md` as a dated baseline, not a current run
+- MSVC 6.0 toolchain: CL.EXE, LINK.EXE, RC.EXE, NMAKE.EXE run to completion; other utilities documented in `docs/CLI_STATUS.md`
+- Unit tests via `zig build test`; `tests/check.sh` adds native x86/x86_64 CLI suites
+- Integration suites require external MSVC binaries; last recorded baseline lives in `docs/STATUS.md`
 - x86 interpreter with SSE/SSE2, x87 FPU, SEH, TLS
 - PE loader with import resolution, relocations, resource parsing (dialogs, menus, icons, string tables)
 - 37 embedded Win32 stub modules (36 on native, plus `mspdb60` on WASM; 36 also build as standalone DLLs, all but `mpr`): kernel32, user32, gdi32, advapi32, shell32, ws2_32, comctl32, ole32, msvcrt, and more
 - x86-to-WASM JIT compiler (basic block level, interleaves with interpreter)
 - Web GUI with Win2K-style desktop, or native FLTK window
-- DirectDraw surfaces of 8, 16 and 32 bpp, untextured and unlit Direct3D 3/7 triangles in
-  software, and mixed DirectSound output to the web GUI; `docs/STATUS.md` lists what is
-  unsupported in DirectX and GDI rendering
+- DirectDraw (8/16/32 bpp), untextured/unlit software Direct3D 3/7 triangles, mixed DirectSound to web GUI; unsupported features listed in `docs/STATUS.md`
 - Virtual filesystem rooted at `drive_c/` (guest `Z:\` and absolute POSIX paths still reach the host filesystem; see `docs/THREAT_MODEL.md`)
 
 ## Usage

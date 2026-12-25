@@ -36,24 +36,9 @@
 #   ZINE_BENCH_TIMEOUT, ZINE_BENCH_TIMEOUT_INTERP, ZINE_BENCH_TIMEOUT_WASM
 #                        wall-clock seconds a mode may take (positive ints)
 #
-# ZINE_VIRTUAL_CLOCK_NS / ZINE_CLOCK_STEP_NS must not be set for a measured
-# run: with a virtual clock the guest tick advances by a fixed step per
-# read, so the printed rates are counts per simulated millisecond, not
-# per wall second (a step of 0 never advances the guest clock at all).
-# The script refuses such a run before building anything. A per-user
-# config or seed file reaches the guest the same way, so unset the
-# variables rather than labelling their output a measurement.
-# ZINE_TRACE / ZINE_TRACE_INSN / ZINE_PROFILE are refused the same way:
-# set, they reach every guest mode (and a spawned child inherits them),
-# so the guest tests run with API/instruction tracing or profiling
-# instrumentation inside the timed loops -- a different, perturbed
-# workload than the untraced builds the rates claim, and unlike the
-# host modes, which never read them. Presence is enough (config.zig
-# treats any value, including empty, as on), so an exported-but-empty
-# variable refuses too, as the virtual-clock pair does.
-#
-# Every mode the run cannot build is reported SKIPPED, and the numbers printed
-# are the ones the binaries this run produced.
+# Refuse ZINE_VIRTUAL_CLOCK_NS/ZINE_CLOCK_STEP_NS (virtual ticks skew rates)
+# and ZINE_TRACE/ZINE_TRACE_INSN/ZINE_PROFILE (any value incl. empty enables
+# instrumentation inside guest loops). Unbuildable modes report SKIPPED.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -61,14 +46,9 @@ cd "$(dirname "$0")/.."
 BENCH_SRC="tests/cpubench_int.c"
 BENCH_WIN_SRC="tests/cpubench_win32.c"
 
-# Every artifact this script produces lands under the gitignored .scratch/ tree
-# and is removed on exit, so a run leaves nothing in the work tree and nothing
-# in a shared system temp directory. The three paths are environment
-# overridable for a run that wants to keep the binaries for a profiler.
+# Artifacts live under gitignored .scratch/ and are cleaned up on exit.
 SCRATCH="${ZINE_BENCH_DIR:-.scratch/benchmark}"
-# Timed builds install into this private prefix, never the shipped
-# zig-out/bin: an optimized benchmark build must not overwrite the safe
-# binaries people and scripts launch, then leave them mislabelled.
+# Private install prefix: never overwrite shipped safe binaries in zig-out/bin.
 BENCH_PREFIX="$SCRATCH/prefix"
 BENCH_OPTIMIZE=fast
 mkdir -p "$SCRATCH" "$BENCH_PREFIX"
@@ -81,21 +61,13 @@ KEEP="${ZINE_BENCH_KEEP:-}"
 # Clean up temp files on exit
 cleanup() {
     if [ -n "$KEEP" ]; then return; fi
-    # ${...:-} on the wasm paths: cleanup is trapped from the top of
-    # the script, but ZINE_WASM_PLAIN/JIT are only assigned after
-    # the budget validation below. A refusal there (exit 2 for a
-    # bad ZINE_BENCH_DURATION_MS) ran this trap under set -u, died
-    # on the unbound variable, and replaced the intended exit 2
-    # with 1 -- the refusal still fired, but every such early exit
-    # reported through the wrong status.
+    # Guard wasm vars with :- since early exit (e.g. exit 2) fires trap before assignment.
     rm -f "$BENCH_LINUX64" "$BENCH_LINUX32" "$BENCH_WIN32" "$BENCH_WIN32_SLOW" "${ZINE_WASM_PLAIN:-}" "${ZINE_WASM_JIT:-}" "$SCRATCH"/*.pdb "$SCRATCH"/mode.log "$SCRATCH"/aa-first.log
     rmdir "$SCRATCH" 2>/dev/null || true
 }
 trap cleanup EXIT
 
-# A failed build must skip its mode, not benchmark whatever an earlier run
-# left at the same path: the numbers are only comparable if the bytes they
-# measure are the ones this run produced.
+# Drop stale binary on build failure so modes are skipped, never mismeasured.
 drop_stale() { rm -f "$1"; }
 # Rank tag baked into every benchmark binary this run builds and
 # printed on all four result lines. A fresh tag per run (or

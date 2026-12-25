@@ -11,10 +11,7 @@ const json_escape = @import("../json_escape.zig");
 const log = @import("../log.zig");
 const builtin = @import("builtin");
 
-/// One registered WebSocket client: the stream broadcasts write to, and the
-/// `client N` id its handler thread stamps into every log record, so a
-/// broadcast drop joins the handshake/read records for the same connection
-/// instead of naming only a raw socket handle.
+/// Registered WebSocket client stream + `client N` log correlation id.
 const ClientEntry = struct {
     stream: std.Io.net.Stream,
     client_id: u64,
@@ -25,49 +22,27 @@ var clients_mutex: if (platform.is_native) runtime.Mutex else struct {
     pub fn lock(_: *@This()) void {}
     pub fn unlock(_: *@This()) void {}
 } = .{};
-/// Serializes every WebSocket frame write to a client stream. Two writers
-/// share each fd: the per-connection handler thread (`sendError` replies on
-/// its own `WebSocket` + 8 KiB writer) and any thread broadcasting
-/// (`broadcast` builds a fresh `WebSocket` + 4 KiB writer over the same fd).
-/// `writeMessageVec` emits header and payload as separate writes and flushes
-/// after, so unsynchronized writers interleave header/payload bytes and the
-/// client receives corrupt frames. Acquisition order is always
-/// `clients_mutex` -> `ws_write_mutex` (broadcast); `sendError` takes only
-/// `ws_write_mutex` and never reaches for `clients_mutex` while holding it,
-/// so no lock-order inversion is possible.
+/// Serializes frame writes to client fds shared by handler (`sendError`) and
+/// `broadcast` (separate header/payload writes would otherwise interleave).
+/// Lock order: `clients_mutex` -> `ws_write_mutex` (`sendError` takes only `ws_write_mutex`).
 var ws_write_mutex: runtime.Mutex = .{};
 
-/// Concurrent WebSocket clients. One thread serves each connection, so an
-/// unbounded count is a thread/fd exhaustion path for any peer that can
-/// reach the bind address; past the cap the upgrade is refused.
+/// Cap on concurrent WS clients (1 thread each); excess upgrades refused.
 const max_ws_clients = 8;
 
-/// Concurrent handler threads. The WS cap bounds long-lived upgrades, but a
-/// peer can also hold static-request threads open (slow-loris) or connect
-/// faster than handlers drain; past this cap the connection is closed
-/// unserved instead of spawning another thread.
+/// Cap on concurrent HTTP/WS handler threads (bounds slow-loris / connect floods).
 const max_ws_handlers = 16;
 var active_handlers: std.atomic.Value(u32) = .init(0);
 
 var g_allocator: std.mem.Allocator = undefined;
 
-/// Copy of the last frame every client holds, so a guest that repaints the
-/// same pixels costs no transfer: GetMessage hands an idle guest a synthetic
-/// WM_PAINT every 16 ms, and each one used to resend the whole surface.
-/// `sent_frame_len` is 0 when some client may hold something else. Both are
-/// guarded by `clients_mutex`; `init` allocates the buffer.
+/// Last frame held by all clients (avoids resending identical synthetic WM_PAINT
+/// frames every 16 ms). `sent_frame_len == 0` forces resend. Guarded by `clients_mutex`.
 var sent_frame: []u8 = &.{};
 var sent_frame_len: usize = 0;
 
-/// Connection ids, handed out one per accepted client and stamped into every
-/// log record that client produces, so an operator can follow one connection
-/// through its handshake, requests and frames. The server is a local,
-/// single-operator UI, not a distributed system, so a per-process sequence
-/// is the whole correlation story: there is no upstream traceparent to
-/// propagate and no second process to join.
-// u32, not u64: std.atomic.Value.fetchAdd rejects 64-bit operands on
-// 32-bit targets (x86 host build), and a per-process connection sequence
-// cannot wrap in practice. Widen the counter, not the atomic.
+/// Per-process client id sequence for log correlation (u32 because 32-bit targets
+/// reject 64-bit `std.atomic.Value.fetchAdd`).
 var next_client_id: std.atomic.Value(u32) = .init(0);
 
 fn nextClientId() u32 {

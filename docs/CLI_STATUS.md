@@ -10,28 +10,28 @@ and appends each `PATH` entry to the ordered module search on UNIX filesystems.
 
 | Binary Name | Status | Known Blockers / Missing APIs |
 | :--- | :--- | :--- |
-| `CL.EXE` | 🟢 Fully Working | Properly boots `C1.DLL`, parses C source, invokes `C2.DLL`, and spawns `LINK.EXE` to generate a valid executable. |
-| `LINK.EXE` | 🟢 Fully Working | Correctly acts as Linker and Dumper. Its lib-manager path (`LINK /OUT`) still fails with LNK1102, so LIB.EXE cannot create a `.lib`. |
-| `RC.EXE` | 🟢 Fully Working | Preprocesses `.rc` and writes the `.res` through raw `posix_fs`/`host_io` calls (no `std.Io` TLS). A `NAME ICON` entry still reads its `.ico` through `std.Io`, which touches TLS. |
-| `DUMPBIN.EXE` | 🟢 Fully Working | Properly parses arguments and delegates to `LINK.EXE`. |
-| `LIB.EXE` | ⚪ Unverified | `/LIST` works by delegating to `LINK.EXE -lib`, but creating a library fails with LNK1102 (unresolved `mspdb60.dll` imports in LINK.EXE), so the suite skips that step. |
-| `CVPACK.EXE` | 🟢 Fully Working | Properly parses arguments and prints help usage. |
-| `NMAKE.EXE` | 🟢 Fully Working | Runs successfully, parses arguments, and prints "Stop." when no Makefile is found. |
-| `BSCMAKE.EXE` | 🟢 Fully Working | Properly parses arguments and prints version/usage info. |
-| `UNDNAME.EXE` | 🟢 Working | Parses command line, prints banner, and calls `UnDecorateSymbolName`. |
-| `CVTRES.EXE` | 🟢 Fully Working | Properly parses arguments and prints help usage. |
-| `EDITBIN.EXE` | 🟢 Fully Working | Successfully delegates to `LINK.EXE -edit`. |
-| `VCSPAWN.EXE` | 🟢 Fully Working | Properly reads environment and tries to spawn subprocesses. |
-| `BIND.EXE` | 🟢 Fully Working | Properly parses arguments and prints help usage. |
-| `MAKEHM.EXE` | 🟢 Fully Working | Properly runs and prints usage after implementing `_EH_prolog` and basic `MFC42.DLL` dummy stubs. |
-| `MRBC.EXE` | ⚪ Unverified | 16-bit NE executable (OS/2 / Win16). No check in `tests/test_msvc_cli.sh`. |
-| `UUIDGEN.EXE` | 🟢 Fully Working | Stubbed out `RPCRT4.dll` UUID generators. |
-| `PSTAT.EXE` | ⚪ Unverified | Runs on the generic `ntdll.dll` stubs; no dedicated check in `tests/test_msvc_cli.sh`. |
-| `MAPSYM.EXE` | ⚪ Unverified | No check in `tests/test_msvc_cli.sh` and no MAPSYM-specific source. |
-| `MC.EXE` | 🟢 Fully Working | Properly parses arguments and prints help usage. |
-| `MIDL.EXE` | 🟢 Fully Working | Prints version and catches missing source arguments. |
-| `MKTYPLIB.EXE` | ⚪ Unverified | No check in `tests/test_msvc_cli.sh` and no MKTYPLIB-specific source. |
-| `PLIST.EXE` | 🟢 Fully Working | Properly loads and initializes, exiting cleanly. |
-| `PREP.EXE` | 🟢 Fully Working | Properly parses arguments and prints help usage. |
-| `PROFILE.EXE` | 🟢 Fully Working | Properly loads and initializes, exiting cleanly. |
-| `REBASE.EXE` | 🟢 Fully Working | Properly parses arguments and prints help usage. |
+| `CL.EXE` | 🟢 Fully Working | Boots `C1.DLL`, parses C, invokes `C2.DLL`, spawns `LINK.EXE`. |
+| `LINK.EXE` | 🟢 Fully Working | Linker/dumper works; `LINK /OUT` lib-manager fails with LNK1102. |
+| `RC.EXE` | 🟢 Fully Working | `.rc`/`.res` use raw `posix_fs`/`host_io` (no `std.Io` TLS); `NAME ICON` still reads `.ico` via `std.Io`. |
+| `DUMPBIN.EXE` | 🟢 Fully Working | Parses args, delegates to `LINK.EXE`. |
+| `LIB.EXE` | ⚪ Unverified | `/LIST` delegates to `LINK.EXE -lib`; library creation fails with LNK1102 (unresolved `mspdb60.dll` imports in `LINK.EXE`). |
+| `CVPACK.EXE` | 🟢 Fully Working | Parses args, prints help. |
+| `NMAKE.EXE` | 🟢 Fully Working | Parses args, prints "Stop." with no Makefile. |
+| `BSCMAKE.EXE` | 🟢 Fully Working | Prints version/usage. |
+| `UNDNAME.EXE` | 🟢 Working | Prints banner, calls `UnDecorateSymbolName`. |
+| `CVTRES.EXE` | 🟢 Fully Working | Parses args, prints help. |
+| `EDITBIN.EXE` | 🟢 Fully Working | Delegates to `LINK.EXE -edit`. |
+| `VCSPAWN.EXE` | 🟢 Fully Working | Reads env, attempts subprocess spawn. |
+| `BIND.EXE` | 🟢 Fully Working | Parses args, prints help. |
+| `MAKEHM.EXE` | 🟢 Fully Working | Runs and prints usage (`_EH_prolog` + `MFC42.DLL` stubs). |
+| `MRBC.EXE` | ⚪ Unverified | 16-bit NE executable; unchecked in `tests/test_msvc_cli.sh`. |
+| `UUIDGEN.EXE` | 🟢 Fully Working | Stubbed `RPCRT4.dll` UUID generators. |
+| `PSTAT.EXE` | ⚪ Unverified | Uses generic `ntdll.dll` stubs; no dedicated check. |
+| `MAPSYM.EXE` | ⚪ Unverified | Unchecked; no dedicated source. |
+| `MC.EXE` | 🟢 Fully Working | Parses args, prints help. |
+| `MIDL.EXE` | 🟢 Fully Working | Prints version, reports missing source. |
+| `MKTYPLIB.EXE` | ⚪ Unverified | Unchecked; no dedicated source. |
+| `PLIST.EXE` | 🟢 Fully Working | Initializes and exits cleanly. |
+| `PREP.EXE` | 🟢 Fully Working | Parses args, prints help. |
+| `PROFILE.EXE` | 🟢 Fully Working | Initializes and exits cleanly. |
+| `REBASE.EXE` | 🟢 Fully Working | Parses args, prints help. |

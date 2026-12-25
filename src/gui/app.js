@@ -1,15 +1,9 @@
 'use strict';
 const gid = (id) => document.getElementById(id);
-// This script's own URL, captured while it executes: the dialogs.js
-// fallback resolves its sibling against it, which also covers pages that
-// load app.js without the production asset ids (the regression harness).
+// Capture own URL while executing (dialogs.js sibling fallback; test harness).
 const appScriptSrc = document.currentScript ? document.currentScript.src : '';
-// A failed chunk must say so instead of leaving a blank window: if van.min.js
-// fails, this script never runs and the handler below it never attaches, so
-// register for both scripts before anything dereferences `van`. The status
-// line is in the document, so it is reachable here; `statusEl` is not yet.
-// watchdog.js, deferred ahead of this script, covers the case where this
-// script itself is the one that fails to load.
+// Attach chunk error handlers before referencing `van` so failed loads report
+// to #status instead of blanking (watchdog.js covers app.js load failure).
 for (const id of ['asset-van', 'asset-app']) {
     const el = gid(id);
     if (el) el.addEventListener('error', () => {
@@ -23,40 +17,18 @@ for (const id of ['asset-van', 'asset-app']) {
 }
 const {div, span, button, input, textarea, select, option, label, fieldset, legend,
        u, img} = van.tags;
-// Disarm the watchdog now that this script's own chunk handlers are
-// attached and `van` is live; a missing watchdog.js (the test harness
-// loads van/app directly) leaves the flag unset, harmlessly.
+// Disarm watchdog once handlers attach and `van` is live (safe if absent).
 window.__zineAppReady = true;
-// Guest-control stylesheet, loaded on first use like dialogs.css: its
-// selectors style controls the guest creates after connecting, so the
-// render-blocking sheet no longer carries them to every visitor. The
-// first custom_dialog / show_controls / add_control message appends it
-// and waits for it (load event, or an already-applied sheet after the
-// first load) before building, so no control paints unstyled. A sheet
-// that fails to load never blocks the guest: the wait resolves on error
-// too and the controls open with the base styles win2k.css still has.
-// Builds and their fills chain on one queue so they run in message
-// order: each step waits for the sheet and then for the build queued
-// before it. Without the chain a fill sent right behind its
-// show_controls (a listbox's items, a tab strip's labels) lands while
-// its control is still queued behind the sheet load and is dropped,
-// leaving an empty control a keyboard or screen-reader user can reach
-// but never operate (WCAG 2.1.1, 4.1.2). Later messages resolve from
-// the cached promise, so the queue is a settled thenable and adds no
-// delay once the sheet is in. The synchronous handlers on this queue
-// (fills, text/value updates) join it only while the sheet is still
-// loading; once it has landed they run inline as before, so a fill for
-// a control that was never built still drops in the same turn instead
-// of being parked behind a promise microtask.
+// Deferred guest-control stylesheet loaded on first custom_dialog/show_controls/
+// add_control; load errors still resolve so controls render with win2k.css base.
+// Builds and fills chain on one queue while loading so fills cannot drop behind
+// unbuilt controls (WCAG 2.1.1, 4.1.2); once ready they run synchronously.
 let controlsCssPromise = null;
 let controlsBuildQueue = null;
 let controlsCssReady = false;
 let controlsQueuePending = 0;
 function queueControlsBuild(build) {
-    // Steady state: the sheet is in and nothing is queued, so build in
-    // this turn as the pre-deferral receiver did. The pending count
-    // keeps a build that lands while an earlier queued build is still
-    // waiting its microtask behind that build instead of jumping it.
+    // Steady state: run inline once sheet is ready and queue is empty.
     if (controlsCssReady && controlsQueuePending === 0) { build(); return Promise.resolve(); }
     controlsQueuePending++;
     const run = () => { controlsQueuePending--; build(); };
@@ -88,15 +60,9 @@ function ensureControlsCss() {
 }
 const canvas = gid('screen');
 const ctx = canvas.getContext('2d');
-// The canvas is the guest display, announced as an image. Its label
-// names the guest size when one is known, and a resolution change is
-// written to a polite live region beside it: a silent swap leaves a
-// screen-reader user with no signal that the display changed (WCAG 4.1.3).
+// Canvas label holds both guest title and display size (WCAG 4.1.2, 4.1.3).
+// Polite live region announces resolution changes.
 let canvasAnnouncedEl = null;
-// The guest title and the display size both live in the canvas label, so
-// neither setter may drop the other's half: set_title used to erase the
-// size and a resize used to erase the title, leaving the reader with one
-// fact or the other depending on which arrived last (WCAG 4.1.2).
 let canvasGuestTitle = '';
 let canvasGuestSize = '';
 function updateCanvasLabel() {

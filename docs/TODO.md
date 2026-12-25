@@ -8,19 +8,14 @@ since; see the note in [`STATUS.md`](STATUS.md).
 
 ## GUI (web + FLTK backends)
 
-No remaining items except FLTK audio playback — the common-dialog set
-(Open/Save, Color, Font, Print, Page Setup, Find/Replace), the standard +
-common controls (Button, Static, Edit, RichEdit, ListBox, ComboBox, Tab,
-ListView, TreeView, Header, StatusBar, Progress, UpDown, Trackbar,
-DateTimePicker), menus, dialogs, clipboard, icons, timers, input, focus and
-window-text APIs are all implemented in both backends and covered by the suite
-(`--native` 158/0, `--wasmtime` 128/0) plus `tests/fltk_smoke.sh` (FLTK 20/0
-under Xvfb).
+Only FLTK audio playback remains; common dialogs (Open/Save, Color, Font, Print,
+Page Setup, Find/Replace), standard/common controls, menus, dialogs, clipboard,
+icons, timers, input, focus, and window-text APIs work on both backends
+(`--native` 158/0, `--wasmtime` 128/0, FLTK 20/0 under Xvfb).
 
 - [ ] **FLTK audio playback** — `setAudioFormat` and `pushAudio` in
-      `src/gui/fltk_ui.zig` are no-ops; the web backend plays PCM. Needs an
-      audio library FLTK does not carry (see the Audio row in
-      [`FLTK_PLAN.md`](FLTK_PLAN.md)).
+      `src/gui/fltk_ui.zig` are no-ops; needs an external audio library
+      ([`FLTK_PLAN.md`](FLTK_PLAN.md)).
 
 ## native64 (x86_64 compat)
 
@@ -30,16 +25,11 @@ RCDLL raw-syscall file IO).
 
 ## WASM
 
-- [ ] **JIT instruction coverage** — the JIT executes straight-line blocks
-      end-to-end via zine-host, but blocks containing untranslated opcodes
-      fall back to the interpreter. Broaden the translator (SSE, x87, string
-      ops, etc.) so fewer blocks degrade; plus hot-block pre-warming (compile
-      the hottest blocks on startup instead of on first encounter).
-- [ ] **zine-host CLI toolchain** — CL.EXE gets to the C1.DLL spawn under
-      zine-host but that child spawn fails, a pre-existing
-      spawn/file gap in zine-host, unrelated to JIT (the wasmtime suite is
-      unaffected). Would let the full MSVC toolchain run under
-      `zine-host zine.wasm -- --jit <exe>`.
+- [ ] **JIT instruction coverage**: broaden translated opcodes (SSE, x87,
+      string ops, etc.) so fewer blocks fall back to interpreter; add hot-block
+      pre-warming at startup.
+- [ ] **zine-host CLI toolchain**: CL.EXE hits a pre-existing spawn/file gap in
+      zine-host when spawning C1.DLL (unrelated to JIT; wasmtime unaffected).
 
 ## MSVCRT / stdio
 

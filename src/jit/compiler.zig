@@ -13,9 +13,7 @@ const host = @import("host.zig");
 
 const Body = emitter.Buffer;
 
-/// Sentinel for an unused block-cache slot. 0xFFFFFFFF is not a valid
-/// guest EIP (the guest address space ends at 0xFFFFFFFF inclusive only as an
-/// unmapped probe), so it can never collide with a real key.
+/// Unused block-cache slot sentinel (never a valid guest EIP).
 pub const EMPTY_KEY: u32 = 0xFFFFFFFF;
 
 /// Number of slots in the direct-mapped block caches.
@@ -31,17 +29,8 @@ pub inline fn blockCacheIndex(eip: u32) usize {
 /// Largest x86 block the JIT scans and compiles (runner.scanBlock window).
 pub const MAX_JIT_BLOCK_BYTES: usize = 256;
 
-/// Direct-mapped guest EIP → compiled block index that revalidates the x86
-/// bytes the block was compiled from on every hit.
-///
-/// A cached block is only reusable while the guest bytes at its EIP are
-/// unchanged: a guest that patches its own code, or a memory region that is
-/// unmapped and remapped at the same address, would otherwise execute the
-/// previously compiled translation of bytes that no longer exist. The check
-/// mirrors x86/decode_cache.zig, which validates the full decode input.
-///
-/// A hit therefore means "these exact bytes were compiled into block id N",
-/// not merely "something was compiled for this EIP once".
+/// Direct-mapped guest EIP -> compiled block index; revalidates source x86
+/// bytes on every hit (handles self-modifying code and remaps, like `decode_cache.zig`).
 pub const BlockIndex = struct {
     allocator: std.mem.Allocator,
     slots: []Slot,

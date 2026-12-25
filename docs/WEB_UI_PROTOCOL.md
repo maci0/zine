@@ -17,23 +17,19 @@ read-only static file server and one live-state WebSocket endpoint.
 | Any method other than `GET` or `HEAD` on a static path | 405 with `Allow: GET, HEAD` |
 | Any method other than `GET` on `/ws` | 405 with `Allow: GET` (after the origin check) |
 
-The query string is stripped before routing, so `/ws?cache=1` reaches the
-WebSocket endpoint and `/app.js?v=2` serves the asset.
+Query strings are stripped before routing (`/ws?cache=1` → `/ws`, `/app.js?v=2`
+→ `/app.js`).
 
-`/ws` is an exact path. With the default bind address a browser handshake must
-carry an `Origin` of `http://127.0.0.1:1995`, `http://localhost:1995`, or
-`http://[::1]:1995`; any other origin gets 403. `ZINE_WEB_HOST` and
-`ZINE_WEB_PORT` change the bind address and the allowed origin together, and
-the `localhost` / `::1` aliases are accepted only for a loopback bind
-address. A client that sends no `Origin` (curl, the test scripts) is allowed.
+`/ws` is exact. Default bind allows `Origin` `http://127.0.0.1:1995`,
+`http://localhost:1995`, or `http://[::1]:1995` (other origins: 403).
+`ZINE_WEB_HOST`/`ZINE_WEB_PORT` move bind and allowed origin together;
+`localhost`/`::1` aliases apply only on loopback binds. Missing `Origin`
+(non-browser clients) is allowed.
 
-Every non-file response uses the same body: a plain-text reason with
-`Content-Type: text/plain; charset=utf-8`. There is no JSON error envelope on
-the HTTP side; the JSON envelope below belongs to the WebSocket side only.
-The error responses that end the connection instead of answering it (an
-on-disk asset that is missing, not a regular file, over the size cap, or
-unreadable, and an unembedded digested asset) close the socket after the
-body is sent, so a keep-alive client must reconnect for the next request.
+Non-file responses return plain text (`Content-Type: text/plain; charset=utf-8`;
+JSON error envelopes are WebSocket-only). Fatal asset errors (missing,
+non-regular, >10 MiB, unreadable, or unembedded digested asset) close the socket
+after sending the body.
 
 ### Static asset responses
 
@@ -124,36 +120,23 @@ any time.
 | `custom_dialog`, `close_dialog`, `close_find_dialog` | dialog lifecycle (`custom_dialog` carries the parsed dialog object: `title`, `cx`, `cy`, `items`; `close_find_dialog` closes only the find/replace dialog) |
 | `error` | `message`: see below |
 
-The common-dialog requests (`open_file_dialog`, `open_font_dialog`,
+Common-dialog messages (`open_file_dialog`, `open_font_dialog`,
 `show_print_dialog`, `show_page_setup_dialog`, `open_find_dialog`,
-`show_color_dialog`) are handled by `dialogs.js`, which the client loads
-on the first such message and caches under its digested URL. A dialog
-message arriving while the chunk is in flight is queued and replayed in
-order once it lands; a chunk that fails to load is reported in the
-status line and the queued message is dropped. `directory_listing`
-answers stay in the core script and are dropped when no file dialog is
-open.
+`show_color_dialog`) lazy-load and cache `dialogs.js` by digested URL, queueing
+messages arriving in flight; load failure logs to status line and drops queued
+messages. `directory_listing` stays in core and is dropped with no open dialog.
 
 ### Client to server
 
-A message the server cannot act on is answered with
-`{"type":"error","message":"..."}` and otherwise ignored. That covers a binary
-frame, malformed JSON, a body that is not an object, a missing or non-string
-`type`, an unknown `type`, and a required field that is missing, of the wrong
-JSON type, or out of range. An optional field that is absent takes its
-documented default. A present optional field of the wrong JSON type is
-refused with the same envelope rather than answered with the default, because
-the default would act on a value the client never sent: that covers
-`replaceText` on `find_action`, `dir` on `open_file`, `x` and `y` on `wheel`,
-and `sizeType` on `resize`, as it already did `button` on
-`mousedown`/`mouseup`, `copies` on `print_chosen`, the style flags on
-`font_chosen`, and the optional fields on `page_setup_chosen`. The connection
-stays open either way. One exception: a frame larger
-than the 66560-byte frame limit (`max_ws_message_len` in `web_ui.zig`,
-the 65536-byte `max_sync_text_len` payload plus a 1024-byte JSON envelope)
-is answered with the same envelope and then
-ends the connection, because its bytes were never read and the stream cannot
-be resynchronized behind it.
+Invalid messages (binary frame, bad JSON, non-object, missing/non-string/unknown
+`type`, missing/wrong-type/out-of-range required field, or present optional
+field with wrong JSON type such as `replaceText` on `find_action`, `dir` on
+`open_file`, `x`/`y` on `wheel`, `sizeType` on `resize`, `button` on
+`mousedown`/`mouseup`, `copies` on `print_chosen`, style flags on `font_chosen`,
+optional fields on `page_setup_chosen`) return `{"type":"error","message":"..."}`
+and keep the connection open. Exception: frames over 66560 bytes
+(`max_ws_message_len` = 65536 `max_sync_text_len` + 1024 envelope) return the
+error and close the socket (unread tail cannot resync).
 
 | `type` | Fields |
 | --- | --- |

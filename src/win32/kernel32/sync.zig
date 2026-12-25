@@ -8,9 +8,7 @@ const kernel32_error = @import("error.zig");
 const builtin = @import("builtin");
 const text_utils = @import("../../text_utils.zig");
 
-/// ERROR_ALREADY_EXISTS: a named-object create that opens the existing
-/// object reports it here, so a guest retry can tell "created" from
-/// "opened" instead of resetting the first object's state.
+/// Reported when a named-object create opens an existing object instead of creating it.
 const ERROR_ALREADY_EXISTS: u32 = 183;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_INVALID_HANDLE: u32 = 6;
@@ -18,10 +16,7 @@ const ERROR_INVALID_PARAMETER: u32 = 87;
 const ERROR_NOT_OWNER: u32 = 288;
 const ERROR_TOO_MANY_POSTS: u32 = 298;
 
-/// Gap between polls of an object that may be signaled by another thread.
-/// Charged to the virtual clock when one is installed, so a simulated run
-/// spends no host time and its guest clock advances by the amount the guest
-/// asked to wait.
+/// Poll interval for cross-thread waits (charged to virtual clock when active).
 const wait_poll_ns: u64 = std.time.ns_per_ms;
 
 const INFINITE: u32 = 0xFFFFFFFF;
@@ -30,16 +25,13 @@ const WAIT_TIMEOUT: u32 = 258;
 
 /// When a guest wait gives up.
 const Deadline = struct {
-    /// Null for INFINITE, which has no deadline: now + 0xFFFFFFFF would be a
-    /// finite ~49.7-day one instead.
+    /// Null for INFINITE (avoids ~49.7-day wrap from now + 0xFFFFFFFF).
     at_ns: ?i128,
 
     fn init(milliseconds: u32) Deadline {
         if (milliseconds == INFINITE) return .{ .at_ns = null };
         const now = runtime.monoNanoTimestamp();
-        // A simulated wait counts whole milliseconds, so the number of polls
-        // it takes (and the clock a guest reads afterwards) depends only on
-        // the timeout.
+        // Align simulated waits to whole ms so poll count depends only on timeout.
         const start = if (runtime.useVirtualClock()) now - @mod(now, std.time.ns_per_ms) else now;
         return .{ .at_ns = start + @as(i128, milliseconds) * std.time.ns_per_ms };
     }
@@ -70,11 +62,8 @@ const MAX_CRITICAL_SECTIONS = 256;
 const CriticalSection = struct {
     mutex: runtime.Mutex = .{},
     owner: std.atomic.Value(std.Thread.Id) = std.atomic.Value(std.Thread.Id).init(0),
-    /// Atomic like `owner`: the recursive entry/leave paths read and bump
-    /// it without holding `mutex` (only non-owner entry takes it), so a
-    /// plain u32 here is a data race TSan-visible between Enter and Leave
-    /// on the same thread vs. a contender observing owner==0. Mirror of
-    /// `MutexData.recursion` in this file.
+    /// Atomic like `owner` (read/updated lock-free on recursive enter/leave;
+    /// mirrors `MutexData.recursion`).
     recursion: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     addr: usize = 0,
     /// Threads blocked on `mutex`. They dropped `cs_table_mutex` with the

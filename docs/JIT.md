@@ -14,14 +14,13 @@ The pipeline has five components.
 Contains constants and enums defining the binary structure of WASM.
 - **Section IDs**: Custom, Type, Import, Func, Table, Memory, Global, Export, Start, Element, Code, Data, DataCount
 - **ValTypes**: `i32`, `i64`, `f32`, `f64`
-- **Opcodes**: WASM bytecode instructions covering i32 arithmetic, comparisons, loads/stores (including 8/16-bit variants), control flow (`block`, `if`, `br_if`), and i32↔i64 conversions.
-- **BlockType**: Enum for structured control flow block signatures (`void`, `i32`, etc.).
+- **Opcodes**: i32 arithmetic, comparisons, loads/stores (incl. 8/16-bit), control flow (`block`, `if`, `br_if`), i32↔i64 conversions.
+- **BlockType**: Structured block signatures (`void`, `i32`, etc.).
 
 ### 2. Bytecode Emitter (`emitter.zig`)
-Provides binary serialization utilities required for generating a standard `.wasm` module.
-- **`Buffer`**: A wrapper around `std.ArrayList(u8)` to accumulate bytecode reliably.
-- **LEB128 Encoders**: Functions to encode unsigned (`appendUleb128`) and signed (`appendIleb128`) integers, which WebAssembly uses for most immediate values.
-- **`WasmModule`**: Manages the construction of the final WASM binary by tracking distinct sections (Type, Import, Func, Export, Code) and writing them out with proper sizes. Every emitted module imports its memory from `"env"`, so the Import section is load-bearing, not optional.
+- **`Buffer`**: `std.ArrayList(u8)` bytecode accumulator.
+- **LEB128**: Unsigned (`appendUleb128`) and signed (`appendIleb128`) encoders.
+- **`WasmModule`**: Tracks sections (Type, Import, Func, Export, Code) and emits sized binaries. Every module imports memory from `"env"` (load-bearing).
 
 ### 3. Translation Helpers (`translate.zig`)
 Factored-out primitives used by the compiler for instruction translation:
@@ -83,27 +82,24 @@ The interpreter uses a 1024-entry hash-indexed **instruction decode cache** (`de
 
 ## Handling Self-Modifying Code (SMC)
 
-Self-Modifying Code is historically the hardest problem for x86 recompilers (especially for games and legacy DRM which use it heavily). When guest code overwrites an instruction that has already been compiled to WebAssembly, the JIT must guarantee that the stale WASM block is never executed again.
+When guest code overwrites compiled instructions, stale WASM blocks must never execute.
 
 Current state:
+1. **Interpreter decode cache**: validated by EIP tag, fetch length, and fetched bytes; writes trigger re-decode.
+2. **JIT block index** (`BlockIndex` in `compiler.zig`): stores exact x86 source bytes (up to 256-byte window); hits require matching bytes, handling in-place patches and remaps.
+3. **Coarse flush hook**: `VirtualProtect` (raising EXECUTE tier) and `FlushInstructionCache` invoke `stub_common.smc_invalidate_cache` (`flushJitCache` in `wasm_main.zig`), clearing block index and host table in one step (fast path; byte validation guarantees correctness).
 
-1. **Interpreter decode cache**: each entry is validated by its EIP tag, the fetch length, and every fetched byte, so a write to cached code causes a mismatch and a re-decode on the next fetch. This covers the interpreter path.
-2. **JIT block index**: `BlockIndex` (`compiler.zig`) maps guest EIP to the host block ID and keeps the exact x86 bytes the block was compiled from (up to the 256-byte scan window). A hit requires those bytes to still be at the EIP, so code patched in place, or a region unmapped and remapped at the same address, misses and recompiles instead of executing the earlier translation.
-3. **Coarse flush hook**: guest calls that make code executable again — `VirtualProtect` raising an EXECUTE protection tier and `FlushInstructionCache` — invoke `stub_common.smc_invalidate_cache` (registered as `flushJitCache` in `wasm_main.zig`), which clears the block index and the host's block table in one step. Byte validation makes this a fast path, not the correctness mechanism: a guest that writes to its own code without either call still recompiles on the next visit to that EIP. What remains unimplemented is avoiding the recompile: marking translated pages read-only and intercepting writes to re-translate in place.
-
-Planned design (only the fine-grained parts remain unimplemented; the byte-validated index and the coarse whole-cache flush described above ship today):
-
-1. **Marking Translated Pages:** When the JIT translates a block of memory, it marks the underlying guest memory page (usually 4KB) as "Translated" in the MMU (Memory Management Unit).
-2. **Write Intercepts:** The MMU enforces soft "Read-Only" permissions on these Translated pages.
-3. **Cache Eviction:** If a guest `MOV` or `STOSD` instruction attempts to write to a Translated page, the MMU intercepts the trap. The JIT looks up which cached WebAssembly blocks overlap with the modified bytes, invalidates those specific function references from the cache map, and allows the write to proceed.
-4. **Re-Translation:** The next time `EIP` lands on the modified block, it will fall back to the interpreter or trigger a fresh JIT compilation of the mutated code.
+Planned (fine-grained, unimplemented):
+1. Mark translated 4 KB pages in MMU.
+2. Enforce soft read-only permissions on translated pages.
+3. On write trap, evict overlapping cached blocks and let the write proceed.
+4. Re-translate or interpret on next visit.
 
 ## Optimizations (planned, none implemented)
 
-While the initial goal is 1:1 behavioral translation, the following optimizations would bridge the performance gap. None of them exists in the compiler today:
-- **Flag Elision:** x86 ALU operations aggressively update the status flags (Carry, Zero, Sign, Overflow). However, most CPU flags are completely ignored by the subsequent instructions. A basic dead-store elimination pass can avoid emitting WASM bytecode that computes flags if the next instruction overwrites them or never checks them.
-- **Constant Folding & Propagation:** If the JIT observes `MOV EAX, 1` followed immediately by `ADD EAX, 2`, the translation can statically evaluate this and emit `MOV EAX, 3`.
-- **Register Allocation Smoothing:** By looking ahead, sequences of operations pushing to memory and popping back to registers can be kept purely in WebAssembly locals until an absolute memory synchronization point is required.
+- **Flag Elision**: skip computing dead ALU status flags overwritten or unread by subsequent instructions.
+- **Constant Folding & Propagation**: evaluate static sequences (e.g. `MOV EAX, 1; ADD EAX, 2` → `MOV EAX, 3`).
+- **Register Allocation Smoothing**: keep push/pop sequences in WASM locals until sync points.
 
 ## Implementation Phases
 

@@ -33,31 +33,19 @@ pub var active_backend: Backend = .none;
 
 // --- Framebuffer (shared rendering surface) ---
 
-/// Shared BGRA framebuffer surface capacity (1024x1024 pixels, 4 bytes each).
-/// Single owner of the size: init, backends clearing the surface, and
-/// tests derive lengths from it instead of restating the byte count,
-/// so a capacity change cannot leave a backend clearing past (or
-/// short of) the allocation.
+/// Shared BGRA framebuffer capacity (1024x1024x4). Single source of truth for sizing/clearing.
 pub const framebuf_bytes: usize = 1024 * 1024 * 4;
 
 /// Shared BGRA framebuffer surface.
 pub var global_framebuf: []u8 = &[_]u8{};
-/// Current width of the framebuffer in pixels. Atomic: the guest thread
-/// writes it in `setResolution` while backend threads (web broadcast,
-/// FLTK enqueue) and other guest threads read it concurrently; a plain
-/// pair of stores could be observed torn (new width, old height) and
-/// every consumer multiplies the pair to size a framebuffer access.
+/// Current framebuffer width (atomic: written by guest, read by backend threads).
 pub var global_width: std.atomic.Value(u32) = std.atomic.Value(u32).init(1);
-/// Current height of the framebuffer in pixels. See `global_width`.
+/// Current framebuffer height (see `global_width`).
 pub var global_height: std.atomic.Value(u32) = std.atomic.Value(u32).init(1);
-/// Whether the resolution has been explicitly set by the guest. Atomic
-/// for the same reason: `pushFrame` polls it from the guest thread while
-/// `setResolution` (guest thread) and test swaps write it.
+/// Whether guest set resolution explicitly (atomic for concurrent readers).
 pub var resolution_set: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
 
-/// Width snapshot for concurrent readers. Callers that need a matched
-/// w/h pair should read both; the clamp in `setResolution` bounds any
-/// interleaving pair to the framebuffer capacity either way.
+/// Acquire-load of width (`setResolution` clamp bounds any torn w/h pair).
 pub fn frameWidth() u32 {
     return global_width.load(.acquire);
 }

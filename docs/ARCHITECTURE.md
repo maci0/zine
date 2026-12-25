@@ -1,9 +1,8 @@
 # Zine Architecture
 
-Zine is a Zig emulator for 32-bit Windows Portable Executable (PE) files.
-It runs natively on Linux (x86/x86_64), macOS (aarch64/x86_64), and in browsers
-via WebAssembly, resolves imports through built-in Win32 API stubs, and renders
-GUIs over WebSocket (or optional FLTK 1.4 on Linux x86/x86_64 and macOS).
+Zine emulates 32-bit Windows PEs on Linux (x86/x86_64), macOS (aarch64/x86_64),
+and WebAssembly, resolving imports via built-in Win32 stubs and rendering GUIs
+over WebSocket or optional FLTK 1.4 (Linux x86/x86_64, macOS).
 
 ## High-Level Overview
 
@@ -17,12 +16,12 @@ The build system (`build.zig`) supports six target combinations:
 
 | Target | Architecture | Description |
 |--------|-------------|-------------|
-| **x86** (Linux default) | `i386-linux` | Native 32-bit execution. Sets image base to `0x70000000` so the low address space (`0x00400000+`) is free for guest PEs — the same approach Wine uses. Disables SSE/SSE2/AVX/AVX2 so the host stack keeps the legacy 4-byte alignment guests expect; do not enable SIMD as a host optimization on this target. |
-| **x86_64** | `x86_64-linux` | Native 64-bit host running 32-bit PEs in CPU compatibility mode (CS=0x23). API calls use `INT 0xFE` → SIGSEGV signal dispatch to call 64-bit Zig stubs. All guest memory is in the low 4GB via `MAP_32BIT`. |
-| **aarch64** (Apple Silicon default) | `aarch64-macos` | Native macOS ARM64 executable (`zine.aarch64`, links `/usr/lib/libSystem.B.dylib` only). Runs 32-bit PEs through the software x86 interpreter with `GuestMemory` translation (`runner.GuestImage`) and `INT 0xFE` comptime thunks; 16 KB host page alignment and W^X-safe RW mappings (`src/platform/macos.zig`). |
-| **x86_64-macos** (`-Darch=x86_64 -Dos=macos`) | `x86_64-macos` | Native macOS Intel executable (`zine.x86_64-macos`, links `/usr/lib/libSystem.B.dylib` only). Uses the same `GuestMemory` interpreter path as `aarch64-macos`. |
-| **wasm32** | `wasm32-wasi` | WASM (WebAssembly) output, running under a WASI (WebAssembly System Interface) runtime. All x86 code is run through the software interpreter. Initial memory is 256 MB, max 2 GB. |
-| **wasm64** | `wasm64-wasi` | Experimental 64-bit WASM output of the same WASI entry point (`wasm_main.zig`). Same interpreter path as wasm32; not covered by the test suites. |
+| **x86** (Linux default) | `i386-linux` | Native 32-bit. Image base `0x70000000` leaves low space (`0x00400000+`) free for guest PEs. SSE/SSE2/AVX/AVX2 disabled to preserve 4-byte stack alignment; do not re-enable. |
+| **x86_64** | `x86_64-linux` | 32-bit compat mode (`CS=0x23`), guest memory in low 4 GB (`MAP_32BIT`). API calls use `INT 0xFE` → SIGSEGV dispatch to 64-bit Zig stubs. |
+| **aarch64** (Apple Silicon default) | `aarch64-macos` | `zine.aarch64` (links `/usr/lib/libSystem.B.dylib` only). Software interpreter with `GuestMemory` (`runner.GuestImage`), `INT 0xFE` thunks, 16 KB page alignment, W^X-safe RW mappings (`src/platform/macos.zig`). |
+| **x86_64-macos** (`-Darch=x86_64 -Dos=macos`) | `x86_64-macos` | `zine.x86_64-macos` (links `/usr/lib/libSystem.B.dylib` only). Same `GuestMemory` interpreter path as `aarch64-macos`. |
+| **wasm32** | `wasm32-wasi` | Software interpreter under WASI. Memory: 256 MB initial, 2 GB max. |
+| **wasm64** | `wasm64-wasi` | Experimental 64-bit WASI build of `wasm_main.zig`; same interpreter path, not in test suites. |
 
 ---
 
@@ -32,35 +31,30 @@ The build system (`build.zig`) supports six target combinations:
 
 **Native** — [`src/main.zig`](../src/main.zig)
 
-The native entry point handles:
-- CLI (Command Line Interface) argument parsing:
-  - `-t`, `--trace` — enable all tracing (API + instructions)
-  - `--trace-api` — enable API call tracing only
-  - `--trace-insn` — enable x86 instruction tracing only
-  - `-i`, `--interpret` — use x86 software interpreter
-  - `--jit` — use JIT compiler (x86-to-WASM translation)
-  - `--profile` — enable profiling (hot code pages, opcodes, stub calls)
-  - `-q`, `--quiet` — report only warnings and errors on stderr
-  - `--argv0 <name>` (also `--argv0=<name>`) — override argv[0] passed to the target
-  - `-o`, `--output <auto|text|json>` (also `--output=<fmt>`) — diagnostic output format; `auto` stays text on a pipe
-  - `schema` — print the CLI Spec document and exit (as first argument; `zine -- schema` runs a file named `schema`)
-  - `update`, `upgrade`: install the latest release over this executable, or only report it with `--check` (as first argument)
-  - `--fltk` — use native FLTK GUI instead of web UI
-  - `--no-gui` — disable GUI (no web server), even for GUI subsystem apps
-  - `-h`, `--help` — show help
-  - `-v`, `--version` — show version
-  - `--` — end of zine options (allows target names starting with `-`)
-  - Environment variables: `ZINE_LOG_LEVEL` (log level), `ZINE_TRACE` (API tracing), `ZINE_TRACE_INSN` (instruction tracing), `ZINE_PROFILE` (profiling), `ZINE_WEB_HOST` / `ZINE_WEB_PORT` (web UI bind address), `ZINE_VIRTUAL_CLOCK_NS` / `ZINE_CLOCK_STEP_NS` (virtual guest clock), `ZINE_CWD` (WASI guest working directory), `ZINE_SEED` (guest-visible randomness seed), `NO_COLOR` (diagnostic colors)
-- `.bat`/`.cmd` file preprocessing via `bat.zig`
-- SIGSEGV/SIGFPE/SIGILL (segmentation fault / floating-point exception / illegal instruction) signal handler for SEH (Structured Exception Handling) dispatch and AppCompat (Application Compatibility) shims
-- Environment setup (combining BAT-defined PATH, argv, envp)
-- Module loading and import resolution
-- GUI subsystem detection (checking PE subsystem field for `IMAGE_SUBSYSTEM_WINDOWS_GUI`)
-- Three execution modes on native: **direct native execution** (default on x86; on x86_64 the compat layer runs the guest through thunks), **software interpreter** (`--interpret`), or **JIT-validated interpretation** (`--jit` compiles blocks to WASM for validation while the interpreter executes them; compiled-block execution needs `-Djit_host=true` with a runtime providing `jit_compile`/`jit_call`)
+CLI parsing:
+- `-t`, `--trace`: API + instruction tracing
+- `--trace-api` / `--trace-insn`: API or instruction tracing only
+- `-i`, `--interpret`: software x86 interpreter
+- `--jit`: x86-to-WASM JIT (validates on native; executes with `-Djit_host=true` + JIT host)
+- `--profile`: hot code pages, opcodes, stub calls
+- `-q`, `--quiet`: warnings and errors only on stderr
+- `--argv0 <name>` / `--argv0=<name>`: override guest `argv[0]`
+- `-o`, `--output <auto|text|json>` (or `=<fmt>`): diagnostic format (`auto` stays text on pipes)
+- `schema`: print CLI Spec and exit (`zine -- schema` runs a file named `schema`)
+- `update`, `upgrade`: install latest release (`--check` reports only)
+- `--fltk`: native FLTK GUI instead of web UI
+- `--no-gui`: disable GUI even for GUI-subsystem apps
+- `-h`, `--help` / `-v`, `--version`: help / version
+- `--`: end of zine options
+- Env vars: `ZINE_LOG_LEVEL`, `ZINE_TRACE`, `ZINE_TRACE_INSN`, `ZINE_PROFILE`, `ZINE_WEB_HOST`, `ZINE_WEB_PORT`, `ZINE_VIRTUAL_CLOCK_NS`, `ZINE_CLOCK_STEP_NS`, `ZINE_CWD` (WASI), `ZINE_SEED`, `NO_COLOR`
+
+Also handles `.bat`/`.cmd` preprocessing (`bat.zig`), `SIGSEGV`/`SIGFPE`/`SIGILL` signal handlers (SEH + AppCompat shims), BAT-derived `PATH`/`argv`/`envp`, module loading/imports, and `IMAGE_SUBSYSTEM_WINDOWS_GUI` detection.
+
+Native execution modes: **direct native** (default on x86; x86_64 runs in compat mode via thunks), **interpreter** (`--interpret`), or **JIT-validated interpretation** (`--jit`; compiled-block execution needs `-Djit_host=true` with `jit_compile`/`jit_call`).
 
 **WASM** — [`src/wasm_main.zig`](../src/wasm_main.zig)
 
-The WASM entry point runs under a WASI runtime (e.g. wasmtime). It defaults to the software interpreter; `--jit` compiles blocks to WASM through the JIT host imports (`jit_compile`/`jit_call`), which only a host that provides them (such as zine-host) can execute. It allocates a combined memory buffer laid out as `[PE image] [stack (PE SizeOfStackReserve, 64KB-16MB)] [thunks (24 KB, THUNK_RESERVE_BYTES)] [heap (PE SizeOfHeapReserve, 128MB-512MB)]`, keeping thunks in a separate region beyond the PE's `SizeOfImage` so they don't overwrite import tables or data sections.
+Runs under WASI (e.g. `wasmtime`), defaulting to the interpreter (`--jit` executes compiled blocks when the host provides `jit_compile`/`jit_call`, e.g. `zine-host`). Combined buffer layout: `[PE image] [stack (SizeOfStackReserve, 64KB–16MB)] [thunks (24 KB, THUNK_RESERVE_BYTES)] [heap (SizeOfHeapReserve, 128MB–512MB)]`, keeping thunks past `SizeOfImage`.
 
 ---
 
@@ -177,11 +171,7 @@ The same file names the three guest conventions a built-in import can have (`Con
 
 #### What is the FS segment register?
 
-The x86 architecture has six **segment registers** — CS, DS, ES, SS, FS, and GS. In the original 16-bit 8086, segments were essential for addressing memory beyond 64 KB. In 32-bit protected mode, most segments (CS, DS, ES, SS) use a **flat memory model** with a base address of 0, making segmentation effectively transparent.
-
-However, FS and GS remain useful because the OS can set their **base addresses** to point to per-thread data structures without affecting normal memory addressing. Windows NT uses **FS** for this purpose: every thread has its own FS base pointing to its own Thread Environment Block (TEB). This means any instruction like `mov eax, [fs:0x30]` reads from the TEB at offset 0x30 — a fast, register-based access without needing a global variable or function call.
-
-Win32 code — including MSVC (Microsoft Visual C++) compiled programs and system DLLs — relies on FS-relative accesses extensively:
+Windows NT points **FS** at the per-thread TEB so instructions like `mov eax, [fs:0x30]` read thread-local OS fields directly without a global or function call (other segments use a flat base of 0 in 32-bit protected mode):
 
 | Access | Offset | TEB Field | Used By |
 |--------|--------|-----------|---------|
@@ -273,12 +263,12 @@ The GUI subsystem presents Win32 GUI applications in a web browser (web backend)
 └─────────────────────────┘
 ```
 
-- **Framebuffer**: The renderer maintains a shared BGRA framebuffer (Blue, Green, Red, Alpha byte order). DirectDraw/D3D8 surface locks write pixel data here. Frames are pushed to connected browsers whenever the guest marks the screen dirty, over WebSocket binary messages; the frontend schedules presentation with `requestAnimationFrame`.
-- **JSON Messages**: Window chrome (title, menus, dialogs, status bar, controls) is sent as JSON text messages. The frontend renders them using a Windows 2000 CSS (Cascading Style Sheets) theme.
-- **Input**: Browser keyboard/mouse events are sent back as JSON and dispatched to Win32 stub callbacks.
-- **Audio**: Audio samples are pushed as binary WebSocket messages with an `AUD` prefix. The browser plays them via the Web Audio API.
-- **Reconnection**: The renderer caches the latest state (resolution, menu, title, dialogs, controls) and replays it to newly connected clients.
-- **Static assets**: The build embeds the web UI's HTML, CSS, and JavaScript, precompressing eight text assets as gzip (the document's scripts and stylesheets plus the favicon; `og.png` stays identity) and naming each asset by the digest of its content (`/win2k-<digest>.css`). The icons are inlined as `data:` URIs in the document and script that draw them, so they cost no request. The document and the script are rewritten to those names, so their digests cover the names they carry. A digested URL resolves only inside the build that produced it, answers `Cache-Control: public, max-age=31536000, immutable`, and is a 404 when the name names different bytes. HTTP responses negotiate gzip using `Accept-Encoding`, carry representation-specific ETags and `Vary: Accept-Encoding`, and require revalidation of the document, which is the one URL that names the others. `src/gui/web_asset_paths.zig` is the single list of what is embedded and precompressed. The HTTP routes, status codes, and JSON message types are specified in [`WEB_UI_PROTOCOL.md`](WEB_UI_PROTOCOL.md).
+- **Framebuffer**: Shared BGRA buffer. DirectDraw/D3D8 locks write here; dirty frames push over WebSocket binary messages and present via `requestAnimationFrame`.
+- **JSON Messages**: Chrome (title, menus, dialogs, status bar, controls) rendered with the Win2K CSS theme.
+- **Input**: Browser keyboard/mouse JSON events dispatched to Win32 callbacks.
+- **Audio**: `AUD`-prefixed binary WebSocket messages played via Web Audio API.
+- **Reconnection**: Latest state (resolution, menu, title, dialogs, controls) is cached and replayed to new clients.
+- **Static assets**: Build embeds HTML/CSS/JS, gzip-precompressing 8 text assets (scripts, stylesheets, favicon; `og.png` stays identity) with content-digested URLs (`/win2k-<digest>.css`, `Cache-Control: public, max-age=31536000, immutable`; wrong digest = 404). Icons are inlined as `data:` URIs. Document and script are rewritten so their digests cover referenced names. Responses negotiate gzip via `Accept-Encoding`, send representation-specific ETags + `Vary: Accept-Encoding`, and require document revalidation. List lives in `src/gui/web_asset_paths.zig`; routes/messages in [`WEB_UI_PROTOCOL.md`](WEB_UI_PROTOCOL.md).
 
 ---
 

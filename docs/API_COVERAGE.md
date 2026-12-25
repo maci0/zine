@@ -2,14 +2,14 @@
 
 > **Interactive Explorer:** Search, filter, and inspect all 37 DLLs and 2,084 exported Win32 symbols in the Windows 2000-themed web explorer at [maci0.github.io/zine](https://maci0.github.io/zine/) ([`docs/index.html`](index.html)).
 
-This document indexes the 37 embedded Win32 stub modules under `src/win32/` and their standalone x86-windows DLL counterparts under `src/dll/`. Each DLL row links to its per-DLL reference under `docs/dlls/`, listing every exported function and its implementation status.
-
-Counts below are measured directly from `addBuiltinExport*` / `addBuiltinDataExport` registrations and function implementations in `src/win32/`. Note that:
+Indexes the 37 embedded Win32 stub modules (`src/win32/`), their standalone
+x86-windows DLL counterparts (`src/dll/`), and per-DLL tables (`docs/dlls/`).
+Counts come from `addBuiltinExport*` / `addBuiltinDataExport` registrations:
 - `mfc42` registers 41 ordinal exports in a loop.
-- COM-heavy modules (`ddraw`, `d3d7`, `d3d8`, `dinput`, `dinput8`, `dsound`, `ole32`) expose few flat DLL entry points because most methods live on COM vtables (see [DX_VTABLES.md](DX_VTABLES.md)).
-- `d3d7` is reached through `ddraw`'s `QueryInterface` and `display_surface.zig` is shared state between `ddraw` and `d3d7`; neither is a standalone DLL module.
-- `mpr` has no standalone `src/dll/` build (`-Dexternal-stubs` produces 36 DLLs).
-- `mspdb60` is registered on WASM only; the other 36 modules are registered on every target (Linux x86/x86_64, macOS aarch64/x86_64, and WASI wasm32/wasm64).
+- COM modules (`ddraw`, `d3d7`, `d3d8`, `dinput`, `dinput8`, `dsound`, `ole32`) expose methods mostly via vtables ([DX_VTABLES.md](DX_VTABLES.md)).
+- `d3d7` (reached via `ddraw` `QueryInterface`) and `display_surface.zig` (shared state) are not standalone DLL modules.
+- `mpr` has no `src/dll/` build (`-Dexternal-stubs` produces 36 DLLs).
+- `mspdb60` is WASM-only; the other 36 register on every target.
 
 ## Summary
 

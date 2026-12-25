@@ -1,55 +1,30 @@
 #!/usr/bin/env bash
-# Full pre-pull-request gate: the checks CI runs on .github/workflows/ci.yml
-# (static-analysis job), in the same order, stopping at the first failure.
+# Full pre-PR gate matching .github/workflows/ci.yml (static-analysis job),
+# in order, stopping at first failure.
 #
 # Usage:
-#   bash tests/check.sh                 # the whole gate, in order
-#   bash tests/check.sh --list          # the step names
-#   bash tests/check.sh <step> [step..] # only the named steps, still in order
+#   bash tests/check.sh                 # full gate
+#   bash tests/check.sh --list          # step names
+#   bash tests/check.sh <step> [step..] # named steps, gate order kept
 #
-# Environment:
-#   ZINE_FUZZ_SECONDS  seconds each fuzz target runs (default 10; CI raises it)
-#
-# The named steps are the ones in the step_names list below; `bash
-# tests/check.sh` with no argument runs all of them. Every CI step calls this
-# script by name, so the commands and the file lists live here once: a step
-# added to the lists below reaches CI without a second copy.
+# Env: ZINE_FUZZ_SECONDS (per-target fuzz seconds; default 10, CI raises it).
+# Single source of truth for commands and file lists; CI invokes steps by name.
 set -euo pipefail
 
-# Sort order, formatted numbers and the tool's own diagnostics follow the
-# ambient locale, and dates follow the ambient timezone, so a gate that runs
-# under a developer's locale can disagree with CI about which step failed.
-# SOURCE_DATE_EPOCH is pinned for the same reason: a toolchain that honours
-# it must not stamp the gate's artifacts with the wall clock, and one that
-# ignores it (Zig derives PE/DLL timestamps from content) is unaffected. A
-# caller-supplied value is kept so a downstream reproducible-build harness
-# can drive the whole gate from one epoch; the reproducible step varies it
-# between its two builds to prove the artifacts do not depend on it.
+# Pin locale/TZ/epoch for reproducible ordering, diagnostics, and artifacts.
+# Caller-supplied SOURCE_DATE_EPOCH is kept (reproducible step varies it).
 export LC_ALL=C TZ=UTC
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-# The system `cc` link for zine-host and any other C/C++ TU the gate
-# compiles outside Zig's linker honour BUILD_PATH_PREFIX_MAP for debug and
-# macro paths; Zig itself ignores it for DWARF (see docs/USER_GUIDE.md, Build), and the
-# build script names its own -ffile-prefix-map arguments for the units it
-# owns. Exporting the checkout map here keeps a bare `cc` compile inside
-# the gate from embedding the checkout path just because the caller did
-# not set it. A caller-supplied value is kept, like SOURCE_DATE_EPOCH.
-# Stated after the `cd` above: invoked from a subdirectory, $PWD there
-# would map a directory that is not the checkout, and the bare `cc`
-# compiles this gate runs from the root would embed the real one.
+# Pin BUILD_PATH_PREFIX_MAP after cd to repo root so bare `cc` compiles do not
+# embed checkout paths (Zig ignores it for DWARF; see docs/USER_GUIDE.md).
+# Caller-supplied value is preserved.
 export BUILD_PATH_PREFIX_MAP="${BUILD_PATH_PREFIX_MAP:-$PWD=.}"
 
-# Zig resolves packages and compiler-rt out of the global cache by default
-# (~/.cache/zig), so an ambient ZIG_GLOBAL_CACHE_DIR (or a poisoned global
-# cache left by another project) can change what a build fetches or reuses
-# without any in-tree input changing. Pin both caches inside the gitignored
-# .zig-cache/ so the gate is hermetic to the checkout and the host $HOME;
-# a caller that sets either explicitly is kept, like SOURCE_DATE_EPOCH above.
-# Absolute paths: the exports run before this script's callers change
-# directory, and a relative pin would name whatever directory zig runs in.
+# Keep Zig caches inside gitignored .zig-cache/ so ambient ~/.cache/zig cannot
+# affect gate builds (absolute paths since callers may cd; caller values kept).
 mkdir -p "$PWD/.zig-cache/global" "$PWD/.zig-cache/local"
 export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$PWD/.zig-cache/global}"
 export ZIG_LOCAL_CACHE_DIR="${ZIG_LOCAL_CACHE_DIR:-$PWD/.zig-cache/local}"
@@ -66,10 +41,7 @@ if ((${#missing[@]} > 0)); then
     exit 1
 fi
 
-# check_shell and check_c enumerate sources with `git ls-files`, which needs a
-# work tree. A source archive (GitHub's "Download ZIP") has none, and without
-# this the first tracked-file step dies with git's own exit 128 and a name the
-# contributor has to decode.
+# `git ls-files` (check_shell, check_c, etc.) requires a git work tree.
 if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     printf 'this directory is not a git work tree; the tracked-file checks need one\n' >&2
     printf 'clone with git (not a source archive), then re-run: bash tests/check.sh\n' >&2
@@ -81,11 +53,7 @@ if [[ -z "$minimum_zig" ]]; then
     printf 'cannot read .minimum_zig_version from build.zig.zon\n' >&2
     exit 1
 fi
-# An exact match, not a prefix: the shipped artifacts are compiled by the
-# exact toolchain CI installs, and a patch release is free to change codegen,
-# so a newer zig that passes a `0.17.1*` test can produce bytes and diagnostics
-# the maintainers never see. Bumping the field in build.zig.zon is what moves
-# the project forward; zig enforces the same version as its own floor.
+# Exact match (not prefix): patch releases can change codegen/diagnostics.
 have_zig=$(zig version)
 if [[ "$have_zig" != "$minimum_zig" ]]; then
     printf 'zig %s is installed, this project builds with exactly %s (see build.zig.zon)\n' "$have_zig" "$minimum_zig" >&2
@@ -93,11 +61,7 @@ if [[ "$have_zig" != "$minimum_zig" ]]; then
     exit 1
 fi
 
-# bun parses the web UI scripts with its built-in Transpiler and runs the
-# wasm32 WASI test binary, so the gate pins the exact version CI installs
-# rather than whatever the host has. .bun-version is the one declaration;
-# CI reads it with setup-bun and checks the installed version against it,
-# so a bump cannot leave the two on different releases.
+# Exact bun pin shared with CI via .bun-version (web parsing + wasm32 tests).
 pinned_bun=$(cat .bun-version)
 if [[ -z "$pinned_bun" ]]; then
     printf 'cannot read the pinned bun version from .bun-version\n' >&2

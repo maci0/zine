@@ -2,24 +2,15 @@
 
 ## Setup
 
-Use Zig 0.17.1 and a POSIX shell. `tests/check.sh` requires `zig version` to match
-`.minimum_zig_version` in `build.zig.zon` exactly and reports the required
-version on mismatch. Bump that pin to upgrade: patch releases can change shipped codegen.
-Only the first build needs network access to fetch the TOML dependency.
+Use exact Zig 0.17.1 (`.minimum_zig_version` in `build.zig.zon`, enforced by `tests/check.sh`) and a POSIX shell. Bump that pin to upgrade: patch releases can change shipped codegen. Only the first build needs network access (TOML dependency).
 
-Unit tests and the gate need no services or Windows fixtures. Install FLTK
-1.4 headers (`brew install fltk` on macOS, or FLTK 1.4 headers under
-`/usr/local/include/FL` or `/usr/include/FL` on Linux) for `check_cxx`, which compiles
-`src/gui/fltk_bridge.cpp` without linking. The gate stops if headers are
-absent. FLTK libraries and X11 are unnecessary for that check, and the FLTK
-GUI build is optional. Install pinned Bun (`.bun-version`) for web/TypeScript
-checks, gate validators, and the WebSocket test helpers.
-The gate checks tracked Python files with ty and compiles the inline Python
-snippets with the pinned interpreter. The `check_web` step parses the tracked JavaScript with Bun's built-in
-`Bun.Transpiler`, so the gate also needs the Bun version `.bun-version` pins
-(exactly, like Zig) on the path. The gate
-enumerates sources with `git ls-files`, so it needs a real work tree; a source archive has none and the
-tracked-file steps stop there. Everything below runs from the repository root.
+Unit tests and the gate need no services or Windows fixtures. Optional/gate prerequisites:
+- FLTK 1.4 headers (`brew install fltk` or `/usr/local/include/FL`, `/usr/include/FL`) for `check_cxx`, which compiles `src/gui/fltk_bridge.cpp` without linking; FLTK libs/X11 unnecessary, GUI build optional.
+- Exact pinned Bun (`.bun-version`) for web/TS checks, gate validators, WebSocket test helpers, and `check_web` (`Bun.Transpiler`).
+- Pinned Python (`check_scripts` runs ty and compiles inline Python snippets).
+- Real git work tree (`git ls-files` enumerates sources; source archives fail tracked-file steps).
+
+Run all commands below from the repo root.
 
 | Task | Command |
 |---|---|
@@ -40,156 +31,50 @@ tracked-file steps stop there. Everything below runs from the repository root.
 | List gate step names | `bash tests/check.sh --list` |
 | List build steps and options | `zig build --help` |
 
-The filter is a substring of the qualified test name, which spells the source
-path with dots and without the extension, and it applies to the whole suite:
-`-Dtest-filter=x86.decoder` runs the 14 tests in `src/x86/decoder.zig`, and
-`-Dtest-filter="decode: NOP"` runs one by its declared name. `x86/decoder` and
-`log.zig` select nothing, which the compiler reports as a green run with no
-test count, so the build fails at configure time and names the filter instead.
+`-Dtest-filter` matches a substring of the qualified test name (dot-separated source path without extension): `-Dtest-filter=x86.decoder` runs the 14 tests in `src/x86/decoder.zig`; `-Dtest-filter="decode: NOP"` runs one declared test. Slashes/extensions like `x86/decoder` or `log.zig` fail at configure time instead of silently matching zero tests.
 
-The unit suite starts with diagnostics at their quietest level, because the
-loader, stub and parser tests drive the deliberate failure paths and each logs
-a warning or an error. `ZINE_LOG_LEVEL` raises it when a test needs to see
-them.
+Unit tests start at the quietest log level because deliberate failure paths log warnings/errors; raise with `ZINE_LOG_LEVEL`. `-Darch` has no effect on unit tests (host only); only `test-cli` varies by arch.
 
-`-Darch` does not change the target of the unit tests: they always run on the
-host. Only `test-cli` varies by architecture.
+`-Doptimize` defaults to `safe` (no embedded absolute build paths). `-Dtest-filter=...` and `zig build run` default to `debug` for faster iteration; `zig build run` installs nothing. Pass `-Doptimize=` to override either default (e.g. shipped-mode `safe`). Startup prints the active mode.
 
-`-Doptimize` defaults to safe so the installed artifacts are the
-optimized ones and stay free of the absolute build path that a debug binary
-embeds. Pass `-Doptimize=debug` when stepping through code. A filtered
-unit-test run (`-Dtest-filter=...`) defaults to debug instead, since it
-compiles the whole test root to run a handful of tests; the unfiltered run
-keeps the shipped mode, and `-Doptimize=` overrides either default.
-`zig build run` likewise defaults to a debug-mode compile of its own
-artifact and installs nothing, so the edit loop does not pay the safe
-compile or overwrite the shipped-mode binary scripts launch; pass
-`-Doptimize=` to run the shipped-mode bytes. The startup line prints
-the mode either way.
+Run `bash tests/check.sh` before every PR (matches `static-analysis` in `.github/workflows/ci.yml`). Add new checks to both files; `check_ci` rejects mismatches.
 
-Run `tests/check.sh` before opening a pull request. It matches the order of
-the `static-analysis` job in `.github/workflows/ci.yml`. Add every new check
-to both files. `check_ci` rejects mismatches locally and in CI.
+Gate checks: `zig fmt --check`, ShellCheck, `zig cc` on tracked C, warning-free FLTK C++ bridge compile, JS/inline-HTML parsing, Python ty + inline WebSocket client compile, workflow YAML / menu JSON / SVG parsing, all four target builds, hardening, external-stub DLLs, `-Dexternal-stubs`, byte-identical rebuilds, test-file discovery, SBOMs, unit + shipped-mode tests, native `test-cli`, benchmark self-checks, and fuzzing.
 
-The gate runs `zig fmt --check` and ShellCheck on every tracked script and
-compiles every tracked C source with `zig cc` and the FLTK C++ bridge without
-warnings. It parses all tracked JavaScript and inline HTML scripts, checks
-tracked Python with ty, compiles inline Python WebSocket clients without
-warnings, and parses workflow YAML, menu JSON, and GUI SVGs. It also checks
-all four target builds, linked-artifact hardening, external-stub DLLs and the
-`-Dexternal-stubs` build, byte-identical rebuilds, test-file discovery, SBOMs,
-unit and shipped-mode tests, both native `test-cli` runs, benchmark
-self-checks, and fuzzing.
+Steps (run subsets via `bash tests/check.sh <step>...`, gate order kept; `--list` prints names; unknown name fails): `check_ci`, `fmt`, `check_shell`, `check_c`, `check_cxx`, `check_web`, `check_scripts`, `build`, `build-x86_64`, `hardening`, `build-wasm32`, `build-wasm64`, `dll`, `external-stubs`, `reproducible`, `check_tests`, `check_sbom`, `test`, `test-shipped`, `test-cli`, `test-cli-x86_64`, `check_bench`, `fuzz`. Commands and `git ls-files` lists live only in `tests/check.sh`.
 
-Each check is a named step, and `bash tests/check.sh <step> [step...]` runs
-only those, still in gate order: `check_ci`, `fmt`, `check_shell`, `check_c`, `check_cxx`,
-`check_web`, `check_scripts`, `build`, `build-x86_64`, `hardening`, `build-wasm32`, `build-wasm64`, `dll`,
-`external-stubs`, `reproducible`, `check_tests`, `check_sbom`, `test`, `test-shipped`, `test-cli`, `test-cli-x86_64`, `check_bench`, `fuzz`.
-`bash tests/check.sh --list` prints the names, and
-`bash tests/check.sh test build` runs those two in gate
-order. Every CI step calls this script by name, so the commands and the
-`git ls-files` lists live in one place. An unknown name fails with the list of
-known steps. The pre-pull-request run is the bare `bash tests/check.sh`, which
-runs all of them.
+`ZINE_FUZZ_SECONDS` sets per-target fuzz duration (default 10; CI 60).
 
-`ZINE_FUZZ_SECONDS` sets the seconds each fuzz target runs (10 by default).
-CI sets it to 60, which is why that step passes the budget as an environment
-variable rather than repeating the build command.
+CI caches:
+- `.zig-cache/` and `zig-pkg/` (content-addressed), keyed on `build.zig`, `build.zig.zon`, `src/gui/web_asset_paths.zig`, `tests/requirements.txt`, runner OS, and image.
+- `.apt-debs/`, keyed on `fltk` (`fltk-1.4.5-source.tar.gz`), `shellcheck_version`, and `binutils_version` from the install step; exact hit reinstalls saved archives, miss downloads SHA-512-verified packages.
 
-The job takes its Zig version from `build.zig.zon` and restores `.zig-cache/`
-and `zig-pkg/` from a cache keyed on a digest of `build.zig`, `build.zig.zon`,
-`src/gui/web_asset_paths.zig` and `tests/requirements.txt` (plus the runner
-OS and image), which pins the toolchain and the dependency set. Both paths are content addressed, so a restored entry
-that no longer matches is recompiled rather than reused; a run that misses the
-cache pays the full build. A second cache, keyed on every pinned package
-version in its install step (`version=` for `fltk`,
-`shellcheck_version=` and `binutils_version=` for the gate tools), holds
-`.apt-debs/`: the exact archives the job installed. The step names
-`fltk-1.4.5-source.tar.gz` (upstream FLTK 1.4.5 headers)
-and reinstalls the saved archives on an exact hit, so a mirror outage or a
-later archive rebuild cannot change the headers or gate tools under one
-commit, and bumping any of the three versions misses that cache instead of
-reinstalling a stale set. A miss still downloads those versions (each
-SHA-512-verified in its install step) and records them for the next run.
+Opt-in tests needing extra fixtures: MSVC integration (`tests/test_msvc_cli.sh`, needs `tools/MSVC600/` + WASM runtime on `PATH`), FLTK smoke (`tests/fltk_smoke.sh`, needs Xvfb), WebSocket tests (Python 3 + `tests/requirements.txt`).
 
-Tests that need more than Zig are opt-in and say so in the README: the MSVC
-integration suite (`tests/test_msvc_cli.sh`, needs MSVC 6.0 fixtures under
-`tools/MSVC600/` and a runtime on `PATH` for WASM), the FLTK smoke tests
-(`tests/fltk_smoke.sh`, needs Xvfb), and the WebSocket tests (need Python 3 and
-`tests/requirements.txt`).
-
-The browser UI has one page-level harness, `tests/gui_file_dialog.html`: it
-loads `src/gui/app.js` against a stubbed WebSocket, drives the dialogs, and
-prints PASS or FAIL into the page. Run it headless and read the result:
+Web UI dialog harness:
 
     chromium --headless --dump-dom "file://$PWD/tests/gui_file_dialog.html" | grep 'id="result"'
 
 ## Adding a test
 
-Unit tests are Zig `test` blocks in the same file as the code they cover, and
-they only run when `zig build test` can reach them from `src/test_root.zig`.
-A new file therefore needs a `_ = @import("...")` line in that `comptime`
-block, or its tests are silently not run. The list is not exhaustive of every
-file holding tests: a file already imported by one that the root imports gets
-its tests through that import (`src/win32/user32/message.zig` through
-`src/win32/user32.zig`, for instance), so a new file is the case that needs the
-line. Write the failing test first and watch it fail for the reason you expect,
-which is also how you know the root can reach it. The gate's `check_tests`
-step walks the import graph from the root and fails on any test-bearing source
-it does not reach, so a forgotten import fails before the suite runs instead
-of passing with the tests absent.
+Unit tests are `test` blocks reachable from `src/test_root.zig`. New test-bearing files need a direct `_ = @import("...")` in its `comptime` block (transitive imports like `src/win32/user32/message.zig` via `src/win32/user32.zig` already run, but `check_tests` expects reachability and fails on unreached files). Write the failing test first to verify reachability.
 
 ## Pull requests
 
-Run `bash tests/check.sh` and let it pass before pushing. A pull request
-describes what changed and how it was tested, in a few lines.
+Pass `bash tests/check.sh` before pushing. Summarize what changed and how it was tested.
 
-Commit subjects are lowercase `type: subject`, with the type from `fix`,
-`feat`, `docs`, `test`, `refactor`, `perf`, `build`, `ci`, or `chore`. A scope
-is optional and names the subsystem, as in `fix(wasm)` or `feat(gdi)`. The
-subject states the change; a body explains why, when the reason is not obvious
-from the diff.
+Commit subjects: lowercase `type[(scope)]: subject` with type in `fix`, `feat`, `docs`, `test`, `refactor`, `perf`, `build`, `ci`, `chore`. Body explains why when non-obvious.
 
-Do not bump the version in `build.zig.zon` or `src/version.zig`. The build fails
-if those two disagree, and releases cut both together.
+Do not bump `build.zig.zon` or `src/version.zig` outside releases (build fails if they disagree).
 
 ## Releases
 
-A release is four things changed together: `.version` in `build.zig.zon`,
-`pub const string` in `src/version.zig` (which `--version` prints on native,
-WASI, and `zine-host`), the release notes in [CHANGELOG.md](CHANGELOG.md), and a `v<version>` tag on the release commit. The `comptime`
-check in `build.zig` fails the build when the first two disagree, so a
-half-applied bump cannot ship. The tag is what makes the notes immutable: past
-that point the heading is read-only history, and a mistake is corrected by a
-later release, not by editing the old one.
+A release updates four things together: `.version` in `build.zig.zon`, `pub const string` in `src/version.zig` (printed by `--version` on native, WASI, `zine-host`), [CHANGELOG.md](CHANGELOG.md), and tag `v<version>` on the release commit. `build.zig` `comptime`-asserts version agreement. Tagged releases are immutable; fix mistakes in later releases.
 
-Push a `v<version>` tag or publish a GitHub Release for that tag to trigger CI.
-The workflow checks the tag against the package version, packages both static
-Linux executables (`x86`, `x86_64`) after the hardening check, and packages
-both standalone macOS executables (`aarch64`, `x86_64`, verified to link only
-`/usr/lib/libSystem.B.dylib`). Once both jobs pass, the publish job attaches
-all four archives and merged `SHA256SUMS` to the release. Each archive contains
-`bin/zine`, the licenses, and the CycloneDX SBOM. Confirm all five assets are
-present with `gh release view v<version>`.
+Pushing `v<version>` or publishing its GitHub Release triggers CI: verifies tag vs package version, builds/packages hardened static Linux (`x86`, `x86_64`) and standalone macOS (`aarch64`, `x86_64`, linking only `/usr/lib/libSystem.B.dylib`). The publish job attaches all four archives (each containing `bin/zine`, licenses, CycloneDX SBOM) plus merged `SHA256SUMS`. Confirm with `gh release view v<version>`.
 
-Until then, user-facing changes accumulate under the changelog's `### Unreleased`
-heading, grouped by impact: breaking changes with the migration step first,
-then security fixes, added, and fixed, in that order, with a single heading per
-group. A commit that changes behavior a guest or
-a host operator can observe belongs in one of those groups, however small.
-When the version is cut, rename that heading to `### <version> (<date>)` and
-start a fresh empty `### Unreleased` above it. Never edit the notes of a version
-that has already been published, and never move a published tag: 0.2.0 shipped
-without one, so the changelog tells a reader how to identify it without a tag.
+User-facing changes accumulate under `### Unreleased` in order: breaking changes (with migration step), security fixes, added, fixed (one heading per group). On release, rename to `### <version> (<date>)` with a fresh empty `### Unreleased` above. Never edit published notes or move published tags (`0.2.0` has no tag).
 
-`0.x` means no compatibility promise between versions: the guest ABI, the CLI
-flags, the environment variables, and the virtual filesystem behavior can all
-change in any release. A change that would break a consumer gets a minor bump
-and a migration line, not a patch.
+`0.x` carries no compatibility promise (guest ABI, CLI flags, env vars, VFS may change). Breaking changes take a minor bump and migration line, not a patch.
 
-`AGENTS.md` holds the project rules that apply to any change: the 0.17.1
-toolchain, image base `0x70000000` for native executables, `w32cc.WINAPI` for
-Win32 stubs, guest pointers translated in the thunk layer rather than in stubs,
-and the rule that stubs return the documented failure value and set last error
-instead of propagating Zig errors. Read it before editing `src/win32/`,
-`src/x86/`, or `src/loader/`.
+See `AGENTS.md` for core constraints (Zig 0.17.1, `0x70000000` image base, `w32cc.WINAPI`, thunk pointer translation, documented failure returns instead of Zig errors) before editing `src/win32/`, `src/x86/`, or `src/loader/`.

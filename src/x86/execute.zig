@@ -1,22 +1,7 @@
-//! x86 instruction execution loop and dispatcher.
-//!
-//! This module implements the fetch-decode-execute interpreter loop with
-//! several Blink-inspired optimizations:
-//!
-//! - **Decode cache**: A 1024-entry hash-indexed cache (`decode_cache.zig`)
-//!   eliminates redundant instruction decoding in loops.
-//! - **Branch fusion**: Short Jcc (0x70–0x7F) and near Jcc (0F 80–8F)
-//!   instructions are executed inline after the preceding instruction,
-//!   saving a full step() cycle for the common CMP/TEST + Jcc pattern.
-//! - **Inline hot paths**: readOperand, writeOperand, Cpu.effectiveAddress
-//!   and all register/memory accessors are marked inline.
-//!
-//! Execution flows through:
-//!   1. Instruction fetching from guest memory
-//!   2. Decode cache lookup (or decode + cache store on miss)
-//!   3. Opcode dispatching to specific execution handlers
-//!   4. Flag updates and PC advancement
-//!   5. Branch fusion: peek at next instruction for Jcc
+//! x86 fetch-decode-execute interpreter loop:
+//! - 1024-entry hash-indexed decode cache (`decode_cache.zig`)
+//! - Branch fusion for short (0x70–0x7F) and near (0F 80–8F) Jcc after CMP/TEST
+//! - Inline hot paths (`readOperand`, `writeOperand`, `Cpu.effectiveAddress`, accessors)
 
 const std = @import("std");
 const runtime = @import("../runtime.zig");
@@ -43,12 +28,8 @@ const Segment = cpu_mod.Segment;
 
 // Entry point
 
-/// Continually executes instructions in the provided CPU context until the `halted` flag is set.
-/// The decode cache lives here, not on `Cpu`: cpu.zig is the low-level
-/// register/state module every stub imports, and embedding the cache
-/// there pulled decoder.zig (via decode_cache.zig) into all of them.
-/// Callers that drive `step` directly (tests)
-/// pass their own cache; `run` owns one for the whole dispatch.
+/// Runs instructions until `cpu.halted`. Decode cache lives here (not on `Cpu`)
+/// to avoid pulling `decoder.zig` into every stub that imports `cpu.zig`.
 pub fn run(cpu: *Cpu) void {
     var cache: DecodeCache = undefined;
     cache.reset();
@@ -63,12 +44,8 @@ pub fn step(cpu: *Cpu, cache: *DecodeCache) void {
 inline fn stepInline(cpu: *Cpu, cache: *DecodeCache) void {
     const eip = cpu.eip;
 
-    // Check if EIP points to a native Zig stub (resolved import).
-    // Must check BEFORE readSlice because on x86-linux, native stubs
-    // share the 32-bit address space and readSlice would succeed,
-    // causing the interpreter to execute host machine code as guest instructions.
-    // On `uses_guest_memory` targets (WASM and macOS), all imports go through
-    // INT 0xFE thunks and host pointers never live in the guest EIP space.
+    // Intercept native Zig stubs before readSlice (on x86-linux they share the
+    // 32-bit address space). `uses_guest_memory` targets use INT 0xFE thunks.
     if (comptime !@import("../platform.zig").uses_guest_memory) {
         if (thunks.isNativeImport(eip)) {
             dispatchNativeCall(cpu);
@@ -76,11 +53,8 @@ inline fn stepInline(cpu: *Cpu, cache: *DecodeCache) void {
         }
     }
 
-    // On native x86 (32-bit): if EIP is in a loaded DLL (not the main exe,
-    // not a thunk), execute natively via stack switching. DLL code may use
-    // SSE/MMX/FPU instructions that the interpreter cannot handle.
-    // On x86_64, this shortcut is disabled because the callDllNative asm is
-    // x86-only, and compat thunk stubs in low 4GB must be interpreted.
+    // Native x86: run loaded DLL code directly via stack switch (handles SSE/MMX/FPU).
+    // Disabled on x86_64 (callDllNative asm is x86-only; compat thunks stay interpreted).
     if (comptime @import("../platform.zig").is_x86) {
         if (cpu.memory.native_linear) {
             const is_main_exe = (eip >= runtime.app_code_start and eip < runtime.app_code_end);

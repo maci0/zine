@@ -6,10 +6,8 @@
 
 ## Goal
 
-Provide a native alternative to the WebSocket UI. Use `renderer.zig` as
-the backend interface and map all Win32 GUI elements to native FLTK widgets.
-
-No browser is needed, and the framebuffer goes to the screen as an FLTK `Fl_RGB_Image`.
+Native alternative to the WebSocket UI: `renderer.zig` dispatches Win32 GUI
+elements to native FLTK widgets and renders the framebuffer via `Fl_RGB_Image`.
 
 ---
 
