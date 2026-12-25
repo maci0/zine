@@ -1,13 +1,13 @@
-# `shell32.dll` API Coverage
+# `shell32.dll` API coverage
 
-- **Registration module:** `src/win32/shell32.zig`
-- **Standalone DLL (`-Ddll=all`):** `src/dll/shell32_dll.zig`
-- **Target availability:** Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
-- **Total exports:** 38 (Full: 1, Partial: 6, Stub / No-op: 31, Data: 0)
+- Registration module: `src/win32/shell32.zig`
+- Standalone DLL (`-Ddll=all`): `src/dll/shell32_dll.zig`
+- Target availability: Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
+- Total exports: 38 (Full: 1, Partial: 6, Stub / No-op: 31, Data: 0)
 
 Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
-## Exported Functions and Symbols
+## Exported functions and symbols
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|

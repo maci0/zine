@@ -1,13 +1,13 @@
-# `mpr.dll` API Coverage
+# `mpr.dll` API coverage
 
-- **Registration module:** `src/win32/mpr.zig`
-- **Standalone DLL (`-Ddll=all`):** None (embedded only)
-- **Target availability:** Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
-- **Total exports:** 25 (Full: 0, Partial: 0, Stub / No-op: 25, Data: 0)
+- Registration module: `src/win32/mpr.zig`
+- Standalone DLL (`-Ddll=all`): None (embedded only)
+- Target availability: Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
+- Total exports: 25 (Full: 0, Partial: 0, Stub / No-op: 25, Data: 0)
 
 Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
-## Exported Functions and Symbols
+## Exported functions and symbols
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|

@@ -1,13 +1,13 @@
-# `rpcrt4.dll` API Coverage
+# `rpcrt4.dll` API coverage
 
-- **Registration module:** `src/win32/rpcrt4.zig`
-- **Standalone DLL (`-Ddll=all`):** `src/dll/rpcrt4_dll.zig`
-- **Target availability:** Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
-- **Total exports:** 3 (Full: 0, Partial: 3, Stub / No-op: 0, Data: 0)
+- Registration module: `src/win32/rpcrt4.zig`
+- Standalone DLL (`-Ddll=all`): `src/dll/rpcrt4_dll.zig`
+- Target availability: Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
+- Total exports: 3 (Full: 0, Partial: 3, Stub / No-op: 0, Data: 0)
 
 Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
-## Exported Functions and Symbols
+## Exported functions and symbols
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|

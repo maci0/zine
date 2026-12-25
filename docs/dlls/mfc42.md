@@ -1,13 +1,13 @@
-# `mfc42.dll` API Coverage
+# `mfc42.dll` API coverage
 
-- **Registration module:** `src/win32/mfc42.zig`
-- **Standalone DLL (`-Ddll=all`):** `src/dll/mfc42_dll.zig`
-- **Target availability:** Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
-- **Total exports:** 41 (Full: 0, Partial: 0, Stub / No-op: 41, Data: 0)
+- Registration module: `src/win32/mfc42.zig`
+- Standalone DLL (`-Ddll=all`): `src/dll/mfc42_dll.zig`
+- Target availability: Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
+- Total exports: 41 (Full: 0, Partial: 0, Stub / No-op: 41, Data: 0)
 
 Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
-## Exported Functions and Symbols
+## Exported functions and symbols
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|

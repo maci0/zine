@@ -1,11 +1,12 @@
-# DirectX COM Vtable Reference (from Wine headers)
+# DirectX COM vtable reference (from Wine headers)
 
-Status: reference for the `src/win32/ddraw.zig` and `src/win32/d3d7/` vtable layouts; slot counts are checked against those files on 2026-09-27. The code also carries tables this document does not list: `device7_vtbl` (49 slots), `material3_vtbl`, `light_vtbl`, `texture2_vtbl` and `d3d7_vtbl` (`IDirect3D7`, 8 slots) in `src/win32/d3d7/d3d7.zig`.
+Vtable layouts for `src/win32/ddraw.zig` and `src/win32/d3d7/`. The slot counts were checked against those files on 2026-09-27. Tables in `src/win32/d3d7/d3d7.zig` that are not listed here: `device7_vtbl` (49 slots), `material3_vtbl`, `light_vtbl`, `texture2_vtbl` and `d3d7_vtbl` (`IDirect3D7`, 8 slots).
 
 ## IDirectDraw7
 
-`src/win32/ddraw.zig` fills the 30-entry `ddraw_vtbl` for
-`IDirectDraw2` to `IDirectDraw7`. `ddraw1_vtbl` (`IDirectDraw`) differs in the arguments of `SetDisplayMode`.
+`src/win32/ddraw.zig` fills the 30-entry `ddraw_vtbl` for `IDirectDraw2` to
+`IDirectDraw7`. `ddraw1_vtbl` (`IDirectDraw`) differs only in the arguments of
+`SetDisplayMode`.
 
 | Slot | Offset | Method |
 |------|--------|--------|
@@ -197,8 +198,8 @@ Status: reference for the `src/win32/ddraw.zig` and `src/win32/d3d7/` vtable lay
 | 34 | 0x88 | UpdateOverlayDisplay |
 | 35 | 0x8C | UpdateOverlayZOrder |
 
-`surface_vtbl` is the `IDirectDrawSurface7` superset, so the same slot sequence
-continues with 13 more entries (49 total):
+`surface_vtbl` holds all of `IDirectDrawSurface7`, which adds 13 slots after
+these (49 total):
 
 | Slot | Offset | Method |
 |------|--------|--------|
@@ -216,10 +217,12 @@ continues with 13 more entries (49 total):
 | 47 | 0xBC | SetLOD |
 | 48 | 0xC0 | GetLOD |
 
-A slot the emulator does not implement holds a stub rather than a null pointer, so an unexpected call
-does not jump to EIP 0 and pops the arguments of its method. `noop(argc, trace text)` returns 0, for what can be ignored;
-`failing(argc, HRESULT)` is for what the guest would otherwise take as done or answered. Both are in
-`src/win32/com.zig`, and each table is one `com.vtable` literal that names its methods in slot order.
+A slot the emulator does not implement holds a stub, not a null pointer: an
+unexpected call pops the arguments of its method instead of jumping to EIP 0.
+`noop(argc, trace text)` returns 0, for calls that can be ignored.
+`failing(argc, HRESULT)` returns the given `HRESULT`, for calls the guest would
+otherwise take as done or answered. Both are in `src/win32/com.zig`. Each table
+is one `com.vtable` literal that names its methods in slot order.
 
 ## D3DPRIMCAPS (56 bytes / 14 DWORDs)
 
@@ -283,14 +286,14 @@ does not jump to EIP 0 and pops the arguments of its method. `noop(argc, trace t
 | 0xF8 | wMaxTextureBlendStages (WORD) |
 | 0xFA | wMaxSimultaneousTextures (WORD) |
 
-Total = 0xFC = 252 bytes ✓
+Total: 0xFC (252 bytes).
 
-## D3DCOLORMODEL Values
+## D3DCOLORMODEL values
 
 - D3DCOLOR_MONO = 1
 - D3DCOLOR_RGB = 2
 
-## DDBD_ (Bit Depth) Flags
+## DDBD_ (bit depth) flags
 
 - DDBD_1 = 0x00004000
 - DDBD_2 = 0x00002000

@@ -1,14 +1,14 @@
 # Subsystem pass: CPU, idle power proxies and code size
 
-**Baseline:** `c04d5cf` (0.17.1 plus the measuring scripts). **Result:** `affabd6`.
-**Host:** 4-core x86_64 Linux VM, no RAPL and no hardware counters. CPU time and
-voluntary context switches stand in for energy; no power was measured.
-**Data:** [subsystems/](subsystems/).
+Baseline `c04d5cf` (0.17.1 plus the measuring scripts), result `affabd6`. The
+host is a 4-core x86_64 Linux VM without RAPL or hardware counters. No power was
+measured: CPU time and voluntary context switches stand in for energy. The data
+is in [subsystems/](subsystems/).
 
 ## Measured
 
-`bun tests/performance/ab.ts <baseline> <result> -- --no-gui <guest>`, sides
-alternating, medians, machine otherwise idle.
+Medians from `bun tests/performance/ab.ts <baseline> <result> -- --no-gui <guest>`,
+which alternates the two sides. The machine was otherwise idle.
 
 | Guest | Metric | Before | After | Median paired ratio |
 |---|---|---:|---:|---:|
@@ -21,12 +21,13 @@ alternating, medians, machine otherwise idle.
 | `MsgWaitForMultipleObjects` idle 4 s | context switches | 397 | 3 | 0.01 |
 | | CPU ms | 17.2 | 5.4 | 0.31 |
 
-Stripped binaries: x86_64 6,179,688 to 4,320,360 bytes; x86 6,342,104 to
-4,163,608 bytes.
+The stripped x86_64 binary went from 6,179,688 to 4,320,360 bytes, the x86 one
+from 6,342,104 to 4,163,608 bytes.
 
 ## Slower than before
 
-Measured during the work on a busy machine and not repeated on the result.
+These were measured during the work, on a busy machine, and not repeated on the
+result.
 
 | Case | Cost | Reason |
 |---|---|---|
@@ -37,8 +38,8 @@ Measured during the work on a busy machine and not repeated on the result.
 
 ## Production lines
 
-`bun tests/scripts/loc.ts`: handwritten source without tests, blank lines and
-comments as that script defines them.
+Counted by `bun tests/scripts/loc.ts`: handwritten source without tests, blank
+lines and comments, as that script defines them.
 
 | Subsystem | Before | After | Change |
 |---|---:|---:|---:|
@@ -59,10 +60,12 @@ comments as that script defines them.
 
 ## Not verified
 
-- macOS and `zine-host` runs, and `test-cli` for wasm32 (no wasmtime here).
-- `tests/test_msvc_cli.sh` and other tests that need MSVC-built guests; no real
-  MFC program was run.
-- Browsers other than Chromium. Nobody looked at the graphics or listened to the
-  audio; test guests, pixels and one recording were compared.
-- Scaling beyond the sizes in [campaign-report.md](campaign-report.md).
+- macOS and `zine-host` were not run, nor was `test-cli` for wasm32 (this host
+  has no wasmtime).
+- `tests/test_msvc_cli.sh` and other tests that need MSVC-built guests were not
+  run, and no real MFC program was.
+- Of the browsers, only Chromium was used. Nobody looked at the graphics or
+  listened to the audio; test guests, pixels and one recording were compared.
+- Scaling was not checked beyond the sizes in
+  [campaign-report.md](campaign-report.md).
 - The pass stopped before every subsystem had a review that found nothing.
