@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges">
+<title>Up one level</title>
+<path fill="#0c4c10" d="M2 1h4v1h1v1h6v1h1v1h1v8h-2v1h-1v1H9v-1H8v-1H1v-1H0V5h1V2h1z"/>
+<path fill="#30b030" d="M9 6h3v1h1v1h1v1h-2v5H9V9H8V7h1z"/>
+<path fill="#f8cc58" d="M2 3h11v1h1v3h-1V5h-2V4h-1v1H2zM0 9h7v1h1v2H0z"/>
+<path fill="#a07018" d="M2 1h4v1h1v1H2v2h7v1H1v6H0V5h1V2h1zM7 3h6v1H7zm5 3V5h3v1z"/>
+<path fill="#ffffdc" d="M2 2h4v1H2zM1 6h7v1H2v6H1z"/>
+<path fill="#000" d="M13 5V4h1v1zm1 3V5h1v3zm0 1h1v4h-2v-3h1zM1 11h7v2H1z"/>
+<path fill="#a0f080" d="M10 6V5h1v1zM9 6h1v1H9zM8 7h1v1H8zM7 8h1v1H7zM9 9h1v5H9z"/>
+<path fill="#fff0a0" d="M2 7h5v1H6v1H4v1H2z"/>
+<path fill="#d8a030" d="M13 10h1v2h-1zM1 11h7v1H1z"/>
+</svg>
