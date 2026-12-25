@@ -18,5 +18,5 @@ fn stub_DirectSoundCreate(pcGuidDevice: usize, ppDS: usize, pUnkOuter: usize) ca
 
 fn stub_DirectSoundEnumerateA(lpDSEnumCallback: usize, lpContext: usize) callconv(w32cc.WINAPI) i32 {
     _ = .{ lpDSEnumCallback, lpContext };
-    return 0; // DS_OK — no devices enumerated
+    return 0; // DS_OK: no devices enumerated
 }

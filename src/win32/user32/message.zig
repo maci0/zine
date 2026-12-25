@@ -115,7 +115,7 @@ fn peekMessage(lpMsg: *user32.MSG, filter: Filter, remove: bool) i32 {
         return 1;
     }
 
-    // Check for expired SetTimer-based timers — WM_TIMER has lowest priority (after WM_PAINT)
+    // Check for expired SetTimer-based timers: WM_TIMER has lowest priority (after WM_PAINT)
     const input = @import("../user32/input.zig");
     // Must pair with input.safeMilliTs(): same (monotonic) clock on both
     // sides of the elapsed-time comparison, or a wall-clock step would make
@@ -136,7 +136,7 @@ fn peekMessage(lpMsg: *user32.MSG, filter: Filter, remove: bool) i32 {
     // threads they fire now.
     if (comptime @import("builtin").os.tag == .wasi) @import("../../platform.zig").yield();
 
-    // No messages — flush any pending screen updates
+    // No messages: flush any pending screen updates
     renderer.flushScreenIfDirty();
 
     // Disable AV suppression once the message loop is idle (init complete)
@@ -259,10 +259,8 @@ pub fn GetMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFilt
         const epoch = user32.queue_event.current();
         const result = PeekMessageA(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, w32.PM_REMOVE);
         if (result != 0) {
-            // GetMessage returns 0 when it retrieves WM_QUIT — this is how the
-            // app's `while (GetMessage(...) > 0)` loop terminates. Without it,
-            // WM_QUIT was dispatched like any other message and the loop spun
-            // forever on synthesized WM_PAINT messages.
+            // GetMessage returns 0 when it retrieves WM_QUIT, which ends the
+            // app's `while (GetMessage(...) > 0)` loop.
             if (lpMsg.message == w32.WM_QUIT) {
                 if (trace.enable_tracing) trace.print("USER32: GetMessageA -> WM_QUIT, returning 0\n", .{});
                 return 0;
@@ -335,7 +333,7 @@ fn sendMessage(comptime api: []const u8, hWnd: usize, Msg: u32, wParam: usize, l
     }
 
     // EDIT / RichEdit control class behavior (built-in, like the real edit
-    // wndproc). RichEdit is an EDIT superset — same text machinery, plus the
+    // wndproc). RichEdit is an EDIT superset: same text machinery, plus the
     // RichEdit 2.0 EM_* messages (WM_USER + n, per the MSVC6 richedit.h).
     if (is_edit) {
         if (handleEditMsg(Msg, wParam, lParam, wide)) |r| return r;
@@ -413,7 +411,7 @@ pub fn controlProc(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: bo
         return lb_result;
     }
 
-    // Common control messages — return sensible defaults
+    // Common control messages: return sensible defaults
     return handleCommonControlMsg(hWnd, Msg, wParam, lParam);
 }
 
@@ -452,7 +450,7 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize, wide: bool) ?isize {
             renderer.setEditText("");
             return 1;
         },
-        0x00B0 => { // EM_GETSEL: write (start, end) — wParam=start*, lParam=end*
+        0x00B0 => { // EM_GETSEL: write (start, end), wParam=start*, lParam=end*
             if (wParam != 0) {
                 @as(*align(1) u32, @ptrFromInt(trace.addr(wParam))).* =
                     @bitCast(@as(u32, @intCast(user32.getEditSelStart())));
@@ -773,7 +771,7 @@ pub fn controlIdOf(hwnd: usize) i32 {
 }
 
 /// Locked auto-button click: toggle/set under `control_state_mutex`, then
-/// (for radios) sweep the group after releasing it — `uncheckRadioGroup`
+/// (for radios) sweep the group after releasing it: `uncheckRadioGroup`
 /// takes window_info + control_state locks and notifies the renderer, so
 /// it must never run under the button lock. Returns post-click copy.
 fn applyAutoButtonClickLocked(hwnd: usize) ?ButtonState {
@@ -831,7 +829,7 @@ fn uncheckRadioGroup(hwnd: usize) void {
 }
 
 /// Sends WM_COMMAND(BN_CLICKED) to a button's parent (per-hwnd WndProc, else
-/// the global WndProc) — used by BM_CLICK and the renderer click path.
+/// the global WndProc). Used by BM_CLICK and the renderer click path.
 fn notifyButtonParent(hwnd: usize, ctrl_id: i32) void {
     const parent = if (user32.snapshotWindowInfo(hwnd)) |info| info.parent else 0;
     const parent_proc = user32.windowProcOf(parent);
@@ -996,10 +994,7 @@ fn setCursor(st: *ListBoxState, index: i32) void {
 /// stored decomposed (and the reverse), and "CAF" finds "cafe...". Both
 /// sides are host UTF-8 (items were decoded from the guest ANSI/Wide
 /// string on insert; the prefix came from the guest ANSI string too, the
-/// same form listBoxAddString stores). The byte-wise startsWith this
-/// replaces was case-sensitive and spelling-sensitive, so it missed both
-/// cases a guest typing-ahead relies on. ASCII falls back to the byte
-/// compare inside eqlIgnoreCase, so the fast path is unchanged.
+/// same form listBoxAddString stores).
 fn listBoxStartsWith(item: []const u8, prefix: []const u8) bool {
     if (prefix.len == 0) return true;
     if (item.len < prefix.len and text_utils.isPureAscii(item) and text_utils.isPureAscii(prefix)) return false;
@@ -1610,7 +1605,7 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
     if (std.ascii.startsWithIgnoreCase(class, "tooltips_class")) {
         return switch (Msg) {
             0x0401 => 1, // TTM_ACTIVATE
-            0x0404 => { // TTM_ADDTOOLA: lParam = TOOLINFOA* — remember the tip text
+            0x0404 => { // TTM_ADDTOOLA: lParam = TOOLINFOA*, remember the tip text
                 if (lParam != 0) {
                     const ti: [*]const u8 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))));
                     const text_ptr = @as(*align(1) const u32, @ptrCast(ti + 36)).*; // lpszText
@@ -1676,7 +1671,7 @@ pub fn releaseControlState(hwnd: usize) void {
 const UpDownState = struct { hwnd: usize, pos: i32 = 0, min: i32 = 0, max: i32 = 100 };
 var updown_states: HwndTable(UpDownState, 32) = .{};
 
-/// Low 32 bits of a usize (wParam) reinterpreted as i32 — handles negative
+/// Low 32 bits of a usize (wParam) reinterpreted as i32: handles negative
 /// 32-bit guest values sign-extended on the 64-bit host.
 fn w32val(v: usize) i32 {
     return @bitCast(@as(u32, @truncate(@as(u64, @intCast(v)))));
@@ -1758,10 +1753,9 @@ fn civilDayOfWeek(year: u16, month: u16, day: u16) u16 {
 ///
 /// The weekday is derived from the date, never copied: a guest that zeroes the
 /// struct before the call (the usual Delphi idiom) would otherwise store a date
-/// whose wDayOfWeek is always Sunday, and the control's own day arithmetic
-/// would then be wrong for every date the program shows. An impossible date
-/// (2001-02-29, month 13, day 0) is rejected and leaves the state untouched, so
-/// a control never displays a day its calendar does not have. Returns false
+/// whose wDayOfWeek is always Sunday. An impossible date (2001-02-29, month 13,
+/// day 0) is rejected and leaves the state untouched, so a control never
+/// displays a day its calendar does not have. Returns false
 /// for a rejected date.
 fn dtpSetSystemTime(st: *DtpState, src: []const u8) bool {
     var in: DtpState = undefined;
@@ -1796,7 +1790,7 @@ fn setTooltipText(hwnd: usize, text: []const u8) void {
     e.len = @intCast(text_utils.copyCString(&e.text, text));
 }
 
-/// SendMessageTimeoutA/W — SendMessage with a time limit. The limit never
+/// SendMessageTimeoutA/W: SendMessage with a time limit. The limit never
 /// applies: the call runs on the sender's thread. The message's own result goes
 /// to `lpdwResult`; the return value only says that the call did not time out.
 pub fn SendMessageTimeoutA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, fuFlags: u32, uTimeout: u32, lpdwResult: ?*align(1) u32) callconv(w32cc.WINAPI) isize {
@@ -1814,7 +1808,7 @@ fn messageDelivered(result: isize, lpdwResult: ?*align(1) u32) isize {
     return 1;
 }
 
-/// WaitMessage — blocks until the queue holds something or one frame passes.
+/// WaitMessage: blocks until the queue holds something or one frame passes.
 /// Real Windows has no time limit. Here the guest's next PeekMessage also
 /// flushes what its other threads drew, which wakes nobody.
 pub fn WaitMessage() callconv(w32cc.WINAPI) i32 {
@@ -1930,11 +1924,8 @@ test "a filtered PeekMessage leaves the other messages in order" {
 }
 
 test "fresh DateTimePicker state shows today's date, not a fixed epoch" {
-    // Freeze the guest clock at a known instant (2024-02-29 12:34:56.789 UTC,
-    // a Thursday) instead of sampling the host clock: the old form allowed
-    // only year equality against a separately sampled reading, so any
-    // month/day/hour copied from the wrong field still passed, and the test
-    // could flake if the host rolled over midnight between the two reads.
+    // Freeze the guest clock at a known instant (2024-02-29 12:34:56.789 UTC, a
+    // Thursday), so every field can be checked.
     var clock = runtime.VirtualClock{ .now_ns = 1_709_210_096_789_000_000, .step_ns = 0 };
     runtime.installVirtualClock(&clock);
     defer runtime.useHostClock();
@@ -1962,10 +1953,8 @@ test "fresh DateTimePicker state shows today's date, not a fixed epoch" {
 }
 
 test "every dispatched MSG carries the tick count GetMessageTime reports" {
-    // Freeze the monotonic clock: the previous form sampled the host clock
-    // three times and allowed 1000ms of gap, which passes for a stamp off
-    // by up to a second and can flake under load. With a virtual clock the
-    // stamp and GetMessageTime are the same reading, exactly.
+    // Freeze the monotonic clock: the stamp and GetMessageTime are then the
+    // same reading.
     var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
     runtime.installVirtualClock(&clock);
     defer runtime.useHostClock();
@@ -1987,8 +1976,7 @@ test "PostMessageA and PostQuitMessage stamp the queued MSG, not just the helper
     // GetMessageTime(), so it holds whatever msgTime returns. These two go
     // through the ring buffer, where a producer that left .time at its zero
     // default would pass that test and hand the guest a zero age.
-    // Frozen virtual clock so the stamp equals GetMessageTime exactly,
-    // not merely within a 1000ms sampling window.
+    // The virtual clock is frozen so the stamp equals GetMessageTime exactly.
     var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
     runtime.installVirtualClock(&clock);
     defer runtime.useHostClock();
@@ -2171,13 +2159,11 @@ test "LB_INSERTSTRING moves the rest down, and the selection with its item" {
 }
 
 test "LB_FINDSTRING and LB_SELECTSTRING match case- and form-insensitively" {
-    // The search is documented case-insensitive; the byte-wise startsWith
-    // it replaced missed every case difference and every NFC/NFD spelling
-    // difference, so typing-ahead found nothing when the prefix case or
-    // composition differed from the stored item. Items and prefixes are
-    // guest CP1252 bytes ("CAF\xC9" = CAFÉ.TXT in ANSI, one byte for É),
-    // the encoding LB_ADDSTRING/LB_FINDSTRING actually carry: widening
-    // them at the boundary makes the accented prefix find its item.
+    // The search is documented case-insensitive and must also ignore NFC/NFD
+    // spelling. Items and prefixes are guest CP1252 bytes ("CAF\xC9" = CAFÉ.TXT
+    // in ANSI, one byte for É), the encoding LB_ADDSTRING/LB_FINDSTRING carry:
+    // widening them at the boundary makes the accented prefix
+    // find its item.
     const hwnd: usize = 0x10006;
     defer releaseControlState(hwnd);
     setControlClass(hwnd, "ListBox");
@@ -2190,7 +2176,7 @@ test "LB_FINDSTRING and LB_SELECTSTRING match case- and form-insensitively" {
     const third = "third\x00";
     const lp_third = @as(isize, @bitCast(@intFromPtr(third.ptr)));
     try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x0180, 0, lp_third));
-    // The store holds UTF-8: the one-byte ANSI é is now two bytes there.
+    // The store holds UTF-8: the one-byte ANSI é is two bytes there.
     const st = listbox_states.find(hwnd).?;
     try testing.expectEqualStrings("caf\u{00E9}.txt", st.items[0][0..st.item_lens[0]]);
     // Uppercase precomposed prefix finds the lowercase item.
@@ -2277,12 +2263,11 @@ test "EM_GETTEXTEX never splits a UTF-8 sequence at the cb limit" {
 }
 
 test "PeekMessageA and the timer thread claim one WM_TIMER occurrence once" {
-    // Idempotency of timer expiry: one elapsed period is one WM_TIMER.
-    // The dispatcher thread claims under timers_mutex; the pump must
-    // claim under the same lock, or both producers deliver the same
-    // occurrence. The thread below holds timers_mutex mid-claim (the
-    // state timerThread is in for its whole collect pass) while the
-    // pump peeks: a pump that ignores the lock delivers the occurrence
+    // One elapsed period is one WM_TIMER. The dispatcher thread claims under
+    // timers_mutex; the pump must claim under the same lock, or both producers
+    // deliver the same occurrence. The thread below holds timers_mutex
+    // mid-claim (the state timerThread is in for its whole collect pass) while
+    // the pump peeks: a pump that ignores the lock delivers the occurrence
     // the thread is claiming here; a correct pump waits, then sees the
     // advanced last_fire and delivers nothing.
     const input = @import("input.zig");
@@ -2326,9 +2311,9 @@ test "PeekMessageA and the timer thread claim one WM_TIMER occurrence once" {
     try testing.expect(claimed_elapsed >= 10_000);
 
     // Pump side on a second thread: must not deliver the occurrence the
-    // claim above is about to take. Pre-fix it ignores timers_mutex,
-    // reads the same stale last_fire, and returns WM_TIMER here; the
-    // claim then advances and posts a second WM_TIMER for one period.
+    // claim above is about to take. A pump that ignores timers_mutex would read
+    // the same stale last_fire and return WM_TIMER here, and the claim would
+    // post a second WM_TIMER for one period.
     const PumpResult = struct { ret: i32 = -1, message: u32 = 0 };
     const pump = struct {
         fn run(result: *PumpResult) void {

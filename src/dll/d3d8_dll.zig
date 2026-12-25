@@ -10,5 +10,5 @@ comptime {
 
 fn stub_Direct3DCreate8(SDKVersion: u32) callconv(w32cc.WINAPI) usize {
     _ = SDKVersion;
-    return 0; // NULL — no Direct3D device available
+    return 0; // NULL: no Direct3D device available
 }

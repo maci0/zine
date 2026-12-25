@@ -43,9 +43,9 @@ pub const SoundBufferState = struct {
     looping: bool = false,
     // Playback anchor: monoNanoTimestamp() reading when `play_cursor` was
     // last banked, plus the sub-byte remainder of the most recent advance
-    // (elapsed_ns * bytes_per_sec mod 1e9). Keeping the remainder is what
-    // stops a sub-byte-per-poll rate (80 B/s polled every 1 ms is 0.08 B per
-    // poll) from always flooring to a frozen cursor.
+    // (elapsed_ns * bytes_per_sec mod 1e9). Without the remainder a
+    // sub-byte-per-poll rate (80 B/s polled every 1 ms is 0.08 B per poll)
+    // would always floor to a frozen cursor.
     play_start_ns: i128 = 0,
     play_remainder: u64 = 0,
     play_cursor: u32 = 0,
@@ -406,7 +406,7 @@ fn dsound_CreateSoundBuffer(_: usize, pcDSBufferDesc: usize, ppDSBuffer: usize, 
     return 0;
 }
 
-/// IDirectSound::DuplicateSoundBuffer — a buffer with a position of its own and the
+/// IDirectSound::DuplicateSoundBuffer: a buffer with a position of its own and the
 /// samples of another.
 /// Implementation status: Fully implemented
 fn dsound_DuplicateSoundBuffer(_: usize, original: usize, ppDuplicate: usize) callconv(w32cc.WINAPI) i32 {
@@ -642,10 +642,8 @@ fn dsbuffer_Stop(this: usize) callconv(w32cc.WINAPI) i32 {
 /// elapsed*rate is kept in `play_remainder` and re-anchored in
 /// `play_start_ns`, so repeated polls accumulate fractions instead of
 /// discarding them. A looping buffer wraps modulo `size`; a non-looping
-/// buffer clamps at the end (cursor == size) and stops, where the old
-/// unconditional % size wrapped it to 0 and reported it still playing —
-/// a guest polling GetCurrentPosition to detect the end of a one-shot
-/// sound waited forever.
+/// buffer clamps at the end (cursor == size) and stops, because a guest may
+/// poll GetCurrentPosition to detect the end of a one-shot sound.
 pub fn advancePlayCursor(buf: *SoundBufferState, now: i128) u32 {
     if (!buf.playing or buf.bytes_per_sec == 0 or buf.size == 0) return buf.play_cursor;
     if (buf.play_cursor >= buf.size and !buf.looping) {
@@ -660,10 +658,10 @@ pub fn advancePlayCursor(buf: *SoundBufferState, now: i128) u32 {
     buf.play_start_ns = now;
     // Reduce in u128 before narrowing: a long poll gap (guest asleep or
     // stalled for hours at 176400 B/s, ~37 min at 192 kHz 5.1-channel) makes
-    // `bytes` exceed u32, and `@intCast(cursor + bytes)` trapped in safe
-    // builds (wrapped in ReleaseFast) before the modulo below could run.
-    // Only the position inside the buffer is observable, so a looping
-    // buffer reduces modulo `size` and a one-shot saturates at `size`.
+    // `bytes` exceed u32, so `@intCast(cursor + bytes)` before the modulo below
+    // would trap in safe builds (wrap in ReleaseFast). Only the position inside
+    // the buffer is observable, so a looping buffer reduces modulo `size` and a
+    // one-shot saturates at `size`.
     const advanced: u128 = @as(u128, buf.play_cursor) + bytes;
     if (buf.looping) {
         buf.play_cursor = @intCast(advanced % buf.size);
@@ -757,7 +755,7 @@ fn dsbuffer_GetVolume(this: usize, plVolume: usize) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
 
-/// IDirectSoundBuffer::SetFrequency — how fast the samples play; 0 as recorded.
+/// IDirectSoundBuffer::SetFrequency: how fast the samples play; 0 as recorded.
 /// Implementation status: Fully implemented
 fn dsbuffer_SetFrequency(this: usize, frequency: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DSOUND: SetFrequency({d})\n", .{frequency});
@@ -784,7 +782,7 @@ fn dsbuffer_AddRef(this: usize) callconv(w32cc.WINAPI) u32 {
     return buf.refs;
 }
 
-/// IDirectSoundBuffer::Release — the last one frees the buffer's slot, and its samples
+/// IDirectSoundBuffer::Release: the last one frees the buffer's slot, and its samples
 /// if no duplicate shares them.
 /// Implementation status: Fully implemented
 fn dsbuffer_Release(this: *anyopaque) callconv(w32cc.WINAPI) u32 {
@@ -905,8 +903,8 @@ test "scaled samples are rounded instead of truncated toward zero" {
 test "play cursor: non-looping stops at the end, looping wraps, fractions accumulate" {
     const testing = std.testing;
     const base: i128 = 1_000_000_000;
-    // One-shot 1000-byte buffer at 1000 B/s: 1.5 s in, the old `% size`
-    // reported cursor 500 and still playing; the end must read 1000/stopped.
+    // One-shot 1000-byte buffer at 1000 B/s: 1.5 s in, a bare `% size` would
+    // report cursor 500 and still playing; the end must read 1000/stopped.
     var one_shot = SoundBufferState{ .playing = true, .play_start_ns = base, .size = 1000, .bytes_per_sec = 1000 };
     try testing.expectEqual(@as(u32, 1000), advancePlayCursor(&one_shot, base + 1_500_000_000));
     try testing.expectEqual(@as(u32, 1000), one_shot.play_cursor);
@@ -917,7 +915,7 @@ test "play cursor: non-looping stops at the end, looping wraps, fractions accumu
     try testing.expect(looping_buf.playing);
     // Sub-byte rate: 80 B/s polled every 1 ms is 0.08 B/poll. Banking the
     // remainder makes 13 polls of 1 ms land the exact byte (1.04 B), where
-    // discarding the fraction each poll froze the cursor at 0 forever.
+    // discarding the fraction each poll would leave the cursor at 0.
     var slow = SoundBufferState{ .playing = true, .looping = true, .play_start_ns = base, .size = 1 << 20, .bytes_per_sec = 80 };
     var now = base;
     for (0..13) |_| {
@@ -932,8 +930,8 @@ test "play cursor: a poll gap past u32 bytes wraps looping and stops one-shot" {
     const testing = std.testing;
     const base: i128 = 1_000_000_000;
     // 30_000 s at 176400 B/s is 5_292_000_000 bytes, past u32 max. Narrowing
-    // cursor+bytes before the modulo trapped (safe) / wrapped
-    // (ReleaseFast); looping must reduce modulo size ((900 +
+    // cursor+bytes before the modulo would trap (safe) or wrap (ReleaseFast);
+    // looping must reduce modulo size ((900 +
     // 5292000000) % 1000 = 900) and one-shot must saturate at size.
     const gap: i128 = 30_000 * std.time.ns_per_s;
     var looping_buf = SoundBufferState{ .playing = true, .looping = true, .play_start_ns = base, .size = 1000, .bytes_per_sec = 176400, .play_cursor = 900 };

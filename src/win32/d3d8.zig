@@ -82,11 +82,9 @@ fn surfaceBufferBytes() usize {
 }
 
 /// Cap on live D3D8 resources (textures, surfaces, vertex/index
-/// buffers). Every Create* previously `raw_alloc`'d a fresh struct whose
-/// Release was a generic noop returning 0, so a guest streaming
-/// textures per frame grew the host heap without bound until OOM. The
-/// cap mirrors the DDraw surface pool (256); past it, creation fails
-/// with OUTOFVIDEOMEMORY like a real driver at capacity.
+/// buffers). It mirrors the DDraw surface pool (256) and bounds the host heap
+/// for a guest that streams textures per frame; past it, creation fails with
+/// OUTOFVIDEOMEMORY like a real driver at capacity.
 pub const max_resources = 256;
 var resource_pool: [max_resources]D3D8Resource = @as([max_resources]D3D8Resource, @splat(.{ .lpVtbl = &resource_vtbl }));
 var resource_pool_mutex: @import("../runtime.zig").Mutex = .{};
@@ -238,9 +236,8 @@ fn d3d8_GetAdapterMonitor(_: *IDirect3D8, _: u32) callconv(w32cc.WINAPI) usize {
 
 var surface_buffer: []u8 = &[_]u8{};
 
-/// Fill `dst` with `bytes` repeated: one splat plus a copy per row. The
-/// result is byte-identical to the per-pixel clear loop it replaces
-/// (each pixel [b,g,r,255]), with the loop count kept at row granularity.
+/// Fill `dst` with `bytes` repeated: one splat plus a copy per row. Each pixel
+/// is [b,g,r,255].
 fn fillRows(dst: []u8, bytes: [4]u8) void {
     const row: [16]u8 = bytes ++ bytes ++ bytes ++ bytes;
     var off: usize = 0;
@@ -294,8 +291,7 @@ fn device_GetDisplayMode(_: *IDirect3DDevice8, pMode: usize) callconv(w32cc.WINA
 
 fn device_Reset(_: *IDirect3DDevice8, pPresentationParameters: usize) callconv(w32cc.WINAPI) i32 {
     // Adopt the new back-buffer size (0 keeps the current surface) and
-    // refresh the framebuffer. Old code ignored the params entirely, so a
-    // resize via Reset left the guest rendering at the stale size.
+    // refresh the framebuffer.
     if (pPresentationParameters != 0) {
         const pp = @as(*align(1) const w32.D3DPRESENT_PARAMETERS, @ptrFromInt(pPresentationParameters)).*;
         if (pp.BackBufferWidth != 0 and pp.BackBufferHeight != 0) {
@@ -310,10 +306,8 @@ fn device_Reset(_: *IDirect3DDevice8, pPresentationParameters: usize) callconv(w
 
 /// Grow `surface_buffer` to cover the current frame, keeping the old
 /// buffer when allocation fails. Returns false when the buffer is still
-/// too small: callers then fail the call instead of silently
-/// presenting/clearing a stale smaller frame after a resize to a
-/// larger back buffer. With no environment (tests swap in stack
-/// buffers) the caller owns sizing and this returns false.
+/// too small: callers then fail the call. With no environment (tests swap in
+/// stack buffers) the caller owns sizing and this returns false.
 fn ensureSurfaceBuffer() bool {
     const need = surfaceBufferBytes();
     if (surface_buffer.len >= need) return true;
@@ -634,8 +628,8 @@ fn resource_LockRect(this: *D3D8Resource, Level: u32, locked: *align(1) w32.D3DL
     const pitch = desc[4] / rows;
     if (pitch > std.math.maxInt(i32)) return @bitCast(w32.D3DERR_INVALIDCALL);
     // Uncompressed bytes-per-pixel is derived from the pitch below; a pitch
-    // narrower than the row width truncates to 0 and would silently drop
-    // the x term from every rect offset.
+    // narrower than the row width truncates to 0 and would drop the x term from
+    // every rect offset.
     if (!compressed and pitch / owner.width == 0) return @bitCast(w32.D3DERR_INVALIDCALL);
     var offset: usize = 0;
     if (rect) |r| {
@@ -804,7 +798,7 @@ pub fn register(environment: *env.Environment) !void {
     resource_vtbl[0] = method(com.noInterface);
     resource_vtbl[1] = method(resource_AddRef); // AddRef
     resource_vtbl[2] = method(resource_Release); // Release
-    // IDirect3DResource8 methods (3-10) — set correct arg-count noops
+    // IDirect3DResource8 methods (3-10): set correct arg-count noops
     resource_vtbl[3] = method(resource_GetDevice);
     resource_vtbl[4] = n5; // SetPrivateData(this, refguid, pData, SizeOfData, Flags)
     resource_vtbl[5] = failing(4, D3DERR_NOTFOUND); // GetPrivateData(this, refguid, pData, pSizeOfData)
@@ -819,7 +813,7 @@ pub fn register(environment: *env.Environment) !void {
     resource_vtbl[12] = n1; // Unlock(this)
     resource_vtbl[13] = method(buffer_GetDesc);
 
-    // IDirect3DTexture8 methods (14-18) — CORRECT indices per D3D8 SDK
+    // IDirect3DTexture8 methods (14-18), indices per the D3D8 SDK
     resource_vtbl[14] = method(texture_GetLevelDesc);
     resource_vtbl[15] = method(resource_GetSurfaceLevel); // GetSurfaceLevel(this, Level, ppSurf)
     resource_vtbl[16] = method(resource_LockRect); // LockRect(this, Level, pLockedRect, pRect, Flags)

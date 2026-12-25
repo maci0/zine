@@ -18,7 +18,7 @@ pub const identity_4x4: [16]f32 = .{
 pub const max_transforms = 24;
 pub var transform_matrices: [max_transforms][16]f32 = @as([max_transforms][16]f32, @splat(identity_4x4));
 
-/// Render state table — D3DRENDERSTATETYPE values up to 255.
+/// Render state table: D3DRENDERSTATETYPE values up to 255.
 /// Defaults are set at comptime matching D3D7 documentation.
 pub const max_render_states = 256;
 pub var render_states: [max_render_states]u32 = blk: {
@@ -98,8 +98,8 @@ const randomF32 = test_helpers.randomF32;
 /// lanes, across optimize modes and a +avx2,+fma target; IR shows separate
 /// fmul/fadd, never fmuladd). On x86/pentium the vector form diverges (see
 /// dotSequential), so mat4x4Multiply uses this form there directly.
-/// Note the gate's test binary runs on the host target only, so the x86
-/// path is verified by probe, not by `zig build test`.
+/// `zig build test` runs on the host target only; `zig build test-shipped`
+/// covers the x86 path.
 fn dotScalar(a: [4]f32, b: [4]f32) f32 {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
 }
@@ -223,9 +223,9 @@ test "mat4x4Multiply: every lane rejects pairwise reassociation and fused terms"
     // above catches a wholesale fault statistically, and the reassociation
     // test pins lane (0,0) only; here every lane carries a pattern whose
     // scalar result differs from a pairwise reduction and from a fused
-    // multiply-add at each term position, so a fault confined to one lane
-    // or one term fails here by construction, not by sampling luck.
-    // Pairwise: products 1e20, 1, -1e20, 1 give 1 scalar, 0 pairwise.
+    // multiply-add at each term position, so a fault confined to one lane or
+    // one term fails here. Pairwise: products 1e20, 1, -1e20, 1 give 1 scalar,
+    // 0 pairwise.
     const pair_a: [16]f32 = .{
         1e20, 1, 1e20, 1,
         1e20, 1, 1e20, 1,
@@ -286,8 +286,6 @@ test "render_states defaults use D3DRENDERSTATETYPE indices" {
     // ZENABLE=7, ZWRITEENABLE=14, SRCBLEND=19, DESTBLEND=20, CULLMODE=22,
     // ZFUNC=23, ALPHAFUNC=25, DITHERENABLE=26, ALPHABLENDENABLE=27,
     // LIGHTING=137, COLORVERTEX=141, COLORWRITEENABLE=171.
-    // Old table put CCW at 7 (ZENABLE slot) which the rasterizer read as cull,
-    // and DITHER/COLORVERTEX at the SRCBLEND slots.
     try testing.expectEqual(@as(u32, 1), render_states[7]);
     try testing.expectEqual(@as(u32, 3), render_states[22]);
     try testing.expectEqual(@as(u32, 4), render_states[23]);
@@ -324,10 +322,9 @@ test "mat4x4Multiply: bit-identical in tiny and huge exponent bands" {
 test "dotSequential: bit-identical to scalar reference on random, edge and band inputs (expanded)" {
     // dotSequential is the shipped x86/pentium dot: mat4x4Multiply
     // there calls it directly, so its bit-exactness on that target is
-    // this function's, not @reduce's. The host test binary never takes
-    // the x86 branch, so on host builds dotSequential was reachable by
-    // no test at all. Pin it against the same sequential scalar
-    // reference the vector form is pinned against.
+    // this function's, not @reduce's. The host test binary never takes the x86
+    // branch, so pin it against the same sequential scalar reference the vector
+    // form is pinned against.
     var prng = std.Random.DefaultPrng.init(0xD07);
     const rnd = prng.random();
     for (0..2000) |_| {

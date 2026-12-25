@@ -181,9 +181,9 @@ fn findBlockString(image: []const u8, uID: u32) ?BlockString {
 
 /// Narrow copy of string `uID` out of a mapped image. `image` is one loaded
 /// module, so every byte read is inside its mapping. The string is UTF-16,
-/// so each code point goes through CP1252 (`ansi.wideToAnsi`): truncating
-/// the code unit to its low byte turned U+2019 into 0x19 (a control) and
-/// split surrogate pairs into two unrelated bytes. One CP1252 byte per
+/// so each code point goes through CP1252 (`ansi.wideToAnsi`): truncating the
+/// code unit to its low byte would turn U+2019 into 0x19 (a control) and split
+/// a surrogate pair into two unrelated bytes. One CP1252 byte per
 /// code point, so a surrogate pair is one byte ('?') and the narrow and
 /// wide walks return counts in different units for astral text.
 /// Stops when `out_buf` can no longer hold a whole code point.
@@ -369,8 +369,7 @@ fn loadBitmapFromPE(hInst: usize, lpBitmapName: usize) usize {
 
                 // u64 product checked against the same cap the GDI bitmap
                 // constructors enforce, before allocating: in u32,
-                // 32768*32768*4 overflowed (panic in debug, a wrapped
-                // 0-byte buffer blitted at full width in release).
+                // 32768*32768*4 wraps to 0.
                 const gdi32_pre = @import("../gdi32.zig");
                 const total: u64 = w64 * h64 * 4;
                 if (total > gdi32_pre.max_dib_bytes) {
@@ -530,10 +529,9 @@ test "the main module's handle resolves even when it is not the host mapping" {
 
 test "LoadBitmapA refuses an RT_BITMAP whose header claims past max_dib_bytes" {
     // The RT_BITMAP header is PE-file data: biWidth/biHeight are not bounded
-    // by the resource size. Sizing the pixel allocation from them unchecked
-    // (in u32, where 32768*32768*4 wraps to 0) handed blitDIBToBufferAt a
-    // 32768-wide destination over a 0-byte buffer. The GDI siblings check
-    // max_dib_bytes in u64 before allocating; LoadBitmap must refuse alike.
+    // by the resource size. LoadBitmap must check max_dib_bytes in u64 before
+    // allocating, as the GDI constructors do (in u32, 32768*32768*4 wraps to
+    // 0).
     const Module = @import("../../loader/module.zig").Module;
     const testing = std.testing;
 

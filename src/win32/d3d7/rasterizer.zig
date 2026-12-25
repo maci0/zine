@@ -124,10 +124,9 @@ pub fn clearZBuffer(w: u32, h: u32, left: i64, top: i64, right: i64, bottom: i64
 const state = @import("state.zig");
 
 /// Sequential f32 dot: the shipped x86/pentium form of transformVec4's
-/// lanes (see transformVec4). Named, like dotSequential in state.zig, so a
-/// test can pin it on host builds where the `comptime arch == .x86` branch
-/// in transformVec4 is dead and the expression would otherwise be tested
-/// by no build at all.
+/// lanes (see transformVec4). Named, like dotSequential in state.zig, so a test
+/// can pin it on host builds, where the `comptime arch == .x86` branch in
+/// transformVec4 is dead.
 fn transformDotSequential(v: [4]f32, m_col: [4]f32) f32 {
     return v[0] * m_col[0] + v[1] * m_col[1] + v[2] * m_col[2] + v[3] * m_col[3];
 }
@@ -146,7 +145,7 @@ inline fn transformVec4(m: [16]f32, v: Vec4) Vec4 {
         }
         return r;
     }
-    // Column vectors — each @reduce(.Add, v * col) is a SIMD dot product
+    // Column vectors: each @reduce(.Add, v * col) is a SIMD dot product
     const c0: Vec4 = .{ m[0], m[4], m[8], m[12] };
     const c1: Vec4 = .{ m[1], m[5], m[9], m[13] };
     const c2: Vec4 = .{ m[2], m[6], m[10], m[14] };
@@ -173,9 +172,8 @@ inline fn transformToScreen(pos: Vec4, wvp: [16]f32, vp: Viewport) ScreenVertex 
     const clip = transformVec4(wvp, pos);
     const w = clip[3];
     // w==0 (vertex on the eye plane) must map off-screen like the
-    // behind-eye case below; the old (0,0,z=0) sentinel drew a stray
-    // triangle at the origin and, z=0 passing every depth compare,
-    // stuck in the z-buffer.
+    // behind-eye case below; (0,0,z=0) would draw a stray triangle at the
+    // origin and, since z=0 passes every depth compare, stay in the z-buffer.
     if (w == 0) return .{ .x = -1.0e9, .y = -1.0e9, .z = 2.0, .color = 0, .inv_w = 0 };
     const inv_w = 1.0 / w;
 
@@ -186,12 +184,12 @@ inline fn transformToScreen(pos: Vec4, wvp: [16]f32, vp: Viewport) ScreenVertex 
     const ndc_y = clip[1] * inv_w;
     const ndc_z = clip[2] * inv_w;
 
-    // A vertex behind the eye (w < 0) must never be drawn: dividing flips it
-    // to a plausible screen spot and it disappears only by luck of depth.
-    // Map it far off-screen so bbox clamping drops the triangle. A triangle
-    // straddling the near plane loses its behind-eye vertices too (no
-    // near-plane clip in this rasterizer); D3D7 guests that cross the near
-    // plane without clipping show a hole there instead of wrapped geometry.
+    // A vertex behind the eye (w < 0) must never be drawn: dividing flips it to
+    // a plausible screen spot. Map it far off-screen so bbox clamping drops the
+    // triangle. A triangle straddling the near plane loses its behind-eye
+    // vertices too (no near-plane clip in this rasterizer); D3D7 guests that
+    // cross the near plane without clipping show a hole there instead of
+    // wrapped geometry.
     const behind = w < 0 or !std.math.isFinite(clip[0]) or !std.math.isFinite(clip[1]) or !std.math.isFinite(clip[2]);
     const sx = if (behind) -1.0e9 else vp.x + (1.0 + ndc_x) * 0.5 * vp.w;
     const sy = if (behind) -1.0e9 else vp.y + (1.0 - ndc_y) * 0.5 * vp.h;
@@ -246,7 +244,7 @@ inline fn floatChannels(color: u32) [4]f32 {
 }
 
 /// Rasterize a single flat-shaded triangle with z-buffer test.
-/// Marked inline — this is called per-triangle in the draw loop.
+/// Marked inline because the draw loop calls it per triangle.
 inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex, buf: []u8, w: u32, h: u32) void {
     // Bounding box (clamped to viewport)
     const min_x = @max(pixelIndex(@min(@min(v0.x, v1.x), v2.x), false) orelse return, 0);
@@ -283,7 +281,7 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
         floatChannels(v2.color),
     };
     // Use first vertex color for flat shading. The framebuffer is BGRA
-    // (byte0=B, byte2=R — see display_surface.unpack16Pixel and the
+    // (byte0=B, byte2=R; see display_surface.unpack16Pixel and the
     // presenters, which swap R/B once for their RGBA targets), so an ARGB
     // word is stored as is.
     const flat_bgra_word: u32 = v0.color | 0xFF000000;
@@ -438,7 +436,7 @@ const D3DPT_TRIANGLESTRIP = 5;
 const D3DPT_TRIANGLEFAN = 6;
 
 /// Parse a vertex from guest memory. `comptime is_tl` eliminates the transform
-/// branch — LLVM gets separate code paths for transformed vs untransformed vertices.
+/// branch: LLVM gets separate code paths for transformed vs untransformed vertices.
 inline fn parseVertex(ptr: usize, layout: *const VertexLayout, idx: usize, wvp: [16]f32, vp: Viewport, comptime is_tl: bool) ScreenVertex {
     const base = ptr +% idx *% layout.stride;
     const position = @as(*align(1) const [3]f32, @ptrFromInt(base)).*;
@@ -767,10 +765,9 @@ test "transformDotSequential: bit-identical to scalar reference on random, edge 
     // transformDotSequential is the shipped x86/pentium lane form:
     // transformVec4 there calls it directly, so its bit-exactness on that
     // target is this function's, not @reduce's. The host test binary never
-    // takes the x86 branch, so on host builds its body was reachable by no
-    // test at all. Pin it against the same sequential scalar reference the
-    // vector form is pinned against (mirrors dotSequential's pin in
-    // state.zig).
+    // takes the x86 branch, so pin it against the same sequential scalar
+    // reference the vector form is pinned against (mirrors dotSequential's pin
+    // in state.zig).
     var prng = std.Random.DefaultPrng.init(0xD0C7);
     const rnd = prng.random();
     for (0..2000) |_| {
@@ -799,8 +796,8 @@ test "transformDotSequential: bit-identical to scalar reference on random, edge 
         // Edge lanes the random/band draws never produce: signed zeros,
         // infinities, NaN, a subnormal and a maximum. Mirrors the edge
         // pin on dotSequential (state.zig), the shipped x86 lane this
-        // one mirrors: a special-value lane dropped or flushed by a
-        // future rewrite would pass the finite tests above.
+        // one mirrors: the finite tests above would not catch a dropped or
+        // flushed special-value lane.
         const v: [4]f32 = .{ 0, -0.0, 1, -1 };
         const c: [4]f32 = .{ std.math.inf(f32), -std.math.inf(f32), std.math.nan(f32), @bitCast(@as(u32, 1)) };
         try expectBitsEqual(v[0] * c[0] + v[1] * c[1] + v[2] * c[2] + v[3] * c[3], transformDotSequential(v, c));

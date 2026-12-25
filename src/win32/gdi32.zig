@@ -251,8 +251,8 @@ test "a blit is bounded by the DIB's allocation, not its declared 4bpp size" {
 
 test "dibSurface is bounded by the recorded allocation, not by 4 bytes per pixel" {
     // CreateDIBSection honours the guest's biBitCount, so an 8bpp DIB holds
-    // one byte per pixel. Slicing it at width*height*4 handed every consumer
-    // a span three quarters of an allocation past its end.
+    // one byte per pixel. Slicing it at width*height*4 would run past the end
+    // of the allocation.
     var bytes: [64 * 64]u8 = undefined;
     const dib: DibInfo = .{
         .handle = 1,
@@ -311,9 +311,9 @@ test "FontData tmHeight and aveCharWidth survive an extreme lfHeight" {
     // Both clamp to a height the metrics can be derived from, never trap.
     const min_font: FontData = .{ .height = std.math.minInt(i32) };
     // Pin the clamp itself: tmHeight clamps to 0x0100_0000, not merely
-    // "positive" — a clamp at any other bound (or none, wrapping negative)
-    // keeps > 0 for some values while breaking every text metric derived
-    // from it. aveCharWidth is then 0x0100_0000 * 46 / 100 = 7717519.
+    // "positive": a clamp at another bound, or a wrapped value, can be > 0 and
+    // still break every text metric derived from it. aveCharWidth is then
+    // 0x0100_0000 * 46 / 100 = 7717519.
     try std.testing.expectEqual(@as(i32, 0x0100_0000), min_font.tmHeight());
     try std.testing.expectEqual(@as(i32, 7717519), min_font.aveCharWidth());
 
@@ -334,7 +334,7 @@ test "FontData tmHeight and aveCharWidth survive an extreme lfHeight" {
 
 test "dibRowStride keeps the fractional byte of a sub-byte DIB" {
     // (((width * bit_count) + 31) / 32) * 4. A byte-rounded stride is 0 for
-    // every 1bpp and 4bpp width, so CreateDIBSection allocated nothing.
+    // every 1bpp and 4bpp width, so CreateDIBSection would allocate nothing.
     try std.testing.expectEqual(@as(u64, 4), dibRowStride(1, 1));
     try std.testing.expectEqual(@as(u64, 4), dibRowStride(32, 1));
     try std.testing.expectEqual(@as(u64, 8), dibRowStride(33, 1));

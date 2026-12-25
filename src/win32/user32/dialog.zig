@@ -528,8 +528,7 @@ pub fn GetDlgItemInt(hDlg: usize, nIDDlgItem: i32, lpTranslated: usize, bSigned:
     while (i < text.len and text[i] >= '0' and text[i] <= '9') {
         const digit: u32 = text[i] - '0';
         // Saturate like the CRT parsers: wrapping "4294967296" to 0 while
-        // reporting translated=1 hands the guest a successful parse of a
-        // value nobody typed.
+        // reporting translated=1 would report a value nobody typed.
         if (!overflow) {
             if (value > (std.math.maxInt(u32) - digit) / 10) {
                 overflow = true;
@@ -637,7 +636,7 @@ fn nextTabStop(hDlg: usize, from_hwnd: usize, backward: bool) usize {
 
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        // Both directions wrap modulo n: the backward walk is a subtraction
+        // Both directions wrap modulo n. The backward walk is a subtraction
         // in wrapping arithmetic, so without `% n` a step below index 0
         // (e.g. Shift+Tab from the first control when the focused one is
         // not a tab stop) indexes past the collected children.
@@ -886,10 +885,8 @@ test "templateStyle reads both template forms" {
 }
 
 test "MapDialogRect scales sizes (not edges) by the reported base units" {
-    // Concrete bad input for the old no-op: a guest that maps {100,100,
-    // 150,120} itself gets 175x... but the no-op left dialog units in the
-    // rect, so the guest used 100 as pixels. Scaling every edge instead
-    // would make the width grow with the offset; sizes scale, origins scale.
+    // Scaling every edge would make the width grow with the offset; the size
+    // scales, and the origin scales.
     const testing = std.testing;
     var rect: w32.RECT = .{ .left = 100, .top = 100, .right = 150, .bottom = 120 };
     const addr = @intFromPtr(&rect);
@@ -947,7 +944,7 @@ test "nextTabStop backward wraps from the first control to the last tab stop" {
 
     // Shift+Tab from the first control wraps to the last; from an unknown
     // hwnd the backward walk starts at the last control (index n-1), which
-    // the missing `% n` read past the end of the collected children.
+    // without `% n` would be past the end of the collected children.
     try std.testing.expectEqual(@as(usize, 0xA003), nextTabStop(dlg, 0xA001, true));
     try std.testing.expectEqual(@as(usize, 0xA003), nextTabStop(dlg, 0, true));
     try std.testing.expectEqual(@as(usize, 0xA002), nextTabStop(dlg, 0xA001, false));

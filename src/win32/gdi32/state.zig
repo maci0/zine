@@ -2,16 +2,16 @@
 //!
 //! Holds the types, tables, mutex and handle allocation that
 //! `gdi32/object.zig`, `gdi32/dc.zig` and `gdi32/drawing.zig` all reach.
-//! It lives here, not in the `gdi32.zig` facade, so those submodules need
-//! not import the facade that registers them — that edge closed a cycle
-//! (`gdi32 -> gdi32/dc -> gdi32`). The facade re-exports every name.
+//! It lives here, not in the `gdi32.zig` facade, so those submodules need not
+//! import the facade that registers them, which would be a cycle (`gdi32 ->
+//! gdi32/dc -> gdi32`). The facade re-exports every name.
 
 const std = @import("std");
 const runtime = @import("../../runtime.zig");
 const w32 = @import("../constants.zig");
 
-/// Shared handle counter for GDI objects. Atomic: two guest threads
-/// creating objects at once read-modify-wrote it and got the same handle.
+/// Shared handle counter for GDI objects. Atomic, or two guest threads creating
+/// objects at once could get the same handle.
 var next_gdi_handle: std.atomic.Value(u32) = std.atomic.Value(u32).init(0xA0000001);
 
 /// Allocates a new unique GDI handle.
@@ -270,7 +270,7 @@ const gdi_index = HandleIndex(&gdi_objects, &gdi_object_count);
 /// Aggregate cap on owned DIB pixel bytes across the whole table. The
 /// per-bitmap `max_dib_bytes` bounds one allocation; without this sum a
 /// guest creating 512 max-size bitmaps (the table size) reserves up to
-/// 128 GiB of host memory, each allocation individually "in bounds".
+/// 128 GiB of host memory, with each allocation within its own bound.
 /// Charged in registerDib, released in unregisterObjectCopy.
 pub const max_total_dib_bytes: u64 = 256 * 1024 * 1024;
 var owned_dib_bytes: u64 = 0;
@@ -282,11 +282,10 @@ pub fn totalOwnedDibBytes() u64 {
     return owned_dib_bytes;
 }
 
-/// Guards `gdi_objects`/`gdi_object_count` and the DC table below. Two guest
-/// threads creating/deleting objects concurrently both claimed the same
-/// slot (lost objects, duplicated handles); swap-remove racing a register
-/// could also drop the last entry twice. Sections are table scans only —
-/// no guest calls, no allocation frees inside.
+/// Guards `gdi_objects`/`gdi_object_count` and the DC table below. Without it,
+/// two guest threads creating/deleting objects could claim the same slot, and
+/// swap-remove racing a register could drop the last entry twice. Sections are
+/// table scans only: no guest calls, no allocation frees inside.
 pub var gdi_mutex: runtime.Mutex = .{};
 
 /// The stock GDI object `fnObject` names (WHITE_BRUSH..DEFAULT_GUI_FONT),
@@ -416,9 +415,8 @@ pub const max_dib_bytes: u64 = 256 * 1024 * 1024;
 
 /// Bytes in one scan line of a DIB, padded up to a 4-byte boundary:
 /// `(((width * bit_count) + 31) / 32) * 4`. Dividing the bit count by 8 first
-/// drops the remainder, so a 1bpp or 4bpp row came out as 0 bytes and
-/// CreateDIBSection handed the guest an empty buffer. A bit count of 0 is the
-/// 32bpp default the callers already assumed.
+/// drops the remainder, so a 1bpp or 4bpp row could come out as 0 bytes. A bit
+/// count of 0 is the 32bpp default the callers assume.
 pub fn dibRowStride(width: u32, bit_count: u16) u64 {
     const bits: u64 = if (bit_count == 0) @as(u64, width) * 32 else @as(u64, width) * bit_count;
     return ((bits + 31) / 32) * 4;
@@ -540,14 +538,14 @@ pub fn unregisterDc(handle: usize) bool {
 
 /// Registers a new DeviceContext handle in the global table. False when all
 /// 128 slots are live: the caller must return NULL rather than a handle that
-/// names no entry, or SelectObject and TextOut would silently do nothing while
-/// reporting success.
+/// names no entry, or SelectObject and TextOut would do nothing while reporting
+/// success.
 pub fn registerDc(handle: usize) bool {
     // A new DC starts with the BLACK_PEN and WHITE_BRUSH selected (like
     // real Windows). These stock handles must be registered objects so
-    // SelectObject can restore them: with 0 here, `SelectObject(dc, old)`
-    // with old==0 silently no-oped and the DC kept leaking the previously
-    // selected object (e.g. a blue pen across paint calls).
+    // SelectObject can restore them: with 0 here, `SelectObject(dc, old)` with
+    // old==0 would do nothing and the DC would keep the previously selected
+    // object (e.g. a blue pen across paint calls).
     gdi_mutex.lock();
     defer gdi_mutex.unlock();
     // Upsert by handle: registering the same DC twice (retry/replay of

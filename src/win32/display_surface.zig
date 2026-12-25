@@ -1,9 +1,8 @@
 //! Primary display surface shared by the DirectDraw and Direct3D 7 DLLs.
 //!
 //! Both DDRAW and D3D7 present through the same guest-visible primary
-//! surface: one pixel buffer plus the current display mode. It lives here
-//! rather than in either DLL so the two stub modules do not import each
-//! other.
+//! surface: one pixel buffer plus the current display mode. It lives here so
+//! the two stub modules do not import each other.
 
 const std = @import("std");
 

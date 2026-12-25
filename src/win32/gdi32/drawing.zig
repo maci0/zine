@@ -223,7 +223,7 @@ const max_text = 4096;
 
 pub fn TextOutA(hdc: usize, x: i32, y: i32, lpString: usize, c: i32) callconv(w32cc.WINAPI) i32 {
     if (lpString == 0 or c <= 0) return 1;
-    // lpString is a guest VA (usize param — not auto-translated).
+    // lpString is a guest VA (usize param, not auto-translated).
     drawText(hdc, x, y, @as([*]const u8, @ptrFromInt(trace.addr(lpString)))[0..@min(@as(u32, @intCast(c)), max_text)]);
     return 1;
 }
@@ -537,19 +537,18 @@ pub fn Ellipse(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callcon
     const row_lo: i64 = @max(-@as(i64, ry), @as(i64, -cy));
     const row_hi: i64 = @min(@as(i64, ry), @as(i64, fb.h) - 1 - cy);
 
-    // Hoisted verbatim: rx/ry are fixed for the whole ellipse, so their
-    // float conversions and ryf*ryf need not be rebuilt per row. Each
-    // ratio keeps its original operands, so the sqrt input is identical.
+    // rx/ry are fixed for the whole ellipse, so their float conversions and
+    // ryf*ryf need not be rebuilt per row. Each ratio keeps its original
+    // operands, so the sqrt input is identical.
     const ryf: f64 = @floatFromInt(ry);
     const rxf: f64 = @floatFromInt(rx);
     const ry_sq = ryf * ryf;
 
-    // One scanline walk serves both passes: each row's x_span is computed
-    // once (sqrt and float conversion) instead of twice. The fill must land
-    // before that row's outline pixels, exactly as the two-pass form did
-    // (fill for every row, then outline for every row), because the outline
-    // overwrites the fill at cx ± x_span. Rows are independent, so drawing
-    // a row's fill immediately before its own outline is byte-identical.
+    // One scanline walk serves both passes, so each row's x_span (sqrt and
+    // float conversion) is computed once. The fill must land before that row's
+    // outline pixels, because the outline overwrites the fill at cx ± x_span.
+    // Rows are independent, so this gives the same bytes as filling every row
+    // and then outlining every row.
     var y_off = row_lo;
     while (y_off <= row_hi) : (y_off += 1) {
         // x^2/rx^2 + y^2/ry^2 = 1 → x = rx * sqrt(1 - y^2/ry^2)
@@ -560,7 +559,7 @@ pub fn Ellipse(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callcon
         const yy: i32 = @intCast(@as(i64, cy) + y_off);
         if (!brushIsNull(brush.style)) {
             // The fill covers both boundary pixels too; without the +1 the
-            // centre row stopped one column short of the drawn outline.
+            // centre row would stop one column short of the drawn outline.
             // cx ± x_span stays inside [left, right], but twice the span can
             // exceed i32 for a full-width rectangle.
             const span: i32 = @intCast(@min(@as(i64, x_span) * 2 + 1, std.math.maxInt(i32)));
@@ -621,8 +620,7 @@ pub fn Polygon(hdc: usize, apt: usize, cpt: i32) callconv(w32cc.WINAPI) i32 {
                 const y1 = pts[j].y;
                 // Cheap integer y-range test first (the divisor is non-zero
                 // exactly when this passes), so the i64 multiply/divide below
-                // runs only for edges the scanline actually crosses. The test
-                // itself is verbatim: same operands, same result.
+                // runs only for edges the scanline actually crosses.
                 const lo_y = @min(y0, y1);
                 const hi_y = @max(y0, y1);
                 if (scan_y < lo_y or scan_y >= hi_y) continue;
@@ -1175,8 +1173,8 @@ test "fillRect: fills clamped intersection with BGRA bytes" {
 }
 
 test "fillSpan: byte-identical to per-pixel setPixel on clipped spans" {
-    // TextOutA's glyph rows go through fillSpan; pin it against the
-    // setPixel walk it replaces on spans clipped at every edge.
+    // TextOutA's glyph rows go through fillSpan; pin it against a setPixel walk
+    // on spans clipped at every edge.
     var got: [8 * 4 * 4]u8 = @splat(0);
     var want: [8 * 4 * 4]u8 = @splat(0);
     const fb_got = FramebufferInfo{ .buf = &got, .w = 8, .h = 4, .is_screen = false };
@@ -1200,8 +1198,8 @@ test "fillSpan: byte-identical to per-pixel setPixel on clipped spans" {
 
 test "blitDIBToBufferAt: destination entirely off the surface is a no-op" {
     // A guest can hand SetDIBitsToDevice a destination rectangle that starts
-    // at or past the surface edge. The clip bounds then invert, which used to
-    // trap the usize conversions below instead of writing nothing.
+    // at or past the surface edge. The clip bounds then invert, and the usize
+    // conversions below must not trap: nothing is written.
     const header = makeDibHeader(4, -2, 32);
     var src_bytes: [8 * 4]u8 = @splat(0x7F);
     var dest: [4 * 2 * 4]u8 = @splat(0x11);
@@ -1246,7 +1244,7 @@ test "blitDIBToBufferAt: 32bpp top-down copy with clipping" {
         try testing.expectEqual(expectWord(i), std.mem.readInt(u32, dest[i * 4 ..][0..4], .little));
     }
 
-    // Clip: shift right by 2 and down by 1 — only source cols 0..1 land in dest
+    // Clip: shift right by 2 and down by 1: only source cols 0..1 land in dest
     @memset(&dest, 0);
     blitDIBToBufferAt(@intFromPtr(&src_bytes), @intFromPtr(&header), &dest, 4, 2, 2, 1, 0, 0, 4, 2, null, 0x00CC0020);
     // dest row 1, col 2 = src row 0 col 0
@@ -1278,8 +1276,8 @@ test "blitDIBToBufferAt: 32bpp bottom-up row order" {
 }
 
 test "blitDIBToBufferAt: 4bpp row stride is padded, not the raw nibble count" {
-    // 9 pixels of 4bpp is 5 bytes of nibbles, padded to 8 per row. The old
-    // formula gave 4, so the second row was read from the middle of the first.
+    // 9 pixels of 4bpp is 5 bytes of nibbles, padded to 8 per row. A 4-byte
+    // stride would read the second row from the middle of the first.
     // Palette entry 1 is red (B,G,R), entry 0 is black.
     var header_bytes: [40 + 16]u8 = @splat(0);
     const hdr: *w32.BITMAPINFOHEADER = @ptrCast(@alignCast(&header_bytes));
@@ -1400,8 +1398,7 @@ test "StretchBlt: 2x upscale maps source by floor(dx*wSrc/wd)" {
 }
 
 test "StretchBlt: negative source origin is a no-op" {
-    // The old per-pixel code would have panicked casting a negative xSrc to
-    // u32; the incremental version must skip drawing instead.
+    // A negative xSrc must skip drawing, not panic in a cast to u32.
 
     const saved_objects = state.gdi_objects;
     const saved_object_count = state.gdi_object_count;
@@ -1444,7 +1441,7 @@ test "Ellipse: a full-range guest rectangle returns instead of overflowing the s
     _ = state.registerDib(0xBEEF0010, @intFromPtr(&px), 1, 1, 32, 0, false);
     try testing.expect(state.registerDc(0xCAFE0010));
     state.bindDcBitmap(0xCAFE0010, 0xBEEF0010);
-    // ry is INT32_MAX here; the old i32 counter trapped on y_off += 1.
+    // ry is INT32_MAX here, where an i32 counter would trap on y_off += 1.
     const rc = Ellipse(0xCAFE0010, std.math.minInt(i32), std.math.minInt(i32), std.math.maxInt(i32), std.math.maxInt(i32));
     try testing.expectEqual(@as(i32, 1), rc);
     const rc2 = Ellipse(0xCAFE0010, 0, 0, 1, 1);
@@ -1488,9 +1485,8 @@ test "Polygon fill: spans past x=10000 do not inherit the old sentinel edge" {
     }
     const W = 20002;
     const H = 3;
-    // Propagate OOM as a failure, not a skip: skipping here would silently
-    // drop the sentinel-edge regression above on exactly the constrained
-    // runs where it matters.
+    // Propagate OOM as a failure: a skip would drop the sentinel-edge check on
+    // constrained runs.
     const px = try std.testing.allocator.alloc(u32, W * H);
     defer std.testing.allocator.free(px);
     @memset(px, 0xFF000000);
@@ -1504,7 +1500,7 @@ test "Polygon fill: spans past x=10000 do not inherit the old sentinel edge" {
     };
     const rc = Polygon(0xCAFE0012, @intFromPtr(&pts), 3);
     try testing.expectEqual(@as(i32, 1), rc);
-    // Sentinel-edge regression: x=10000..14999 must stay the black fill.
+    // Sentinel edge: x=10000..14999 must stay the black fill.
     try testing.expectEqual(@as(u32, 0xFF000000), px[10000]);
     try testing.expectEqual(@as(u32, 0xFF000000), px[14999]);
     // Interior is white. Endpoints are redrawn by the black outline pass.

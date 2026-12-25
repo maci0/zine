@@ -41,7 +41,7 @@ pub fn ShowCursor(bShow: i32) callconv(w32cc.WINAPI) i32 {
 
 pub fn GetSysColor(nIndex: i32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("USER32: GetSysColor({d})\n", .{nIndex});
-    // Windows 2000 "Windows Standard" scheme — COLORREF is 0x00BBGGRR
+    // Windows 2000 "Windows Standard" scheme; COLORREF is 0x00BBGGRR
     return switch (nIndex) {
         0 => 0x00C8D0D4, // COLOR_SCROLLBAR          #D4D0C8
         1 => 0x00A56E3A, // COLOR_BACKGROUND          #3A6EA5

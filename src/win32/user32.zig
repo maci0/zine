@@ -557,8 +557,8 @@ fn handleKeyEvent(vk_code: usize, is_down: bool) void {
     const vk: u8 = @intCast(vk_code & 0xFF);
 
     // Store the key and read the Alt bit as one step: a GUI thread handling
-    // Alt concurrently would otherwise let this event classify itself from a
-    // keyboard map the other thread was in the middle of rewriting.
+    // Alt concurrently could otherwise rewrite the keyboard map this event is
+    // classified from.
     renderer.input_mutex.lock();
     renderer.keyboard_state[vk] = if (is_down) 0x80 else 0;
     // Alt key (VK_MENU=0x12) held → use WM_SYSKEYDOWN/WM_SYSKEYUP (0x0104/0x0105)
@@ -699,9 +699,9 @@ fn GetMonitorInfo(hMonitor: usize, lpmi: usize) callconv(w32cc.WINAPI) i32 {
 // baseY is char height of the system font. A dialog unit is baseX/4 by
 // baseY/8 pixels, so these values define the guest-visible conversion:
 // (7, 15) makes MapDialogRect and the host renderers (gui/app.js and
-// gui/fltk_bridge.cpp DLG_SCALE, 1.75 x 1.875 exactly) agree. Reporting
-// (8, 16) made a guest that mapped its own dialog with the documented
-// formula place it 14% wide / 6% tall larger than the surface shown.
+// gui/fltk_bridge.cpp DLG_SCALE, 1.75 x 1.875 exactly) agree. With (8, 16) a
+// guest that maps its own dialog with the documented formula would place it 14%
+// wider and 6% taller than the surface shown.
 pub const dialog_base_units_x: u32 = 7;
 pub const dialog_base_units_y: u32 = 15;
 fn stub_GetDialogBaseUnits() callconv(w32cc.WINAPI) u32 {
@@ -739,10 +739,8 @@ fn stub_DefMDIChildProcA(hWnd: usize, uMsg: u32, wParam: usize, lParam: isize) c
 // --- CharToOemBuffA / OemToCharBuffA ---
 // For Latin-1 (Western European), these are identity copies. cchDstLength is
 // the size of the destination in characters, so the copy stops at whichever
-// comes first: the source terminator or the destination size. Copying the full
-// destination length read past the end of the source and filled the caller's
-// buffer with whatever followed it. Win32 returns the number of characters
-// converted, not TRUE.
+// comes first: the source terminator or the destination size. Win32 returns the
+// number of characters converted, not TRUE.
 fn stub_CharToOemBuffA(lpszSrc: usize, lpszDst: usize, cchDstLength: u32) callconv(w32cc.WINAPI) i32 {
     if (lpszSrc == 0 or lpszDst == 0 or cchDstLength == 0) return 0;
     const src = @as([*]const u8, @ptrFromInt(trace.addr(lpszSrc)));
