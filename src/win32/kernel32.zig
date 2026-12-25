@@ -158,14 +158,14 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "DebugBreak", stub_args0);
     try environment.addBuiltinExportComptime(m, "SetHandleInformation", kernel32_process.SetHandleInformation);
     try environment.addBuiltinExportComptime(m, "CreatePipe", kernel32_process.CreatePipe);
-    try environment.addBuiltinExportComptime(m, "PeekNamedPipe", stub_args6); // stub — returns 0 (no data)
-    try environment.addBuiltinExportComptime(m, "SetNamedPipeHandleState", stub_args4); // stub — returns 0
-    try environment.addBuiltinExportComptime(m, "TransactNamedPipe", stub_args7); // stub — returns 0
+    try environment.addBuiltinExportComptime(m, "PeekNamedPipe", stub_args6); // stub: returns 0 (no data)
+    try environment.addBuiltinExportComptime(m, "SetNamedPipeHandleState", stub_args4); // stub: returns 0
+    try environment.addBuiltinExportComptime(m, "TransactNamedPipe", stub_args7); // stub: returns 0
     try environment.addBuiltinExportComptime(m, "CreateNamedPipeW", noNamedPipe);
-    try environment.addBuiltinExportComptime(m, "DisconnectNamedPipe", stub_args1); // stub — returns 0
-    try environment.addBuiltinExportComptime(m, "WaitNamedPipeA", stub_args2); // stub — returns 0
-    try environment.addBuiltinExportComptime(m, "ConnectNamedPipe", stub_args2); // stub — returns 0
-    try environment.addBuiltinExportComptime(m, "WinExec", stub_args2); // stub — returns 0 (ERROR_NOT_ENOUGH_MEMORY)
+    try environment.addBuiltinExportComptime(m, "DisconnectNamedPipe", stub_args1); // stub: returns 0
+    try environment.addBuiltinExportComptime(m, "WaitNamedPipeA", stub_args2); // stub: returns 0
+    try environment.addBuiltinExportComptime(m, "ConnectNamedPipe", stub_args2); // stub: returns 0
+    try environment.addBuiltinExportComptime(m, "WinExec", stub_args2); // stub: returns 0 (ERROR_NOT_ENOUGH_MEMORY)
 
     try environment.addBuiltinExportComptime(m, "WriteProcessMemory", stub_args5);
     try environment.addBuiltinExportComptime(m, "WritePrivateProfileSectionA", kernel32_profile.stub_WritePrivateProfileSectionA);

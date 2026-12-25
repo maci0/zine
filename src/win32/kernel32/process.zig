@@ -116,7 +116,7 @@ pub fn UnhandledExceptionFilter(ExceptionInfo: ?*align(1) const [2]u32) callconv
         const addr = record.ExceptionAddress;
 
         // STATUS_FATAL_APP_EXIT (0x40000015) from _amsg_exit (R6025 pure virtual, etc.)
-        // Suppress and continue — the app may recover.
+        // Suppress and continue: the app may recover.
         if (code == 0x40000015) {
             log.warn("UnhandledExceptionFilter: suppressed STATUS_FATAL_APP_EXIT at 0x{X}", .{addr});
             return 0xFFFFFFFF; // EXCEPTION_CONTINUE_EXECUTION
@@ -138,11 +138,10 @@ pub fn UnhandledExceptionFilter(ExceptionInfo: ?*align(1) const [2]u32) callconv
 }
 
 /// Reaps every still-running tracked child on host exit.
-/// `ExitProcess` used `_exit`/`exit_group` at once here: tracked children
-/// were orphaned (reparented, still running) and unreaped grandchildren
-/// outlived the owner. Terminate each live child (SIGTERM, short grace,
-/// SIGKILL escalate like `TerminateProcess`) and reap it before exit.
-/// No-op on non-native/WASM-nested runs, where the host owns the children.
+/// A bare `_exit`/`exit_group` would orphan them. Terminate each live child
+/// (SIGTERM, short grace, SIGKILL escalate like `TerminateProcess`) and reap it
+/// before exit. No-op on non-native/WASM-nested runs, where the host owns the
+/// children.
 pub fn reapAllChildrenOnExit() void {
     if (comptime !platform.is_native) return;
     child_procs_mutex.lock();
@@ -162,10 +161,8 @@ pub fn reapAllChildrenOnExit() void {
 /// Implementation status: Fully implemented (exits the WASM/native host)
 pub fn ExitProcess(exitCode: u32) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("KERNEL32: ExitProcess({d})\n", .{exitCode});
-    // The guest's own exit is the outcome record for a run: it was trace
-    // only, so a plain captured log never said how the run ended. Name it
-    // at info without the trace gate; the profiler report, if enabled,
-    // belongs with it.
+    // The guest's own exit is the outcome of the run, so log it at info without
+    // the trace gate; the profiler report, if enabled, belongs with it.
     log.info("guest exited: ExitProcess({d})", .{exitCode});
     @import("../../profiler.zig").dump();
     // In WASM child-process mode, store the exit code and halt the child
@@ -234,7 +231,7 @@ fn loadLibrary(file_name: ?[]const u8) usize {
     const posix_len = if (has_dir) path_utils.toHostPath(name, &posix_buf) else 0;
     var load_name = if (posix_len > 0) posix_buf[0..posix_len] else name;
 
-    // Strip "./" or ".\" prefix — Windows apps use ".\foo.dll" meaning "same dir as me"
+    // Strip "./" or ".\" prefix: Windows apps use ".\foo.dll" meaning "same dir as me"
     // but loadModule will search registered paths, so just use the basename
     if (load_name.len > 2 and load_name[0] == '.' and (load_name[1] == '/' or load_name[1] == '\\')) {
         load_name = load_name[2..];
@@ -242,7 +239,7 @@ fn loadLibrary(file_name: ?[]const u8) usize {
 
     // If path references a system directory (e.g. C:\Windows\System32\ddraw.dll),
     // check builtins FIRST. This is critical for proxy DLLs like dxwrapper that
-    // try to LoadLibrary the "real" system DLL — they should get our builtin stubs.
+    // try to LoadLibrary the "real" system DLL: they should get our builtin stubs.
     if (isSystemDirPath(name)) {
         if (genv.getBuiltinHandle(name[kernel32_path.fileNameStart(u8, name)..])) |handle| {
             if (trace.enable_tracing) trace.print("KERNEL32: LoadLibrary found builtin for system path '{s}', returning handle {x}\n", .{ name, handle });
@@ -275,8 +272,8 @@ fn loadLibrary(file_name: ?[]const u8) usize {
 
 /// Runs DllMain(PROCESS_ATTACH) of a DLL that has not had it yet.
 fn attachModule(mod: *Module) void {
-    // Claimed atomically: two guest threads loading one DLL concurrently both
-    // passed the old check-then-set and ran DllMain twice on the same state.
+    // Claimed atomically: with a check-then-set, two guest threads loading one
+    // DLL concurrently could run DllMain twice on the same state.
     if (mod.attached.cmpxchgStrong(false, true, .acq_rel, .acquire) != null) return;
     const opt_header = &mod.parser.getNtHeaders().OptionalHeader;
     if (opt_header.AddressOfEntryPoint == 0) return;
@@ -313,9 +310,8 @@ fn builtinHandle(genv: *env.Environment, name: []const u8) ?usize {
 /// Win32 returns a stable pointer for a given (module, name) pair; without
 /// this cache every lookup allocates a fresh thunk (WASM/x86_64 pool) or
 /// import-registry entry, so an app querying the same export repeatedly
-/// exhausts those fixed-size tables. Hash-keyed by (handle, name): guests
-/// probe dozens of names per DLL, and the linear list this replaced walked
-/// up to the full cap on every call.
+/// exhausts those fixed-size tables. Hash-keyed by (handle, name): guests probe
+/// dozens of names per DLL.
 const ProcCacheKey = struct { hmodule: usize, name: []const u8 };
 const ProcCacheValue = struct { name: []u8, addr: usize };
 const ProcCacheKeyContext = struct {
@@ -416,8 +412,8 @@ pub fn GetProcAddress(hModule: usize, lpProcName_ptr: usize) callconv(w32cc.WINA
         }
 
         // Load-order walk under the registry lock: `moduleForImageBase`
-        // finds the same first match the snapshot walk did, without a heap
-        // copy of every module pointer per `GetProcAddress` call.
+        // finds the first match without a heap copy of every module pointer per
+        // `GetProcAddress` call.
         if (genv.registry.moduleForImageBase(hModule)) |mod| {
             if (tracing) trace.print("KERNEL32: GetProcAddress('{s}')\n", .{name});
             // Follow a forwarded export to its target module: the
@@ -536,7 +532,7 @@ fn ensureCommandLineA() usize {
         const raw = kernel32_mem.raw_alloc(max_command_line) orelse return 0;
         const buf = @as([*]u8, @ptrCast(raw))[0..max_command_line];
 
-        // global_argv entries are HOST pointers — read without translation.
+        // global_argv entries are HOST pointers: read without translation.
         const argc: usize = @intCast(@max(0, msvcrt.global_argc));
         _ = if (argc > 0 and msvcrt.global_argv[0] != null)
             writeCommandLine(buf, msvcrt.global_argv[0..argc])
@@ -640,7 +636,7 @@ pub fn getEnvValue(name: []const u8) ?[]const u8 {
             // dupe failed: report null (unset) instead of falling through
             // to the host block, which would hand back the stale host
             // value for a guest-overridden name. Name the failure so an
-            // operator can tell OOM from genuinely unset.
+            // operator can tell OOM from unset.
             if (std.heap.page_allocator.dupe(u8, v.val)) |vd| {
                 break :blk .{ .value = vd };
             } else |dupe_err| {
@@ -655,7 +651,7 @@ pub fn getEnvValue(name: []const u8) ?[]const u8 {
         .tombstone => return null,
         .none => {},
     }
-    // Then check global_envp (entries are HOST pointers — no translation).
+    // Then check global_envp (entries are HOST pointers, no translation).
     // Operator `ZINE_*` entries in the inherited host block are emulator
     // settings, never guest variables; a guest-set override above still wins.
     if (std.ascii.startsWithIgnoreCase(name, "ZINE_")) return null;
@@ -690,7 +686,7 @@ pub fn GetEnvironmentVariableA(lpName: usize, lpBuffer: usize, nSize: u32) callc
     return copyEnvValue(u8, trace.c_span(lpName), lpBuffer, nSize);
 }
 
-/// GetEnvironmentVariableW — retrieves the value of an environment variable (wide).
+/// GetEnvironmentVariableW: retrieves the value of an environment variable (wide).
 pub fn GetEnvironmentVariableW(lpName: usize, lpBuffer: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
     var narrow_buf: [512]u8 = undefined;
     return copyEnvValue(u16, ansi.narrowWide(trace.c_span_w(lpName), &narrow_buf), lpBuffer, nSize);
@@ -774,8 +770,8 @@ pub const ChildProc = struct {
     reserved: bool = false,
     /// Set by CloseHandle while the child is still running: the guest can no
     /// longer wait on or query this handle, so once the reaper collects the
-    /// exit the slot must become claimable instead of staying pinned to a
-    /// handle nobody can close again. Only touched under `child_procs_mutex`.
+    /// exit the slot must become claimable. Only touched under
+    /// `child_procs_mutex`.
     handle_closed: bool = false,
     /// In-flight users: `getChildProc` pins the slot, and the caller must
     /// `releaseChildProc` when done. `reserveChildSlot` skips pinned slots
@@ -969,7 +965,7 @@ pub fn releaseChildProc(cp: *ChildProc) void {
 
 /// Hands the slot's `Child` to the caller for the blocking reap, marking
 /// the slot claimed so no second waiter reaps the same pid. The caller
-/// owns the returned copy and must `releaseChild` when done — on failure
+/// owns the returned copy and must `releaseChild` when done; on failure
 /// put it back with `restoreChild`; on success the exit code is recorded
 /// and the slot's own copy is cleared on release. Null when another thread
 /// already claimed the reap or the slot holds no child.
@@ -1245,8 +1241,8 @@ fn createProcess(
     var posix_buf: [1024]u8 = undefined;
     const posix_len = path_utils.toHostPath(target_path, &posix_buf);
     if (posix_len == 0) {
-        // Cannot be distinguished from a missing file by the guest, so
-        // name the offending path for the operator instead of a silent 0.
+        // Cannot be distinguished from a missing file by the guest, so name the
+        // offending path for the operator.
         log.warn("CreateProcessA: cannot resolve target '{s}' to a host path", .{target_path});
         return fail(ERROR_PATH_NOT_FOUND);
     }
@@ -1498,10 +1494,9 @@ pub const MAX_GUEST_THREADS = @import("../thread_limits.zig").MAX_GUEST_THREADS;
 const ThreadInfo = struct {
     handle: usize = 0,
     /// Set by CloseHandle while the guest thread is still running: callers
-    /// can no longer name this handle, so the slot joins the recyclable set
-    /// as soon as the thread finishes instead of staying pinned to a handle
-    /// nobody can close again. The slot itself must survive the close —
-    /// threadWrapper still writes `running`/exit state into it — so only
+    /// can no longer name this handle, so the slot joins the recyclable set as
+    /// soon as the thread finishes. The slot itself must survive the close,
+    /// since threadWrapper still writes `running`/exit state into it, so only
     /// the handle is released here. Only touched under `thread_registry_mutex`.
     handle_closed: bool = false,
     /// In-flight users: `getThreadInfo` pins the slot, and the caller must
@@ -1521,9 +1516,8 @@ const ThreadInfo = struct {
     /// it so one thread cannot stamp its exit code onto another's slot.
     host_id: std.atomic.Value(std.Thread.Id) = std.atomic.Value(std.Thread.Id).init(0),
     /// TEB copy owned by this slot and reused by every guest thread created
-    /// on it. Allocating a fresh one per CreateThread cycle and never freeing
-    /// it leaked one page-allocator block per finished thread; slots are
-    /// bounded (MAX_GUEST_THREADS) so reuse bounds total TEB memory too.
+    /// on it. Slots are bounded (MAX_GUEST_THREADS), so reuse bounds total TEB
+    /// memory too.
     teb_mem: ?[]align(4096) u8 = null,
     /// x86: host ESP that ExitThread returns to (see `callGuestThread`).
     host_esp: usize = 0,
@@ -1570,9 +1564,8 @@ fn claimThreadInfoForTest(handle: usize) ?*ThreadInfo {
 }
 
 /// Claims a registry slot and publishes its handle in the same critical
-/// section. Claiming and publishing in separate steps let two guest threads
-/// calling CreateThread at once walk away with the same slot: both scan for
-/// `handle == 0` and both spawn a guest thread into it.
+/// section. In separate steps, two guest threads calling CreateThread at once
+/// could both find the same slot with `handle == 0` and spawn into it.
 fn claimThreadInfo() ?*ThreadInfo {
     thread_registry_mutex.lock();
     defer thread_registry_mutex.unlock();
@@ -1652,13 +1645,12 @@ pub fn closeThreadHandle(handle: usize) bool {
                 // while the detached thread still writes it.
                 if (ti.thread) |t| t.detach();
                 ti.thread = null;
-                // The guest can no longer wait on or close this handle. Mark
-                // it closed, instead of pinning one registry entry per
-                // closed-while-running thread for process life, while the
-                // wrapper (which keeps the slot and its TEB block until it
-                // clears `running`, when `claimThreadInfo` may recycle it) or
-                // a waiter polling `running` or about to join (whose last
-                // `releaseThreadInfoRef` resets it) still uses the slot.
+                // The guest can no longer wait on or close this handle, but the
+                // slot is still in use, so only mark it closed. Either the
+                // wrapper keeps it and its TEB block until it clears `running`,
+                // when `claimThreadInfo` may recycle it, or a waiter polls
+                // `running` or is about to join, and its last
+                // `releaseThreadInfoRef` resets it.
                 if (ti.isRunning() or ti.users > 0) {
                     ti.handle_closed = true;
                     return true;
@@ -1672,12 +1664,11 @@ pub fn closeThreadHandle(handle: usize) bool {
 }
 
 /// Release a child-process handle via CloseHandle.
-/// Returns true when the handle belonged to this registry. Inspecting,
-/// terminating, and reaping-after-close contract aside, a guest must be
-/// able to close a live child's handle (the usual terminate-then-close
-/// shape): it reports true and marks the slot closed, so the reaper still
-/// collects the zombie and `reserveChildSlot` can reuse the slot. Freeing
-/// the slot outright here would drop the `Child` needed to reap it.
+/// Returns true when the handle belonged to this registry. A guest may close a
+/// live child's handle (usually terminate, then close): the slot is only marked
+/// closed, so the reaper still collects the zombie and `reserveChildSlot` can
+/// reuse the slot. Freeing the slot outright here would drop the `Child` needed
+/// to reap it.
 pub fn closeChildProcHandle(handle: usize) bool {
     child_procs_mutex.lock();
     defer child_procs_mutex.unlock();
@@ -1763,10 +1754,9 @@ fn threadWrapper(thread_info: *ThreadInfo) void {
     // The TLS entry is keyed by host thread id, which the next thread
     // spawned on this slot can be given; releasing it here keeps that
     // thread from starting with this one's values.
-    // Released through the handoff leaf (callbacks published by
-    // kernel32.zig at registration) instead of importing those sibling
-    // stub modules here: registry -> sync/error and error/sync sizing
-    // back into this module closed a cycle. No-ops until registered.
+    // Released through the handoff leaf (callbacks published by kernel32.zig at
+    // registration), because importing those sibling stub modules here would be
+    // an import cycle. No-ops until registered.
     const handoff = @import("../../platform/interpreter_handoff.zig");
     if (handoff.release_tls_entry) |release_tls| release_tls();
     if (handoff.release_last_error) |release_err| release_err();
@@ -1900,8 +1890,8 @@ pub fn CreateThread(lpThreadAttributes: usize, dwStackSize: usize, lpStartAddres
     if (trace.enable_tracing) trace.print("KERNEL32: CreateThread(start={x}, param={x}, flags={x})\n", .{ lpStartAddress, lpParameter, dwCreationFlags });
 
     // The slot is claimed and published under one lock, so a concurrent
-    // CreateThread cannot pick the same entry and spawn into it too. The
-    // handle comes from the claimed slot (see claimThreadInfo).
+    // CreateThread cannot pick the same entry. The handle comes from the
+    // claimed slot (see claimThreadInfo).
     const ti = claimThreadInfo() orelse {
         if (trace.enable_tracing) trace.print("KERNEL32: CreateThread failed, thread registry full\n", .{});
         return fail(ERROR_NOT_ENOUGH_MEMORY);
@@ -2319,8 +2309,8 @@ fn copyExpanded(comptime Unit: type, source: ?[]const u8, lpDst: usize, nSize: u
     return @intCast(expanded.items.len + 1);
 }
 
-/// ExpandEnvironmentStringsA — expands %VARIABLE% references in a string.
-/// The return value is the required size incl. NUL (WIN32: the full
+/// ExpandEnvironmentStringsA: expands %VARIABLE% references in a string.
+/// The return value is the required size incl. NUL (Win32: the full
 /// expanded length, or 0 with ERROR_INVALID_PARAMETER for a null source).
 /// Implementation status: Partially implemented (unknown names stay literal;
 /// an allocation failure returns 0)
@@ -2902,7 +2892,7 @@ test "child proc table recycles reaped slots" {
         const h = allocChildProc(dummy) orelse return error.TestUnexpectedResult;
         if (i == 0) first_handle = h;
     }
-    // Table full of live children — no free slot.
+    // Table full of live children: no free slot.
     try std.testing.expect(allocChildProc(dummy) == null);
 
     // Once the first child is reaped, its slot is evictable.
@@ -2930,11 +2920,10 @@ test "closeChildProcHandle releases live handles and frees reaped slots" {
 
     try std.testing.expect(closeChildProcHandle(h_done));
     try std.testing.expect(getChildProc(h_done) == null);
-    // Closing a live child's handle (the terminate-then-close shape)
-    // releases it to callers while the slot survives the close so the
-    // reaper can still collect the child: it becomes evictable the moment
-    // its exit is recorded, not before (evicting a running child would
-    // orphan it unreaped).
+    // Closing a live child's handle (terminate, then close) releases it to
+    // callers while the slot survives the close so the reaper can still collect
+    // the child: it becomes evictable the moment its exit is recorded, not
+    // before (evicting a running child would orphan it unreaped).
     try std.testing.expect(closeChildProcHandle(h_live));
     try std.testing.expect(getChildProc(h_live) == null);
     for (&child_procs) |*cp| {
@@ -2965,7 +2954,7 @@ test "guest process and thread ids do not depend on the host" {
 
 test "thread registry recycles finished slots" {
     // No outer lock: claimThreadInfo() takes thread_registry_mutex itself and
-    // the mutex is a non-reentrant spinlock — locking first would deadlock.
+    // the mutex is a non-reentrant spinlock, so locking first would deadlock.
     const saved_registry = thread_registry;
     defer thread_registry = saved_registry;
     for (&thread_registry) |*ti| ti.* = .{};
@@ -2974,7 +2963,7 @@ test "thread registry recycles finished slots" {
         ti.setRunning(false);
     }
 
-    // Every slot holds a finished thread — allocation must recycle, not fail.
+    // Every slot holds a finished thread, so allocation must recycle, not fail.
     // Pin the recycled slot's identity and stamped state: merely non-null
     // would also pass if claimThreadInfo handed back a stale slot without
     // stamping the new handle/running flag, leaving the guest thread
@@ -3018,8 +3007,8 @@ test "concurrent claims never hand the same slot to two threads" {
 
     for (ctx.slots, 0..) |slot, worker| {
         const ti = slot orelse return error.TestUnexpectedResult;
-        // Claiming and publishing in separate steps let two workers scan for
-        // handle == 0 and both walk away with the same entry.
+        // With claiming and publishing in separate steps, two workers could
+        // both find handle == 0 and get the same entry.
         try std.testing.expectEqual(@as(usize, 0xA0020000 + worker), ti.handle);
         for (ctx.slots[0..worker]) |other| try std.testing.expect(other != slot);
     }
@@ -3078,10 +3067,9 @@ test "TerminateProcess kills a child that ignores SIGTERM" {
     child_procs = @as([max_child_procs]ChildProc, @splat(.{}));
 
     // Handshake pipe: the child writes one byte once its SIGTERM handler
-    // is installed. A fixed sleep instead raced the child's startup — on a
-    // loaded host SIGTERM arrived before the handler existed, killed the
-    // child directly, and the SIGKILL escalation this test exists to cover
-    // never ran while the test still passed.
+    // is installed. With a fixed sleep, SIGTERM could arrive before the handler
+    // exists on a loaded host and kill the child directly, and the test would
+    // pass without the SIGKILL escalation it covers.
     var pipe_fds: [2]i32 = undefined;
     if (std.os.linux.pipe(&pipe_fds) != 0) return error.SkipZigTest;
 
@@ -3123,8 +3111,7 @@ test "TerminateProcess kills a child that ignores SIGTERM" {
         }
         // The test runner thread may inherit SIGTERM blocked; a forked
         // child that never unblocks it dies by SIGTERM with the handler
-        // installed yet never runs it, which made this test
-        // intermittently miss its own 't' byte.
+        // installed yet never runs it, and its 't' byte is missing.
         var term_set = std.posix.sigemptyset();
         std.posix.sigaddset(&term_set, std.posix.SIG.TERM);
         std.posix.sigprocmask(std.posix.SIG.UNBLOCK, &term_set, null);
@@ -3159,8 +3146,8 @@ test "TerminateProcess kills a child that ignores SIGTERM" {
         .exit_code = std.atomic.Value(u32).init(child_still_running),
     };
 
-    // Block until the handler is in place; EOF/short read fails the test
-    // rather than letting TerminateProcess take the untested easy path.
+    // Block until the handler is in place; EOF/short read fails the test, since
+    // TerminateProcess would not have to escalate.
     var ready_buf: [1]u8 = undefined;
     try std.testing.expectEqual(@as(usize, 1), std.posix.read(pipe_fds[0], &ready_buf) catch 0);
     try std.testing.expectEqual(@as(u8, 'r'), ready_buf[0]);
@@ -3174,7 +3161,7 @@ test "TerminateProcess kills a child that ignores SIGTERM" {
     try std.testing.expectEqual(std.os.linux.E.CHILD, std.os.linux.errno(wrc));
 
     // SIGTERM reached the installed handler (its 't' byte) and the child
-    // still had to be SIGKILLed — a direct SIGTERM death writes nothing
+    // still had to be SIGKILLed: a direct SIGTERM death writes nothing
     // here, so this fails if the escalation path is deleted.
     const nonblock = @as(u32, @bitCast(std.posix.O{ .NONBLOCK = true }));
     _ = std.os.linux.fcntl(pipe_fds[0], std.os.linux.F.SETFL, nonblock);
@@ -3239,8 +3226,8 @@ test "closeThreadHandle releases finished entries and closes running ones" {
 
     try std.testing.expect(closeThreadHandle(0xA0010043));
     // A running (detached) thread keeps its slot until it finishes, but the
-    // closed handle no longer resolves to it, and the slot is recyclable
-    // once cleared — one pinned entry per closed-while-running thread
+    // closed handle no longer resolves to it, and the slot is recyclable once
+    // cleared: one pinned entry per closed-while-running thread
     // would exhaust the registry.
     try std.testing.expect(getThreadInfo(0xA0010043) == null);
     try std.testing.expect(live.handle_closed);
@@ -3301,7 +3288,7 @@ test "resetProcCache drops entries so no address outlives its guest memory" {
     resetProcCache();
     try std.testing.expectEqual(@as(usize, 0), lookupCachedProcAddress(hmod, "FakeApi") orelse 0);
 
-    // The export resolves again, and the fresh address is what is cached.
+    // The export resolves again, and the fresh address is cached.
     const after_reset = GetProcAddress(hmod, @intFromPtr(name_z));
     try std.testing.expect(after_reset != 0);
     try std.testing.expectEqual(after_reset, lookupCachedProcAddress(hmod, "FakeApi").?);

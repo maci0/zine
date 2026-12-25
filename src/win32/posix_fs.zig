@@ -4,9 +4,8 @@
 //! Win32-to-POSIX path translation and handles case-insensitive file access
 //! on platforms that don't support it natively (like Linux).
 //!
-//! Lives beside `host_io.zig`, not under `msvcrt/`: kernel32, rcdll and
-//! host_io all reach it, so housing it in one DLL's stub directory made
-//! every other consumer import across another stub's internals.
+//! Lives beside `host_io.zig`, not under `msvcrt/`, because kernel32, rcdll and
+//! host_io all use it.
 
 const std = @import("std");
 const log = @import("../log.zig");
@@ -31,9 +30,9 @@ pub const O_EXCL: u32 = 0x80;
 
 /// Marks a just-opened fd close-on-exec where the open path did not set it
 /// (non-Linux `std.Io` opens). Without it a guest fd is inherited across
-/// `CreateProcess`/`_spawnvp` execve and keeps its file/port alive long
-/// past its owner. Linux raw opens already pass CLOEXEC; setting it again
-/// is idempotent. Best-effort: only Linux exposes the flag here.
+/// `CreateProcess`/`_spawnvp` execve and keeps its file/port open. Linux raw
+/// opens already pass CLOEXEC; setting it again is idempotent. Best-effort:
+/// only Linux exposes the flag here.
 fn markCloexec(fd: std.posix.fd_t) void {
     if (comptime builtin.target.os.tag == .linux) {
         _ = std.os.linux.fcntl(fd, std.os.linux.F.SETFD, 1);
@@ -189,7 +188,7 @@ fn fsAccess(path: []const u8) bool {
     if (trace.enable_tracing) trace.print("POSIX_FS ACCESS: '{s}'\n", .{path});
     if (comptime builtin.target.os.tag == .linux) return fsAccessLinux(path);
     const at = hostDir(path) orelse return false;
-    // Use openFile+close instead of access — faccessat panics on WASI.
+    // Use openFile+close instead of access: faccessat panics on WASI.
     const file = at.dir.openFile(runtime.io(), at.rel_path, .{}) catch return false;
     file.close(runtime.io());
     return true;
@@ -427,7 +426,7 @@ pub const MoveOutcome = enum {
 /// uses an atomic no-replace rename where the platform offers one
 /// (Linux `renameat2(RENAME_NOREPLACE)`, `renamePreserve` elsewhere), so a
 /// destination created between the caller's existence check and the rename
-/// is reported `.exists` instead of being silently overwritten.
+/// is reported `.exists` instead of being overwritten.
 fn fsRename(old_path: []const u8, new_path: []const u8, replace: bool) ?MoveOutcome {
     if (comptime builtin.target.os.tag == .linux) {
         var old_buf: [std.posix.PATH_MAX]u8 = undefined;
@@ -440,8 +439,7 @@ fn fsRename(old_path: []const u8, new_path: []const u8, replace: bool) ?MoveOutc
             std.os.linux.renameat2(std.os.linux.AT.FDCWD, old_nt, std.os.linux.AT.FDCWD, new_nt, .{ .NOREPLACE = true });
         if (@as(isize, @bitCast(rc)) == 0) return .ok;
         // Syscalls return -errno; compare through linux.errno, not the raw
-        // backing value (the raw form never matches and silently loses the
-        // cross-device and exists distinctions).
+        // backing value (the raw form never matches).
         if (std.os.linux.errno(rc) == .XDEV) return null;
         if (!replace and std.os.linux.errno(rc) == .EXIST) return .exists;
         // Kernels without renameat2 report ENOSYS; fall back to the plain
@@ -484,7 +482,7 @@ fn fsRename(old_path: []const u8, new_path: []const u8, replace: bool) ?MoveOutc
 /// dispatch context (see fsStat for why std.Io is avoided there).
 /// `replace == false` creates the destination exclusively, so a destination
 /// that appeared since the caller's check is left intact and reported as a
-/// failure here instead of being truncated.
+/// failure.
 fn copyDeleteMove(old_p: []const u8, new_p: []const u8, replace: bool) bool {
     if (comptime builtin.target.os.tag == .linux) return copyDeleteMoveLinux(old_p, new_p, replace);
 
@@ -525,7 +523,7 @@ fn copyDeleteMove(old_p: []const u8, new_p: []const u8, replace: bool) bool {
     }
     // Sync before reporting success so a delayed writeback failure (full
     // disk, quota) fails the move with the partial destination removed,
-    // instead of surfacing only when the source is already gone.
+    // while the source still exists.
     dst.sync(runtime.io()) catch |err| {
         log.err("copyDeleteMove: syncing copied '{s}' from '{s}' failed: {t}", .{ new_p, old_p, err });
         dst.close(runtime.io());
@@ -601,8 +599,8 @@ fn copyDeleteMoveLinux(old_p: []const u8, new_p: []const u8, replace: bool) bool
         return false;
     }
     // A failed close drops buffered destination data while the source
-    // still exists: deleting the source would turn that into total loss
-    // reported as success, so fail the move and leave both files in place.
+    // still exists: deleting the source would lose the data, so fail the move
+    // and leave both files in place.
     if (@as(isize, @bitCast(dst_close_rc)) < 0) {
         log.err("copyDeleteMove: closing copied '{s}' failed, not deleting source '{s}'", .{ new_p, old_p });
         return false;
@@ -614,7 +612,7 @@ fn copyDeleteMoveLinux(old_p: []const u8, new_p: []const u8, replace: bool) bool
     return true;
 }
 
-/// remove / _unlink — delete a file named by a Win32 path. Returns 0 on
+/// remove / _unlink: delete a file named by a Win32 path. Returns 0 on
 /// success, -1 on failure.
 pub fn unlink(path: []const u8) i32 {
     var host_buf: [1024]u8 = undefined;
@@ -628,7 +626,7 @@ pub fn unlink(path: []const u8) i32 {
 /// and direct MoveFile callers take the same path.
 ///
 /// CRT `rename()` fails when the destination exists (MSVC sets EEXIST);
-/// host `rename(2)` silently replaces it, so a rerun deletes the file the
+/// host `rename(2)` replaces it, so a rerun deletes the file the
 /// first run produced. The existence check runs under the same
 /// single-threaded guest dispatch as the rename itself.
 pub fn renameWin32(old_win: []const u8, new_win: []const u8) i32 {
@@ -643,9 +641,9 @@ pub fn renameWin32(old_win: []const u8, new_win: []const u8) i32 {
 /// Unlike the host `rename(2)`, a plain MoveFile must not replace an existing
 /// destination: Windows fails with ERROR_FILE_EXISTS unless the caller opted
 /// in with MOVEFILE_REPLACE_EXISTING (`replace == true`), so a guest rerun
-/// (retry after a lost response, replayed setup step) cannot silently
-/// delete the file the first run placed at the destination. The directory
-/// case refuses both ways, matching Windows.
+/// (retry after a lost response, replayed setup step) cannot delete the file
+/// the first run placed at the destination. The directory case refuses both
+/// ways, matching Windows.
 pub fn moveFileWin32(old_win: []const u8, new_win: []const u8, replace: bool) MoveOutcome {
     return movePath(old_win, new_win, true, replace);
 }
@@ -681,8 +679,8 @@ const move_content = "move me";
 
 /// Absolute host path of `name` inside `tmp_dir`, creating it holding
 /// `move_content` only when `create` is set. A destination passed with
-/// `create = false` must not exist, so a move that silently leaves the target
-/// behind fails on the read-back.
+/// `create = false` must not exist, so a move that leaves the target behind
+/// fails on the read-back.
 fn tmpFileRealPath(tmp_dir: *testing.TmpDir, name: []const u8, buf: []u8, create: bool) ![]const u8 {
     const io = runtime.io();
     if (create) try tmp_dir.dir.writeFile(io, .{ .sub_path = name, .data = move_content });

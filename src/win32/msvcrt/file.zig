@@ -13,16 +13,15 @@ const host_io = @import("../host_io.zig");
 const FILE = state.File;
 
 /// MSVCRT errno for a failed low-level operation whose host cause the
-/// raw-syscall layer collapsed to a generic error. EIO is the honest value:
-/// the operation did not land, and the guest must not read errno 0 beside -1.
+/// raw-syscall layer collapsed to a generic error. EIO: the operation did not
+/// land, and the guest must not read errno 0 beside -1.
 const ERRNO_EIO: i32 = 5;
 const ERRNO_ENOENT: i32 = 2;
 const ERRNO_EBADF: i32 = 9;
 const ERRNO_EINVAL: i32 = 22;
 /// EOVERFLOW: a 64-bit file offset/size that the 32-bit CRT return type
-/// (`long`) cannot name. The wrappers below report -1 here instead of a
-/// truncating `@intCast` (panic in safe builds, wrap to a negative or
-/// small-positive value in ReleaseFast on a >2GiB file).
+/// (`long`) cannot name. The wrappers below report -1 here, since an `@intCast`
+/// would panic in safe builds and wrap in ReleaseFast on a >2GiB file.
 const ERRNO_EOVERFLOW: i32 = 75;
 
 /// Narrow a host 64-bit offset/size to the CRT's signed 32-bit return,
@@ -46,8 +45,8 @@ fn fail(errno: i32) i32 {
 
 /// Low 32 bits of a host size for the 32-bit `struct stat` size field
 /// (offset 20). MSVC's 32-bit stat stores `long` there, so bytes past
-/// 4GiB are unrepresentable; wrap explicitly the way the native struct
-/// does (the old `@intCast` trapped in safe builds past 4GiB).
+/// 4GiB are unrepresentable; wrap explicitly the way the native struct does
+/// (`@intCast` would trap in safe builds past 4GiB).
 fn statSize32(size: u64) u32 {
     return @truncate(size);
 }
@@ -111,10 +110,10 @@ pub fn unlink(path_ptr: usize) callconv(.c) i32 {
     const path = trace.c_span(path_ptr);
     const result = @import("../posix_fs.zig").unlink(path);
     if (result != 0) {
-        // -1 beside errno 0 read as success-adjacent to the guest; name the
-        // common cause (missing file) and fall back to EIO otherwise, as
-        // read/write do. posix_fs collapses the host errno, so ENOENT vs
-        // EACCES cannot be distinguished past it without re-statting here.
+        // -1 must not come with errno 0; name the common cause (missing file)
+        // and fall back to EIO otherwise, as read/write do. posix_fs collapses
+        // the host errno, so ENOENT vs EACCES cannot be distinguished past it
+        // without re-statting here.
         state.setErrno(if (host_io.stat(path) == null) ERRNO_ENOENT else ERRNO_EIO);
     }
     if (trace.enable_tracing) trace.print("MSVCRT: _unlink('{s}') -> {d}\n", .{ path, result });
@@ -170,9 +169,8 @@ pub fn sopen(path_ptr: usize, oflag: i32, shflag: i32, pmode: i32) callconv(.c) 
     var flags: u32 = 0;
     if ((oflag & o_creat) != 0) flags |= host_io.O_CREAT;
     // _O_EXCL with _O_CREAT is the guest's create-only-if-absent guard: a
-    // rerun (retry after an ambiguous failure, replayed setup step) must
-    // fail EEXIST instead of reopening and truncating the first run's file.
-    // Dropping it made the guard a silent truncating reopen.
+    // rerun (retry after an ambiguous failure, replayed setup step) must fail
+    // EEXIST instead of reopening and truncating the first run's file.
     if ((oflag & o_creat) != 0 and (oflag & o_excl) != 0) flags |= host_io.O_EXCL;
     if ((oflag & o_rdwr) != 0) {
         flags |= host_io.O_RDWR;
@@ -186,7 +184,7 @@ pub fn sopen(path_ptr: usize, oflag: i32, shflag: i32, pmode: i32) callconv(.c) 
     if (rc < 0) {
         // Exclusive-create refusal is EEXIST (17) so the guest's retry logic
         // can tell "already created" from a generic open failure; other
-        // failures keep the -1 return beside a set errno, never a bare -1.
+        // failures also set errno beside the -1.
         if ((flags & host_io.O_EXCL) != 0 and host_io.stat(path) != null) {
             state.setErrno(17); // EEXIST
         } else {
@@ -238,9 +236,7 @@ pub fn write(fd: i32, buffer_ptr: usize, count: u32) callconv(.c) i32 {
     } else @as([*]const u8, @ptrFromInt(trace.addr(buffer_ptr)))[0..count];
     const out_file = host_io.fileFromFd(fd);
     host_io.writeAllToFile(out_file, slice) catch |err| {
-        // _write's contract is -1 plus errno; a trace-only note left the
-        // guest with errno 0 beside the failure, indistinguishable from a
-        // clean zero-byte write.
+        // _write fails with -1 plus errno.
         if (trace.enable_tracing) trace.print("MSVCRT: _write(fd={d}, count={d}) failed: {t}\n", .{ fd, count, err });
         return fail(ERRNO_EIO);
     };
@@ -267,7 +263,7 @@ pub fn close(fd: i32) callconv(.c) i32 {
         }
     }
     if (fd < 3) return fail(ERRNO_EBADF);
-    // A failed close is reported, not success: the fd stays open (or its state
+    // A failed close is reported: the fd stays open (or its state
     // is unknown) and the guest must not reuse it blindly.
     return if (host_io.closeFileChecked(host_io.fileFromFd(fd))) 0 else fail(ERRNO_EBADF);
 }
@@ -378,11 +374,9 @@ const CRT_FIND_DATA = extern struct {
 
 fn fileTimeToUnixSeconds(ft: @import("../constants.zig").FILETIME) i64 {
     // Signed i128: a pre-1970 stamp is a negative Unix time (1969-12-31
-    // 23:59:59 is -1), not the epoch. Clamping it to 0 made every
-    // pre-1970 file look exactly epoch-born, and the unsigned subtraction
-    // had no way to say so. The 1601 lower bound reaches -11644473600,
-    // well inside i64, and the u64 tick range tops out near year 30828,
-    // also inside i64 seconds.
+    // 23:59:59 is -1), not the epoch. The 1601 lower bound reaches
+    // -11644473600, well inside i64, and the u64 tick range tops out near year
+    // 30828, also inside i64 seconds.
     const ticks: i128 = (@as(i128, ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
     const epoch_diff: i128 = 11644473600; // seconds between 1601 and 1970
     return @intCast(@divFloor(ticks, 10_000_000) - epoch_diff);
@@ -524,8 +518,8 @@ test "_sopen _O_CREAT|_O_EXCL refuses a rerun and preserves the first file" {
 
 test "32-bit file offsets fail past INT32_MAX instead of truncating" {
     const testing = std.testing;
-    // A >2GiB file/offset: the old `@intCast(pos)` trapped in safe builds
-    // and wrapped negative in ReleaseFast; the helper must refuse it.
+    // A >2GiB file/offset: `@intCast(pos)` would trap in safe builds and wrap
+    // negative in ReleaseFast; the helper must refuse it.
     try testing.expectEqual(@as(?i32, std.math.maxInt(i32)), i32FromI64(std.math.maxInt(i32)));
     try testing.expectEqual(@as(?i32, null), i32FromI64(@as(i64, std.math.maxInt(i32)) + 1));
     try testing.expectEqual(@as(?i32, null), i32FromI64(std.math.maxInt(i64)));

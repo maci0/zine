@@ -1,12 +1,11 @@
 //! MSVCRT process-global state shared by the stub submodules.
 //!
-//! Dependency-light on purpose: only `runtime` (mutex), `log`, `text_utils`
-//! and the guest memory window, so `msvcrt/*.zig` stubs can read the globals and env
-//! override table without importing the `msvcrt.zig` facade — which
-//! imports them for registration. That edge is the same wrong-direction
-//! pattern `kernel32/state.zig` and `gdi32/state.zig` were extracted to
-//! break. The facade re-exports every name here for entry points and
-//! other DLLs that already name it through the facade.
+//! Imports only `runtime` (mutex), `log`, `text_utils` and the guest memory
+//! window, so `msvcrt/*.zig` stubs can read the globals and env override table
+//! without importing the `msvcrt.zig` facade, which imports them for
+//! registration (as `kernel32/state.zig` and `gdi32/state.zig` do). The facade
+//! re-exports every name here for entry points and other DLLs that already name
+//! it through the facade.
 
 const std = @import("std");
 const log = @import("../../log.zig");
@@ -19,8 +18,8 @@ pub var global_argc: i32 = 0;
 /// Argument vector for the guest process (argv).
 pub var global_argv: [*]?[*:0]u8 = undefined;
 /// Environment variables for the guest process (envp). A one-entry null
-/// table until the loader publishes the real environment, so early
-/// readers see an empty environment instead of dereferencing undefined.
+/// table until the loader publishes the real environment, so early readers see
+/// an empty environment.
 pub var global_envp: [*]const ?[*:0]const u8 = &empty_envp;
 var empty_envp: [1]?[*:0]const u8 = .{null};
 /// Whether the guest environment has been fully initialized.
@@ -54,7 +53,7 @@ pub fn guestEnvEntryHidden(entry: []const u8) bool {
 
 /// The thread owning each slot of `Globals.errnos`, 0 when free. errno is
 /// per-thread in MSVCRT, like kernel32's last error: with one process-wide slot
-/// thread A's failure overwrote thread B's before B read it.
+/// thread A's failure could overwrite thread B's before B read it.
 var errno_owners: [MAX_ERRNO_THREADS]u64 = @splat(0);
 const MAX_ERRNO_THREADS = @import("../thread_limits.zig").MAX_GUEST_THREADS + 1;
 /// Guards slot assignment; a value is its owner's alone.
@@ -295,7 +294,7 @@ pub var msvcrt_env_vars: std.ArrayList(EnvVar) = .empty;
 /// Guards `msvcrt_env_vars`: getenv reads it by value while putenv/
 /// SetEnvironmentVariableA update entries in place and may `append`
 /// (reallocating the backing store) from another guest thread. Unsynchronized,
-/// a reader iterates freed storage and two writers both append over one slot.
+/// a reader could iterate freed storage and two writers append over one slot.
 pub var env_vars_mutex = runtime.Mutex{};
 
 /// The first entry a delete emptied: it keeps its slot but has no name, so a
@@ -366,8 +365,7 @@ fn inheritedEnvHas(name: []const u8) bool {
 /// Caller holds `env_vars_mutex`.
 fn addEnvEntry(gpa: std.mem.Allocator, entry: EnvVar) error{OutOfMemory}!bool {
     // A delete empties the entry it used, so its name no longer matches it.
-    // Reclaim that entry instead of appending: set/delete cycling costs one
-    // slot rather than one per cycle.
+    // Reclaim that entry, so set/delete cycling costs one slot.
     if (takeEnvTombstone(msvcrt_env_vars.items)) |slot| {
         slot.* = entry;
         return true;

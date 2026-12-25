@@ -80,7 +80,7 @@ pub fn initTEB() !*TEB {
     teb_val.NtTib.Self = @truncate(x86_memory.hostToGuest(@intFromPtr(teb_val)));
     teb_val.ProcessEnvironmentBlock = @truncate(x86_memory.hostToGuest(@intFromPtr(peb)));
 
-    // Allocate TLS array (Thread Local Storage) — MinGW UCRT uses TLS for
+    // Allocate TLS array (Thread Local Storage). MinGW UCRT uses TLS for
     // per-thread locale data in printf. TEB.ThreadLocalStoragePointer (offset 0x2C)
     // points to an array of pointers indexed by TLS module ID.
     // TLS array: each slot points to a per-module TLS data block.

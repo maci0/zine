@@ -268,9 +268,9 @@ fn profileInt(label: []const u8, section: ?[]const u8, key: ?[]const u8, nDefaul
 }
 
 /// Unicode twin of `GetPrivateProfileIntA`: the section, key and file name
-/// arrive as wide strings, so they are narrowed first. Registering the A
-/// form directly read each wide string as narrow bytes (`"Setup"` becomes
-/// `"S"` at the first NUL) and always returned the default.
+/// arrive as wide strings, so they are narrowed first. The A form would read
+/// each wide string as narrow bytes (`"Setup"` becomes `"S"` at the first NUL)
+/// and always return the default.
 pub fn GetPrivateProfileIntW(lpAppName: usize, lpKeyName: usize, nDefault: i32, lpFileName: usize) callconv(w32cc.WINAPI) u32 {
     var app_buf: [256]u8 = undefined;
     var key_buf: [256]u8 = undefined;
@@ -340,18 +340,15 @@ pub fn deleteIniSection(content_in: []const u8, section_name: []const u8, out_bu
 }
 
 /// Rewrites `content` with `key=value` stored under `[section]`, in memory.
-/// Naturally idempotent: (section, key) is the natural key, so a second
-/// call with the same value rewrites the one existing line in place and
-/// the result equals one call — a guest retry, double-init, or rerun of a
-/// setup step cannot stack a duplicate line. A null `value` deletes the
-/// key line (Win32 deletion), and deleting an absent key or section is a
-/// no-op. Existing key casing, line endings, comments, and unrelated
-/// lines are preserved; only the matched line's value is replaced. A new
-/// key goes at the end of its section (before the next `[` header or at
-/// EOF); a new section goes at EOF. Lines are matched case-insensitively,
-/// first match wins, exactly as `lookupIniValue` reads them. Caller owns
-/// `out` slice (written into `out_buf`); returns bytes used or null when
-/// `out_buf` cannot hold the result.
+/// Idempotent: a second call with the same section, key and value rewrites the
+/// one existing line in place. A null `value` deletes the key line (Win32
+/// deletion), and deleting an absent key or section is a no-op. Existing key
+/// casing, line endings, comments, and unrelated lines are preserved; only the
+/// matched line's value is replaced. A new key goes at the end of its section
+/// (before the next `[` header or at EOF); a new section goes at EOF. Lines are
+/// matched case-insensitively, first match wins, as `lookupIniValue` reads
+/// them. Caller owns `out` slice (written into `out_buf`); returns bytes
+/// used or null when `out_buf` cannot hold the result.
 pub fn upsertIniValue(content_in: []const u8, section_name: []const u8, key_name: []const u8, value: ?[]const u8, out_buf: []u8) ?usize {
     const content = stripUtf8Bom(content_in);
     var in_section = false;
@@ -423,11 +420,11 @@ fn replaceIniSection(content_in: []const u8, section_name: []const u8, lines: []
 /// Rewrites the INI file at `file_path_raw` with `bytes` (creating it when
 /// absent); the caller holds `ini_buf_mutex`. Atomically: writes to a
 /// sibling temp file, closes it checked, then renames over the destination.
-/// O_TRUNC on the destination would destroy the old contents before any
-/// byte lands, so a failed write/close left a torn or empty file behind
-/// while reporting failure. The temp lives beside the destination (same
-/// directory, same filesystem) so the rename is atomic; a failed write
-/// removes only the temp and leaves the destination byte-identical.
+/// O_TRUNC on the destination would destroy the old contents before any byte
+/// lands, so a failed write/close would leave a torn or empty file. The temp
+/// lives beside the destination (same directory, same filesystem) so the rename
+/// is atomic; a failed write removes only the temp and leaves the destination
+/// byte-identical.
 fn rewriteIniFileLocked(label: []const u8, file_path_raw: []const u8, bytes: []const u8) bool {
     const suffix = ".zine-tmp";
     if (file_path_raw.len + suffix.len > tmp_path_max) return false;
@@ -495,8 +492,8 @@ fn editIniFile(label: []const u8, section_name: ?[]const u8, edit: IniEdit, path
     // Besides those, an edit adds a header, separators and a newline.
     const out = std.heap.page_allocator.alloc(u8, content.len + section.len + growth + 16) catch return fail(ERROR_NOT_ENOUGH_MEMORY);
     defer std.heap.page_allocator.free(out);
-    // The edits strip a leading BOM from their view; carry its bytes across
-    // the rewrite so a write never silently de-encodes the file.
+    // The edits strip a leading BOM from their view; carry its bytes across the
+    // rewrite so a write never drops it.
     const bom_len = content.len - stripUtf8Bom(content).len;
     @memcpy(out[0..bom_len], content[0..bom_len]);
     const body = out[bom_len..];

@@ -48,22 +48,21 @@ var file_ptr_free_count: usize = 0;
 
 /// Guards the two tables and the free list above. Every guest thread reaches
 /// fopen/fclose, and both allocateFileSlot (scan for a free index) and
-/// takeFileSlotPtr (pop the free list) are check-then-act: two threads opening
-/// files at once were handed the same slot and the same FILE struct, so one
-/// fclose closed the other's stream and both wrote into one struct. Sections
-/// hold nothing but table edits and a close/raw_alloc call, and nothing
-/// re-enters this module while one is held.
+/// takeFileSlotPtr (pop the free list) are check-then-act: unlocked, two
+/// threads opening files at once could get the same slot and the same FILE
+/// struct. Sections hold nothing but table edits and a close/raw_alloc call,
+/// and nothing re-enters this module while one is held.
 var file_table_mutex: runtime.Mutex = .{};
 
-/// Per-stream read-ahead for fgetc/fgets. Both used to issue one read
-/// syscall per byte: a guest scanning a file a byte at a time paid a
-/// syscall (and a table lock + 64-slot scan) per byte. One fill now serves
-/// up to `stream_buf_size` bytes; fseek/rewind/fclose/fopen clear the
-/// slot, fread drains it first, and ftell subtracts the unconsumed tail.
-/// Indexed like the streams: dynamic slots 0..max_files, then the three
-/// _iob streams. A fill runs outside `file_table_mutex` (a spinlock must
-/// not wait on a syscall); concurrent use of one FILE* from two threads is
-/// guest UB, as in C, so the owner thread fills its own slot.
+/// Per-stream read-ahead for fgetc/fgets. One fill serves up to
+/// `stream_buf_size` bytes, or a guest scanning a file a byte at a time would
+/// pay a syscall (and a table lock + 64-slot scan) per byte;
+/// fseek/rewind/fclose/fopen clear the slot, fread drains it first, and ftell
+/// subtracts the unconsumed tail. Indexed like the streams: dynamic slots
+/// 0..max_files, then the three _iob streams. A fill runs outside
+/// `file_table_mutex` (a spinlock must not wait on a syscall); concurrent use
+/// of one FILE* from two threads is guest UB, as in C, so the owner thread
+/// fills its own slot.
 const stream_buf_size = 4096;
 const StreamReadBuf = struct {
     data: [stream_buf_size]u8 = undefined,
@@ -236,10 +235,9 @@ const O_NOINHERIT: i32 = 0x0080;
 /// change what a later _setmode reports as the previous mode.
 var fd_translation_mode: [64]i32 = @as([64]i32, @splat(O_TEXT));
 
-/// Guards the check-and-set in _setmode: two threads setting the same fd
-/// both read the same previous mode, corrupting saved-mode logic. Leaf
-/// lock: wraps only the table RMW, never a syscall,
-/// taken before file_table_mutex (fopen takes only the latter).
+/// Guards the check-and-set in _setmode: two threads setting the same fd could
+/// both read the same previous mode. Leaf lock: wraps only the table RMW, never
+/// a syscall, taken before file_table_mutex (fopen takes only the latter).
 var fd_mode_mutex: runtime.Mutex = .{};
 
 /// Set file translation mode. Returns the previous mode, or -1 with
@@ -250,10 +248,9 @@ var fd_mode_mutex: runtime.Mutex = .{};
 pub fn setmode(fd: i32, mode: i32) callconv(.c) i32 {
     if (trace.enable_tracing) trace.print("MSVCRT: _setmode(fd={d}, mode={x})\n", .{ fd, mode });
     // A descriptor this process never opened has no mode to change:
-    // silently reporting success (previous mode 0) made the guest's
-    // mode check pass on a bad fd, and every later read assumed a
-    // translation that was never established.
-    // Guest descriptors are host descriptors, from _open as from fopen.
+    // reporting success (previous mode 0) would pass the guest's mode check on
+    // a bad fd. Guest descriptors are host descriptors, from _open as from
+    // fopen.
     if (fd < 0 or host_io.statFile(host_io.fileFromFd(fd)) == null) {
         state.setErrno(9); // EBADF
         return -1;
@@ -389,8 +386,8 @@ pub fn fclose(f: ?*anyopaque) callconv(.c) i32 {
     if (resolved.buf_idx >= max_files) return 0; // a standard stream stays open
     file_table_mutex.lock();
     defer file_table_mutex.unlock();
-    // A failed close loses data silently; report EOF and keep the slot so
-    // the caller can retry instead of believing success.
+    // A failed close loses data; report EOF and keep the slot so the caller can
+    // retry.
     if (!host_io.closeFileChecked(resolved.file)) {
         state.setErrno(5); // EIO
         return -1;
@@ -401,12 +398,12 @@ pub fn fclose(f: ?*anyopaque) callconv(.c) i32 {
 
 /// Flushes a stream (or all streams when stream is null).
 /// Writes are unbuffered (direct fd), so flushing is an fsync: it surfaces
-/// delayed writeback errors (full disk, quota) the guest would otherwise
-/// only discover on a later write, after believing fflush succeeded.
+/// delayed writeback errors (full disk, quota) the guest would otherwise only
+/// discover on a later write.
 pub fn fflush(f: ?*anyopaque) callconv(.c) i32 {
     if (f == null) {
         // flushall reports the open-stream count, not a sync result; sync
-        // the standard streams so a NULL-flush failure is not silent.
+        // the standard streams so a NULL flush can still fail.
         var failed = false;
         for ([_]i32{ 0, 1, 2 }) |fd| {
             const file = host_io.fileFromFd(fd);
@@ -565,8 +562,7 @@ pub fn fread(buffer: [*]u8, size: usize, count: usize, f: ?*anyopaque) callconv(
 /// Implementation status: Partially implemented
 pub fn fwrite(buffer: [*]const u8, size: usize, count: usize, f: ?*anyopaque) callconv(.c) usize {
     // Same checked product as fread: on the 32-bit guest target a wrapping
-    // `size *% count` silently shrinks (or zeroes) the write, reporting a
-    // short write for data the guest never under-counted.
+    // `size *% count` shrinks (or zeroes) the write.
     if (size != 0 and count > std.math.maxInt(usize) / size) {
         setStreamError(f, "write", error.Overflow);
         return 0;
@@ -574,9 +570,8 @@ pub fn fwrite(buffer: [*]const u8, size: usize, count: usize, f: ?*anyopaque) ca
     const bytes_to_write = size * count;
     trace.print("MSVCRT_IO: fwrite (size: {d}, count: {d}, total: {d})\n", .{ size, count, bytes_to_write });
     // A size > 256MB is almost certainly a sign-extension bug in the guest, and
-    // the allocation it implies would take the emulator down. Refusing it
-    // silently would read as a short write, so the stream error indicator
-    // records that the data never left the buffer.
+    // the allocation it implies would take the emulator down. The stream error
+    // indicator tells the refusal from a short write.
     const max_write_bytes = 256 * 1024 * 1024;
     if (bytes_to_write > max_write_bytes or bytes_to_write == 0) {
         if (bytes_to_write > 0) {
@@ -621,8 +616,8 @@ pub fn fseek(f: ?*anyopaque, offset: i32, origin: i32) callconv(.c) i32 {
 /// Repositions the file pointer to the beginning of a stream and clears its
 /// error indicators. Equivalent to fseek(f, 0, SEEK_SET) plus clearing
 /// _IOEOF/_IOERR. MSVC c1/c2 use this to re-read their intermediate files;
-/// a no-op here left the file position past the written data, so re-reads
-/// came back empty/truncated ("compiler limit: out of keys" in P2).
+/// with the file position left past the written data the re-reads come back
+/// empty/truncated ("compiler limit: out of keys" in P2).
 pub fn rewind(f: ?*anyopaque) callconv(.c) void {
     trace.print("MSVCRT_IO: rewind\n", .{});
     if (f == null) return;
@@ -671,10 +666,9 @@ pub fn ftell(f: ?*anyopaque) callconv(.c) i32 {
 pub fn fgets(buf_ptr: usize, max_count: i32, f: ?*anyopaque) callconv(.c) usize {
     if (buf_ptr == 0 or max_count <= 0) return 0;
     var source = StreamSource.open(f) orelse return 0;
-    // buf_ptr is a guest VA (usize param — not auto-translated). Without
-    // translation the line was written to the raw guest VA in linear
-    // memory, leaving the guest's buffer empty — LINK's response-file
-    // (@file) expansion then saw no arguments → LNK4001/LNK1561.
+    // buf_ptr is a guest VA (usize param, not auto-translated). An untranslated
+    // write would leave the guest's buffer empty, and LINK's response-file
+    // (@file) expansion would see no arguments (LNK4001/LNK1561).
     const buf = @as([*]u8, @ptrFromInt(trace.addr(buf_ptr)));
     const limit = @as(usize, @intCast(max_count - 1));
     var len: usize = 0;
@@ -724,7 +718,7 @@ pub fn fputc(c: i32, f: ?*anyopaque) callconv(.c) i32 {
             setStreamError(f, "write", err);
             return -1;
         };
-        // Don't trace every single character to avoid spam, or maybe just trace it if needed
+        // Not traced: one line per character would be too much output.
         return buf[0];
     }
     return -1;
@@ -821,16 +815,16 @@ test "fgetc/fgets read-ahead stays coherent with fread, ftell and fseek" {
     try std.testing.expectEqual(@as(i32, 0), fseek(f, 0, 2));
     try std.testing.expectEqual(@as(i32, -1), fgetc(f));
     // feof/ferror return exactly 1 when set (see their @intFromBool), not
-    // merely "non-zero": a regression returning e.g. the raw flag bits
-    // (0x20 for EOF) still satisfies != 0 yet breaks the guest's == checks.
+    // merely "non-zero": the raw flag bits (0x20 for EOF) would satisfy != 0
+    // yet break the guest's == checks.
     try std.testing.expectEqual(@as(i32, 1), feof(f));
     try std.testing.expectEqual(@as(i32, 0), ferror(f));
 }
 
 test "fwrite rejects a wrapping size*count instead of writing the wrapped length" {
     // On the 32-bit guest target usize is u32: 0x10000 * 0x10000 wraps to 0
-    // under `*%`, which read as a clean zero-length write with no error.
-    // The reject must also set _IOERR so ferror() reports it.
+    // under `*%`, a clean zero-length write. The reject must also set _IOERR so
+    // ferror() reports it.
     const saved_handles = file_handles;
     const saved_ptrs = file_ptrs;
     const saved_free_count = file_ptr_free_count;

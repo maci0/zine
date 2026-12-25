@@ -55,7 +55,7 @@ pub fn memmove(dest: [*]u8, src: [*]const u8, count: usize) callconv(.c) [*]u8 {
     return dest;
 }
 
-/// memcmp — byte-wise comparison, no NUL termination semantics
+/// memcmp: byte-wise comparison, no NUL termination semantics
 pub fn memcmp(s1: [*]const u8, s2: [*]const u8, count: usize) callconv(.c) i32 {
     var i: usize = 0;
     // Skip equal words, then find the deciding byte. No read passes `count`.
@@ -69,7 +69,7 @@ pub fn memcmp(s1: [*]const u8, s2: [*]const u8, count: usize) callconv(.c) i32 {
     return 0;
 }
 
-/// _memicmp — case-insensitive memcmp
+/// _memicmp: case-insensitive memcmp
 pub fn memicmp(s1: [*]const u8, s2: [*]const u8, count: usize) callconv(.c) i32 {
     var i: usize = 0;
     while (i < count) : (i += 1) {

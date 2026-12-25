@@ -1,4 +1,4 @@
-//! Formatted I/O — printf / sprintf / fprintf / sscanf family.
+//! Formatted I/O: printf / sprintf / fprintf / sscanf family.
 
 const std = @import("std");
 const trace = @import("../../trace.zig");
@@ -425,7 +425,7 @@ fn formatInto(comptime Char: type, out: anytype, format: [*:0]const Char, args_p
     // Guest args are always 32-bit values on the x86 stack, even on x86_64 hosts.
     // args_ptr is ALREADY a host pointer: variadic stubs receive it via
     // addBuiltinExportComptimeVA (translated guest stack address) or via a typed
-    // pointer param (auto-translated). Do NOT run it through trace.addr again —
+    // pointer param (auto-translated). Do NOT run it through trace.addr again:
     // host pointers fall inside the guest VA range on WASM, so a second
     // translation turns them into garbage (e.g. printf %s reading 0xCCCCCCCC).
     const args = @as([*]const u32, @ptrFromInt(args_ptr));
@@ -903,7 +903,7 @@ fn isScanSpace(unit: anytype) bool {
 /// the first conversion completes.
 fn scan(comptime Char: type, source: anytype, format: [*:0]const Char, ap: usize) i32 {
     // ap is a HOST pointer (variadic stubs receive it via addBuiltinExportComptimeVA).
-    // Do NOT run it through trace.addr — a second translation turns it into
+    // Do NOT run it through trace.addr: a second translation turns it into
     // garbage on WASM, corrupting the parsed output pointers.
     const args = @as([*]const u32, @ptrFromInt(ap));
     var arg_idx: usize = 0;
@@ -1112,7 +1112,7 @@ test "vsnprintf honours flags, signs, and the exponent conversions" {
     var hex_args = [_]u32{255};
     try testing.expectEqualStrings("    0xff", buf[0..x86_vsnprintf(&buf, 64, "%#8x", @intFromPtr(&hex_args))]);
 
-    // A width the old formatter dropped for every float conversion.
+    // A width applies to every float conversion.
     var fargs = doubleArg(3.14);
     try testing.expectEqualStrings("    3.14", buf[0..x86_vsnprintf(&buf, 64, "%8.2f", @intFromPtr(&fargs))]);
     try testing.expectEqualStrings("0003.140", buf[0..x86_vsnprintf(&buf, 64, "%08.3f", @intFromPtr(&fargs))]);
@@ -1286,7 +1286,7 @@ test "vsnprintf float conversions round the exact binary value, ties to even" {
         }
     }.run;
     // Exact ties go to the even neighbour, as C printf does; Zig's
-    // shortest-repr formatting broke them away from zero.
+    // shortest-repr formatting breaks them away from zero.
     try std.testing.expectEqualStrings("0", check(&buf, "%.0f", 0.5));
     try std.testing.expectEqualStrings("2", check(&buf, "%.0f", 1.5));
     try std.testing.expectEqualStrings("2", check(&buf, "%.0f", 2.5));
@@ -1396,7 +1396,7 @@ test "printf text conversions pick narrow or wide text as MSVC documents" {
     var none = [_]u32{ 0, 0 };
     try testing.expectEqualStrings("(null) (nu", buf[0..x86_vsnprintf(&buf, 64, "%s %.3s", @intFromPtr(&none))]);
 
-    // A string longer than the old 4096-byte scan prints instead of vanishing.
+    // A string longer than 4096 bytes prints whole.
     @memset(page[4096..][0..5000], 'z');
     var long = [_]u32{base + 4096};
     try testing.expectEqual(@as(usize, 5000), x86_vsnprintf(&buf, buf.len, "%s", @intFromPtr(&long)));

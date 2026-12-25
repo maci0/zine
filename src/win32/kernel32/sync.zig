@@ -54,7 +54,7 @@ pub fn InterlockedDecrement(lpAddend: *i32) callconv(w32cc.WINAPI) i32 {
 }
 
 // Critical Sections
-// Win32 CRITICAL_SECTIONs are RECURSIVE — the same thread can enter
+// Win32 CRITICAL_SECTIONs are RECURSIVE: the same thread can enter
 // multiple times without deadlocking. We track owner thread + recursion count.
 
 const MAX_CRITICAL_SECTIONS = 256;
@@ -67,11 +67,10 @@ const CriticalSection = struct {
     recursion: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     addr: usize = 0,
     /// Threads blocked on `mutex`. They dropped `cs_table_mutex` with the
-    /// slot pointer in hand, so DeleteCriticalSection
-    /// must not `cs.* = .{}` while one of them still uses it: that zeroes the
-    /// slot mutex under a holder, whose unlock then releases a different
-    /// mutex than it acquired and the next enter walks in beside it.
-    /// Touched only under `cs_table_mutex`.
+    /// slot pointer in hand, so DeleteCriticalSection must not `cs.* = .{}`
+    /// while one of them still uses it: that would zero the slot mutex under a
+    /// holder and let the next enter in beside it. Touched only under
+    /// `cs_table_mutex`.
     users: u32 = 0,
     /// Set when a delete arrived while `users` was nonzero. The last user out
     /// resets the slot, so the address is not reusable until then.
@@ -129,7 +128,7 @@ pub fn EnterCriticalSection(lpCriticalSection: usize) callconv(w32cc.WINAPI) voi
     cs_table_mutex.lock();
     const cs = findOrCreateCSLocked(lpCriticalSection) orelse return cs_table_mutex.unlock();
     if (cs.owner.load(.monotonic) == tid) {
-        // Recursive entry — same thread, just bump count. Only the owner
+        // Recursive entry: same thread, just bump count. Only the owner
         // touches this counter on this path, but Leave's release path
         // stores 0 under no lock after the final decrement, so atomic
         // ops keep the pair race-free.
@@ -377,10 +376,10 @@ const KernelObject = struct {
     /// caller must `releaseKernelObject` when done. `closeKernelObject`
     /// only marks the slot closing (`handle` cleared, unreachable by new
     /// lookups); the `ko.* = .{}` reset that frees the slot for reuse
-    /// waits until the last user drops. Without this a CloseHandle racing
-    /// a wait zeroed the live object (torn `signaled`/`cond`, and a fresh
-    /// create could land in the slot the waiter still blocks on). Plain
-    /// `u32` under `kernel_objects_mutex`: inc/dec/reset all happen there.
+    /// waits until the last user drops. Without this a CloseHandle racing a
+    /// wait would zero the live object, and a fresh create could land in the
+    /// slot the waiter still blocks on. Plain `u32` under
+    /// `kernel_objects_mutex`: inc/dec/reset all happen there.
     users: u32 = 0,
     /// Open handles naming this object. A named create/open of an existing
     /// object hands out another handle (here, the same handle value), so
@@ -534,7 +533,7 @@ fn findByNameLocked(name: []const u8) ?*KernelObject {
         if (ko.handle == 0) continue;
         // Named-object identity is case-insensitive (like filenames and
         // file mappings): "GLOBAL\CAFÉ" and "global\cafe\u{0301}" name
-        // one object. Byte equality split NFC/NFD and upper/lower pairs.
+        // one object. Byte equality would split NFC/NFD and upper/lower pairs.
         if (text_utils.eqlIgnoreCaseName(ko.name[0..ko.name_len], name)) return ko;
     }
     return null;
@@ -751,16 +750,14 @@ pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.W
                     if (cp.exitCode() == null) {
                         // Another waiter may already hold the blocking reap;
                         // polling above already returned WAIT_TIMEOUT for a
-                        // finite wait, so a lost claim here means the holder
-                        // is finishing — report the timeout rather than reap
-                        // the same pid twice.
+                        // finite wait, so a lost claim here means the holder is
+                        // finishing. Report the timeout rather than reap the
+                        // same pid twice.
                         const claimed = process.takeChildForWait(cp) orelse return 258;
                         var owned = claimed;
                         const result = owned.wait(runtime.io()) catch |err| {
-                            // Pretending the child exited cleanly (code 1,
-                            // WAIT_OBJECT_0) hides a wait failure: the child
-                            // may still be running unreaped. Report the
-                            // failure and leave the exit code unset.
+                            // The child may still be running unreaped. Report
+                            // the failure and leave the exit code unset.
                             process.restoreChild(cp, owned);
                             log.err("WaitForSingleObject(child): reaping child failed: {t}", .{err});
                             @import("error.zig").SetLastError(6); // ERROR_INVALID_HANDLE
@@ -804,8 +801,8 @@ pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.W
 
     // Not a child, thread, kernel object, or (above) a reaped child: the
     // handle names nothing waitable. Real Windows returns WAIT_FAILED
-    // (0xFFFFFFFF) with ERROR_INVALID_HANDLE; reporting WAIT_OBJECT_0 here
-    // told the guest its wait succeeded on an object that does not exist.
+    // (0xFFFFFFFF) with ERROR_INVALID_HANDLE; WAIT_OBJECT_0 would mean that the
+    // wait succeeded.
     log.err("WaitForSingleObject: unknown handle {x}", .{hHandle});
     return waitFailed(ERROR_INVALID_HANDLE);
 }
@@ -896,9 +893,9 @@ fn waitUntilReady(obj: anytype, dwMilliseconds: u32) bool {
     return true;
 }
 
-/// Blocks until the calling thread owns `mutex`. A finite timeout is a
-/// deadline on the monotonic clock, not a hint: a mutex held elsewhere must
-/// report WAIT_TIMEOUT rather than block the guest forever.
+/// Blocks until the calling thread owns `mutex`. A finite timeout is a deadline
+/// on the monotonic clock: a mutex held elsewhere must report WAIT_TIMEOUT
+/// rather than block the guest forever.
 fn waitForMutex(mutex: *MutexData, dwMilliseconds: u32) bool {
     if (mutex.reenter()) return true;
     if (dwMilliseconds == INFINITE) {
@@ -968,10 +965,10 @@ fn isSignaled(handle: usize) bool {
 /// Undo one successful `tryAcquire` from a failed WAIT_ALL pass: give the
 /// taken unit back (semaphore count, mutex recursion/ownership, auto-reset
 /// event signal) so the caller can retry the whole set. Manual-reset events,
-/// process and thread handles consumed nothing, so they need no undo. Without the
-/// rollback a WAIT_ALL that acquired half its set and then failed the rest
-/// kept that half — violating Win32's all-or-nothing wait and stealing
-/// semaphore units / mutex ownership other waiters were entitled to.
+/// process and thread handles consumed nothing, so they need no undo. Without
+/// the rollback a failed WAIT_ALL would keep part of its set, which breaks
+/// Win32's all-or-nothing wait and takes semaphore units / mutex ownership from
+/// other waiters.
 fn undoAcquire(handle: usize) void {
     const ko = getKernelObject(handle) orelse return;
     defer releaseKernelObject(ko);
@@ -1032,7 +1029,7 @@ pub fn WaitForMultipleObjects(nCount: u32, lpHandles: usize, bWaitAll: i32, dwMi
         const seen = runtime.object_signaled.current();
         var raced = false;
         if (bWaitAll == 0 or nCount == 1) {
-            // Wait for ANY — poll each handle, return first signaled
+            // Wait for ANY: poll each handle, return first signaled
             if (pulse.state.load(.acquire) != Pulse.none) return pulse.finish().?;
             for (handles, 0..) |h, i| {
                 if (!tryAcquire(h)) continue;
@@ -1093,15 +1090,13 @@ pub fn WaitForMultipleObjects(nCount: u32, lpHandles: usize, bWaitAll: i32, dwMi
 var tls_mutex: runtime.Mutex = .{};
 var tls_next: u32 = 0;
 const MAX_TLS_SLOTS = 64;
-/// Slots handed out by TlsAlloc and not yet returned by TlsFree. TlsAlloc
-/// used to only advance `tls_next`, so a guest cycling alloc/free exhausted
-/// all 64 slots for the life of the process.
+/// Slots handed out by TlsAlloc and not yet returned by TlsFree. Without reuse
+/// a guest cycling alloc/free would exhaust all 64 slots.
 var tls_in_use: [MAX_TLS_SLOTS]bool = @as([MAX_TLS_SLOTS]bool, @splat(false));
 /// One entry per host thread that runs guest code: every slot in
 /// process.zig's guest thread registry, plus the main thread the guest
-/// starts on. The two tables describe the same population, so sizing this
-/// one lower let a guest with more live threads than the registry bound hand
-/// two threads the same storage.
+/// starts on. The two tables describe the same population, so with a smaller
+/// one a guest with enough live threads would find this table full.
 const MAX_TLS_THREADS = @import("../thread_limits.zig").MAX_GUEST_THREADS + 1;
 
 const TlsThreadEntry = struct {
@@ -1111,10 +1106,9 @@ const TlsThreadEntry = struct {
 
 var tls_threads: [MAX_TLS_THREADS]TlsThreadEntry = @splat(.{});
 
-/// The entry handed to a thread the table has no room for. Reads see zero
-/// and writes are dropped, which is what a thread without TLS storage looks
-/// like; the alternative, another thread's entry, would hand one guest thread
-/// the values of another.
+/// The entry handed to a thread the table has no room for. Reads see zero and
+/// writes are dropped, as for a thread without TLS storage. Another thread's
+/// entry would give one guest thread the values of another.
 var tls_overflow_entry: TlsThreadEntry = .{};
 
 fn getOrCreateTlsEntry() *TlsThreadEntry {
@@ -1191,9 +1185,8 @@ pub fn TlsGetValue(dwTlsIndex: u32) callconv(w32cc.WINAPI) usize {
 pub fn TlsSetValue(dwTlsIndex: u32, lpTlsValue: usize) callconv(w32cc.WINAPI) i32 {
     tls_mutex.lock();
     defer tls_mutex.unlock();
-    // A bad index and an index with no entry both fail, and say so: returning
-    // TRUE for a write that never landed made a guest's own bookkeeping
-    // look written when the next read handed back zero. The overflow entry
+    // A bad index and an index with no entry both fail, or the guest would read
+    // zero after a write that reported TRUE. The overflow entry
     // is the shared dummy getOrCreateTlsEntry returns when the thread table
     // is full, so success there would only alias every unregistered thread.
     if (dwTlsIndex >= MAX_TLS_SLOTS) {
@@ -1388,10 +1381,9 @@ pub fn DuplicateHandle(
         if (hSourceHandle < 0x10000) {
             const src_fd = @as(i32, @bitCast(@as(u32, @truncate(hSourceHandle))));
             const new_fd = platform.dup(src_fd) catch |dup_err| {
-                // A failed dup must not masquerade as a usable handle:
-                // writing a synthetic value and returning TRUE left the
-                // guest to read/write a handle that aliases no fd, losing
-                // data silently. Fail the call so the guest sees it.
+                // A failed dup must fail the call: with a synthetic value and
+                // TRUE the guest would read/write a handle that aliases no fd
+                // and lose the data.
                 log.warn("DuplicateHandle(src_fd={d}): dup failed: {t}", .{ src_fd, dup_err });
                 kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
                 return 0;
@@ -1451,7 +1443,7 @@ pub fn stub_FindNextChangeNotification(hChangeHandle: usize) callconv(w32cc.WINA
 
 /// Implementation status: Partially implemented
 pub fn InitializeSListHead(ListHead: usize) callconv(w32cc.WINAPI) void {
-    // SLIST_HEADER is 8 bytes on x86 — zero it out
+    // SLIST_HEADER is 8 bytes on x86: zero it out
     if (ListHead != 0) {
         @memset(@as([*]u8, @ptrFromInt(ListHead))[0..8], 0);
     }
@@ -1502,15 +1494,12 @@ var fls_next: u32 = 0;
 const MAX_FLS_SLOTS = 128;
 var fls_values: [MAX_FLS_SLOTS]usize = @as([MAX_FLS_SLOTS]usize, @splat(0));
 var fls_callbacks: [MAX_FLS_SLOTS]usize = @as([MAX_FLS_SLOTS]usize, @splat(0));
-/// Slots handed out by FlsAlloc and not yet returned by FlsFree. FlsAlloc
-/// used to only advance `fls_next`, so a guest cycling alloc/free exhausted
-/// all 128 slots for the life of the process (TlsAlloc already recycles
-/// through tls_in_use; FLS was the unconverted twin).
+/// Slots handed out by FlsAlloc and not yet returned by FlsFree. Without reuse
+/// a guest cycling alloc/free would exhaust all 128 slots (see tls_in_use).
 var fls_in_use: [MAX_FLS_SLOTS]bool = @as([MAX_FLS_SLOTS]bool, @splat(false));
 /// The tables above are shared by every guest thread, so allocation (a
 /// check-then-claim over `fls_next`) and value access take the same lock the
-/// TLS stubs use. Without it two threads calling FlsAlloc race for one index
-/// and their values alias.
+/// TLS stubs use. Without it two threads calling FlsAlloc could get one index.
 var fls_mutex: runtime.Mutex = .{};
 
 /// FLS is like TLS but per-fiber; single-fiber here, so simple slots suffice.
@@ -1535,10 +1524,10 @@ pub fn FlsAlloc(lpCallback: usize) callconv(w32cc.WINAPI) u32 {
 
 /// Implementation status: Partially implemented
 pub fn FlsGetValue(dwFlsIndex: u32) callconv(w32cc.WINAPI) usize {
-    // Lock before the bounds read-out below costs a SetLastError: the value
-    // read races a concurrent FlsSetValue/FlsFree on another thread without
-    // it, and SetLastError itself takes last_error_mutex, so taking
-    // fls_mutex first also keeps the lock order one-way.
+    // Lock before the bounds check below: the value read would race a
+    // concurrent FlsSetValue/FlsFree on another thread. SetLastError takes
+    // last_error_mutex, so taking fls_mutex first also keeps the lock order
+    // one-way.
     fls_mutex.lock();
     defer fls_mutex.unlock();
     if (dwFlsIndex >= MAX_FLS_SLOTS) {
@@ -1848,7 +1837,7 @@ test "WaitForSingleObject times out on unsignaled event" {
 
     // Freeze the guest monotonic clock (step 0): each 1ms poll charges
     // exactly 1ms, so a 40ms wait times out after exactly 40 polls and the
-    // virtual reading has moved by exactly 40ms — no host-clock sampling,
+    // virtual reading has moved by exactly 40ms: no host-clock sampling,
     // no wall-clock window that a broken deadline also satisfies.
     var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
     runtime.installVirtualClock(&clock);
@@ -1890,9 +1879,8 @@ test "semaphore timed wait returns WAIT_TIMEOUT when empty" {
 
     // Frozen virtual clock (see the event timeout test): a 30ms wait on an
     // empty semaphore charges exactly 30ms of virtual time, and a zero
-    // poll charges nothing. The old form asserted only the return code,
-    // so a wait that returned instantly without honoring its timeout —
-    // or one that polled the host clock — passed.
+    // poll charges nothing. The return code alone would not catch a wait that
+    // returns instantly or polls the host clock.
     var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
     runtime.installVirtualClock(&clock);
     defer runtime.useHostClock();
@@ -1913,9 +1901,7 @@ test "WaitForSingleObject times out on a mutex held by another thread" {
 
     // Frozen virtual clock, as in the event timeout test: the contended
     // path polls in 1ms charges against a monotonic deadline, so a 40ms
-    // wait moves the virtual reading by exactly 40ms. The old host-clock
-    // window (>=30, <5000) also passed a wait that returned after 31ms
-    // of a 40ms timeout or spun the full 40ms on the host then gave up.
+    // wait moves the virtual reading by exactly 40ms.
     var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
     runtime.installVirtualClock(&clock);
     defer runtime.useHostClock();
@@ -1964,16 +1950,15 @@ test "WaitForMultipleObjects reports the signaled index and wait-all acquires" {
     defer kernel_objects = saved_objects;
     kernel_objects = @as([MAX_KERNEL_OBJECTS]KernelObject, @splat(.{}));
 
-    // Frozen clock so no wait can charge host (or virtual) time wondering
-    // whether it would ever finish: every call below resolves on the first
-    // poll or is a zero poll.
+    // Frozen clock: every call below resolves on the first poll or is a zero
+    // poll.
     var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
     runtime.installVirtualClock(&clock);
     defer runtime.useHostClock();
 
     // h0 unsignaled, h1 signaled (manual-reset so it stays signaled),
-    // h2 unsignaled. WAIT_ANY must return WAIT_OBJECT_0 + 1 exactly — a
-    // loop returning the first handle, or 0 unconditionally, passes every
+    // h2 unsignaled. WAIT_ANY must return WAIT_OBJECT_0 + 1 exactly: a loop
+    // returning the first handle, or 0 unconditionally, would pass every
     // timeout-only test above.
     const h0 = CreateEventA(0, 1, 0, 0);
     const h1 = CreateEventA(0, 1, 0, 0);
@@ -2164,8 +2149,7 @@ test "TLS values belong to the thread that set them and end with the thread" {
     try std.testing.expect(idx < MAX_TLS_SLOTS);
 
     // Every live guest thread gets its own entry, so a value set on one host
-    // thread never reads back on another. Before the table was sized to the
-    // thread registry, the 17th thread was handed entry 0 and clobbered it.
+    // thread never reads back on another.
     const Ctx = struct {
         idx: u32,
         marker: usize,
