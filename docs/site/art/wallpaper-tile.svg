@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" shape-rendering="crispEdges">
+<title>Zine tiles</title>
+<path fill="#33669c" d="M0 0h48v48H0z"/>
+<path fill="#3a6ea5" d="M0 0h48v48H0zM20 5v1h-2v1h-1v2h-2v1h-1v2h-2v1h-1v3h1v-3h3v-3h3V7h3V5zM4 6v1h8V6zM20 17v1H4v1h17v-2zM44 29v1h-2v1h-1v2h-2v1h-1v2h-2v1h-1v3h1v-3h3v-3h3v-3h3v-2zm-8 1h-8v1h8zm8 11v1H28v1h17v-2z"/>
+<path fill="#4276ad" d="M3 4h18v1H4v2H3zm9 6V7h1v3zM9 10h3v1h-2v2H9zM6 13h3v1H7v2H6zM3 16h3v1H4v2H3zm9 0h9v1h-9zM27 28h18v1H28v2h-1zm9 3h1v3h-1zm-3 3h3v1h-2v2h-1zm-3 3h3v1h-2v2h-1zm-3 3h3v1h-2v2h-1zm9 0h9v1h-9z"/>
+</svg>

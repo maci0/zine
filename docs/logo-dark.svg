@@ -1,24 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 112" width="340" height="112" role="img" aria-label="zine">
-  <title>zine</title>
-  <!-- The favicon window (docs/icon.svg, src/gui/assets/favicon.svg) at
-       logo scale, in the sys tokens of win2k.css: face, hilight,
-       dk-shadow, caption navy #0A246A, and the green zine-accent bar.
-       The wordmark is the UI face (font-ui's first entries), bold,
-       untracked: the era has no tight-tracked SaaS headline. -->
-  <g transform="translate(8 8)" shape-rendering="crispEdges">
-    <rect width="96" height="96" fill="#D4D0C8" stroke="#404040" stroke-width="3"/>
-    <rect width="96" height="3" fill="#FFFFFF"/>
-    <rect width="3" height="96" fill="#FFFFFF"/>
-    <rect y="93" width="96" height="3" fill="#404040"/>
-    <rect x="93" width="3" height="96" fill="#404040"/>
-    <rect x="3" y="3" width="90" height="18" fill="#0A246A"/>
-    <rect x="3" y="3" width="90" height="3" fill="#2F5D8A"/>
-    <rect x="3" y="21" width="90" height="3" fill="#808080"/>
-    <rect x="9" y="30" width="54" height="9" fill="#8BAC0F"/>
-    <rect x="9" y="45" width="40" height="9" fill="#FFFFFF"/>
-    <rect x="9" y="45" width="40" height="3" fill="#808080"/>
-    <rect x="9" y="63" width="72" height="3" fill="#808080"/>
-    <rect x="9" y="69" width="36" height="3" fill="#808080"/>
-  </g>
-  <text x="120" y="74" font-family="'MS Sans Serif', 'Microsoft Sans Serif', Tahoma, 'Noto Sans', 'DejaVu Sans', 'Liberation Sans', sans-serif" font-size="58" font-weight="700" fill="#D4D0C8">Zine</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 150 48" width="300" height="96" shape-rendering="crispEdges" role="img" aria-label="Zine">
+<title>Zine</title>
+<path fill="#445c04" d="M0 0h48v48H0z"/>
+<path fill="#64800a" d="M0 0h48v48H0zM42 14v4h-1v1h-5v5h-1v1h-5v5h-1v1h-5v6h1v-5h6v-6h6v-6h6v-6zM7 19v1h17v-1zM42 38v4h-1v1H7v1h36v-6z"/>
+<path fill="#fff" d="M0 0h48v48H0zM87 8h7v6h-7zM57 9h24v6h-1v2h-1v1h-1v1h-1v2h-1v1h-1v1h-1v2h-1v1h-1v1h-1v2h-1v1h-1v1h-1v2h-1v1h-1v1h16v6H57v-6h1v-1h1v-2h1v-1h1v-1h1v-2h1v-1h1v-1h1v-2h1v-1h1v-1h1v-2h1v-1h1v-1h1v-2h1v-1H57zM6 12v1H5v6h2v2h16v3h-5v1h-1v5h-5v1h-1v5H6v1H5v6h2v1h36v-6h-1v-2H26v-4h5v-6h6v-6h6v-6h-1v-2zm94 5h7v3h1v-1h1v-1h1v-1h3v-1h3v1h3v1h1v1h1v3h1v19h-7V24h-1v-1h-1v-1h-3v1h-1v1h-1v2h-1v15h-7zm36-1h5v1h3v1h2v1h1v2h1v1h1v3h1v6h-16v3h1v1h1v1h3v1h1v-1h5v-1h2v-1h2v6h-3v1h-5v1h-4v-1h-4v-1h-2v-1h-1v-1h-1v-2h-1v-2h-1V24h1v-2h1v-2h1v-1h1v-1h2v-1h3zM87 17h7v24h-7zm51 4v1h-2v1h-1v1h-1v2h9v-2h-1v-1h-1v-1h-2v-1z"/>
+<path fill="gray" d="M0 0h48v48H0zM1 1v45h1V7h44V1zM3 46h43V11H3z"/>
+<path fill="#404040" d="M2 2h44v8H2zM28 3v4h4V3zm5 0v4h4V3zm7 0v4h4V3z"/>
+<path fill="#263600" d="M6 13h37v1H7v6H6zm37 1h1v6h-1zM7 20h22v1H7zm30 0h6v1h-5v5h-1zm-6 6h6v1h-5v5h-1zm-6 6h6v1h-5v4h17v1H7v6H6v-7h19zm18 6h1v6h-1zm0 6v1H7v-1z"/>
+<path fill="#000" d="M0 47h47V0h1v48H0zM29 7V4h3v3zm5 0V4h3v3zm7 0V4h3v3z"/>
+<path fill="#1e4284" d="M2 2h44v8H2zM28 3v5h10V3zM40 3v5h5V3z"/>
+<path fill="#8bac0f" d="M6 13h36v1h-1v4h-5v-4h-1v4h-4v1h4v5h-5v-4h-1v4h-4v1h4v5h-5v-4h-1v4h-4v1h4v5h-4v1h23v1h-1v4h-5v-4h-1v4h-5v-4h-1v4h-5v-4h-1v4h-5v-4h-1v4h-5v-4h-1v4H7v1H6v-6h6v-6h6v-6h6V14h-1v4h-5v-4h-1v4h-5v-4h-1v4H7v1H6zm23 1v4h-4v1h5v-5zM17 32v4h-4v1h5v-5z"/>
+<path fill="#a6c820" d="M12 13h25v5h-1v-4h-5v4h-1v-4h-5v4h-1v-4h-5v4h-1v-4h-5v4h-1zm12 6h5v1h-4v5h4v1h-4v4h-1zm6 0h5v1h-4v4h-1zM18 31h5v1h-4v4h-1zm-6 6h5v1h-4v4h-1zm6 0h5v1h-4v4h-1zm6 0h17v1h-4v4h-1v-4h-5v4h-1v-4h-5v4h-1z"/>
+<path fill="#c0dc40" d="M6 13h35v1H7v4H6zm18 6h1v6h-1zm-6 6h6v1h-5v5h-1zm-6 6h6v1h-5v5h-1zM6 37h6v1H7v4H6zm18 0h17v1H24z"/>
+<path fill="#0a246a" d="M2 2h10v1h1V2h1v1h1v1h-1v1h1v1h-1v1h1v1h-1v1h1V8h1v2H2zM15 3V2h1v1zm1 1V3h1v1zm2 0V3h1v1zM12 4v1h1V4zm3 1V4h1v1zm1 1V5h1v1zm2 0V5h1v1zM12 6v1h1V6zm3 1V6h1v1zm1 1V7h1v1zm2 0V7h1v1zM12 8v1h1V8z"/>
+<path fill="#d4d0c8" d="M31 7V6h-2V4h3v3zM42 5V4h1v1zM35 6V5h1v1zm6 0V5h1v1zm2 0V5h1v1zm0 0v1h-1V6zm3 3v1H2V9z"/>
+<path fill="#a6caf0" d="M38 9V2h8v7zm2-6v5h5V3z"/>
+<path fill="#ecf8a0" d="M6 13h1v1H6zM18 25h1v1h-1zm-6 6h1v1h-1zM6 37h1v1H6z"/>
+<path fill="#3a6ea5" d="M22 3V2h1v1zm6 0v5h10v1H24V8h1V7h-1V6h1V5h-1V4h1V3h-1V2h14v1zM23 4V3h1v1zm3-1v1h1V3zM22 5V4h1v1zm1 1V5h1v1zm3-1v1h1V5zM22 7V6h1v1zm1 1V7h1v1zm3-1v1h1V7zM22 9V8h1v1z"/>
+<path fill="#6a9ccf" d="M30 3V2h1v1zm2 0V2h1v1zm2 0V2h4v1zm5 6V8h-1V7h1V6h-1V5h1V4h-1V3h1V2h1v7zm2-6V2h1v1zM30 9V8h1v1zm2 0V8h1v1zm2 0V8h4v1zm7 0V8h1v1z"/>
 </svg>
