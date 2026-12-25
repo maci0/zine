@@ -24,6 +24,8 @@ changes take the next minor version.
   connection status dialogs.
 - Zine has a new logo, icons and wallpaper. They replace the four-pane flag on the
   Start button.
+- The FLTK window draws menus, buttons, tabs, lists, trackbars and message boxes in
+  the Win2K style.
 
 #### Fixed
 
