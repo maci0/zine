@@ -47,8 +47,7 @@ static int               g_img_h   = 0;
 static fltk_callbacks    g_cb;
 
 /* Guest-control registry (filled by register_ctrl far below): the
-   window's key guard reads it, so the storage stays declared here
-   and the entry type rides with its owner. */
+   window's key guard reads it, so the storage is declared here. */
 struct CtrlEntry { int id; Fl_Widget* widget; char cls[64]; };
 static CtrlEntry* g_ctrls = nullptr;
 static int g_ctrl_count = 0;
@@ -59,8 +58,7 @@ static int g_ctrl_cap = 0;
  * The bridge darkens the brand green to #446104, the same value as
  * --zine-accent, so the slab clears 3:1 on the face (WCAG 1.4.11);
  * the brand value itself stays in the icons. fl_rgb_color() is not a
- * constant expression, so each token is spelled once here as a
- * function instead of as globals. */
+ * constant expression, so each token is a function here, not a global. */
 static Fl_Color zine_accent(void) { return fl_rgb_color(0x44, 0x61, 0x04); }
 static Fl_Color sys_face(void) { return fl_rgb_color(0xD4, 0xD0, 0xC8); }
 static Fl_Color sys_sel(void) { return fl_rgb_color(0x0A, 0x24, 0x6A); }
@@ -69,9 +67,8 @@ static Fl_Color sys_error(void) { return fl_rgb_color(0x9E, 0x00, 0x00); }
 /* The era UI face (--font-ui's first cross-platform entry: MS Sans Serif /
  * Tahoma on Windows, Helvetica/Arial elsewhere) at the era UI size (11px
  * at 96 DPI, the same size the web theme and the message-box probe use).
- * FLTK defaults every widget to its own Helvetica size 14, so host chrome
- * spelled in that default read as stock FLTK next to the web twin's 11px
- * Tahoma. Guest controls take the same face, as they do in the web twin. */
+ * FLTK defaults every widget to its own Helvetica size 14. Guest controls take
+ * the era face too, as they do in the web twin. */
 static const int kEraTextSize = 11;
 /* FLTK's normal label reads '@' as the start of a drawing symbol and drops the
    text after it; a guest's "user@host" is text. */
@@ -157,9 +154,9 @@ static int fltk_key_to_vk(int key) {
     return 0;
 }
 
-/* A keystroke aimed at a host control belongs to that control, not the guest
-   -- the web twin's isUiInputTarget guard: forwarding Tab or the arrows from a
-   focused spinbutton/listbox/button to the guest leaves focus trapped there
+/* A keystroke aimed at a host control belongs to that control, not the guest,
+   as in the web twin's isUiInputTarget guard: forwarding Tab or the arrows from
+   a focused spinbutton/listbox/button to the guest leaves focus trapped there
    (WCAG 2.1.1, 2.4.3). Registered guest controls (g_ctrls, filled by
    register_ctrl below) and the menu bar are host chrome; everything else (the
    canvas, the window itself, no focus) keeps the guest path. */
@@ -204,10 +201,8 @@ public:
     ZineWindow(int w, int h, const char* t = nullptr)
         : Fl_Double_Window(w, h, t) {}
 
-    /* Defined out of line so the vtable is emitted once, in this
-     * translation unit, rather than copied into every one that includes
-     * the class. The base class already deletes through a virtual
-     * destructor, so this adds no behaviour. */
+    /* Defined out of line so the vtable is emitted once, in this translation
+     * unit. */
     ~ZineWindow() override;
 
     int handle(int event) override {
@@ -299,9 +294,8 @@ void fltk_init(int w, int h, const char* title, const fltk_callbacks* callbacks)
 
     g_menubar = new Fl_Menu_Bar(0, 0, w, MENUBAR_H);
     era_text(g_menubar);
-    /* Menu items take their face from textfont/textsize/textcolor, not
-       the label font era_text spells; without them the bar read at
-       FLTK's stock 14px beside every other host surface's 11px. */
+    /* Menu items take their face from textfont/textsize/textcolor, not the
+       label font era_text sets; the default is FLTK's 14px. */
     g_menubar->textfont(FL_HELVETICA);
     g_menubar->textsize(kEraTextSize);
     g_menubar->textcolor(FL_BLACK);
@@ -335,10 +329,9 @@ void fltk_watch_wake_fd(int fd) {
 
 void fltk_set_title(const char* title) {
     if (g_window) g_window->copy_label(title);
-    /* FLTK exposes the tooltip as the canvas AT name: a static
-       "Application display" never said which guest window it holds
-       (WCAG 4.1.2), the web twin's set_title canvas name. An empty
-       title keeps the creation name instead of blanking it. */
+    /* FLTK exposes the tooltip as the canvas AT name, so it names the guest
+       window the canvas holds (WCAG 4.1.2), as the web twin's set_title does.
+       An empty title keeps the creation name. */
     if (g_canvas && title && title[0]) {
         char tip[576];
         snprintf(tip, sizeof(tip), "Zine guest application screen: %s", title);
@@ -385,18 +378,13 @@ void fltk_set_framebuf(const unsigned char* rgba, int w, int h) {
     if (!changed && g_image && w == g_image->w() && h == g_image->h()) return;
 
     /* Replace the image only when its size changes. Fl_RGB_Image wraps
-       g_imgbuf by reference (alloc_array==0), so at the same size the
-       swapped pixels above are already the image's array; deleting and
-       recreating it every frame only churned the object (and its cached
-       platform pixmap on draw). uncache() drops that cached pixmap so
-       the next draw re-reads g_imgbuf. Sample: FLTK Fl_Image leaves
-       cached drawing to uncache(), not to new content in array.
-       On a size change, install the new image on the canvas before
-       deleting the old one (deleted below, after redraw): the old
-       image references g_imgbuf, which the realloc above may have
-       freed, and deleting it while the canvas still displayed it
-       left the widget holding a dangling image. Install-before-delete
-       keeps the canvas's image valid at every step. */
+       g_imgbuf by reference (alloc_array==0), so at the same size the swapped
+       pixels above are already the image's array. uncache() drops the cached
+       platform pixmap so the next draw re-reads g_imgbuf. On a size change,
+       install the new image on the canvas before deleting the old one (deleted
+       below, after redraw): the old image references g_imgbuf, which the
+       realloc above may have freed, and the canvas must never hold a deleted
+       image. */
     Fl_RGB_Image* old_image = nullptr;
     if (!g_image || w != g_image->w() || h != g_image->h()) {
         old_image = g_image;
@@ -564,9 +552,8 @@ static void era_choice(Fl_Choice* w) {
 
 /* Control registry: Win32 control id -> FLTK widget (storage declared
    with the globals above, where the window key guard reads it). The
-   class is kept so a text update routes by kind: a value control's
-   text is its value, not its name (WCAG 4.1.2) -- see
-   fltk_update_control_text. */
+   class is kept so a text update routes by kind: a value control's text is its
+   value, not its name (WCAG 4.1.2). See fltk_update_control_text. */
 
 /* The newest first: an open dialog's controls come before the window's. */
 static CtrlEntry* find_ctrl_entry(int id) {
@@ -681,8 +668,7 @@ static Fl_Widget* make_control(Fl_Group* parent, const char* cls, int id, int x,
         Fl_Tabs* tabs = new Fl_Tabs(x, cy, w, h);
         era_text(tabs);
         /* Face panel and face tabs like .win2k-tab-control/.win2k-tab:
-           the active tab is told apart by FLTK's raised tab box, not by
-           a navy fill the web tab strip never paints. */
+           FLTK's raised tab box marks the active tab. */
         tabs->color(sys_face());
         tabs->selection_color(sys_face());
         tabs->box(FL_UP_BOX);
@@ -766,9 +752,8 @@ static Fl_Widget* make_control(Fl_Group* parent, const char* cls, int id, int x,
         sp->callback(ctrl_cb);
         wid = sp;
     } else if (strstr(cls, "SysDateTimePick32")) {
-        /* The date text is the guest's current value, not a name: a tooltip
-           of "2000-01-01" announced the value as the field's name (WCAG
-           4.1.2). Name it "Date", like the web pick's fallback. */
+        /* The date text is the guest's current value, not a name, so the
+           tooltip is "Date" (WCAG 4.1.2), like the web pick's fallback. */
         Fl_Box* dt = new Fl_Box(x, cy, w, h, label[0] ? label : "2000-01-01");
         era_text(dt);
         dt->box(FL_DOWN_BOX);
@@ -809,7 +794,7 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
 /* Status-bar panes live beside the msctls_statusbar32 Fl_Box created in
  * fltk_add_control: the container spans the window width, panes are
  * children laid out left-to-right with equal width except the last pane,
- * which takes the remainder — the web handler's flex layout (app.js
+ * which takes the remainder, as in the web handler's flex layout (app.js
  * set_statusbar_parts: every pane but the last is flex:none). Text on a
  * pane is its label; with no panes, part 0 writes the container label,
  * the web fallback. */
@@ -1130,9 +1115,8 @@ void fltk_open_color_dialog(unsigned initial) {
     ZineDialog* win = new_host_dialog(320, 220, "Choose Color");
     Fl_Color_Chooser* cc = new Fl_Color_Chooser(10, 10, 300, 160);
     /* Face ground like the host window it floats on. The chooser's own
-       mode Fl_Choice is a private member the bridge cannot reach; it
-       takes the global palette (FL_SELECTION_COLOR/sys_sel in fltk_init)
-       instead -- the one stock control left unspelled here. */
+       mode Fl_Choice is a private member the bridge cannot reach; it takes the
+       global palette (FL_SELECTION_COLOR/sys_sel in fltk_init) instead. */
     cc->color(sys_face());
     /* FLTK exposes the tooltip as the AT name; an unnamed chooser is
        announced bare, with no word for what it picks (WCAG 4.1.2). */
@@ -1222,11 +1206,10 @@ static const float DLG_SCALE_X = 1.75f;
 static const float DLG_SCALE_Y = 1.875f;
 
 // Dialog-unit -> pixel conversion shared with the web renderer, which
-// rounds (Math.round in app.js). A bare (int) cast truncates: a 10-unit
-// control lands at 17px here and 18px on the web path (10 * 1.75 = 17.5),
-// and consecutive controls drift apart by a pixel each. Round to nearest,
-// half away from zero for negative origins, matching the web path and
-// MapDialogRect.
+// rounds (Math.round in app.js). A bare (int) cast would truncate: a 10-unit
+// control would land at 17px here and 18px on the web path (10 * 1.75 = 17.5).
+// Round to nearest, half away from zero for negative origins, matching the web
+// path and MapDialogRect.
 static int dlgToPx(float units, float scale) {
     float px = units * scale;
     return (int)(px >= 0.0f ? px + 0.5f : px - 0.5f);
@@ -1510,9 +1493,9 @@ static Fl_Round_Button* g_find_up = nullptr;
 
 static void find_cb(Fl_Widget*, void* data) {
     const char* action = (const char*)data;
-    /* Empty search: keep the dialog open and name it inline, instead of
-       posting a no-op the user cannot distinguish from a failed search, as
-       the web twin does. Close always passes. */
+    /* Empty search: keep the dialog open and say so inline, as the web twin
+       does; a posted no-op would look like a failed search. Close always
+       passes. */
     if (strcmp(action, "close") != 0 && !g_find_input->value()[0]) {
         field_error(g_find_input, "Type text to find.");
         return;

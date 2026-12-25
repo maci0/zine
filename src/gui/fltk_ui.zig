@@ -26,7 +26,7 @@ const renderer = @import("renderer.zig");
 const constants = @import("../win32/constants.zig");
 const build_options = @import("build_options");
 
-/// Conditionally import the C bridge — only available when -Dfltk=true
+/// The C bridge is available only when -Dfltk=true
 const c = if (build_options.use_fltk) @import("fltk_bridge") else struct {};
 
 var g_allocator: std.mem.Allocator = undefined;
@@ -145,10 +145,9 @@ fn answerDropped(cmd: Command) void {
     }
 }
 
-/// Drops at the full command queue, counted so the warn below can stay
-/// rare: under load the guest issues commands faster than the FLTK thread
-/// drains them, and one record per drop would flood the log with the very
-/// overload it reports.
+/// Drops at the full command queue, counted so the warn below can stay rare:
+/// under load the guest issues commands faster than the FLTK thread drains
+/// them, and one record per drop would flood the log.
 var queue_drop_count: usize = 0;
 
 /// False when the queue is full.
@@ -167,7 +166,7 @@ fn enqueue(cmd: Command) bool {
     cmd_queue[w] = cmd;
     cmd_write.store(next, .release);
 
-    // NOTE: no Fl::awake() here — it crashes when called from the guest thread
+    // NOTE: no Fl::awake() here: it crashes when called from the guest thread
     // (host TLS is corrupted there because compat mode leaves FS pointing at
     // the guest TEB, and Fl::awake -> fl_open_display -> Xlib reads TLS).
     // The raw syscall touches no TLS and no errno. Only the command that makes
@@ -313,8 +312,7 @@ fn fileFilters(allocator: std.mem.Allocator, json: []const u8) ![:0]const u8 {
 
 /// Parses one JSON record whose root is of type `root`, or null when there is nothing
 /// to apply. A record that does not parse is a producer/consumer mismatch, not
-/// a guest choice: name the drop so it is distinguishable from the guest not
-/// having asked for anything.
+/// a guest choice, so the drop is logged.
 fn parseRecord(comptime kind: []const u8, json: []const u8, root: enum { object, array }) ?std.json.Parsed(std.json.Value) {
     const parsed = std.json.parseFromSlice(std.json.Value, g_allocator, json, .{}) catch |e| {
         log.warn("fltk: " ++ kind ++ " record dropped, parse failed: {} (len={d})", .{ e, json.len });
@@ -583,8 +581,8 @@ pub fn init(allocator: std.mem.Allocator) !void {
     }
 
     // Initialize and show the window on THIS (main) thread. renderer.init runs
-    // BEFORE setupFS in main.zig, so the main thread's FS is still real host
-    // TLS here — FLTK/fontconfig initialize correctly.
+    // BEFORE setupFS in main.zig, so the main thread's FS is still host TLS
+    // here, which FLTK/fontconfig need to initialize.
     c.fltk_init(640, 480, "Zine", &.{
         .event = &eventCallback,
         .file = &fileCallback,
@@ -612,8 +610,8 @@ pub fn init(allocator: std.mem.Allocator) !void {
     }
 
     // fltk_init took FLTK's lock on this thread, and its mutex is recursive, so
-    // only this thread can release it. Kept, the FLTK thread blocks forever in
-    // its first Fl::check().
+    // only this thread can release it. If this thread kept it, the FLTK thread
+    // would block forever in its first Fl::check().
     c.fltk_unlock();
     const thread = try std.Thread.spawn(.{}, fltkEventLoop, .{});
     thread.detach();
@@ -662,7 +660,7 @@ test "the queue owns its strings and answers for a box it cannot show" {
     g_allocator = std.testing.allocator;
     const start = cmd_read.load(.acquire);
 
-    // Longer than any buffer the text used to be cut to.
+    // Long text must arrive uncut.
     const text: [5000]u8 = @splat('x');
     send(.{ .update_control_text = .{ .id = 1, .text = &text } });
     const queued = cString(cmd_queue[start].update_control_text.text);

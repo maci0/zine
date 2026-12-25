@@ -32,25 +32,24 @@ pub const Asset = struct {
 
 pub const assets = [_]Asset{
     // watchdog.js carries a gzip variant like the other scripts:
-    // precompressed at build time and served directly when negotiated, it
-    // costs a budget slot the total already absorbs. Served stripped it
-    // is ~0.5 KiB, and gzip saves about 200 bytes of it per first visit.
+    // precompressed at build time and served directly when negotiated. Served
+    // stripped it is ~0.5 KiB, and gzip saves about 200 bytes of it per first
+    // visit.
     .{ .path = "watchdog.js", .precompress = true, .digested_url = true },
-    // dialogs.js is the common-dialog builders app.js loads on first use.
+    // dialogs.js holds the common-dialog builders app.js loads on first use.
     // Precompressed like the other scripts: the visit that opens a dialog
     // pays its gzip bytes once, and the digested URL makes every later
     // dialog open a cache hit. Listed before app.js because app.js names
     // the bare `/dialogs.js` route it loads, and a reference is only
     // rewritten with the digests of assets already listed.
     .{ .path = "dialogs.js", .precompress = true, .digested_url = true },
-    // dialogs.css is the common-dialog rules app.js loads with dialogs.js
-    // on first use (see queueDialogMessage there). Precompressed and
-    // digested like the stylesheet it split from: the first dialog paints
-    // styled from an immutable cache entry, later opens fetch nothing.
-    // Listed before app.js for the same rewrite reason as dialogs.js.
+    // dialogs.css holds the common-dialog rules app.js loads with dialogs.js on
+    // first use (see queueDialogMessage there). Precompressed and digested like
+    // win2k.css, so later opens fetch nothing. Listed before app.js for the
+    // same rewrite reason as dialogs.js.
     .{ .path = "dialogs.css", .precompress = true, .digested_url = true },
-    // controls.css is the guest-control rules win2k.css used to carry
-    // render-blocking. Nothing on the first paint uses them; app.js
+    // controls.css holds the guest-control rules. Nothing on the first paint
+    // uses them, so they stay out of the render-blocking win2k.css; app.js
     // appends the sheet on the first custom_dialog / show_controls /
     // add_control message and waits for it before building the controls.
     // Precompressed and digested like dialogs.css. Listed before app.js

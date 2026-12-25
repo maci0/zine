@@ -2,8 +2,8 @@
 //!
 //! Scans the guest's `drive_c/Desktop` directory and builds the JSON message
 //! that describes it: entry names, kinds, extensions, and the icon group
-//! lifted out of a PE image for an `.exe` entry. The message is returned to
-//! the caller, which owns caching it and handing it to the backend.
+//! lifted out of a PE image for an `.exe` entry. The caller caches the message
+//! and hands it to the backend.
 
 const std = @import("std");
 const runtime = @import("../runtime.zig");
@@ -18,13 +18,12 @@ pub fn build(allocator: std.mem.Allocator) ![]const u8 {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    // readdir order is host filesystem order, not run order: buffering the
-    // entries and sorting by name makes the listing replay byte-for-byte.
+    // readdir order depends on the host filesystem; sorting the buffered
+    // entries by name makes the listing replay byte-for-byte.
     const DesktopEntry = struct { name: []const u8, kind: std.Io.File.Kind };
     var entries: std.ArrayList(DesktopEntry) = .empty;
-    // A missing Desktop is an empty listing, not a failed one: the browser
-    // is told there is nothing to show, instead of waiting for a listing
-    // that never comes (its Start menu sat on "Reading the Desktop…" until reopened).
+    // A missing Desktop is an empty listing, not a failed one: without a message the
+    // browser's Start menu stays on "Reading the Desktop…" until reopened.
     if (std.Io.Dir.cwd().openDir(runtime.io(), "drive_c/Desktop", .{ .iterate = true })) |opened| {
         var dir = opened;
         defer dir.close(runtime.io());
