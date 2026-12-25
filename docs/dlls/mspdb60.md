@@ -1,13 +1,13 @@
-# `mspdb60.dll` API Coverage
+# `mspdb60.dll` API coverage
 
-- **Registration module:** `src/win32/mspdb60.zig`
-- **Standalone DLL (`-Ddll=all`):** `src/dll/mspdb60_dll.zig`
-- **Target availability:** WASM only
-- **Total exports:** 18 (Full: 0, Partial: 0, Stub / No-op: 18, Data: 0)
+- Registration module: `src/win32/mspdb60.zig`
+- Standalone DLL (`-Ddll=all`): `src/dll/mspdb60_dll.zig`
+- Target availability: WASM only
+- Total exports: 18 (Full: 0, Partial: 0, Stub / No-op: 18, Data: 0)
 
 Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
-## Exported Functions and Symbols
+## Exported functions and symbols
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|

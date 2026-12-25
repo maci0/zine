@@ -1,13 +1,13 @@
-# `kernel32.dll` API Coverage
+# `kernel32.dll` API coverage
 
-- **Registration module:** `src/win32/kernel32.zig`
-- **Standalone DLL (`-Ddll=all`):** `src/dll/kernel32_dll.zig`
-- **Target availability:** Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
-- **Total exports:** 392 (Full: 57, Partial: 241, Stub / No-op: 94, Data: 0)
+- Registration module: `src/win32/kernel32.zig`
+- Standalone DLL (`-Ddll=all`): `src/dll/kernel32_dll.zig`
+- Target availability: Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
+- Total exports: 392 (Full: 57, Partial: 241, Stub / No-op: 94, Data: 0)
 
 Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
-## Exported Functions and Symbols
+## Exported functions and symbols
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|

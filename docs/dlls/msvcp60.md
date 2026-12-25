@@ -1,13 +1,13 @@
-# `msvcp60.dll` API Coverage
+# `msvcp60.dll` API coverage
 
-- **Registration module:** `src/win32/msvcp60.zig`
-- **Standalone DLL (`-Ddll=all`):** `src/dll/msvcp60_dll.zig`
-- **Target availability:** Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
-- **Total exports:** 39 (Full: 0, Partial: 15, Stub / No-op: 22, Data: 2)
+- Registration module: `src/win32/msvcp60.zig`
+- Standalone DLL (`-Ddll=all`): `src/dll/msvcp60_dll.zig`
+- Target availability: Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
+- Total exports: 39 (Full: 0, Partial: 15, Stub / No-op: 22, Data: 2)
 
 Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
-## Exported Functions and Symbols
+## Exported functions and symbols
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|

@@ -1,13 +1,13 @@
-# `version.dll` API Coverage
+# `version.dll` API coverage
 
-- **Registration module:** `src/win32/version.zig`
-- **Standalone DLL (`-Ddll=all`):** `src/dll/version_dll.zig`
-- **Target availability:** Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
-- **Total exports:** 6 (Full: 0, Partial: 4, Stub / No-op: 2, Data: 0)
+- Registration module: `src/win32/version.zig`
+- Standalone DLL (`-Ddll=all`): `src/dll/version_dll.zig`
+- Target availability: Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
+- Total exports: 6 (Full: 0, Partial: 4, Stub / No-op: 2, Data: 0)
 
 Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
-## Exported Functions and Symbols
+## Exported functions and symbols
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|

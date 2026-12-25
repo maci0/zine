@@ -1,13 +1,13 @@
-# `msvcrt.dll` API Coverage
+# `msvcrt.dll` API coverage
 
-- **Registration module:** `src/win32/msvcrt.zig`
-- **Standalone DLL (`-Ddll=all`):** `src/dll/msvcrt_dll.zig`
-- **Target availability:** Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
-- **Total exports:** 360 (Full: 71, Partial: 232, Stub / No-op: 44, Data: 13)
+- Registration module: `src/win32/msvcrt.zig`
+- Standalone DLL (`-Ddll=all`): `src/dll/msvcrt_dll.zig`
+- Target availability: Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
+- Total exports: 360 (Full: 71, Partial: 232, Stub / No-op: 44, Data: 13)
 
 Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
-## Exported Functions and Symbols
+## Exported functions and symbols
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|
