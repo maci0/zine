@@ -117,6 +117,21 @@ async function checkDefault(sbomPath: string): Promise<void> {
     }
   }
 
+  const win2kcss = componentNamed("win2kcss");
+  if (!win2kcss) {
+    fail("win2kcss component missing");
+  } else {
+    const props = propsOf(win2kcss);
+    const zigHash = props.get("zine:zigContentHash") ?? "";
+    if (!zigHash || !zon.includes(zigHash)) {
+      fail(`win2kcss zigContentHash ${JSON.stringify(zigHash)} is not the build.zig.zon pin`);
+    }
+    const licFile = props.get("zine:licenseFile") ?? "";
+    if (licFile !== "share/licenses/zine/win2kcss.LICENSE") {
+      fail(`win2kcss licenseFile is ${JSON.stringify(licFile)}`);
+    }
+  }
+
   const installed = new Set(
     [...new Bun.Glob("**/*").scanSync("zig-out/share/licenses")].map(
       (p) => `share/licenses/${p}`,

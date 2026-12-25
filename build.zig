@@ -867,6 +867,8 @@ const sbom_toml_version = "0.3.0";
 // as the zine:zigContentHash property rather than a SHA-256 hash entry a
 // scanner would compare 64 hex characters against and never match.
 const sbom_toml_hash = "toml-0.3.0-bV14BRmkAQDSILPPyXc31aAXPtJa1Uh8Frug3i6InAUc";
+const sbom_win2kcss_version = "0.1.0";
+const sbom_win2kcss_hash = "win2kcss-0.1.0-YwR60eeZCQBMeibQFkacDBjAJU9eZqrTssYj68yY8qDX";
 
 // The SHA-256 of the vendored VanJS repackaging, as hex. VanJS has no upstream
 // version recorded in this tree (the vendored file is a re-wrap, so it matches
@@ -924,6 +926,14 @@ fn addSbom(b: *std.Build, system_libraries: []const SystemLibrary) void {
         std.log.err("build.zig.zon no longer pins zig-toml hash {s}; update sbom_toml_hash and the SBOM in build.zig", .{sbom_toml_hash});
         @panic("SBOM dependency hash is stale");
     }
+    if (std.mem.find(u8, zon, "win2kcss-" ++ sbom_win2kcss_version ++ "-") == null) {
+        std.log.err("build.zig.zon no longer resolves win2kcss {s}; update sbom_win2kcss_version and the SBOM in build.zig", .{sbom_win2kcss_version});
+        @panic("SBOM dependency version is stale");
+    }
+    if (std.mem.find(u8, zon, sbom_win2kcss_hash) == null) {
+        std.log.err("build.zig.zon no longer pins win2kcss hash {s}; update sbom_win2kcss_hash and the SBOM in build.zig", .{sbom_win2kcss_hash});
+        @panic("SBOM dependency hash is stale");
+    }
 
     var vendored_vanjs: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(@embedFile("src/gui/van.min.js"), &vendored_vanjs, .{});
@@ -935,6 +945,7 @@ fn addSbom(b: *std.Build, system_libraries: []const SystemLibrary) void {
 
     const zine_ref = "pkg:generic/zine@" ++ package_version;
     const toml_ref = "pkg:github/sam701/zig-toml@" ++ sbom_toml_commit;
+    const win2kcss_ref = "pkg:github/maci0/win2kcss@v" ++ sbom_win2kcss_version;
     // generic, not npm: the vendored bytes are a local repackaging that
     // matches no published artifact (see sbom_vanjs_sha256), so an npm purl
     // would name a package the inventory cannot verify against.
@@ -1029,13 +1040,31 @@ fn addSbom(b: *std.Build, system_libraries: []const SystemLibrary) void {
         "        { \"name\": \"zine:vendored\", \"value\": \"src/gui/van.min.js\" },\n" ++
         "        { \"name\": \"zine:licenseFile\", \"value\": \"share/licenses/zine/van.LICENSE\" }\n" ++
         "      ]\n" ++
+        "    },\n" ++
+        "    {\n" ++
+        "      \"type\": \"library\",\n" ++
+        "      \"bom-ref\": \"" ++ win2kcss_ref ++ "\",\n" ++
+        "      \"name\": \"win2kcss\",\n" ++
+        "      \"version\": \"" ++ sbom_win2kcss_version ++ "\",\n" ++
+        "      \"purl\": \"" ++ win2kcss_ref ++ "\",\n" ++
+        "      \"licenses\": [ { \"license\": { \"id\": \"MIT\" } } ],\n" ++
+        "      \"externalReferences\": [\n" ++
+        "        { \"type\": \"vcs\", \"url\": \"https://github.com/maci0/win2kcss\" },\n" ++
+        "        { \"type\": \"distribution\", \"url\": \"https://github.com/maci0/win2kcss/releases/download/v" ++ sbom_win2kcss_version ++ "/win2kcss-" ++ sbom_win2kcss_version ++ ".tar.gz\" }\n" ++
+        "      ],\n" ++
+        "      \"properties\": [\n" ++
+        "        { \"name\": \"zine:consumer\", \"value\": \"src/gui/web_ui.zig\" },\n" ++
+        "        { \"name\": \"zine:zigContentHash\", \"value\": \"" ++ sbom_win2kcss_hash ++ "\" },\n" ++
+        "        { \"name\": \"zine:licenseFile\", \"value\": \"share/licenses/zine/win2kcss.LICENSE\" }\n" ++
+        "      ]\n" ++
         "    }";
     const document_full = b.fmt("{s}{s}\n" ++
         "  ],\n" ++
         "  \"dependencies\": [\n" ++
-        "    {{ \"ref\": \"" ++ zine_ref ++ "\", \"dependsOn\": [ \"" ++ toml_ref ++ "\", \"" ++ vanjs_ref ++ "\"{s} ] }},\n" ++
+        "    {{ \"ref\": \"" ++ zine_ref ++ "\", \"dependsOn\": [ \"" ++ toml_ref ++ "\", \"" ++ vanjs_ref ++ "\", \"" ++ win2kcss_ref ++ "\"{s} ] }},\n" ++
         "    {{ \"ref\": \"" ++ toml_ref ++ "\", \"dependsOn\": [] }},\n" ++
-        "    {{ \"ref\": \"" ++ vanjs_ref ++ "\", \"dependsOn\": [] }}{s}\n" ++
+        "    {{ \"ref\": \"" ++ vanjs_ref ++ "\", \"dependsOn\": [] }},\n" ++
+        "    {{ \"ref\": \"" ++ win2kcss_ref ++ "\", \"dependsOn\": [] }}{s}\n" ++
         "  ]\n" ++
         "}}\n", .{ document, components, zine_edge, edges });
 
