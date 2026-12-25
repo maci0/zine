@@ -259,7 +259,7 @@ pub fn raw_alloc(size: usize) ?*anyopaque {
     // Native: bump-allocate from low-address heap
     const total = actual_size + 8;
     const ptr = heapAlloc(total) orelse {
-        trace.print("[CRITICAL] raw_alloc({d}) -> heapAlloc failed!\n", .{actual_size});
+        trace.print("[CRITICAL] raw_alloc({d}) -> heapAlloc failed\n", .{actual_size});
         return null;
     };
     const header = @as(*usize, @ptrCast(@alignCast(ptr)));

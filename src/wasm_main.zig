@@ -181,7 +181,7 @@ pub fn main(init: std.process.Init) !void {
                     \\                      accepted as --argv0=<name>
                     \\  -t, --trace         Enable all tracing (API + instructions)
                     \\      --trace-api     Enable API tracing only
-                    \\      --trace-insn    Enable x86 instruction tracing only
+                    \\      --trace-insn    Same as --trace: instruction lines need API tracing on
                     \\      --profile       Enable profiling (hot code, opcodes, stubs)
                     \\  -q, --quiet         Only report warnings and errors on stderr
                     \\
@@ -194,7 +194,7 @@ pub fn main(init: std.process.Init) !void {
                     \\
                     \\Environment:
                     \\  ZINE_TRACE          Set to any value to enable API tracing
-                    \\  ZINE_TRACE_INSN     Set to any value to enable instruction tracing
+                    \\  ZINE_TRACE_INSN     Set to any value to enable API and instruction tracing
                     \\  ZINE_PROFILE        Set to any value to enable profiling
                     \\  ZINE_LOG_LEVEL      fatal, error, err, warn, info, trace (default: trace)
                     \\  ZINE_CWD            Absolute POSIX path used as the guest working
@@ -204,7 +204,9 @@ pub fn main(init: std.process.Init) !void {
                     \\                      epoch; unset uses the host clock
                     \\  ZINE_CLOCK_STEP_NS  Guest clock advance per read, ns
                     \\                      (default: 1000000; needs ZINE_VIRTUAL_CLOCK_NS)
-                    \\  ZINE_SEED             Seed every guest-visible random draw (UuidCreate, CryptGenRandom, rand) from one stream; unset keeps host secure randomness
+                    \\  ZINE_SEED           Seed every guest-visible random draw (UuidCreate,
+                    \\                      CryptGenRandom, rand) from one stream; unset
+                    \\                      keeps host secure randomness
                     \\
                     \\Examples:
                     \\  wasmtime --dir=. zine.wasm32.wasm -- myapp.exe

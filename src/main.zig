@@ -193,7 +193,7 @@ pub fn main(init: std.process.Init) !void {
                     \\                      accepted as --argv0=<name>
                     \\  -t, --trace         Enable all tracing (API + instructions)
                     \\      --trace-api     Enable API tracing only
-                    \\      --trace-insn    Enable x86 instruction tracing only
+                    \\      --trace-insn    Same as --trace: instruction lines need API tracing on
                     \\      --profile       Enable profiling (hot code, opcodes, stubs)
                     \\  -q, --quiet         Only report warnings and errors on stderr
                     \\
@@ -212,7 +212,7 @@ pub fn main(init: std.process.Init) !void {
                     \\
                     \\Environment:
                     \\  ZINE_TRACE          Set to any value to enable API tracing
-                    \\  ZINE_TRACE_INSN     Set to any value to enable instruction tracing
+                    \\  ZINE_TRACE_INSN     Set to any value to enable API and instruction tracing
                     \\  ZINE_PROFILE        Set to any value to enable profiling
                     \\  ZINE_LOG_LEVEL      fatal, error, err, warn, info, trace (default: trace)
                     \\  ZINE_WEB_HOST       Web UI bind address, IP literal (default: 127.0.0.1)

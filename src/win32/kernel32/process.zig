@@ -1903,7 +1903,7 @@ pub fn CreateThread(lpThreadAttributes: usize, dwStackSize: usize, lpStartAddres
     // CreateThread cannot pick the same entry and spawn into it too. The
     // handle comes from the claimed slot (see claimThreadInfo).
     const ti = claimThreadInfo() orelse {
-        if (trace.enable_tracing) trace.print("KERNEL32: CreateThread failed — thread registry full\n", .{});
+        if (trace.enable_tracing) trace.print("KERNEL32: CreateThread failed, thread registry full\n", .{});
         return fail(ERROR_NOT_ENOUGH_MEMORY);
     };
     const handle = ti.handle;

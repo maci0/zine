@@ -105,7 +105,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
 
     // Guard against re-entrant exceptions (e.g., SEH handler itself faults).
     if (seh_state.raise_exception_depth >= 1) {
-        if (trace.enable_tracing) trace.print("KERNEL32: RaiseException(code={x}) — NESTED, signaling handler fault\n", .{dwExceptionCode});
+        if (trace.enable_tracing) trace.print("KERNEL32: RaiseException(code={x}): NESTED, signaling handler fault\n", .{dwExceptionCode});
         seh_state.handler_faulted = true;
         return;
     }
@@ -181,7 +181,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
             // redirect for the suspended interpreter — stop the walk.
             if (comptime platform.uses_guest_memory) {
                 if (seh_state.wasm_seh_redirect != null) {
-                    if (trace.enable_tracing) trace.print("  WASM SEH redirect set — stopping walk\n", .{});
+                    if (trace.enable_tracing) trace.print("  WASM SEH redirect set, stopping walk\n", .{});
                     return;
                 }
             }
@@ -216,7 +216,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
     // STATUS_FATAL_APP_EXIT (0x40000015) — from _amsg_exit (R6025 pure virtual call, etc.)
     // Instead of terminating, return gracefully. The calling code may recover.
     if (dwExceptionCode == 0x40000015) {
-        if (trace.enable_tracing) trace.print("KERNEL32: RaiseException(STATUS_FATAL_APP_EXIT) — suppressed, returning\n", .{});
+        if (trace.enable_tracing) trace.print("KERNEL32: RaiseException(STATUS_FATAL_APP_EXIT) suppressed, returning\n", .{});
         return;
     }
 
@@ -224,7 +224,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
     // are non-fatal control flow mechanisms.  Return gracefully instead of
     // crashing — the guest code may be able to continue.
     if (dwExceptionCode & 0x20000000 != 0) {
-        if (trace.enable_tracing) trace.print("KERNEL32: RaiseException(code={x}) — software exception, returning\n", .{dwExceptionCode});
+        if (trace.enable_tracing) trace.print("KERNEL32: RaiseException(code={x}): software exception, returning\n", .{dwExceptionCode});
         return;
     }
 
@@ -232,7 +232,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
     // The Delphi exception handler was skipped to prevent an infinite loop
     // in SysUtils.Format. Returning lets the app continue with degraded state.
     if (dwExceptionCode == 0xC0000005) {
-        if (trace.enable_tracing) trace.print("KERNEL32: Unhandled AV — returning gracefully\n", .{});
+        if (trace.enable_tracing) trace.print("KERNEL32: Unhandled AV, returning\n", .{});
         return;
     }
 

@@ -373,7 +373,7 @@ fn resolveImportsIndexed(env: *Environment, mod: *Module, index: *DllIndex) !voi
 
             if (!loaded_mod.imports_resolved.load(.acquire)) {
                 resolveImportsIndexed(env, loaded_mod, index) catch |resolve_err| {
-                    log.warn("loader: failed to resolve imports for {s}: {} — its exports will be stubs", .{ dll_name, resolve_err });
+                    log.warn("loader: failed to resolve imports for {s}: {}; its exports will be stubs", .{ dll_name, resolve_err });
                 };
             }
 

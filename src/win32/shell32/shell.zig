@@ -117,7 +117,7 @@ pub fn ShellAboutW(hWnd: usize, szApp: usize, szOtherStuff: usize, hIcon: usize)
             "Microsoft Windows 2000\n" ++
             "5.00.2195\n" ++
             "\n" ++
-            "Powered by zine — Win2K emulation layer\n" ++
+            "Powered by zine, a Win2K emulation layer\n" ++
             "github.com/maci0/zine",
         .{
             app_name,

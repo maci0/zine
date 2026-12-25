@@ -845,7 +845,7 @@ noinline fn handleFault(sig: std.posix.SIG, info: *const std.posix.siginfo_t, uc
                         dispatch(uctx, thunk_id);
                     return;
                 } else if (code[0] == 0x0F and code[1] == 0xA2) {
-                    if (trace.enable_tracing) trace.print("CPUID TRAPPED!\n", .{});
+                    if (trace.enable_tracing) trace.print("CPUID trapped\n", .{});
                     // CPUID trapped! Emulate a basic Pentium Pro to appease MSVC6 heuristics
                     const leaf = @as(u32, @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[reg_ax]))));
                     var eax: u32 = 0;
@@ -1451,7 +1451,7 @@ pub fn mapNullPage() void {
     ) catch |e| {
         // Non-fatal: some programs work without NULL page mapping, but
         // Delphi apps that read NULL pointers will segfault without it.
-        log.warn("failed to map null page (mmap_min_addr?): {} — Delphi NULL reads may crash", .{e});
+        log.warn("failed to map null page (mmap_min_addr?): {}; Delphi NULL reads may crash", .{e});
     };
 }
 
@@ -1462,7 +1462,7 @@ pub fn raiseStackLimit() void {
             var new_rlim = rlim;
             new_rlim.cur = rlim.max;
             _ = std.posix.setrlimit(.STACK, new_rlim) catch |e| {
-                log.warn("failed to raise stack limit: {} — deep recursion (MSVC _chkstk) may fail", .{e});
+                log.warn("failed to raise stack limit: {}; deep recursion (MSVC _chkstk) may fail", .{e});
             };
         } else |_| {}
     }
