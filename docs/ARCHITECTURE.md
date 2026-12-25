@@ -1,16 +1,16 @@
-# Zine Architecture
+# Zine architecture
 
-Zine emulates 32-bit Windows PEs on Linux (x86/x86_64), macOS (aarch64/x86_64),
-and WebAssembly, resolving imports via built-in Win32 stubs and rendering GUIs
-over WebSocket or optional FLTK 1.4 (Linux x86/x86_64, macOS).
+Zine runs 32-bit Windows PEs on Linux (x86/x86_64), macOS (aarch64/x86_64), and
+WebAssembly. It resolves their imports to built-in Win32 stubs and renders their GUIs
+over WebSocket or, optionally, with FLTK 1.4 (Linux x86/x86_64, macOS).
 
-## High-Level Overview
+## High-level overview
 
-![Zine Architecture — Abstraction Layers](diagrams/architecture-layers.svg)
+![Zine architecture: abstraction layers](diagrams/architecture-layers.svg)
 
-![Guest Address Space and Win32 Thunk Dispatch](diagrams/memory-and-thunk-dispatch.svg)
+![Guest address space and Win32 thunk dispatch](diagrams/memory-and-thunk-dispatch.svg)
 
-## Build Targets
+## Build targets
 
 The build system (`build.zig`) supports six target combinations:
 
@@ -23,67 +23,58 @@ The build system (`build.zig`) supports six target combinations:
 | **wasm32** | `wasm32-wasi` | Software interpreter under WASI. Memory: 256 MB initial, 2 GB max. |
 | **wasm64** | `wasm64-wasi` | Experimental 64-bit WASI build of `wasm_main.zig`; same interpreter path, not in test suites. |
 
----
-
 ## Subsystems
 
-### 1. Entry Points
+### 1. Entry points
 
-**Native** — [`src/main.zig`](../src/main.zig)
+#### Native: [`src/main.zig`](../src/main.zig)
 
-CLI parsing:
-- `-t`, `--trace`: API + instruction tracing
-- `--trace-api` / `--trace-insn`: API or instruction tracing only
+The native entry point parses the CLI:
+- `-t`, `--trace`, `--trace-insn`: API and instruction tracing
+- `--trace-api`: API tracing only
 - `-i`, `--interpret`: software x86 interpreter
-- `--jit`: x86-to-WASM JIT (validates on native; executes with `-Djit_host=true` + JIT host)
-- `--profile`: hot code pages, opcodes, stub calls
+- `--jit`: x86-to-WASM JIT (validates on native; executes with `-Djit_host=true` and a JIT host)
+- `--profile`: report hot code pages, opcodes, and stub calls
 - `-q`, `--quiet`: warnings and errors only on stderr
 - `--argv0 <name>` / `--argv0=<name>`: override guest `argv[0]`
 - `-o`, `--output <auto|text|json>` (or `=<fmt>`): diagnostic format (`auto` stays text on pipes)
-- `schema`: print CLI Spec and exit (`zine -- schema` runs a file named `schema`)
-- `update`, `upgrade`: install latest release (`--check` reports only)
-- `--fltk`: native FLTK GUI instead of web UI
-- `--no-gui`: disable GUI even for GUI-subsystem apps
+- `schema`: print the CLI Spec and exit (`zine -- schema` runs a file named `schema`)
+- `update`, `upgrade`: install the latest release (`--check` reports only)
+- `--fltk`: native FLTK GUI instead of the web UI
+- `--no-gui`: no GUI, even for GUI-subsystem apps
 - `-h`, `--help` / `-v`, `--version`: help / version
 - `--`: end of zine options
-- Env vars: `ZINE_LOG_LEVEL`, `ZINE_TRACE`, `ZINE_TRACE_INSN`, `ZINE_PROFILE`, `ZINE_WEB_HOST`, `ZINE_WEB_PORT`, `ZINE_VIRTUAL_CLOCK_NS`, `ZINE_CLOCK_STEP_NS`, `ZINE_CWD` (WASI), `ZINE_SEED`, `NO_COLOR`
 
-Also handles `.bat`/`.cmd` preprocessing (`bat.zig`), `SIGSEGV`/`SIGFPE`/`SIGILL` signal handlers (SEH + AppCompat shims), BAT-derived `PATH`/`argv`/`envp`, module loading/imports, and `IMAGE_SUBSYSTEM_WINDOWS_GUI` detection.
+The environment variables are `ZINE_LOG_LEVEL`, `ZINE_TRACE`, `ZINE_TRACE_INSN`, `ZINE_PROFILE`, `ZINE_WEB_HOST`, `ZINE_WEB_PORT`, `ZINE_VIRTUAL_CLOCK_NS`, `ZINE_CLOCK_STEP_NS`, `ZINE_CWD`, `ZINE_SEED`, and `NO_COLOR`.
 
-Native execution modes: **direct native** (default on x86; x86_64 runs in compat mode via thunks), **interpreter** (`--interpret`), or **JIT-validated interpretation** (`--jit`; compiled-block execution needs `-Djit_host=true` with `jit_compile`/`jit_call`).
+The entry point also preprocesses `.bat`/`.cmd` files (`bat.zig`), derives `PATH`/`argv`/`envp` from them, installs the `SIGSEGV`/`SIGFPE`/`SIGILL` signal handlers (SEH and AppCompat shims), loads modules and imports, and detects `IMAGE_SUBSYSTEM_WINDOWS_GUI`.
 
-**WASM** — [`src/wasm_main.zig`](../src/wasm_main.zig)
+There are three native execution modes: direct native execution (the default on x86; x86_64 runs in compat mode via thunks), the interpreter (`--interpret`), and JIT-validated interpretation (`--jit`; executing the compiled blocks needs `-Djit_host=true` with `jit_compile`/`jit_call`).
 
-Runs under WASI (e.g. `wasmtime`), defaulting to the interpreter (`--jit` executes compiled blocks when the host provides `jit_compile`/`jit_call`, e.g. `zine-host`). Combined buffer layout: `[PE image] [stack (SizeOfStackReserve, 64KB–16MB)] [thunks (24 KB, THUNK_RESERVE_BYTES)] [heap (SizeOfHeapReserve, 128MB–512MB)]`, keeping thunks past `SizeOfImage`.
+#### WASM: [`src/wasm_main.zig`](../src/wasm_main.zig)
 
----
+The WASM entry point runs under WASI (e.g. `wasmtime`) and uses the interpreter by default. `--jit` executes compiled blocks when the host provides `jit_compile`/`jit_call`, as `zine-host` does. A `-Dbrowser_ui=true` build runs in a browser worker instead (see [`WASM_PLAN.md`](WASM_PLAN.md)). The combined buffer is laid out as `[PE image] [stack (SizeOfStackReserve, 64KB–16MB)] [thunks (24 KB, THUNK_RESERVE_BYTES)] [heap (SizeOfHeapReserve, 128MB–512MB)]`, which keeps the thunks past `SizeOfImage`.
 
-### 2. PE Parser
+### 2. PE parser
 
-[`src/pe.zig`](../src/pe.zig) · [`src/pe_resources.zig`](../src/pe_resources.zig)
+[`src/pe.zig`](../src/pe.zig) defines the PE/COFF (Common Object File Format) data structures (`IMAGE_DOS_HEADER`, `IMAGE_NT_HEADERS32`, `IMAGE_SECTION_HEADER`, etc.) and the `PEParser` struct, which parses PE files from raw byte buffers. The parser validates the MZ (Mark Zbikowski, the DOS signature `0x5A4D`) and PE signatures, extracts the section headers, and has accessors for the NT headers and sections.
 
-Defines all PE/COFF (Common Object File Format) data structures (`IMAGE_DOS_HEADER`, `IMAGE_NT_HEADERS32`, `IMAGE_SECTION_HEADER`, etc.) and provides the `PEParser` struct for parsing PE files from raw byte buffers. The parser validates the MZ (Mark Dziewulski, the DOS signature `0x5A4D`) and PE signatures, extracts section headers, and provides accessors for the NT headers and sections.
+[`src/pe_resources.zig`](../src/pe_resources.zig) declares the three-level resource directory structs (Type → Name → Language) and the `RT_*` constants. `Module.getResource()` in `src/loader/module.zig` walks them to extract icons, menus, dialogs, and other embedded resources.
 
-`pe_resources.zig` declares the three-level resource directory structs (Type → Name → Language) and the `RT_*` constants. The walk that `Module.getResource()` performs over them lives in `src/loader/module.zig`; it extracts icons, menus, dialogs, and other embedded resources.
+### 3. Module loader
 
----
-
-### 3. Module Loader
-
-[`src/loader/`](../src/loader/)
-
-The loader subsystem consists of eight modules: four core modules, `json_utils.zig`, and three resource parsers:
+The loader in [`src/loader/`](../src/loader/) consists of eight modules: four core modules, `json_utils.zig`, and three resource parsers:
 
 | Module | Responsibility |
 |--------|---------------|
 | [module.zig](../src/loader/module.zig) | Loads a PE file from disk, maps it into memory via `platform.mmap`, copies section data, and applies base relocations if the image was loaded at a non-preferred address. |
 | [registry.zig](../src/loader/registry.zig) | Maintains a name → `Module*` mapping and search path list. Handles DLL (Dynamic Link Library) search order. `modulesInLoadOrder` and `findModuleByName` read the insertion-ordered list rather than the map, so import resolution and a name two modules share resolve the same way on every run. |
 | [env.zig](../src/loader/env.zig) | The `Environment` struct ties together the module registry and built-in stub exports. Provides `resolveExport()` which first checks built-in stubs (our verified implementations), then falls back to PE DLLs loaded from disk. Also contains `addBuiltinExportComptime()`, which registers a comptime thunk handler as a builtin export and fixes the calling convention at registration via `isCdeclExport` in [`src/calling_convention.zig`](../src/calling_convention.zig): MSVCRT/MSVCP modules and USER32 `wsprintfA`/`wsprintfW` are cdecl, everything else is stdcall unless registered thiscall. |
-| [loader.zig](../src/loader/loader.zig) | Walks the PE import directory, resolves each function by name or ordinal, and patches the IAT (Import Address Table). On native targets, writes host function addresses directly. On WASM, allocates `INT 0xFE` thunk stubs in guest memory. The `DllMain` (`DLL_PROCESS_ATTACH`) call for a loaded PE DLL belongs to KERNEL32's `LoadLibraryA` path ([kernel32/process.zig](../src/win32/kernel32/process.zig)), not here. |
+| [loader.zig](../src/loader/loader.zig) | Walks the PE import directory, resolves each function by name or ordinal, and patches the IAT (Import Address Table). On native targets, writes host function addresses directly. On WASM, allocates `INT 0xFE` thunk stubs in guest memory. The `DllMain` (`DLL_PROCESS_ATTACH`) call for a loaded PE DLL is made in [kernel32/process.zig](../src/win32/kernel32/process.zig) (`LoadLibraryA`, or `attachStaticImports` for linked DLLs of guests in guest memory), not here. |
 | [json_utils.zig](../src/loader/json_utils.zig) | Shared JSON reader for the resource parsers (dialog, icon, menu). |
 | [dialog_parser.zig](../src/loader/dialog_parser.zig), [icon_parser.zig](../src/loader/icon_parser.zig), [menu_parser.zig](../src/loader/menu_parser.zig) | Parsers for PE dialog, icon, and menu resources. |
 
-#### Import Resolution Flow
+#### Import resolution flow
 
 ```mermaid
 flowchart TD
@@ -100,78 +91,67 @@ flowchart TD
     H -->|No| K["Patch to not_implemented\nRegister as unresolved"]
 ```
 
----
+### 4. x86 emulation engine
 
-### 4. x86 Emulation Engine
-
-[`src/x86/`](../src/x86/)
-
-The software interpreter is the WASM default (with `--jit` through a supporting JIT host, compiled blocks execute instead) and is used on native with `--interpret`.
+The software interpreter in [`src/x86/`](../src/x86/) is the default on WASM and macOS and runs on native Linux with `--interpret`. On WASM, `--jit` with a supporting JIT host executes compiled blocks instead.
 
 | Module | Responsibility |
 |--------|---------------|
 | [cpu.zig](../src/x86/cpu.zig) | CPU state: 8 GPRs (General Purpose Registers: EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI), EIP (Extended Instruction Pointer), segment registers, lazy EFLAGS (CPU status flags register), FPU (Floating Point Unit) state, and guest memory reference. Provides inline typed accessors for 8/16/32-bit register operations and stack push/pop. |
 | [decoder.zig](../src/x86/decoder.zig) | Instruction decoder. Reads opcode bytes, prefixes, ModR/M (addressing mode byte), SIB (Scale-Index-Base byte), displacement, and immediates from the code stream. Produces a compact `Instruction` struct (~28 bytes) using flat `OpKind`/register/memory fields instead of tagged unions, optimized for cache-friendly decode caching. |
 | [decode_cache.zig](../src/x86/decode_cache.zig) | Instruction decode cache (inspired by Blink's `OpCache`). A 1024-entry hash-indexed cache that maps guest EIP addresses to previously decoded instructions, eliminating redundant decoding in loops. Validated by EIP tag, fetch length, and every fetched byte. |
-| [execute.zig](../src/x86/execute.zig) | The main interpreter loop. Fetches, decodes (via decode cache), and executes x86 instructions. Features branch fusion — short Jcc (0x70–0x7F) and near Jcc (0F 80–8F) instructions following flag-setting ops are executed inline, saving a full decode/dispatch cycle. All hot-path helper functions (readOperand, writeOperand, `Cpu.effectiveAddress`) are marked `inline`. Dispatches `INT 0xFE` to the thunk table. Delegates FPU operations to `fpu.zig`. |
+| [execute.zig](../src/x86/execute.zig) | The main interpreter loop. Fetches, decodes (via decode cache), and executes x86 instructions. Branch fusion executes short Jcc (0x70–0x7F) and near Jcc (0F 80–8F) instructions that follow flag-setting ops inline, saving a full decode/dispatch cycle. All hot-path helper functions (readOperand, writeOperand, `Cpu.effectiveAddress`) are marked `inline`. Dispatches `INT 0xFE` to the thunk table. Delegates FPU operations to `fpu.zig`. |
 | [sse.zig](../src/x86/sse.zig) | SSE/SSE2/MMX instruction execution. Handles all SIMD instructions dispatched from `execute.zig`. Prefix byte determines variant (none=PS/MMX, 66=PD/XMM integer, F3=SS, F2=SD). |
 | [flags.zig](../src/x86/flags.zig) | Lazy EFLAGS computation. Defers CF (Carry), ZF (Zero), SF (Sign), OF (Overflow), PF (Parity) flag calculations until read, recording the operation type and operands. |
 | [fpu.zig](../src/x86/fpu.zig) | x87 FPU state (ST(0)–ST(7) floating-point register stack, control/status words) and arithmetic, with the control word's rounding and precision and the status word's exception flags. |
 | [exception.zig](../src/x86/exception.zig) | Exceptions that guest instructions raise under the interpreter (`#DE`, `#UD`, `#BP`, `#BR`, `#MF`, jumps to unmapped addresses). Builds `EXCEPTION_RECORD` + `CONTEXT` on the guest stack and runs the handlers of the `FS:[0]` chain as guest code; `INT 0xFD` at their return address brings the disposition back. |
-| [memory.zig](../src/x86/memory.zig) | `GuestMemory` struct — translates guest virtual addresses to host buffer offsets. Provides inline `read8/16/32`, `write8/16/32`, and `readSlice`/`writeSlice`. Supports `native_linear` mode for direct host memory access when using `--interpret` on native targets. |
+| [memory.zig](../src/x86/memory.zig) | `GuestMemory` struct, which translates guest virtual addresses to host buffer offsets. Provides inline `read8/16/32`, `write8/16/32`, and `readSlice`/`writeSlice`. Supports `native_linear` mode for direct host memory access when using `--interpret` on native targets. |
 | [thunks.zig](../src/x86/thunks.zig) | Thunk dispatch table. Maps thunk IDs to handlers. On `INT 0xFE`, reads the 4-byte thunk ID from the code stream and calls the registered handler with the CPU state. Also manages the native import registry for stdcall (callee-cleans-stack calling convention) parameter cleanup. |
 | [compat_thunks.zig](../src/x86/compat_thunks.zig) | x86_64 compatibility mode thunk pool. Allocates `INT 0xFE` stubs in a 256KB executable pool in the low 4GB (`MAP_32BIT`). When the SIGSEGV handler detects `CD FE`, `dispatchFromSignal()` reads 32-bit args from the guest stack, calls 64-bit Zig stubs, and writes results back via ucontext. Also provides `enterCompatMode()` which uses `iretq` to switch CS to 0x23 and start the PE. |
 | [compat_abi.zig](../src/x86/compat_abi.zig) | Native adapters for pointer slots in the guest's fixed 32-bit ABI on 64-bit hosts: pointer outputs are staged in host-sized slots, then copied back as exactly four bytes so adjacent guest memory is never overwritten. |
 
-#### Thunk Mechanism (WASM, macOS & x86_64 Compat Mode)
+#### Thunk mechanism (WASM, macOS, and x86_64 compat mode)
 
-On WASM, macOS, and x86_64, Win32 API calls can't be dispatched by jumping to native function pointers directly. Instead, all three use the same `INT 0xFE + thunk_id` mechanism:
+On WASM, macOS, and x86_64, a guest cannot call a Win32 stub by jumping to its native function pointer. All three use the same `INT 0xFE + thunk_id` mechanism instead:
 
 1. During import resolution, each stub gets a thunk slot written into guest memory: `CD FE` (`INT 0xFE`, a software interrupt) followed by a 4-byte thunk ID.
 2. The PE's IAT is patched to point to this thunk code.
 3. When the guest x86 code executes `CALL [IAT_entry]`, it jumps to the thunk.
-4. **WASM & macOS (`platform.uses_guest_memory`)**: The interpreter's `INT 0xFE` handler reads the thunk ID and dispatches to the registered Zig function.
-   **x86_64 Linux**: `INT 0xFE` in 32-bit compat mode (CS=0x23) triggers SIGSEGV. The signal handler detects `CD FE` at the faulting IP, reads the thunk ID, and calls `compat_thunks.dispatchFromSignal()` which marshals 32-bit args from the guest stack (via RSP in ucontext), calls the 64-bit Zig stub, writes the return value to RAX, adjusts RSP for stdcall, and sets RIP to the return address.
-5. The handler reads arguments from the guest stack, calls the stub function, writes the return value to EAX, and adjusts ESP for stdcall cleanup.
+4. On WASM and macOS (`platform.uses_guest_memory`), the interpreter's `INT 0xFE` handler reads the thunk ID and dispatches to the registered Zig function. On x86_64 Linux, `INT 0xFE` in 32-bit compat mode (CS=0x23) triggers SIGSEGV. The signal handler detects `CD FE` at the faulting IP, reads the thunk ID, and calls `compat_thunks.dispatchFromSignal()`.
+5. The dispatcher reads the 32-bit arguments from the guest stack, calls the stub function, writes the return value to EAX, and adjusts ESP for stdcall cleanup. On x86_64 it does so through the ucontext (RAX, RSP, and RIP, which it sets to the return address).
 
-> **Note (WASM & macOS):** Thunks live in a dedicated 24 KB region *beyond* the PE image and stack in the `GuestMemory` combined buffer (see [`MEMORY_LAYOUT.md`](MEMORY_LAYOUT.md) and [`memory-and-thunk-dispatch.svg`](diagrams/memory-and-thunk-dispatch.svg)).
+On WASM and macOS, thunks live in a dedicated 24 KB region past the PE image and stack in the `GuestMemory` combined buffer (see [`MEMORY_LAYOUT.md`](MEMORY_LAYOUT.md) and [`memory-and-thunk-dispatch.svg`](diagrams/memory-and-thunk-dispatch.svg)). On x86_64 Linux they live in a 256 KB executable pool mapped with `MAP_32BIT`, so that their addresses fit in 32-bit IAT slots (~2-5 µs per call).
 
-> **Note (x86_64 Linux):** Thunks live in a 256 KB executable pool mapped with `MAP_32BIT` so addresses fit in 32-bit IAT slots (~2-5µs per call).
+### 5. Win32 API stubs
 
----
+The Win32 API is implemented in [`src/win32/`](../src/win32/) by 37 embedded stub modules: 36 registered on every target, plus `mspdb60` on WASM only. Of the 37, 36 have a standalone DLL source under `src/dll/`, including `mspdb60`. `mpr` has none, so `-Dexternal-stubs` builds do not produce an `mpr.dll`. `rcdll` is registered on every target because the real RCDLL.DLL fails to compile DIALOG templates on native.
 
-### 5. Win32 API Stubs
-
-[`src/win32/`](../src/win32/)
-
-Zine implements 37 embedded stub modules that provide Win32 API compatibility: 36 registered on every target, plus `mspdb60` (WASM only), for 37 in total. Of these, 36 have a standalone DLL source under `src/dll/` (`mpr` has none, so `-Dexternal-stubs` builds do not produce an `mpr.dll`; the standalone set includes `mspdb60`). `rcdll` is registered on every target because the real RCDLL.DLL fails to compile DIALOG templates on native. Each registered module exports a `register()` function that adds its exports to the `Environment`. The two entries the table below lists that are not registered modules of their own are `display_surface.zig` (state shared by `ddraw` and `d3d7`) and `d3d7/d3d7.zig`, whose `registerVtables` is called by `ddraw.zig`. Unresolved functions fall back to `not_implemented`, which prints a diagnostic and terminates the process (native: `std.process.exit(1)`; WASM: trap).
+Each registered module exports a `register()` function that adds its exports to the `Environment`. Two entries in the table below are not registered modules of their own: `display_surface.zig` holds state shared by `ddraw` and `d3d7`, and `d3d7/d3d7.zig` has the interfaces that `ddraw.zig` hands out through `QueryInterface`. Unresolved functions fall back to `not_implemented`, which prints a diagnostic and ends the process (native: `std.process.exit(1)`; WASM: trap).
 
 | Category | Stubs |
 |----------|-------|
 | **CRT (C Runtime)** | `msvcrt.zig` (argc/argv/envp, malloc/free, stdio, string functions) |
 | **Kernel** | `kernel32.zig` (process, memory, file I/O, heap, threading, registry), `ntdll.zig` (NT system information queries) |
 | **User Interface** | `user32.zig`, `comctl32.zig`, `comdlg32.zig`, `shell32.zig` |
-| **Graphics** | `gdi32.zig` (GDI — Graphics Device Interface), `ddraw.zig` (DirectDraw), `d3d7/d3d7.zig` (Direct3D 3/7 interfaces reached via DirectDraw's `QueryInterface`, with a software rasterizer), `d3d8.zig` (Direct3D 8), `display_surface.zig` (the primary surface and display mode that ddraw and d3d7 present through) |
+| **Graphics** | `gdi32.zig` (GDI, the Graphics Device Interface), `ddraw.zig` (DirectDraw), `d3d7/d3d7.zig` (Direct3D 3/7 interfaces reached via DirectDraw's `QueryInterface`, with a software rasterizer), `d3d8.zig` (Direct3D 8), `display_surface.zig` (the primary surface and display mode that ddraw and d3d7 present through) |
 | **Audio/Input** | `dsound.zig` (DirectSound), `winmm.zig` (Windows Multimedia), `dinput.zig` (DirectInput), `dinput8.zig` (DirectInput8), `mss32.zig` (Miles Sound System) |
-| **Security/RPC** | `advapi32.zig`, `rpcrt4.zig` (RPC — Remote Procedure Call), `ole32.zig` (OLE — Object Linking and Embedding), `oleaut32.zig` (OLE Automation) |
+| **Security/RPC** | `advapi32.zig`, `rpcrt4.zig` (RPC, Remote Procedure Call), `ole32.zig` (OLE, Object Linking and Embedding), `oleaut32.zig` (OLE Automation) |
 | **Networking** | `wsock32.zig`, `ws2_32.zig`, `icmp.zig` |
 | **Other** | `imm32.zig`, `version.zig`, `winspool.zig`, `setupapi.zig`, `shlwapi.zig`, `msvcp60.zig`, `mpr.zig`, `nddeapi.zig`, `imagehlp.zig`, `mfc42.zig`, `cards.zig`, `vdmdbg.zig`, `mag_hook.zig`, `rcdll.zig`; `mspdb60.zig` (WASM-only) |
 
-#### Calling Convention
+#### Calling convention
 
-[`src/calling_convention.zig`](../src/calling_convention.zig) defines `WINAPI` as `.winapi` on x86/x86_64 (stdcall on 32-bit, Win64 on 64-bit) or `.c` on all other targets (WASM, ARM, etc.), abstracting the stdcall (callee pops arguments) vs. cdecl (caller pops arguments) calling convention difference across platforms.
+[`src/calling_convention.zig`](../src/calling_convention.zig) defines `WINAPI` as `.winapi` on x86/x86_64 (stdcall on 32-bit, Win64 on 64-bit) and as `.c` on all other targets (WASM, ARM, etc.). The alias hides the difference between stdcall, where the callee pops the arguments, and cdecl, where the caller does.
 
 The same file names the three guest conventions a built-in import can have (`Convention`: `cdecl`, `stdcall`, `thiscall`). A `thiscall` export is registered with `addBuiltinExportComptimeCC(..., .thiscall)` and takes `this` as its first parameter; its decorated name must say `__thiscall` (`isThiscallName`). Every dispatcher hands the guest's `ECX` to it as that parameter and pops the stack arguments only: native x86 through a naked shim in `env.zig`, the other modes through `thunks.callStub`.
 
----
+### 6. TEB (Thread Environment Block), PEB (Process Environment Block), and the FS segment register
 
-### 6. TEB (Thread Environment Block) / PEB (Process Environment Block) and the FS Segment Register
-
-[`src/teb_layout.zig`](../src/teb_layout.zig) holds the structure layouts (`TEB`, `PEB`, `NT_TIB`, `CONTEXT`, `EXCEPTION_RECORD`, ...) and the host-visible TEB state (`teb_fs_selector`, `teb_base_addr`, the thread-local `thread_teb`). It imports nothing but `std`, because the host signal handler in `src/platform/native.zig` reads and writes that state: a layout module that reached back into `src/platform.zig` would close an import cycle. [`src/win32/teb.zig`](../src/win32/teb.zig) owns the allocation and FS-segment setup that do need the platform layer.
+[`src/teb_layout.zig`](../src/teb_layout.zig) holds the structure layouts (`TEB`, `PEB`, `NT_TIB`, `CONTEXT`, `EXCEPTION_RECORD`, ...) and the host-visible TEB state (`teb_fs_selector`, `teb_base_addr`, the thread-local `thread_teb`). It imports nothing but `std`, because the host signal handler in `src/platform/native.zig` reads and writes that state, and a layout module that imported `src/platform.zig` would close an import cycle. [`src/win32/teb.zig`](../src/win32/teb.zig) owns the allocation and FS-segment setup that do need the platform layer.
 
 #### What is the FS segment register?
 
-Windows NT points **FS** at the per-thread TEB so instructions like `mov eax, [fs:0x30]` read thread-local OS fields directly without a global or function call (other segments use a flat base of 0 in 32-bit protected mode):
+Windows NT points FS at the per-thread TEB, so an instruction like `mov eax, [fs:0x30]` reads a thread-local OS field without a global or a function call. The other segments have a flat base of 0 in 32-bit protected mode.
 
 | Access | Offset | TEB Field | Used By |
 |--------|--------|-----------|---------|
@@ -184,11 +164,13 @@ Windows NT points **FS** at the per-thread TEB so instructions like `mov eax, [f
 | `FS:[0x30]` | 0x30 | `ProcessEnvironmentBlock` | PEB pointer (heap, image base, params) |
 | `FS:[0x34]` | 0x34 | `LastErrorValue` | `GetLastError()` / `SetLastError()` |
 
-#### TEB/PEB Initialization
+#### TEB/PEB initialization
 
-Zine allocates a page-aligned TEB struct, populates the critical fields, and creates a PEB with `RTL_USER_PROCESS_PARAMETERS` (command line, environment block in UTF-16, current directory). `StackBase`/`StackLimit` name the guest stack each mode runs on: a PE-header-sized interpreter stack at `0x05000000` (`SizeOfStackReserve` clamped to 64 KB–16 MB by `pe.guestStackReserve`; the x86_64 compat guest stack is a fixed 16 MB at the same address), and on x86_64 a wide span (`0x7FFF0000` down to `0x00100000`) covering every low-4GB mapping, because several host stacks serve the guest and the CRT compares against `StackLimit`. Non-zero bounds matter because MSVC compilers (e.g. `cl.exe` / `c1.dll`) verify the span to detect stack overflow and abort with error C1063 when it is zero. `initTEB` itself seeds the fields from the host stack bounds returned by `platform.getStackBounds`; the mode setup in `main.zig` then overwrites them as above.
+Zine allocates a page-aligned TEB struct, fills in the fields guests read, and creates a PEB with `RTL_USER_PROCESS_PARAMETERS` (command line, environment block in UTF-16, current directory).
 
-#### Configuring FS on Each Platform
+`StackBase`/`StackLimit` name the guest stack of each mode. The interpreter stack sits at `0x05000000` and takes its size from the PE header (`SizeOfStackReserve` clamped to 64 KB–16 MB by `pe.guestStackReserve`). The x86_64 compat guest stack is a fixed 16 MB at the same address, but there the bounds name a wide span (`0x7FFF0000` down to `0x00100000`) that covers every low-4GB mapping, because several host stacks serve the guest and the CRT compares against `StackLimit`. The bounds must not be zero: MSVC compilers (e.g. `cl.exe` / `c1.dll`) check the span to detect stack overflow and abort with error C1063 when it is zero. `initTEB` seeds the fields from the host stack bounds returned by `platform.getStackBounds`, and the mode setup in `main.zig` then overwrites them as above.
+
+#### Configuring FS on each platform
 
 | Platform | Mechanism | Details |
 |----------|-----------|---------|
@@ -196,13 +178,9 @@ Zine allocates a page-aligned TEB struct, populates the critical fields, and cre
 | **Native x86_64 (64-bit)** | `modify_ldt` | `setupFS` writes an LDT (Local Descriptor Table) entry based at the thread's TEB through the `modify_ldt` syscall (154); every thread has its own. The selector is loaded only while 32-bit code runs. Host code finds its thread-locals through FS too, so the signal handler puts the host base back first (`wrfsbase`, or `arch_prctl(ARCH_SET_FS)` on hosts without it), and `callCompat32`, `enterCompatMode` and the handler's return load the selector again. |
 | **WASM & macOS (interpreter)** | `cpu.fs_base` field | No hardware segment register is configured. The interpreter's `resolveSegmentAddress(.fs, offset)` adds `cpu.fs_base + offset` to compute the effective address. The FS base is set to the TEB guest address during CPU initialization. |
 
----
+### 7. Platform abstraction
 
-### 7. Platform Abstraction
-
-[`src/platform.zig`](../src/platform.zig) · [`src/platform/`](../src/platform/)
-
-A comptime-selected backend (`src/platform.zig`) that abstracts OS-specific functionality and exposes comptime capability flags (`is_native`, `is_wasm`, `is_macos`, `is_x86`, `is_x86_64`, `wide_host`, `uses_guest_memory`, `host_pointers_fit_u32`, `case_insensitive_fs`):
+[`src/platform.zig`](../src/platform.zig) selects a backend from [`src/platform/`](../src/platform/) at comptime. It wraps the OS-specific functions and exposes comptime capability flags (`is_native`, `is_wasm`, `is_macos`, `is_x86`, `is_x86_64`, `wide_host`, `uses_guest_memory`, `host_pointers_fit_u32`, `case_insensitive_fs`):
 
 | API | Linux (`native.zig`) | macOS (`macos.zig`) | WASM (`wasm.zig`) |
 |-----|----------------------|---------------------|-------------------|
@@ -222,15 +200,11 @@ A comptime-selected backend (`src/platform.zig`) that abstracts OS-specific func
 | `timestamp` | `clock_gettime(CLOCK_REALTIME)` | `std.c.clock_gettime(.REALTIME)` | Returns `0` |
 | `mprotect`/`mprotectExec` | Linux `mprotect` | `std.c.mprotect` (RW; no-op for exec under W^X) | No-op |
 
----
+### 8. GUI / renderer
 
-### 8. GUI / Renderer
+The code in [`src/gui/`](../src/gui/) shows Win32 GUI applications in a web browser (web backend) or in a native FLTK window (FLTK backend, see [`FLTK_PLAN.md`](FLTK_PLAN.md)). WASM builds with `-Dbrowser_ui=true` draw into the page that hosts them (`browser_ui.zig`). All backends share the functions in `renderer.zig`; the diagram below shows the web path.
 
-[`src/gui/`](../src/gui/)
-
-The GUI subsystem presents Win32 GUI applications in a web browser (web backend) or in a native FLTK window (FLTK backend, see [`FLTK_PLAN.md`](FLTK_PLAN.md)). Both are reached through one shared command surface in `renderer.zig`; the diagram below shows the web path.
-
-#### Backend Architecture
+#### Backend architecture
 
 ```
 ┌─────────────────────────┐
@@ -263,45 +237,39 @@ The GUI subsystem presents Win32 GUI applications in a web browser (web backend)
 └─────────────────────────┘
 ```
 
-- **Framebuffer**: Shared BGRA buffer. DirectDraw/D3D8 locks write here; dirty frames push over WebSocket binary messages and present via `requestAnimationFrame`.
-- **JSON Messages**: Chrome (title, menus, dialogs, status bar, controls) rendered with the Win2K CSS theme.
-- **Input**: Browser keyboard/mouse JSON events dispatched to Win32 callbacks.
-- **Audio**: `AUD`-prefixed binary WebSocket messages played via Web Audio API.
-- **Reconnection**: Latest state (resolution, menu, title, dialogs, controls) is cached and replayed to new clients.
-- **Static assets**: Build embeds HTML/CSS/JS, gzip-precompressing 8 text assets (scripts, stylesheets, favicon; `og.png` stays identity) with content-digested URLs (`/win2k-<digest>.css`, `Cache-Control: public, max-age=31536000, immutable`; wrong digest = 404). Icons are inlined as `data:` URIs. Document and script are rewritten so their digests cover referenced names. Responses negotiate gzip via `Accept-Encoding`, send representation-specific ETags + `Vary: Accept-Encoding`, and require document revalidation. List lives in `src/gui/web_asset_paths.zig`; routes/messages in [`WEB_UI_PROTOCOL.md`](WEB_UI_PROTOCOL.md).
+- Framebuffer: one shared BGRA buffer. DirectDraw/D3D8 locks write into it, dirty frames go out as binary WebSocket messages, and the page presents them via `requestAnimationFrame`.
+- JSON messages carry the window chrome (title, menus, dialogs, status bar, controls), which the page renders with the Win2K CSS theme.
+- Input: the browser sends keyboard and mouse events as JSON, and the server dispatches them to the Win32 callbacks.
+- Audio: the page plays `AUD`-prefixed binary WebSocket messages through the Web Audio API.
+- Reconnection: the latest state (resolution, menu, title, dialogs, controls) is cached and replayed to new clients.
+- Static assets: the build embeds the HTML, CSS, and JS. It gzips 9 text assets ahead of time (document, scripts, stylesheets, favicon; `og.png` stays identity) and gives all but the document content-digested URLs (`/win2k-<digest>.css`, `Cache-Control: public, max-age=31536000, immutable`; a wrong digest is a 404). Icons are inlined as `data:` URIs. The build rewrites the document and script to use the digested names, so their own digests cover the names they reference. Responses negotiate gzip via `Accept-Encoding` and send ETags specific to the representation, plus `Vary: Accept-Encoding`; the document is always revalidated. `src/gui/web_asset_paths.zig` lists the assets, and [`WEB_UI_PROTOCOL.md`](WEB_UI_PROTOCOL.md) lists the routes and messages.
 
----
+### 9. Signal handling and SEH (native)
 
-### 9. Signal Handling & SEH (Native)
+On native Linux, Zine installs a `SIGSEGV`/`SIGFPE`/`SIGILL` handler that does the following:
 
-On native targets, Zine installs a `SIGSEGV`/`SIGFPE`/`SIGILL` handler that implements:
-
-1. **SIGFPE recovery**: Skip divide-by-zero instructions in game code, clear result registers.
-2. **Bad function pointer recovery**: When EIP (the instruction pointer) is in an invalid range, walk the stack to find a plausible return address in app code and redirect execution there.
-3. **NULL pointer AppCompat shims**: Detect common NULL-pointer dereference patterns (`mov [eax], ...` where EAX=0) and skip the instruction, matching Windows behavior for some buggy games.
-4. **SEH dispatch**: Read the exception chain from `FS:0`, build `EXCEPTION_RECORD` + `CONTEXT` structs, and walk the handler chain. Supports `ExceptionContinueExecution` and `ExceptionContinueSearch` dispositions.
+1. SIGFPE recovery: it skips divide-by-zero instructions in game code and clears the result registers.
+2. Bad function pointer recovery: when EIP (the instruction pointer) is in an invalid range, it walks the stack to find a plausible return address in app code and continues there.
+3. NULL pointer AppCompat shims: it detects common NULL-pointer dereference patterns (`mov [eax], ...` where EAX=0) and skips the instruction, matching Windows behavior for some buggy games.
+4. SEH dispatch: it reads the exception chain from `FS:0`, builds `EXCEPTION_RECORD` and `CONTEXT` structs, and walks the handler chain. The `ExceptionContinueExecution` and `ExceptionContinueSearch` dispositions are supported.
 
 `SetUnhandledExceptionFilter` records the guest's handler pointer but nothing invokes it: an exception that escapes the chain prints `Unhandled exception, terminating.` and exits.
 
----
-
-### 10. Auxiliary Modules
+### 10. Auxiliary modules
 
 | Module | Path | Purpose |
 |--------|------|---------|
 | **runner.zig** | [`src/runner.zig`](../src/runner.zig) | Shared PE loading and execution pipeline used by both native and WASM entry points. Handles stub registration, search path setup, import resolution, basic block scanning, and the JIT execution loop. |
-| **runtime.zig** | [`src/runtime.zig`](../src/runtime.zig) | Process-global singletons (`std.Io`, allocator, environment, main-exe dir) for code that cannot take parameters: Win32 stubs called from guest code, signal handlers, and thunks. Also the seam the guest's time passes through: `installVirtualClock` swaps the wall and monotonic readings for a fixed cursor (`ZINE_VIRTUAL_CLOCK_NS`), `pauseOrAdvance` charges a guest wait or a host-waiting poll to that cursor instead of blocking the host, and `hostMonoNanoTimestamp` keeps emulator instrumentation on the real clock. |
+| **runtime.zig** | [`src/runtime.zig`](../src/runtime.zig) | Process-global singletons (`std.Io`, allocator, environment, main-exe dir) for code that cannot take parameters: Win32 stubs called from guest code, signal handlers, and thunks. Guest time also goes through it: `installVirtualClock` swaps the wall and monotonic readings for a fixed cursor (`ZINE_VIRTUAL_CLOCK_NS`), `pauseOrAdvance` charges a guest wait or a host-waiting poll to that cursor instead of blocking the host, and `hostMonoNanoTimestamp` keeps emulator instrumentation on the real clock. |
 | **bat.zig** | [`src/bat.zig`](../src/bat.zig) | Parses `.bat`/`.cmd` launcher scripts, expands `%VARIABLE%` references, and extracts the final command to execute. |
 | **log.zig** | [`src/log.zig`](../src/log.zig) | Structured diagnostic logging with colored level prefixes (`[FATAL]`, `[ERROR]`, `[WARN]`, `[INFO]`, `[TRACE]`). Auto-detects TTY for color; respects `NO_COLOR` env var. Redacts the host home directory (`HOME`/`USERPROFILE`) from every record, and `redactEnvValue` withholds the value of the identity variables (`USER`, `USERNAME`, `LOGNAME`, `EMAIL`) from environment traces. |
-| **config.zig** | [`src/config.zig`](../src/config.zig) | Runtime configuration read from `ZINE_*` environment variables at startup. Validates each value before use and exits with status 2 on a rejected one. Owns the web UI bind address (`ZINE_WEB_HOST`, `ZINE_WEB_PORT`), the URL printed at startup, the CSP `connect-src` origin, and the WebSocket origin allowlist. Also parses the guest clock settings (`ZINE_VIRTUAL_CLOCK_NS`, `ZINE_CLOCK_STEP_NS`) that `main` hands to `runtime.installConfiguredClock`, the instrumentation toggles (`ZINE_TRACE`, `ZINE_TRACE_INSN`, `ZINE_PROFILE`), the guest randomness seed (`ZINE_SEED`), and the WASI guest working directory (`ZINE_CWD`). A `ZINE_*` name that matches none of these is reported at startup instead of ignored. |
+| **config.zig** | [`src/config.zig`](../src/config.zig) | Runtime configuration read from `ZINE_*` environment variables at startup. Validates each value before use and exits with status 2 on a rejected one. Owns the web UI bind address (`ZINE_WEB_HOST`, `ZINE_WEB_PORT`), the URL printed at startup, the CSP `connect-src` origin, and the WebSocket origin allowlist. Also parses the guest clock settings (`ZINE_VIRTUAL_CLOCK_NS`, `ZINE_CLOCK_STEP_NS`) that `main` hands to `runtime.installConfiguredClock`, the instrumentation toggles (`ZINE_TRACE`, `ZINE_TRACE_INSN`, `ZINE_PROFILE`), the guest randomness seed (`ZINE_SEED`), and the guest working directory (`ZINE_CWD`). A `ZINE_*` name that matches none of these is reported at startup instead of ignored. |
 | **trace.zig** | [`src/trace.zig`](../src/trace.zig) | Conditional debug printing. Activated by `--trace`, `--trace-api`, `--trace-insn` flags or `ZINE_TRACE`/`ZINE_TRACE_INSN` environment variables. |
 | **profiler.zig** | [`src/profiler.zig`](../src/profiler.zig) | Lightweight profiling: EIP heat map (per-4KB page), opcode frequency table, and stub call counters. Activated by `--profile` flag or `ZINE_PROFILE` environment variable. |
 | **path_utils.zig** | [`src/path_utils.zig`](../src/path_utils.zig) | Converts between POSIX and Win32 paths (`drive_c/... ↔ C:\...`). |
 | **platform.zig** | [`src/platform.zig`](../src/platform.zig) | Native and WASM backends for memory, threading, and process services. `guest_process_id` is the fixed id `GetCurrentProcessId` reports on every backend, so guest output does not carry the host's pid. |
 
----
-
-## Memory Layout (Native x86)
+## Memory layout (native x86)
 
 ```
 0x00000000 ┌──────────────────────┐
@@ -339,11 +307,9 @@ preferred_base
      └──────────────────────┘
 ```
 
-The `GuestMemory.base_addr` is set to the PE's preferred `ImageBase` from the Optional Header, so all absolute addresses in guest x86 code resolve correctly.
+`GuestMemory.base_addr` is the PE's preferred `ImageBase` from the Optional Header, so all absolute addresses in guest x86 code resolve correctly.
 
----
-
-## Data Flow: Startup Sequence
+## Data flow: startup sequence
 
 ```mermaid
 sequenceDiagram
@@ -375,21 +341,17 @@ sequenceDiagram
     Main->>EP: Jump to entry point (native) or run interpreter (WASM)
 ```
 
----
-
 ## Testing
 
-The build system includes a `test` step that runs embedded unit tests across the interpreter, loader, JIT, and Win32 stub modules:
+The `test` build step runs the unit tests embedded in the interpreter, loader, JIT, and Win32 stub modules:
 
 ```bash
 zig build test
 ```
 
-Tested modules (see `src/test_root.zig` for the authoritative list): `x86/{compat_abi,compat_thunks,flags,memory,fpu,host_math,cpu,decoder,decode_cache,exception,execute,sse,thunks}.zig`, `jit/{compiler,host}.zig`, `loader/{json_utils,menu_parser,module,registry,loader,env}.zig`, `fuzz/{replay,seed}.zig`, `profiler.zig`, `clispec.zig`, `config.zig`, `runtime.zig`, `log.zig`, `path_utils.zig`, `text_utils.zig`, `nfd.zig`, `bat.zig`, `pe.zig`, `runner.zig`, `ansi.zig`, `unicase.zig`, `gui/web_ui.zig`, and the `win32/` modules listed there.
+`src/test_root.zig` has the authoritative list of tested modules. They include `x86/{compat_abi,compat_thunks,flags,memory,fpu,host_math,cpu,decoder,decode_cache,exception,execute,sse,thunks}.zig`, `jit/{compiler,host}.zig`, `loader/{json_utils,menu_parser,module,registry,loader,env}.zig`, `fuzz/{replay,seed}.zig`, `profiler.zig`, `clispec.zig`, `config.zig`, `runtime.zig`, `log.zig`, `path_utils.zig`, `text_utils.zig`, `nfd.zig`, `bat.zig`, `pe.zig`, `runner.zig`, `ansi.zig`, `unicase.zig`, `gui/web_ui.zig`, and many `win32/` modules.
 
----
-
-## Directory Structure
+## Directory structure
 
 ```
 zine/
@@ -545,42 +507,38 @@ zine/
 └── tools/                   # MSVC compiler test toolchain (local, gitignored)
 ```
 
----
-
 ## Glossary
 
 | Term | Meaning |
 |------|---------|
 | **cdecl / stdcall / thiscall** | x86 calling conventions: caller cleans stack (`cdecl`), callee cleans stack (`stdcall`, Win32 default), or `this` passed in `ECX` (`thiscall`, MSVC C++ members). |
 | **FS / TEB / PEB / TIB** | `FS:` segment points to the Thread Environment Block (`TEB`), starting with `NT_TIB` (SEH chain, stack bounds) and linking the Process Environment Block (`PEB`). |
-| **GDT / LDT** | x86 hardware descriptor tables; Linux x86 sets `FS` via `set_thread_area` (GDT) and Linux x86_64 sets `FS` via `arch_prctl` + `modify_ldt` (LDT). |
+| **GDT / LDT** | x86 hardware descriptor tables; Linux x86 sets the guest's `FS` via `set_thread_area` (GDT) and Linux x86_64 via `modify_ldt` (LDT); there `arch_prctl` or `wrfsbase` only restores the host's FS base. |
 | **IAT** | Import Address Table inside a PE image, patched by the loader to point to Win32 stubs or `INT 0xFE` thunk slots. |
 | **ModR/M / SIB** | x86 instruction encoding bytes specifying register/memory operands and scaled-index-base addressing. |
 | **PE / COFF / RVA** | Windows Portable Executable format built on COFF; RVAs are offsets relative to `ImageBase`. |
 | **SEH** | Structured Exception Handling; per-thread handler chain rooted at `FS:[0]`. |
 | **WASI** | WebAssembly System Interface used by `wasm32` and `wasm64` builds. |
 
----
-
 ## References
 
-### PE Format & Windows Internals
-- [Microsoft PE Format Specification](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format) — official PE/COFF reference
-- [Microsoft Win32 API Reference](https://learn.microsoft.com/en-us/windows/win32/api/) — documentation for all Win32 API functions
-- [TEB / TIB Structure (Wikipedia)](https://en.wikipedia.org/wiki/Win32_Thread_Information_Block) — layout of the Thread Environment Block
-- [Structured Exception Handling (SEH)](https://learn.microsoft.com/en-us/cpp/cpp/structured-exception-handling-c-cpp) — how Windows exception handling works
-- [Matt Pietrek — Inside Windows (MSDN Magazine)](https://bytepointer.com/resources/pietrek_in_depth_windows_pe.htm) — classic deep-dive into PE internals
+### PE format and Windows internals
+- [Microsoft PE Format Specification](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format): official PE/COFF reference
+- [Microsoft Win32 API Reference](https://learn.microsoft.com/en-us/windows/win32/api/): documentation for all Win32 API functions
+- [TEB / TIB Structure (Wikipedia)](https://en.wikipedia.org/wiki/Win32_Thread_Information_Block): layout of the Thread Environment Block
+- [Structured Exception Handling (SEH)](https://learn.microsoft.com/en-us/cpp/cpp/structured-exception-handling-c-cpp): how Windows exception handling works
+- [Matt Pietrek, Inside Windows (MSDN Magazine)](https://bytepointer.com/resources/pietrek_in_depth_windows_pe.htm): an older, detailed article on PE internals
 
-### x86 Architecture
-- [Intel 64 and IA-32 Software Developer Manuals](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html) — authoritative x86/x86_64 instruction set reference
-- [x86 Instruction Set Reference (Félix Cloutier)](https://www.felixcloutier.com/x86/) — searchable HTML version of the Intel manuals
-- [x86 Opcode and Instruction Reference](http://ref.x86asm.net/) — compact opcode tables
+### x86 architecture
+- [Intel 64 and IA-32 Software Developer Manuals](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html): authoritative x86/x86_64 instruction set reference
+- [x86 Instruction Set Reference (Félix Cloutier)](https://www.felixcloutier.com/x86/): searchable HTML version of the Intel manuals
+- [x86 Opcode and Instruction Reference](http://ref.x86asm.net/): compact opcode tables
 
 ### WebAssembly
-- [WebAssembly Specification](https://webassembly.github.io/spec/) — the official WASM spec
-- [WASI Documentation](https://wasi.dev/) — WebAssembly System Interface
-- [Wasmtime Runtime](https://wasmtime.dev/) — the WASI runtime used for Zine's WASM target
+- [WebAssembly Specification](https://webassembly.github.io/spec/): the official WASM spec
+- [WASI Documentation](https://wasi.dev/): WebAssembly System Interface
+- [Wasmtime Runtime](https://wasmtime.dev/): the WASI runtime used for Zine's WASM target
 
-### Zig Language
-- [Zig Language Reference](https://ziglang.org/documentation/master/) — official Zig documentation
-- [Zig Standard Library](https://ziglang.org/documentation/master/std/) — std library API reference
+### Zig language
+- [Zig Language Reference](https://ziglang.org/documentation/master/): official Zig documentation
+- [Zig Standard Library](https://ziglang.org/documentation/master/std/): std library API reference

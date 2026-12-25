@@ -1,19 +1,17 @@
 # Releases and upgrades
 
-The historical `v1` tag (2026-03-22) marks the **Win32 Compatibility
-Milestone**. SemVer releases began at **0.2.0** after that milestone. Treat
-`v1` only as the milestone. `v0.2.0`, `v0.8.0`, `v0.15.0` and `v0.18.0` have no
-tags (verify with `git tag -l`). Identify untagged releases by their headings
-and commits.
-`build.zig.zon` records the current package version. Pin a commit to reproduce
-a build. The project documents no deprecation, support-window, or
-security-backport policy.
+The historical `v1` tag (2026-03-22) marks the Win32 Compatibility Milestone
+and nothing else. SemVer releases began after it, at 0.2.0. `v0.2.0`, `v0.8.0`,
+`v0.15.0` and `v0.18.0` have no tags (verify with `git tag -l`); identify those
+releases by their headings and commits. `build.zig.zon` records the current
+package version. Pin a commit to reproduce a build. The project documents no
+deprecation, support-window, or security-backport policy.
 
-Changes accumulate under **Unreleased**. The package version, `--version`,
-and `build.zig.zon` stay at the latest released number until all three advance
-together. Tag the release commit `v<version>` (see historical omissions above).
-Never edit a released version retroactively. `0.x` versions carry no
-compatibility promise, so breaking changes take the next minor version.
+Changes accumulate under Unreleased. `build.zig.zon` and `--version` stay at
+the latest released number until a release advances them together with the notes.
+Tag the release commit `v<version>`. Never edit a released version
+retroactively. `0.x` versions carry no compatibility promise, so breaking
+changes take the next minor version.
 
 ### Unreleased
 
