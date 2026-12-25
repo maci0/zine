@@ -12,6 +12,7 @@ import { openTaskManager } from "./taskmgr.js";
 import { BLOB, REPO, byId, checkbox, coarse, cssUrl, fileSize, glyph, h, icon16, icon32, image, plural, prefs, select, tabs, tool } from "./ui.js";
 import { area, createWindow, deactivateAll, events, findWindow, isSmall, messageBox, windows } from "./wm.js";
 import { clock as startClock } from "./win2kcss/js/desktop.js";
+import { volume as wireVolume } from "./win2kcss/js/volume.js";
 
 const CELL = 75;
 let pitch = CELL; // the width of a column of icons
@@ -418,19 +419,47 @@ function bindTaskbar() {
     tool({ glyph: icon16("console"), tip: "Command Prompt", onclick: () => openConsole() })
   );
 
-  const speaker = h("button.win2k-tray-icon.tray-btn", { "aria-pressed": "false" });
+  const speaker = h("button.win2k-tray-icon.tray-btn", {
+    "aria-label": "Volume",
+    "aria-haspopup": "dialog",
+    "aria-expanded": "false",
+    "aria-controls": "volume-flyout",
+  });
+  const volRange = h("input.win2k-trackbar.win2k-trackbar-vertical", {
+    type: "range",
+    min: "0",
+    max: "100",
+    value: String(Math.round(sound.volume * 100)),
+    "aria-label": "Volume",
+    "aria-orientation": "vertical",
+  });
+  const volMute = h("input.win2k-checkbox", { type: "checkbox", checked: sound.muted });
+  const volFlyout = h(
+    "div.win2k-window.win2k-flyout.win2k-volume",
+    { id: "volume-flyout", role: "dialog", "aria-label": "Volume", hidden: true },
+    h("div", { text: "Volume" }),
+    h("div.win2k-volume-scale", null, volRange),
+    h("label.win2k-label", null, volMute, "Mute")
+  );
   const drawSpeaker = () => {
-    const text = sound.muted ? "Sound is off" : "Sound is on";
-    speaker.replaceChildren(image(glyph(sound.muted ? "mute" : "speaker")));
-    speaker.setAttribute("aria-label", "Mute");
-    speaker.setAttribute("aria-pressed", String(sound.muted));
+    const off = sound.muted || sound.volume === 0;
+    const pct = Math.round(sound.volume * 100);
+    const text = off ? "Sound is off" : `Volume ${pct}%`;
+    speaker.replaceChildren(image(glyph(off ? "mute" : "speaker")));
     speaker.dataset.tooltip = text;
   };
-  speaker.addEventListener("click", () => {
-    sound.setMuted(!sound.muted);
+  volFlyout.addEventListener("win2k:change", (ev) => {
+    sound.setVolume(ev.detail.volume);
+    sound.setMuted(ev.detail.muted);
     drawSpeaker();
   });
+  const volCtrl = wireVolume(speaker, volFlyout);
+  volCtrl?.set({ volume: sound.volume, muted: sound.muted });
   drawSpeaker();
+  // Unlock Web Audio on the first user gesture so running programs play immediately.
+  const unlockAudio = () => sound.wake();
+  window.addEventListener("pointerdown", unlockAudio, { passive: true });
+  window.addEventListener("keydown", unlockAudio, { passive: true });
   const keys = h("button.win2k-tray-icon.tray-btn.wide", { "aria-label": hasInput() ? "Keyboard and mouse input is ready" : "No keyboard and mouse input", onclick: aboutInput }, inputIcon());
   keys.dataset.tooltip = hasInput() ? "Keyboard and mouse reach your programs" : "Programs get no input yet";
   const load = h("button.win2k-tray-icon.tray-btn", { "aria-label": "Task Manager", onclick: () => openTaskManager() }, image(icon16("run")));
@@ -442,7 +471,7 @@ function bindTaskbar() {
   drawLoad();
   const clock = h("time.win2k-clock.clock");
   startClock(clock);
-  byId("tray").append(load, speaker, keys, clock);
+  byId("tray").append(load, speaker, volFlyout, keys, clock);
 
   byId("taskbar").addEventListener("contextmenu", (ev) => {
     if (ev.target.closest(".task")) return;

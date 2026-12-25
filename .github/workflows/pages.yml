@@ -51,16 +51,26 @@ jobs:
             -Wl,--subsystem,console -Wl,--entry,mainCRTStartup \
             docs/site/demo.c -o _site/site/demo.exe
 
-          # Peanut-GB (MIT, deltabeard/Peanut-GB pinned commit + SHA-256)
+          # Peanut-GB + minigb_apu (MIT, deltabeard/Peanut-GB pinned commit + SHA-256)
           curl -fsSL \
             "https://raw.githubusercontent.com/deltabeard/Peanut-GB/d0bcca771c83a2638c93a9ae61f3d51f226dc905/peanut_gb.h" \
             -o _gb_build/peanut_gb.h
           echo "cf7777068492474d084f7dca0b00724d4dcdeab7f9a6c91a5d3a82e60d1cf728  _gb_build/peanut_gb.h" | sha256sum -c -
+          curl -fsSL \
+            "https://raw.githubusercontent.com/deltabeard/Peanut-GB/d0bcca771c83a2638c93a9ae61f3d51f226dc905/examples/sdl2/minigb_apu/minigb_apu.h" \
+            -o _gb_build/minigb_apu.h
+          echo "60d3c838f55653804d66f51d27a33cf14518498a68d1e0506625c67ca061fad1  _gb_build/minigb_apu.h" | sha256sum -c -
+          curl -fsSL \
+            "https://raw.githubusercontent.com/deltabeard/Peanut-GB/d0bcca771c83a2638c93a9ae61f3d51f226dc905/examples/sdl2/minigb_apu/minigb_apu.c" \
+            -o _gb_build/minigb_apu.c
+          echo "cd173eb5979f1210de6eff6b75e76445db09643494f1cf471df43c5f223ec1f2  _gb_build/minigb_apu.c" | sha256sum -c -
 
+          zig cc -target x86-windows-gnu -O2 -fno-builtin -DMINIGB_APU_AUDIO_FORMAT_S16SYS \
+            -I_gb_build -c _gb_build/minigb_apu.c -o _gb_build/minigb_apu.obj
           zig cc -target x86-windows-gnu -O2 -fno-builtin -DZINE_BUILD_PEANUT_GB \
             -I_gb_build -c docs/site/gbemu.c -o _gb_build/gbemu.obj
-          zig cc -target x86-windows-gnu -nostdlib _gb_build/gbemu.obj \
-            -lgdi32 -luser32 -lkernel32 \
+          zig cc -target x86-windows-gnu -nostdlib _gb_build/gbemu.obj _gb_build/minigb_apu.obj \
+            -lwinmm -lgdi32 -luser32 -lkernel32 \
             -Wl,--subsystem,windows -Wl,--entry,WinMainCRTStartup \
             -o _site/site/gbemu.exe
 
@@ -94,6 +104,12 @@ jobs:
             "https://raw.githubusercontent.com/gbdev/database/d345ef2a03a97ede6977c7130e7055e065afa87d/entries/libbet/libbet.gb" \
             -o _site/site/libbet.gb
           echo "079d161bf2bff4f3baec01339b4f6f02ff6f966c69456885a165b97aac11fa12  _site/site/libbet.gb" | sha256sum -c -
+
+          # Holiday Island Launcher (maci0/holidaydecomp v0.32.0, pinned SHA-256)
+          curl -fsSL \
+            "https://github.com/maci0/holidaydecomp/releases/download/v0.32.0/HolidayIslandLauncher.exe" \
+            -o _site/site/HolidayIslandLauncher.exe
+          echo "46f1ec317b4c63017476f284298e7cc58c3c62de51b3f378590b24e661aceaa2  _site/site/HolidayIslandLauncher.exe" | sha256sum -c -
 
           # Unmodified upstream Windows binaries, unpacked by the page itself:
           # - SQLite 3.7.17 shell (public domain)

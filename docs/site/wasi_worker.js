@@ -81,7 +81,7 @@ function childPrefix(dir) {
 
 function createVfs(initialFiles) {
   const files = new Map();
-  const dirs = new Set(["/", "/drive_c"]);
+  const dirs = new Set(["/", "/drive_c", "/drive_c/AppData", "/drive_c/TEMP", "/drive_c/WINDOWS", "/drive_c/Users", "/drive_c/Users/User"]);
 
   function ensureParentDirs(path) {
     const parts = path.split("/").filter(Boolean);

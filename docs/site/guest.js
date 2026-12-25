@@ -92,12 +92,24 @@ function siteAsset(name, unpack) {
 
 /* --- Sound --- */
 
+const savedVolume = Number(prefs.get("volume", "1"));
 export const sound = {
   muted: prefs.get("muted", "") === "1",
+  volume: Number.isFinite(savedVolume) ? clamp(savedVolume, 0, 1) : 1,
   setMuted(muted) {
-    this.muted = muted;
-    prefs.set("muted", muted ? "1" : "");
-    if (gain) gain.gain.value = muted ? 0 : 1;
+    this.muted = Boolean(muted);
+    prefs.set("muted", this.muted ? "1" : "");
+    if (gain) gain.gain.value = this.muted ? 0 : this.volume;
+    if (!this.muted) ensureAudio();
+  },
+  setVolume(level) {
+    this.volume = clamp(Number(level) || 0, 0, 1);
+    prefs.set("volume", String(this.volume));
+    if (gain) gain.gain.value = this.muted ? 0 : this.volume;
+    if (!this.muted && this.volume > 0) ensureAudio();
+  },
+  wake() {
+    ensureAudio();
   },
 };
 let audio = null;
@@ -110,11 +122,11 @@ function ensureAudio() {
     if (typeof AudioContext === "undefined" || !navigator.userActivation?.hasBeenActive) return;
     audio = new AudioContext();
     gain = audio.createGain();
-    gain.gain.value = sound.muted ? 0 : 1;
+    gain.gain.value = sound.muted ? 0 : sound.volume;
     gain.connect(audio.destination);
   }
   clearTimeout(audioIdle);
-  audio.resume().catch(() => {});
+  if (audio.state === "suspended") audio.resume().catch(() => {});
 }
 
 /* A running context wakes the audio threads even in silence: suspend it once no program is left. */
@@ -612,6 +624,7 @@ export class Guest {
       ensureAudio();
       return;
     }
+    if (this.audioAt > audio.currentTime + 0.25) return;
     const channels = clamp(this.channels, 1, 2);
     const wide = this.bits !== 8;
     const count = Math.floor(buffer.byteLength / (channels * (wide ? 2 : 1)));

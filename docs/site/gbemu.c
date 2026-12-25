@@ -4,13 +4,14 @@
  * Usage: gbemu.exe [rom, C:\game.gb by default] [--frames=N to stop after N]
  * Built during GitHub Pages deployment with -DZINE_BUILD_PEANUT_GB against
  * pinned deltabeard/Peanut-GB (MIT) as a CRT-free 32-bit x86 Windows PE binary
- * importing only kernel32.dll, user32.dll, and gdi32.dll.
+ * importing only kernel32.dll, user32.dll, gdi32.dll, and winmm.dll.
  */
 
 #ifdef ZINE_BUILD_PEANUT_GB
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <mmsystem.h>
 #include <stdint.h>
 
 void *memset(void *dst, int c, size_t n);
@@ -32,8 +33,25 @@ void *memcpy(void *dst, const void *src, size_t n) {
 }
 
 #define ENABLE_LCD 1
-#define ENABLE_SOUND 0
+#define ENABLE_SOUND 1
+#define MINIGB_APU_AUDIO_FORMAT_S16SYS
+#include "minigb_apu.h"
+
+static struct minigb_apu_ctx g_apu;
+
+static uint8_t audio_read(const uint_fast16_t addr) {
+    return minigb_apu_audio_read(&g_apu, (uint16_t)addr);
+}
+
+static void audio_write(const uint_fast16_t addr, const uint8_t val) {
+    minigb_apu_audio_write(&g_apu, (uint16_t)addr, val);
+}
+
 #include "peanut_gb.h"
+
+#define AUDIO_BUFFERS 4
+static audio_sample_t *g_pcm[AUDIO_BUFFERS];
+static WAVEHDR g_wavehdr[AUDIO_BUFFERS];
 
 #define GB_W 160
 #define GB_H 144
@@ -442,6 +460,29 @@ void WinMainCRTStartup(void) {
     }
 
     gb_init_lcd(&g_gb, lcd_draw_line);
+    minigb_apu_audio_init(&g_apu);
+    HWAVEOUT audio = NULL;
+    {
+        WAVEFORMATEX wf;
+        int i;
+        memset(&wf, 0, sizeof(wf));
+        wf.wFormatTag = WAVE_FORMAT_PCM;
+        wf.nChannels = AUDIO_CHANNELS;
+        wf.nSamplesPerSec = AUDIO_SAMPLE_RATE;
+        wf.wBitsPerSample = 16;
+        wf.nBlockAlign = (WORD)(AUDIO_CHANNELS * sizeof(audio_sample_t));
+        wf.nAvgBytesPerSec = AUDIO_SAMPLE_RATE * wf.nBlockAlign;
+        if (waveOutOpen(&audio, WAVE_MAPPER, &wf, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) audio = NULL;
+        for (i = 0; audio && i < AUDIO_BUFFERS; i++) {
+            g_pcm[i] = (audio_sample_t *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, AUDIO_SAMPLES_TOTAL * sizeof(audio_sample_t));
+            if (!g_pcm[i]) { audio = NULL; break; }
+            memset(&g_wavehdr[i], 0, sizeof(WAVEHDR));
+            g_wavehdr[i].lpData = (LPSTR)g_pcm[i];
+            g_wavehdr[i].dwBufferLength = (DWORD)(AUDIO_SAMPLES_TOTAL * sizeof(audio_sample_t));
+            waveOutPrepareHeader(audio, &g_wavehdr[i], sizeof(WAVEHDR));
+            g_wavehdr[i].dwFlags |= WHDR_DONE;
+        }
+    }
     read_title(g_priv.rom + 0x134, cart_title);
     if (!cart_title[0]) lstrcpynA(cart_title, "Game Boy", (int)sizeof(cart_title));
     wsprintfA(title, "Peanut-GB (Win32) - %s", cart_title);
@@ -461,9 +502,21 @@ void WinMainCRTStartup(void) {
         if (key_down(VK_SHIFT) || key_down(VK_TAB)) pad &= (uint8_t)~JOYPAD_SELECT;
         g_gb.direct.joypad = pad;
         gb_run_frame(&g_gb);
+        if (audio) {
+            WAVEHDR *hdr = &g_wavehdr[g_frame_count % AUDIO_BUFFERS];
+            if (hdr->dwFlags & WHDR_DONE) {
+                minigb_apu_audio_callback(&g_apu, g_pcm[g_frame_count % AUDIO_BUFFERS]);
+                hdr->dwFlags &= ~(DWORD)WHDR_DONE;
+                if (waveOutWrite(audio, hdr, sizeof(WAVEHDR)) != MMSYSERR_NOERROR) audio = NULL;
+            }
+        }
         if (!next_frame(started)) break;
     }
 
+    if (audio) {
+        waveOutReset(audio);
+        waveOutClose(audio);
+    }
     ReleaseDC(hwnd, g_window);
     ExitProcess(0);
 }

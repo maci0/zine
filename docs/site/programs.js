@@ -186,6 +186,17 @@ export const PROGRAMS = [
     menu: { label: "&Demo", items: [["E&xit", "Esc", VK.escape]] },
   },
   {
+    id: "holiday",
+    label: "Holiday Island",
+    icon: "run",
+    blurb: "Delphi Win32 launcher (holidaydecomp)",
+    group: "Demos",
+    window: true,
+    size: [800, 642],
+    assets: { "HolidayIslandLauncher.exe": "HolidayIslandLauncher.exe" },
+    args: ["HolidayIslandLauncher.exe"],
+  },
+  {
     id: "demo",
     label: "Console demo",
     icon: "console",
