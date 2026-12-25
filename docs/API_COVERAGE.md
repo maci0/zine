@@ -1,6 +1,6 @@
 # Win32 DLL API coverage
 
-The interactive explorer at [maci0.github.io/zine](https://maci0.github.io/zine/) (source: [`docs/index.html`](index.html)) searches and filters all 37 DLLs and 2,084 exported Win32 symbols in a Windows 2000-themed page.
+The Win32 API window at [maci0.github.io/zine](https://maci0.github.io/zine/#overview) (source: [`docs/index.html`](index.html)) searches and filters all 37 DLLs and 2,084 exported Win32 symbols in a Windows 2000-themed page.
 
 This page indexes the 37 embedded Win32 stub modules (`src/win32/`), their standalone
 x86-windows DLL counterparts (`src/dll/`), and per-DLL tables (`docs/dlls/`).

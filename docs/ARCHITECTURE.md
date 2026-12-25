@@ -358,7 +358,7 @@ zine/
 ├── build.zig               # Build configuration (x86, x86_64, aarch64, wasm32, wasm64)
 ├── build.zig.zon            # Zig package manifest
 ├── docs/                    # Documentation & interactive GitHub Pages site
-│   ├── index.html           # Win2K-themed API Coverage Explorer and browser demo (docs/site/)
+│   ├── index.html           # Website: a Win2K desktop with the demo and API explorer (docs/site/)
 │   ├── API_COVERAGE.md      # Win32 DLL export summary (per-DLL tables in docs/dlls/)
 │   ├── ARCHITECTURE.md      # This file (SVG diagrams in docs/diagrams/)
 │   ├── README.md            # Index of the docs directory

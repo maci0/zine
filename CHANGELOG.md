@@ -15,6 +15,23 @@ changes take the next minor version.
 
 ### Unreleased
 
+#### Added
+
+- The website is a Win2K desktop: windows move, resize and minimize, and several
+  programs run at once. The API explorer, diagrams, source editor and command
+  prompt are windows. Old links open the matching one.
+- The web UI has a Start menu with a Programs submenu, and About, Shut Down and
+  connection status dialogs.
+- Zine has a new logo, icons and wallpaper. They replace the four-pane flag on the
+  Start button.
+
+#### Fixed
+
+- The web UI hides the menu bar of a program without a menu, wraps long icon labels
+  to two lines, and opens right-click menus at the pointer.
+- The social preview image no longer draws window buttons over the name.
+- The help text says that `--trace-insn` and `ZINE_TRACE_INSN` also trace API calls.
+
 ### 0.21.0 (2026-12-25)
 
 Documentation and source comments are shorter. Programs run as they did in 0.20.0.

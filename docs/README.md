@@ -1,6 +1,6 @@
 # Zine documentation
 
-The interactive explorer at [maci0.github.io/zine](https://maci0.github.io/zine/) (source: [`docs/index.html`](index.html)) covers all 37 Win32 DLLs, 2,084 exported symbols, the architecture diagrams, and platform parity.
+The website at [maci0.github.io/zine](https://maci0.github.io/zine/) (source: [`docs/index.html`](index.html) and `docs/site/`) is a Win2K desktop that runs programs in the browser. Its windows cover all 37 Win32 DLLs, 2,084 exported symbols, the architecture diagrams, and platform parity.
 
 ## Getting started
 

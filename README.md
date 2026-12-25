@@ -7,9 +7,9 @@
 
 Zine runs 32-bit Windows apps and games from the Win98 and Win2K era on Linux, macOS, and in the browser, without Windows or Wine.
 
-[Browser demo](https://maci0.github.io/zine/#demo) · [Releases](https://github.com/maci0/zine/releases/latest) · [User guide](docs/USER_GUIDE.md) · [Win32 API explorer](https://maci0.github.io/zine/) · [API coverage](docs/API_COVERAGE.md) · [Architecture](docs/ARCHITECTURE.md)
+[Browser demo](https://maci0.github.io/zine/) · [Releases](https://github.com/maci0/zine/releases/latest) · [User guide](docs/USER_GUIDE.md) · [Win32 API explorer](https://maci0.github.io/zine/#overview) · [API coverage](docs/API_COVERAGE.md) · [Architecture](docs/ARCHITECTURE.md)
 
-<img src="docs/screenshots/desktop.png" width="824" alt="Minesweeper, a 32-bit Windows program, in the Zine web UI on Linux: a desktop with program icons, the game window and a taskbar">
+<a href="https://maci0.github.io/zine/"><img src="docs/screenshots/browser.png" width="824" alt="The browser demo: a Windows 2000 style desktop with a Welcome window, Minesweeper and the Plasma demo running"></a>
 
 Zine includes a PE loader, a software x86 CPU, Win32 stubs, a web UI served by the native process, and a native FLTK UI (Linux and macOS).
 
@@ -59,8 +59,9 @@ shasum -a 256 --check --ignore-missing SHA256SUMS &&
 ## Browser demo
 
 The [demo](https://maci0.github.io/zine/#demo) runs games, SQLite, a C compiler, or your own `.exe` files in the browser.
+The native build serves the same kind of desktop at `http://127.0.0.1:1995`:
 
-<img src="docs/screenshots/browser.png" width="824" alt="The browser demo: a Windows build of the Peanut-GB emulator runs the Game Boy game 2048 in a window above a command prompt">
+<img src="docs/screenshots/desktop.png" width="824" alt="Minesweeper, a 32-bit Windows program, in the Zine web UI on Linux: a desktop with program icons, the game window and a taskbar">
 
 ## What works
 
