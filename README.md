@@ -5,28 +5,39 @@
   </picture>
 </h1>
 
-**[Interactive Win32 API Explorer](https://maci0.github.io/zine/)** · **[Architecture](docs/ARCHITECTURE.md)** · **[API Coverage](docs/API_COVERAGE.md)** · **[User Guide](docs/USER_GUIDE.md)** · **[Releases](https://github.com/maci0/zine/releases/latest)**
+Zine runs 32-bit Windows apps and games from the Win98 and Win2K era on Linux, macOS, and in the browser, without Windows or Wine.
 
-Zine runs Win98/Win2K-era 32-bit Windows apps and games on Linux, macOS, and in
-the browser without Windows or Wine. It includes a software x86 CPU, PE loader,
-Win32 stubs, native FLTK (Linux and macOS), and a web UI served by the native process.
+[Browser demo](https://maci0.github.io/zine/#demo) · [Releases](https://github.com/maci0/zine/releases/latest) · [User guide](docs/USER_GUIDE.md) · [Win32 API explorer](https://maci0.github.io/zine/) · [API coverage](docs/API_COVERAGE.md) · [Architecture](docs/ARCHITECTURE.md)
 
-Supported hosts: x86/x86_64 Linux, aarch64/x86_64 macOS, wasm32/wasm64 WASI.
-Linux x86 runs guests directly (needs host IA32 emulation); Linux x86_64 uses
-32-bit compat mode (`CS=0x23` + `MAP_32BIT`); macOS and WASI use the software
-x86 interpreter with `GuestMemory` translation (`src/platform/macos.zig`,
-`src/platform/wasm.zig`). Windows, BSD, and Alpine/musl-native hosts are
-unsupported.
+<img src="docs/screenshots/desktop.png" width="824" alt="Minesweeper, a 32-bit Windows program, in the Zine web UI on Linux: a desktop with program icons, the game window and a taskbar">
+
+Zine includes a PE loader, a software x86 CPU, Win32 stubs, a web UI served by the native process, and a native FLTK UI (Linux and macOS).
+
+## Supported hosts
+
+| Host | How guest code runs |
+|---|---|
+| Linux x86 | Directly on the CPU. Needs host IA32 emulation. |
+| Linux x86_64 | In 32-bit compat mode (`CS=0x23` + `MAP_32BIT`) |
+| macOS aarch64, x86_64 | In the software x86 interpreter, with `GuestMemory` translation (`src/platform/macos.zig`) |
+| WASI wasm32, wasm64 | In the same interpreter, with the same translation (`src/platform/wasm.zig`) |
+
+Windows, BSD, and Alpine/musl-native hosts are unsupported.
 
 ## Downloads
 
 Get standalone builds from [GitHub Releases](https://github.com/maci0/zine/releases/latest):
 
-- **Linux (static):** `linux-x86_64-static` (64-bit) or `linux-x86-static` (32-bit)
-- **macOS (standalone, links `/usr/lib/libSystem.B.dylib` only):** `macos-aarch64-static` (Apple Silicon) or `macos-x86_64-static` (Intel)
+| Archive | Host |
+|---|---|
+| `linux-x86_64-static` | Linux, 64-bit |
+| `linux-x86-static` | Linux, 32-bit |
+| `macos-aarch64-static` | macOS, Apple Silicon |
+| `macos-x86_64-static` | macOS, Intel |
 
-All archives run 32-bit Windows programs with the web UI and embedded Win32
-stubs. Optional FLTK (Linux x86/x86_64, macOS) requires a source build.
+The Linux builds are static. The macOS builds link `/usr/lib/libSystem.B.dylib` only.
+All archives run 32-bit Windows programs with the web UI and embedded Win32 stubs.
+Optional FLTK (Linux x86/x86_64, macOS) requires a source build.
 
 Download an archive and `SHA256SUMS` into the same directory, verify, and run (e.g. 0.21.0):
 
@@ -42,27 +53,30 @@ shasum -a 256 --check --ignore-missing SHA256SUMS &&
   ./zine-0.21.0-macos-aarch64-static/bin/zine --version
 ```
 
-`zine update` (alias `upgrade`) verifies the latest archive against `SHA256SUMS`,
-replaces the binary, and saves the old one as `<path>.prev`.
+`zine update` (alias `upgrade`) verifies the latest archive against `SHA256SUMS`, replaces the binary, and saves the old one as `<path>.prev`.
 `zine update --check` only prints the release page.
 
-Try the [browser demo](https://maci0.github.io/zine/#demo) (games, SQLite, C
-compiler, or your own `.exe` files).
+## Browser demo
+
+The [demo](https://maci0.github.io/zine/#demo) runs games, SQLite, a C compiler, or your own `.exe` files in the browser.
+
+<img src="docs/screenshots/browser.png" width="824" alt="The browser demo: a Windows build of the Peanut-GB emulator runs the Game Boy game 2048 in a window above a command prompt">
 
 ## What works
 
-- MSVC 6.0 toolchain: CL.EXE, LINK.EXE, RC.EXE, NMAKE.EXE run to completion; other utilities documented in `docs/CLI_STATUS.md`
-- Unit tests via `zig build test`; `tests/check.sh` adds native x86/x86_64 CLI suites
-- Integration suites require external MSVC binaries; last recorded baseline lives in `docs/STATUS.md`
-- x86 interpreter with SSE/SSE2, x87 FPU, SEH, TLS
-- PE loader with import resolution, relocations, resource parsing (dialogs, menus, icons, string tables)
-- 37 embedded Win32 stub modules (36 on native, plus `mspdb60` on WASM; 36 also build as standalone DLLs, all but `mpr`): kernel32, user32, gdi32, advapi32, shell32, ws2_32, comctl32, ole32, msvcrt, and more
-- x86-to-WASM JIT compiler (basic block level, interleaves with interpreter)
-- Web GUI with Win2K-style desktop, or native FLTK window
-- DirectDraw (8/16/32 bpp), untextured/unlit software Direct3D 3/7 triangles, mixed DirectSound to web GUI; unsupported features listed in `docs/STATUS.md`
-- Virtual filesystem rooted at `drive_c/` (guest `Z:\` and absolute POSIX paths still reach the host filesystem; see `docs/THREAT_MODEL.md`)
+- MSVC 6.0 toolchain: CL.EXE, LINK.EXE, RC.EXE, and NMAKE.EXE run to completion. [CLI status](docs/CLI_STATUS.md) covers other utilities.
+- x86 interpreter with SSE/SSE2, x87 FPU, SEH, and TLS
+- x86-to-WASM JIT compiler that works on basic blocks and interleaves with the interpreter
+- PE loader with import resolution, relocations, and resource parsing (dialogs, menus, icons, string tables)
+- 37 embedded Win32 stub modules: kernel32, user32, gdi32, advapi32, shell32, ws2_32, comctl32, ole32, msvcrt, and more. Native builds have 36, and `mspdb60` is WASM only. 36 also build as standalone DLLs, all but `mpr`.
+- Web GUI with a Win2K-style desktop, or a native FLTK window
+- DirectDraw (8/16/32 bpp), untextured and unlit software Direct3D 3/7 triangles, and mixed DirectSound to the web GUI. [Implementation status](docs/STATUS.md) lists unsupported features.
+- Virtual filesystem rooted at `drive_c/`
 
 ## Usage
+
+> [!WARNING]
+> Zine is not a sandbox. Guest `Z:\` and absolute POSIX paths still reach the host filesystem. See the [threat model](docs/THREAT_MODEL.md).
 
 ```sh
 # Run a Windows executable
@@ -74,11 +88,12 @@ cp app.exe drive_c/myapp/
 ./zig-out/bin/zine.x86 drive_c/myapp/app.exe
 ```
 
+The web UI listens on `http://127.0.0.1:1995` by default.
 For runtime options and diagnostics, see the [user guide](docs/USER_GUIDE.md#runtime-diagnostics).
 
 ## Build
 
-Install the exact version of Zig named in [build.zig.zon](build.zig.zon), then run
+Install the exact version of Zig named in [build.zig.zon](build.zig.zon), then run:
 
 ```sh
 zig build                           # host default (x86 on Linux, host arch on macOS)
@@ -92,14 +107,15 @@ See [build requirements and options](docs/USER_GUIDE.md#build) for FLTK, Wasmer,
 
 ## Testing
 
-Run `zig build test` for unit tests or `bash tests/check.sh` for the CI gate.
+Run `zig build test` for unit tests or `bash tests/check.sh` for the CI gate, which adds native x86/x86_64 CLI suites.
+Integration suites require external MSVC binaries. [Implementation status](docs/STATUS.md) has the last recorded baseline.
 See the [testing guide](docs/USER_GUIDE.md#testing) for toolchain pins and optional MSVC and FLTK fixtures.
 
 ## Releases and upgrades
 
 See the [changelog](CHANGELOG.md) for release notes and upgrade guidance.
 
-## Architecture
+## Documentation
 
 - [Documentation index](docs/README.md)
 - [Win32 DLL API coverage](docs/API_COVERAGE.md)
