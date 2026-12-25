@@ -27,6 +27,7 @@ function median(values: number[]): number {
     : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
+/** Writes `<results>.svg`: medians on a log scale, with their values below. */
 function plotResults(resultsPath: string): void {
   const rows = JSON.parse(readFileSync(resultsPath, "utf8")) as Row[];
   const scale: "directory_files" | "path_entries" =
@@ -41,44 +42,98 @@ function plotResults(resultsPath: string): void {
       measured.push([row[scale]!, row.median_ms]);
     }
   }
-  const maxMs = Math.max(
-    ...measured.flatMap(([, medians]) => medians),
-  );
-  const curves: string[] = [];
-  const colors = ["#0b579c", "#12754a"] as const;
-  for (let index = 0; index < colors.length; index++) {
-    const color = colors[index]!;
-    const points: string[] = [];
-    for (let power = 0; power < measured.length; power++) {
-      const [count, medians] = measured[power]!;
-      const x = 65 + power * 58;
-      const y = 250 - (medians[index]! / maxMs) * 200;
-      points.push(`${x},${y}`);
-      curves.push(
-        `<circle cx="${x}" cy="${y}" r="4" fill="${color}">` +
-          `<title>${count} entries, ${medians[index]!.toFixed(3)} ms</title></circle>`,
-      );
-    }
-    curves.push(
-      `<polyline points="${points.join(" ")}" fill="none" stroke="${color}"/>`,
+  const medians = measured.flatMap(([, pair]) => pair);
+  const low = Math.floor(Math.log10(Math.min(...medians)));
+  const high = Math.max(low + 1, Math.ceil(Math.log10(Math.max(...medians))));
+
+  const left = 104;
+  const right = 624;
+  const top = 80;
+  const bottom = 260;
+  const column = (right - left) / measured.length;
+  const xOf = (index: number) => Math.round(left + column * (index + 0.5));
+  const yOf = (ms: number) =>
+    Math.round(
+      bottom - ((Math.log10(ms) - low) / (high - low)) * (bottom - top),
+    );
+  const text = (x: number, y: number, body: string, css = "") =>
+    `<text x="${x}" y="${y}"${css ? ` class="${css}"` : ""}>${Bun.escapeHTML(body)}</text>`;
+  const rule = (y: number, x: number, color: string, height = 1) =>
+    `<path fill="${color}" d="M${x} ${y}H${right}v${height}H${x}z"/>`;
+
+  const parts: string[] = [];
+  for (let power = low; power <= high; power++) {
+    const y = yOf(10 ** power);
+    parts.push(
+      rule(y, left, power === low ? "#808080" : "#D4D0C8"),
+      text(left - 8, y + 5, (10 ** power).toLocaleString("en-US"), "end"),
     );
   }
-  const ticks = Array.from(
-    { length: 12 },
-    (_, i) =>
-      `<text x="${65 + i * 58}" y="273" text-anchor="middle">10^${i}</text>`,
-  );
+  parts.push(text(16, bottom + 20, "Entries"), rule(bottom + 28, 16, "#808080"));
+  measured.forEach(([count], index) => {
+    parts.push(
+      text(xOf(index), bottom + 20, count.toLocaleString("en-US"), "mid"),
+    );
+  });
+
+  // The curves overlap at most sizes: the baseline marker is a frame around
+  // the candidate's.
+  const series = [
+    { name: "Baseline", color: "#3A6EA5", size: 14, frame: true },
+    { name: "Candidate", color: "#5C7A0A", size: 6, frame: false },
+  ] as const;
+  const square = (x: number, y: number, size: number, color: string) =>
+    `<path fill="${color}" d="M${x - size / 2} ${y - size / 2}h${size}v${size}h-${size}z"/>`;
+  const marker = (
+    x: number,
+    y: number,
+    { color, size, frame }: (typeof series)[number],
+  ) =>
+    square(x, y, size, color) +
+    (frame ? square(x, y, size - 4, "#FFF") : "");
+  series.forEach((entry, index) => {
+    const points = measured.map(
+      ([, pair], at) => `${xOf(at)},${yOf(pair[index]!)}`,
+    );
+    parts.push(
+      `<polyline points="${points.join(" ")}" fill="none" stroke="${entry.color}" stroke-width="2"/>`,
+    );
+  });
+  series.forEach((entry, index) => {
+    const y = bottom + 48 + index * 24;
+    parts.push(marker(24, y - 4, entry), text(38, y, entry.name));
+    measured.forEach(([count, pair], at) => {
+      const ms = pair[index]!;
+      parts.push(
+        `<g><title>${entry.name}, ${count} entries: ${ms.toFixed(3)} ms</title>` +
+          marker(xOf(at), yOf(ms), entry) +
+          "</g>",
+        text(xOf(at), y, ms.toFixed(2), "mid"),
+      );
+    });
+    parts.push(rule(y + 8, 16, "#D4D0C8"));
+  });
+  const missing = rows.find((row) => row.label === "N/A");
+  if (missing) {
+    const from = missing[scale]!.toLocaleString("en-US");
+    parts.push(
+      text(16, bottom + 104, `Not measured from ${from} up: ${missing.reason}`),
+    );
+  }
+
+  const title = `Native guest startup by number of ${axisLabel}`;
   const svgPath = resultsPath.replace(/\.[^./]+$/, "") + ".svg";
   writeFileSync(
     svgPath,
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 750 300">' +
-      `<title>Native guest startup by number of ${axisLabel}</title>` +
-      '<text x="20" y="22">Median startup in ms, baseline blue and candidate green</text>' +
-      `<text x="12" y="55">${maxMs.toFixed(0)}</text><text x="30" y="250">0</text>` +
-      '<path d="M60 50 V250 H720" fill="none" stroke="black"/>' +
-      ticks.join("") +
-      curves.join("") +
-      "</svg>\n",
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 380" width="640" height="380" shape-rendering="crispEdges">\n' +
+      `<title>${title}</title>\n` +
+      '<style>text { font: 13px Tahoma, Verdana, "DejaVu Sans", sans-serif } .mid { text-anchor: middle } .end { text-anchor: end } .title { font-size: 15px; font-weight: bold; fill: #0A246A }</style>\n' +
+      '<path fill="#FFF" d="M0 0h640v380H0z"/>\n' +
+      rule(12, 16, "#0A246A", 4) +
+      `\n${text(16, 36, title, "title")}\n${rule(44, 16, "#808080")}\n` +
+      `${text(16, 66, "Median in ms, log scale")}\n` +
+      parts.join("\n") +
+      "\n</svg>\n",
   );
 }
 

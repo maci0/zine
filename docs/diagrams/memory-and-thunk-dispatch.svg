@@ -1,187 +1,214 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 584" width="1080" height="584" font-family="Tahoma, 'MS Sans Serif', 'Segoe UI', Arial, sans-serif">
-  <defs>
-    <linearGradient id="titlebar2" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#0A246A"/>
-      <stop offset="100%" stop-color="#2F5D8A"/>
-    </linearGradient>
-    <marker id="arrow2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0A246A"/>
-    </marker>
-    <marker id="arrow2g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1E6B1E"/>
-    </marker>
-  </defs>
-
-  <!-- Win2K Outer Window Frame (raised 2px bevel) -->
-  <rect x="0" y="0" width="1080" height="584" fill="#D4D0C8"/>
-  <path d="M0,583 L0,0 L1079,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
-  <path d="M1,582 L1,1 L1078,1" fill="none" stroke="#D4D0C8" stroke-width="1"/>
-  <path d="M1079,0 L1079,583 L0,583" fill="none" stroke="#404040" stroke-width="1"/>
-  <path d="M1078,1 L1078,582 L1,582" fill="none" stroke="#808080" stroke-width="1"/>
-
-  <!-- Win2K Title Bar -->
-  <rect x="4" y="4" width="1072" height="26" fill="url(#titlebar2)"/>
-  <rect x="10" y="10" width="14" height="14" fill="#446104" stroke="#FFFFFF" stroke-width="1"/>
-  <path d="M23,11 L23,23 L11,23" fill="none" stroke="#404040" stroke-width="1"/>
-  <text x="32" y="21" fill="#FFFFFF" font-size="13" font-weight="700">Guest Address Space &amp; Win32 Thunk Dispatch</text>
-  <!-- Caption Buttons (_, [], X) -->
-  <g transform="translate(1014, 9)">
-    <rect x="0" y="0" width="18" height="16" fill="#D4D0C8"/>
-    <path d="M0,15 L0,0 L17,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
-    <path d="M17,0 L17,15 L0,15" fill="none" stroke="#404040" stroke-width="1"/>
-    <path d="M16,1 L16,14 L1,14" fill="none" stroke="#808080" stroke-width="1"/>
-    <rect x="4" y="11" width="8" height="2" fill="#000000"/>
-
-    <rect x="20" y="0" width="18" height="16" fill="#D4D0C8"/>
-    <path d="M20,15 L20,0 L37,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
-    <path d="M37,0 L37,15 L20,15" fill="none" stroke="#404040" stroke-width="1"/>
-    <path d="M36,1 L36,14 L21,14" fill="none" stroke="#808080" stroke-width="1"/>
-    <rect x="24" y="3" width="10" height="9" fill="none" stroke="#000000" stroke-width="1.5"/>
-    <rect x="24" y="3" width="10" height="2" fill="#000000"/>
-
-    <rect x="40" y="0" width="18" height="16" fill="#D4D0C8"/>
-    <path d="M40,15 L40,0 L57,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
-    <path d="M57,0 L57,15 L40,15" fill="none" stroke="#404040" stroke-width="1"/>
-    <path d="M56,1 L56,14 L41,14" fill="none" stroke="#808080" stroke-width="1"/>
-    <path d="M45,4 L53,12 M53,4 L45,12" stroke="#000000" stroke-width="1.6"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 824 724" width="824" height="724" role="img" aria-labelledby="title desc" shape-rendering="crispEdges">
+  <title id="title">Guest memory and Win32 calls</title>
+  <desc id="desc">Guest memory on macOS and WASI is one buffer. From the lowest address up it holds the PE image, the stack, the thunks and the heap. A thunk is the two bytes CD FE, INT 0xFE, and a 32-bit thunk id. A Win32 call has five steps. 1, the guest calls through its import table, which holds a thunk address. 2, INT 0xFE leaves the guest, through the interpreter or a SIGSEGV handler. 3, Zine reads the arguments from the guest stack, and from ECX for thiscall. 4, the Zig stub runs on the host. 5, the result goes to EAX and the guest continues at the return address. On x86 Linux the import table holds the stub address and there is no thunk.</desc>
+  <style>
+    text { font: 13px Tahoma, Verdana, "DejaVu Sans", sans-serif }
+    .m { font: 12px "Lucida Console", Consolas, "DejaVu Sans Mono", Menlo, monospace }
+    .h, .n, .t { font-weight: bold }
+    .h { font-size: 15px }
+    .t { font-size: 18px; fill: #0A246A }
+    .n { fill: #FFF; text-anchor: middle }
+    .c { font-size: 16px; text-anchor: middle }
+    .r { text-anchor: end; fill: #404040 }
+  </style>
+  <path fill="#FFF" d="M0 0h824v724h-824z"/>
+  <path fill="#0A246A" d="M16 12h792v4h-792z"/>
+  <path fill="#808080" d="M16 44h792v1h-792z"/>
+  <text class="t" x="16" y="36">Guest memory and Win32 calls</text>
+  <text class="r" x="808" y="36">Figure 2</text>
+  <g transform="translate(44 58) scale(2)">
+    <path fill="#DCE9F8" d="M45 1h2v44h-2m-2-43h2v42h-2m4-42h2v42h-2m-6-41h2v40h-2m8-40h2v40h-2m-10-39h2v38h-2m12-38h2v38h-2m-14-37h2v36h-2m16-36h2v36h-2m-18-35h2v34h-2m20-34h2v34h-2m-22-33h2v32h-2m24-32h2v32h-2m-26-31h2v30h-2m28-30h2v30h-2m-30-29h2v28h-2m32-28h2v28h-2m-34-27h2v26h-2m36-26h2v26h-2m-38-25h2v24h-2m40-24h2v24h-2m-42-23h2v22h-2m44-22h2v22h-2m-46-21h2v20h-2m48-20h2v20h-2m-50-19h2v18h-2m52-18h2v18h-2m-54-17h2v16h-2m56-16h2v16h-2m-58-15h2v14h-2m60-14h2v14h-2m-62-13h2v12h-2m64-12h2v12h-2m-66-11h2v10h-2m68-10h2v10h-2m-70-9h2v8h-2m72-8h2v8h-2m-74-7h2v6h-2m76-6h2v6h-2m-78-5h2v4h-2m80-4h2v4h-2m-82-3h2v2h-2m84-2h2v2h-2m-85-1h1v1h-1m87-1h1v1h-1m-85 0h1v1h-1m83-1h1v1h-1m-81 0h1v1h-1m79-1h1v1h-1m-77 0h1v1h-1m75-1h1v1h-1m-73 0h1v1h-1m71-1h1v1h-1m-69 0h1v1h-1m67-1h1v1h-1m-65 0h1v1h-1m63-1h1v1h-1m-61 0h1v1h-1m59-1h1v1h-1m-57 0h1v1h-1m55-1h1v1h-1m-53 0h1v1h-1m51-1h1v1h-1m-49 0h1v1h-1m47-1h1v1h-1m-45 0h1v1h-1m43-1h1v1h-1m-41 0h1v1h-1m39-1h1v1h-1m-37 0h1v1h-1m35-1h1v1h-1m-33 0h1v1h-1m31-1h1v1h-1m-29 0h1v1h-1m27-1h1v1h-1m-25 0h1v1h-1m23-1h1v1h-1m-21 0h1v1h-1m19-1h1v1h-1m-17 0h1v1h-1m15-1h1v1h-1m-13 0h1v1h-1m11-1h1v1h-1m-9 0h1v1h-1m7-1h1v1h-1m-5 0h1v1h-1m3-1h1v1h-1z"/>
+    <path fill="#FFFFFF" d="M1 23h1v2h-1m89-2h1v2h-1m-88-1h2v1h-2m86-1h2v1h-2m-85 0h3v1h-3m83-1h3v1h-3m-81 0h3v1h-3m79-1h3v1h-3m-77 0h3v1h-3m75-1h3v1h-3m-80 0h2v1h-2m7-1h3v1h-3m71-1h3v1h-3m-76 0h2v1h-2m7-1h3v1h-3m67-1h3v1h-3m-72 0h2v1h-2m7-1h3v1h-3m63-1h3v1h-3m-68 0h2v1h-2m7-1h3v1h-3m59-1h3v1h-3m-64 0h2v1h-2m7-1h3v1h-3m55-1h3v1h-3m-60 0h2v1h-2m7-1h3v1h-3m51-1h3v1h-3m-68 0h2v1h-2m12-1h1v1h-1m7-1h3v1h-3m47-1h3v1h-3m-64 0h2v1h-2m19-1h3v1h-3m43-1h3v1h-3m-60 0h1v1h-1m12-1h2v1h-2m7-1h3v1h-3m39-1h3v1h-3m-44 0h2v1h-2m7-1h3v1h-3m35-1h3v1h-3m-52 0h2v1h-2m12-1h1v1h-1m7-1h3v1h-3m31-1h3v1h-3m-48 0h2v1h-2m19-1h3v1h-3m27-1h3v1h-3m-56 0h2v1h-2m12-1h2v1h-2m12-1h2v1h-2m7-1h3v1h-3m23-1h3v1h-3m-52 0h2v1h-2m12-1h2v1h-2m12-1h2v1h-2m7-1h3v1h-3m19-1h3v1h-3m-48 0h2v1h-2m12-1h2v1h-2m12-1h2v1h-2m7-1h3v1h-3m15-1h3v1h-3m-44 0h2v1h-2m12-1h2v1h-2m12-1h2v1h-2m7-1h3v1h-3m11-1h3v1h-3m-40 0h2v1h-2m12-1h2v1h-2m12-1h2v1h-2m7-1h3v1h-3m7-1h3v1h-3m-36 0h2v1h-2m12-1h2v1h-2m12-1h2v1h-2m7-1h6v1h-6m-29 0h2v1h-2m12-1h2v1h-2m12-1h2v1h-2m7-1h2v1h-2m-29 0h2v1h-2m12-1h2v1h-2m12-1h1v1h-1m-22 0h2v1h-2m12-1h1v1h-1m-22 0h2v1h-2m12-1h2v1h-2m-10 0h2v1h-2m12-1h2v1h-2m-10 0h2v1h-2m12-1h2v1h-2m-22 0h2v1h-2m12-1h2v1h-2m12-1h1v1h-1m-22 0h2v1h-2m12-1h1v1h-1m-10 0h2v1h-2m2 0h2v1h-2m12-1h2v1h-2m-10 0h2v1h-2m12-1h2v1h-2m-10 0h2v1h-2m12-1h1v1h-1m12-1h2v1h-2m-22 0h2v1h-2m24-1h2v1h-2m-22 0h2v1h-2m12-1h2v1h-2m12-1h1v1h-1m-22 0h1v1h-1m12-1h2v1h-2m2 0h2v1h-2m2 0h2v1h-2m2 0h2v1h-2m-10 0h2v1h-2m12-1h2v1h-2m-10 0h2v1h-2m12-1h1v1h-1m-10 0h1v1h-1m-25 13h4v6h-4m78-6h4v6h-4m-80-5h2v4h-2m6-4h2v7h-2m72-7h2v7h-2m6-7h2v4h-2m-86-3h2v2h-2m10-2h2v7h-2m68-7h2v7h-2m10-7h2v2h-2m-76-1h2v7h-2m64-7h2v7h-2m-62-6h2v7h-2m60-7h2v7h-2m-58-6h2v7h-2m56-7h2v7h-2m-66-6h2v1h-2m12-1h2v7h-2m52-7h2v7h-2m12-7h2v1h-2m-62 0h2v7h-2m48-7h2v7h-2m-46-6h2v7h-2m44-7h2v7h-2m-42-6h2v7h-2m40-7h2v7h-2m-38-6h2v7h-2m36-7h2v7h-2m-34-6h2v7h-2m32-7h2v7h-2m-30-6h2v7h-2m28-7h2v7h-2m-26-6h2v7h-2m24-7h2v7h-2m-22-6h2v7h-2m20-7h2v7h-2m-18-6h2v7h-2m16-7h2v7h-2m-14-6h2v7h-2m12-7h2v7h-2m-10-6h2v7h-2m8-7h2v7h-2m-6-6h2v7h-2m4-7h2v7h-2m-2-6h2v7h-2m-45 15h2v1h-2m90-1h2v1h-2m-88 0h2v1h-2m86-1h2v1h-2m-84 0h2v1h-2m82-1h2v1h-2m-80 0h2v1h-2m78-1h2v1h-2m-76 0h2v1h-2m74-1h2v1h-2m-72 0h2v1h-2m70-1h2v1h-2m-80 0h2v1h-2m12-1h2v1h-2m66-1h2v1h-2m12-1h2v1h-2m-88 0h2v1h-2m12-1h2v1h-2m62-1h2v1h-2m12-1h2v1h-2m-84 0h2v1h-2m12-1h2v1h-2m58-1h2v1h-2m12-1h2v1h-2m-80 0h2v1h-2m12-1h2v1h-2m54-1h2v1h-2m12-1h2v1h-2m-76 0h2v1h-2m12-1h2v1h-2m50-1h2v1h-2m12-1h2v1h-2m-72 0h2v1h-2m12-1h2v1h-2m46-1h2v1h-2m12-1h2v1h-2m-68 0h2v1h-2m12-1h2v1h-2m42-1h2v1h-2m12-1h2v1h-2m-64 0h2v1h-2m12-1h2v1h-2m38-1h2v1h-2m12-1h2v1h-2m-60 0h2v1h-2m12-1h2v1h-2m34-1h2v1h-2m12-1h2v1h-2m-56 0h2v1h-2m12-1h2v1h-2m30-1h2v1h-2m12-1h2v1h-2m-72 0h2v1h-2m20-1h2v1h-2m12-1h2v1h-2m26-1h2v1h-2m12-1h2v1h-2m20-1h2v1h-2m-88 0h2v1h-2m20-1h2v1h-2m12-1h2v1h-2m22-1h2v1h-2m12-1h2v1h-2m20-1h2v1h-2m-84 0h2v1h-2m20-1h2v1h-2m12-1h2v1h-2m18-1h2v1h-2m12-1h2v1h-2m20-1h2v1h-2m-80 0h2v1h-2m20-1h2v1h-2m12-1h2v1h-2m14-1h2v1h-2m12-1h2v1h-2m20-1h2v1h-2m-76 0h2v1h-2m20-1h2v1h-2m12-1h2v1h-2m10-1h2v1h-2m12-1h2v1h-2m20-1h2v1h-2m-82 0h2v1h-2m10-1h2v1h-2m20-1h2v1h-2m12-1h2v1h-2m6-1h2v1h-2m12-1h2v1h-2m20-1h2v1h-2m10-1h2v1h-2m-88 0h2v1h-2m10-1h2v1h-2m20-1h2v1h-2m12-1h4v1h-4m14-1h2v1h-2m20-1h2v1h-2m10-1h2v1h-2m-84 0h2v1h-2m10-1h2v1h-2m20-1h2v1h-2m22-1h2v1h-2m20-1h2v1h-2m10-1h2v1h-2m-80 0h2v1h-2m10-1h2v1h-2m20-1h2v1h-2m18-1h2v1h-2m20-1h2v1h-2m10-1h2v1h-2m-76 0h2v1h-2m10-1h2v1h-2m20-1h2v1h-2m14-1h2v1h-2m20-1h2v1h-2m10-1h2v1h-2m-72 0h2v1h-2m10-1h2v1h-2m20-1h2v1h-2m10-1h2v1h-2m20-1h2v1h-2m10-1h2v1h-2m-68 0h2v1h-2m10-1h2v1h-2m20-1h2v1h-2m6-1h2v1h-2m20-1h2v1h-2m10-1h2v1h-2m-64 0h2v1h-2m10-1h2v1h-2m20-1h4v1h-4m22-1h2v1h-2m10-1h2v1h-2m-60 0h2v1h-2m10-1h2v1h-2m38-1h2v1h-2m10-1h2v1h-2m-56 0h2v1h-2m10-1h2v1h-2m34-1h2v1h-2m10-1h2v1h-2m-52 0h2v1h-2m10-1h2v1h-2m30-1h2v1h-2m10-1h2v1h-2m-48 0h2v1h-2m10-1h2v1h-2m26-1h2v1h-2m10-1h2v1h-2m-44 0h2v1h-2m10-1h2v1h-2m22-1h2v1h-2m10-1h2v1h-2m-40 0h2v1h-2m10-1h2v1h-2m18-1h2v1h-2m10-1h2v1h-2m-36 0h2v1h-2m10-1h2v1h-2m14-1h2v1h-2m10-1h2v1h-2m-32 0h2v1h-2m10-1h2v1h-2m10-1h2v1h-2m10-1h2v1h-2m-28 0h2v1h-2m10-1h2v1h-2m6-1h2v1h-2m10-1h2v1h-2m-24 0h2v1h-2m10-1h4v1h-4m12-1h2v1h-2m-20 0h2v1h-2m18-1h2v1h-2m-16 0h2v1h-2m14-1h2v1h-2m-12 0h2v1h-2m10-1h2v1h-2m-8 0h2v1h-2m6-1h2v1h-2m-4 0h4v1h-4z"/>
+    <path fill="#A6CAF0" d="M0 24h1v34h-1m1-33h2v3h-2m2-2h2v2h-2m2-1h2v2h-2m-4-1h1v31h-1m3-31h1v1h-1m3-1h2v2h-2m81-2h2v1h-2m-82 0h1v1h-1m3-1h2v2h-2m77-2h2v1h-2m-78 0h1v1h-1m3-1h2v2h-2m73-2h2v1h-2m-74 0h1v1h-1m3-1h2v2h-2m69-2h2v1h-2m-80 0h2v2h-2m10-2h1v1h-1m3-1h2v2h-2m65-2h2v1h-2m-76 0h2v2h-2m10-2h1v1h-1m3-1h2v3h-2m61-3h2v1h-2m-72 0h2v2h-2m10-2h1v7h-1m3-7h2v2h-2m57-2h2v1h-2m12-1h2v1h-2m-80 0h2v8h-2m13-8h2v2h-2m65-2h2v1h-2m-76 0h2v2h-2m7-2h1v5h-1m3-5h1v1h-1m3-1h2v2h-2m49-2h2v1h-2m12-1h2v1h-2m-72 0h2v2h-2m10-2h1v1h-1m3-1h2v3h-2m45-3h2v1h-2m-68 0h2v2h-2m12-2h2v2h-2m10-2h1v7h-1m3-7h2v2h-2m41-2h2v1h-2m12-1h2v1h-2m-76 0h2v2h-2m25-2h2v2h-2m49-2h2v1h-2m-72 0h2v2h-2m12-2h2v2h-2m7-2h1v5h-1m3-5h1v1h-1m3-1h2v2h-2m33-2h2v1h-2m12-1h2v1h-2m12-1h2v1h-2m-68 0h2v2h-2m10-2h1v1h-1m3-1h2v2h-2m29-2h2v1h-2m12-1h2v1h-2m12-1h2v1h-2m-76 0h2v2h-2m12-2h2v2h-2m10-2h1v1h-1m3-1h2v2h-2m25-2h2v1h-2m12-1h2v1h-2m12-1h2v1h-2m-72 0h2v2h-2m22-2h1v1h-1m3-1h2v2h-2m21-2h2v1h-2m12-1h2v1h-2m12-1h2v1h-2m-80 0h2v8h-2m12-8h2v2h-2m12-2h2v2h-2m10-2h1v1h-1m3-1h2v2h-2m17-2h2v1h-2m12-1h2v1h-2m12-1h2v1h-2m-76 0h2v8h-2m12-8h2v2h-2m12-2h2v2h-2m10-2h1v1h-1m3-1h2v2h-2m13-2h2v1h-2m12-1h2v1h-2m12-1h2v1h-2m-72 0h2v8h-2m12-8h2v2h-2m12-2h2v2h-2m10-2h1v1h-1m3-1h2v34h-2m9-34h2v1h-2m12-1h2v1h-2m12-1h2v1h-2m-68 0h2v2h-2m12-2h2v2h-2m12-2h2v14h-2m10-14h1v32h-1m3-32h1v34h-1m5-34h2v1h-2m12-1h2v1h-2m12-1h2v1h-2m-64 0h2v2h-2m12-2h2v2h-2m12-2h2v14h-2m26-14h2v1h-2m12-1h2v1h-2m-60 0h2v2h-2m12-2h2v2h-2m12-2h2v8h-2m34-8h2v1h-2m12-1h2v1h-2m-68 0h2v2h-2m12-2h2v2h-2m12-2h2v8h-2m30-8h2v1h-2m12-1h2v1h-2m-64 0h2v2h-2m12-2h2v8h-2m12-8h2v8h-2m26-8h2v1h-2m12-1h2v1h-2m-60 0h2v8h-2m12-8h2v8h-2m34-8h2v1h-2m12-1h2v1h-2m12-1h2v1h-2m-80 0h2v2h-2m12-2h2v2h-2m54-2h2v1h-2m12-1h2v1h-2m-76 0h2v2h-2m12-2h2v2h-2m62-2h2v1h-2m-72 0h2v2h-2m12-2h2v2h-2m46-2h2v1h-2m12-1h2v1h-2m-80 0h2v3h-2m12-3h2v2h-2m12-2h2v8h-2m42-8h2v1h-2m12-1h2v1h-2m-76 0h2v3h-2m12-3h2v2h-2m38-2h2v1h-2m12-1h2v1h-2m12-1h2v1h-2m-72 0h2v3h-2m46-3h2v1h-2m24-1h2v1h-2m-73 0h1v1h-1m5-1h2v3h-2m12-3h2v9h-2m30-9h2v1h-2m12-1h2v1h-2m12-1h2v1h-2m-69 0h1v1h-1m5-1h2v3h-2m12-3h2v9h-2m38-9h2v1h-2m12-1h2v1h-2m-65 0h1v1h-1m5-1h2v3h-2m12-3h2v9h-2m12-9h2v2h-2m22-2h2v1h-2m-49 0h1v1h-1m5-1h2v3h-2m24-3h2v2h-2m18-2h2v1h-2m-45 0h1v1h-1m5-1h2v3h-2m12-3h2v2h-2m12-2h2v2h-2m14-2h2v1h-2m-53 0h1v2h-1m12-2h1v1h-1m5-1h2v3h-2m12-3h2v2h-2m22-2h2v1h-2m12-1h2v1h-2m26-1h1v2h-1m-88-1h2v1h-2m13-1h1v1h-1m17-1h2v9h-2m18-9h2v1h-2m12-1h2v1h-2m26-1h2v1h-2m-85 0h3v1h-3m14-1h1v1h-1m17-1h2v9h-2m26-9h2v1h-2m26-1h3v1h-3m-81 0h3v1h-3m14-1h1v1h-1m17-1h2v9h-2m48-9h3v1h-3m-82 0h2v2h-2m5-2h3v1h-3m14-1h1v1h-1m5-1h2v3h-2m12-3h2v9h-2m44-9h3v1h-3m-73 0h3v1h-3m14-1h1v1h-1m5-1h2v3h-2m12-3h2v9h-2m40-9h3v1h-3m-74 0h2v2h-2m5-2h3v1h-3m14-1h1v1h-1m5-1h2v3h-2m48-3h3v1h-3m-76 0h2v2h-2m11-2h3v1h-3m14-1h1v1h-1m49-1h3v1h-3m-66 0h2v2h-2m5-2h3v1h-3m14-1h1v1h-1m45-1h3v1h-3m-68 0h2v2h-2m11-2h3v1h-3m14-1h1v1h-1m41-1h3v1h-3m-70 0h2v2h-2m12-2h2v2h-2m5-2h3v1h-3m14-1h1v1h-1m37-1h3v1h-3m-60 0h2v2h-2m11-2h3v1h-3m14-1h1v1h-1m33-1h3v1h-3m-62 0h2v2h-2m12-2h2v2h-2m5-2h3v1h-3m14-1h1v1h-1m29-1h3v1h-3m-52 0h2v2h-2m11-2h3v1h-3m14-1h1v1h-1m25-1h3v1h-3m-54 0h2v2h-2m12-2h2v2h-2m5-2h3v1h-3m14-1h1v1h-1m21-1h3v1h-3m-44 0h2v2h-2m11-2h3v1h-3m31-1h3v1h-3m-46 0h2v2h-2m12-2h2v2h-2m5-2h3v1h-3m27-1h3v1h-3m-36 0h2v2h-2m11-2h3v1h-3m23-1h3v1h-3m-38 0h2v2h-2m12-2h2v2h-2m5-2h3v1h-3m19-1h3v1h-3m-28 0h2v2h-2m11-2h3v1h-3m15-1h3v1h-3m-30 0h2v2h-2m12-2h2v2h-2m5-2h3v1h-3m11-1h3v1h-3m-20 0h2v2h-2m11-2h3v1h-3m7-1h3v1h-3m-22 0h2v2h-2m12-2h2v2h-2m5-2h6v1h-6m-9 0h2v2h-2m11-2h2v1h-2m-15 0h2v2h-2m12-2h2v2h-2m-4-1h2v2h-2m-4-1h2v2h-2m8-1h2v2h-2m-4-1h2v2h-2m4 0h2v2h-2z"/>
+    <path fill="#3A6EA5" d="M91 24h1v34h-1m-2-33h2v3h-2m-2-2h2v2h-2m-2-1h2v2h-2m-2-1h2v2h-2m4-2h1v1h-1m3-1h1v31h-1m-88-30h2v3h-2m79-3h2v2h-2m4-2h1v1h-1m-81 0h2v3h-2m75-3h2v2h-2m4-2h1v1h-1m-77 0h2v3h-2m71-3h2v2h-2m4-2h1v1h-1m-73 0h2v3h-2m67-3h2v2h-2m4-2h1v1h-1m9-1h2v2h-2m-78-1h2v3h-2m63-3h2v3h-2m4-3h1v1h-1m9-1h2v2h-2m-74-1h2v3h-2m59-3h2v2h-2m4-2h1v7h-1m9-7h2v2h-2m-82-1h2v3h-2m12-3h1v3h-1m55-3h2v2h-2m13-2h2v8h-2m-78-7h2v3h-2m63-3h2v2h-2m4-2h1v1h-1m3-1h1v5h-1m6-5h2v2h-2m-74-1h1v3h-1m12-3h2v3h-2m47-3h2v3h-2m4-3h1v1h-1m9-1h2v2h-2m-58-1h2v3h-2m43-3h2v2h-2m4-2h1v7h-1m9-7h2v2h-2m12-2h2v2h-2m-78-1h2v3h-2m12-3h1v3h-1m39-3h2v2h-2m25-2h2v2h-2m-74-1h2v3h-2m47-3h2v2h-2m4-2h1v1h-1m3-1h1v5h-1m6-5h2v2h-2m12-2h2v2h-2m-82-1h2v3h-2m12-3h2v3h-2m12-3h2v3h-2m31-3h2v2h-2m4-2h1v1h-1m9-1h2v2h-2m-66-1h2v3h-2m12-3h2v3h-2m12-3h2v3h-2m27-3h2v2h-2m4-2h1v1h-1m9-1h2v2h-2m12-2h2v2h-2m-74-1h2v3h-2m12-3h2v3h-2m12-3h2v3h-2m23-3h2v2h-2m4-2h1v1h-1m21-1h2v2h-2m-70-1h2v3h-2m12-3h2v3h-2m12-3h2v3h-2m19-3h2v2h-2m4-2h1v1h-1m9-1h2v2h-2m12-2h2v2h-2m12-2h2v8h-2m-78-7h2v3h-2m12-3h2v3h-2m12-3h2v3h-2m15-3h2v2h-2m4-2h1v1h-1m9-1h2v2h-2m12-2h2v2h-2m12-2h2v8h-2m-74-7h2v3h-2m12-3h2v3h-2m12-3h2v3h-2m11-3h2v39h-2m4-39h1v1h-1m9-1h2v2h-2m12-2h2v2h-2m12-2h2v8h-2m-70-7h2v3h-2m12-3h2v3h-2m12-3h2v3h-2m8-3h1v39h-1m3-39h1v38h-1m9-38h2v14h-2m12-14h2v2h-2m12-2h2v2h-2m-66-1h2v3h-2m12-3h2v3h-2m12-3h1v3h-1m16-3h2v14h-2m12-14h2v2h-2m12-2h2v2h-2m-62-1h2v3h-2m12-3h1v3h-1m24-3h2v8h-2m12-8h2v2h-2m12-2h2v2h-2m-70-1h2v3h-2m12-3h2v3h-2m32-3h2v8h-2m12-8h2v2h-2m12-2h2v2h-2m-66-1h2v3h-2m12-3h2v3h-2m28-3h2v8h-2m12-8h2v8h-2m12-8h2v2h-2m-62-1h2v3h-2m12-3h2v3h-2m36-3h2v8h-2m12-8h2v8h-2m-70-7h2v3h-2m12-3h2v3h-2m12-3h1v3h-1m44-3h2v2h-2m12-2h2v2h-2m-78-1h2v3h-2m12-3h1v3h-1m52-3h2v2h-2m12-2h2v2h-2m-74-1h2v3h-2m60-3h2v2h-2m12-2h2v2h-2m-70-1h2v3h-2m12-3h2v3h-2m44-3h2v8h-2m12-8h2v2h-2m12-2h2v3h-2m-78-2h2v3h-2m12-3h2v3h-2m52-3h2v2h-2m12-2h2v3h-2m-74-2h2v3h-2m12-3h1v3h-1m12-3h2v3h-2m48-3h2v3h-2m-70-2h2v3h-2m24-3h2v3h-2m32-3h2v15h-2m12-15h2v9h-2m6-9h1v1h-1m-72 0h2v3h-2m12-3h2v3h-2m12-3h1v3h-1m28-3h2v15h-2m12-15h2v9h-2m6-9h1v1h-1m-68 0h1v3h-1m12-3h2v3h-2m24-3h2v2h-2m12-2h2v15h-2m12-15h2v9h-2m6-9h1v6h-1m-79-5h4v4h-4m27-4h2v3h-2m20-3h2v2h-2m24-2h2v9h-2m9-9h2v4h-2m-82-3h2v2h-2m6-2h2v5h-2m25-5h2v3h-2m16-3h2v2h-2m12-2h2v2h-2m12-2h2v9h-2m13-9h2v2h-2m-85-1h1v1h-1m9-1h2v5h-2m25-5h2v3h-2m24-3h2v2h-2m12-2h2v9h-2m17-9h1v1h-1m-85 0h1v1h-1m9-1h2v5h-2m13-5h2v3h-2m12-3h2v3h-2m20-3h2v15h-2m29-15h1v1h-1m-81 0h3v1h-3m9-1h2v5h-2m13-5h2v3h-2m12-3h1v3h-1m16-3h2v15h-2m29-15h1v1h-1m-77 0h1v1h-1m9-1h2v5h-2m13-5h1v3h-1m24-3h2v15h-2m-44-14h1v1h-1m9-1h2v5h-2m33-5h2v15h-2m12-15h2v9h-2m24-9h2v2h-2m-76-1h1v1h-1m9-1h2v5h-2m29-5h2v15h-2m12-15h2v9h-2m-48-8h1v1h-1m9-1h2v5h-2m37-5h2v9h-2m24-9h2v2h-2m-68-1h1v1h-1m9-1h2v5h-2m63-5h2v2h-2m-70-1h1v1h-1m9-1h2v5h-2m53-5h2v2h-2m-60-1h1v1h-1m9-1h2v5h-2m55-5h2v2h-2m-62-1h1v1h-1m9-1h2v5h-2m45-5h2v2h-2m12-2h2v2h-2m-64-1h1v1h-1m9-1h2v5h-2m47-5h2v2h-2m-54-1h1v1h-1m9-1h2v5h-2m37-5h2v2h-2m12-2h2v2h-2m-56-1h1v1h-1m9-1h2v5h-2m39-5h2v2h-2m-46-1h1v1h-1m9-1h2v5h-2m29-5h2v2h-2m12-2h2v2h-2m-48-1h1v1h-1m9-1h2v5h-2m31-5h2v2h-2m-38-1h1v1h-1m9-1h2v5h-2m21-5h2v2h-2m12-2h2v2h-2m-40-1h1v1h-1m9-1h1v5h-1m23-5h2v2h-2m-30-1h1v1h-1m22-1h2v2h-2m12-2h2v2h-2m-32-1h1v1h-1m24-1h2v2h-2m-22-1h1v1h-1m14-1h2v2h-2m12-2h2v2h-2m-24-1h1v1h-1m3-1h1v1h-1m13-1h2v2h-2m-8-1h2v2h-2m12-2h2v2h-2m-8-1h2v2h-2m-8-1h2v2h-2m12-2h2v2h-2m-8-1h2v2h-2m4-1h2v2h-2m-8-1h2v2h-2m4-1h2v2h-2m-4 0h2v2h-2m-48 26h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2z"/>
+    <path fill="#0A246A" d="M88 29h2v3h-2m-2-2h2v3h-2m-2-2h2v3h-2m-2-2h2v3h-2m-2-2h2v3h-2m-2-2h2v3h-2m-2-2h2v3h-2m12-3h2v3h-2m-2-2h2v3h-2m-14-2h2v3h-2m12-3h2v3h-2m-14-2h2v3h-2m-2-2h2v3h-2m12-3h2v3h-2m-2-2h2v3h-2m-14-2h2v3h-2m12-3h2v3h-2m12-3h2v3h-2m-26-2h2v3h-2m12-3h2v3h-2m12-3h2v3h-2m-26-2h2v3h-2m12-3h2v3h-2m12-3h2v3h-2m-26-2h2v3h-2m12-3h2v3h-2m12-3h2v3h-2m-26-2h2v3h-2m12-3h2v3h-2m12-3h2v3h-2m-26-2h2v3h-2m12-3h2v3h-2m12-3h2v3h-2m-26-2h2v3h-2m12-3h2v3h-2m12-3h2v3h-2m-26-2h2v3h-2m12-3h2v3h-2m12-3h2v3h-2m-14-2h2v3h-2m12-3h2v3h-2m-2-2h2v3h-2m12-3h2v3h-2m-14-2h2v3h-2m12-3h2v3h-2m-14-2h2v3h-2m12-3h2v3h-2m-14-2h2v3h-2m12-3h2v3h-2m12-3h2v3h-2m-14-2h2v3h-2m12-3h2v3h-2m-2-2h2v3h-2m-14-2h2v3h-2m12-3h2v3h-2m-14-2h2v3h-2m12-3h2v3h-2m-26-2h2v3h-2m12-3h2v3h-2m12-3h2v3h-2m-26-2h2v3h-2m24-3h2v3h-2m-26-2h2v3h-2m12-3h2v3h-2m12-3h2v3h-2m-14-2h2v3h-2m12-3h2v3h-2m-14-2h2v3h-2m-2-2h2v3h-2m-2-2h2v3h-2m-54-2h1v11h-1m52-11h2v3h-2m12-3h2v3h-2m-63-2h2v2h-2m49-2h2v3h-2m12-3h2v3h-2m-59-2h2v1h-2m57-1h2v3h-2m-59-2h1v9h-1m3-9h3v2h-3m3-1h2v1h-2m-5 0h4v1h-4m6-1h3v2h-3m-4-1h2v7h-2m7-7h2v1h-2m-5 0h4v1h-4m6-1h3v2h-3m-10-1h2v1h-2m6-1h2v7h-2m7-7h2v1h-2m-5 0h4v1h-4m6-1h3v2h-3m-10-1h2v1h-2m6-1h2v7h-2m7-7h2v1h-2m-17 0h2v1h-2m12-1h4v1h-4m6-1h3v2h-3m-17-1h1v1h-1m7-1h2v1h-2m6-1h2v7h-2m7-7h2v1h-2m-18 0h3v1h-3m13-1h4v1h-4m6-1h3v2h-3m-17-1h1v1h-1m7-1h2v1h-2m6-1h2v7h-2m7-7h2v1h-2m-18 0h3v1h-3m13-1h4v1h-4m6-1h3v2h-3m-17-1h1v1h-1m7-1h2v1h-2m6-1h2v7h-2m7-7h2v1h-2m-18 0h3v1h-3m13-1h4v1h-4m6-1h3v2h-3m-17-1h1v1h-1m7-1h2v1h-2m6-1h2v7h-2m7-7h2v1h-2m-18 0h3v1h-3m13-1h4v1h-4m6-1h3v2h-3m-17-1h1v1h-1m7-1h2v1h-2m6-1h2v7h-2m7-7h2v1h-2m-18 0h3v1h-3m13-1h4v1h-4m6-1h3v2h-3m-17-1h1v1h-1m7-1h2v1h-2m6-1h2v7h-2m7-7h2v1h-2m-18 0h3v1h-3m13-1h4v1h-4m6-1h2v10h-2m-17-9h1v1h-1m7-1h2v1h-2m6-1h2v7h-2m-11-6h3v1h-3m13-1h2v1h-2m-11 0h1v1h-1m7-1h2v1h-2m-5 0h3v1h-3m2 0h1v1h-1m7-1h2v1h-2m-5 0h3v1h-3m2 0h1v1h-1m2 0h3v1h-3m2 0h1v1h-1m2 0h1v1h-1m-45 39h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2m2-3h2v4h-2z"/>
+    <path fill="#2F5D8A" d="M15 34h1v4h-1m-8-2h1v4h-1m16-2h1v4h-1m18 5h1v4h-1m-10-3h1v4h-1m-4 0h1v4h-1m-10-3h1v4h-1m8 0h1v4h-1m16-2h1v4h-1m-22-3h1v4h-1m22 1h1v4h-1m-10-3h1v4h-1m59 52h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2z"/>
+    <path fill="#808080" d="M0 59h1v2h-1m91-2h1v2h-1m-91 2h1v2h-1m91-2h1v2h-1m-91 12h1v2h-1m91-2h1v2h-1m-91 2h1v2h-1m91-2h1v2h-1m-89 3h2v1h-2m86-1h2v1h-2m-84 0h2v1h-2m82-1h2v1h-2m-84 0h2v1h-2m4-1h2v1h-2m78-1h2v1h-2m4-1h2v1h-2m-84 0h2v1h-2m4-1h2v1h-2m74-1h2v1h-2m4-1h2v1h-2m-84 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m70-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-84 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m66-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-84 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m62-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-84 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m58-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-84 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m54-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-84 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m50-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-80 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m46-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-76 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m42-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-72 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m38-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-68 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m34-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-64 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m30-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-60 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m26-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-56 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m22-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-52 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m18-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-48 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m14-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-44 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m10-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-40 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m6-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-36 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m10-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-32 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m6-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-60 0h1v2h-1m32-2h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m10-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m33-1h1v2h-1m-57-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m6-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-20 0h2v1h-2m4-1h2v1h-2m10-1h2v1h-2m4-1h2v1h-2m-16 0h2v1h-2m4-1h2v1h-2m6-1h2v1h-2m4-1h2v1h-2m-52 0h1v2h-1m40-2h2v1h-2m10-1h2v1h-2m41-1h1v2h-1m-49-1h2v1h-2m6-1h2v1h-2m42 1h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2m-2-4h2v5h-2z"/>
+    <path fill="#000000" d="M91 65h1v11h-1m-2-10h2v2h-2m-2-1h2v1h-2m-2 0h3v2h-3m5-2h1v9h-1m-7-8h2v1h-2m-2 0h3v2h-3m5-2h4v1h-4m-7 0h2v1h-2m7-1h2v7h-2m-9-6h3v2h-3m5-2h4v1h-4m-7 0h2v1h-2m7-1h2v7h-2m6-7h2v1h-2m-15 0h3v2h-3m5-2h4v1h-4m-7 0h2v1h-2m7-1h2v7h-2m6-7h2v1h-2m-15 0h3v2h-3m5-2h4v1h-4m14-1h2v1h-2m-21 0h2v1h-2m7-1h2v7h-2m6-7h2v1h-2m8-1h1v1h-1m-23 0h3v2h-3m5-2h4v1h-4m14-1h3v1h-3m-21 0h2v1h-2m7-1h2v7h-2m6-7h2v1h-2m8-1h1v1h-1m-23 0h3v2h-3m5-2h4v1h-4m14-1h3v1h-3m-21 0h2v1h-2m7-1h2v7h-2m6-7h2v1h-2m8-1h1v1h-1m-23 0h3v2h-3m5-2h4v1h-4m14-1h3v1h-3m-21 0h2v1h-2m7-1h2v7h-2m6-7h2v1h-2m8-1h1v1h-1m-23 0h3v2h-3m5-2h4v1h-4m14-1h3v1h-3m-21 0h2v1h-2m7-1h2v7h-2m6-7h2v1h-2m8-1h1v1h-1m-23 0h3v2h-3m5-2h4v1h-4m14-1h3v1h-3m-21 0h2v1h-2m7-1h2v7h-2m6-7h2v1h-2m8-1h1v1h-1m-22 0h2v10h-2m4-10h4v1h-4m14-1h3v1h-3m-14 0h2v7h-2m6-7h2v1h-2m8-1h1v1h-1m-16 0h2v1h-2m12-1h3v1h-3m-8 0h2v1h-2m8-1h1v1h-1m-4 0h3v1h-3m-8 0h2v1h-2m8-1h1v1h-1m-4 0h3v1h-3m0 0h1v1h-1m-4 0h3v1h-3m0 0h1v1h-1m-2 0h1v1h-1m44 39h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2m-2-3h2v4h-2z"/>
+    <path fill="#EAE8E3" d="M0 83h1v13h-1m1-12h2v2h-2m2-1h2v1h-2m-2 0h1v10h-1m3-10h3v1h-3m-2 0h2v1h-2m4-1h3v1h-3m-2 0h2v1h-2m4-1h3v1h-3m-6 0h2v1h-2m4-1h2v1h-2m4-1h3v1h-3m-6 0h2v1h-2m4-1h2v1h-2m4-1h3v1h-3m-10 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h3v1h-3m-10 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h3v1h-3m-14 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h3v1h-3m-14 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h3v1h-3m-18 0h2v2h-2m4-2h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h3v1h-3m-18 0h2v2h-2m4-2h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h3v1h-3m-24 0h2v1h-2m6-1h2v2h-2m4-2h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h3v1h-3m-26 0h1v1h-1m3-1h1v3h-1m5-3h2v2h-2m4-2h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h3v1h-3m60-1h1v1h-1m3-1h1v1h-1m-90 0h2v3h-2m3-3h2v1h-2m6-1h2v2h-2m4-2h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h3v1h-3m60-1h1v1h-1m-90 0h1v3h-1m4-3h1v1h-1m3-1h1v3h-1m5-3h2v2h-2m4-2h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h3v1h-3m52-1h1v1h-1m3-1h1v1h-1m-82 0h2v3h-2m3-3h2v1h-2m6-1h2v2h-2m4-2h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h3v1h-3m52-1h1v1h-1m3-1h1v1h-1m-86 0h2v3h-2m5-3h1v1h-1m3-1h1v3h-1m5-3h2v2h-2m4-2h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h3v1h-3m44-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-90 0h2v3h-2m8-3h2v3h-2m3-3h2v1h-2m6-1h2v2h-2m4-2h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h3v1h-3m44-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m-90 0h1v4h-1m7-4h2v3h-2m5-3h1v1h-1m3-1h1v3h-1m5-3h2v2h-2m4-2h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h3v1h-3m36-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-82 0h2v3h-2m8-3h2v3h-2m3-3h2v1h-2m6-1h2v2h-2m4-2h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h3v1h-3m36-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-86 0h2v4h-2m8-4h2v3h-2m5-3h1v1h-1m3-1h1v3h-1m5-3h2v2h-2m4-2h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v12h-2m28-12h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-90 0h2v2h-2m8-2h2v3h-2m8-3h2v3h-2m3-3h2v1h-2m6-1h2v2h-2m4-2h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m32-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-78 0h2v4h-2m8-4h2v3h-2m5-3h1v1h-1m3-1h1v1h-1m5-1h2v2h-2m4-2h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m28-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-82 0h2v2h-2m8-2h2v3h-2m8-3h1v3h-1m3-3h2v1h-2m6-1h2v2h-2m4-2h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m28-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-70 0h2v4h-2m8-4h2v3h-2m5-3h1v1h-1m3-1h1v3h-1m5-3h2v2h-2m4-2h2v1h-2m4-1h2v1h-2m24-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-74 0h2v2h-2m8-2h2v3h-2m8-3h2v2h-2m3-2h2v1h-2m6-1h2v2h-2m4-2h2v1h-2m4-1h2v1h-2m24-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-62 0h2v4h-2m9-4h1v1h-1m4-1h1v1h-1m3-1h1v3h-1m5-3h2v2h-2m4-2h2v1h-2m20-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-66 0h2v2h-2m13-2h1v1h-1m3-1h2v3h-2m3-3h2v1h-2m6-1h2v2h-2m4-2h2v1h-2m20-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-54 0h2v4h-2m8-4h2v3h-2m5-3h1v1h-1m3-1h1v3h-1m5-3h2v2h-2m16-2h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-58 0h2v2h-2m4-2h1v1h-1m4-1h2v3h-2m8-3h2v3h-2m3-3h2v1h-2m6-1h2v2h-2m16-2h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-46 0h2v4h-2m8-4h2v3h-2m5-3h1v1h-1m3-1h1v3h-1m13-3h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-50 0h2v2h-2m8-2h2v3h-2m8-3h2v3h-2m3-3h2v1h-2m14-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-38 0h2v4h-2m8-4h2v3h-2m5-3h1v1h-1m3-1h1v3h-1m5-3h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-42 0h2v2h-2m8-2h2v3h-2m8-3h2v3h-2m3-3h2v1h-2m6-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-30 0h2v4h-2m8-4h2v3h-2m5-3h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-34 0h2v2h-2m8-2h2v3h-2m8-3h2v1h-2m4-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-22 0h2v4h-2m8-4h3v2h-3m5-2h1v1h-1m3-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-26 0h2v2h-2m8-2h2v3h-2m9-3h1v1h-1m3-1h1v1h-1m-14 0h2v4h-2m4-4h2v1h-2m4-1h1v1h-1m5-1h1v1h-1m3-1h1v1h-1m-18 0h2v2h-2m8-2h2v1h-2m4-1h1v1h-1m-6 0h3v2h-3m5-2h1v1h-1m3-1h1v1h-1m-10 0h2v2h-2m2-1h2v2h-2m4-2h1v1h-1m-2 0h1v2h-1z"/>
+    <path fill="#D4D0C8" d="M91 83h1v13h-1m-2-12h2v2h-2m-2-1h2v1h-2m-2 0h3v1h-3m5-1h1v10h-1m-7-9h3v1h-3m5-1h2v1h-2m-7 0h3v1h-3m5-1h2v1h-2m-7 0h3v1h-3m5-1h2v1h-2m4-1h2v1h-2m-11 0h3v1h-3m5-1h2v1h-2m4-1h2v1h-2m-11 0h3v1h-3m5-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-15 0h3v1h-3m5-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-15 0h3v1h-3m5-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-19 0h3v1h-3m5-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-19 0h3v1h-3m5-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v2h-2m-23-1h3v1h-3m5-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v2h-2m-23-1h3v1h-3m5-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v2h-2m6-2h2v1h-2m-89 0h2v1h-2m60-1h3v1h-3m5-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v2h-2m7-2h2v1h-2m-89 0h1v1h-1m59-1h3v1h-3m5-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v2h-2m6-2h4v1h-4m5-1h1v3h-1m-86-2h2v1h-2m52-1h3v1h-3m5-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v2h-2m7-2h2v1h-2m3-1h3v1h-3m-85 0h2v1h-2m52-1h3v1h-3m5-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v2h-2m6-2h4v1h-4m5-1h2v1h-2m3-1h1v2h-1m-89-1h2v1h-2m8-1h2v1h-2m44-1h3v1h-3m5-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v2h-2m7-2h2v1h-2m3-1h4v1h-4m5-1h1v3h-1m-89-2h1v1h-1m7-1h2v1h-2m44-1h3v1h-3m5-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v2h-2m6-2h4v1h-4m5-1h2v1h-2m3-1h3v1h-3m5-1h1v3h-1m-86-2h2v1h-2m8-1h2v1h-2m36-1h3v1h-3m5-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v2h-2m7-2h2v1h-2m3-1h4v1h-4m5-1h2v1h-2m3-1h1v2h-1m2-2h1v5h-1m-87-4h2v1h-2m8-1h2v1h-2m36-1h3v1h-3m5-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v2h-2m6-2h4v1h-4m5-1h2v1h-2m3-1h4v1h-4m5-1h1v3h-1m-86-2h2v1h-2m8-1h2v1h-2m8-1h2v1h-2m29-1h2v12h-2m4-12h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v2h-2m7-2h2v1h-2m3-1h4v1h-4m5-1h2v1h-2m3-1h3v1h-3m5-1h1v3h-1m-82-2h2v1h-2m8-1h2v1h-2m33-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v2h-2m6-2h4v1h-4m5-1h2v1h-2m3-1h4v1h-4m5-1h2v1h-2m3-1h1v4h-1m2-4h1v3h-1m3-3h1v1h-1m-86 0h2v1h-2m8-1h2v1h-2m8-1h2v1h-2m29-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v2h-2m7-2h2v1h-2m3-1h4v1h-4m5-1h2v1h-2m3-1h4v1h-4m5-1h1v3h-1m-74-2h2v1h-2m8-1h2v1h-2m29-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m4-1h2v2h-2m6-2h4v1h-4m5-1h2v1h-2m3-1h4v1h-4m5-1h2v1h-2m3-1h3v1h-3m5-1h1v1h-1m-78 0h2v1h-2m8-1h2v1h-2m8-1h2v1h-2m25-1h2v1h-2m4-1h2v1h-2m4-1h2v2h-2m7-2h2v1h-2m3-1h4v1h-4m5-1h2v1h-2m3-1h4v1h-4m5-1h2v3h-2m3-3h1v2h-1m-69-1h2v1h-2m9-1h1v1h-1m24-1h2v1h-2m4-1h2v1h-2m4-1h2v2h-2m6-2h4v1h-4m5-1h2v1h-2m3-1h4v1h-4m5-1h2v1h-2m3-1h3v1h-3m5-1h1v1h-1m-70 0h2v1h-2m8-1h1v1h-1m8-1h2v1h-2m21-1h2v1h-2m4-1h2v2h-2m7-2h2v1h-2m3-1h4v1h-4m5-1h2v1h-2m3-1h4v1h-4m5-1h2v3h-2m3-3h1v2h-1m-61-1h1v1h-1m8-1h2v1h-2m21-1h2v1h-2m4-1h2v2h-2m6-2h4v1h-4m5-1h2v1h-2m3-1h4v1h-4m5-1h2v1h-2m3-1h3v1h-3m5-1h1v1h-1m-62 0h2v1h-2m8-1h2v1h-2m8-1h2v1h-2m17-1h2v2h-2m7-2h2v1h-2m3-1h4v1h-4m5-1h2v1h-2m3-1h4v1h-4m5-1h2v3h-2m3-3h1v2h-1m-52-1h1v1h-1m7-1h2v1h-2m17-1h2v2h-2m6-2h4v1h-4m5-1h2v1h-2m3-1h4v1h-4m5-1h2v1h-2m3-1h3v1h-3m5-1h1v1h-1m-54 0h2v1h-2m8-1h2v1h-2m8-1h2v1h-2m16-1h2v1h-2m3-1h4v1h-4m5-1h2v1h-2m3-1h4v1h-4m5-1h2v3h-2m3-3h1v2h-1m-45-1h2v1h-2m8-1h2v1h-2m15-1h4v1h-4m5-1h2v1h-2m3-1h4v1h-4m5-1h2v1h-2m3-1h3v1h-3m5-1h1v1h-1m-46 0h2v1h-2m8-1h2v1h-2m8-1h2v1h-2m8-1h2v1h-2m3-1h4v1h-4m5-1h2v1h-2m3-1h4v1h-4m5-1h2v3h-2m3-3h1v2h-1m-37-1h2v1h-2m8-1h2v1h-2m7-1h4v1h-4m5-1h2v1h-2m3-1h4v1h-4m5-1h2v1h-2m3-1h3v1h-3m5-1h1v1h-1m-38 0h2v1h-2m8-1h2v1h-2m8-1h2v1h-2m3-1h4v1h-4m5-1h2v1h-2m3-1h4v1h-4m5-1h2v3h-2m3-3h1v2h-1m-29-1h2v1h-2m8-1h2v1h-2m4-1h2v1h-2m3-1h4v1h-4m5-1h2v1h-2m3-1h3v1h-3m5-1h1v1h-1m-30 0h2v1h-2m8-1h2v1h-2m5-1h2v2h-2m3-2h2v1h-2m3-1h4v1h-4m5-1h2v3h-2m3-3h1v2h-1m-21-1h2v1h-2m9-1h2v2h-2m3-2h2v1h-2m3-1h3v1h-3m5-1h1v1h-1m-22 0h2v1h-2m8-1h2v1h-2m5-1h2v2h-2m3-2h2v3h-2m3-3h1v2h-1m-13-1h2v1h-2m4-1h2v1h-2m5-1h1v3h-1m3-3h1v1h-1m-14 0h2v1h-2m5-1h2v2h-2m3-2h2v3h-2m-1-2h1v3h-1m3-3h1v1h-1m-6 0h2v1h-2m1 0h2v1h-2m0 0h1v1h-1z"/>
+    <path fill="#5C7A0A" d="M0 96h2v1h-2m90-1h2v1h-2m-88 0h2v1h-2m86-1h2v1h-2m-84 0h2v1h-2m82-1h2v1h-2m-80 0h2v1h-2m78-1h2v1h-2m-76 0h2v1h-2m74-1h2v1h-2m-72 0h2v1h-2m70-1h2v1h-2m-68 0h2v1h-2m66-1h2v1h-2m-64 0h2v1h-2m62-1h2v1h-2m-60 0h2v1h-2m58-1h2v1h-2m-56 0h2v1h-2m54-1h2v1h-2m-52 0h2v1h-2m50-1h2v1h-2m-48 0h2v1h-2m46-1h2v1h-2m-44 0h2v1h-2m42-1h2v1h-2m-44 0h2v7h-2m4-7h2v1h-2m38-1h2v1h-2m-36 0h2v1h-2m34-1h2v1h-2m-32 0h2v1h-2m30-1h2v1h-2m-28 0h2v1h-2m26-1h2v1h-2m-38 0h2v1h-2m4-1h2v1h-2m10-1h2v1h-2m22-1h2v1h-2m-35 0h1v1h-1m3-1h1v1h-1m12-1h2v1h-2m18-1h2v1h-2m-16 0h2v1h-2m14-1h2v1h-2m39-1h1v1h-1m-51 0h2v1h-2m10-1h2v1h-2m39-1h1v1h-1m-47 0h2v1h-2m6-1h2v1h-2m39-1h1v1h-1m-43 0h4v1h-4m41-1h1v1h-1m-2 0h1v1h-1m-2 0h1v1h-1m-2 0h1v1h-1m-2 0h1v1h-1m-2 0h1v1h-1m-2 0h1v1h-1m-2 0h1v1h-1m-2 0h1v1h-1m-2 0h1v1h-1m-2 0h1v1h-1m25-1h2v9h-2m-27-8h1v1h-1m25-1h2v3h-2m-27-2h1v1h-1m25-1h2v1h-2m-27 0h1v1h-1m25-1h2v1h-2m-27 0h1v1h-1m25-1h3v1h-3m4-1h2v1h-2m-31 0h1v1h-1m25-1h2v1h-2m4-1h2v1h-2m4-1h2v3h-2m-35-2h1v1h-1m25-1h2v1h-2m4-1h3v3h-3m4-3h2v1h-2m-35 0h1v1h-1m25-1h3v3h-3m4-3h2v1h-2m5-1h1v1h-1m-36 0h1v1h-1m25-1h2v1h-2m5-1h1v1h-1m7-1h2v1h-2m-39 0h1v1h-1m25-1h2v1h-2m8-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-18 0h3v1h-3m4-1h2v1h-2m4-1h2v1h-2m4-1h3v2h-3m4-2h2v1h-2m-18 0h2v1h-2m4-1h2v1h-2m4-1h3v3h-3m4-3h2v1h-2m5-1h1v1h-1m-19 0h2v1h-2m4-1h3v3h-3m4-3h2v1h-2m5-1h1v1h-1m3-1h2v1h-2m-18 0h3v3h-3m4-3h2v1h-2m5-1h1v1h-1m7-1h2v1h-2m-18 0h2v1h-2m5-1h1v1h-1m7-1h2v1h-2m4-1h2v1h-2m-18 0h2v1h-2m8-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-18 0h3v1h-3m4-1h2v1h-2m4-1h2v1h-2m4-1h3v2h-3m4-2h2v1h-2m-18 0h2v1h-2m4-1h2v1h-2m4-1h3v3h-3m4-3h2v1h-2m5-1h1v1h-1m-19 0h2v1h-2m4-1h3v3h-3m4-3h2v1h-2m5-1h1v1h-1m3-1h2v1h-2m-18 0h3v3h-3m4-3h2v1h-2m5-1h1v1h-1m7-1h2v1h-2m-18 0h2v1h-2m5-1h1v1h-1m7-1h2v1h-2m4-1h2v1h-2m-18 0h2v1h-2m8-1h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m-18 0h3v8h-3m4-8h2v1h-2m4-1h2v1h-2m4-1h3v2h-3m4-2h2v1h-2m-13 0h1v1h-1m3-1h3v3h-3m4-3h2v1h-2m5-1h1v1h-1m-11 0h2v1h-2m5-1h1v1h-1m3-1h2v1h-2m-9 0h1v1h-1m7-1h2v1h-2m-6 0h2v1h-2m4-1h2v1h-2m-5 0h1v1h-1m3-1h2v1h-2m-2 0h2v1h-2m-1 0h1v1h-1m-3 0h2v1h-2z"/>
+    <path fill="#C4DB6A" d="M5 112h4v4h-4m78-4h4v4h-4m-80-3h2v2h-2m6-2h2v5h-2m72-5h2v5h-2m6-5h2v2h-2m-85-1h1v1h-1m9-1h2v5h-2m68-5h2v5h-2m10-5h1v1h-1m-85 0h1v1h-1m9-1h2v5h-2m64-5h2v5h-2m10-5h1v1h-1m-81 0h3v1h-3m9-1h2v5h-2m60-5h2v5h-2m8-5h3v1h-3m-75 0h1v1h-1m9-1h2v5h-2m56-5h2v5h-2m10-5h1v1h-1m-73 0h1v1h-1m9-1h2v5h-2m52-5h2v5h-2m10-5h1v1h-1m-69 0h1v1h-1m9-1h2v5h-2m48-5h2v5h-2m10-5h1v1h-1m-65 0h1v1h-1m9-1h2v5h-2m44-5h2v5h-2m10-5h1v1h-1m-61 0h1v1h-1m9-1h2v5h-2m40-5h2v5h-2m10-5h1v1h-1m-57 0h1v1h-1m9-1h2v5h-2m36-5h2v5h-2m10-5h1v1h-1m-53 0h1v1h-1m9-1h2v5h-2m32-5h2v5h-2m10-5h1v1h-1m-49 0h1v1h-1m9-1h2v5h-2m28-5h2v5h-2m10-5h1v1h-1m-45 0h1v1h-1m9-1h2v5h-2m24-5h2v5h-2m10-5h1v1h-1m-41 0h1v1h-1m9-1h2v5h-2m20-5h2v5h-2m10-5h1v1h-1m-37 0h1v1h-1m9-1h2v5h-2m16-5h2v5h-2m10-5h1v1h-1m-33 0h1v1h-1m9-1h2v5h-2m12-5h2v5h-2m10-5h1v1h-1m-29 0h1v1h-1m9-1h2v5h-2m8-5h2v5h-2m10-5h1v1h-1m-56 0h1v1h-1m31-1h1v1h-1m9-1h2v5h-2m4-5h2v5h-2m10-5h1v1h-1m-53 0h2v1h-2m32-1h1v1h-1m9-1h2v5h-2m10-5h1v1h-1m-52 0h1v1h-1m35-1h1v1h-1m15-1h1v1h-1m-49 0h2v1h-2m5-1h1v1h-1m31-1h1v1h-1m11-1h1v1h-1m-48 0h1v1h-1m3-1h2v1h-2m4-1h2v1h-2m32-1h1v1h-1m7-1h1v1h-1m-45 0h2v1h-2m5-1h1v1h-1m3-1h2v1h-2m32-1h1v1h-1m3-1h1v1h-1m-44 0h1v1h-1m7-1h2v1h-2m5-1h1v1h-1m-11 0h2v1h-2m5-1h1v1h-1m7-1h2v1h-2m-10 0h2v1h-2m4-1h2v1h-2m5-1h1v1h-1m-6 0h1v1h-1m3-1h2v1h-2m4-1h2v1h-2m5-1h1v1h-1m-11 0h2v1h-2m5-1h1v1h-1m3-1h2v1h-2m4-1h2v1h-2m-6 0h2v1h-2m5-1h1v1h-1m3-1h2v1h-2m-9 0h1v1h-1m7-1h2v1h-2m5-1h1v1h-1m-11 0h2v1h-2m5-1h1v1h-1m7-1h2v1h-2m-10 0h2v1h-2m4-1h2v1h-2m5-1h1v1h-1m-6 0h1v1h-1m3-1h2v1h-2m4-1h2v1h-2m5-1h1v1h-1m-11 0h2v1h-2m5-1h1v1h-1m3-1h2v1h-2m4-1h2v1h-2m-6 0h2v1h-2m5-1h1v1h-1m3-1h2v1h-2m-9 0h1v1h-1m7-1h2v1h-2m5-1h1v1h-1m-11 0h2v1h-2m5-1h1v1h-1m7-1h2v1h-2m-10 0h2v1h-2m4-1h2v1h-2m5-1h1v1h-1m-6 0h1v1h-1m3-1h2v1h-2m4-1h2v1h-2m-6 0h2v1h-2m5-1h1v1h-1m3-1h2v1h-2m-2 0h2v1h-2m-1 0h1v1h-1m1 0h2v1h-2m2 0h2v1h-2z"/>
+    <path fill="#EEF4D2" d="M1 114h1v2h-1m89-2h1v2h-1m-88-1h2v1h-2m86-1h2v1h-2m-85 0h3v1h-3m83-1h3v1h-3m-81 0h3v1h-3m79-1h3v1h-3m-77 0h3v1h-3m75-1h3v1h-3m-73 0h3v1h-3m71-1h3v1h-3m-69 0h3v1h-3m67-1h3v1h-3m-65 0h3v1h-3m63-1h3v1h-3m-61 0h3v1h-3m59-1h3v1h-3m-57 0h3v1h-3m55-1h3v1h-3m-53 0h3v1h-3m51-1h3v1h-3m-49 0h3v1h-3m47-1h3v1h-3m-45 0h3v1h-3m43-1h3v1h-3m-41 0h3v1h-3m39-1h3v1h-3m-37 0h3v1h-3m35-1h3v1h-3m-33 0h3v1h-3m31-1h3v1h-3m-29 0h3v1h-3m27-1h3v1h-3m-25 0h3v1h-3m23-1h3v1h-3m-21 0h3v1h-3m19-1h3v1h-3m-17 0h3v1h-3m15-1h3v1h-3m-13 0h3v1h-3m11-1h3v1h-3m-9 0h3v1h-3m7-1h3v1h-3m-5 0h6v1h-6m2 0h2v1h-2z"/>
+    <path fill="#8BAC0F" d="M0 115h1v1h-1m2 0h1v1h-1m2 0h1v1h-1m2 0h1v1h-1m2 0h1v1h-1m2 0h1v1h-1m2 0h1v1h-1m2 0h1v1h-1m2 0h1v1h-1m2 0h1v1h-1m2 0h1v1h-1m2 0h1v1h-1m2 0h1v1h-1m-24 0h2v9h-2m26-9h1v1h-1m-24 0h2v1h-2m26-1h1v1h-1m-26 0h1v8h-1m2-8h2v1h-2m26-1h1v1h-1m-27 0h1v1h-1m3-1h2v3h-2m26-3h1v1h-1m54-1h2v1h-2m-82 0h2v1h-2m4-1h2v1h-2m26-1h1v1h-1m51-1h1v1h-1m3-1h2v1h-2m-85 0h1v1h-1m5-1h1v8h-1m2-8h2v1h-2m26-1h1v1h-1m46-1h2v1h-2m4-1h2v1h-2m-82 0h2v1h-2m5-1h1v1h-1m3-1h2v1h-2m26-1h1v1h-1m42-1h2v1h-2m5-1h1v1h-1m-82 0h1v1h-1m3-1h2v3h-2m4-3h2v1h-2m4-1h2v1h-2m26-1h1v1h-1m39-1h1v1h-1m7-1h2v1h-2m-82 0h2v1h-2m5-1h1v1h-1m3-1h3v3h-3m4-3h2v1h-2m26-1h1v1h-1m38-1h2v1h-2m5-1h1v1h-1m3-1h2v1h-2m-85 0h1v1h-1m7-1h2v1h-2m5-1h1v1h-1m3-1h2v3h-2m26-3h1v1h-1m30-1h2v1h-2m5-1h1v1h-1m3-1h2v1h-2m4-1h2v1h-2m-82 0h2v1h-2m5-1h1v1h-1m7-1h2v1h-2m4-1h2v1h-2m53-1h1v1h-1m3-1h2v1h-2m4-1h2v1h-2m5-1h1v1h-1m-79 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m6-1h1v8h-1m2-8h2v1h-2m48-1h2v1h-2m4-1h2v1h-2m5-1h1v1h-1m-70 0h1v1h-1m3-1h3v3h-3m4-3h2v1h-2m5-1h1v1h-1m3-1h2v1h-2m44-1h2v1h-2m5-1h1v1h-1m7-1h2v1h-2m-70 0h2v1h-2m5-1h1v1h-1m3-1h2v3h-2m4-3h2v1h-2m4-1h2v1h-2m41-1h1v1h-1m7-1h2v1h-2m5-1h1v1h-1m-63 0h2v1h-2m5-1h1v1h-1m3-1h3v3h-3m4-3h2v1h-2m40-1h2v1h-2m5-1h1v1h-1m3-1h2v1h-2m-62 0h2v1h-2m8-1h2v1h-2m5-1h1v1h-1m3-1h2v3h-2m32-3h2v1h-2m5-1h1v1h-1m3-1h2v1h-2m4-1h2v1h-2m-58 0h2v1h-2m5-1h1v1h-1m7-1h2v1h-2m4-1h2v1h-2m29-1h1v1h-1m3-1h2v1h-2m4-1h2v1h-2m5-1h1v1h-1m-55 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m6-1h1v8h-1m2-8h2v1h-2m24-1h2v1h-2m4-1h2v1h-2m5-1h1v1h-1m-46 0h1v1h-1m3-1h3v3h-3m4-3h2v1h-2m5-1h1v1h-1m3-1h2v1h-2m20-1h2v1h-2m5-1h1v1h-1m7-1h2v1h-2m-46 0h2v1h-2m5-1h1v1h-1m3-1h2v3h-2m4-3h2v1h-2m4-1h2v1h-2m17-1h1v1h-1m7-1h2v1h-2m5-1h1v1h-1m-39 0h2v1h-2m5-1h1v1h-1m3-1h3v3h-3m4-3h2v1h-2m16-1h2v1h-2m5-1h1v1h-1m3-1h2v1h-2m-38 0h2v1h-2m8-1h2v1h-2m5-1h1v1h-1m3-1h2v3h-2m8-3h2v1h-2m5-1h1v1h-1m3-1h2v1h-2m4-1h2v1h-2m-34 0h2v1h-2m5-1h1v1h-1m7-1h2v1h-2m4-1h2v9h-2m5-9h1v1h-1m3-1h2v1h-2m4-1h2v1h-2m5-1h1v1h-1m-31 0h2v1h-2m4-1h2v1h-2m4-1h2v1h-2m12-1h2v1h-2m5-1h1v1h-1m-22 0h1v1h-1m3-1h3v3h-3m4-3h2v1h-2m9-1h1v1h-1m7-1h2v1h-2m-22 0h2v1h-2m5-1h1v1h-1m3-1h2v3h-2m8-3h2v1h-2m5-1h1v1h-1m-15 0h2v1h-2m9-1h1v1h-1m3-1h2v1h-2m-14 0h2v1h-2m12-1h2v1h-2m-10 0h2v1h-2m9-1h1v1h-1m-7 0h2v1h-2z"/>
+    <path fill="#B5B1A8" d="M0 116h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m2-4h2v5h-2m-38 3h1v1h-1m78-1h1v1h-1m2-1h1v1h-1m-83 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m74-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-85 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m70-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-89 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m66-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-85 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m62-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-83 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m58-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-77 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m54-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-75 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m50-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-69 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m46-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-67 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m42-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-61 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m38-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-59 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m34-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-53 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m30-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-51 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m26-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-45 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m22-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-43 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m18-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-37 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m14-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-35 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m10-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-29 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m6-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-27 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-21 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-19 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-13 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-11 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-5 0h1v1h-1m2-1h1v1h-1m2-1h1v1h-1m-3 0h1v1h-1z"/>
   </g>
-
-  <!-- Subtitle Strip -->
-  <text x="18" y="51" fill="#000000" font-size="12">How Zine preserves a fixed 32-bit Windows guest address space on 32-bit and 64-bit hosts (including Apple Silicon macOS)</text>
-  <line x1="6" y1="62" x2="1074" y2="62" stroke="#808080" stroke-width="1"/>
-  <line x1="6" y1="63" x2="1074" y2="63" stroke="#FFFFFF" stroke-width="1"/>
-
-  <!-- Sunken Workspace Well -->
-  <rect x="14" y="74" width="1052" height="478" fill="#ECE9E2"/>
-  <path d="M14,552 L14,74 L1066,74" fill="none" stroke="#808080" stroke-width="1"/>
-  <path d="M15,551 L15,75 L1065,75" fill="none" stroke="#404040" stroke-width="1"/>
-  <path d="M1066,74 L1066,552 L14,552" fill="none" stroke="#FFFFFF" stroke-width="1"/>
-  <path d="M1065,75 L1065,551 L15,551" fill="none" stroke="#D4D0C8" stroke-width="1"/>
-
-  <!-- Left Panel: GuestMemory Layout (macOS & WASM) -->
-  <g transform="translate(30, 90)">
-    <rect x="0" y="0" width="500" height="446" fill="#D4D0C8"/>
-    <path d="M0,445 L0,0 L499,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
-    <path d="M499,0 L499,445 L0,445" fill="none" stroke="#404040" stroke-width="1"/>
-    <path d="M498,1 L498,444 L1,444" fill="none" stroke="#808080" stroke-width="1"/>
-
-    <!-- Panel Header Strip -->
-    <rect x="4" y="4" width="492" height="24" fill="#1E6B1E"/>
-    <text x="14" y="20" fill="#FFFFFF" font-size="12.5" font-weight="700">GuestMemory Layout (macOS &amp; WASM)</text>
-    <text x="16" y="46" fill="#595959" font-size="11">runner.GuestImage — single contiguous host buffer mapped at ImageBase</text>
-
-    <!-- Region 1: PE Image -->
-    <rect x="16" y="58" width="468" height="66" fill="#DCE6F7"/>
-    <path d="M16,123 L16,58 L483,58" fill="none" stroke="#FFFFFF" stroke-width="1"/>
-    <path d="M483,58 L483,123 L16,123" fill="none" stroke="#0A246A" stroke-width="1"/>
-    <text x="30" y="83" fill="#0A246A" font-size="12.5" font-weight="700">PE Image (code + data + patched IAT)</text>
-    <text x="30" y="105" fill="#000000" font-size="11">VA: preferred_base (0x00400000) · reverse-relocated to preferred_base</text>
-
-    <!-- Region 2: Guest Stack -->
-    <rect x="16" y="132" width="468" height="60" fill="#FDF0CE"/>
-    <path d="M16,191 L16,132 L483,132" fill="none" stroke="#FFFFFF" stroke-width="1"/>
-    <path d="M483,132 L483,191 L16,191" fill="none" stroke="#7A4B00" stroke-width="1"/>
-    <text x="30" y="156" fill="#7A4B00" font-size="12.5" font-weight="700">Guest Stack (64 KB – 16 MB)</text>
-    <text x="30" y="177" fill="#000000" font-size="11">PE SizeOfStackReserve · ESP starts at thunk_base_addr - 16</text>
-
-    <!-- Region 3: INT 0xFE Thunk Area -->
-    <rect x="16" y="200" width="468" height="60" fill="#EFE2FA"/>
-    <path d="M16,259 L16,200 L483,200" fill="none" stroke="#FFFFFF" stroke-width="1"/>
-    <path d="M483,200 L483,259 L16,259" fill="none" stroke="#54227A" stroke-width="1"/>
-    <text x="30" y="224" fill="#54227A" font-size="12.5" font-weight="700">INT 0xFE Thunk Area (24 KB)</text>
-    <text x="30" y="245" fill="#000000" font-size="11">6-byte slots: [CD FE] [u32 thunk_id] · IAT entries point here</text>
-
-    <!-- Region 4: Guest Heap -->
-    <rect x="16" y="268" width="468" height="76" fill="#E2F4E2"/>
-    <path d="M16,343 L16,268 L483,268" fill="none" stroke="#FFFFFF" stroke-width="1"/>
-    <path d="M483,268 L483,343 L16,343" fill="none" stroke="#1E6B1E" stroke-width="1"/>
-    <text x="30" y="292" fill="#1E6B1E" font-size="12.5" font-weight="700">Guest Heap (128 MB – 512 MB)</text>
-    <text x="30" y="312" fill="#000000" font-size="11">Relocated data exports (_iob, __pioinfo, _acmdln), TEB/PEB/TLS,</text>
-    <text x="30" y="330" fill="#000000" font-size="11">VirtualAlloc / HeapAlloc / malloc (14 power-of-2 free lists)</text>
-
-    <!-- Translation Formula Well -->
-    <rect x="16" y="358" width="468" height="72" fill="#FFFFFF"/>
-    <path d="M16,429 L16,358 L483,358" fill="none" stroke="#808080" stroke-width="1"/>
-    <path d="M17,428 L17,359 L482,359" fill="none" stroke="#404040" stroke-width="1"/>
-    <path d="M483,358 L483,429 L16,429" fill="none" stroke="#FFFFFF" stroke-width="1"/>
-    <text x="28" y="378" fill="#595959" font-size="10.5" font-weight="700">32-BIT VA ↔ HOST POINTER TRANSLATION</text>
-    <text x="28" y="399" fill="#0A246A" font-size="11" font-weight="700" font-family="'Lucida Console', Consolas, 'Courier New', monospace">host_ptr = base.ptr + (guest_va - base_addr)  // guestToHost()</text>
-    <text x="28" y="418" fill="#1E6B1E" font-size="11" font-weight="700" font-family="'Lucida Console', Consolas, 'Courier New', monospace">guest_va = base_addr + (host_ptr - base.ptr)  // hostToGuest()</text>
-  </g>
-
-  <!-- Right Panel: Win32 API Call Dispatch -->
-  <g transform="translate(550, 90)">
-    <rect x="0" y="0" width="500" height="446" fill="#D4D0C8"/>
-    <path d="M0,445 L0,0 L499,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
-    <path d="M499,0 L499,445 L0,445" fill="none" stroke="#404040" stroke-width="1"/>
-    <path d="M498,1 L498,444 L1,444" fill="none" stroke="#808080" stroke-width="1"/>
-
-    <!-- Panel Header Strip -->
-    <rect x="4" y="4" width="492" height="24" fill="#0A246A"/>
-    <text x="14" y="20" fill="#FFFFFF" font-size="12.5" font-weight="700">Win32 API Call Dispatch (INT 0xFE Path)</text>
-    <text x="16" y="46" fill="#595959" font-size="11">Shared comptime thunk pipeline for macOS, WASM, and x86_64 compat</text>
-
-    <!-- Step 1 -->
-    <rect x="16" y="58" width="468" height="60" fill="#FFFFFF"/>
-    <path d="M16,117 L16,58 L483,58" fill="none" stroke="#808080" stroke-width="1"/>
-    <path d="M17,116 L17,59 L482,59" fill="none" stroke="#404040" stroke-width="1"/>
-    <path d="M483,58 L483,117 L16,117" fill="none" stroke="#FFFFFF" stroke-width="1"/>
-    <rect x="26" y="68" width="22" height="18" fill="#0A246A"/>
-    <text x="37" y="81" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="700">1</text>
-    <text x="56" y="81" fill="#0A246A" font-size="12" font-weight="700">Guest x86 executes CALL [IAT_entry]</text>
-    <text x="26" y="103" fill="#000000" font-size="11">Jumps to 32-bit thunk VA containing bytes CD FE &lt;thunk_id&gt;</text>
-
-    <line x1="250" y1="118" x2="250" y2="140" stroke="#0A246A" stroke-width="1.8" marker-end="url(#arrow2)"/>
-
-    <!-- Step 2 -->
-    <rect x="16" y="144" width="468" height="70" fill="#FFFFFF"/>
-    <path d="M16,213 L16,144 L483,144" fill="none" stroke="#808080" stroke-width="1"/>
-    <path d="M17,212 L17,145 L482,145" fill="none" stroke="#404040" stroke-width="1"/>
-    <path d="M483,144 L483,213 L16,213" fill="none" stroke="#FFFFFF" stroke-width="1"/>
-    <rect x="26" y="154" width="22" height="18" fill="#54227A"/>
-    <text x="37" y="167" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="700">2</text>
-    <text x="56" y="167" fill="#54227A" font-size="12" font-weight="700">Trap / Interpreter Dispatch</text>
-    <text x="26" y="187" fill="#000000" font-size="11">• macOS &amp; WASM: x86/execute.zig decodes INT 0xFE → thunks.dispatch()</text>
-    <text x="26" y="203" fill="#595959" font-size="11">• Linux x86_64: SIGSEGV handler reads CD FE → compat_thunks</text>
-
-    <line x1="250" y1="214" x2="250" y2="236" stroke="#1E6B1E" stroke-width="1.8" marker-end="url(#arrow2g)"/>
-
-    <!-- Step 3 (highlighted) -->
-    <rect x="16" y="240" width="468" height="72" fill="#F4FBF4"/>
-    <path d="M16,311 L16,240 L483,240" fill="none" stroke="#1E6B1E" stroke-width="1"/>
-    <path d="M17,310 L17,241 L482,241" fill="none" stroke="#404040" stroke-width="1"/>
-    <path d="M483,240 L483,311 L16,311" fill="none" stroke="#FFFFFF" stroke-width="1"/>
-    <rect x="26" y="250" width="22" height="18" fill="#1E6B1E"/>
-    <text x="37" y="263" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="700">3</text>
-    <text x="56" y="263" fill="#1E6B1E" font-size="12" font-weight="700">Comptime Typed Marshalling (loader/env.zig)</text>
-    <text x="26" y="283" fill="#000000" font-size="11">Reads 32-bit args from guest ESP (and ECX for __thiscall),</text>
-    <text x="26" y="299" fill="#000000" font-size="11">translates guest pointers via guestToHost(), calls typed Zig stub</text>
-
-    <line x1="250" y1="312" x2="250" y2="334" stroke="#1E6B1E" stroke-width="1.8" marker-end="url(#arrow2g)"/>
-
-    <!-- Step 4 -->
-    <rect x="16" y="338" width="468" height="92" fill="#FFFFFF"/>
-    <path d="M16,429 L16,338 L483,338" fill="none" stroke="#808080" stroke-width="1"/>
-    <path d="M17,428 L17,339 L482,339" fill="none" stroke="#404040" stroke-width="1"/>
-    <path d="M483,338 L483,429 L16,429" fill="none" stroke="#FFFFFF" stroke-width="1"/>
-    <rect x="26" y="348" width="22" height="18" fill="#7A4B00"/>
-    <text x="37" y="361" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="700">4</text>
-    <text x="56" y="361" fill="#7A4B00" font-size="12" font-weight="700">Return &amp; Calling-Convention Cleanup</text>
-    <text x="26" y="381" fill="#000000" font-size="11">• Pointer return values reverse-translated via hostToGuest() → EAX</text>
-    <text x="26" y="398" fill="#000000" font-size="11">• stdcall / thiscall: callee pops stack args from guest ESP</text>
-    <text x="26" y="415" fill="#595959" font-size="11">• cdecl (MSVCRT, MSVCP, wsprintf*): caller cleans stack; EIP = ret_addr</text>
-  </g>
-
-  <!-- Win2K Status Bar -->
-  <g transform="translate(14, 558)">
-    <rect x="0" y="0" width="700" height="20" fill="#D4D0C8"/>
-    <path d="M0,19 L0,0 L699,0" fill="none" stroke="#808080" stroke-width="1"/>
-    <path d="M699,0 L699,19 L0,19" fill="none" stroke="#FFFFFF" stroke-width="1"/>
-    <text x="8" y="14" fill="#000000" font-size="11">32-bit guest VA invariant across 32-bit and 64-bit hosts (wide_host)</text>
-
-    <rect x="704" y="0" width="348" height="20" fill="#D4D0C8"/>
-    <path d="M704,19 L704,0 L1051,0" fill="none" stroke="#808080" stroke-width="1"/>
-    <path d="M1051,0 L1051,19 L704,19" fill="none" stroke="#FFFFFF" stroke-width="1"/>
-    <text x="712" y="14" fill="#595959" font-size="11">src/runner.zig · src/loader/env.zig · src/x86/execute.zig</text>
-  </g>
+  <path fill="#404040" d="M26 116h2v228h-2z"/>
+  <path fill="#404040" d="M26 110h2v2h-2z"/>
+  <path fill="#404040" d="M24 112h6v2h-6z"/>
+  <path fill="#404040" d="M22 114h10v2h-10z"/>
+  <path fill="#404040" d="M20 116h14v2h-14z"/>
+  <path fill="#808080" d="M232 140h2v2h-2zM236 140h2v2h-2zM240 140h2v2h-2z"/>
+  <path fill="#0A246A" d="M248 132h2v58h-2z"/>
+  <path fill="#808080" d="M232 200h2v2h-2zM236 200h2v2h-2zM240 200h2v2h-2z"/>
+  <path fill="#0A246A" d="M248 192h2v40h-2z"/>
+  <path fill="#808080" d="M232 250h2v2h-2zM236 250h2v2h-2zM240 250h2v2h-2z"/>
+  <path fill="#0A246A" d="M248 242h2v58h-2z"/>
+  <path fill="#808080" d="M232 316h2v2h-2zM236 316h2v2h-2zM240 316h2v2h-2z"/>
+  <path fill="#3C5206" d="M248 308h2v58h-2z"/>
+  <path fill="#0A246A" d="M548 90h40v34h-40z"/>
+  <path fill="#A6CAF0" d="M548 90h38v2h-38z"/>
+  <path fill="#A6CAF0" d="M548 90h2v32h-2z"/>
+  <path fill="#000000" d="M586 90h2v34h-2z"/>
+  <path fill="#000000" d="M548 122h40v2h-40z"/>
+  <path fill="#0A246A" d="M590 90h40v34h-40z"/>
+  <path fill="#A6CAF0" d="M590 90h38v2h-38z"/>
+  <path fill="#A6CAF0" d="M590 90h2v32h-2z"/>
+  <path fill="#000000" d="M628 90h2v34h-2z"/>
+  <path fill="#000000" d="M590 122h40v2h-40z"/>
+  <path fill="#A6CAF0" d="M632 90h40v34h-40z"/>
+  <path fill="#FFFFFF" d="M632 90h38v2h-38z"/>
+  <path fill="#FFFFFF" d="M632 90h2v32h-2z"/>
+  <path fill="#3A6EA5" d="M670 90h2v34h-2z"/>
+  <path fill="#3A6EA5" d="M632 122h40v2h-40z"/>
+  <path fill="#A6CAF0" d="M674 90h40v34h-40z"/>
+  <path fill="#FFFFFF" d="M674 90h38v2h-38z"/>
+  <path fill="#FFFFFF" d="M674 90h2v32h-2z"/>
+  <path fill="#3A6EA5" d="M712 90h2v34h-2z"/>
+  <path fill="#3A6EA5" d="M674 122h40v2h-40z"/>
+  <path fill="#A6CAF0" d="M716 90h40v34h-40z"/>
+  <path fill="#FFFFFF" d="M716 90h38v2h-38z"/>
+  <path fill="#FFFFFF" d="M716 90h2v32h-2z"/>
+  <path fill="#3A6EA5" d="M754 90h2v34h-2z"/>
+  <path fill="#3A6EA5" d="M716 122h40v2h-40z"/>
+  <path fill="#A6CAF0" d="M758 90h40v34h-40z"/>
+  <path fill="#FFFFFF" d="M758 90h38v2h-38z"/>
+  <path fill="#FFFFFF" d="M758 90h2v32h-2z"/>
+  <path fill="#3A6EA5" d="M796 90h2v34h-2z"/>
+  <path fill="#3A6EA5" d="M758 122h40v2h-40z"/>
+  <path fill="#808080" d="M548 130h82v2h-82z"/>
+  <path fill="#808080" d="M548 128h2v2h-2z"/>
+  <path fill="#808080" d="M628 128h2v2h-2z"/>
+  <path fill="#808080" d="M632 130h166v2h-166z"/>
+  <path fill="#808080" d="M632 128h2v2h-2z"/>
+  <path fill="#808080" d="M796 128h2v2h-2z"/>
+  <path fill="#808080" d="M326 200h2v2h-2zM330 200h2v2h-2zM334 200h2v2h-2zM338 200h2v2h-2zM342 200h2v2h-2zM346 200h2v2h-2zM350 200h2v2h-2zM354 200h2v2h-2zM358 200h2v2h-2zM362 200h2v2h-2zM366 200h2v2h-2zM370 200h2v2h-2zM374 200h2v2h-2zM378 200h2v2h-2zM382 200h2v2h-2zM386 200h2v2h-2zM390 200h2v2h-2zM394 200h2v2h-2zM398 200h2v2h-2zM402 200h2v2h-2zM406 200h2v2h-2zM410 200h2v2h-2zM414 200h2v2h-2zM418 200h2v2h-2zM422 200h2v2h-2zM426 200h2v2h-2zM430 200h2v2h-2zM434 200h2v2h-2zM438 200h2v2h-2zM442 200h2v2h-2zM446 200h2v2h-2zM450 200h2v2h-2zM454 200h2v2h-2zM458 200h2v2h-2zM462 200h2v2h-2zM466 200h2v2h-2zM470 200h2v2h-2zM474 200h2v2h-2zM478 200h2v2h-2zM482 200h2v2h-2zM486 200h2v2h-2zM490 200h2v2h-2zM494 200h2v2h-2zM498 200h2v2h-2zM502 200h2v2h-2zM506 200h2v2h-2zM510 200h2v2h-2zM514 200h2v2h-2zM518 200h2v2h-2zM522 200h2v2h-2z"/>
+  <path fill="#808080" d="M526 116h2v2h-2zM526 120h2v2h-2zM526 124h2v2h-2zM526 128h2v2h-2zM526 132h2v2h-2zM526 136h2v2h-2zM526 140h2v2h-2zM526 144h2v2h-2zM526 148h2v2h-2zM526 152h2v2h-2zM526 156h2v2h-2zM526 160h2v2h-2zM526 164h2v2h-2zM526 168h2v2h-2zM526 172h2v2h-2zM526 176h2v2h-2zM526 180h2v2h-2zM526 184h2v2h-2zM526 188h2v2h-2zM526 192h2v2h-2zM526 196h2v2h-2z"/>
+  <path fill="#808080" d="M526 106h2v2h-2zM530 106h2v2h-2zM534 106h2v2h-2zM538 106h2v2h-2z"/>
+  <path fill="#808080" d="M16 404h792v1h-792z"/>
+  <path fill="#EEF4D2" d="M16 436h792v112h-792z"/>
+  <path fill="#8BAC0F" d="M16 436h792v2h-792z"/>
+  <path fill="#DCE9F8" d="M16 576h792v114h-792z"/>
+  <path fill="#3A6EA5" d="M16 576h792v2h-792z"/>
+  <path fill="#8BAC0F" d="M616 416h12v12h-12z"/>
+  <path fill="#3A6EA5" d="M728 416h12v12h-12z"/>
+  <path fill="#3C5206" d="M24 446h212v92h-212z"/>
+  <path fill="#FFFFFF" d="M24 446h210v90h-210z"/>
+  <path fill="#5C7A0A" d="M26 448h208v88h-208z"/>
+  <path fill="#FFFFFF" d="M26 448h206v86h-206z"/>
+  <path fill="#3C5206" d="M32 454h18v18h-18z"/>
+  <path fill="#3C5206" d="M588 446h212v92h-212z"/>
+  <path fill="#FFFFFF" d="M588 446h210v90h-210z"/>
+  <path fill="#5C7A0A" d="M590 448h208v88h-208z"/>
+  <path fill="#FFFFFF" d="M590 448h206v86h-206z"/>
+  <path fill="#3C5206" d="M596 454h18v18h-18z"/>
+  <path fill="#0A246A" d="M88 586h196v94h-196z"/>
+  <path fill="#FFFFFF" d="M88 586h194v92h-194z"/>
+  <path fill="#3A6EA5" d="M90 588h192v90h-192z"/>
+  <path fill="#FFFFFF" d="M90 588h190v88h-190z"/>
+  <path fill="#0A246A" d="M96 594h18v18h-18z"/>
+  <path fill="#0A246A" d="M312 586h196v94h-196z"/>
+  <path fill="#FFFFFF" d="M312 586h194v92h-194z"/>
+  <path fill="#3A6EA5" d="M314 588h192v90h-192z"/>
+  <path fill="#FFFFFF" d="M314 588h190v88h-190z"/>
+  <path fill="#0A246A" d="M320 594h18v18h-18z"/>
+  <path fill="#0A246A" d="M536 586h196v94h-196z"/>
+  <path fill="#FFFFFF" d="M536 586h194v92h-194z"/>
+  <path fill="#3A6EA5" d="M538 588h192v90h-192z"/>
+  <path fill="#FFFFFF" d="M538 588h190v88h-190z"/>
+  <path fill="#0A246A" d="M544 594h18v18h-18z"/>
+  <path fill="#000000" d="M52 538h2v97h-2z"/>
+  <path fill="#000000" d="M52 633h28v2h-28z"/>
+  <path fill="#000000" d="M86 633h2v2h-2z"/>
+  <path fill="#000000" d="M84 631h2v6h-2z"/>
+  <path fill="#000000" d="M82 629h2v10h-2z"/>
+  <path fill="#000000" d="M80 627h2v14h-2z"/>
+  <path fill="#000000" d="M78 625h2v18h-2z"/>
+  <path fill="#000000" d="M284 633h20v2h-20z"/>
+  <path fill="#000000" d="M310 633h2v2h-2z"/>
+  <path fill="#000000" d="M308 631h2v6h-2z"/>
+  <path fill="#000000" d="M306 629h2v10h-2z"/>
+  <path fill="#000000" d="M304 627h2v14h-2z"/>
+  <path fill="#000000" d="M302 625h2v18h-2z"/>
+  <path fill="#000000" d="M508 633h20v2h-20z"/>
+  <path fill="#000000" d="M534 633h2v2h-2z"/>
+  <path fill="#000000" d="M532 631h2v6h-2z"/>
+  <path fill="#000000" d="M530 629h2v10h-2z"/>
+  <path fill="#000000" d="M528 627h2v14h-2z"/>
+  <path fill="#000000" d="M526 625h2v18h-2z"/>
+  <path fill="#000000" d="M732 633h24v2h-24z"/>
+  <path fill="#000000" d="M754 546h2v87h-2z"/>
+  <path fill="#000000" d="M754 538h2v2h-2z"/>
+  <path fill="#000000" d="M752 540h6v2h-6z"/>
+  <path fill="#000000" d="M750 542h10v2h-10z"/>
+  <path fill="#000000" d="M748 544h14v2h-14z"/>
+  <path fill="#000000" d="M746 546h18v2h-18z"/>
+  <path fill="#3C5206" d="M240 524h2v2h-2zM244 524h2v2h-2zM248 524h2v2h-2zM252 524h2v2h-2zM256 524h2v2h-2zM260 524h2v2h-2zM264 524h2v2h-2zM268 524h2v2h-2zM272 524h2v2h-2zM276 524h2v2h-2zM280 524h2v2h-2zM284 524h2v2h-2zM288 524h2v2h-2zM292 524h2v2h-2zM296 524h2v2h-2zM300 524h2v2h-2zM304 524h2v2h-2zM308 524h2v2h-2zM312 524h2v2h-2zM316 524h2v2h-2zM320 524h2v2h-2zM324 524h2v2h-2zM328 524h2v2h-2zM332 524h2v2h-2zM336 524h2v2h-2zM340 524h2v2h-2zM344 524h2v2h-2zM348 524h2v2h-2zM352 524h2v2h-2zM356 524h2v2h-2zM360 524h2v2h-2zM364 524h2v2h-2zM368 524h2v2h-2zM372 524h2v2h-2zM376 524h2v2h-2zM380 524h2v2h-2zM384 524h2v2h-2zM388 524h2v2h-2zM392 524h2v2h-2zM396 524h2v2h-2zM400 524h2v2h-2zM404 524h2v2h-2zM408 524h2v2h-2zM412 524h2v2h-2zM416 524h2v2h-2zM420 524h2v2h-2zM424 524h2v2h-2zM428 524h2v2h-2zM432 524h2v2h-2zM436 524h2v2h-2zM440 524h2v2h-2zM444 524h2v2h-2zM448 524h2v2h-2zM452 524h2v2h-2zM456 524h2v2h-2zM460 524h2v2h-2zM464 524h2v2h-2zM468 524h2v2h-2zM472 524h2v2h-2zM476 524h2v2h-2zM480 524h2v2h-2zM484 524h2v2h-2zM488 524h2v2h-2zM492 524h2v2h-2zM496 524h2v2h-2zM500 524h2v2h-2zM504 524h2v2h-2zM508 524h2v2h-2zM512 524h2v2h-2zM516 524h2v2h-2zM520 524h2v2h-2zM524 524h2v2h-2zM528 524h2v2h-2zM532 524h2v2h-2zM536 524h2v2h-2zM540 524h2v2h-2zM544 524h2v2h-2zM548 524h2v2h-2zM552 524h2v2h-2zM556 524h2v2h-2z"/>
+  <path fill="#3C5206" d="M560 524h2v2h-2zM560 528h2v2h-2zM560 532h2v2h-2zM560 536h2v2h-2zM560 540h2v2h-2zM560 544h2v2h-2zM560 548h2v2h-2zM560 552h2v2h-2zM560 556h2v2h-2zM560 560h2v2h-2zM560 564h2v2h-2zM560 568h2v2h-2zM560 572h2v2h-2zM560 576h2v2h-2z"/>
+  <path fill="#3C5206" d="M560 584h2v2h-2z"/>
+  <path fill="#3C5206" d="M558 582h6v2h-6z"/>
+  <path fill="#3C5206" d="M556 580h10v2h-10z"/>
+  <path fill="#3C5206" d="M554 578h14v2h-14z"/>
+  <path fill="#3C5206" d="M552 576h18v2h-18z"/>
+  <path fill="#808080" d="M16 710h792v1h-792z"/>
+  <text x="14" y="104">high</text>
+  <text x="16" y="358">low</text>
+  <text class="h" x="248" y="78" fill="#0A246A">Memory on macOS and WASI</text>
+  <text class="h" x="256" y="145" fill="#0A246A">Heap</text>
+  <text x="256" y="164">128 MB to 512 MB, SizeOfHeapReserve</text>
+  <text x="256" y="182">HeapAlloc, VirtualAlloc, malloc, TEB</text>
+  <text class="h" x="256" y="205" fill="#0A246A">Thunks</text>
+  <text x="256" y="224">24 KB, 4,096 slots of 6 bytes</text>
+  <text class="h" x="256" y="255" fill="#0A246A">Stack</text>
+  <text x="256" y="274">64 KB to 16 MB, SizeOfStackReserve</text>
+  <text x="256" y="292">Grows down from below the thunks</text>
+  <text class="h" x="256" y="321" fill="#3C5206">PE image</text>
+  <text x="256" y="340">Starts at ImageBase, often 0x00400000</text>
+  <text x="256" y="358">Headers, code, data, import table</text>
+  <text class="h" x="548" y="78" fill="#0A246A">One thunk</text>
+  <text class="m c" x="568" y="112" fill="#FFFFFF">CD</text>
+  <text class="m c" x="610" y="112" fill="#FFFFFF">FE</text>
+  <text class="m c" x="652" y="112" fill="#000000">2A</text>
+  <text class="m c" x="694" y="112" fill="#000000">00</text>
+  <text class="m c" x="736" y="112" fill="#000000">00</text>
+  <text class="m c" x="778" y="112" fill="#000000">00</text>
+  <text x="548" y="148">INT 0xFE</text>
+  <text x="632" y="148">Thunk id, u32, here 42</text>
+  <text class="h" x="548" y="212" fill="#0A246A">Address translation</text>
+  <text x="548" y="234">macOS and WASI, one host buffer:</text>
+  <text class="m" x="548" y="252">base.ptr + (guest - base_addr)</text>
+  <text x="548" y="276">x86_64 Linux: the same number,</text>
+  <text x="548" y="294">kept below 4 GB with MAP_32BIT</text>
+  <text x="548" y="318">x86 Linux: the same number</text>
+  <text class="h" x="16" y="427" fill="#0A246A">A Win32 call</text>
+  <text x="634" y="427">Guest code</text>
+  <text x="746" y="427">Zine</text>
+  <text class="n" x="41" y="468">1</text>
+  <text class="h" x="57" y="468" fill="#3C5206">Call</text>
+  <text class="m" x="34" y="488">CALL [import entry]</text>
+  <text x="34" y="505">The entry holds a thunk</text>
+  <text x="34" y="522">address.</text>
+  <text class="n" x="605" y="468">5</text>
+  <text class="h" x="621" y="468" fill="#3C5206">Return</text>
+  <text x="598" y="488">Result in EAX. Zine pops</text>
+  <text x="598" y="505">stdcall arguments. The guest</text>
+  <text x="598" y="522">continues after the CALL.</text>
+  <text class="n" x="105" y="608">2</text>
+  <text class="h" x="121" y="608" fill="#0A246A">Trap</text>
+  <text x="98" y="628">INT 0xFE leaves the guest:</text>
+  <text x="98" y="645">the interpreter decodes it</text>
+  <text x="98" y="662">or the CPU raises SIGSEGV.</text>
+  <text class="n" x="329" y="608">3</text>
+  <text class="h" x="345" y="608" fill="#0A246A">Arguments</text>
+  <text x="322" y="628">Read at ESP, and in ECX</text>
+  <text x="322" y="645">for thiscall. Typed pointers</text>
+  <text x="322" y="662">become host pointers.</text>
+  <text class="n" x="553" y="608">4</text>
+  <text class="h" x="569" y="608" fill="#0A246A">Stub</text>
+  <text class="m" x="546" y="628">src/win32/</text>
+  <text x="546" y="645">The Zig function runs on</text>
+  <text x="546" y="662">the host.</text>
+  <text x="252" y="468">x86 Linux has no thunk. The entry holds</text>
+  <text x="252" y="486">the stub address, so the call goes</text>
+  <text x="252" y="504">straight to step 4.</text>
 </svg>
