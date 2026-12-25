@@ -15,8 +15,6 @@ tests/*.lib
 tests/*.dll
 tests/*.coff
 tests/*.pdb
-# ...except the Python dependency manifest (see test_msvc_cli.sh)
-!tests/requirements.txt
 
 # IDE / editor
 .claude/
