@@ -12,10 +12,10 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # Only pull requests cancel: a push to main cancelling the previous main
-  # run can starve main of a completed run entirely under frequent pushes,
-  # leaving no green run at the tip to bisect from. PR runs still cancel
-  # superseded attempts so a stale head never burns the full gate budget.
+  # Only pull requests cancel. Under frequent pushes, cancelling the previous
+  # main run can keep main from ever completing one, leaving no green run at the
+  # tip to bisect from. PR runs cancel superseded attempts so a stale head does
+  # not use the full gate budget.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -23,12 +23,12 @@ jobs:
     # ubuntu-24.04 is a floating alias (it advances to each new 24.04
     # runner image), not a dated pin: a moving image changes the compiler,
     # libc and linker under the build, so two runs of one commit days
-    # apart are not strictly comparable. The gate pins every tool version
-    # that decides a verdict (zig/bun/python/shellcheck/binutils/FLTK
-    # headers, see tests/check.sh), which is what makes runs comparable;
-    # pinning a dated ubuntu-24.04-<date> image instead would break the
-    # job outright when GitHub retires that image. ubuntu-24.04 is also
-    # what the SHA-512 pins below were recorded against (noble indexes).
+    # apart are not strictly comparable. The gate pins every tool version that
+    # decides a verdict (zig/bun/shellcheck/binutils/FLTK headers, see
+    # tests/check.sh), which keeps runs comparable. Pinning a dated
+    # ubuntu-24.04-<date> image instead would break the job when GitHub retires
+    # that image. ubuntu-24.04 is also what the SHA-512 pins below were recorded
+    # against (noble indexes).
     runs-on: ubuntu-24.04
     # Builds default to safe, which is slower to compile than debug.
     timeout-minutes: 45
@@ -38,8 +38,8 @@ jobs:
     # SOURCE_DATE_EPOCH is pinned for the same reason tests/check.sh applies
     # it standalone: a producer that honours it stamps artifacts from the
     # epoch, not the runner clock. 0 is the reproducible-builds default.
-    # PYTHONHASHSEED/PYTHONDONTWRITEBYTECODE pin Python's per-process hash
-    # seed and .pyc mtime embedding the same way tests/check.sh does.
+    # No gate step runs Python, so PYTHONHASHSEED/PYTHONDONTWRITEBYTECODE affect
+    # only what a third-party action runs.
     # ZIG_GLOBAL_CACHE_DIR/ZIG_LOCAL_CACHE_DIR/ZIG_LOCAL_PKG_DIR pin Zig's
     # caches inside the checkout (the paths the cache step below saves) the
     # same way tests/check.sh does, instead of the runner $HOME default.
@@ -58,8 +58,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Toolchain version comes from build.zig.zon, the same source
-      # tests/check.sh reads, so a bump cannot leave CI on another release.
+      # The toolchain version comes from build.zig.zon, which tests/check.sh
+      # also reads, so a bump cannot leave CI on another release.
       - id: zig-version
         shell: bash
         run: |
@@ -70,35 +70,28 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      # The local cache and the pinned package fetch: both are content
-      # addressed, so a restored entry is reused only when it still matches.
-      # The key therefore covers every input that decides what the cache
-      # should hold: the build files and the asset list the build reads.
-      # Zig hashes file contents itself before reusing an entry, so a key
-      # missing an input wastes hit rate instead of reusing stale output;
-      # adding src/ to it would save a fresh multi-hundred-MB entry per
-      # commit and evict the cache without making any run faster.
-      # The runner image is part of the key too: zig-pkg holds the pinned
-      # toml sources (identical from any image) but .zig-cache holds build
-      # output compiled against the image's system libraries, so a key
-      # that ignores the image would restore one image's objects into
-      # another's checkout and let Zig's content hash reuse them there.
-      # tests/requirements.txt is embedded by build.zig (the SBOM re-checks
-      # its pins on every configure), so it decides what the cache holds too.
-      # The embedded web assets are read by build.zig at configure (the
-      # asset list names them), so their bytes decide what the cache holds
-      # too: an edit to one without the list changing must also miss this
-      # key, or the restored entry is reused for bytes it was not built
-      # from. Their paths come from the list itself, so a renamed or added
-      # asset moves the key with it instead of needing a second edit here.
+      # The local cache and the pinned package fetch are content addressed, so a
+      # restored entry is reused only when it still matches. The key covers the
+      # build files, the asset list the build reads, and the assets it names.
+      # Zig hashes file contents before reusing an entry, so a key missing an
+      # input lowers the hit rate but never reuses stale output. Adding src/ to
+      # the key would save a new multi-hundred-MB entry per commit and evict the
+      # cache without making any run faster. The runner image is part of the key
+      # too: zig-pkg holds the pinned toml sources (identical from any image)
+      # but .zig-cache holds build output compiled against the image's system
+      # libraries, so a key that ignores the image would restore one image's
+      # objects into another's checkout and let Zig's content hash reuse them
+      # there. build.zig reads the embedded web assets at configure, so an edit
+      # to one must miss this key even when the list is unchanged. Their paths
+      # come from the list, so a renamed or added asset changes the key without
+      # an edit here.
       - id: cache-key
         shell: bash
         run: |
           set -euo pipefail
-          # The paths the asset list names, in list order: an asset the
-          # list names but the tree lacks fails this step by name
-          # (cat below reports it) instead of hashing a shorter list
-          # under a key that still claims a full restore.
+          # The paths the asset list names, in list order. If the tree lacks a
+          # listed asset, `cat` below names it and the step fails instead of
+          # hashing a shorter list.
           asset_paths=$(sed -n 's/.*\.path = "\([^"]*\)".*/\1/p' src/gui/web_asset_paths.zig)
           if [[ -z "$asset_paths" ]]; then
             echo "cannot read any asset path from src/gui/web_asset_paths.zig" >&2
@@ -117,10 +110,10 @@ jobs:
           echo "image-os=$image_os" >> "$GITHUB_OUTPUT"
           echo "key=zig-${RUNNER_OS}-$image_os-$digest" >> "$GITHUB_OUTPUT"
       # restore-keys reads the image from the cache-key step's output, the
-      # same shell-read value the key itself carries. The expression
-      # context for workflow/job/step env: blocks never defines ImageOS,
-      # so a restore prefix built from it expands empty and can never
-      # prefix-match a key built from the runner's $ImageOS shell var.
+      # shell-read value the key carries. The expression context for
+      # workflow/job/step env: blocks never defines ImageOS, so a prefix built
+      # from it would expand empty and never match a key built from the runner's
+      # $ImageOS shell variable.
       - id: zig-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -131,10 +124,10 @@ jobs:
           restore-keys: |
             zig-${{ runner.os }}-${{ steps.cache-key.outputs.image-os }}-
             zig-${{ runner.os }}-
-      # Say which cache outcome happened, in the log and in the step summary:
-      # exact hit, prefix restore, or miss decide whether the builds below
-      # compile or reuse, and a cache that never hits still costs its
-      # restore/upload time on every run while looking like a saving.
+      # Log the cache outcome here and in the step summary. An exact hit, a
+      # prefix restore or a miss decides whether the builds below compile or
+      # reuse, and a cache that never hits still costs its restore and upload
+      # time on every run.
       - name: Report build cache outcome
         run: |
           set -euo pipefail
@@ -153,26 +146,20 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       # The pinned system packages all land in .apt-debs/: the FLTK headers
       # below and the shellcheck/binutils gate tools, whose install step
-      # runs later in this job. The cache key names every pinned version
-      # that decides what that directory should hold, so bumping any one
-      # of them misses this cache instead of restoring a stale set: with
-      # only the FLTK version in the key, a shellcheck/binutils bump would
-      # restore the old archives under the unchanged key, download the new
-      # ones every run, and never save them (actions/cache cannot
-      # overwrite an existing key), while looking like a hit.
-      # Each version is read from its own install step's `<name>_version=`
-      # (or `version=`) line, the one place it is written, so the key
-      # cannot keep naming the old .deb after a bump. Each read requires
-      # exactly one matching line: a second matching line anywhere in
-      # this file would otherwise be taken as the pinned version. The
-      # SHA-512 pins decide the cache contents too (a corrected hash for
-      # the same version must miss, or the cached archive under the old
-      # hash is restored and re-verified against the new one every run
-      # and never re-saved), so they are folded into the key from the
-      # `sha512=`/`shellcheck_sha512=` lines the install steps verify
-      # against, read the same exactly-one-match way. The binutils hashes
-      # ride in one printf line, so they are folded in over the whole
-      # install block instead: any edit there changes the key.
+      # runs later in this job. The cache key names every pinned version,
+      # because actions/cache cannot overwrite an existing key: with only the
+      # FLTK version in it, a shellcheck/binutils bump would restore the old
+      # archives, download the new ones every run, and never save them, while
+      # reporting a hit. Each version is read from its install step's
+      # `<name>_version=` (or `version=`) line, the one place it is written.
+      # Each read requires exactly one matching line, since a second match
+      # anywhere in this file would otherwise be taken as the pinned version.
+      # The key also includes the SHA-512 pins, read the same way from the
+      # `sha512=`/`shellcheck_sha512=` lines: a corrected hash for the same
+      # version must miss, or the archive cached under the old hash is restored
+      # and fails verification on every run and is never re-saved. The binutils
+      # hashes share one printf line, so the key hashes the whole install block
+      # instead.
       - id: apt-debs-version
         shell: bash
         run: |
@@ -199,13 +186,12 @@ jobs:
           echo "binutils_block=$binutils_block" >> "$GITHUB_OUTPUT"
       # restore-keys prefix below: a hash-only bump (same versions, corrected
       # SHA-512) misses the exact key but prefix-restores the previous set,
-      # so unchanged .debs are reused. Prefix restore is safe here: every
-      # install step below skips only a version-named file already present
-      # and sha512sum -c - verifies each archive before install, so a stale
-      # or foreign .deb fails loudly instead of changing the tools. The
-      # new exact key then saves normally on an exact miss (actions/cache
-      # reserves the new key; a prefix entry under another key does not
-      # block it), which is the same pattern the zig cache above relies on.
+      # so unchanged .debs are reused. Prefix restore is safe here: the install
+      # steps below skip only a version-named download already present, and
+      # sha512sum -c - verifies each archive before install, so a stale or
+      # foreign .deb fails the step. On an exact miss actions/cache still saves
+      # under the new key; a prefix entry under another key does not block it.
+      # The zig cache above relies on the same behavior.
       - id: apt-debs-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -213,11 +199,9 @@ jobs:
           key: apt-debs-${{ runner.os }}-fltk_${{ steps.apt-debs-version.outputs.fltk }}-${{ steps.apt-debs-version.outputs.fltk_sha512 }}-shellcheck_${{ steps.apt-debs-version.outputs.shellcheck }}-${{ steps.apt-debs-version.outputs.shellcheck_sha512 }}-binutils_${{ steps.apt-debs-version.outputs.binutils }}-${{ steps.apt-debs-version.outputs.binutils_block }}
           restore-keys: |
             apt-debs-${{ runner.os }}-
-      # Same reporting as the build cache: exact hit, prefix restore, or a
-      # miss here is the install steps' apt downloads, and the log should
-      # say which happened. The outcome also lands in the step summary, so
-      # a run page shows a never-hitting apt cache (restore/upload cost
-      # every run) without scrolling the early log.
+      # Same reporting as the build cache: a miss here means the install steps
+      # download from apt, and the step summary shows a cache that never hits
+      # without scrolling the log.
       - name: Report apt-debs cache outcome
         run: |
           set -euo pipefail
@@ -234,11 +218,10 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ steps.zig-version.outputs.version }}
-      # Bun runs the check_web gate step and WASM test runner locally and in
-      # CI, so its version is pinned in .bun-version like zig's is in
-      # build.zig.zon. setup-bun reads that file, and tests/check.sh refuses
-      # any other installed version. Pinned by commit SHA like the other
-      # actions; bump deliberately.
+      # Bun runs the check_web gate step and the WASM test runner locally and in
+      # CI, so .bun-version pins it as build.zig.zon pins zig. setup-bun reads
+      # that file, and tests/check.sh refuses any other installed version.
+      # Pinned by commit SHA like the other actions; bump deliberately.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
@@ -253,10 +236,9 @@ jobs:
       # readelf binary lives in binutils-x86-64-linux-gnu), so every binary
       # package of the release is downloaded and the compiler toolchain
       # package installed; the metapackage itself carries no binary.
-      # This step must run before every `tests/check.sh` invocation below:
-      # the gate preflight refuses any shellcheck/binutils other than the
-      # pinned versions, so a gate step run first would fail on (or pass
-      # with) the runner's ambient copies before this install ever ran.
+      # This step must run before every `tests/check.sh` invocation below: the
+      # gate preflight refuses any other shellcheck/binutils, so a gate step run
+      # first would check the runner's ambient copies.
       - name: Install pinned gate tools
         run: |
           set -euo pipefail
@@ -293,20 +275,20 @@ jobs:
           sudo apt-get install -y --no-install-recommends "./.apt-debs/$shellcheck_deb" "./.apt-debs/binutils_${binutils_version}_amd64.deb" "./.apt-debs/binutils-x86-64-linux-gnu_${binutils_version}_amd64.deb" "./.apt-debs/libbinutils_${binutils_version}_amd64.deb"
       # No separate version check here: tests/check.sh compares the installed
       # `zig version` against build.zig.zon and the installed bun against
-      # .bun-version, and reports a mismatch before it runs anything, and
-      # every step below goes through it.
+      # .bun-version before it runs anything, and every step below goes through
+      # it.
       #
       # Every gate step below runs out of tests/check.sh, so each command and
       # each file list has one home. The step names here are the script's step
-      # names, kept one per CI step so a failure names the target that broke;
-      # the script runs them in gate order whatever order they are in. Naming
-      # them here is the second list, so the first step below compares the two
-      # and fails on a step the script has and this workflow does not.
+      # names, one per CI step so a failure names the target that broke; the
+      # script runs them in gate order whatever order they are given in. The
+      # first step below compares the two lists of names and fails on a step the
+      # script has and this workflow does not.
       - name: Gate steps are all wired into CI
         run: bash tests/check.sh check_ci
       #
-      # Canonical formatter check (mirrors the in-build gate; kept explicit so
-      # a formatting failure is reported before any compile work).
+      # Canonical formatter check. The build runs it too; a separate step
+      # reports a formatting failure before any compile work.
       - name: Formatting
         run: bash tests/check.sh fmt
       # Shell helpers: every tracked script must stay shellcheck-clean.
@@ -318,13 +300,12 @@ jobs:
         run: bash tests/check.sh check_c
       # src/gui/fltk_bridge.cpp is the only tracked C++ source and the Zig
       # build only compiles it under -Dfltk, so without this step nothing in
-      # the workflow analyzes it. check-cxx compiles it alone, which needs the
-      # FLTK development headers and none of the X11 runtime they come with.
+      # the workflow analyzes it. check-cxx compiles it alone.
       #
       # The FLTK 1.4.5 release tarball is pinned by exact version and SHA-512
       # and cached in .apt-debs/ alongside the pinned gate tools. check-cxx
-      # only needs the FL/ headers and FL/fl_config.h, with none of the X11
-      # runtime libraries.
+      # needs only the FL/ headers and FL/fl_config.h, none of the X11 runtime
+      # libraries.
       - name: Install the FLTK development headers
         run: |
           set -euo pipefail
@@ -350,15 +331,15 @@ jobs:
       # reaches a shipped artifact and only a browser finds it.
       - name: Web UI scripts parse
         run: bash tests/check.sh check_web
-      # Inline Python websocket clients and the workflow YAML itself:
-      # no other step parses either, so a syntax error in a heredoc
-      # client or in this file surfaces only mid-test or mid-run.
+      # The tracked TypeScript, this workflow, the dependabot config and the
+      # other data files check_scripts.ts lists: no other step parses them all,
+      # so a syntax error in one would surface only mid-test or mid-run.
       - name: Secondary scripts parse
         run: bash tests/check.sh check_scripts
-      # Compile every shipped target, not just the default: the compiler is
-      # this repo's analyzer, so an error on x86_64/wasm32/wasm64 must block
-      # merges exactly like one on x86. Separate steps keep peak memory at a
-      # single wasm compile and attribute failures per target.
+      # Compile every shipped target: the compiler is this repo's analyzer, so
+      # an error on x86_64/wasm32/wasm64 must block merges like one on x86.
+      # Separate steps keep peak memory at a single wasm compile and name the
+      # target that failed.
       - name: Build x86
         run: bash tests/check.sh build
       - name: Build x86_64
@@ -414,9 +395,9 @@ jobs:
         run: bash tests/check.sh check_sbom
       - name: Unit tests
         run: bash tests/check.sh test
-      # Every test-bearing source must be reached from src/test_root.zig, or
-      # its tests run nowhere while the suite stays green. Reuse the full
-      # unit test build to verify the collected declarations.
+      # Every test-bearing source must be reached from src/test_root.zig, or its
+      # tests never run. Reuse the full unit test build to verify the collected
+      # declarations.
       - name: Every test file is collected
         run: bash tests/check.sh check_tests
       - name: Shipped-level lane exactness tests
@@ -437,12 +418,10 @@ jobs:
         env:
           ZINE_FUZZ_SECONDS: 60
         run: bash tests/check.sh fuzz
-      # The crashing inputs the fuzz step writes to zig-out/fuzz/ are the
-      # reproduction for a failure, and the runner discards them when the job
-      # ends, so a red step otherwise leaves only a log line naming a case
-      # index. Upload only when the fuzz step failed: a passing run writes
-      # no crashes, so an always() upload spends runner time collecting an
-      # empty directory. pinned by SHA like the other actions.
+      # The crashing inputs the fuzz step writes to zig-out/fuzz/ reproduce a
+      # failure, and the runner discards them when the job ends. Upload only
+      # when the fuzz step failed: a passing run writes no crashes. Pinned by
+      # SHA like the other actions.
       - name: Upload fuzz crashes
         if: failure() && steps.fuzz.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
