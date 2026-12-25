@@ -1,23 +1,30 @@
-# Zine Performance Optimization Campaign Report
+# Zine performance optimization campaign report
 
-**Baseline commit:** `3ef8a2490259d1d123a5856fe0cc9b039b3c564f` (`3ef8a24`)
-**Final optimization commit:** `c80b7afbc569d1a911f9ab1314f02fd70ee0fdfb` (`c80b7af`; Waves 1-4 in `4c3dd29`, `6475cb1`, `551b955`, `d945821`, `f3a8e1d`, plus `c80b7af` JIT-host fix)
-**Interactive dashboard:** [charts/index.html](campaign/charts/index.html)
+- Baseline commit: `3ef8a2490259d1d123a5856fe0cc9b039b3c564f` (`3ef8a24`)
+- Final optimization commit: `c80b7afbc569d1a911f9ab1314f02fd70ee0fdfb` (`c80b7af`; waves 1-4 in `4c3dd29`, `6475cb1`, `551b955`, `d945821`, `f3a8e1d`, plus the `c80b7af` JIT-host fix)
+- Interactive dashboard: [charts/index.html](campaign/charts/index.html)
 
 ## Executive summary
 
-Four profiling-driven optimization waves cut Zine's native process RSS by **97.8%** (163.8 MiB to 3.5 MiB), Wasmtime WASM RSS by **80.5%** (159.2 MiB to 31.0 MiB), retired instructions by **39.7% to 66.8%** across every end-to-end workload, and shipped binary sizes by **2.4% to 2.7%** across all targets. Alternating paired A/B trials confirm **1.53x to 2.24x** end-to-end wall-time speedups with bit-identical guest checksums (`0x755a2411`, `GDI_OK`). Subsystem microbenchmarks across 1 to 100B scales improved **1.38x to 102.94x** at top measured scales, including eliminating an `O(N^2)` environment-variable bottleneck in `src/bat.zig` (**73.4x** at N=1,000) and cutting heap allocations in PE menu parsing from 200,048 to 25 (**8,002x fewer**).
+Four optimization waves, each guided by profiles, had these effects:
+
+- Native process RSS fell by 97.8% (163.8 MiB to 3.5 MiB) and Wasmtime WASM RSS by 80.5% (159.2 MiB to 31.0 MiB).
+- Retired instructions fell by 39.7% to 66.8% across the end-to-end workloads of the paired A/B trials.
+- Shipped binaries shrank by 2.4% to 2.7% across all targets.
+- Alternating paired A/B trials confirm end-to-end wall-time speedups of 1.53x to 2.24x with bit-identical guest checksums (`0x755a2411`, `GDI_OK`).
+- In the 1 to 100B scaling study, subsystem microbenchmarks improved by 1.38x to 102.94x at their top measured scales. An `O(N^2)` environment-variable bottleneck in `src/bat.zig` is gone (73.4x at N=1,000), and PE menu parsing makes 25 heap allocations instead of 200,048 (8,002x fewer).
 
 ## Environment and methodology
 
-- **Host:** Apple M4 Pro (14 cores, 48 GiB RAM), macOS Darwin 27.3.0 (`arm64`)
-- **Toolchain:** Zig `0.17.1` (`ReleaseSafe`, default shipped mode), Wasmtime `52.0.0` (precompiled `.cwasm` to isolate runtime startup and execution from Cranelift compilation), Bun `1.5.0`
-- **Hardware counters and profiling:** macOS `/usr/bin/time -l` (`instructions retired`, `cycles elapsed`, `IPC`, `maximum resident set size`, `peak memory footprint`, `page reclaims`, `page faults`) and `/usr/bin/sample` at 1 ms interval against unstripped `ReleaseSafe` binaries (`eBPF` is unavailable on Darwin; documented in `e2e_*.json` metadata)
-- **Correctness invariant:** Guest stdout/checksums verified on every run (`CHECKSUM 0x755a2411` for `cpubench_fixed`, `GDI_OK` for `gdi_bench`), zero public ABI or CLI contract changes, and zero safety checks weakened
+- Host: Apple M4 Pro (14 cores, 48 GiB RAM), macOS Darwin 27.3.0 (`arm64`).
+- Toolchain: Zig `0.17.1` (`ReleaseSafe`, the default shipped mode), Bun `1.5.0`, and Wasmtime `52.0.0` with precompiled `.cwasm`, which keeps Cranelift compilation out of the startup and execution times.
+- Hardware counters: macOS `/usr/bin/time -l` (`instructions retired`, `cycles elapsed`, `IPC`, `maximum resident set size`, `peak memory footprint`, `page reclaims`, `page faults`).
+- Profiling: `/usr/bin/sample` at 1 ms interval against unstripped `ReleaseSafe` binaries. `eBPF` is unavailable on Darwin, as the `e2e_*.json` metadata records.
+- Correctness: guest stdout and checksums were verified on every run (`CHECKSUM 0x755a2411` for `cpubench_fixed`, `GDI_OK` for `gdi_bench`). No public ABI or CLI contract changed, and no safety check was weakened.
 
 ### Reproducing the full campaign
 
-All harnesses and chart generators are Bun TypeScript with zero Python and zero external npm dependencies:
+All harnesses and chart generators are Bun TypeScript, with no Python and no external npm dependencies:
 
 ```bash
 # 1. Build optimized ReleaseSafe binaries
@@ -58,11 +65,11 @@ bun tests/performance/generate_charts.ts
 | `gdi_bench_native_aarch64` | 72.59 -> 48.04 ms | 57.76 / 58.23 ms | 1,055.1M -> 466.5M | **2.26x** | 207.5M -> 74.8M | 5.08 -> 6.24 | 165.9 -> 5.7 MiB (**-96.6%**) | 164.3 -> 4.3 MiB (**-97.4%**) | 10,808 -> 557 |
 | `gdi_bench_wasm32_wasmtime` | 85.11 -> 67.18 ms | 70.70 / 71.01 ms | 1,534.1M -> 674.1M | **2.28x** | 256.0M -> 131.8M | 5.99 -> 5.11 | 161.5 -> 33.3 MiB (**-79.4%**) | 151.7 -> 23.6 MiB (**-84.4%**) | 10,697 -> 2,480 |
 
-Note on `cpubench_rates_native_aarch64` (200 ms fixed-duration timed loop per subtest): during the final standalone run, macOS scheduled the timed loop at ~2.5 GHz (`2.00B` cycles in 0.80 s) compared to ~4.1 GHz (`3.29B` cycles in 0.80 s) during the baseline run, reducing reported raw ops/sec despite cutting retired instructions per fixed work by 39.7%. The alternating A/B verification below removes clock-frequency drift completely.
+`cpubench_rates_native_aarch64` runs a timed loop of fixed duration (200 ms) per subtest. In the final standalone run macOS scheduled that loop at ~2.5 GHz (`2.00B` cycles in 0.80 s), against ~4.1 GHz (`3.29B` cycles in 0.80 s) in the baseline run. The reported raw ops/sec therefore dropped even though retired instructions per fixed work fell by 39.7%. The alternating A/B verification below removes clock-frequency drift completely.
 
 ### Alternating paired A/B verification
 
-Each trial alternates execution order (`A, B` then `B, A`) on the same host immediately back-to-back to cancel thermal and frequency drift:
+Each trial runs back to back on the same host and alternates the order (`A, B`, then `B, A`) to cancel thermal and frequency drift:
 
 | Workload | Paired Trials | Baseline p50 Wall | Optimized p50 Wall | p50 Speedup | Paired Ratio p50 (IQR) | Insns Delta | Peak RSS Delta | Checksums |
 |---|---:|---:|---:|---:|---:|---:|---:|:---:|
@@ -87,19 +94,21 @@ Each trial alternates execution order (`A, B` then `B, A`) on the same host imme
 
 ## CPU profile shifts and flamegraphs
 
-Symbolicated macOS `/usr/bin/sample` profiles (1 ms interval) before and after optimization:
+These are symbolicated macOS `/usr/bin/sample` profiles (1 ms interval) before and after optimization.
 
-- **CPU Fixed (`cpubench_fixed`):**
-  - Baseline (1,688 samples): `x86.execute.executeInsn` 24.6%, `x86.execute.step` 21.3%, `_dyld_start` 14.2%, `x86.thunks.findImport` 10.1%, `mem.eqlBytes` 7.9%, `x86.flags.LazyFlags.getCF` 6.3%.
-  - Optimized (688 samples, 3.33x larger workload scaled 20x vs 6x): `x86.execute.executeInsn` 35.2%, `x86.execute.step` 34.0%, `x86.execute.execAlu` 9.9%, `x86.execute.execGroup1` 9.3%, `x86.flags.LazyFlags.evaluateCC` 2.9%, `x86.flags.LazyFlags.getCF` 2.5%.
-  - **What disappeared:** `x86.thunks.findImport` (10.1% -> <0.1%), `mem.eqlBytes` decode validation (7.9% -> <0.1%), and `_dyld_start` / BSS zero-fault startup overhead (14.2% -> <0.5%) were eliminated, leaving pure x86 decode/dispatch work.
-  - Flamegraphs: [baseline](campaign/charts/flamegraph_cpubench_baseline.svg) | [optimized](campaign/charts/flamegraph_cpubench_optimized.svg) | [differential](campaign/charts/flamegraph_cpubench_diff.svg)
+CPU workload (`cpubench_fixed`):
 
-- **GDI Blit (`gdi_bench`):**
-  - Baseline (597 samples at 120 frames): `win32.gdi32.drawing.blitDIBScaled` 93.6%, `BitBlt` 3.4%, `PatBlt` 2.7%.
-  - Optimized (614 samples at 1,200 frames, 10x more work in similar time): specialized `blitDIBScaled.RowKernel.dispatchOp` monomorphized kernels (`43.0%` + `42.8%` + `6.5%`), `PatBlt` 5.7%.
-  - **What disappeared:** Per-pixel `SRCCOPY` branch switches, division-heavy coordinate mapping, and `O(H^2)` row pointer recomputation were replaced by comptime-specialized row kernels and incremental fixed-point stepping.
-  - Flamegraphs: [baseline](campaign/charts/flamegraph_gdi_baseline.svg) | [optimized](campaign/charts/flamegraph_gdi_optimized.svg) | [differential](campaign/charts/flamegraph_gdi_diff.svg)
+- Baseline (1,688 samples): `x86.execute.executeInsn` 24.6%, `x86.execute.step` 21.3%, `_dyld_start` 14.2%, `x86.thunks.findImport` 10.1%, `mem.eqlBytes` 7.9%, `x86.flags.LazyFlags.getCF` 6.3%.
+- Optimized (688 samples, with a 3.33x larger workload: scaled 20x instead of 6x): `x86.execute.executeInsn` 35.2%, `x86.execute.step` 34.0%, `x86.execute.execAlu` 9.9%, `x86.execute.execGroup1` 9.3%, `x86.flags.LazyFlags.evaluateCC` 2.9%, `x86.flags.LazyFlags.getCF` 2.5%.
+- `x86.thunks.findImport` (10.1% to <0.1%), `mem.eqlBytes` decode validation (7.9% to <0.1%) and the startup cost of `_dyld_start` and BSS zero faults (14.2% to <0.5%) were eliminated. What remains is x86 decode and dispatch work.
+- Flamegraphs: [baseline](campaign/charts/flamegraph_cpubench_baseline.svg) | [optimized](campaign/charts/flamegraph_cpubench_optimized.svg) | [differential](campaign/charts/flamegraph_cpubench_diff.svg)
+
+GDI blits (`gdi_bench`):
+
+- Baseline (597 samples at 120 frames): `win32.gdi32.drawing.blitDIBScaled` 93.6%, `BitBlt` 3.4%, `PatBlt` 2.7%.
+- Optimized (614 samples at 1,200 frames, 10x more work in similar time): monomorphized `blitDIBScaled.RowKernel.dispatchOp` kernels (`43.0%` + `42.8%` + `6.5%`), `PatBlt` 5.7%.
+- Comptime-specialized row kernels and incremental fixed-point stepping replaced the per-pixel `SRCCOPY` branches, the division-heavy coordinate mapping and the `O(H^2)` row pointer recomputation.
+- Flamegraphs: [baseline](campaign/charts/flamegraph_gdi_baseline.svg) | [optimized](campaign/charts/flamegraph_gdi_optimized.svg) | [differential](campaign/charts/flamegraph_gdi_diff.svg)
 
 ## Wave-by-wave progression
 
@@ -113,10 +122,11 @@ Symbolicated macOS `/usr/bin/sample` profiles (1 ms interval) before and after o
 
 ## 1 to 100B subsystem scaling study
 
-Every power of ten from `10^0` to `10^11` is labeled:
-- **M**: Directly measured in `ReleaseSafe` with `CountingAllocator` (`tests/performance/bench_scaling.ts`)
-- **P**: Projected using a complexity model anchored on upper measured points with held-out validation error reported
-- **N/A**: Outside the physical, architectural, or Win32 format boundary (explicit reason recorded)
+Every power of ten from `10^0` to `10^11` has a label:
+
+- M: measured directly in `ReleaseSafe` with `CountingAllocator` (`tests/performance/bench_scaling.ts`).
+- P: projected with a complexity model anchored on the upper measured points; the held-out validation error is reported.
+- N/A: outside a physical, architectural, or Win32 format limit; the reason is recorded.
 
 ![13-panel 1 to 100B scaling sweeps](campaign/charts/scaling_sweeps.svg)
 
@@ -378,26 +388,27 @@ Every power of ten from `10^0` to `10^11` is labeled:
 
 ## Rejected or reverted experiments
 
-1. **`inline` on `LazyFlags.{getCF,getOF,evaluateCC}` and `Cpu.{push32,pop32}`:** Triggered Zig comptime eval-branch quota exhaustion inside the large `executeInsn` opcode switch; reverted to regular `fn` definitions so LLVM decides inlining per call site.
-2. **Browser worker `recycleFrame` message-queue transfer (`docs/site/app.js`):** Returning transferred `ArrayBuffer`s through the worker message queue risked stale queue buildup when frames dropped; replaced with `Atomics.notify` signaling over shared state instead.
-3. **D3D7 cross-call WVP matrix dirty caching (`src/win32/d3d7/transform.zig`):** Existing unit tests mutate `world_matrix`/`view_matrix`/`proj_matrix` fields directly without calling `SetTransform`, and IEEE-754 associative rounding in `mat4x4Multiply`/`dotSequential` must stay bit-exact; left transform math untouched.
-4. **Binary search on PE resource directories (`src/win32/kernel32/resource.zig`):** Malformed or fuzzed PE resource tables are not guaranteed sorted by ID/name. Kept the linear directory walk for fuzz-contract fidelity and added a 64-entry direct-mapped `(ptr -> size)` cache populated by `findResourceImpl` for `O(1)` `SizeofResource` lookups.
-5. **`threadlocal` scratch buffer in `src/win32/advapi32/registry.zig`:** Unsafe on `x86_64` compat mode where `%fs` points to the guest TEB; replaced with caller-owned stack buffer `&path_buf`.
+1. `inline` on `LazyFlags.{getCF,getOF,evaluateCC}` and `Cpu.{push32,pop32}`: exhausted Zig's comptime eval-branch quota inside the large `executeInsn` opcode switch. Reverted to regular `fn` definitions, so LLVM decides inlining per call site.
+2. Returning frames through the browser worker's message queue (`recycleFrame`, `docs/site/app.js`): transferred `ArrayBuffer`s risked piling up in the queue when frames dropped. Replaced with `Atomics.notify` signaling over shared state.
+3. Caching the D3D7 WVP matrix across calls with a dirty flag (`src/win32/d3d7/transform.zig`): existing unit tests change the `world_matrix`/`view_matrix`/`proj_matrix` fields directly without calling `SetTransform`, and IEEE-754 associative rounding in `mat4x4Multiply`/`dotSequential` must stay bit-exact. The transform math was left untouched.
+4. Binary search on PE resource directories (`src/win32/kernel32/resource.zig`): malformed or fuzzed PE resource tables are not guaranteed to be sorted by ID or name. The linear directory walk stays, to keep the fuzz contract, and a 64-entry direct-mapped `(ptr -> size)` cache filled by `findResourceImpl` makes `SizeofResource` lookups `O(1)`.
+5. A `threadlocal` scratch buffer in `src/win32/advapi32/registry.zig`: unsafe in `x86_64` compat mode, where `%fs` points to the guest TEB. Replaced with a caller-owned stack buffer, `&path_buf`.
 
 ## Remaining bottlenecks and next opportunities
 
-- **Interpreter dispatch ceiling:** After removing startup, thunk lookup, and decode-cache overhead, 88% of `cpubench_fixed` CPU time is inside `executeInsn`/`step`/`execAlu`/`execGroup1`. Further multi-x speedups on pure CPU workloads require native JIT execution (currently `--jit` validates WASM emission on native hosts while interpreting; only `-Djit_host=true` in browser/Wasmer executes compiled blocks) or superinstruction / threaded-code dispatch.
-- **Cold Wasmtime Cranelift compilation:** Uncached Wasmtime AOT compilation takes ~170-460 ms on the 5.0 MiB WASM module; splitting rarely used Win32 subsystems or further reducing code size would shrink cold browser/WASI compile time.
-- **GDI inner loop vectorization:** The specialized `blitDIBScaled` row kernels now consume >92% of `gdi_bench` time; explicit `@Vector(4, u32)` gather/blend passes for common 1x/2x/4x scale factors could halve the remaining ~1.0 ns/pixel cost.
+- Interpreter dispatch: with startup, thunk lookup, and decode-cache overhead gone, 88% of `cpubench_fixed` CPU time is inside `executeInsn`/`step`/`execAlu`/`execGroup1`. Further multi-x speedups on pure CPU workloads require native JIT execution, or superinstruction or threaded-code dispatch. Today `--jit` validates WASM emission on native hosts while interpreting; only `-Djit_host=true` in the browser or Wasmer executes compiled blocks.
+- Cold Cranelift compilation: uncached Wasmtime AOT compilation takes ~170-460 ms on the 5.0 MiB WASM module. Splitting off rarely used Win32 subsystems or reducing code size further would shorten cold browser and WASI compile time.
+- GDI inner loop: the specialized `blitDIBScaled` row kernels now take >92% of `gdi_bench` time. Explicit `@Vector(4, u32)` gather/blend passes for the common 1x/2x/4x scale factors could halve the remaining ~1.0 ns/pixel cost.
 
 ## Verification summary
 
-- **Local macOS `arm64` verification (passed):**
-  - `zig fmt --check` on all modified Zig sources
-  - `zig build test` (full host unit-test + fuzz-seed replay suite)
-  - Cross-target builds: `zig build -Darch=aarch64`, `zig build -Darch=wasm32`, `zig build -Darch=wasm32 -Dbrowser_ui=true -Djit_host=true`, `zig build -Darch=x86`, `zig build -Darch=x86_64`
-  - Alternating paired A/B benchmark validation (`CHECKSUM 0x755a2411`, `GDI_OK` exact matches)
-  - `Bun.Transpiler` syntax checks on all 3 TypeScript harnesses (`tests/performance/{bench_e2e,bench_scaling,generate_charts}.ts`) and the inline `<script>` inside `docs/performance/campaign/charts/index.html`
-  - `xmllint --noout` strict XML validation on all 10 generated SVGs under `docs/performance/campaign/charts/`
-- **Linux CI verification (GitHub Actions `ci` + `Docs Pages`):**
-  - Linux-only gates (`hardening` via `readelf`, x86/x86_64 `test-cli`, Linux FLTK `check_cxx`, `reproducible`, `check_sbom`, 60 s `fuzz`) run on GitHub Actions Linux runners for each pushed commit (`358dea9` and the final campaign commit).
+Passed locally on macOS `arm64`:
+
+- `zig fmt --check` on all modified Zig sources
+- `zig build test` (the full host unit tests and fuzz-seed replay)
+- Cross-target builds: `zig build -Darch=aarch64`, `zig build -Darch=wasm32`, `zig build -Darch=wasm32 -Dbrowser_ui=true -Djit_host=true`, `zig build -Darch=x86`, `zig build -Darch=x86_64`
+- Alternating paired A/B benchmarks (exact `CHECKSUM 0x755a2411` and `GDI_OK` matches)
+- `Bun.Transpiler` syntax checks on all 3 TypeScript harnesses (`tests/performance/{bench_e2e,bench_scaling,generate_charts}.ts`) and the inline `<script>` in `docs/performance/campaign/charts/index.html`
+- `xmllint --noout` strict XML validation of all 10 generated SVGs under `docs/performance/campaign/charts/`
+
+On GitHub Actions (`ci` + `Docs Pages`), the Linux-only gates (`hardening` via `readelf`, x86/x86_64 `test-cli`, Linux FLTK `check_cxx`, `reproducible`, `check_sbom`, 60 s `fuzz`) run on Linux runners for each pushed commit (`358dea9` and the final campaign commit).
