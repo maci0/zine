@@ -1,21 +1,21 @@
-# Phase 0 Audit Results
+# Phase 0 audit results
 
 Audit of all `src/win32/**/*.zig` files against `cross-boundary-data-design.md`.
 
-> **Snapshot note (2026-08):** This document reflects its original audit date
-> (2026-03-17) and is kept as a historical record. It is NOT the live status.
-> The authoritative current state of the stub-migration phases is the
-> "Detailed Implementation Plan" section of
-> [`cross-boundary-data-design.md`](cross-boundary-data-design.md), and test
-> counts live in [`STATUS.md`](STATUS.md). In particular, the trace.addr
-> count has since changed (later GUI/registry/locale work added guest-aware
-> stubs; 153 call sites as of the 2026-08 snapshot, 212 `trace.addr(` lines
-> across `src/win32/` at last recount — verify with
-> `rg -c "trace\.addr\(" src/win32`),
-> and x86_64 compat mode ("Phase 5" below) is implemented and green — see
-> [`X86_64_NATIVE_EXECUTION.md`](X86_64_NATIVE_EXECUTION.md).
+> Snapshot note (2026-08): this is a historical record of the audit of
+> 2026-03-17. It is NOT the live status. The authoritative state of the
+> stub-migration phases is the "Detailed Implementation Plan" section of
+> [`cross-boundary-data-design.md`](cross-boundary-data-design.md); test counts
+> are in [`STATUS.md`](STATUS.md). Two things have changed since:
+>
+> - The trace.addr count. Later GUI, registry and locale work added guest-aware
+>   stubs: 153 call sites as of the 2026-08 snapshot, 212 `trace.addr(` lines
+>   across `src/win32/` at the last recount. Verify with
+>   `rg -c "trace\.addr\(" src/win32`.
+> - x86_64 compat mode ("Phase 5" below) is implemented and green. See
+>   [`X86_64_NATIVE_EXECUTION.md`](X86_64_NATIVE_EXECUTION.md).
 
-## Baseline Test Results
+## Baseline test results
 
 | Mode | Score | Date |
 |------|-------|------|
@@ -26,11 +26,11 @@ Audit of all `src/win32/**/*.zig` files against `cross-boundary-data-design.md`.
 
 ---
 
-## Audit 1: `usize` Parameters That Should Be Pointer Types
+## Audit 1: `usize` parameters that should be pointer types
 
 Total: ~130 function parameters across ~50 functions.
 
-When these are converted to pointer types, `castArg` in `env.zig` will auto-translate them on WASM. All `trace.addr()` calls wrapping these params can then be removed.
+Once these are pointer types, `castArg` in `env.zig` translates them automatically on WASM, and all `trace.addr()` calls wrapping them can be removed.
 
 ### msvcrt/string.zig (21 params in 12 functions)
 
@@ -212,9 +212,9 @@ All output pointers: `TokenHandle: usize` → `*u32`, `ReturnLength: usize` → 
 
 ---
 
-## Audit 2: `trace.addr()` Call Sites (233 total)
+## Audit 2: `trace.addr()` call sites (233 total)
 
-All 233 calls are legitimate translations of guest VA parameters. ALL will be removed when the corresponding parameters are converted to pointer types (Phase 2).
+All 233 calls are legitimate translations of guest VA parameters. ALL will be removed when the corresponding parameters become pointer types (Phase 2).
 
 | File | Count |
 |------|-------|
@@ -242,14 +242,14 @@ All 233 calls are legitimate translations of guest VA parameters. ALL will be re
 
 ---
 
-## Audit 3: `trace.c_span()` Call Sites (159 total)
+## Audit 3: `trace.c_span()` call sites (159 total)
 
-Most become `std.mem.span(ptr)` when the parameter is a pointer type. Some are called on host pointers (from `global_argv`, `global_envp`) — these remain as `std.mem.span()` since the pointer is already host-accessible.
+Most become `std.mem.span(ptr)` once the parameter is a pointer type. The calls on host pointers (from `global_argv`, `global_envp`) use `std.mem.span()` directly, since those pointers are already host-accessible.
 
 | File | Count | Notes |
 |------|-------|-------|
 | `msvcrt/string.zig` | 21 | All become `std.mem.span(param)` |
-| `kernel32/process.zig` | 19 | Some on host ptrs (global_argv) — use `std.mem.span` directly |
+| `kernel32/process.zig` | 19 | Some on host ptrs (global_argv): use `std.mem.span` directly |
 | `kernel32/locale.zig` | 15 | Become `std.mem.span(param)` |
 | `kernel32/file.zig` | 13 | Become `std.mem.span(param)` |
 | `kernel32/profile.zig` | 12 | Become `std.mem.span(param)` |
@@ -261,9 +261,9 @@ Most become `std.mem.span(ptr)` when the parameter is a pointer type. Some are c
 
 ---
 
-## Audit 4: Host Pointer Returns to Guest (80+ sites)
+## Audit 4: host pointer returns to guest (80+ sites)
 
-Functions that return `@intFromPtr(&host_static)` or write host addresses to guest memory. These need WASM wrappers in Phase 3.
+These functions return `@intFromPtr(&host_static)` or write host addresses to guest memory. They need WASM wrappers in Phase 3. The line numbers are the ones the audit observed and have since drifted.
 
 ### Critical CRT accessors (return pointer-to-static)
 
@@ -304,13 +304,13 @@ Already handled by `relocateDataExports()`:
 
 ---
 
-## Audit 5: Guest memory references in Stubs (9 sites)
+## Audit 5: guest memory references in stubs (9 sites)
 
-Line numbers below are the ones the audit observed and have since drifted. The accessor
-is `x86_memory.guest_memory` in `src/x86/memory.zig`, not `shared.guest_memory`. Not
-all of these are loader dependencies to remove: `trace.addr` translating a guest
-pointer inside a stub is the intended design, and only the call sites that hand a
-host pointer back to the guest need a slot or a registration wrapper.
+The accessor is `x86_memory.guest_memory` in `src/x86/memory.zig`, not
+`shared.guest_memory`. Not all of these are loader dependencies to remove:
+`trace.addr` translating a guest pointer inside a stub is the intended design.
+Only the call sites that hand a host pointer back to the guest need a slot or a
+registration wrapper.
 
 | File | Function | What it does | Fix |
 |-----------|----------|-------------|-----|
@@ -326,11 +326,11 @@ host pointer back to the guest need a slot or a registration wrapper.
 
 ---
 
-## Audit 6: `host_io.zig` API Surface (needed for Phase 1)
+## Audit 6: `host_io.zig` API surface (needed for Phase 1)
 
-Functions that called `path_utils.win32ToPosix()` or `std.fs.*` directly from stubs, with
-the `host_io` function each one ended up on (the final column is as built, not as
-originally proposed):
+Stub functions that called `path_utils.win32ToPosix()` or `std.fs.*` directly.
+The last column is the `host_io` function each one uses as built, not as
+originally proposed:
 
 | Current call site | Uses | `host_io` function |
 |-------------------|------|------------------------|
@@ -349,47 +349,53 @@ originally proposed):
 
 ---
 
-## Phase 0 Checklist Status
+## Phase 0 checklist status
 
-- [x] Audit all stub signatures for `usize` pointer params → **~130 params in ~50 functions** (this document)
-- [x] Audit all `trace.addr()` call sites → **233 calls, all legitimate, all to be removed** (this document)
-- [x] Audit all `@intFromPtr(&static)` returns → **80+ sites, 16 critical CRT functions** (this document)
-- [x] Audit all `shared.guest_memory` references → **9 sites** (this document)
-- [x] Define `host_io.zig` API surface → **12 functions needed** (this document)
-- [x] Document baseline test results → **Native 42/42, Interpret 42/42, WASM 22/38** (this document)
-- [x] Create `src/win32/host_io.zig` → **Done in Phase 1**
+All results are in this document unless noted.
 
-## Phase 1 Status
+- [x] Audit all stub signatures for `usize` pointer params: ~130 params in ~50 functions
+- [x] Audit all `trace.addr()` call sites: 233 calls, all legitimate, all to be removed
+- [x] Audit all `@intFromPtr(&static)` returns: 80+ sites, 16 critical CRT functions
+- [x] Audit all `shared.guest_memory` references: 9 sites
+- [x] Define `host_io.zig` API surface: 12 functions needed
+- [x] Document baseline test results: Native 42/42, Interpret 42/42, WASM 22/38
+- [x] Create `src/win32/host_io.zig`: done in Phase 1
+
+## Phase 1 status
 
 Created `src/win32/host_io.zig` with:
-- [x] `host_io.open(win32_path, flags, mode)` — delegates to posix_fs.open
-- [x] `host_io.access(win32_path, mode)` — delegates to posix_fs.access
-- [x] `host_io.stat(win32_path)` — delegates to posix_fs.stat
-- [x] `host_io.deleteFile(win32_path)` — toHostPath + unlink
-- [x] `host_io.getCwd(buf)` — getcwd syscall + posixToWin32
-- [x] `host_io.getFullPath(rel, buf)` — resolves relative paths against CWD
-- [x] `host_io.searchPath(filename, dirs, result)` — later removed as dead code
+
+- [x] `host_io.open(win32_path, flags, mode)`: delegates to posix_fs.open
+- [x] `host_io.access(win32_path, mode)`: delegates to posix_fs.access
+- [x] `host_io.stat(win32_path)`: delegates to posix_fs.stat
+- [x] `host_io.deleteFile(win32_path)`: toHostPath + unlink
+- [x] `host_io.getCwd(buf)`: getcwd syscall + posixToWin32
+- [x] `host_io.getFullPath(rel, buf)`: resolves relative paths against the CWD
+- [x] `host_io.searchPath(filename, dirs, result)`: later removed as dead code
 
 Migrated stubs:
-- [x] `msvcrt/file.zig: access()` — now uses `host_io.access`
-- [x] `msvcrt/file.zig: sopen()` — now uses `host_io.open`
-- [x] `msvcrt/io.zig: fopen()` — later reverted to `posix_fs.open` (still bypassing `host_io.open`)
-- [x] `msvcrt/path.zig: getcwd()` — now uses `host_io.getCwd` (returns Win32 format)
-- [ ] `msvcrt/path.zig: fullpath()` — still copies its input verbatim into the caller's buffer; it does not resolve against the CWD
-- [x] `msvcrt/path.zig: searchenv()` — later inlined its own PATH walk against `posix_fs.access`
-- [x] `kernel32/path.zig: GetCurrentDirectoryA()` — lazy-inits from `host_io.getCwd`
-- [x] `kernel32/path.zig: GetFullPathNameA()` — now uses `host_io.getFullPath`
-- [x] `kernel32/profile.zig: readIniValue()` — now uses `host_io.open` (was using std.fs directly)
 
-Results: Native 42/42, Interpret 42/42, WASM 23/36 (**NMAKE now passes!** — gained 1 test)
+- [x] `msvcrt/file.zig: access()` now uses `host_io.access`
+- [x] `msvcrt/file.zig: sopen()` now uses `host_io.open`
+- [x] `msvcrt/io.zig: fopen()` was later reverted to `posix_fs.open` (still bypassing `host_io.open`)
+- [x] `msvcrt/path.zig: getcwd()` now uses `host_io.getCwd` (returns Win32 format)
+- [ ] `msvcrt/path.zig: fullpath()` still copies its input verbatim into the caller's buffer; it does not resolve against the CWD
+- [x] `msvcrt/path.zig: searchenv()` later got its own inline PATH walk against `posix_fs.access`
+- [x] `kernel32/path.zig: GetCurrentDirectoryA()` initializes lazily from `host_io.getCwd`
+- [x] `kernel32/path.zig: GetFullPathNameA()` now uses `host_io.getFullPath`
+- [x] `kernel32/profile.zig: readIniValue()` now uses `host_io.open` (was using std.fs directly)
 
-## Phase 2 Status (In Progress)
+Results: Native 42/42, Interpret 42/42, WASM 23/36 (NMAKE now passes, a gain of 1 test).
 
-### Infrastructure changes:
-- [x] `toU32` in env.zig: added reverse translation (host ptr → guest VA) for pointer return types
-- [x] This enables stubs with pointer return types to work correctly on WASM
+## Phase 2 status (in progress)
 
-### Files converted (usize → pointer types, trace.addr removed):
+### Infrastructure changes
+
+- [x] `toU32` in env.zig: added reverse translation (host ptr to guest VA) for pointer return types
+- [x] Stubs with pointer return types therefore work correctly on WASM
+
+### Files converted (usize to pointer types, trace.addr removed)
+
 - [x] `msvcrt/string.zig`: strlen, strcpy, strncpy, strcat, strcmp, strncmp, stricmp, mbsicmp, strnicmp, strchr, strrchr, strstr, strpbrk, strcspn, strdup (15 functions)
 - [x] `msvcrt/mem.zig`: memset, memcpy, memmove (3 functions)
 - [x] `msvcrt/path.zig`: splitpath, makepath (2 functions)
@@ -413,42 +419,48 @@ Results: Native 42/42, Interpret 42/42, WASM 23/36 (**NMAKE now passes!** — ga
 - [ ] `kernel32/file.zig` remaining: WriteFile, FindFirstFileA output, etc. (6 calls)
 - [ ] `kernel32/process.zig`: GetStartupInfoA, GetEnvironmentVariableA (4 calls)
 
-### Total functions converted: ~90
-### Remaining trace.addr calls: 25 (down from 233, removed 208 = 89%)
-### ALL 25 remaining are permanent (internal guest-aware operations — see below)
-### Phase 2 is COMPLETE — no more convertible trace.addr calls
+### Totals
 
-**NOTE**: A batch sed to remove trace.addr from unconverted functions caused WASM regressions (14/36). Reverted the sed'd files. The files converted via Edit tool (proper signature changes) survived. The lesson: ONLY remove trace.addr AFTER converting the function signature to pointer types.
+- Functions converted: ~90
+- trace.addr calls remaining: 25 (down from 233; 208 removed, 89%). ALL 25 are permanent: they are internal guest-aware operations, listed below.
+- Phase 2 is COMPLETE: no convertible trace.addr calls are left.
 
-### Files properly converted (surviving):
-- [x] kernel32/console.zig — 5 functions
-- [x] kernel32/sync.zig — 2 functions
-- [x] kernel32/sysinfo.zig — 4 functions
-- [x] advapi32/registry.zig — writeRegString, writeRegDword, RegQueryValueExA (3+ functions)
-- [x] advapi32/security.zig — 8 functions
-- [x] advapi32/services.zig — 2 functions
-- [x] user32/message.zig — 4 functions
-- [x] user32/window.zig — 3 functions
-- [x] env.zig — toU32 reverse translation infrastructure
+NOTE: a batch sed that removed trace.addr from unconverted functions caused WASM regressions (14/36), and those files were reverted. The files whose signatures had been properly converted survived. ONLY remove trace.addr AFTER converting the function signature to pointer types.
 
-### Re-converted after revert:
-- [x] msvcrt/string.zig — all 15 narrow string funcs re-converted (strlen, strcpy, strncpy, strcat, strcmp, strncmp, stricmp, mbsicmp, strnicmp, strchr, strrchr, strstr, strpbrk, strcspn, strdup)
-- [x] msvcrt/mem.zig — memset, memcpy, memmove (survived revert)
-- [x] msvcrt/path.zig — splitpath, makepath re-converted
-- [x] msvcrt/file.zig — read, fileno, stat, fstat (survived revert)
-- [x] msvcrt/time.zig — time, localtime, ctime, ftime, mktime, time64 (survived revert)
+### Files properly converted (surviving)
 
-### Converted in this batch:
-- [x] kernel32/file.zig — GetFileInformationByHandle, WriteFile, FindFirstFileA, FindNextFileA, FindFirstFileExA, SearchPathA (6 functions, 7 trace.addr removed)
-- [x] kernel32/process.zig — GetStartupInfoA (1 function)
-- [x] user32/resource.zig — LoadStringA (1 function)
+- [x] kernel32/console.zig: 5 functions
+- [x] kernel32/sync.zig: 2 functions
+- [x] kernel32/sysinfo.zig: 4 functions
+- [x] advapi32/registry.zig: writeRegString, writeRegDword, RegQueryValueExA (3+ functions)
+- [x] advapi32/security.zig: 8 functions
+- [x] advapi32/services.zig: 2 functions
+- [x] user32/message.zig: 4 functions
+- [x] user32/window.zig: 3 functions
+- [x] env.zig: toU32 reverse translation infrastructure
 
-### Converted in this batch (wide string + misc):
-- [x] msvcrt/string.zig — wcslen, wcsupr, wcscpy, wcsncpy, wcscat, wcscmp, wcsncmp, wcsicmp, wcsnicmp, wcschr, wcsrchr, wcsstr, wtoi, wcsdup, mbccpy, itoa, atof (17 functions, 22 trace.addr removed)
+### Re-converted after revert
 
-### Permanently staying (25 trace.addr across 9 files):
-These are NOT parameter translation — they are internal guest-aware operations
-that read/write guest VA values from data structures. They compile to no-ops on
+- [x] msvcrt/string.zig: all 15 narrow string funcs re-converted (strlen, strcpy, strncpy, strcat, strcmp, strncmp, stricmp, mbsicmp, strnicmp, strchr, strrchr, strstr, strpbrk, strcspn, strdup)
+- [x] msvcrt/mem.zig: memset, memcpy, memmove (survived revert)
+- [x] msvcrt/path.zig: splitpath, makepath re-converted
+- [x] msvcrt/file.zig: read, fileno, stat, fstat (survived revert)
+- [x] msvcrt/time.zig: time, localtime, ctime, ftime, mktime, time64 (survived revert)
+
+### Converted in this batch
+
+- [x] kernel32/file.zig: GetFileInformationByHandle, WriteFile, FindFirstFileA, FindNextFileA, FindFirstFileExA, SearchPathA (6 functions, 7 trace.addr removed)
+- [x] kernel32/process.zig: GetStartupInfoA (1 function)
+- [x] user32/resource.zig: LoadStringA (1 function)
+
+### Converted in this batch (wide string and misc)
+
+- [x] msvcrt/string.zig: wcslen, wcsupr, wcscpy, wcsncpy, wcscat, wcscmp, wcsncmp, wcsicmp, wcsnicmp, wcschr, wcsrchr, wcsstr, wtoi, wcsdup, mbccpy, itoa, atof (17 functions, 22 trace.addr removed)
+
+### Permanently staying (25 trace.addr across 9 files)
+
+These do NOT translate parameters. They are internal guest-aware operations that
+read or write guest VA values in data structures. They compile to no-ops on
 native and would be identity functions in a real Windows DLL.
 
 | File | Count | Purpose |
@@ -463,94 +475,103 @@ native and would be identity functions in a real Windows DLL.
 | msvcrt/path.zig | 2 | fullpath/getcwd internal host_ptr handling |
 | kernel32/process.zig | 1 | GetCommandLineA guest VA translation |
 
-## Phase 2 Final Results
+## Phase 2 final results
 
-- **Functions converted**: ~90 across 17 files
-- **trace.addr calls removed**: 208 out of 233 (89%)
-- **Remaining**: 25 (all permanent internal operations)
-- **Test scores**: Native 42/42, Interpret 42/42, WASM 23/36
-- **Zero regressions** throughout Phase 2
+- Functions converted: ~90 across 17 files
+- trace.addr calls removed: 208 out of 233 (89%)
+- Remaining: 25 (all permanent internal operations)
+- Test scores: Native 42/42, Interpret 42/42, WASM 23/36
+- Zero regressions throughout Phase 2
 
-## Phase 3 Status: Fix static data returns for WASM
+## Phase 3 status: fix static data returns for WASM
 
-### CRT static return functions fixed:
-- [x] `_errno()` — uses guest globals slot (g_errno), syncs host errno on each call
-- [x] `__doserrno()` — shares errno implementation
-- [x] `setlocale()` — uses guest globals slot (g_setlocale), converted to pointer return type
-- [x] `__acrt_iob_func()` — uses `iob_guest_addr` when available
-- [x] `asctime()` — allocates from guest heap via `raw_alloc`
-- [x] `localtime64()` — allocates from guest heap via `raw_alloc`
-- [x] `GetCommandLineW()` — allocates from guest heap via `raw_alloc`
-- [x] `strupr()` — re-converted to pointer type (Phase 2 redo)
+### CRT static return functions fixed
 
-### Already handled (from earlier work):
-- [x] `__p__argc()`, `__p__argv()`, `__p__pgmptr()`, `__p__fmode()`, `__p__commode()`, `__p__environ()`, `__p___initenv()` — all use `ensureGuestGlobals` WASM path
-- [x] `__p__iob()` — uses `iob_guest_addr`
-- [x] `_iob` data export — relocated via `relocateDataExports`
+- [x] `_errno()`: uses guest globals slot (g_errno), syncs host errno on each call
+- [x] `__doserrno()`: shares the errno implementation
+- [x] `setlocale()`: uses guest globals slot (g_setlocale), converted to pointer return type
+- [x] `__acrt_iob_func()`: uses `iob_guest_addr` when available
+- [x] `asctime()`: allocates from guest heap via `raw_alloc`
+- [x] `localtime64()`: allocates from guest heap via `raw_alloc`
+- [x] `GetCommandLineW()`: allocates from guest heap via `raw_alloc`
+- [x] `strupr()`: re-converted to pointer type (Phase 2 redo)
 
-### Game/network DLLs (converted where practical):
-- [x] `ws2_32/inet_ntoa()` — converted to `[*:0]const u8` return + guest `raw_alloc`
-- [x] `ws2_32/gethostbyname()` — full guest-memory hostent struct allocation
-- [x] `mss32/AIL_last_error()` — converted to `[*:0]const u8` return type
-### COM/DirectX vtable objects (deferred to future "COM guest vtable" feature):
-These require allocating the entire vtable + object in guest memory AND creating
-guest thunks for every vtable method. This is an architectural change beyond Phase 3:
-- [ ] `d3d8/Direct3DCreate8()` — IDirect3D8 vtable (16+ methods)
-- [ ] `dsound/DirectSoundCreate()` — IDirectSound vtable + IDirectSoundBuffer vtable
-- [ ] `ole32/CoCreateInstance()` — generic COM vtable (64 dummy methods)
-- [ ] `ole32/wmi.zig` — WbemLocator/WbemServices/WbemEnum vtables
+### Already handled by earlier work
 
-**Why deferred**: Each vtable entry is a host function pointer that x86 code calls
-via `call [eax+offset]`. On WASM, each entry needs a guest thunk (INT 0xFE stub).
-This requires `x86_thunks.registerNativeThunk()` for each method, writing guest
-thunk VAs into guest-allocated vtable memory. Not needed for CLI tests.
+- [x] `__p__argc()`, `__p__argv()`, `__p__pgmptr()`, `__p__fmode()`, `__p__commode()`, `__p__environ()`, `__p___initenv()`: all use the `ensureGuestGlobals` WASM path
+- [x] `__p__iob()`: uses `iob_guest_addr`
+- [x] `_iob` data export: relocated via `relocateDataExports`
+
+### Game and network DLLs (converted where practical)
+
+- [x] `ws2_32/inet_ntoa()`: converted to `[*:0]const u8` return + guest `raw_alloc`
+- [x] `ws2_32/gethostbyname()`: allocates the full hostent struct in guest memory
+- [x] `mss32/AIL_last_error()`: converted to `[*:0]const u8` return type
+
+### COM/DirectX vtable objects (deferred to a future "COM guest vtable" feature)
+
+These need the entire vtable and object allocated in guest memory AND a guest
+thunk for every vtable method, an architectural change beyond Phase 3:
+
+- [ ] `d3d8/Direct3DCreate8()`: IDirect3D8 vtable (16+ methods)
+- [ ] `dsound/DirectSoundCreate()`: IDirectSound vtable + IDirectSoundBuffer vtable
+- [ ] `ole32/CoCreateInstance()`: generic COM vtable (64 dummy methods)
+- [ ] `ole32/wmi.zig`: WbemLocator/WbemServices/WbemEnum vtables
+
+Each vtable entry is a host function pointer that x86 code calls via
+`call [eax+offset]`. On WASM each entry needs a guest thunk (INT 0xFE stub), so
+every method needs an `x86_thunks.registerNativeThunk()` call that writes a guest
+thunk VA into guest-allocated vtable memory. The CLI tests do not need this.
 
 ### Remaining `@intFromPtr(&...)` returns: 12
+
 - Native-only fallback paths (WASM returns first): 9
 - Internal helpers: 1
 - COM/DirectX deferred: 2
 
-### Phase 3 COMPLETE
+Phase 3 is COMPLETE.
 
-### Phase 4: PE64 support — PARTIALLY BLOCKED
+### Phase 4: PE64 support, PARTIALLY BLOCKED
 
-Native x86_64 PE64 support only needs: PE32+ parser, Win64 calling convention thunks,
-64-bit IAT patching. Does NOT need an x86_64 interpreter (host CPU runs code directly).
+Native x86_64 PE64 support needs only a PE32+ parser, Win64 calling convention
+thunks and 64-bit IAT patching. It does NOT need an x86_64 interpreter, because
+the host CPU runs the code directly.
 
-Interpret/WASM PE64 support IS blocked — needs x86_64 instruction decoder, 64-bit
-CPU registers, etc.
+Interpret/WASM PE64 support IS blocked: it needs an x86_64 instruction decoder,
+64-bit CPU registers, etc.
 
 See [X86_64_NATIVE_EXECUTION.md](X86_64_NATIVE_EXECUTION.md) Part 2 for details.
 
-### Phase 5: x86_64 compat mode — DONE
+### Phase 5: x86_64 compat mode, DONE
 
-Run 32-bit PEs natively on x86_64 Linux hosts using CPU compatibility mode. Independent
-of PE64 — it runs existing 32-bit PEs on a 64-bit host.
+Runs existing 32-bit PEs natively on 64-bit x86_64 Linux hosts, using CPU
+compatibility mode. It is independent of PE64.
 
-Implemented with a different mechanism than the original `lcall $0x33` plan: the build
-reuses the WASM `INT 0xFE + thunk_id` dispatch, and in 32-bit compat mode `INT 0xFE`
-raises SIGSEGV, which a signal handler turns into a call to the 64-bit stub. Sub-4GB
-memory, the 16MB guest stack at `0x05000000`, the `iretq` mode switch, and the `CS == 0x23`
-fault check are all in place; the `--native64` suite is green.
+The mechanism differs from the original `lcall $0x33` plan. The build reuses the
+WASM `INT 0xFE + thunk_id` dispatch: in 32-bit compat mode `INT 0xFE` raises
+SIGSEGV, which a signal handler turns into a call to the 64-bit stub. Sub-4GB
+memory, the 16MB guest stack at `0x05000000`, the `iretq` mode switch, and the
+`CS == 0x23` fault check are all in place; the `--native64` suite is green.
 
 See [X86_64_NATIVE_EXECUTION.md](X86_64_NATIVE_EXECUTION.md) Part 1 for the shipped design.
 
-### Phase 6 DONE (36 DLLs cross-compile into zig-out/bin/dll/)
+### Phase 6: DLL cross-compilation, DONE (36 DLLs in zig-out/bin/dll/)
 
-DLL sources in `src/dll/`, using `@import("win32")` named module from `src/win32_dll_api.zig`.
-Two compilation modes: `-Dexternal-stubs=true` (slim binary, loads DLLs from disk) vs default (embedded).
-Test matrix: `--external` mode added to `tests/test_msvc_cli.sh`.
+The DLL sources are in `src/dll/` and use the `@import("win32")` named module from
+`src/win32_dll_api.zig`. There are two compilation modes: `-Dexternal-stubs=true`
+(slim binary, loads DLLs from disk) and the default (embedded).
+`tests/test_msvc_cli.sh` gained an `--external` mode for the test matrix.
 
-### Test scores: Native 42/42, Interpret 42/42, WASM 23/36 (no regressions)
+Test scores: Native 42/42, Interpret 42/42, WASM 23/36 (no regressions).
 
-## Overall Implementation Status
+## Overall implementation status
 
 | Phase | Status | Description |
 |-------|--------|-------------|
 | Phase 0 | DONE | Audit: 233 trace.addr, 159 trace.c_span, 80+ static returns |
 | Phase 1 | DONE | host_io.zig abstraction, 9 stubs migrated, NMAKE fixed |
-| Phase 2 | DONE (at snapshot; see note) | ~90 functions → pointer types, 208/233 trace.addr removed (89%). The "25 permanent" count below no longer holds: later slices grew it back to ~116 — live status in `cross-boundary-data-design.md` |
+| Phase 2 | DONE (at snapshot; see note) | ~90 functions → pointer types, 208/233 trace.addr removed (89%). The "25 permanent" count above no longer holds: later slices grew it back to ~116; live status in `cross-boundary-data-design.md` |
 | Phase 3 | DONE | 11 static return functions fixed, COM vtables deferred |
 | Phase 4 | PARTIAL | PE64: native feasible (PE32+ parser + Win64 CC), interpret/wasm blocked |
-| Phase 5 | DONE | x86_64 compat implemented via signal-based INT 0xFE dispatch; `--native64` suite green — see `X86_64_NATIVE_EXECUTION.md` |
+| Phase 5 | DONE | x86_64 compat implemented via signal-based INT 0xFE dispatch; `--native64` suite green; see `X86_64_NATIVE_EXECUTION.md` |
 | Phase 6 | DONE | 36 DLLs in zig-out/bin/dll/, embedded/external build modes, test matrix |
