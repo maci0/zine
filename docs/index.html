@@ -2,566 +2,326 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Zine — Win32 API Coverage &amp; Architecture Explorer</title>
-  <meta name="description" content="Interactive Windows 2000-themed Win32 DLL API coverage, function implementation status, architecture diagrams, and platform parity explorer for Zine.">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <title>Zine: run Win98 and Win2K programs on Linux, macOS and in the browser</title>
+  <meta name="description" content="Zine runs 32-bit Windows programs of the Win98 and Win2K era without Windows or Wine. Try Minesweeper, SQLite and a C compiler in this page, download it for Linux and macOS, or browse its Win32 API.">
+  <link rel="canonical" href="https://maci0.github.io/zine/">
+  <meta name="theme-color" content="#3a6ea5">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Zine">
+  <meta property="og:title" content="Zine: Win98 and Win2K programs without Windows or Wine">
+  <meta property="og:description" content="Runs 32-bit Windows programs on Linux, macOS and in the browser. Try it in the page.">
+  <meta property="og:url" content="https://maci0.github.io/zine/">
+  <meta property="og:image" content="https://maci0.github.io/zine/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="A Windows 2000 style desktop with the Zine setup window, a C compiler and Minesweeper">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Zine: Win98 and Win2K programs without Windows or Wine">
+  <meta name="twitter:description" content="Runs 32-bit Windows programs on Linux, macOS and in the browser. Try it in the page.">
+  <meta name="twitter:image" content="https://maci0.github.io/zine/og.png">
+  <link rel="icon" href="icon.ico" sizes="16x16 32x32 48x48">
+  <link rel="icon" href="icon.svg" type="image/svg+xml" sizes="any">
+  <link rel="apple-touch-icon" href="icon.png">
+  <script>
+    document.documentElement.className = "js";
+    try {
+      if (location.hash || sessionStorage.getItem("zine_booted")) document.documentElement.className = "js booted";
+    } catch { document.documentElement.className = "js booted"; }
+  </script>
   <link rel="stylesheet" href="site/styles.css">
+  <script type="module" src="site/app.js"></script>
 </head>
 <body>
-  <a class="skip-link" href="#main-content">Skip to content</a>
+  <a class="skip-link js-only" href="#welcome">Skip to the Welcome window</a>
 
-  <div class="win2k-window" role="application" aria-label="Zine Win32 API Coverage Explorer">
-    <header class="win2k-titlebar">
-      <div class="titlebar-left">
-        <span class="titlebar-icon" aria-hidden="true"></span>
-        <span class="titlebar-text">Zine: Win32 API Coverage &amp; Architecture Explorer (<span id="version-badge">v0.21.0</span>)</span>
-      </div>
-      <div class="titlebar-buttons">
-        <a class="win2k-cap-btn" href="https://github.com/maci0/zine/releases" target="_blank" rel="noopener noreferrer" title="GitHub Releases" aria-label="GitHub Releases">?</a>
-        <a class="win2k-cap-btn" href="https://github.com/maci0/zine" target="_blank" rel="noopener noreferrer" title="Open repository on GitHub" aria-label="Open repository on GitHub">&#8599;</a>
-      </div>
-    </header>
+  <main id="main-content" class="desktop">
+    <noscript>
+      <p class="noscript">The desktop, the programs and the API list need JavaScript. Without it, read the text here, <a href="https://github.com/maci0/zine/releases/latest">download Zine</a>, or see the <a href="https://github.com/maci0/zine/blob/main/docs/API_COVERAGE.md">API coverage on GitHub</a>.</p>
+    </noscript>
+    <div id="wallpaper" class="wallpaper js-only"></div>
+    <div id="icons" class="icons js-only" role="listbox" aria-label="Desktop" aria-multiselectable="true"></div>
 
-    <div class="win2k-menubar" role="navigation" aria-label="Quick links">
-      <a class="menu-item" href="#overview"><u>D</u>LLs</a>
-      <a class="menu-item" href="#functions"><u>F</u>unctions</a>
-      <a class="menu-item" href="#demo"><u>W</u>ASM Demo</a>
-      <a class="menu-item" href="#architecture"><u>A</u>rchitecture</a>
-      <a class="menu-item" href="#platforms"><u>P</u>latforms</a>
-      <a class="menu-item" href="https://github.com/maci0/zine/blob/main/docs/API_COVERAGE.md" target="_blank" rel="noopener noreferrer"><u>M</u>arkdown</a>
-      <a class="menu-item" href="https://github.com/maci0/zine" target="_blank" rel="noopener noreferrer"><u>G</u>itHub</a>
+    <div id="windows">
+      <section id="win-welcome" class="window welcome">
+        <header class="caption"><p class="caption-text">Welcome to Zine</p></header>
+        <div class="window-body">
+          <div class="wizard-page" data-page="start">
+            <div class="wizard-side" aria-hidden="true"></div>
+            <div class="wizard-main">
+              <h1 tabindex="-1">Zine</h1>
+              <p class="tagline">Runs Win98 and Win2K programs on Linux, macOS and in the browser, <em>without Windows or Wine.</em></p>
+              <div class="offer js-only">
+                <img src="site/icons/run.svg" alt="" width="32" height="32">
+                <h2>Run a program now</h2>
+                <p>
+                  <button type="button" class="linklike" data-run="mines">Minesweeper</button>
+                  <button type="button" class="linklike" data-run="2048">2048</button>
+                  <button type="button" class="linklike" data-run="tcc">Tiny C Compiler</button>
+                  <button type="button" class="linklike" data-run="sqlite">SQLite</button>
+                  <button type="button" class="linklike" data-goto="programs">All programs and yours...</button>
+                </p>
+              </div>
+              <div class="offer">
+                <img src="site/icons/computer.svg" alt="" width="32" height="32">
+                <h2>Download Zine <span id="version-badge">v0.21.0</span></h2>
+                <p>
+                  <a data-download="linux-x86_64" href="https://github.com/maci0/zine/releases/latest">Linux x86_64</a>
+                  <a data-download="linux-x86" href="https://github.com/maci0/zine/releases/latest">Linux x86</a>
+                  <a data-download="macos-aarch64" href="https://github.com/maci0/zine/releases/latest">macOS Apple silicon</a>
+                  <a data-download="macos-x86_64" href="https://github.com/maci0/zine/releases/latest">macOS Intel</a>
+                </p>
+              </div>
+              <div class="offer">
+                <img src="site/icons/book.svg" alt="" width="32" height="32">
+                <h2>See how it works</h2>
+                <p>
+                  <a href="#start">Help</a>
+                  <a href="#architecture">Architecture</a>
+                  <a href="#platforms">Platforms</a>
+                  <a href="#overview" class="js-only">Win32 API</a>
+                  <a href="https://github.com/maci0/zine/blob/main/docs/USER_GUIDE.md" target="_blank" rel="noopener noreferrer">User guide</a>
+                  <a href="https://github.com/maci0/zine" target="_blank" rel="noopener noreferrer">Source on GitHub</a>
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div class="wizard-page inner js-only" data-page="programs">
+            <div class="wizard-head">
+              <h2 tabindex="-1">Choose a program</h2>
+              <p>Each one is a 32-bit Windows program that runs in this page.</p>
+              <img src="site/icons/zine-48.svg" alt="" width="48" height="48">
+            </div>
+            <div class="wizard-inner">
+              <div class="sunken wizard-list"><div id="choices" class="choices"></div></div>
+              <p class="row">
+                <button id="wizard-add" type="button" class="btn"><span>Add files...</span></button>
+                <span>Yours: .exe, .dll, .gb or .zip. They stay in this page; nothing is uploaded.</span>
+              </p>
+            </div>
+          </div>
+
+          <div class="wizard-page inner js-only" data-page="download">
+            <div class="wizard-head">
+              <h2 tabindex="-1">Download Zine</h2>
+              <p>One archive with a single static executable. It needs no installation.</p>
+              <img src="site/icons/zine-48.svg" alt="" width="48" height="48">
+            </div>
+            <div class="wizard-inner">
+              <fieldset id="download-choices" class="radios"><legend class="sr-only">Your computer</legend></fieldset>
+              <p class="row">
+                <a id="download-link" class="btn default" href="https://github.com/maci0/zine/releases/latest">Download</a>
+                <a class="btn" href="https://github.com/maci0/zine/releases/latest" target="_blank" rel="noopener noreferrer">SHA256SUMS and all files</a>
+              </p>
+              <p>Put the archive and SHA256SUMS into one folder, then check, unpack and run it:</p>
+              <div class="sunken"><pre id="download-commands" class="commands"></pre></div>
+              <p class="row">
+                <button id="download-copy" type="button" class="btn">Copy</button>
+                <span>Later, <code>zine update</code> installs the newest release.</span>
+              </p>
+              <p>Windows, BSD and musl-based hosts such as Alpine are not supported.</p>
+            </div>
+          </div>
+
+          <div class="wizard-page js-only" data-page="finish">
+            <div class="wizard-side" aria-hidden="true"></div>
+            <div class="wizard-main finish">
+              <h2 tabindex="-1">The desktop is yours</h2>
+              <p>The icons on the left start everything in this page. The Start menu has the same programs, the documents, a Run box and a Shut Down button.</p>
+              <p>Zine implements <span data-total="full">214</span> of the <span data-total="exports">2,084</span> functions in its <span data-total="dlls">37</span> DLLs fully and <span data-total="partial">1,031</span> in part, so many programs do not run yet. If yours does not, the <a href="#coverage">API list</a> shows what is missing.</p>
+              <p>To see this window again, open Zine on the desktop.</p>
+            </div>
+          </div>
+
+          <div class="wizard-foot js-only">
+            <label class="check"><input id="wizard-startup" type="checkbox"><span>Show <span class="wide">this window </span>at startup</span></label>
+            <button id="wizard-back" type="button" class="btn"><span>&lt; <u>B</u>ack</span></button>
+            <button id="wizard-next" type="button" class="btn default"><span><u>N</u>ext &gt;</span></button>
+            <button id="wizard-close" type="button" class="btn">Close</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="win-help" class="window">
+        <header class="caption"><h2 class="caption-text">Zine Help</h2></header>
+        <div class="window-body">
+          <div id="help-tools" class="toolbar help-tools js-only" role="toolbar" aria-label="Help"></div>
+          <div id="help-panes" class="panes">
+            <div class="sunken help-page">
+              <section id="topics" class="topics" aria-label="Topic">
+                <article id="start" class="topic" data-book="First steps" data-keys="emulator, Zine, Wine, x86 CPU, PE loader">
+                  <h2>What Zine does</h2>
+                  <p>Zine runs 32-bit Windows programs and games of the Win98 and Win2K era on Linux, on macOS and in the browser. It uses neither Windows nor Wine.</p>
+                  <p>It has a software x86 CPU, a loader for .exe and .dll files, and its own implementation of the Win32 functions that programs call. On Linux the program can also run on the real CPU.</p>
+                  <h3>In this page</h3>
+                  <p>The whole emulator is one WebAssembly file, <code>zine.wasm32.wasm</code>. Every program on this desktop is a Windows .exe file that it interprets in a Web Worker of its own. No server takes part.</p>
+                  <h3>On your computer</h3>
+                  <p>The downloads have the same Win32 functions and show programs on a desktop like this one, which the zine process serves to your browser.</p>
+                  <h3>What to expect</h3>
+                  <p>Of <span data-total="exports">2,084</span> exported functions, <span data-total="full">214</span> are fully and <span data-total="partial">1,031</span> partially implemented. The rest are stubs that let a program start without doing the work, and <span data-total="data">15</span> data exports. See <a href="#coverage">What the status means</a>.</p>
+                </article>
+
+                <article id="programs" class="topic" data-book="First steps" data-keys="arguments, C:, drop files, own programs, SQLite, Tiny C Compiler, trace, ZIP, ZINE_TRACE">
+                  <h2>Running programs here</h2>
+                  <p>Double-click an icon, or tap it. Each program gets a window and a button on the taskbar, and several can run at once.</p>
+                  <h3>Your own programs</h3>
+                  <ul>
+                    <li>Drop .exe, .dll, .gb or .zip files anywhere on the desktop, or add them in My programs. An archive is unpacked.</li>
+                    <li>They become drive C: of the programs you start. Every program and every Game Boy ROM among them gets an icon.</li>
+                    <li>Files stay in the memory of this page. Nothing is uploaded, and closing the page forgets them.</li>
+                    <li>Arguments go into My programs, or after the name in the Command Prompt.</li>
+                  </ul>
+                  <h3>C and SQL</h3>
+                  <p>Tiny C Compiler and SQLite open an editor. Change the source and press Run, or <span class="keycap">Ctrl</span>+<span class="keycap">Enter</span>. The compiler builds the program in memory and starts it.</p>
+                  <h3>When a program does not run</h3>
+                  <p>The Command Prompt shows its output and its exit status. Turn on <code>ZINE_TRACE=1</code> in My programs to log every Win32 call it makes. A program that needs a function that is only a stub may stop or misbehave.</p>
+                </article>
+
+                <article id="keys" class="topic" data-book="First steps" data-keys="gamepad, Game Boy, keyboard, Minesweeper keys, mouse, touch, window switching">
+                  <h2>Keys and controls</h2>
+                  <p>Click a program first; its window then gets the keys.</p>
+                  <div class="table">
+                    <table>
+                      <thead><tr><th scope="col">Key</th><th scope="col">Game Boy games</th><th scope="col">Minesweeper</th></tr></thead>
+                      <tbody>
+                        <tr><th scope="row">Arrow keys</th><td>D-pad, also W A S D</td><td>Move the marker</td></tr>
+                        <tr><th scope="row">Z or Space</th><td>A, also J</td><td>Dig</td></tr>
+                        <tr><th scope="row">X</th><td>B, also K or Backspace</td><td>Flag</td></tr>
+                        <tr><th scope="row">Enter</th><td>Start</td><td>New game, also F2</td></tr>
+                        <tr><th scope="row">Shift</th><td>Select, also Tab</td><td>Nothing</td></tr>
+                        <tr><th scope="row">1, 2, 3</th><td>Nothing</td><td>Beginner, Intermediate, Expert</td></tr>
+                        <tr><th scope="row">Esc</th><td>Quit</td><td>Quit</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <p>With the mouse in Minesweeper, left digs and right flags. On a touch screen, tap to dig and hold to flag. View, Keypad shows buttons on the screen.</p>
+                  <h3>The desktop</h3>
+                  <div class="table">
+                    <table>
+                      <tbody>
+                        <tr><th scope="row"><span class="keycap">Ctrl</span>+<span class="keycap">`</span></th><td>Switch windows. Hold Ctrl to choose, add Shift to go back. This also leaves a program that takes the Tab key.</td></tr>
+                        <tr><th scope="row"><span class="keycap">Ctrl</span>+<span class="keycap">Esc</span></th><td>Open the Start menu, where your system leaves the keys to the browser.</td></tr>
+                        <tr><th scope="row"><span class="keycap">/</span></th><td>Find a Win32 function.</td></tr>
+                        <tr><th scope="row"><span class="keycap">F10</span></th><td>Go to the menu bar of the window.</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <p>The icon at the left end of a title bar has a menu to move, size, minimize and maximize the window from the keyboard.</p>
+                </article>
+
+                <article id="architecture" class="topic" data-book="How it works" data-title="Architecture" data-keys="backends, compat mode, interpreter, layers, loader, platform abstraction">
+                  <h2>Architecture</h2>
+                  <p>Zine is built in layers. The command line hands a program to the loader. One of three ways to execute it follows, chosen by the host. Calls into Windows DLLs end in Zig code, which reaches files, clock and network through a small set of host services. The code for each host is picked at build time from <code>src/platform/</code>.</p>
+                  <div class="figure"><a href="diagrams/architecture-layers.svg" target="_blank" rel="noopener noreferrer"><img src="diagrams/architecture-layers.svg" alt="The layers of Zine, from the command line at the top to the platform code of each host at the bottom" loading="lazy"></a></div>
+                  <p><a href="https://github.com/maci0/zine/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">ARCHITECTURE.md</a> describes the subsystems, calling conventions, TEB and PEB, and the directory structure.</p>
+                </article>
+
+                <article id="memory" class="topic" data-book="How it works" data-title="Memory and Win32 calls" data-keys="address translation, GuestMemory, INT 0xFE, MAP_32BIT, memory layout, thunks">
+                  <h2>Memory and Win32 calls</h2>
+                  <p>A guest address has 32 bits on every host. On macOS and WASI, guest memory is one buffer and Zine translates each address. On x86_64 Linux the program lives below 4 GB through <code>MAP_32BIT</code>, and on x86 Linux it uses the same addresses as Zine itself.</p>
+                  <p>Where Zine cannot be called directly, an import points to a thunk: the instruction <code>INT 0xFE</code> and the number of a function.</p>
+                  <div class="figure"><a href="diagrams/memory-and-thunk-dispatch.svg" target="_blank" rel="noopener noreferrer"><img src="diagrams/memory-and-thunk-dispatch.svg" alt="The regions of guest memory and the five steps of a Win32 call through INT 0xFE" loading="lazy"></a></div>
+                  <p><a href="https://github.com/maci0/zine/blob/main/docs/MEMORY_LAYOUT.md" target="_blank" rel="noopener noreferrer">MEMORY_LAYOUT.md</a> lists the regions of the combined <code>GuestMemory</code> buffer.</p>
+                </article>
+
+                <article id="platforms" class="topic" data-book="How it works" data-title="Platforms" data-keys="FLTK, Linux, macOS, release archives, sockets, threads, WASI, web UI">
+                  <h2>Platforms</h2>
+                  <p>What differs between the supported hosts.</p>
+                  <div class="table">
+                    <table>
+                      <thead>
+                        <tr><th scope="col">Capability</th><th scope="col">Linux x86</th><th scope="col">Linux x86_64</th><th scope="col">macOS aarch64 and x86_64</th><th scope="col">WASI wasm32 and wasm64</th></tr>
+                      </thead>
+                      <tbody>
+                        <tr><th scope="row">Platform backend</th><td><code>src/platform/native.zig</code></td><td><code>src/platform/native.zig</code></td><td><code>src/platform/macos.zig</code></td><td><code>src/platform/wasm.zig</code></td></tr>
+                        <tr><th scope="row">Guest execution</th><td>Direct native (or <code>--interpret</code>)</td><td>Compat64 <code>CS=0x23</code> (or <code>--interpret</code>)</td><td>Software interpreter (<code>GuestMemory</code>)</td><td>Software interpreter (<code>GuestMemory</code>)</td></tr>
+                        <tr><th scope="row">Address space</th><td>Direct 32-bit (exe base <code>0x70000000</code>)</td><td>Low 4 GB via <code>MAP_32BIT</code></td><td>32-bit virtual buffer in 16 KB <code>mmap</code></td><td>32-bit virtual buffer in WASI linear memory</td></tr>
+                        <tr><th scope="row">Embedded Win32 stubs</th><td>36 modules</td><td>36 modules</td><td>36 modules</td><td>37 modules (includes <code>mspdb60</code>)</td></tr>
+                        <tr><th scope="row">Web UI (HTTP + WS)</th><td>Yes</td><td>Yes</td><td>Yes</td><td>No (host browser provides UI)</td></tr>
+                        <tr><th scope="row">Native FLTK 1.4 GUI</th><td>Optional (<code>-Dfltk</code>)</td><td>Optional (<code>-Dfltk</code>)</td><td>Optional (<code>-Dfltk</code>)</td><td>No</td></tr>
+                        <tr><th scope="row">POSIX threads, pipe, dup</th><td>Yes</td><td>Yes</td><td>Yes</td><td>No (single-threaded)</td></tr>
+                        <tr><th scope="row">Host sockets (<code>ws2_32</code>)</th><td>Yes</td><td>Yes</td><td>Stubbed</td><td>Stubbed</td></tr>
+                        <tr><th scope="row">GitHub release archive</th><td><code>linux-x86-static.tar.gz</code></td><td><code>linux-x86_64-static.tar.gz</code></td><td><code>macos-{aarch64,x86_64}-static.tar.gz</code> (<code>libSystem</code> only)</td><td>Source build (<code>-Darch=wasm32</code>)</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <p>Zine does not run on Windows, BSD or musl-based hosts such as Alpine. <a href="#download" class="js-only">Choose a download</a></p>
+                </article>
+
+                <article id="coverage" class="topic" data-book="Reference" data-title="What the status means" data-keys="API coverage, COM, data export, DLLs, exports, no-op, standalone DLL, stub">
+                  <h2>What the status means</h2>
+                  <p>Zine embeds <span data-total="dlls">37</span> DLLs with <span data-total="exports">2,084</span> exports. The list in <a href="#overview" class="js-only">Win32 API</a> is generated from <code>src/win32/</code>.</p>
+                  <div class="table">
+                    <table>
+                      <thead><tr><th scope="col">Status</th><th scope="col">Exports</th><th scope="col">Meaning</th></tr></thead>
+                      <tbody>
+                        <tr><th scope="row"><span class="st st-full" aria-hidden="true"></span>Fully implemented</th><td data-total="full">214</td><td>The source marks the function as complete.</td></tr>
+                        <tr><th scope="row"><span class="st st-partial" aria-hidden="true"></span>Partially implemented</th><td data-total="partial">1,031</td><td>It does its work with gaps, such as options it ignores.</td></tr>
+                        <tr><th scope="row"><span class="st st-stub" aria-hidden="true"></span>Stub or no-op fallback</th><td data-total="stub">824</td><td>It returns a fixed answer so that a program that imports it can start.</td></tr>
+                        <tr><th scope="row"><span class="st st-data" aria-hidden="true"></span>Data export</th><td data-total="data">15</td><td>A variable of the DLL, not a function.</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <p>DirectX DLLs export little: programs reach them through COM interfaces, which the numbers leave out.</p>
+                  <p><a href="https://github.com/maci0/zine/blob/main/docs/API_COVERAGE.md" target="_blank" rel="noopener noreferrer">API_COVERAGE.md</a> has the same list as Markdown, with a page for each DLL.</p>
+                </article>
+
+                <article id="documents" class="topic" data-book="Reference" data-title="Documents" data-keys="build, changelog, contributing, security, threat model, user guide">
+                  <h2>Documents</h2>
+                  <p>The documents are in the repository on GitHub.</p>
+                  <ul>
+                    <li><a href="https://github.com/maci0/zine/blob/main/docs/USER_GUIDE.md" target="_blank" rel="noopener noreferrer">USER_GUIDE.md</a>: build options, runtime diagnostics, virtual clock, seeding and fuzzing</li>
+                    <li><a href="https://github.com/maci0/zine/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">ARCHITECTURE.md</a>: subsystems, calling conventions, TEB/PEB and directory structure</li>
+                    <li><a href="https://github.com/maci0/zine/blob/main/docs/MEMORY_LAYOUT.md" target="_blank" rel="noopener noreferrer">MEMORY_LAYOUT.md</a>: <code>GuestMemory</code> regions and 32-bit address translation</li>
+                    <li><a href="https://github.com/maci0/zine/blob/main/docs/STATUS.md" target="_blank" rel="noopener noreferrer">STATUS.md</a>: what is implemented, with a dated test baseline</li>
+                    <li><a href="https://github.com/maci0/zine/blob/main/docs/THREAT_MODEL.md" target="_blank" rel="noopener noreferrer">THREAT_MODEL.md</a>: attack surface, trust boundaries, web UI security and mitigations</li>
+                    <li><a href="https://github.com/maci0/zine/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">CONTRIBUTING.md</a>: local setup, checks and releases</li>
+                    <li><a href="https://github.com/maci0/zine/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">CHANGELOG.md</a>: what changed in each release</li>
+                    <li><a href="https://github.com/maci0/zine/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer">All documents</a></li>
+                  </ul>
+                </article>
+
+                <article id="credits" class="topic" data-book="Reference" data-title="Programs and licenses" data-keys="2048, credits, Libbet, licenses, Peanut-GB, Plasma, Tobu Tobu Girl">
+                  <h2>Programs and licenses</h2>
+                  <div class="table">
+                    <table>
+                      <thead><tr><th scope="col">Program</th><th scope="col">What it is</th><th scope="col">License</th><th scope="col">Source</th></tr></thead>
+                      <tbody>
+                        <tr><td>Minesweeper</td><td>Game on USER32 and GDI32</td><td>MIT</td><td><a href="https://github.com/maci0/zine/blob/main/docs/site/mines.c" target="_blank" rel="noopener noreferrer">mines.c</a></td></tr>
+                        <tr><td>Plasma</td><td>Demo with a DIB section and waveOut sound</td><td>MIT</td><td><a href="https://github.com/maci0/zine/blob/main/docs/site/plasma.c" target="_blank" rel="noopener noreferrer">plasma.c</a></td></tr>
+                        <tr><td>Console demo</td><td>KERNEL32 only</td><td>MIT</td><td><a href="https://github.com/maci0/zine/blob/main/docs/site/demo.c" target="_blank" rel="noopener noreferrer">demo.c</a></td></tr>
+                        <tr><td>Tiny C Compiler 0.9.27</td><td>Original Windows binary; compiles to memory and runs the result</td><td>LGPL 2.1</td><td><a href="https://bellard.org/tcc/" target="_blank" rel="noopener noreferrer">bellard.org/tcc</a>, <a href="site/tcc-0.9.27.tar.bz2">source archive</a></td></tr>
+                        <tr><td>SQLite 3.7.17</td><td>Original Windows binary, in-memory database</td><td>Public domain</td><td><a href="https://www.sqlite.org/copyright.html" target="_blank" rel="noopener noreferrer">sqlite.org</a></td></tr>
+                        <tr><td>gbemu.exe (Peanut-GB)</td><td>Game Boy emulator that plays the three games below</td><td>MIT</td><td><a href="https://github.com/deltabeard/Peanut-GB" target="_blank" rel="noopener noreferrer">deltabeard/Peanut-GB</a></td></tr>
+                        <tr><td>2048</td><td>Game Boy ROM</td><td>zlib</td><td><a href="https://github.com/Sanqui/2048-gb" target="_blank" rel="noopener noreferrer">Sanqui/2048-gb</a></td></tr>
+                        <tr><td>Tobu Tobu Girl</td><td>Game Boy ROM</td><td>MIT</td><td><a href="https://github.com/SimonLarsen/tobutobugirl" target="_blank" rel="noopener noreferrer">SimonLarsen/tobutobugirl</a></td></tr>
+                        <tr><td>Libbet and the Magic Floor</td><td>Game Boy ROM</td><td>zlib</td><td><a href="https://github.com/pinobatch/libbet" target="_blank" rel="noopener noreferrer">pinobatch/libbet</a></td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <p>Zine and the icons of this page are under the <a href="https://github.com/maci0/zine/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>. Zine is not affiliated with Microsoft or Nintendo.</p>
+                </article>
+              </section>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
 
-    <div class="win2k-toolbar" role="search">
-      <label class="toolbar-label" for="global-search">Address / Search:</label>
-      <div class="search-wrap">
-        <input id="global-search" class="win2k-input" type="search" placeholder="Search 2,084 Win32 APIs or 37 DLLs (press / to focus)..." autocomplete="off" spellcheck="false">
-      </div>
-      <button id="clear-search" class="win2k-btn" type="button">Clear</button>
-    </div>
+    <p id="guest-keys-hint" hidden>Keys go to the program. Control and backquote switches windows.</p>
+    <p id="status-message" class="sr-only js-only" role="status"></p>
+  </main>
 
-    <nav class="win2k-tabs" aria-label="Primary sections" role="tablist">
-      <button class="win2k-tab" role="tab" type="button" data-view="overview" aria-selected="true">DLL Coverage</button>
-      <button class="win2k-tab" role="tab" type="button" data-view="functions" aria-selected="false">All Functions</button>
-      <button class="win2k-tab" role="tab" type="button" data-view="demo" aria-selected="false">Live WASM Demo</button>
-      <button class="win2k-tab" role="tab" type="button" data-view="architecture" aria-selected="false">Architecture</button>
-      <button class="win2k-tab" role="tab" type="button" data-view="platforms" aria-selected="false">Platform Parity</button>
-    </nav>
+  <nav id="taskbar" class="taskbar js-only" aria-label="Taskbar">
+    <button id="start-btn" class="start" type="button" aria-haspopup="menu" aria-expanded="false" data-menu-owner><img src="site/icons/start-16.svg" alt="" width="16" height="16">Start</button>
+    <span class="gripper" aria-hidden="true"></span>
+    <div id="quick" class="quick"></div>
+    <span class="gripper" aria-hidden="true"></span>
+    <div id="tasks" class="tasks"></div>
+    <div id="tray" class="tray"></div>
+  </nav>
 
-    <main id="main-content" class="win2k-tab-page">
-      <section id="view-overview" class="view" aria-label="DLL Coverage Overview">
-        <div class="section-intro">
-          <h1>Win32 DLL API Coverage</h1>
-          <p class="subtitle">Every embedded Win32 stub module, exported symbol, calling convention, and implementation status measured directly from <code>src/win32/</code>.</p>
-        </div>
-
-        <fieldset class="win2k-groupbox">
-          <legend>Summary</legend>
-          <div class="kpi-grid" id="kpi-grid">
-            <div class="kpi-card">
-              <span class="kpi-label">Embedded DLLs</span>
-              <strong class="kpi-value" id="kpi-dlls">37</strong>
-              <span class="kpi-sub">36 native + mspdb60 on WASM</span>
-            </div>
-            <div class="kpi-card">
-              <span class="kpi-label">Exported Symbols</span>
-              <strong class="kpi-value" id="kpi-exports">2,084</strong>
-              <span class="kpi-sub">Across all modules</span>
-            </div>
-            <div class="kpi-card">
-              <span class="kpi-label">Implemented (Full + Partial)</span>
-              <strong class="kpi-value kpi-good" id="kpi-impl">1,245</strong>
-              <span class="kpi-sub" id="kpi-impl-pct">59.7% of exports</span>
-            </div>
-            <div class="kpi-card">
-              <span class="kpi-label">Stub / No-op &amp; Data</span>
-              <strong class="kpi-value" id="kpi-stubs">839</strong>
-              <span class="kpi-sub" id="kpi-standalone">36 standalone DLL builds</span>
-            </div>
-          </div>
-
-          <div class="legend-bar" aria-label="Status legend">
-            <span class="legend-item"><span class="swatch swatch-full"></span>Fully implemented</span>
-            <span class="legend-item"><span class="swatch swatch-partial"></span>Partially implemented</span>
-            <span class="legend-item"><span class="swatch swatch-stub"></span>Stub / No-op</span>
-            <span class="legend-item"><span class="swatch swatch-data"></span>Data export</span>
-          </div>
-        </fieldset>
-
-        <div class="controls-row">
-          <div class="pill-group" id="category-filters" role="group" aria-label="Filter by category"></div>
-          <div class="sort-wrap">
-            <label for="dll-sort">Sort:</label>
-            <select id="dll-sort" class="win2k-select">
-              <option value="exports-desc">Most exports</option>
-              <option value="impl-desc">Highest implemented %</option>
-              <option value="name-asc">Name (A-Z)</option>
-              <option value="full-desc">Most fully implemented</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="win2k-listview">
-          <table class="data-table" id="dll-table">
-            <thead>
-              <tr>
-                <th scope="col">DLL</th>
-                <th scope="col">Category</th>
-                <th scope="col" class="num">Exports</th>
-                <th scope="col">Coverage</th>
-                <th scope="col" class="num">Full</th>
-                <th scope="col" class="num">Partial</th>
-                <th scope="col" class="num">Stub</th>
-                <th scope="col">Standalone</th>
-                <th scope="col">Notes</th>
-              </tr>
-            </thead>
-            <tbody id="dll-tbody"></tbody>
-          </table>
-        </div>
-      </section>
-
-      <section id="view-detail" class="view hidden" aria-label="DLL Function Detail">
-        <div class="detail-nav">
-          <button id="back-to-overview" class="win2k-btn" type="button">&larr; Back to All DLLs</button>
-          <div class="detail-links" id="detail-links"></div>
-        </div>
-
-        <fieldset class="win2k-groupbox">
-          <legend id="detail-title">kernel32.dll</legend>
-          <p class="subtitle" id="detail-notes"></p>
-          <div class="detail-meta" id="detail-meta"></div>
-          <div class="detail-bar-wrap" id="detail-bar-wrap"></div>
-        </fieldset>
-
-        <div id="detail-com-callout" class="win2k-callout hidden">
-          Most functionality for this DLL is exposed through COM vtables rather than flat DLL exports. See <a href="https://github.com/maci0/zine/blob/main/docs/DX_VTABLES.md" target="_blank" rel="noopener noreferrer">DX_VTABLES.md</a>.
-        </div>
-
-        <div class="controls-row">
-          <div class="filter-inputs">
-            <label class="sr-only" for="detail-search">Filter functions in this DLL</label>
-            <input id="detail-search" class="win2k-input" type="search" placeholder="Filter functions in this DLL..." autocomplete="off" spellcheck="false">
-            <label class="sr-only" for="detail-status">Filter by status</label>
-            <select id="detail-status" class="win2k-select">
-              <option value="all">All statuses</option>
-              <option value="Fully implemented">Fully implemented</option>
-              <option value="Partially implemented">Partially implemented</option>
-              <option value="Stub">Stub</option>
-              <option value="No-op fallback">No-op fallback</option>
-              <option value="Data export">Data export</option>
-            </select>
-            <label class="sr-only" for="detail-kind">Filter by calling convention</label>
-            <select id="detail-kind" class="win2k-select">
-              <option value="all">All kinds</option>
-              <option value="stdcall">stdcall</option>
-              <option value="cdecl">cdecl</option>
-              <option value="thiscall">thiscall</option>
-              <option value="variadic (cdecl)">variadic (cdecl)</option>
-              <option value="data">data</option>
-            </select>
-          </div>
-          <span class="result-count" id="detail-count"></span>
-        </div>
-
-        <div class="win2k-listview">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th scope="col">Export</th>
-                <th scope="col">Kind</th>
-                <th scope="col">Status</th>
-                <th scope="col">Source Implementation</th>
-              </tr>
-            </thead>
-            <tbody id="detail-tbody"></tbody>
-          </table>
-        </div>
-      </section>
-
-      <section id="view-functions" class="view hidden" aria-label="Global Win32 Function Search">
-        <div class="section-intro">
-          <h1>All Win32 Exports</h1>
-          <p class="subtitle">Search across every exported symbol in all 37 embedded DLLs by name, DLL, calling convention, or implementation status.</p>
-        </div>
-
-        <div class="controls-row">
-          <div class="filter-inputs">
-            <label class="sr-only" for="fn-search">Search all functions</label>
-            <input id="fn-search" class="win2k-input" type="search" placeholder="Filter by function or DLL name (e.g. CreateFile, wsprintf, RegOpen)..." autocomplete="off" spellcheck="false">
-            <label class="sr-only" for="fn-status">Status</label>
-            <select id="fn-status" class="win2k-select">
-              <option value="all">All statuses</option>
-              <option value="Fully implemented">Fully implemented</option>
-              <option value="Partially implemented">Partially implemented</option>
-              <option value="Stub">Stub</option>
-              <option value="No-op fallback">No-op fallback</option>
-              <option value="Data export">Data export</option>
-            </select>
-            <label class="sr-only" for="fn-kind">Kind</label>
-            <select id="fn-kind" class="win2k-select">
-              <option value="all">All kinds</option>
-              <option value="stdcall">stdcall</option>
-              <option value="cdecl">cdecl</option>
-              <option value="thiscall">thiscall</option>
-              <option value="variadic (cdecl)">variadic (cdecl)</option>
-              <option value="data">data</option>
-            </select>
-          </div>
-          <span class="result-count" id="fn-count"></span>
-        </div>
-
-        <div class="win2k-listview">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th scope="col">DLL</th>
-                <th scope="col">Export</th>
-                <th scope="col">Kind</th>
-                <th scope="col">Status</th>
-                <th scope="col">Source Implementation</th>
-              </tr>
-            </thead>
-            <tbody id="fn-tbody"></tbody>
-          </table>
-        </div>
-        <div class="pagination-row" id="fn-pagination"></div>
-      </section>
-
-      <section id="view-demo" class="view hidden" aria-label="Live Browser WASM Sandbox">
-        <div class="section-intro">
-          <h1>Live Browser WASM Sandbox</h1>
-          <p class="subtitle">32-bit x86 Windows programs, interpreted by <code>zine.wasm32.wasm</code> in a Web Worker. No server, no Windows, no Wine.</p>
-        </div>
-
-        <div id="desk" class="desk">
-          <div id="desk-area" class="desk-area">
-            <nav id="desk-icons" class="desk-icons" aria-label="Programs"></nav>
-
-            <section id="win-source" class="desk-window" data-window="source" aria-label="Source" hidden>
-              <div class="desk-titlebar">
-                <span id="source-title" class="guest-title-text">Source</span>
-                <span class="desk-caps">
-                  <button type="button" class="win2k-cap-btn" data-act="min" aria-label="Minimize">_</button>
-                  <button type="button" class="win2k-cap-btn" data-act="close" aria-label="Close">&times;</button>
-                </span>
-              </div>
-              <div class="guest-canvas-toolbar">
-                <label for="source-pick">File:</label>
-                <select id="source-pick" class="win2k-select"></select>
-                <button id="source-run" class="win2k-btn" type="button">Run</button>
-                <button id="source-reset" class="win2k-btn" type="button">Reset</button>
-              </div>
-              <textarea id="source-text" class="win2k-input source-text" aria-label="Source text" spellcheck="false" autocomplete="off" wrap="off"></textarea>
-            </section>
-
-            <section id="win-console" class="desk-window" data-window="console" aria-label="Command Prompt" hidden>
-              <div class="desk-titlebar">
-                <span class="guest-title-text">Command Prompt</span>
-                <span class="desk-caps">
-                  <button type="button" class="win2k-cap-btn" data-act="min" aria-label="Minimize">_</button>
-                  <button type="button" class="win2k-cap-btn" data-act="close" aria-label="Close">&times;</button>
-                </span>
-              </div>
-              <pre id="demo-console" class="win2k-console" aria-live="polite"></pre>
-            </section>
-
-            <section id="win-guest" class="desk-window" data-window="guest" aria-label="Program" hidden>
-              <div class="desk-titlebar">
-                <span id="demo-win-title" class="guest-title-text">Program</span>
-                <span class="desk-caps">
-                  <button type="button" class="win2k-cap-btn" data-act="min" aria-label="Minimize">_</button>
-                  <button type="button" class="win2k-cap-btn" data-act="close" aria-label="Close">&times;</button>
-                </span>
-              </div>
-              <div class="guest-canvas-toolbar">
-                <div class="guest-scale-group">
-                  <button type="button" class="win2k-btn demo-scale-btn" data-scale="1" aria-label="Display scale 1x">1x</button>
-                  <button type="button" class="win2k-btn demo-scale-btn" data-scale="2" aria-label="Display scale 2x">2x</button>
-                  <button type="button" class="win2k-btn demo-scale-btn" data-scale="3" aria-label="Display scale 3x">3x</button>
-                  <button type="button" class="win2k-btn demo-scale-btn" data-scale="4" aria-label="Display scale 4x">4x</button>
-                </div>
-                <span id="demo-win-stats" class="guest-stats"></span>
-                <span id="demo-input-badge" class="meta-chip">Checking input...</span>
-                <button id="demo-enable-input" class="win2k-btn hidden" type="button">Reload for Keyboard</button>
-              </div>
-              <div class="guest-canvas-wrap win2k-sunken">
-                <canvas id="demo-canvas" width="160" height="144" tabindex="0" aria-label="Program display"></canvas>
-              </div>
-              <div id="demo-pad" class="gamepad-strip" hidden>
-                <div class="gamepad-dpad">
-                  <span></span>
-                  <button type="button" class="win2k-btn pad-btn" data-vk="38" aria-label="Up">&#9650;</button>
-                  <span></span>
-                  <button type="button" class="win2k-btn pad-btn" data-vk="37" aria-label="Left">&#9664;</button>
-                  <span class="pad-center"></span>
-                  <button type="button" class="win2k-btn pad-btn" data-vk="39" aria-label="Right">&#9654;</button>
-                  <span></span>
-                  <button type="button" class="win2k-btn pad-btn" data-vk="40" aria-label="Down">&#9660;</button>
-                  <span></span>
-                </div>
-                <div class="gamepad-mid">
-                  <button type="button" class="win2k-btn pad-btn pad-wide" data-vk="16">Select</button>
-                  <button type="button" class="win2k-btn pad-btn pad-wide" data-vk="13">Start</button>
-                </div>
-                <div class="gamepad-ab">
-                  <button type="button" class="win2k-btn pad-btn pad-round" data-vk="88">B</button>
-                  <button type="button" class="win2k-btn pad-btn pad-round" data-vk="90">A</button>
-                </div>
-              </div>
-            </section>
-          </div>
-
-          <div id="start-menu" class="start-menu" hidden>
-            <div class="start-banner" aria-hidden="true">Zine</div>
-            <div class="start-list">
-              <div id="start-programs"></div>
-              <hr>
-              <button id="demo-run-version" class="start-item" type="button">zine --version</button>
-            </div>
-          </div>
-          <div class="taskbar">
-            <button id="start-btn" class="win2k-btn start-btn" type="button" aria-expanded="false" aria-controls="start-menu">Start</button>
-            <button class="win2k-btn task-btn" type="button" data-window="guest" hidden>Program</button>
-            <button class="win2k-btn task-btn" type="button" data-window="source" hidden>Source</button>
-            <button class="win2k-btn task-btn" type="button" data-window="console" hidden>Command Prompt</button>
-            <span id="desk-clock" class="desk-clock"></span>
-          </div>
-        </div>
-        <p class="gamepad-hint">Double-click an icon, or tap it. Minesweeper: left click digs, right click flags. Keys: <code>Arrows</code> / <code>WASD</code> = D-Pad, <code>Z</code> / <code>Space</code> = A (dig), <code>X</code> = B (flag), <code>Enter</code> = Start (new game), <code>Shift</code> = Select, <code>Esc</code> = Quit.</p>
-
-        <fieldset class="win2k-groupbox">
-          <legend>Your Own Programs</legend>
-          <div class="demo-upload-row">
-            <label class="win2k-btn" for="demo-file-input">Add files...</label>
-            <input id="demo-file-input" class="sr-only" type="file" multiple>
-            <div class="demo-args-wrap">
-              <label for="demo-args">Args:</label>
-              <input id="demo-args" class="win2k-input" type="text" placeholder="Optional arguments for your .exe" autocomplete="off" spellcheck="false">
-            </div>
-            <button id="demo-clear-files" class="win2k-btn" type="button">Remove All</button>
-            <button id="demo-stop" class="win2k-btn" type="button" disabled>Stop Program</button>
-            <label class="demo-check">
-              <input id="demo-trace" type="checkbox">
-              <span><code>ZINE_TRACE=1</code></span>
-            </label>
-          </div>
-          <p class="demo-file-list">Add or drop <code>.exe</code>, <code>.dll</code>, <code>.gb</code> or <code>.zip</code> files. Each program gets an icon on the desktop. Nothing is uploaded.</p>
-          <div id="demo-file-list" class="demo-file-list"></div>
-        </fieldset>
-
-        <fieldset class="win2k-groupbox">
-          <legend>What Is on the Desktop</legend>
-          <div class="win2k-listview">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th scope="col">Program</th>
-                  <th scope="col">What it runs on</th>
-                  <th scope="col">License</th>
-                  <th scope="col">Source</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>Minesweeper, Plasma, Console demo</td>
-                  <td>USER32 and GDI32; DIB section and waveOut; KERNEL32</td>
-                  <td>MIT</td>
-                  <td><a href="https://github.com/maci0/zine/tree/main/docs/site" target="_blank" rel="noopener noreferrer">maci0/zine</a></td>
-                </tr>
-                <tr>
-                  <td>Tiny C Compiler 0.9.27</td>
-                  <td>Original Windows binary; compiles to memory and runs the result</td>
-                  <td>LGPL 2.1</td>
-                  <td><a href="https://bellard.org/tcc/" target="_blank" rel="noopener noreferrer">bellard.org/tcc</a>, <a href="site/tcc-0.9.27.tar.bz2">source archive</a></td>
-                </tr>
-                <tr>
-                  <td>SQLite 3.7.17</td>
-                  <td>Original Windows binary, in-memory database</td>
-                  <td>Public domain</td>
-                  <td><a href="https://www.sqlite.org/copyright.html" target="_blank" rel="noopener noreferrer">sqlite.org</a></td>
-                </tr>
-                <tr>
-                  <td>gbemu.exe (Peanut-GB)</td>
-                  <td>Game Boy emulator that plays the three games below</td>
-                  <td>MIT</td>
-                  <td><a href="https://github.com/deltabeard/Peanut-GB" target="_blank" rel="noopener noreferrer">deltabeard/Peanut-GB</a></td>
-                </tr>
-                <tr>
-                  <td>2048</td>
-                  <td>Game Boy ROM</td>
-                  <td>zlib</td>
-                  <td><a href="https://github.com/Sanqui/2048-gb" target="_blank" rel="noopener noreferrer">Sanqui/2048-gb</a></td>
-                </tr>
-                <tr>
-                  <td>Tobu Tobu Girl</td>
-                  <td>Game Boy ROM</td>
-                  <td>MIT</td>
-                  <td><a href="https://github.com/SimonLarsen/tobutobugirl" target="_blank" rel="noopener noreferrer">SimonLarsen/tobutobugirl</a></td>
-                </tr>
-                <tr>
-                  <td>Libbet and the Magic Floor</td>
-                  <td>Game Boy ROM</td>
-                  <td>zlib</td>
-                  <td><a href="https://github.com/pinobatch/libbet" target="_blank" rel="noopener noreferrer">pinobatch/libbet</a></td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </fieldset>
-      </section>
-
-      <section id="view-architecture" class="view hidden" aria-label="Architecture Diagrams">
-        <div class="section-intro">
-          <h1>Architecture &amp; Abstraction Layers</h1>
-          <p class="subtitle">Comptime-selected platform backends, layered execution pipeline, and <code>GuestMemory</code> / <code>INT 0xFE</code> thunk dispatch across Linux, macOS, and WASI.</p>
-        </div>
-
-        <div class="diagram-grid">
-          <fieldset class="win2k-groupbox">
-            <legend>Layered Architecture &amp; Comptime Platform Abstraction</legend>
-            <div class="diagram-head">
-              <p>CLI, Runner, PE Loader, Execution Backends, Win32 Stubs, GUI/Web UI, and <code>src/platform/</code>.</p>
-              <a class="win2k-btn" href="diagrams/architecture-layers.svg" target="_blank" rel="noopener noreferrer">Open Full SVG</a>
-            </div>
-            <div class="win2k-sunken diagram-frame">
-              <img src="diagrams/architecture-layers.svg" alt="Zine layered architecture and comptime platform abstraction diagram" loading="lazy">
-            </div>
-          </fieldset>
-
-          <fieldset class="win2k-groupbox">
-            <legend>Memory Layout &amp; INT 0xFE Thunk Dispatch</legend>
-            <div class="diagram-head">
-              <p>Combined 32-bit <code>GuestMemory</code> buffer (WASI &amp; macOS), Linux <code>MAP_32BIT</code> compat64, and native x86 dispatch.</p>
-              <a class="win2k-btn" href="diagrams/memory-and-thunk-dispatch.svg" target="_blank" rel="noopener noreferrer">Open Full SVG</a>
-            </div>
-            <div class="win2k-sunken diagram-frame">
-              <img src="diagrams/memory-and-thunk-dispatch.svg" alt="Zine memory layout and INT 0xFE thunk dispatch diagram" loading="lazy">
-            </div>
-          </fieldset>
-        </div>
-
-        <fieldset class="win2k-groupbox">
-          <legend>Reference Documents</legend>
-          <div class="doc-links-grid">
-            <a class="doc-link-card" href="https://github.com/maci0/zine/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">
-              <strong>ARCHITECTURE.md</strong>
-              <span>Subsystems, calling conventions, TEB/PEB, and directory structure</span>
-            </a>
-            <a class="doc-link-card" href="https://github.com/maci0/zine/blob/main/docs/MEMORY_LAYOUT.md" target="_blank" rel="noopener noreferrer">
-              <strong>MEMORY_LAYOUT.md</strong>
-              <span>Combined-buffer GuestMemory regions and 32-bit address translation</span>
-            </a>
-            <a class="doc-link-card" href="https://github.com/maci0/zine/blob/main/docs/USER_GUIDE.md" target="_blank" rel="noopener noreferrer">
-              <strong>USER_GUIDE.md</strong>
-              <span>Build options, runtime diagnostics, virtual clock, seeding, and fuzzing</span>
-            </a>
-            <a class="doc-link-card" href="https://github.com/maci0/zine/blob/main/docs/THREAT_MODEL.md" target="_blank" rel="noopener noreferrer">
-              <strong>THREAT_MODEL.md</strong>
-              <span>Attack surface, trust boundaries, web UI security, and mitigations</span>
-            </a>
-          </div>
-        </fieldset>
-      </section>
-
-      <section id="view-platforms" class="view hidden" aria-label="Platform Parity">
-        <div class="section-intro">
-          <h1>Platform Parity</h1>
-          <p class="subtitle">Supported host targets, execution engines, comptime backend selection, and standalone release binaries.</p>
-        </div>
-
-        <div class="win2k-listview">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th scope="col">Capability</th>
-                <th scope="col">Linux x86</th>
-                <th scope="col">Linux x86_64</th>
-                <th scope="col">macOS aarch64 / x86_64</th>
-                <th scope="col">WASI wasm32 / wasm64</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>Platform backend</strong></td>
-                <td><code>src/platform/native.zig</code></td>
-                <td><code>src/platform/native.zig</code></td>
-                <td><code>src/platform/macos.zig</code></td>
-                <td><code>src/platform/wasm.zig</code></td>
-              </tr>
-              <tr>
-                <td><strong>Guest execution</strong></td>
-                <td>Direct native (or <code>--interpret</code>)</td>
-                <td>Compat64 <code>CS=0x23</code> (or <code>--interpret</code>)</td>
-                <td>Software interpreter (<code>GuestMemory</code>)</td>
-                <td>Software interpreter (<code>GuestMemory</code>)</td>
-              </tr>
-              <tr>
-                <td><strong>Address space</strong></td>
-                <td>Direct 32-bit (exe base <code>0x70000000</code>)</td>
-                <td>Low 4 GB via <code>MAP_32BIT</code></td>
-                <td>32-bit virtual buffer in 16 KB <code>mmap</code></td>
-                <td>32-bit virtual buffer in WASI linear memory</td>
-              </tr>
-              <tr>
-                <td><strong>Embedded Win32 stubs</strong></td>
-                <td>36 modules</td>
-                <td>36 modules</td>
-                <td>36 modules</td>
-                <td>37 modules (includes <code>mspdb60</code>)</td>
-              </tr>
-              <tr>
-                <td><strong>Web UI (HTTP + WS)</strong></td>
-                <td>Yes</td>
-                <td>Yes</td>
-                <td>Yes</td>
-                <td>No (host browser provides UI)</td>
-              </tr>
-              <tr>
-                <td><strong>Native FLTK 1.4 GUI</strong></td>
-                <td>Optional (<code>-Dfltk</code>)</td>
-                <td>Optional (<code>-Dfltk</code>)</td>
-                <td>Optional (<code>-Dfltk</code>)</td>
-                <td>No</td>
-              </tr>
-              <tr>
-                <td><strong>POSIX threads / pipe / dup</strong></td>
-                <td>Yes</td>
-                <td>Yes</td>
-                <td>Yes</td>
-                <td>No (single-threaded)</td>
-              </tr>
-              <tr>
-                <td><strong>Host sockets (<code>ws2_32</code>)</strong></td>
-                <td>Yes</td>
-                <td>Yes</td>
-                <td>Stubbed</td>
-                <td>Stubbed</td>
-              </tr>
-              <tr>
-                <td><strong>GitHub Release archive</strong></td>
-                <td><code>linux-x86-static.tar.gz</code></td>
-                <td><code>linux-x86_64-static.tar.gz</code></td>
-                <td><code>macos-{aarch64,x86_64}-static.tar.gz</code> (<code>libSystem</code> only)</td>
-                <td>Source build (<code>-Darch=wasm32</code>)</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-    </main>
-
-    <footer class="win2k-statusbar">
-      <div class="status-pane status-pane-grow" id="status-message">Ready</div>
-      <div class="status-pane" id="status-totals">37 DLLs / 2,084 Exports</div>
-      <div class="status-pane">
-        <a href="https://github.com/maci0/zine/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
-      </div>
-      <div class="win2k-statusbar-grip" aria-hidden="true"></div>
-    </footer>
-  </div>
-
-  <script src="site/app.js" defer></script>
-  <script src="site/desktop.js" type="module"></script>
+  <div id="splash" class="splash js-only" aria-hidden="true"><img src="site/art/splash.svg" alt="" width="400" height="280"></div>
 </body>
 </html>
