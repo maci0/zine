@@ -285,7 +285,7 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
 
         // --- Compare + misc (0F C2-C6) ---
         0x0FC2 => execCmpFloat(cpu, insn, pfx),
-        // MOVNTI m32, r32 — normal store
+        // MOVNTI m32, r32: normal store
         0x0FC3 => if (insn.op0_kind == .mem) cpu.memory.write32(cpu.effectiveAddress(insn), cpu.gprs()[src]),
         0x0FC4 => { // PINSRW
             const val = readGpr(u16, cpu, insn);
@@ -353,7 +353,7 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
         0x0FE4 => execPacked(cpu, insn, pfx, intBinOp, .{ 2, .mulhu }), // PMULHUW
         0x0FE5 => execPacked(cpu, insn, pfx, intBinOp, .{ 2, .mulhi }), // PMULHW
         0x0FE6 => execConvertE6(cpu, insn, pfx), // CVT*
-        // MOVNTDQ/MOVNTQ — non-temporal store
+        // MOVNTDQ/MOVNTQ: non-temporal store
         0x0FE7 => if (pfx == .p66) writeXmm(u128, cpu, insn, cpu.xmm[src]) else writeMm(cpu, insn, cpu.getMmx(src)),
         0x0FE8 => execPacked(cpu, insn, pfx, intBinOp, .{ 1, .subs }), // PSUBSB
         0x0FE9 => execPacked(cpu, insn, pfx, intBinOp, .{ 2, .subs }), // PSUBSW
@@ -475,8 +475,7 @@ fn execUnaryFloat(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix, op: Unary
             const src = form.source(cpu, insn);
             var r: form.Lanes = @bitCast(cpu.xmm[insn.op0_reg]);
             // Plain IEEE division: rcp/rsqrt of +/-0 is +/-Inf on hardware
-            // (sign preserved), never 0; a zero branch here turned it into a
-            // finite 0 a guest's comparisons then treat as a real value.
+            // (sign preserved), never 0.
             for (r[0..form.active], src[0..form.active]) |*d, f| d.* = switch (op) {
                 .sqrt => keepNan(form.Lane, fpu.sqrt(form.Lane, mxcsrRc(cpu), f), f, f),
                 .rsqrt => keepNan(form.Lane, 1.0 / @sqrt(flushTiny(form.Lane, f)), f, f),
@@ -538,8 +537,8 @@ inline fn applyBinOp(comptime T: type, rc: u2, a: T, b: T, op: BinOp) T {
         // is NaN or they compare equal: MIN is `(a < b) ? a : b`, MAX is
         // `(a > b) ? a : b`. Either form yields b whenever the comparison
         // is false, which covers NaN in either slot and the equal case,
-        // so a NaN source propagates instead of being silently dropped.
-        // Zig's @min/@max return the non-NaN operand either way.
+        // so a NaN source propagates. Zig's @min/@max return the non-NaN
+        // operand either way.
         .min => if (a < b) a else b,
         .max => if (a > b) a else b,
     };
@@ -835,9 +834,7 @@ test "floatToI32: NaN and out-of-range yield integer indefinite" {
 }
 
 test "applyBinOp: division by zero follows IEEE, not zero" {
-    // Hardware DIVPS/DIVPD: x/+0 is +/-Inf (sign of x), 0/0 is NaN. A guest
-    // branching on `result == HUGE_VAL` or an infinity check never fires on
-    // a fabricated 0, and a later reciprocal reads 0 as a real value.
+    // Hardware DIVPS/DIVPD: x/+0 is +/-Inf (sign of x), 0/0 is NaN.
     try testing.expectEqual(std.math.inf(f32), applyBinOp(f32, 0, 5.0, 0.0, .div));
     try testing.expectEqual(-std.math.inf(f64), applyBinOp(f64, 0, -5.0, 0.0, .div));
     try testing.expectEqual(@as(f32, 2.5), applyBinOp(f32, 0, 5.0, 2.0, .div));
@@ -849,8 +846,7 @@ test "applyBinOp: MIN/MAX return the second operand on NaN, like hardware" {
     const nan64 = std.math.nan(f64);
     // MINPS/MAXPS: a NaN in either operand yields the second operand, so a
     // NaN source lane propagates and a NaN destination lane is replaced by
-    // the source. Zig @min/@max returned the finite operand in both slots,
-    // silently erasing NaN -- a guest branching on NaN took the wrong path.
+    // the source. Zig @min/@max return the finite operand in both slots.
     try testing.expect(std.math.isNan(applyBinOp(f32, 0, 1.0, nan32, .min)));
     try testing.expectEqual(@as(f32, 1.0), applyBinOp(f32, 0, nan32, 1.0, .min));
     try testing.expect(std.math.isNan(applyBinOp(f32, 0, 1.0, nan32, .max)));

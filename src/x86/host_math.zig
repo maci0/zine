@@ -3,7 +3,7 @@
 //! The x86 build has no SSE, so `f32` and `f64` expressions carry the 64-bit
 //! mantissa of the x87. compiler_rt rounds to an integer by adding and
 //! subtracting 2^52 (or 2^23), which then keeps fraction bits: `@floor(-1.5)`
-//! was -1.5 and `@cos(100.25)` -0.0002. Its `f80` versions have no excess
+//! gives -1.5 and `@cos(100.25)` -0.0002. Its `f80` versions have no excess
 //! precision, so the builtins go through those. compiler_rt exports its names
 //! weakly; the strong ones here win.
 

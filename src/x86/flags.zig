@@ -12,7 +12,7 @@ pub const FlagOp = enum {
     sub,
     adc,
     sbb,
-    logic, // AND, OR, XOR, TEST — CF=0, OF=0
+    logic, // AND, OR, XOR, TEST: CF=0, OF=0
     inc,
     dec,
     shl,
@@ -22,7 +22,7 @@ pub const FlagOp = enum {
     none, // flags explicitly set (e.g. POPFD, SAHF)
 };
 
-/// Operand size — determines which bits are significant.
+/// Operand size, which determines which bits are significant.
 pub const OpSize = enum {
     byte,
     word,
@@ -41,7 +41,7 @@ pub const OpSize = enum {
     }
 };
 
-/// Lazy flags — stores the operation context and computes individual flags
+/// Lazy flags: stores the operation context and computes individual flags
 /// only when they are actually read.
 pub const LazyFlags = struct {
     op: FlagOp = .none,
@@ -65,7 +65,7 @@ pub const LazyFlags = struct {
     // Holds the raw EFLAGS bits when op == .none.
     raw_flags: u32 = EFLAGS_DEFAULT, // IF set, reserved bit 1 set
 
-    /// Direction Flag stored separately — DF is orthogonal to ALU flag
+    /// Direction Flag, stored separately: DF is orthogonal to ALU flag
     /// computations and is only changed by CLD/STD. Storing it separately
     /// avoids materializing all flags just to read DF in string operations.
     df: bool = false,
@@ -193,7 +193,7 @@ pub const LazyFlags = struct {
     /// Full EFLAGS value (PUSHFD, LAHF).
     pub fn toEflags(self: *const LazyFlags) u32 {
         if (self.op == .none) {
-            // DF is stored separately — merge it into the raw flags.
+            // DF is stored separately: merge it into the raw flags.
             // setFlag(FLAG_DF) only updates self.df without touching raw_flags,
             // so we must reconcile here to avoid returning stale DF state.
             var flags = self.raw_flags;
@@ -284,17 +284,17 @@ pub const LazyFlags = struct {
     }
 
     pub inline fn clearFlag(self: *LazyFlags, comptime flag: u32) void {
-        // DF is stored separately — avoid full materialization for CLD.
+        // DF is stored separately: avoid full materialization for CLD.
         if (comptime flag == FLAG_DF) self.df = false else self.assignFlags(flag, false);
     }
 
     pub inline fn setFlag(self: *LazyFlags, comptime flag: u32) void {
-        // DF is stored separately — avoid full materialization for STD.
+        // DF is stored separately: avoid full materialization for STD.
         if (comptime flag == FLAG_DF) self.df = true else self.assignFlags(flag, true);
     }
 
     pub inline fn toggleFlag(self: *LazyFlags, comptime flag: u32) void {
-        // DF is stored separately — avoid full materialization.
+        // DF is stored separately: avoid full materialization.
         if (comptime flag == FLAG_DF) {
             self.df = !self.df;
             return;
@@ -379,10 +379,10 @@ test "lazy flags: evaluate condition codes" {
     var f = LazyFlags{};
     // ZF=1
     f.update(.sub, .dword, 0, 42, 42);
-    try testing.expect(f.evaluateCC(0x4)); // JE — ZF=1
-    try testing.expect(!f.evaluateCC(0x5)); // JNE — ZF=0
+    try testing.expect(f.evaluateCC(0x4)); // JE: ZF=1
+    try testing.expect(!f.evaluateCC(0x5)); // JNE: ZF=0
     try testing.expect(!f.getCF()); // 42 >= 42
-    try testing.expect(f.evaluateCC(0x6)); // JBE — CF=1 or ZF=1 (ZF=1)
+    try testing.expect(f.evaluateCC(0x6)); // JBE: CF=1 or ZF=1 (ZF=1)
 }
 
 test "lazy flags: signed condition codes L/NL/LE/NLE" {
@@ -413,7 +413,7 @@ test "lazy flags: signed condition codes L/NL/LE/NLE" {
     f.update(.sub, .dword, 0x7FFFFFFF, 0x80000000, 1);
     try testing.expect(f.getOF());
     try testing.expect(!f.getSF());
-    try testing.expect(f.evaluateCC(0xC)); // JL — SF != OF
+    try testing.expect(f.evaluateCC(0xC)); // JL: SF != OF
     try testing.expect(!f.evaluateCC(0xD));
 }
 

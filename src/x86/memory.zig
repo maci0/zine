@@ -100,8 +100,8 @@ pub const GuestMemory = struct {
 
     /// Size-class index for a 16-byte-aligned request: classes 0..12 are
     /// 16 B, 32 B, 64 B, ... 64 KiB (16 << class); class 13 is the
-    /// overflow list for anything larger. Kept tiny and branch-light —
-    /// `guestAlloc`/`guestFreeSized` are on every guest heap operation.
+    /// overflow list for anything larger. Kept small:
+    /// `guestAlloc`/`guestFreeSized` run on every guest heap operation.
     inline fn sizeClass(aligned: u32) u4 {
         return @min(28 - @as(u6, @clz(@max(aligned, 16) - 1)), 13);
     }
@@ -247,8 +247,8 @@ pub const GuestMemory = struct {
     ///
     /// All-or-nothing: returns null unless the whole `[addr, addr+len)` range
     /// is in bounds, so a caller that indexes `len` bytes can never read past
-    /// the returned slice. A short read would be silently mistaken for guest
-    /// data. Use readRangeInBounds for the cheaper predicate.
+    /// the returned slice. A short read would be mistaken for guest data. Use
+    /// readRangeInBounds for the cheaper predicate.
     pub inline fn readSlice(self: *const GuestMemory, addr: u32, len: u32) ?[]const u8 {
         return if (self.readRangeInBounds(addr, len)) self.range(addr, len) else null;
     }
@@ -268,7 +268,7 @@ pub const GuestMemory = struct {
     /// Register a writable address range (PE section with IMAGE_SCN_MEM_WRITE).
     /// Returns false when the range was dropped for lack of capacity; the
     /// caller must treat that as fatal, because a dropped section stays
-    /// write-protected and the guest's writes to it are silently discarded.
+    /// write-protected and the guest's writes to it are discarded.
     pub fn addWritableSection(self: *GuestMemory, start: u32, end: u32) bool {
         if (self.writable_section_count >= self.writable_sections.len) return false;
         self.writable_sections[self.writable_section_count] = .{ start, end };
@@ -578,7 +578,7 @@ test "guest memory: guestAlloc rejects sizes that overflow u32" {
 test "guest memory: write protection blocks writes to PE image" {
     var buf: [256]u8 = @splat(0);
     var mem = GuestMemory{ .base = &buf, .base_addr = 0, .pe_image_end = 128 };
-    // No writable sections registered — writes inside PE image should be blocked
+    // No writable sections registered: writes inside PE image should be blocked
     mem.write8(64, 0xFF);
     try testing.expectEqual(@as(u8, 0), buf[64]); // write was blocked
 
@@ -592,11 +592,11 @@ test "guest memory: writable section allows writes" {
     var mem = GuestMemory{ .base = &buf, .base_addr = 0, .pe_image_end = 128 };
     try testing.expect(mem.addWritableSection(32, 96)); // allow writes to range [32, 96)
 
-    // Write inside writable section — should succeed
+    // Write inside writable section: should succeed
     mem.write8(64, 0xCD);
     try testing.expectEqual(@as(u8, 0xCD), buf[64]);
 
-    // Write outside writable section but inside PE image — blocked
+    // Write outside writable section but inside PE image: blocked
     mem.write8(16, 0xEF);
     try testing.expectEqual(@as(u8, 0), buf[16]);
 }
@@ -611,9 +611,8 @@ test "guest memory: read/write 128-bit" {
 
 test "guest memory: wide accesses are all-or-nothing at the buffer end" {
     // A 64/128-bit access straddling the end reads as zero and stores
-    // nothing, like the narrower reads out of bounds: the decomposed
-    // dword form assembled a torn value (live low half, zero high half)
-    // and stored half a value.
+    // nothing, like the narrower reads out of bounds: split into dwords it
+    // would give a torn value (live low half, zero high half).
     var buf: [12]u8 = @splat(0xAA);
     var mem = GuestMemory{ .base = &buf };
     try testing.expectEqual(@as(u64, 0), mem.load(u64, 8));

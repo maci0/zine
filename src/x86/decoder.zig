@@ -28,14 +28,14 @@ pub const Segment = enum(u3) {
     /// ModRM reg-field values 6 and 7 name no segment register on x86.
     /// They are valid 3-bit field values a guest can encode, so the
     /// type must name them: converting the raw field with
-    /// `@fromBackingInt` otherwise manufactures an invalid enumerant
-    /// (UB / safe-mode panic). Callers switch on this variant and
+    /// `@fromBackingInt` would otherwise make an invalid enumerant (UB /
+    /// safe-mode panic). Callers switch on this variant and
     /// ignore the encoding, as real hardware #UDs/no-ops it.
     invalid6 = 6,
     invalid7 = 7,
 };
 
-/// Operand kind tag — eliminates tagged-union overhead.
+/// Operand kind tag, without tagged-union overhead.
 pub const OpKind = enum(u3) {
     none = 0,
     reg = 1,
@@ -295,7 +295,7 @@ fn decodeModRM(bytes: []const u8, start_pos: usize, insn: *Instruction, dir: Mod
     insn.modrm_reg = reg;
 
     if (mod != 3) {
-        // Memory operand — store into insn.mem_* fields
+        // Memory operand: store into insn.mem_* fields
         if (insn.address16) {
             insn.mem_base, insn.mem_index = @as([2]u4, switch (rm) {
                 0 => .{ 3, 6 }, // BX+SI
@@ -427,15 +427,15 @@ test "decode: truncated instruction streams decode defensively" {
     try testing.expectEqual(@as(u8, 1), no_modrm.length);
 
     // A prefix run longer than one instruction: the length stays inside the
-    // 15-byte encoding limit instead of walking the whole run. The JIT and
-    // the block scan add this length to a section offset.
+    // 15-byte encoding limit. The JIT and the block scan add this length to a
+    // section offset.
     var prefix_run: [300]u8 = undefined;
     for (&prefix_run) |*byte| byte.* = 0x66;
     const run = decode(&prefix_run);
     // Exactly max_insn_len, not merely <=: 15 prefixes are consumed, the
     // 16th byte is taken as the (unknown) opcode, then the clamp at the end
-    // of decode() pulls pos back to the cap. A run that stopped at 1 or
-    // reported 14 would desync the next EIP just as surely as 300 would.
+    // of decode() pulls pos back to the cap. Any other length would desync the
+    // next EIP.
     try testing.expectEqual(max_insn_len, run.length);
     try testing.expectEqual(@as(u16, 0x66), run.opcode);
 }

@@ -73,8 +73,8 @@ inline fn stepInline(cpu: *Cpu, cache: *DecodeCache) void {
     };
     const insn = &entry.insn;
 
-    // Advance EIP past the instruction before execution —
-    // branch instructions will override this.
+    // Advance EIP past the instruction before execution; branch instructions
+    // will override this.
     const fallthrough_eip = eip +% insn.length;
     cpu.eip = fallthrough_eip;
 
@@ -88,8 +88,8 @@ inline fn stepInline(cpu: *Cpu, cache: *DecodeCache) void {
 
     // Branch fusion: fuse fallthrough instruction + conditional jump.
     // Skip when halted or when the instruction branched away from fallthrough_eip.
-    // Reuse the live 16-byte fetch window when it already covers the Jcc bytes
-    // instead of paying another readSlice translation on every step.
+    // The live 16-byte fetch window is reused when it covers the Jcc bytes,
+    // which saves a readSlice translation.
     if (cpu.halted or cpu.eip != fallthrough_eip) return;
     const len: usize = insn.length;
     const next = if (len + 2 <= 16) code[len..][0..2] else cpu.memory.readArray(2, fallthrough_eip) orelse return;
@@ -181,7 +181,7 @@ noinline fn callWithGuestStack(target: u32, guest_esp: u32) NativeCallResult {
 }
 
 /// Handle the case where EIP points outside guest memory.
-/// This happens when x86 code CALLs through the IAT — the IAT contains
+/// This happens when x86 code CALLs through the IAT, which contains
 /// native function pointers (Zig stubs compiled into the host binary).
 ///
 /// The CALL instruction already pushed the return address onto the guest
@@ -190,7 +190,7 @@ noinline fn callWithGuestStack(target: u32, guest_esp: u32) NativeCallResult {
 fn dispatchNativeCall(cpu: *Cpu) void {
     const target_addr = cpu.eip;
 
-    // Null function pointer — unresolved or data-address import
+    // Null function pointer: unresolved or data-address import
     if (target_addr == 0) {
         log.warn("x86: CALL to null function pointer", .{});
         cpu.eip = cpu.pop32();
@@ -201,11 +201,11 @@ fn dispatchNativeCall(cpu: *Cpu) void {
     // The return address was pushed by the CALL instruction
     const ret_addr = cpu.pop32();
 
-    // Check if this is a call to the not_implemented stub — decode the guest's
-    // CALL instruction to identify which unresolved API is being called.
-    // Must happen before the call because not_implemented exits the process.
-    // Every unresolved IAT slot holds that one stub address, so the scan
-    // runs only for it.
+    // Check if this is a call to the not_implemented stub, and decode the
+    // guest's CALL instruction to identify which unresolved API is being
+    // called. Must happen before the call because not_implemented exits the
+    // process. Every unresolved IAT slot holds that one stub address, so the
+    // scan runs only for it.
     if (thunks.isNotImplementedCall(target_addr) and ret_addr >= 6) {
         // Pattern 1: CALL dword ptr [IAT_slot] → FF 15 [addr32]
         const iat_slot = indirectSlot(cpu, ret_addr - 6, 0x15) orelse blk: {
@@ -640,7 +640,7 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16) void {
         // PUSH reg (50-57), PUSH imm32/16 (68) and sign-extended imm8 (6A)
         0x50...0x57 => pushSized(cpu, insn.op_size, readOperand(cpu, insn, 0)),
         0x68, 0x6A => pushSized(cpu, insn.op_size, insn.imm),
-        // POP reg (58-5F), POP r/m (8F /0) — e.g. POP DWORD PTR FS:[0] for
+        // POP reg (58-5F), POP r/m (8F /0), e.g. POP DWORD PTR FS:[0] for
         // SEH epilogue.
         0x58...0x5F, 0x8F => if (opcode == 0x8F and insn.modrm_reg != 0) invalidOpcode(cpu, insn) else writeOperand(cpu, insn, 0, popSized(cpu, insn.op_size)),
 
@@ -722,18 +722,18 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16) void {
             writeRegSized(cpu, 2, if (negative) 0xFFFFFFFF else 0, insn.op_size);
         },
 
-        // PUSHFD (9C), POPFD (9D) — a 66 prefix moves only the low 16 bits.
+        // PUSHFD (9C), POPFD (9D): a 66 prefix moves only the low 16 bits.
         0x9C => pushSized(cpu, insn.op_size, cpu.flags.toEflags()),
         0x9D => cpu.flags.fromEflags(popSized(cpu, insn.op_size)),
 
-        // SAHF (9E) — loads SF, ZF, AF, PF, CF from AH
+        // SAHF (9E): loads SF, ZF, AF, PF, CF from AH
         0x9E => {
             var ef = cpu.flags.toEflags();
             const ah: u32 = cpu.getReg8(4); // AH
             ef = (ef & 0xFFFFFF00) | (ah & 0xD5) | 0x02;
             cpu.flags.fromEflags(ef);
         },
-        // LAHF (9F) — loads AH from flags
+        // LAHF (9F): loads AH from flags
         0x9F => cpu.setReg8(4, @truncate(cpu.flags.toEflags())),
 
         // MOV AL/EAX, moffs (A0-A1) and moffs, AL/EAX (A2-A3)
@@ -810,7 +810,7 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16) void {
         // SETcc (0F 90-9F)
         0x0F90...0x0F9F => writeOperand(cpu, insn, 0, @intFromBool(cpu.flags.evaluateCC(@truncate(opcode)))),
 
-        // MOVZX r, r/m8 (0F B6) and r, r/m16 (0F B7) — `op_size` is the source
+        // MOVZX r, r/m8 (0F B6) and r, r/m16 (0F B7): `op_size` is the source
         // width; the 66 prefix narrows the destination to r16.
         0x0FB6, 0x0FB7 => writeRegDest(cpu, insn, readOperand(cpu, insn, 1)),
         // MOVSX r, r/m8 (0F BE) and r, r/m16 (0F BF)
@@ -825,7 +825,7 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16) void {
         // CMOVcc (0F 40-4F)
         0x0F40...0x0F4F => if (cpu.flags.evaluateCC(@truncate(opcode))) writeRegDest(cpu, insn, readOperand(cpu, insn, 1)),
 
-        // RDTSC (0F 31) — read timestamp counter
+        // RDTSC (0F 31): read timestamp counter
         0x0F31 => {
             // A real TSC is monotonic; guests diff consecutive readings, so
             // feed the monotonic clock instead of the steppable wall clock.
@@ -864,7 +864,7 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16) void {
         // BT/BTS/BTR/BTC r/m, imm8 (0F BA /4-7)
         0x0FBA => if (insn.modrm_reg >= 4) execBitTestOperand(cpu, insn, @truncate(insn.modrm_reg), insn.imm) else invalidOpcode(cpu, insn),
 
-        // BSWAP (0F C8-CF) — word forms byte-swap only the low 16 bits.
+        // BSWAP (0F C8-CF): word forms byte-swap only the low 16 bits.
         0x0FC8...0x0FCF => {
             const val = readOperand(cpu, insn, 0);
             writeOperand(cpu, insn, 0, if (insn.op_size == .word) @byteSwap(@as(u16, @truncate(val))) else @byteSwap(val));
@@ -1007,7 +1007,7 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16) void {
             cpu.flags.assignFlags(flags_mod.FLAG_ZF, descriptor != null);
         },
 
-        // SSE / SSE2 / MMX — dispatch to sse.zig
+        // SSE / SSE2 / MMX: dispatch to sse.zig
         // Moves, unpacks, conversions, compares, arithmetic, logic, packs
         0x0F10...0x0F17, 0x0F28...0x0F2F, 0x0F50...0x0F77, 0x0F7E, 0x0F7F => sse.execute(cpu, insn),
         // Group 15, CMPxx, shuffles, integer SIMD
@@ -1876,7 +1876,7 @@ test "execute: ADD and flags" {
 
 test "execute: CALL and RET" {
     var mem: [256]u8 = @splat(0);
-    // 0x00: CALL +5 (E8 05 00 00 00) — target = 0x00 + 5 + 5 = 0x0A
+    // 0x00: CALL +5 (E8 05 00 00 00), target = 0x00 + 5 + 5 = 0x0A
     mem[0] = 0xE8;
     mem[1] = 0x05;
     mem[2] = 0x00;
@@ -2004,7 +2004,7 @@ test "execute: SHLD word form wraps an undefined count" {
 
 test "execute: REP MOVSB with EDI one past ESI replicates the first byte" {
     // F3 A4 = REP MOVSB. Byte-at-a-time order makes an overlapping forward
-    // copy a fill, which guest code relies on; a memmove would shift instead.
+    // copy a fill, which guest code relies on.
     var mem: [256]u8 = @splat(0);
     @memcpy(mem[0..3], &[_]u8{ 0xF3, 0xA4, 0xF4 });
     mem[0x10] = 0xAB;
@@ -2103,8 +2103,7 @@ test "execute: 66-prefixed MOVZX/MOVSX/CMOV/BSF narrow only the destination" {
 
 test "execute: 66-prefixed IMUL reg, r/m, imm sign-extends per width" {
     // 66 69 C1 02 00 = IMUL AX, CX, 2 on CX=0xFFFF (-1 as i16):
-    // result 0xFFFE in AX only; upper halves preserved. The signed
-    // AND this form used to do trapped in debug builds.
+    // result 0xFFFE in AX only; upper halves preserved.
     {
         var mem: [256]u8 = @splat(0);
         @memcpy(mem[0..6], &[_]u8{ 0x66, 0x69, 0xC1, 0x02, 0x00, 0xF4 });

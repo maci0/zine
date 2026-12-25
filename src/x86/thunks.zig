@@ -1,7 +1,7 @@
 //! x86 thunking and Win32 API bridge.
 //!
-//! This module manages the registration and execution of "thunks" — short
-//! x86 code sequences that transition from guest code to native host
+//! This module manages the registration and execution of "thunks", short x86
+//! code sequences that transition from guest code to native host
 //! functions (Win32 API stubs). It provides:
 //!   - registerThunk(): registration of stub functions by thunk ID
 //!   - dispatch(): called from execute.zig when INT 0xFE is hit
@@ -72,12 +72,11 @@ var thunk_count: u32 = 0;
 
 /// Capacity of the _initterm callback queue. The queue holds whatever the
 /// guest's .CRT init section lists, so its size scales with the number of
-/// translation units in the PE, not with anything the emulator controls. The
-/// old 64 entries were dropped silently enough to look like a run that just
-/// behaved oddly: a dropped entry is a static constructor that never runs. A
-/// MSVC 6 CRT section runs to a few hundred entries, so this leaves several
-/// times that headroom; the trampoline that consumes the queue emits five
-/// bytes per entry, which the guest heap absorbs.
+/// translation units in the PE, not with anything the emulator controls. A
+/// dropped entry is a static constructor that never runs. An MSVC 6 CRT section
+/// runs to a few hundred entries, so this leaves several times that headroom;
+/// the trampoline that consumes the queue emits five bytes per entry, which the
+/// guest heap absorbs.
 const max_initterm_callbacks = 4096;
 
 /// Shared _initterm callback queue (WASM only).
@@ -142,8 +141,8 @@ pub fn getEntry(id: u32) ?*const ThunkEntry {
 pub fn registerThunk(entry: ThunkEntry) u32 {
     if (thunk_count >= MAX_THUNKS) {
         // Returning an ID is mandatory, and 0 is a live thunk: a "full"
-        // return of 0 would alias the first registration and silently
-        // dispatch every later import to it. Abort instead.
+        // return of 0 would alias the first registration and dispatch every
+        // later import to it. Abort instead.
         log.fatal("x86 thunks: thunk table full ({d} entries)", .{MAX_THUNKS});
         std.process.exit(1);
     }
@@ -199,7 +198,7 @@ pub fn dispatch(cpu: *Cpu) void {
 
         entry.handler(cpu);
 
-        // On WASM, a host-side _except_handler3 that accepted sets a redirect —
+        // On WASM, a host-side _except_handler3 that accepted sets a redirect:
         // apply it to this CPU instead of resuming at the import's return
         // address (the catch block continues the app from there).
         if (comptime platform.uses_guest_memory) {
@@ -253,11 +252,10 @@ pub fn reset() void {
     import_filter = @as([FILTER_WORDS]u64, @splat(0));
 }
 
-// Native thunk dispatch for WASM
-// On WASM, we can't jump to native function pointers from guest x86 code.
-// Instead, each import gets an INT 0xFE thunk in guest memory. When the
-// thunk fires, dispatchNativeThunk reads args from the guest stack and
-// calls the native function.
+// Native thunk dispatch for WASM. We can't jump to native function pointers
+// from guest x86 code. Instead, each import gets an INT 0xFE thunk in guest
+// memory. When the thunk fires, dispatchNativeThunk reads args from the guest
+// stack and calls the native function.
 
 /// Register a native function as a thunk and return the thunk ID.
 pub fn registerNativeThunk(name: []const u8, native_addr: usize, param_bytes: u32, conv: Convention) u32 {
@@ -433,9 +431,9 @@ fn registerHelper(name: []const u8) ?RegisterHelper {
 /// Generic handler for native thunks on WASM.
 /// Called when INT 0xFE fires for a thunk registered via registerNativeThunk.
 fn dispatchNativeThunk(cpu: *Cpu) void {
-    // The thunk_id was already consumed by dispatch(). Find
-    // which thunk we are — read it back from the code stream.
-    // dispatch() advanced EIP past the 4-byte thunk_id, so it's at EIP-4.
+    // The thunk_id was already consumed by dispatch(). To find which thunk this
+    // is, read it back from the code stream. dispatch() advanced EIP past the
+    // 4-byte thunk_id, so it's at EIP-4.
     const thunk_id = cpu.memory.read32(cpu.eip -% 4);
 
     if (thunk_id >= MAX_THUNKS) return;
@@ -485,7 +483,7 @@ fn dispatchNativeThunk(cpu: *Cpu) void {
     cpu.eip = ret_addr;
 }
 
-// Comptime native call dispatch — eliminates hand-written N-arg switches
+// Comptime native call dispatch, instead of hand-written N-arg switches
 
 /// The integer a native stub takes for each guest dword, zero-extended on
 /// x86_64, where the stubs declare usize.
@@ -511,7 +509,7 @@ fn callNative(comptime n: usize, comptime cc: std.lang.CallingConvention, addr: 
     return @truncate(@call(.auto, @as(*const Fn, @ptrFromInt(addr)), call_args));
 }
 
-// Native import registry — maps resolved native addresses to stdcall
+// Native import registry: maps resolved native addresses to stdcall
 // parameter byte counts.  Used by execute.zig's dispatchNativeCall to
 // adjust guest ESP after calling native stubs.
 //
@@ -541,10 +539,10 @@ var imports_sorted: bool = false;
 /// One bit per registered import address, set when the address is registered
 /// and never cleared (the registry only grows, see registerNativeImport).
 /// `isNativeImport` runs on every interpreted instruction, where the address
-/// is almost never an import, so a clear bit answers the question in one load
-/// instead of a binary search over the registry. A set bit only means the
-/// address might be registered: findImport still does the real lookup, so
-/// collisions cost an extra binary search and nothing else.
+/// is almost never an import, so a clear bit saves a binary search over the
+/// registry. A set bit only means the address might be registered: findImport
+/// still does the real lookup, so a collision costs only an extra binary
+/// search.
 const FILTER_WORDS = 1 << 10; // 8 KiB of filter, one bit per slot
 /// Address bits below the shift are ignored, so neighbouring stubs (a vtable
 /// of them lands in one page) share a bit instead of each taking their own.
@@ -625,8 +623,8 @@ fn addImport(entry: ImportEntry) void {
 
     if (import_count >= MAX_IMPORTS) {
         // A dropped entry leaves the IAT pointing at host code that
-        // isNativeImport() no longer recognizes, so step() would decode
-        // host machine bytes as guest x86: silent corruption. Abort instead.
+        // isNativeImport() no longer recognizes, so step() would decode host
+        // machine bytes as guest x86. Abort instead.
         log.fatal("x86 thunks: native import registry full ({d} entries)", .{MAX_IMPORTS});
         std.process.exit(1);
     }
@@ -942,9 +940,7 @@ test "thunks: import address filter never hides a registered address" {
 
 test "thunks: _initterm queue holds a full CRT init section" {
     // 512 entries: an MSVC 6 .CRT section of a few hundred static
-    // initializers, well past the 64 the queue used to hold. Dropping one
-    // would skip a static constructor, which the guest sees as an unrelated
-    // misbehaviour much later.
+    // initializers. Dropping one would skip a static constructor.
     const queued = 512;
     pending_initterm_count = 0;
     defer pending_initterm_count = 0;
