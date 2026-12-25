@@ -9,7 +9,7 @@ import { programById } from "./programs.js";
 import { start } from "./files.js";
 import { startShell } from "./shell.js";
 import { byId, installTooltips, prefs } from "./ui.js";
-import { area, isSmall, messageBox } from "./wm.js";
+import { activeWindow, area, isSmall, messageBox } from "./wm.js";
 
 const SPLASH = 700; // milliseconds, less with any input
 const ISOLATION_WAIT = 2500;
@@ -91,7 +91,13 @@ const TOPIC_ALIASES = { help: "start" };
 
 /** Opens what the part of the address after "#" names; "" is the first scene. */
 function route() {
-  const [path, query = ""] = decodeURIComponent(location.hash.slice(1)).split("?");
+  const [raw, query = ""] = location.hash.slice(1).split("?");
+  let path = raw;
+  try {
+    path = decodeURIComponent(raw);
+  } catch {
+    // Not an address this page made: it matches nothing below.
+  }
   if (path === "" || path === "main-content") return false;
   if (path === "overview") withData(() => openExplorer({}));
   else if (path === "functions") withData(() => openFind(Object.fromEntries(new URLSearchParams(query))));
@@ -141,6 +147,12 @@ async function begin() {
   installTooltips();
   startShell();
   const routed = route();
+  // Loading a page at "#topic" ends with the browser moving the focus to the body.
+  addEventListener("load", () =>
+    setTimeout(() => {
+      if (document.activeElement === document.body) activeWindow()?.focusInside();
+    })
+  );
   const demo = location.hash === "#demo";
   const welcome = !routed && prefs.get("welcome", "1") === "1" ? openWelcome("start") : null;
   await isolate();

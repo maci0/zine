@@ -5,7 +5,7 @@
  */
 import { ListView } from "./listview.js";
 import { menuBar, openMenu } from "./menu.js";
-import { BLOB, external, glyph, h, icon16, icon32, image, plural, select, tabs, tool } from "./ui.js";
+import { BLOB, coarse, external, glyph, h, icon16, icon32, image, plural, select, tabs, tool } from "./ui.js";
 import { createWindow, findWindow, isSmall } from "./wm.js";
 
 const STATUSES = ["Fully implemented", "Partially implemented", "Stub", "No-op fallback", "Data export"];
@@ -184,7 +184,7 @@ function buildExplorer() {
 
   /* Tree */
   const tree = h("div.tree", { role: "tree", "aria-label": "Folders" });
-  const treePane = h("div.pane", { style: "width:178px" }, h("div.pane-head", null, "Folders", tool({ tip: "Close", onclick: () => showTree(false) })), h("div.sunken", { style: "flex:1" }, tree));
+  const treePane = h("div.pane.tree-pane", null, h("div.pane-head", null, "Folders", tool({ tip: "Close", onclick: () => showTree(false) })), h("div.sunken", { style: "flex:1" }, tree));
   const splitter = h("div.splitter", { "aria-hidden": "true" });
   const openCats = new Set();
   let rootOpen = true;
@@ -566,7 +566,7 @@ function buildFinder() {
         h("div.find-buttons", null, h("button.btn", { text: "New search", onclick: () => { set({}); name.focus(); } }), h("button.btn", { text: "Browse", onclick: () => openExplorer(where.value ? { dll: where.value } : {}) }))
       ),
       list.el,
-      h("div.status", null, found, h("span", { text: "Double-click a row for its properties" })),
+      h("div.status", null, found, h("span", { text: `${coarse ? "Tap" : "Double-click"} a row for its properties` })),
     ],
   });
   return { win, set };
@@ -587,13 +587,15 @@ const heading = (icon, text) => h("div.facts-head", null, image(icon32(icon), 32
 
 export function functionProperties(fn) {
   const source = external(sourceUrl(fn), fn.file + (fn.line ? `:${fn.line}` : ""));
+  const address = `#dll/${fn.dll.stem}/${fn.name}`;
+  remember(address);
   const show = h("button.linklike", { text: fn.dll.name, onclick: () => showFunction(fn) });
   sheet({
     id: "function-properties",
     title: `${fn.name} properties`,
     icon: "function",
     body: [heading("function", fn.name), rule(), facts(["Exported by", show], ["Kind", fn.kind], ["Status", statusText(fn.status)], null, ["Source", source], ["Handler", h("code", { text: fn.target })])],
-    buttons: [h("button.btn", { text: "Copy link", onclick: () => copy(linkTo(`#dll/${fn.dll.stem}/${fn.name}`)) })],
+    buttons: [h("button.btn", { text: "Copy link", onclick: () => copy(linkTo(address)) })],
   });
 }
 

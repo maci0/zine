@@ -110,6 +110,7 @@ const gameBoy = (rom, label, icon, blurb) => ({
   window: true,
   size: [352, 340],
   pad: true,
+  tab: true, // the program uses the Tab key
   assets: { "gbemu.exe": "gbemu.exe", [rom]: rom },
   args: ["gbemu.exe", `C:\\${rom}`],
   keys: "gameboy",
@@ -125,6 +126,7 @@ export const PROGRAMS = [
     group: "Games",
     window: true,
     size: [164, 207],
+    back: "#808080",
     pad: true,
     assets: { "mines.exe": "mines.exe" },
     args: ["mines.exe"],
@@ -201,7 +203,7 @@ const baseName = (path) => path.slice(path.lastIndexOf("/") + 1);
 /** What a file added by the visitor runs as, or null for a plain file. */
 export function programForFile(path) {
   const guest = path.replace("/drive_c/", "");
-  const own = { id: `file:${path}`, label: baseName(guest), user: true, path };
+  const own = { id: `file:${path}`, label: baseName(guest), user: true, tab: true, path };
   if (/\.exe$/i.test(guest)) return { ...own, icon: "exe", args: [guest] };
   if (/\.gbc?$/i.test(guest)) {
     const { pad, keys, menu, window, size } = programById("tobu");

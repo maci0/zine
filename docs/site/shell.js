@@ -9,10 +9,11 @@ import { closeMenus, menuIsOpen, openMenu } from "./menu.js";
 import { PROGRAMS, programForFile } from "./programs.js";
 import { startSaver } from "./saver.js";
 import { openTaskManager } from "./taskmgr.js";
-import { BLOB, REPO, byId, checkbox, cssUrl, external, fileSize, glyph, h, icon16, icon32, image, plural, prefs, select, tabs, tool } from "./ui.js";
+import { BLOB, REPO, byId, checkbox, coarse, cssUrl, external, fileSize, glyph, h, icon16, icon32, image, plural, prefs, select, tabs, tool } from "./ui.js";
 import { area, createWindow, deactivateAll, events, findWindow, isSmall, messageBox, windows } from "./wm.js";
 
 const CELL = 75;
+let pitch = CELL; // the width of a column of icons
 const DOCS = [
   ["User guide", "docs/USER_GUIDE.md"],
   ["Architecture", "docs/ARCHITECTURE.md"],
@@ -71,7 +72,7 @@ function drawIcons() {
 
 /* System icons and programs start in columns of their own; phones fill rows. */
 function placeIcons() {
-  const pitch = isSmall() ? Math.max(CELL, Math.floor((area.clientWidth - 8) / Math.floor((area.clientWidth - 8) / 84))) : CELL;
+  pitch = isSmall() ? Math.max(CELL, Math.floor((area.clientWidth - 8) / Math.floor((area.clientWidth - 8) / 84))) : coarse ? 92 : CELL;
   const down = Math.max(1, Math.floor((area.clientHeight - 4) / CELL));
   const across = Math.max(1, Math.floor((area.clientWidth - 8) / pitch));
   const taken = new Set();
@@ -224,7 +225,7 @@ function bindIcons() {
   });
   const drop = (ev) => {
     if (drag?.on) {
-      const dx = Math.round((ev.clientX - drag.x) / CELL);
+      const dx = Math.round((ev.clientX - drag.x) / pitch);
       const dy = Math.round((ev.clientY - drag.y) / CELL);
       const overBin = document.elementsFromPoint(ev.clientX, ev.clientY).some((el) => icons.find((i) => i.id === "bin").el.contains(el));
       for (const { icon, ghost } of drag.ghosts) {
@@ -349,7 +350,9 @@ function drawTasks() {
       btn.title = win.title;
       btn.setAttribute("aria-label", win.title);
     }
-    btn.setAttribute("aria-pressed", String(win.isActive && !win.isMin));
+    const front = win.isActive && !win.isMin;
+    if (front && btn.getAttribute("aria-pressed") !== "true" && isSmall()) requestAnimationFrame(() => btn.scrollIntoView({ block: "nearest", inline: "nearest" }));
+    btn.setAttribute("aria-pressed", String(front));
   }
 }
 
@@ -427,7 +430,7 @@ function bindTaskbar() {
     drawSpeaker();
   });
   drawSpeaker();
-  const keys = h("button.tray-btn", { "aria-label": hasInput() ? "Keyboard and mouse input is ready" : "No keyboard and mouse input", onclick: aboutInput }, inputIcon());
+  const keys = h("button.tray-btn.wide", { "aria-label": hasInput() ? "Keyboard and mouse input is ready" : "No keyboard and mouse input", onclick: aboutInput }, inputIcon());
   keys.dataset.tip = hasInput() ? "Keyboard and mouse reach your programs" : "Programs get no input yet";
   const load = h("button.tray-btn", { "aria-label": "Task Manager", onclick: () => openTaskManager() }, image(icon16("run")));
   const drawLoad = () => {

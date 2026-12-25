@@ -126,6 +126,7 @@ function build(source, at) {
 
 /* Opens to the right and down, or to the other side where there is no room. */
 function place(el, at) {
+  if (at.above) el.style.maxHeight = `${at.y}px`;
   const { width, height } = el.getBoundingClientRect();
   let x = at.x;
   if (x + width > innerWidth) x = (at.flipX ?? at.x) - width;

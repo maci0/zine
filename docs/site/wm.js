@@ -116,7 +116,7 @@ export class Window {
         if (!menu) return;
         ev.preventDefault();
         menu.focusFirst();
-      } else if (ev.key === "Tab" && opts.modal) this.trapTab(ev);
+      } else if (ev.key === "Tab" && opts.dialog) this.trapTab(ev);
     });
     if (!el.isConnected) layer.append(el);
   }

@@ -1175,8 +1175,7 @@ a:active {
 }
 
 .lv-cell {
-  height: 100%;
-  padding: 2px 6px 0;
+  padding: 0 6px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1264,11 +1263,10 @@ a:active {
   display: inline-block;
   width: 9px;
   height: 9px;
-  margin: 1px 4px 0 0;
+  margin-right: 4px;
   border: 1px solid #000;
   background: var(--st, #fff);
   forced-color-adjust: none;
-  vertical-align: top;
 }
 
 .st-full {
@@ -1417,6 +1415,10 @@ a:active {
   flex-direction: column;
   flex: none;
   min-height: 0;
+}
+
+.tree-pane {
+  width: 178px;
 }
 
 .pane-head {
@@ -1696,7 +1698,8 @@ a:active {
 }
 
 .js .wizard-page {
-  flex: 1 0 362px;
+  flex: 1 0 auto;
+  min-height: 362px;
 }
 
 .wizard-side {
@@ -2086,7 +2089,7 @@ a:active {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: #000;
+  background: var(--back, #000);
 }
 
 .screen canvas {
@@ -2660,6 +2663,7 @@ html:not(.js) .topic {
 
   .js .wizard-page {
     flex: 1 1 0;
+    min-height: 0;
     overflow: auto;
   }
 
@@ -2680,8 +2684,10 @@ html:not(.js) .topic {
     padding: 2px 0 0;
   }
 
+  /* Every window that could be maximized is. */
   .quick,
-  .quick + .gripper {
+  .quick + .gripper,
+  .window .cap-btn[data-act="max"] {
     display: none;
   }
 }
@@ -2691,8 +2697,18 @@ html:not(.js) .topic {
     flex-direction: column;
   }
 
-  .wizard-side {
+  .wide {
     display: none;
+  }
+
+  /* The picture of the splash, without the text below it. */
+  .wizard-side {
+    width: calc(100% - 32px);
+    max-width: 398px;
+    height: 206px;
+    margin: 16px 16px 0;
+    background: url("art/splash.svg") 50% -1px no-repeat;
+    box-shadow: var(--thin-in);
   }
 
   .wizard-main {
@@ -2731,13 +2747,29 @@ html:not(.js) .topic {
     flex: none;
   }
 
+  .tasks {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
   .task {
-    flex-basis: 120px;
+    flex: 0 1 120px;
+    min-width: 46px;
+  }
+
+  .status > :nth-child(2):not(:last-child) {
+    display: none;
   }
 
   .topic th,
   .topic td {
     min-width: 88px;
+  }
+}
+
+@media (max-width: 640px) and (max-height: 779px) {
+  .wizard-side {
+    display: none;
   }
 }
 
@@ -2758,6 +2790,11 @@ html:not(.js) .topic {
 
   .caption-text {
     font-size: 14px;
+  }
+
+  .icon-label {
+    max-width: 93px;
+    margin: 5px -9px 0;
   }
 
   .cap-btn {
@@ -2806,6 +2843,14 @@ html:not(.js) .topic {
 
   .tab[aria-selected="true"] {
     height: 37px;
+  }
+
+  .tree-pane {
+    width: 216px;
+  }
+
+  .help-side {
+    width: 256px;
   }
 
   .tree-row {
@@ -2875,6 +2920,50 @@ html:not(.js) .topic {
   .topic li {
     font-size: 14px;
     line-height: 20px;
+  }
+}
+
+/* A phone on its side: the cross left of the screen, the buttons right of it. */
+@media (pointer: coarse) and (max-height: 480px) {
+  .guest > .window-body {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+
+  .guest .menubar,
+  .guest .status {
+    grid-column: 1 / -1;
+  }
+
+  .guest .screen {
+    grid-area: 2 / 2 / 3 / 3;
+  }
+
+  .guest .status {
+    display: none;
+  }
+
+  .guest .pad {
+    display: contents;
+  }
+
+  .guest .pad-cross {
+    grid-area: 2 / 1;
+    align-self: center;
+    margin: 0 8px;
+  }
+
+  .guest .pad-ab {
+    grid-area: 2 / 3;
+    align-self: center;
+    margin: 0 8px;
+  }
+
+  .guest .pad-mid {
+    grid-area: 2 / 3;
+    justify-self: center;
+    margin-bottom: 4px;
   }
 }
 

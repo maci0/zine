@@ -3,7 +3,7 @@
  * row, type-ahead. Only the rows in view exist, so 2,084 of them cost no more
  * than 40. Narrow lists show two lines per row instead of columns.
  */
-import { clamp, h, image } from "./ui.js";
+import { clamp, coarse, h, image } from "./ui.js";
 
 const OVERSCAN = 8;
 const NARROW = 460;
@@ -29,7 +29,10 @@ export class ListView {
     this.body = h("div.lv-body", { role: "rowgroup" });
     this.scroll = h("div.lv-scroll", { role: "grid", tabindex: 0, "aria-label": label, "aria-readonly": "true" }, h("div", { role: "rowgroup", style: "display:contents" }, this.head), this.body);
     this.el = h("div.lv.sunken", null, this.scroll);
-    for (const col of columns) this.addHeader(col);
+    for (const col of columns) {
+      if (coarse) col.width = Math.round(col.width * 1.2);
+      this.addHeader(col);
+    }
     this.applyWidths();
 
     this.scroll.addEventListener("scroll", () => this.draw(), { passive: true });

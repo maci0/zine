@@ -9,6 +9,8 @@ export const icon32 = (name) => `site/icons/${name}.svg`;
 /* A stylesheet resolves relative URLs in custom properties against itself. */
 export const cssUrl = (src) => `url("${new URL(src, document.baseURI).href}")`;
 export const glyph = (name) => `site/ui/${name}.svg`;
+/** Fingers get larger text and rows, see the end of styles.css. */
+export const coarse = matchMedia("(pointer: coarse)").matches;
 export const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /**

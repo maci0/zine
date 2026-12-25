@@ -6,7 +6,7 @@
 import * as terminal from "./console.js";
 import { menuBar } from "./menu.js";
 import { unzip } from "./unzip.js";
-import { byId, clamp, glyph, h, image, plural, prefs } from "./ui.js";
+import { byId, clamp, coarse, glyph, h, image, plural, prefs } from "./ui.js";
 import { area, createWindow, isSmall, messageBox } from "./wm.js";
 
 const SITE = "site/";
@@ -171,7 +171,7 @@ export class Guest {
     this.canvas = h("canvas", { width: 1, height: 1, tabindex: 0, role: "application", "aria-label": `${program.label}, program display`, "aria-describedby": "guest-keys-hint" });
     this.context = this.canvas.getContext("2d");
     this.note = h("div.screen-note", { role: "status" }, h("p", { text: `Loading Zine and ${program.label}...` }), h("div.progress.wait", null, h("i.blocks")));
-    this.screen = h("div.screen", null, this.canvas, this.note);
+    this.screen = h("div.screen", { style: program.back && `--back:${program.back}` }, this.canvas, this.note);
     this.sizePane = h("span");
     this.ratePane = h("span");
     this.inputPane = h("span");
@@ -266,7 +266,7 @@ export class Guest {
       h("div.pad-mid", null, mines ? null : key(16, "Select"), key(13, mines ? "New" : "Start")),
       h("div.pad-ab", null, key(88, mines ? "Flag" : "B"), key(90, mines ? "Dig" : "A"))
     );
-    pad.hidden = !matchMedia("(pointer: coarse)").matches;
+    pad.hidden = !coarse;
     return pad;
   }
 
@@ -294,12 +294,12 @@ export class Guest {
     this.win.arrange();
   }
 
-  /* Whole device pixels per guest pixel, or less than one where it must shrink. */
+  /* Whole device pixels per guest pixel, unless that wastes much of the room. */
   static fit(width, height, w, h2) {
     const dpr = window.devicePixelRatio || 1;
     const room = Math.min(width / w, height / h2);
     const whole = Math.floor(room * dpr + 0.001) / dpr;
-    return whole > 0 ? whole : room;
+    return whole > room * 0.7 ? whole : room;
   }
 
   layout() {
@@ -312,14 +312,15 @@ export class Guest {
         canvas.style.width = canvas.style.height = "1px";
         scale = Guest.fit(screen.clientWidth, screen.clientHeight, width, height);
       } else {
-        const wide = Math.max(480, area.clientWidth * 0.36);
-        const high = Math.max(340, area.clientHeight * 0.62);
-        scale = Math.max(1, Math.min(4, Math.floor(wide / width), Math.floor(high / height)));
+        // About the size of the other windows; the rest of a window takes 90 pixels.
+        const high = Math.min(430, area.clientHeight - 90);
+        scale = Math.max(1, Math.floor(Math.min(480 / width, high / height)));
       }
     }
     canvas.style.width = `${width * scale}px`;
     canvas.style.height = `${height * scale}px`;
-    canvas.classList.toggle("smooth", scale * (window.devicePixelRatio || 1) < 1);
+    const pixels = scale * (window.devicePixelRatio || 1);
+    canvas.classList.toggle("smooth", pixels < 3 && Math.abs(pixels - Math.round(pixels)) > 0.01);
     screen.style.overflow = this.scale && sized ? "auto" : "";
     this.sizePane.textContent = `${width} x ${height}${scale === 1 ? "" : `, ${Math.round(scale * 100)}%`}`;
   }
@@ -456,7 +457,7 @@ export class Guest {
     canvas.addEventListener("keydown", (ev) => {
       if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
       const vk = virtualKey(ev);
-      if (!vk) return;
+      if (!vk || (ev.key === "Tab" && !this.program.tab)) return;
       ev.preventDefault();
       this.key(vk, true);
     });
