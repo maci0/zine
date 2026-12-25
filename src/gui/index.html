@@ -4,67 +4,62 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Zine</title>
-    <meta name="description" content="Zine runs Win98 and Win2K era Windows programs on Linux and in the browser, with no Windows and no Wine.">
+    <meta name="description" content="Zine runs 32-bit programs of the Win98 and Win2K era on Linux, macOS and in the browser, without Windows or Wine.">
     <meta name="theme-color" content="#0A246A">
     <meta property="og:title" content="Zine">
     <meta property="og:type" content="website">
-    <meta property="og:description" content="Zine runs Win98 and Win2K era Windows programs on Linux and in the browser, with no Windows and no Wine.">
+    <meta property="og:description" content="Zine runs 32-bit programs of the Win98 and Win2K era on Linux, macOS and in the browser, without Windows or Wine.">
     <meta property="og:image" content="/assets/og.png">
     <meta property="og:image:type" content="image/png">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
-    <meta property="og:image:alt" content="Zine runs Win98 and Win2K programs on Linux and in the browser. No Windows. No Wine.">
+    <meta property="og:image:alt" content="Zine runs Win98 and Win2K programs on Linux, macOS and in the browser, without Windows or Wine.">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="Zine">
-    <meta name="twitter:description" content="Zine runs Win98 and Win2K era Windows programs on Linux and in the browser, with no Windows and no Wine.">
+    <meta name="twitter:description" content="Zine runs 32-bit programs of the Win98 and Win2K era on Linux, macOS and in the browser, without Windows or Wine.">
     <meta name="twitter:image" content="/assets/og.png">
-    <meta name="twitter:image:alt" content="Zine runs Win98 and Win2K programs on Linux and in the browser. No Windows. No Wine.">
+    <meta name="twitter:image:alt" content="Zine runs Win98 and Win2K programs on Linux, macOS and in the browser, without Windows or Wine.">
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
-    <!-- The stylesheet blocks first paint and is the largest critical
-         transfer, so preload it at high priority ahead of the scripts;
-         the build rewrites these URLs to their digested immutable entries. -->
+    <!-- First paint waits for the stylesheet, so it goes ahead of the deferred
+         scripts. The build gives these URLs their digests. -->
     <link rel="preload" as="style" href="/win2k.css" fetchpriority="high">
     <link rel="stylesheet" href="/win2k.css">
-    <!-- Warm the deferred scripts: they are discovered at the end of the
-         body, execute in order (app.js needs van.min.js), and the build
-         rewrites this URL to the same digested immutable entry. -->
-    <!-- app.js is the largest script (web_ui.zig budgets each asset) and
-         deferred: preload it low so the render-blocking stylesheet
-         (high above) wins initial congestion-window bytes and
-         first paint does not wait on code whose execution is deferred
-         anyway. -->
     <link rel="preload" as="script" href="/van.min.js" fetchpriority="high">
+    <!-- Low, so that the stylesheet comes first: app.js is the largest script,
+         and the watchdog only reports a script that failed to load. -->
     <link rel="preload" as="script" href="/app.js" fetchpriority="low">
-    <!-- The watchdog only reports a failed chunk: it runs and arms its
-         timer as soon as it arrives, and nothing first paint needs is in
-         it, so preload it low -- a high fetchpriority here (three scripts
-         ahead of the stylesheet in the first congestion window, the
-         stylesheet itself last) let it compete with the render-blocking
-         stylesheet for the bytes first paint waits on. Deferred scripts
-         still execute in document order, watchdog first. -->
     <link rel="preload" as="script" href="/watchdog.js" fetchpriority="low">
-    <!-- dialogs.css is not preloaded: its rules never paint before a
-         guest opens a common dialog, and a preload fetches it on every
-         visit whether or not one does. It waits with dialogs.js:
-         app.js appends it on first dialog use and the script loads in
-         parallel, so the first dialog still finds it fetched or in
-         flight, and a visit that never opens one transfers nothing
-         for it. -->
+    <!-- app.js loads the stylesheet and script of the common dialogs with the
+         first of them. A preload here would load them on every visit. -->
 </head>
-<body>
+<!-- "booting" hides the program's window until the host's first messages have
+     sized and named it. -->
+<body class="booting">
     <a class="skip-link" href="#screen">Skip to application display</a>
-    <!-- Desktop Background with File Icons -->
     <h1 class="sr-only">Zine</h1>
     <div id="desktop-area"></div>
 
-    <div id="status" role="status" aria-live="polite">Zine is connecting…</div>
+    <!-- What the host has to say. app.js picks the look: a dialog with a progress
+         bar while there is no connection, a message box, or a tray balloon. -->
+    <div id="status-box" class="win2k-window busy no-buttons">
+        <div class="win2k-titlebar">
+            <div class="win2k-titlebar-text"><span id="status-title">Zine</span></div>
+            <div class="win2k-titlebar-buttons"></div>
+        </div>
+        <div class="status-body">
+            <img id="status-icon" alt="" width="32" height="32" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+            <div class="status-text">
+                <div id="status" role="status" aria-live="polite">Zine is connecting…</div>
+                <div class="status-progress"></div>
+            </div>
+        </div>
+        <div class="dlg-buttons"><button type="button" class="win2k-button" id="status-button">OK</button></div>
+    </div>
 
-    <!-- Main Application Window. No role="application": that role captures
-         every keystroke for the guest and suppresses the screen reader's
-         own navigation, while the titlebar, menus and taskbar are ordinary
-         controls a reader must reach by browsing. The guest display is the
-         canvas below, which is reachable once it carries tabindex. -->
-    <div id="main-window" class="win2k-window" role="region" aria-labelledby="window-title" style="top: 50%; left: 50%; transform: translate(-50%, -50%);">
+    <!-- No role="application": it sends every key to the guest and turns off a
+         screen reader's own navigation, which the title bar, the menus and the
+         taskbar need. The guest's display is the canvas, a tab stop of its own. -->
+    <section id="main-window" class="win2k-window" aria-labelledby="window-title">
         <div class="resize-handle resize-n" data-dir="n"></div>
         <div class="resize-handle resize-s" data-dir="s"></div>
         <div class="resize-handle resize-w" data-dir="w"></div>
@@ -75,93 +70,68 @@
         <div class="resize-handle resize-se" data-dir="se"></div>
         <div class="win2k-titlebar" id="main-titlebar">
             <div class="win2k-titlebar-text">
-                <img id="titlebar-icon" alt="" width="16" height="16" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" style="width: 16px; height: 16px; display: none;">
+                <img id="titlebar-icon" alt="" width="16" height="16" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
                 <span id="window-title" dir="auto"></span>
             </div>
             <div class="win2k-titlebar-buttons">
-                <button class="win2k-titlebar-btn" id="minimize-button" aria-label="Minimize"><span class="btn-glyph btn-minimize"></span></button>
-                <button class="win2k-titlebar-btn" id="maximize-button" aria-label="Maximize" aria-expanded="false" aria-pressed="false"><span class="btn-glyph btn-maximize"></span></button>
-                <button class="win2k-titlebar-btn" id="close-button" aria-label="Close"><span class="btn-glyph btn-close"></span></button>
+                <button type="button" class="win2k-titlebar-btn" id="minimize-button" aria-label="Minimize"><span class="btn-glyph btn-minimize"></span></button>
+                <button type="button" class="win2k-titlebar-btn" id="maximize-button" aria-label="Maximize" aria-expanded="false" aria-pressed="false"><span class="btn-glyph btn-maximize"></span></button>
+                <button type="button" class="win2k-titlebar-btn" id="close-button" aria-label="Close"><span class="btn-glyph btn-close"></span></button>
             </div>
         </div>
         <div id="menu-bar" role="menubar"></div>
         <div id="game-container">
             <div class="canvas-inset">
-                <!-- tabindex makes the guest display a stop in the tab order:
-                     without it a keyboard user passes the window chrome and
-                     never lands on the thing the window is for. Keystrokes
-                     are forwarded by the window-level handler in app.js,
-                     which already excludes UI input targets. -->
-                <p id="screen-help" class="sr-only">Guest display. Keys go here.</p>
-                <!-- width/height reserve the guest's opening size before
-                     app.js fits it to the window: without them the canvas
-                     is the 300x150 default and the window opens tiny, then
-                     jumps when set_resolution arrives over the socket.
-                     app.js overwrites both attributes on that message. -->
+                <p id="screen-help" class="sr-only">Keys you press here go to the program.</p>
+                <!-- app.js sets the size from set_resolution. Until then the window
+                     has a common guest size instead of the 300x150 default. -->
                 <canvas id="screen" tabindex="0" role="img" width="640" height="480" aria-label="Application display" aria-describedby="screen-help"></canvas>
                 <textarea id="edit-control" dir="auto" aria-label="Text editor" style="display:none;"></textarea>
             </div>
         </div>
-    </div>
+    </section>
 
-    <!-- Dialog Overlay -->
+    <!-- One dialog at a time; app.js fills it. -->
     <div id="dialog-overlay" class="win2k-window win2k-dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
         <div class="win2k-titlebar" id="dialog-titlebar">
             <div class="win2k-titlebar-text">
                 <span id="dialog-title" dir="auto">Dialog</span>
             </div>
             <div class="win2k-titlebar-buttons">
-                <button class="win2k-titlebar-btn" id="dialog-close-button" aria-label="Close dialog"><span class="btn-glyph btn-close"></span></button>
+                <button type="button" class="win2k-titlebar-btn" id="dialog-close-button" aria-label="Close dialog"><span class="btn-glyph btn-close"></span></button>
             </div>
         </div>
         <div class="win2k-content" id="dialog-content"></div>
     </div>
 
-    <!-- Taskbar -->
-    <div id="taskbar" role="region" aria-label="Taskbar">
+    <section id="taskbar" aria-label="Taskbar">
         <button type="button" class="taskbar-start" id="start-button" aria-haspopup="menu" aria-controls="start-menu" aria-expanded="false">
-            <svg class="win-flag" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" shape-rendering="crispEdges"><path class="win-flag-pane-red win-flag-outline" d="M2 3Q5 1 7 3v5Q5 6 2 8z" stroke-width="1" stroke-linejoin="miter"/><path class="win-flag-pane-green win-flag-outline" d="M9 3Q11 1 14 3v5q-3-2-5 0z" stroke-width="1" stroke-linejoin="miter"/><path class="win-flag-pane-blue win-flag-outline" d="M2 8Q5 6 7 8v5Q5 11 2 13z" stroke-width="1" stroke-linejoin="miter"/><path class="win-flag-pane-yellow win-flag-outline" d="M9 8Q11 6 14 8v5q-3-2-5 0z" stroke-width="1" stroke-linejoin="miter"/></svg>
+            <!-- The mark of assets/start.svg -->
+            <svg viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill="#000" d="M0 0h16v16H0z"/><path fill="gray" d="M0 0h15v15H0z"/><path fill="#3a6ea5" d="M1 1h14v14H1z"/><path fill="#fff" d="M1 3h14v12H1z"/><path fill="#0a246a" d="M1 1h8v2H1z"/><path fill="#64800a" d="M2 4h12v2h-2v2h-2v2H8v2h6v2H2v-2h2v-2h2V8h2V6H2z"/><path fill="#445c04" d="M13 6V5h1v1zm0 7h1v1h-1z"/><path fill="#c0dc40" d="M2 4h1v1H2zm0 8h1v1H2z"/><path fill="#8bac0f" d="M3 4h10v1h-1v1h-1v1h-1v1H9v1H8v1H7v2h6v1H3v-1h1v-2h2V8h2V5H3z"/><path fill="#a6caf0" d="M12 3V1h3v2z"/></svg>
             <span>Start</span>
         </button>
-        <button type="button" class="taskbar-window-btn" id="taskbar-app-btn" aria-pressed="true">
-            <img id="taskbar-icon" alt="" width="16" height="16" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" style="width: 16px; height: 16px; display: none;">
+        <div class="taskbar-band"><button type="button" class="quick-launch-btn" id="show-desktop" aria-label="Show Desktop"><img alt="" width="16" height="16" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></button></div>
+        <div class="taskbar-band"><button type="button" class="taskbar-window-btn active" id="taskbar-app-btn" aria-pressed="true">
+            <img id="taskbar-icon" alt="" width="16" height="16" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
             <span id="taskbar-title" dir="auto"></span>
-        </button>
+        </button></div>
         <div class="taskbar-tray">
-            <button type="button" class="tray-volume" id="tray-volume" aria-label="Volume" aria-haspopup="dialog" aria-expanded="false" aria-controls="volume-popup">
-                <svg viewBox="0 0 16 16" width="16" height="16" class="volume-icon">
-                    <polygon points="2,6 2,10 5,10 9,13 9,3 5,6" fill="currentColor"/>
-                    <path id="vol-wave1" d="M10,5.5 Q12,8 10,10.5" fill="none" stroke="currentColor" stroke-width="1.2"/>
-                    <path id="vol-wave2" d="M11,3.5 Q14,8 11,12.5" fill="none" stroke="currentColor" stroke-width="1.2"/>
-                    <line id="vol-mute-line" x1="2" y1="3" x2="14" y2="13" stroke="currentColor" stroke-width="2" style="display:none"/>
-                </svg>
-            </button>
+            <button type="button" class="tray-volume" id="tray-volume" aria-label="Volume" aria-haspopup="dialog" aria-expanded="false" aria-controls="volume-popup"><svg viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M7 1h1v14h-1v-1h-1v-1h-1v-1h-1v-1h-3v-6h3v-1h1v-1h1v-1h1z"/><path fill="#fc0" d="M6 3h1v1h-1zM5 4h1v1h-1zM4 5h1v5h-1zM2 6h1v4h-1zM5 10h1v1h-1zM6 11h1v1h-1z"/><path fill="#fff3a8" d="M6 4h1v7h-1v-1h-1v-5h1z"/><path fill="#c08000" d="M4 10h1v1h-1zM5 11h1v1h-1zM6 12h1v1h-1z"/><path id="vol-wave1" d="M9 5h1v1H9zM10 6h1v4h-1zM9 10h1v1H9z"/><path id="vol-wave2" d="M10 3h1v1h-1zM11 4h1v1h-1zM12 5h1v6h-1zM11 11h1v1h-1zM10 12h1v1h-1z"/><g id="vol-mute-line" style="display:none"><path fill="red" d="M11 5h3v1h1v1h1v3h-1v1h-1v1h-3v-1h-1v-1h-1v-3h1v-1h1zM12 6v2h1v1h-2v-1h-1v1h1v1h1v1h1v-2h2v-1h-1v-1h-1v-1z"/></g></svg></button>
             <div class="volume-popup" id="volume-popup" role="dialog" aria-label="Volume">
-                <div class="volume-popup-title">Volume</div>
-                <div class="volume-slider-container">
-                    <div class="volume-label-hi">High</div>
-                    <input type="range" id="volume-slider" min="0" max="100" value="100"
-                           class="volume-range" aria-label="Volume" aria-valuetext="100%"
-                           >
-                    <div class="volume-label-lo">Low</div>
-                </div>
-                <label class="volume-mute-label">
-                    <input type="checkbox" id="volume-mute" >
-                    Mute
-                </label>
+                <div>Volume</div>
+                <div class="volume-slider-container"><input type="range" id="volume-slider" class="volume-range" min="0" max="100" value="100" aria-label="Volume" aria-orientation="vertical" aria-valuetext="100%"></div>
+                <label class="volume-mute-label"><input type="checkbox" id="volume-mute">Mute</label>
             </div>
+            <div class="taskbar-clock" id="taskbar-clock" role="timer" aria-atomic="true"></div>
         </div>
-        <div class="taskbar-clock" id="taskbar-clock" role="timer" aria-atomic="true"></div>
-    </div>
+    </section>
 
-    <!-- Start Menu -->
     <div id="start-menu" class="taskbar-context-menu" role="menu" aria-label="Start"></div>
-
-    <!-- Taskbar Right-Click Context Menu -->
+    <!-- The window menu: from the taskbar button and the title bar -->
     <div id="taskbar-context-menu" class="taskbar-context-menu" role="menu" aria-label="Window"></div>
 
-    <script defer src="/watchdog.js" id="asset-watchdog" data-name="watchdog.js"></script>
-    <script defer src="/van.min.js" id="asset-van" data-name="van.min.js"></script>
-    <script defer src="/app.js" id="asset-app" data-name="app.js"></script>
+    <script defer src="/watchdog.js" id="asset-watchdog"></script>
+    <script defer src="/van.min.js" id="asset-van"></script>
+    <script defer src="/app.js" id="asset-app"></script>
 </body>
 </html>

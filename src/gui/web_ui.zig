@@ -2091,73 +2091,32 @@ test "static asset responses carry an etag and 304 on a matching If-None-Match" 
 }
 
 /// Ceiling on each precompressed asset, shared by the negotiation test and the
-/// transfer-budget test so the two cannot drift apart. Measured from the bytes
-/// this build embeds, each transferred as gzip: the document, the stylesheet,
-/// the script and the van. The document and the script also carry the inlined
-/// icon markup (each icon is a few hundred bytes and is drawn without a
-/// request); the stylesheet names no asset, so its bytes are the file's.
-/// Each limit leaves about a KiB over the measured size, enough to absorb a
-/// deflate encoder change. Past a limit is weight a reload re-transfers. The
-/// stylesheet and script limits were remeasured for the WCAG 2.2 AA pass,
-/// which added focus rings, 24px targets and keyboard handling the classic
-/// theme had no room for, and again for the print dialog's numeric-field
-/// validation (it now explains a non-number instead of clamping to page 1),
-/// and again for the dialog HTML-sink closure and add_control dedupe
-/// (7a4d54b, cddc23e), which left app.js 12 bytes over its limit,
-/// and for frame-coalesced drag/resize writes in the script.
-/// Then again for one shared disconnected-input notice on the canvas
-/// handlers, which used to drop clicks and keys without a word.
-/// And again for the guest trackbar slider's era track and thumb in the
-/// stylesheet (also the script's wrapper class), which left the stylesheet
-/// about 400 bytes over its limit.
-/// And again for the skip link, text-spacing wrap, and forced-colors
-/// selection fills in the stylesheet, about 100 bytes over its limit.
-/// The embedded copies are served with their comments stripped (see
-/// `strippedAsset` in `build.zig`), which is what remeasured every limit
-/// below: the stylesheet's comments were about half its compressed size and
-/// the script's about a quarter, so the ceilings fell with them rather than
-/// keeping headroom measured against bytes no visitor executes. The same
-/// pass then collapsed each line's leading indentation: the script's
-/// 24 KiB, the stylesheet's 7 KiB and the van's 1 KiB are the measured
-/// sizes after it (the document is unchanged at about 2.3 KiB), and the
-/// limits below keep the same roughly-a-KiB headroom over them. Measured
-/// total transfer before interactive is about 35 KiB. A later pass also
-/// drops the whitespace-only lines the strippers leave where a comment
-/// stood and collapses the document's indentation the same way (about
-/// 0.5 KiB gzip across the five); the limits keep their headroom. The
-/// common-dialog builders then moved to dialogs.js, loaded on first use:
-/// app.js fell to 18855 bytes gzip and the deferred chunk measures 7564,
-/// so the interactive total falls by the chunk's size while the dialogs
-/// budget ceilings the lazy chunk on its own. Measure before interactive
-/// is the five assets above; dialogs.js is not among them. The dialog
-/// rules then split the same way: win2k.css falls by their ~1.2 KiB gzip
-/// and dialogs.css carries its own ceiling beside dialogs.js, still out
-/// of the interactive total. The guest-control rules split the same way
-/// again: win2k.css falls by their ~1.0 KiB gzip (measured 5445 bytes
-/// against 6492 before the split, node zlib level 9 on the embedded
-/// bytes) and controls.css carries its own ceiling beside them, still
-/// out of the interactive total.
+/// transfer-budget test so the two cannot drift apart. The sizes are the gzip
+/// bytes this build embeds, without comments, indentation and blank lines
+/// (`strippedAsset` in `build.zig`). A limit is the next whole KiB over the
+/// measured size; past it is weight every first visit transfers.
+///
+/// Measured before the page is interactive: index.html 2485, win2k.css 8483,
+/// app.js 25091, van.min.js 1078, watchdog.js 534, together 37671 bytes. On first
+/// use of a common dialog or a guest control: dialogs.js 8236, dialogs.css
+/// 2130, controls.css 1951.
+///
+/// Pictures are inside these files, because each request for one would cost
+/// more than its bytes: app.js holds its icons as rows of pixels, about 1.8 KiB
+/// of its size, and win2k.css its cursors, edges and glyphs as data URLs.
 const budget_document: usize = 3 * 1024;
-const budget_stylesheet: usize = 7 * 1024;
-/// Remeasured for the keyboard nested-menu pass (2c2e184): app.js gzip
-/// is 20534 bytes against the old 20 KiB ceiling.
-/// Raised 20 -> 21 KiB for the controls-build queue and the tray-volume
-/// strip work; app.js measures 20684 bytes gzip after those land, inside
-/// the new ceiling with headroom like the other assets.
-const budget_script: usize = 21 * 1024;
+const budget_stylesheet: usize = 9 * 1024;
+const budget_script: usize = 25 * 1024;
 const budget_dialogs: usize = 9 * 1024;
-const budget_dialogs_css: usize = 2 * 1024;
+const budget_dialogs_css: usize = 3 * 1024;
 const budget_controls_css: usize = 2 * 1024;
 const budget_van: usize = 2 * 1024;
-/// watchdog.js precompressed like the other scripts (comments stripped at
-/// embed time); the limit leaves headroom over its measured gzip size like
-/// the others.
 const budget_watchdog: usize = 1 * 1024;
 /// Ceiling on what a first visit transfers before the UI is interactive:
 /// document, stylesheet, app.js, van and watchdog. dialogs.js,
 /// dialogs.css and controls.css transfer only on first dialog or guest
 /// control use, so they are ceilinged separately and not counted here.
-const budget_total: usize = 32 * 1024;
+const budget_total: usize = 37 * 1024;
 
 test "static assets negotiate gzip without changing decoded content" {
     const built = @import("web_assets");

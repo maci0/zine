@@ -1,17 +1,123 @@
 'use strict';
-// Common-dialog builders, loaded on first use instead of with the shell:
-// nothing on the first paint opens a file, font, print, page-setup, find or
-// color dialog, so their bytes wait until the guest asks for one.
-// app.js loads this chunk on demand (see queueDialogMessage there) and queues
-// the asking message until it arrives; a failed chunk is reported in the
-// status line, never a silent missing dialog. This file shares app.js's
-// classic-script lexical scope (div, sendMessage, showDialog, ...), so it must load
-// as a plain script after app.js, never as a module or in isolation.
+// The dialogs of the page: the common ones (color, open and save, font, print,
+// page setup, find and replace), About and Shut Down. app.js loads this script
+// with the first of them: see queueDialogMessage there. It uses the names app.js
+// defines (div, sendMessage, showDialog and the rest), so it runs as a plain
+// script after it, never as a module.
 window.__zineDialogsReady = false;
 
-/** A one-line text box of the host dialogs. */
+Object.assign(ICON_ROWS, {
+    folder16: [
+        '................',
+        '..jjjj..........',
+        '.jkkkkj.........',
+        '.jqqqqqjjjjjj...',
+        '.jqqqqqqqqqqqK..',
+        'jjjjjjjjjjjjjjK.',
+        'jkkkkkkkkkkkksK.',
+        'jkuuuuuuuqqqqsK.',
+        'jkuuuuuqqqqqqsK.',
+        'jkuuuqqqqqqqqsK.',
+        'jkuqqqqqqqqqqsK.',
+        'jkqqqqqqqqqqssK.',
+        'jssssssssssssjK.',
+        '.KKKKKKKKKKKKKK.',
+        '................',
+        '................',
+    ],
+    file16: [
+        '..GGGGGGGGK.....',
+        '..GWWWWWWWGK....',
+        '..GWWWWWWWGvK...',
+        '..GWBBBBWWGvFK..',
+        '..GWWWWWWWKKKK..',
+        '..GWWWWWWWWvvK..',
+        '..GWGGGGGGGWvK..',
+        '..GWWWWWWWWWvK..',
+        '..GWGGGGGGWWvK..',
+        '..GWWWWWWWWWvK..',
+        '..GWGGGGGGGWvK..',
+        '..GWWWWWWWWWvK..',
+        '..GWGGGGWWWWvK..',
+        '..GWWWWWWWWWvK..',
+        '..GvvvvvvvvvvK..',
+        '..KKKKKKKKKKKK..',
+    ],
+    up16: [
+        '................',
+        '..jjjj..........',
+        '.jkkkkj.........',
+        '.jqqqqqjjjjjj...',
+        '.jqqqqqqqqwqqK..',
+        'jjjjjjjjjwxwjjK.',
+        'jkkkkkkkwxzzwqK.',
+        'jkuuuuuwxzzzzwK.',
+        'jkuuuuwxzzzzzzw.',
+        'jkuuqqqwwxzzwwK.',
+        'jkqqqqqqwxzzwsK.',
+        'jssssssswxzzwsK.',
+        '.KKKKKKKwxzzwKK.',
+        '........wxzzw...',
+        '.........www....',
+        '................',
+    ],
+    back16: [
+        '................',
+        '................',
+        '.......H........',
+        '......HHK.......',
+        '.....HHHK.......',
+        '....HHgHKHHHHH..',
+        '...HHgggHHHHHHK.',
+        '..HHgggggggggHK.',
+        '.HHggggggggggHK.',
+        '..KHgggggggggHK.',
+        '...KHgggHHHHHHK.',
+        '....KHgHKKKKKK..',
+        '.....KHHK.......',
+        '......KHK.......',
+        '.......K........',
+        '................',
+    ],
+    desktop: [
+        '................................',
+        '................................',
+        '................................',
+        '..FFFFFFFFFFFFFFFFFFFFFFFFFFK...',
+        '..FWWWWWWWWWWWWWWWWWWWWWWWWGKG..',
+        '..FWFFFFFFFFFFFFFFFFFFFFFFFGKG..',
+        '..FWFGGGGGGGGGGGGGGGGGGGGWFGKG..',
+        '..FWFGKKKKKKKKKKKKKKKKKKFWFGKG..',
+        '..FWFGKBBBBBBBBBBBBBBBBBFWFGKG..',
+        '..FWFGKBBWWBByyBFFFFFDBBFWFGKG..',
+        '..FWFGKBBWWBByyBFNNNNDBBFWFGKG..',
+        '..FWFGKBBBBBBBBBFWWWWDBBFWFGKG..',
+        '..FWFGKBBWWBBBBBFWWWWDBBFWFGKG..',
+        '..FWFGKBBBBBBBBBDDDDDDBBFWFGKG..',
+        '..FWFGKBBBBBBBBBBBBBBBBBFWFGKG..',
+        '..FWFGKBBBBBBBBBBBBBBBBBFWFGKG..',
+        '..FWFGKFFFFFFFFFFFFFFFFFFWFGKG..',
+        '..FWFGKFGGGFFFFFFFFFFFFFFWFGKG..',
+        '..FWFGFFFFFFFFFFFFFFFFFFFWFGKG..',
+        '..FWFWWWWWWWWWWWWWWWWWWWWWFGKG..',
+        '..FWFFFFFFFFFFFFFFFFFFFFFFFGKG..',
+        '..FWFFFGGGGGFFFFFFFFFFgggFFGKG..',
+        '..FGGGGGGGGGGGGGGGGGGGGGGGGGKG..',
+        '..KKKKKKKKKKKKKKKKKKKKKKKKKKKG..',
+        '...GGGGGGGGWGGGGGGGKGGGGGGGGGG..',
+        '...........WFFFFFFFKG...........',
+        '......WWWWWWWWWWWWWWWWWWK.......',
+        '......WFFFFFFFFFFFFFFFFFKG......',
+        '......WGGGGGGGGGGGGGGGGGKG......',
+        '......KKKKKKKKKKKKKKKKKKKG......',
+        '.......GGGGGGGGGGGGGGGGGGG......',
+        '................................',
+    ],
+});
+
+/** A one-line text box, 24px high for WCAG 2.5.8 around the 21px of the era. */
 function dialogField(id, value, width, attrs) {
-    return input({type: 'text', class: 'win2k-edit', id, value, style: 'width:' + width + '; min-height:24px;', ...attrs});
+    return input({type: 'text', class: 'win2k-edit win2k-field', id, value, style: 'width:' + width + '; min-height:24px;', ...attrs});
 }
 /** The inline alert a dialog names its bad field in. */
 function errorBox(id) {
@@ -23,42 +129,47 @@ function setError(box, text) {
     box.textContent = text;
     box.style.display = text ? 'block' : 'none';
 }
-function okCancel(okText, onOk) {
-    return [
-        button({class: 'win2k-button', style: 'min-width:73px;', 'data-dialog-default': '', onclick: onOk}, okText),
-        button({class: 'win2k-button', style: 'min-width:73px;', onclick: () => closeDialog()}, 'Cancel'),
-    ];
+function pushButton(text, onclick, attrs) {
+    return button({type: 'button', class: 'win2k-button', ...attrs, onclick}, text);
 }
-function groupBox(title, child, style = '') {
-    return fieldset({style: SUNKEN_BORDER + ' margin:0; padding:4px 8px;' + style},
-        legend({style: 'font-size:11px; padding:0 4px;'}, title), child);
+const defaultButton = (text, onclick) => pushButton(text, onclick, {'data-dialog-default': ''});
+function okCancel(okText, onOk, onCancel = () => closeDialog()) {
+    return [defaultButton(okText, onOk), pushButton('Cancel', onCancel)];
 }
-function labelledColumn(field, text) {
-    return div({class: 'fontdlg-col'}, label({for: field.id}, text), field);
+function buttonRow(...buttons) {
+    return div({class: 'dlg-buttons dlg-buttons-right'}, buttons);
+}
+function groupBox(title, ...children) {
+    return fieldset({class: 'win2k-group'}, legend(title), children);
+}
+function labelled(field, text) {
+    return [label({for: field.id}, text), field];
+}
+/** A check box or radio button and its caption. */
+function checkRow(box, text) {
+    return div({class: 'win2k-check'}, box, label({for: box.id}, text));
 }
 /** Whole-field parse: "2x" is not 2, and "07" is 7. */
 function parseWholeInt(raw) {
     const text = String(raw).trim();
     return /^[+-]?\d+$/.test(text) ? parseInt(text, 10) : NaN;
 }
-/** A numeric box and its last good value. The 'change' handlers only preview:
- * the default button re-reads every field, so typing without leaving the field
- * (Enter) cannot submit stale numbers the user never saw validated. */
+/** A numeric box and its last good value. Enter fires no 'change' first, so the
+ * default button reads every field again. */
 function numberField(id, name, value, width, errorId, lo, hi) {
     return { name, value, lo, hi, el: dialogField(id, String(value), width,
         {inputmode: 'numeric', 'aria-describedby': errorId, 'aria-invalid': 'false'}) };
 }
-/** The number typed into `field`. A bad one names the field and its range,
- * restores the last good value and returns null, as the FLTK twin's
- * parse_int_field does, instead of silently clamping: typing 0 or 500 for a
- * 1..100 page range used to print a different range than the screen showed. */
+/** The number typed into `field`. For a bad one the message names the field and
+ * its range, the last good value comes back into the box and the result is null,
+ * as in parse_int_field of the FLTK interface. */
 function readNumber({ el, name, value, lo, hi }, errorEl) {
     const n = parseWholeInt(el.value);
     if (n >= lo && n <= hi) {
         el.setAttribute('aria-invalid', 'false');
         return n;
     }
-    const range = hi === Infinity ? ` ${lo} or more` : isNaN(n) ? '' : ` from ${lo} to ${hi}`;
+    const range = hi === Infinity ? ` ${lo} or more` : Number.isNaN(n) ? '' : ` from ${lo} to ${hi}`;
     setError(errorEl, `Enter a number${range} for ${name}.`);
     el.setAttribute('aria-invalid', 'true');
     el.value = String(value);
@@ -70,39 +181,52 @@ function keepNumber(field, n) {
     field.el.value = String(n);
 }
 
+// The 48 basic colors of the Windows color dialog, row by row.
+const BASIC_COLORS = ('ff8080 ffff80 80ff80 00ff80 80ffff 0080ff ff80c0 ff80ff ff0000 ffff00 80ff00 00ff40 00ffff 0080c0 8080c0 ff00ff ' +
+    '804040 ff8040 00ff00 008080 004080 8080ff 800040 ff0080 800000 ff8000 008000 008040 0000ff 0000a0 800080 8000ff ' +
+    '400000 804000 004000 004040 000080 000040 400040 400080 000000 808000 808040 808080 408080 c0c0c0 400040 ffffff').split(' ');
 function showColorDialog(msg) {
     const initial = '#' + (msg.initial & 0xFFFFFF).toString(16).padStart(6, '0');
-    const colorInput = input({type: 'color', id: 'color-picker', class: 'win2k-color', value: initial,
-        style: 'width:100%;'});
+    const colorInput = input({type: 'color', id: 'color-picker', class: 'win2k-color', value: initial, oninput: () => markSwatch()});
+    const swatches = BASIC_COLORS.map(hex => button({type: 'button', class: 'color-swatch', role: 'radio', style: 'background-color:#' + hex,
+        'aria-label': 'Red ' + parseInt(hex.slice(0, 2), 16) + ', green ' + parseInt(hex.slice(2, 4), 16) + ', blue ' + parseInt(hex.slice(4), 16),
+        onclick: (e) => { colorInput.value = '#' + hex; markSwatch(e.currentTarget); }}));
+    // The dialog has two pairs of equal colors, so the one that was clicked is marked.
+    function markSwatch(clicked) {
+        const chosen = clicked || swatches[BASIC_COLORS.indexOf(colorInput.value.slice(1))];
+        swatches.forEach((el, i) => {
+            el.setAttribute('aria-checked', el === chosen ? 'true' : 'false');
+            el.tabIndex = el === (chosen || swatches[0]) ? 0 : -1;
+            if (el === clicked && document.activeElement !== el) swatches[i].focus();
+        });
+    }
+    markSwatch();
     const answer = (color) => {
         if (sendMessage({type: 'color_selected', color}, 'The color was not chosen.')) hideDialog();
     };
+    // Escape and the close button answer ChooseColor too, with no color.
     const cancelColor = () => answer(-1);
-    const sendColor = () => answer(parseInt(colorInput.value.slice(1), 16));
-    showDialog('Choose Color',
-        div({style: 'display:flex; flex-direction:column; gap:10px;'},
-            label({for: 'color-picker', style: 'font-size:11px;'}, 'Color:'),
-            colorInput,
-            div({style: 'display:flex; justify-content:flex-end; gap:6px;'},
-                button({class: 'win2k-button', 'data-dialog-default': '', onclick: sendColor}, 'OK'),
-                button({class: 'win2k-button', onclick: cancelColor}, 'Cancel'))), true);
-    // X/Escape must cancel the chooser like its Cancel button:
-    // dismissDialog alone sent cancel_dialog, which the
-    // blocking ChooseColor also hears, but only while its
-    // handler is installed; routing both dismissals through
-    // color_selected keeps one answer path. A failed (offline)
-    // cancel leaves the dialog up so the choice is not lost.
+    showDialog('Color',
+        div(
+            div({id: 'basic-colors-label'}, 'Basic colors:'),
+            div({class: 'color-grid', role: 'radiogroup', 'aria-labelledby': 'basic-colors-label', onkeydown: (e) => {
+                const step = {ArrowRight: 1, ArrowLeft: -1, ArrowDown: 8, ArrowUp: -8}[e.key];
+                const next = swatches[swatches.indexOf(e.target) + step];
+                if (!step) return;
+                e.preventDefault();
+                next?.click();
+            }}, swatches),
+            div({class: 'color-custom'}, label({for: 'color-picker'}, 'Color:'), colorInput),
+            buttonRow(okCancel('OK', () => answer(parseInt(colorInput.value.slice(1), 16)), cancelColor))), true);
     dialogCancel = cancelColor;
-    setDialogWidth(260);
 }
 
 function openFileDialog(msg) {
     const isSave = msg.mode === 'save';
-    const dlgTitle = isSave ? 'Save As' : 'Open';
     const dlgAction = isSave ? 'Save' : 'Open';
     let currentPath = msg.path || 'Desktop';
-    let pathHistory = [];
-    const filenameInput = input({type: 'text', id: 'dialog_filename', class: 'win2k-edit', dir: 'auto',
+    const pathHistory = [];
+    const filenameInput = input({type: 'text', id: 'dialog_filename', class: 'win2k-edit win2k-field', dir: 'auto',
         'aria-describedby': 'dialog-name-error', 'aria-invalid': 'false'});
     const nameErrorEl = errorBox('dialog-name-error');
     filenameInput.addEventListener('input', hideNameError);
@@ -115,79 +239,56 @@ function openFileDialog(msg) {
         setError(nameErrorEl, '');
         filenameInput.setAttribute('aria-invalid', 'false');
     }
-    const fileListEl = div({class: 'win2k-edit comdlg-file-list', role: 'listbox', tabindex: '0', 'aria-label': 'Files', 'aria-describedby': 'file-list-hint'});
-    const fileListHint = div({id: 'file-list-hint', class: 'sr-only'}, 'Press Enter on a selected folder to open it, or on a selected file to choose it.');
-    // The folder name is shown as the "Look in" value; a
-    // status role announces it when navigation changes it,
-    // so a screen-reader user hears which folder arrived.
-    const lookInLabel = div({id: 'dialog-lookin', class: 'win2k-edit comdlg-lookin', dir: 'auto', role: 'status', 'aria-labelledby': 'dialog-lookin-label'});
-    // The guest sends filter descriptions ("Text files (*.txt)"),
-    // so the pattern lives in the label and narrows the list here.
-    const filterOptions = (msg.filters && msg.filters.length > 0)
-        ? msg.filters.map(f => option(f))
-        : [option('All Files (*.*)')];
+    const fileListEl = div({class: 'comdlg-file-list', role: 'listbox', tabindex: '0', 'aria-label': 'Files', 'aria-describedby': 'file-list-hint'});
+    const fileListHint = div({id: 'file-list-hint', class: 'sr-only'}, 'Press Enter on a folder to open it, or on a file to choose it.');
+    // A live region, so a screen reader hears which folder arrived.
+    const lookInLabel = div({id: 'dialog-lookin', class: 'win2k-edit win2k-field comdlg-lookin', dir: 'auto', role: 'status',
+        'aria-labelledby': 'dialog-lookin-label', style: `background-image:url("${icon('folder16')}")`});
+    // The guest sends descriptions such as "Text files (*.txt)": the pattern is
+    // in the text, and activeFilter reads it from there.
+    const filterOptions = (msg.filters?.length ? msg.filters : ['All Files (*.*)']).map(f => option(f));
     const ftSel = select({id: 'dialog_filetype', class: 'win2k-edit'}, ...filterOptions);
     let listFolders = msg.folders || [];
     let listFiles = msg.files || [];
-    // A browse request is in flight: the list must not keep
-    // showing the previous folder's entries under the new name,
-    // or the user opens a file from the wrong directory.
+    // While a listing is on its way the list is empty: a file of the old folder
+    // under the new name would be the wrong one.
     let listingPending = false;
-    const toolbarButton = (title, picture, onclick) =>
-        button({type: 'button', class: 'comdlg-toolbar-btn', title, 'aria-label': title, onclick},
-            img({src: "data:image/svg+xml;utf8,<svg viewBox='0 0 16 16' width='16' height='16' xmlns='http://www.w3.org/2000/svg' shape-rendering='crispEdges'>" + picture + '</svg>', alt: '', width: 16, height: 16}));
-    const backBtn = toolbarButton('Go To Last Folder Visited', "  <path d='M10 1L4 8l6 7v-3L7 8l3-4z' fill='%23FFFFFF' stroke='%23404040' stroke-width='1' stroke-linejoin='miter'/> <path d='M10 4L7 8l3 4v-1L8 8l2-1z' fill='%23808080'/>", navigateBack);
-    const upBtn = toolbarButton('Up One Level', "  <path d='M8 1L2 8h4v7h4V8h4z' fill='%23FFFFFF' stroke='%23404040' stroke-width='1' stroke-linejoin='miter'/> <path d='M8 4L5 8h2v5h2V8h2z' fill='%23D4D0C8'/>", navigateUp);
-    // The guest browses drive_c/Desktop, so only that place has
-    // a backing path. The other Win2K places are not listed.
-    const desktopPlace = button({type: 'button', class: 'comdlg-place-item', title: 'Desktop', dir: 'auto',
+    const toolbarButton = (title, name, onclick) =>
+        button({type: 'button', class: 'comdlg-toolbar-btn', title, 'aria-label': title, onclick}, picture(icon(name), 16));
+    const backBtn = toolbarButton('Go To Last Folder Visited', 'back16', navigateBack);
+    const upBtn = toolbarButton('Up One Level', 'up16', navigateUp);
+    // The guest browses drive_c/Desktop, so of the places Windows lists only
+    // that one has something behind it.
+    const desktopPlace = button({type: 'button', class: 'comdlg-place-item', dir: 'auto',
         onclick: () => { if (currentPath !== 'Desktop') navigateTo('Desktop'); }},
-        img({src: "data:image/svg+xml;utf8,<svg viewBox='0 0 24 24' width='24' height='24' xmlns='http://www.w3.org/2000/svg' shape-rendering='crispEdges'>  <rect x='2' y='2' width='20' height='15' fill='%233A6EA5' stroke='%23404040' stroke-width='1'/> <rect x='3' y='3' width='18' height='11' fill='%230A246A'/> <rect x='3' y='3' width='18' height='1' fill='%232F5D8A'/> <rect x='5' y='6' width='8' height='2' fill='%238BAC0F'/> <path d='M10 17h4v2h-4z' fill='%23D4D0C8' stroke='%23404040' stroke-width='1'/> <path d='M6 20h12v1H6zM6 19h1v2H6zM17 19h1v2h-1z' fill='%23808080'/> <path d='M6 20h1v1H6zM17 20h1v1h-1z' fill='%23FFFFFF'/></svg>", alt: '', width: 24, height: 24}), span('Desktop'));
+        picture(icon('desktop'), 32), span('Desktop'));
 
-    function setEnabled(btn, on) {
-        btn.style.opacity = on ? '1' : '0.5';
-        btn.style.pointerEvents = on ? 'auto' : 'none';
-        // A pointer-events-disabled button stays in the tab
-        // order and fires on Enter/Space; disable it for real
-        // so keyboard and AT see the same state (WCAG 4.1.2).
-        btn.disabled = !on;
-    }
     /** Show the current folder in "Look in", the toolbar and the places bar. */
     function updateLocation() {
-        // Show just the last folder name, like Windows does; the full
-        // path goes on the tooltip, since two folders with one name
-        // (Desktop/sub and Documents/sub) are otherwise told apart only
-        // by leaving and returning.
+        // The name of the folder, as Windows shows it, with the path in the
+        // tooltip: two folders can have the same name.
         const parts = currentPath.split('/');
         lookInLabel.textContent = parts[parts.length - 1] || currentPath;
         lookInLabel.title = currentPath;
         const atRoot = currentPath === 'Desktop';
-        setEnabled(backBtn, pathHistory.length > 0);
-        setEnabled(upBtn, !atRoot);
+        backBtn.disabled = pathHistory.length === 0;
+        upBtn.disabled = atRoot;
         desktopPlace.classList.toggle('active', atRoot);
-        // aria-current, not aria-pressed: a place is a navigation
-        // target, and pressed belongs to a toggle the same control
-        // turns on and off (WCAG 4.1.2).
         if (atRoot) desktopPlace.setAttribute('aria-current', 'true');
         else desktopPlace.removeAttribute('aria-current');
     }
-    // The rendered item for each name, and the one carrying the
-    // selection. A directory listing can run to thousands of
-    // entries, so selecting walks the map rather than querying
-    // every row the list holds.
+    // The row of each name. A folder can hold thousands of files, so a selection
+    // looks its row up here and does not search the list.
     const itemEls = new Map();
     let selectedItemEl = null;
     function markSelected(el) {
         if (selectedItemEl === el) return;
-        if (selectedItemEl) {
-            selectedItemEl.classList.remove('selected');
-            selectedItemEl.setAttribute('aria-selected', 'false');
+        for (const [row, on] of [[selectedItemEl, false], [el, true]]) {
+            if (!row) continue;
+            row.classList.toggle('selected', on);
+            row.setAttribute('aria-selected', on ? 'true' : 'false');
         }
         selectedItemEl = el;
-        if (el) {
-            el.classList.add('selected');
-            el.setAttribute('aria-selected', 'true');
-        }
     }
     function selectFile(f) {
         filenameInput.value = f;
@@ -196,18 +297,13 @@ function openFileDialog(msg) {
     }
     let fileOpenSent = false;
     function openSelectedFile() {
-        // A double-click's second click and its dblclick both
-        // land here; send the choice once, like a launch.
+        // The second click of a double click and its dblclick both come here.
         if (fileOpenSent) return;
         const f = filenameInput.value.trim();
-        // An empty name has nothing to open and nothing to
-        // explain itself, so say why instead of doing nothing.
-        if (!f) { showNameError(isSave
-            ? 'Type a file name to save.'
-            : 'Type a file name to open.'); return; }
+        if (!f) { showNameError(isSave ? 'Type a file name to save.' : 'Type a file name to open.'); return; }
         hideNameError();
         if (!sendMessage({ type: 'open_file', filename: f, dir: currentPath },
-            'Not connected. The file was not opened.', showNameError)) return;
+            `Not connected. The file was not ${isSave ? 'saved' : 'opened'}.`, showNameError)) return;
         fileOpenSent = true;
         hideDialog();
     }
@@ -217,34 +313,23 @@ function openFileDialog(msg) {
         updateLocation();
         filenameInput.value = '';
         hideNameError();
-        // Show the browse in progress instead of the folder just left.
-        listingPending = true;
         listFolders = [];
         listFiles = [];
+        // Without a connection no listing comes, so there is nothing to wait for.
+        listingPending = sendMessage({ type: 'browse_directory', path: newPath }, 'The folder was not opened.');
         renderFileList();
-        // Request listing; offline would wait forever.
-        if (!sendMessage({ type: 'browse_directory', path: newPath }, 'The folder was not opened.')) {
-            listingPending = false;
-            renderFileList();
-        }
     }
     function openFolder(name) {
         navigateTo(currentPath + '/' + name);
     }
     function navigateBack() {
-        if (pathHistory.length === 0) return;
-        navigateTo(pathHistory.pop(), false);
+        if (pathHistory.length > 0) navigateTo(pathHistory.pop(), false);
     }
     function navigateUp() {
         const parts = currentPath.split('/');
-        if (parts.length <= 1) return; // Already at root
-        navigateTo(parts.slice(0, -1).join('/'));
+        if (parts.length > 1) navigateTo(parts.slice(0, -1).join('/'));
     }
-    // The patterns depend only on the "Files of type" selection,
-    // so they are compiled when it changes instead of once per
-    // name. A directory of a few thousand files used to rebuild
-    // the same handful of expressions that many times on every
-    // filter change and every listing, on the main thread.
+    // Compiled when the choice changes, not once for each of the names.
     let filterSource = null;
     let filterRegexps = [];
     function activeFilter() {
@@ -259,44 +344,32 @@ function openFileDialog(msg) {
                 .replace(/\?/g, '.') + '$'));
         return filterRegexps;
     }
-    /** Does a name pass the active "Files of type" description?
-     * The pattern list is the parenthesized part, e.g.
-     * "Text files (*.txt;*.asc)". A description without one
-     * (or "*.*") shows everything. */
+    /** Whether a name passes the chosen "Files of type": one of the patterns in
+     * its parentheses, as in "Text files (*.txt;*.asc)". Without any, every name
+     * does. */
     function filterMatches(name) {
         const patterns = activeFilter();
-        if (patterns.length === 0) return true;
         const lower = name.normalize('NFC').toLowerCase();
-        return patterns.some(re => re.test(lower));
+        return patterns.length === 0 || patterns.some(re => re.test(lower));
     }
     function renderFileList() {
-        fileListEl.innerHTML = '';
         itemEls.clear();
         selectedItemEl = null;
-        if (listingPending) {
-            van.add(fileListEl, div({class: 'comdlg-empty'}, 'Reading this folder…'));
-            return;
-        }
         const files = listFiles.filter(filterMatches);
-        if (listFolders.length === 0 && files.length === 0) {
-            // An empty folder and a filter that matches nothing are
-            // different situations, so they say so.
-            van.add(fileListEl, div({class: 'comdlg-empty'},
-                listFiles.length === 0
-                    ? 'This folder is empty.'
-                    : 'No files match the selected type.'));
-            return;
-        }
-        // Folders are places, not files, so a filter never hides them.
-        listFolders.forEach(f => addRow(f, 'folder', folderIconSrc, openFolder));
-        files.forEach(f => addRow(f, 'file', fileIconSrc, openFile));
+        const note = listingPending ? 'Reading this folder…'
+            : listFolders.length + files.length > 0 ? ''
+            : listFiles.length === 0 ? 'This folder is empty.' : 'No files match the selected type.';
+        // A folder is a place and not a file, so no filter hides it.
+        fileListEl.replaceChildren(...note ? [div({class: 'comdlg-empty'}, note)] : [
+            ...listFolders.map(f => FileRow(f, 'folder', openFolder)),
+            ...files.map(f => FileRow(f, 'file', openFile))]);
     }
     function openFile(name) {
         selectFile(name);
         openSelectedFile();
     }
-    /** One name in the list; the second click on the selected row opens it. */
-    function addRow(name, type, iconSrc, open) {
+    /** One name in the list. A second click on the selected row opens it. */
+    function FileRow(name, type, open) {
         const item = div({
             class: 'file-item',
             role: 'option',
@@ -305,15 +378,24 @@ function openFileDialog(msg) {
             dir: 'auto',
             'data-name': name,
             'data-type': type,
-            title: 'Select, then click again (or double-click) to open ' + name,
             onclick: () => (selectedItemEl === item ? open : selectFile)(name),
             ondblclick: () => open(name),
-        }, img({src: iconSrc, alt: '', width: 16, height: 16}), span({class: 'file-item-name'}, name));
-        van.add(fileListEl, item);
+        }, picture(icon(type + '16'), 16), span({class: 'file-item-name'}, name));
         itemEls.set(name, item);
+        return item;
     }
+    // Left and Right go to the next column; the other keys are in onListKey.
+    fileListEl.addEventListener('keydown', (e) => {
+        const rows = [...itemEls.values()];
+        const at = rows.indexOf(e.target);
+        if (at < 0 || e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        e.stopPropagation();
+        const column = rows.filter(row => row.offsetLeft === rows[0].offsetLeft).length;
+        rows[at + (e.key === 'ArrowRight' ? column : -column)]?.focus();
+    });
     ftSel.addEventListener('change', renderFileList);
-    window._fileDialogUpdate = function(folders, files, path) {
+    window._fileDialogUpdate = (folders, files, path) => {
         if (path !== undefined) currentPath = path;
         listingPending = false;
         listFolders = folders || [];
@@ -323,38 +405,28 @@ function openFileDialog(msg) {
     };
     renderFileList();
     updateLocation();
-    showDialog(dlgTitle,
+    showDialog(isSave ? 'Save As' : 'Open',
         div({class: 'comdlg-body'},
             div({class: 'comdlg-toolbar-row'},
-                div({id: 'dialog-lookin-label'}, 'Look ', u('i'), 'n:'),
+                div({id: 'dialog-lookin-label'}, isSave ? ['Save ', u('i'), 'n:'] : ['Look ', u('i'), 'n:']),
                 lookInLabel,
-                div({class: 'comdlg-toolbar-btns'},
-                    backBtn,
-                    upBtn)),
-            div({class: 'comdlg-main'},
-                div({class: 'comdlg-places-bar'},
-                    desktopPlace),
-                fileListEl, fileListHint),
-            div({class: 'comdlg-bottom-row'},
+                backBtn, upBtn),
+            div({class: 'comdlg-places-bar'}, desktopPlace),
+            fileListEl, fileListHint,
+            div({class: 'comdlg-fields'},
                 label({for: 'dialog_filename'}, 'File ', u('n'), 'ame:'),
                 filenameInput,
-                button({class: 'win2k-button', 'data-dialog-default': '', onclick: () => {
-                    // If a folder name is typed, navigate into it
+                defaultButton(dlgAction, () => {
+                    // The name of a folder opens the folder.
                     const val = filenameInput.value.trim();
-                    const folderItem = itemEls.get(val);
-                    if (folderItem && folderItem.dataset.type === 'folder') {
-                        openFolder(val);
-                        return;
-                    }
-                    openSelectedFile();
-                }}, dlgAction)),
-            nameErrorEl,
-            div({class: 'comdlg-bottom-row'},
+                    if (itemEls.get(val)?.dataset.type === 'folder') openFolder(val);
+                    else openSelectedFile();
+                }),
+                nameErrorEl,
                 label({for: 'dialog_filetype'}, isSave ? ['Save as ', u('t'), 'ype:'] : ['Files of ', u('t'), 'ype:']),
                 ftSel,
-                button({class: 'win2k-button', onclick: () => closeDialog()}, 'Cancel'))), true
+                pushButton('Cancel', () => closeDialog()))), true
     );
-    setDialogWidth(475);
 }
 
 function openFontDialog(msg) {
@@ -375,49 +447,40 @@ function openFontDialog(msg) {
     const isItalic = () => selStyle % 2 === 1;
     const fontErrorEl = errorBox('font-error');
     const errorAttrs = {'aria-describedby': 'font-error', 'aria-invalid': 'false'};
-    const fontInput = dialogField('fontdlg-font-input', selFont, '160px', errorAttrs);
-    const styleInput = dialogField('fontdlg-style-input', styles[selStyle], '100px', errorAttrs);
-    const sizeInput = dialogField('fontdlg-size-input', String(selSize), '50px', {...errorAttrs, inputmode: 'numeric'});
-    function showFontError(text, el) {
-        setError(fontErrorEl, text);
-        [fontInput, styleInput, sizeInput].forEach(x => x.setAttribute('aria-invalid', x === el ? 'true' : 'false'));
-        el.focus();
+    const fontInput = dialogField('fontdlg-font-input', selFont, '100%', errorAttrs);
+    const styleInput = dialogField('fontdlg-style-input', styles[selStyle], '100%', errorAttrs);
+    const sizeInput = dialogField('fontdlg-size-input', String(selSize), '100%', {...errorAttrs, inputmode: 'numeric'});
+    const inputs = [fontInput, styleInput, sizeInput];
+    function markInvalid(el) {
+        for (const x of inputs) x.setAttribute('aria-invalid', x === el ? 'true' : 'false');
     }
     function hideFontError() {
         setError(fontErrorEl, '');
-        [fontInput, styleInput, sizeInput].forEach(x => x.setAttribute('aria-invalid', 'false'));
+        markInvalid(null);
     }
-    const previewEl = div({class: 'fontdlg-preview', role: 'img', 'aria-label': 'Font preview', style: 'min-height:60px;'}, 'AaBbYyZz');
+    const previewEl = div({class: 'fontdlg-preview', role: 'img', 'aria-label': 'Font preview'}, 'AaBbYyZz');
     function updatePreview() {
         previewEl.style.fontFamily = "'" + selFont + "', sans-serif";
         previewEl.style.fontSize = Math.min(selSize, 48) + 'pt';
         previewEl.style.fontWeight = isBold() ? 'bold' : 'normal';
         previewEl.style.fontStyle = isItalic() ? 'italic' : 'normal';
-        // The sample glyphs alone name nothing for a reader who cannot
-        // see the rendering (WCAG 1.1.1); the label carries the choice.
         previewEl.setAttribute('aria-label', 'Preview in ' + selFont + (isBold() ? ' Bold' : '') + (isItalic() ? ' Italic' : '') + ', ' + selSize + ' point');
     }
     function selectListItem(listEl, value) {
-        listEl.querySelectorAll('.fontdlg-list-item').forEach(el => {
+        for (const el of listEl.children) {
             const on = el.textContent === String(value);
             el.classList.toggle('selected', on);
             el.setAttribute('aria-selected', on ? 'true' : 'false');
+            // The next arrow key starts from here.
             if (on) {
-                // Keep the activedescendant in step with the
-                // chosen row, from typing or pointer as well
-                // as arrows, so the next arrow starts there.
                 listEl.setAttribute('aria-activedescendant', el.id);
                 el.scrollIntoView({block: 'nearest'});
             }
-        });
+        }
     }
-    // The options carry aria-activedescendant via
-    // the listbox container: keyboard focus stays on the
-    // listbox and arrows move the active descendant, which
-    // is the pattern the file list above uses through
-    // onListKey. Enter picks the option under the descendant.
-    function fontList(key, name, width, items, inputEl, choose) {
-        const listEl = div({class: 'fontdlg-list', role: 'listbox', tabindex: '0', 'aria-label': name, style: 'width:' + width + ';'});
+    /** A list under its box. The list keeps the focus: see makeListboxKey. */
+    function fontList(key, name, items, inputEl, choose) {
+        const listEl = div({class: 'fontdlg-list', role: 'listbox', tabindex: '0', 'aria-label': name});
         const pick = (el) => {
             const value = el.textContent;
             choose(value);
@@ -430,14 +493,16 @@ function openFontDialog(msg) {
             class: 'fontdlg-list-item', role: 'option', tabindex: '-1', onclick: (e) => pick(e.currentTarget)}, String(item))));
         return listEl;
     }
-    const fontListEl = fontList('font', 'Font', '160px', fonts, fontInput, (v) => { selFont = v; });
-    const styleListEl = fontList('style', 'Font style', '100px', styles, styleInput, (v) => { selStyle = styles.indexOf(v); });
-    const sizeListEl = fontList('size', 'Size', '50px', sizes, sizeInput, (v) => { selSize = parseInt(v); });
-    // Each box is read when it changes and again by OK, since Enter does not fire
-    // 'change' first. A bad entry is named and put back, never silently.
+    const fontListEl = fontList('font', 'Font', fonts, fontInput, (v) => { selFont = v; });
+    const styleListEl = fontList('style', 'Font style', styles, styleInput, (v) => { selStyle = styles.indexOf(v); });
+    const sizeListEl = fontList('size', 'Size', sizes, sizeInput, (v) => { selSize = parseInt(v, 10); });
+    // A box is read when it changes and again by OK, since Enter fires no
+    // 'change' first. A bad entry is named, and the last good one comes back.
     function refuse(inputEl, value, text) {
         inputEl.value = String(value);
-        showFontError(text, inputEl);
+        setError(fontErrorEl, text);
+        markInvalid(inputEl);
+        inputEl.focus();
         return false;
     }
     function accept(listEl, value) {
@@ -476,22 +541,14 @@ function openFontDialog(msg) {
     updatePreview();
     showDialog('Font',
         div({class: 'fontdlg-body'},
-            div({class: 'fontdlg-col-row'},
-                div({class: 'fontdlg-col', style: 'flex:1;'},
-                    label({for: 'fontdlg-font-input'}, 'Font:'), fontInput, fontListEl),
-                div({class: 'fontdlg-col'},
-                    label({for: 'fontdlg-style-input'}, 'Font style:'), styleInput, styleListEl),
-                div({class: 'fontdlg-col'},
-                    label({for: 'fontdlg-size-input'}, 'Size:'), sizeInput, sizeListEl)),
+            div(labelled(fontInput, 'Font:'), fontListEl),
+            div(labelled(styleInput, 'Font style:'), styleListEl),
+            div(labelled(sizeInput, 'Size:'), sizeListEl),
+            div({class: 'dlg-buttons-column'}, okCancel('OK', onOK)),
             fontErrorEl,
-            div({style: 'display:flex; gap:8px; align-items:flex-start; margin-bottom:8px;'},
-                groupBox('Sample', previewEl, ' flex:1;'),
-                div({style: 'display:flex; flex-direction:column; gap:4px;'}, okCancel('OK', onOK)))), true
+            groupBox('Sample', previewEl)), true
     );
-    setDialogWidth(440);
-    // Scroll to initial selections. This also seeds each
-    // listbox's aria-activedescendant, which must be set
-    // before the dialog takes focus, not 50ms after it.
+    // Before the dialog takes the focus: this names the active row of each list.
     selectListItem(fontListEl, selFont);
     selectListItem(styleListEl, styles[selStyle]);
     selectListItem(sizeListEl, String(selSize));
@@ -500,15 +557,14 @@ function openFontDialog(msg) {
 function showPrintDialog(msg) {
     const minPage = msg.min || 1;
     const maxPage = msg.max || 100;
-    const from = numberField('print-from-input', 'From', msg.from || 1, '50px', 'print-range-error', minPage, maxPage);
-    const to = numberField('print-to-input', 'To', msg.to || 1, '50px', 'print-range-error', minPage, maxPage);
-    const copies = numberField('print-copies-input', 'Copies', msg.copies || 1, '50px', 'print-range-error', 1, 999);
+    const from = numberField('print-from-input', 'From', msg.from || 1, '48px', 'print-range-error', minPage, maxPage);
+    const to = numberField('print-to-input', 'To', msg.to || 1, '48px', 'print-range-error', minPage, maxPage);
+    const copies = numberField('print-copies-input', 'Copies', msg.copies || 1, '48px', 'print-range-error', 1, 999);
     const rangeError = errorBox('print-range-error');
     function refreshRangeError() {
         const bad = from.value > to.value;
         setError(rangeError, bad ? 'The "To" page cannot be before the "From" page.' : '');
-        from.el.setAttribute('aria-invalid', bad ? 'true' : 'false');
-        to.el.setAttribute('aria-invalid', bad ? 'true' : 'false');
+        for (const field of [from, to]) field.el.setAttribute('aria-invalid', bad ? 'true' : 'false');
         if (bad) from.el.focus();
         return bad;
     }
@@ -518,79 +574,77 @@ function showPrintDialog(msg) {
         return n !== null;
     }
     const fields = [from, to, copies];
-    fields.forEach(field => field.el.addEventListener('change', () => { if (updateField(field)) refreshRangeError(); }));
+    for (const field of fields) field.el.addEventListener('change', () => { if (updateField(field)) refreshRangeError(); });
     function sendPrint() {
-        // Every field is read before any refusal, so each bad one is marked.
+        // Read every field before the first refusal, so each bad one is marked.
         if (!fields.map(updateField).every(Boolean) || refreshRangeError()) return;
         if (sendMessage({ type: 'print_chosen', from: from.value, to: to.value, copies: copies.value },
             'The print settings were not sent.')) hideDialog();
     }
     showDialog('Print',
-        div({class: 'fontdlg-body'},
-            div({class: 'fontdlg-col-row', style: 'align-items:flex-end; gap:10px; padding:8px 0;'},
-                fields.map(field => labelledColumn(field.el, field.name + ':'))),
+        div({class: 'printdlg-body'},
+            groupBox('Print range', div({class: 'dlg-row'}, labelled(from.el, 'From:'), labelled(to.el, 'To:')),
+                div(`Enter page numbers from ${minPage} to ${maxPage}.`)),
+            groupBox('Copies', div({class: 'dlg-row'}, labelled(copies.el, 'Number of copies:'))),
             rangeError,
-            div({style: 'display:flex; justify-content:flex-end; gap:8px; margin-top:10px;'}, okCancel('Print', sendPrint))), true
+            buttonRow(okCancel('Print', sendPrint))), true
     );
-    setDialogWidth(360);
 }
 
 function showPageSetupDialog(msg) {
     const margins = ['left', 'top', 'right', 'bottom'].map(side => numberField('ps-' + side + '-input',
-        side[0].toUpperCase() + side.slice(1), msg[side] ?? 1000, '70px', 'ps-margin-error', 0, Infinity));
+        side[0].toUpperCase() + side.slice(1), msg[side] ?? 1000, '64px', 'ps-margin-error', 0, Infinity));
     const marginError = errorBox('ps-margin-error');
+    const paperW = msg.paperW || 8500, paperH = msg.paperH || 11000;
+    let orientation = msg.orientation || 0;
+    // A small page with the margins as a dotted line, drawn from what is typed.
+    const pageArea = div();
+    const page = div({class: 'pagesetup-page', 'aria-hidden': 'true'}, pageArea);
+    function drawPage() {
+        const [w, h] = orientation ? [paperH, paperW] : [paperW, paperH];
+        const scale = 96 / Math.max(w, h, 1);
+        setSize(page, Math.round(w * scale), Math.round(h * scale));
+        pageArea.style.inset = [1, 2, 3, 0].map(i => Math.min(48, Math.round(margins[i].value * scale)) + 'px').join(' ');
+    }
     function readMargin(field) {
         const n = readNumber(field, marginError);
-        if (n !== null) setError(marginError, '');
+        if (n === null) return n;
+        setError(marginError, '');
+        keepNumber(field, n);
+        drawPage();
         return n;
     }
-    margins.forEach(field => field.el.addEventListener('change', () => {
-        const n = readMargin(field);
-        if (n !== null) keepNumber(field, n);
-    }));
+    for (const field of margins) field.el.addEventListener('change', () => readMargin(field));
     function sendPageSetup() {
         const values = [];
         for (const field of margins) {
-            // Stop at the first bad field: a valid one
-            // after it must not hide its error again.
+            // Stop here, or the next good field would hide the message.
             const n = readMargin(field);
             if (n === null) return;
             values.push(n);
         }
-        margins.forEach((field, i) => keepNumber(field, values[i]));
         const [left, top, right, bottom] = values;
-        if (sendMessage({ type: 'page_setup_chosen', left, top, right, bottom,
-            paperW: msg.paperW || 8500, paperH: msg.paperH || 11000, orientation },
+        if (sendMessage({ type: 'page_setup_chosen', left, top, right, bottom, paperW, paperH, orientation },
             'The page setup was not sent.')) hideDialog();
     }
-    let orientation = msg.orientation || 0;
-    // Seeded from the guest orientation: opened unchecked, a landscape setup
-    // reaching OK untouched would show portrait with nothing on screen saying so.
-    const landscapeChk = input({type: 'checkbox', id: 'ps-landscape', checked: !!msg.orientation, style: 'margin-right:4px;',
-        onchange: (e) => { orientation = e.target.checked ? 1 : 0; }});
+    const landscapeChk = input({type: 'checkbox', id: 'ps-landscape', checked: !!msg.orientation,
+        onchange: (e) => { orientation = e.target.checked ? 1 : 0; drawPage(); }});
+    drawPage();
     showDialog('Page Setup',
-        div({class: 'fontdlg-body'},
-            div({style: 'font-size:11px; margin-bottom:6px;'}, 'Margins (' + (msg.units || '0.001 in') + '):'),
-            div({class: 'fontdlg-col-row', style: 'align-items:flex-end; gap:10px; margin-bottom:10px;'},
-                margins.map(field => labelledColumn(field.el, field.name + ':'))),
+        div({class: 'pagesetup-body'},
+            div({class: 'pagesetup-preview'}, page),
+            groupBox('Orientation', checkRow(landscapeChk, 'Landscape')),
+            groupBox(`Margins (${msg.units || '0.001 in'})`,
+                div({class: 'pagesetup-margins'}, margins.map(field => labelled(field.el, field.name + ':')))),
             marginError,
-            div({style: 'font-size:11px; margin-bottom:6px;'}, 'Orientation:'),
-            div({style: 'display:flex; align-items:center; gap:6px; margin-bottom:10px;'},
-                landscapeChk, label({for: 'ps-landscape'}, 'Landscape')),
-            div({style: 'display:flex; justify-content:flex-end; gap:8px;'}, okCancel('OK', sendPageSetup))), true
+            buttonRow(okCancel('OK', sendPageSetup))), true
     );
-    setDialogWidth(420);
 }
 
 function openFindDialog(msg) {
     const isReplace = msg.mode === 'replace';
-    // min-height matches every other host dialog field: the
-    // 20px default sat under the 24px target floor (WCAG 2.5.8).
-    // win2k-edit like every sibling host-dialog field (file, font, print,
-    // page setup): without it these two kept the browser's rounded,
-    // unpainted well beside era bevelled buttons and labels.
-    // Kept beside the boxes: a line break the guest seeded is dropped by a
-    // one-line box, but still searched for until the text is edited.
+    // Beside the boxes: a one-line box drops a line break the guest put in the
+    // text, but the search keeps it until the text is edited.
     let findText = msg.findText || '';
     let replaceText = msg.replaceText || '';
     const findInput = dialogField('find-input', findText, '100%', {'aria-describedby': 'find-error'});
@@ -598,11 +652,6 @@ function openFindDialog(msg) {
         {oninput: (e) => { replaceText = e.target.value; }});
     const matchCaseCheck = input({type: 'checkbox', id: 'find-match-case'});
     const searchUp = input({type: 'radio', name: 'find-dir', id: 'find-up'});
-    // An empty search used to POST anyway: "Find Next" with
-    // no text did nothing visible, so the user could not
-    // tell an empty field from a failed search. Name it in
-    // place, the way the file/print dialogs do, and keep
-    // focus there so typing the text is the next action.
     const findError = errorBox('find-error');
     findInput.addEventListener('input', () => {
         findText = findInput.value;
@@ -611,7 +660,7 @@ function openFindDialog(msg) {
     });
     function sendFindAction(action) {
         if (action !== 'close' && findText === '') {
-            setError(findError, 'Type text to find.');
+            setError(findError, 'Type the text to find.');
             findInput.setAttribute('aria-invalid', 'true');
             findInput.focus();
             return false;
@@ -622,39 +671,71 @@ function openFindDialog(msg) {
             matchCase: matchCaseCheck.checked, searchDown: !searchUp.checked
         }, 'The command was not sent.');
     }
-    // The find dialog is the guest's, so closing it reports a
-    // close the way its own Cancel button does.
+    // The dialog is the guest's, so its Cancel button tells the guest.
     function closeFindDialog() {
         if (sendFindAction('close')) hideDialog();
     }
-    const textRow = (text, field) => div({style: 'display:flex; align-items:center; gap:8px; margin-bottom:8px;'},
-        label({for: field.id, style: 'min-width:80px;'}, text), field);
-    const actionButton = (text, onclick, attrs) =>
-        button({class: 'win2k-button', style: 'min-width:80px;', ...attrs, onclick}, text);
     showDialog(isReplace ? 'Replace' : 'Find',
-        div({style: 'display:flex; gap:12px;'},
-            div({style: 'flex:1;'},
-                textRow('Find what:', findInput),
-                findError,
-                isReplace ? textRow('Replace with:', replaceInput) : '',
-                div({style: 'display:flex; align-items:center; gap:16px; margin-top:4px;'},
-                    div({style: 'display:flex; align-items:center; gap:4px;'}, matchCaseCheck, label({for: 'find-match-case'}, 'Match case')),
-                    isReplace ? '' : groupBox('Direction',
-                        div({style: 'display:flex; gap:12px;'},
-                            div(searchUp, label({for: 'find-up'}, 'Up')),
-                            div(input({type: 'radio', name: 'find-dir', id: 'find-down', checked: true}), label({for: 'find-down'}, 'Down')))))),
-            div({style: 'display:flex; flex-direction:column; gap:4px;'},
-                actionButton('Find Next', () => sendFindAction('find_next'), {'data-dialog-default': ''}),
+        div({class: 'finddlg-body'},
+            div(
+                div({class: 'finddlg-fields'},
+                    labelled(findInput, 'Find what:'),
+                    findError,
+                    isReplace ? labelled(replaceInput, 'Replace with:') : []),
+                div({class: 'finddlg-options'},
+                    checkRow(matchCaseCheck, 'Match case'),
+                    isReplace ? '' : groupBox('Direction', div({class: 'dlg-row'},
+                        checkRow(searchUp, 'Up'),
+                        checkRow(input({type: 'radio', name: 'find-dir', id: 'find-down', checked: true}), 'Down'))))),
+            div({class: 'dlg-buttons-column'},
+                defaultButton('Find Next', () => sendFindAction('find_next')),
                 isReplace ? [
-                    actionButton('Replace', () => sendFindAction('replace')),
-                    actionButton('Replace All', () => sendFindAction('replace_all')),
+                    pushButton('Replace', () => sendFindAction('replace')),
+                    pushButton('Replace All', () => sendFindAction('replace_all')),
                 ] : [],
-                actionButton('Cancel', closeFindDialog))), true
+                pushButton('Cancel', closeFindDialog))), true
     );
     dialogCancel = closeFindDialog;
     dialogKind = 'find';
-    setDialogWidth(isReplace ? 420 : 380);
 }
+
+/** Open a dialog the guest knows nothing of: it closes here, without a message. */
+function showOwnDialog(title, content) {
+    showDialog(title, content, true);
+    dialogKind = 'own';
+    dialogCancel = hideDialog;
+}
+
+DIALOG_BUILDERS.set('about', () => {
+    const row = (name, value) => value ? [div(name), div({dir: 'auto'}, value)] : [];
+    showOwnDialog('About Zine',
+        div({class: 'aboutdlg-body'},
+            div({class: 'aboutdlg-banner', style: `--blocks: url("${wallpaper('#445c04', '#64800a', '#c0dc40', '#8bac0f')}")`},
+                picture(icon('zine'), 64), div(div({class: 'aboutdlg-name'}, 'Zine'), 'Runs Win98 and Win2K programs')),
+            div(
+                div('Zine runs 32-bit programs of the Win98 and Win2K era on Linux, macOS and in the browser, without Windows or Wine.'),
+                div({class: 'aboutdlg-copyright'}, 'Copyright \u00a9 2026 Marcel W. Wysocki and Zine contributors. MIT License.'),
+                div({class: 'popup-separator'}),
+                div({class: 'aboutdlg-facts'},
+                    row('Program:', canvasGuestTitle), row('Display:', canvasGuestSize && canvasGuestSize + ' pixels'))),
+            buttonRow(defaultButton('OK', hideDialog))));
+});
+
+DIALOG_BUILDERS.set('shut_down', () => {
+    const actions = [
+        ['Shut down', 'Asks the program to close. Zine ends when the program ends.', closeWindow],
+        ['Reconnect', 'Connects this page to Zine again. The program keeps running.', connect],
+    ];
+    const what = div({class: 'shutdowndlg-what', id: 'shutdown-what'}, actions[0][1]);
+    const choice = select({id: 'shutdown-choice', class: 'win2k-edit', 'aria-describedby': 'shutdown-what',
+        onchange: () => { what.textContent = actions[choice.selectedIndex][1]; }},
+        actions.map(([name]) => option(name)));
+    showOwnDialog('Shut Down Zine',
+        div({class: 'shutdowndlg-body'},
+            picture(icon('shutdown'), 32),
+            div(label({for: 'shutdown-choice'}, 'What do you want Zine to do?'), choice, what),
+            buttonRow(okCancel('OK', () => { const [,, run] = actions[choice.selectedIndex]; hideDialog(); run(); }, hideDialog))));
+});
 
 window.__zineDialogsReady = true;
 if (window.__zineDialogsLoaded) window.__zineDialogsLoaded();
