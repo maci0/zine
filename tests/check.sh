@@ -74,26 +74,18 @@ if [[ "$have_bun" != "$pinned_bun" ]]; then
     exit 1
 fi
 
-# ShellCheck and readelf (binutils) run gate steps whose findings and output
-# format follow their version, so the gate pins them like the interpreters
-# above instead of taking the host's copy: a newer shellcheck can reject
-# constructs an older one accepts (and vice versa), and readelf column
-# layout is not a stable interface. Check the Debian package version via
-# dpkg (`readelf --version` names only the binutils release, and the
-# package patch revision is what apt installs). The one declaration is the
-# `version=` line of the pinned install in .github/workflows/ci.yml, read
-# out of it here, so a bump cannot leave the gate checking another version
-# than CI installs. `dpkg-query` is a required tool above, so its absence
-# fails preflight by name; the fallback below still covers a dpkg-query
-# that answers nothing for these packages, and a host whose dpkg database
-# is absent. A host without either reports none and fails here by name
-# rather than as a step traceback.
+# The findings of ShellCheck and the output format of readelf (binutils) depend
+# on their version, so the gate pins them like the interpreters above. The pins
+# are the shellcheck_version= and binutils_version= lines in
+# .github/workflows/ci.yml, read here, so the gate and CI cannot differ.
+# Versions are compared as Debian package versions via dpkg-query (`readelf
+# --version` names only the binutils release, and the package patch revision is
+# what apt installs), with a fallback below for hosts whose dpkg does not know
+# these packages.
 pinned_shellcheck=$(sed -n 's/^ *shellcheck_version=\([0-9][^ ]*\).*/\1/p' .github/workflows/ci.yml)
 pinned_binutils=$(sed -n 's/^ *binutils_version=\([0-9][^ ]*\).*/\1/p' .github/workflows/ci.yml)
-# Both reads must yield exactly one line: a second matching line would
-# otherwise be taken silently (head) or compared as one multi-line value
-# and refused under a wrong-version message instead of naming the
-# duplicate pin line CI's own cache-key read already refuses on.
+# Both reads must yield exactly one line, or a duplicate pin line would be
+# reported as a wrong version.
 if [[ -z "$pinned_shellcheck" || $(printf '%s\n' "$pinned_shellcheck" | grep -c .) -ne 1 ]]; then
     printf 'expected exactly one pinned shellcheck_version= line in .github/workflows/ci.yml, found: %s\n' "${pinned_shellcheck:-none}" >&2
     exit 1
@@ -104,13 +96,10 @@ if [[ -z "$pinned_binutils" || $(printf '%s\n' "$pinned_binutils" | grep -c .) -
 fi
 have_shellcheck=""
 have_binutils=""
-# `dpkg-query` is a required tool above, so it is present here; what varies
-# is whether it answers for these packages. Fall back to each tool's own
-# version line only when dpkg-query answers nothing for that package (a
-# host with no dpkg database, or a tool installed outside dpkg): an empty
-# answer is not a version mismatch, and the Debian branch below would
-# otherwise refuse a correct upstream install with "none". A non-empty
-# answer that differs from the pin is still a hard refusal.
+# dpkg-query is a required tool above, but it may answer nothing for these
+# packages (a host with no dpkg database, or a tool installed outside dpkg).
+# Fall back to the tool's own version line only then; an answer that differs
+# from the pin is refused.
 if command -v dpkg-query >/dev/null 2>&1; then
     have_shellcheck=$(dpkg-query -W -f='${Version}' shellcheck 2>/dev/null || true)
     have_binutils=$(dpkg-query -W -f='${Version}' binutils 2>/dev/null || true)
@@ -171,8 +160,7 @@ step_names=(
     build-wasm32
     build-wasm64
     # The external-stub DLLs are a shipped target with its own root sources
-    # (src/dll/, src/win32_dll_api.zig); without this they are never compiled
-    # and a break in them merges unnoticed.
+    # (src/dll/, src/win32_dll_api.zig); nothing else compiles them.
     dll
     # Embedding stubs is the default; external-stubs is the other half of
     # that switch and compiles src/dll/ through a different path.
@@ -180,15 +168,14 @@ step_names=(
     reproducible
     check_sbom
     test
-    # After test: check_tests proves collection against the test
-    # binary the test step just built (see its stale-binary note).
+    # After test: check_tests proves collection against the test binary the test
+    # step just built.
     check_tests
     test-shipped
     test-cli
     test-cli-x86_64
-    # The benchmark harness self-check: it runs no zine build, only the
-    # host bench pair at a short guest budget, and proves its own
-    # verdicts refuse the wrong binary and the doubled workload.
+    # The benchmark harness self-check: no zine build, only the host bench pair
+    # at a short guest budget, with runs that benchmark.sh must refuse.
     check_bench
     fuzz
 )
@@ -215,24 +202,18 @@ step_commands=(
     'zig build test-cli --summary all'
     'zig build test-cli -Darch=x86_64 --summary all'
     'check_bench'
-    # Short budget locally; the untrusted-input parsers otherwise never run
-    # outside a hand-run `zig build fuzz`. CI raises it through
-    # ZINE_FUZZ_SECONDS, which the function below reads, so the command stays
-    # in this file.
+    # Short budget locally; no other step fuzzes the untrusted-input parsers. CI
+    # raises it through ZINE_FUZZ_SECONDS, which the function below reads, so
+    # the command stays in this file.
     'fuzz'
 )
 
 # The gate and CI have to run the same steps. .github/workflows/ci.yml names
-# them one per CI step so a failure names the target that broke, which is a
-# second list to keep: a step added to step_names below reaches neither a pull
-# request nor a push to main until the workflow names it, and every other step
-# still passes, so the check silently stops existing. This compares the two
-# lists in both directions and fails on any step either side never invokes:
-# a workflow line naming a step the gate does not have would pass the
-# one-way check while running nothing locally, and a duplicated name in
-# step_names would make the gate's own count lie. AGENTS.md asks for a new
-# gate to land in both files; this is what makes that ask enforceable rather
-# than a rule a reviewer has to remember.
+# them one per CI step, so a failure names the target that broke, and that is a
+# second list to keep. This compares the two in both directions: a step missing
+# from the workflow would never run in CI, a workflow line may only name a step
+# the gate has, and a duplicated name in step_names would make the gate's own
+# count wrong. AGENTS.md asks for a new gate to land in both files.
 check_ci() {
     local workflow=.github/workflows/ci.yml name missing=() seen_names=()
     if [[ ! -f "$workflow" ]]; then
@@ -258,9 +239,8 @@ check_ci() {
         printf 'add one "run: bash tests/check.sh <step>" line per step to %s\n' "$workflow" >&2
         return 1
     fi
-    # The other direction: every step the workflow invokes must be a step
-    # the gate runs, or CI runs a name no local gate knows (check.sh would
-    # exit 2 there only if CI actually reached that line).
+    # The other direction: every step the workflow invokes must be a step the
+    # gate runs.
     local ci_names=() extra=()
     while IFS= read -r name; do
         [[ -n "$name" ]] && ci_names+=("$name")
@@ -281,16 +261,14 @@ check_ci() {
     printf 'check_ci: CI invokes all %d gate steps\n' "${#step_names[@]}"
 }
 
-# Every tracked script, wherever it lives, must stay shellcheck-clean. This
-# matches the CI command so a script outside tests/ cannot slip through locally.
-# The NUL-delimited read keeps paths with spaces intact, and the array keeps
+# Every tracked script, wherever it lives, must stay shellcheck-clean. The
+# NUL-delimited read keeps paths with spaces intact, and the array keeps
 # the argument list off xargs, whose -r is a GNU extension BSD xargs rejects.
 #
 # The workflow's inline `run: |` blocks are shell too, and the apt install
 # among them runs under sudo, so they are extracted and checked here as file
-# scripts: a quoting or word-splitting bug there otherwise reaches CI long
-# after this gate reported clean. Only block scalars are extracted; a
-# one-line `run: bash tests/check.sh ...` carries no logic to check.
+# scripts. Only block scalars are extracted; a one-line `run: bash
+# tests/check.sh ...` carries no logic to check.
 check_shell() {
     local scripts=() script
     while IFS= read -r -d '' script; do
@@ -301,23 +279,21 @@ check_shell() {
         return 1
     fi
     # The gate runs each step inside `if ! ...`, which suspends errexit for
-    # the whole body, so a failing shellcheck here would be printed and then
-    # forgotten: the status is collected and returned, the way the workflow
-    # block loop below does.
+    # the whole body, so the status is collected and returned, as in the
+    # workflow block loop below.
     local status=0
     # --severity=style is also the .shellcheckrc severity; passing it here keeps the
-    # gate strict even where an ambient rc (or `--norc` in a wrapper) would
-    # otherwise drop style findings to warnings nobody reads.
+    # gate strict even where an ambient rc (or `--norc` in a wrapper) would drop
+    # style findings to warnings.
     shellcheck -x --severity=style "${scripts[@]}" || status=1
-    # Mode guard: a command that times, benchmarks or profiles must name
-    # the optimized mode, or a figure taken in safe/debug stands beside
-    # the shipped one as a faster wrong answer. Lines using the
-    # benchmark/profile vocabulary are required to carry
+    # Mode guard: a command that times, benchmarks or profiles must name the
+    # optimized mode, or its figures come from a safe or debug build. Lines
+    # using the benchmark/profile vocabulary are required to carry
     # -Doptimize=fast (the mode tests/benchmark.sh selects for every
-    # timed build); the gate's own debug/safe builds never use that
-    # vocabulary, so no allowlist is needed today. A build line that
-    # merely mentions the word in a comment or echo is not a timing
-    # command, so only lines invoking `zig build` are checked.
+    # timed build); the gate's own debug/safe builds never use that vocabulary,
+    # so there is no allowlist. A build line that merely mentions the word in a
+    # comment or echo is not a timing command, so only lines invoking `zig
+    # build` are checked.
     local timing_line
     for script in "${scripts[@]}"; do
         # tests/check.sh holds the pattern text itself; its own lines
@@ -368,9 +344,8 @@ check_shell() {
         found=$((found + 1))
         # GITHUB_OUTPUT, GITHUB_STEP_SUMMARY and RUNNER_OS are provided by
         # the runner, not the script, so they are declared in the checked
-        # preamble instead of excluding SC2154 wholesale: a misspelled
-        # runner variable in a block then still fails, while the runner's
-        # own variables pass. GitHub `${{ ... }}` expressions are substituted
+        # preamble. Excluding SC2154 would let a misspelled runner variable
+        # pass. GitHub `${{ ... }}` expressions are substituted
         # by the runner before bash sees the block, so the checked copy
         # replaces each one with a placeholder variable expansion: a
         # literal `${{ steps.x.outputs.y }}` is not shell, and shellcheck's
@@ -394,33 +369,25 @@ check_shell() {
 
 # Nothing else in the gate analyzes the tracked C sources: the Zig build never
 # sees them (the benchmark sources under tests/ are compiled by benchmark.sh,
-# not by `zig build`). Every tracked C source is enumerated repo-wide, so a
-# C file added outside tests/ is analyzed instead of merging unseen.
-# `zig cc` is already a required tool and is pinned to the same
-# version CI installs, so it is the analyzer, and the warnings it would print
-# are errors here. Only compilation runs, so the objects land in the gitignored
+# not by `zig build`). Every tracked C source is enumerated repo-wide, so a C
+# file added outside tests/ is analyzed too. `zig cc` is the analyzer, because
+# it is a required tool pinned to the version CI installs, and its warnings are
+# errors here. Only compilation runs, so the objects land in the gitignored
 # .scratch/ instead of the repo root.
 #
-# src/gui/fltk_bridge.cpp is deliberately absent: it is C++ and needs the
-# FLTK 1.4 headers, so check_cxx below covers it instead.
+# src/gui/fltk_bridge.cpp is absent: it is C++ and needs the FLTK 1.4 headers,
+# so check_cxx below covers it.
 check_c() {
     local objdir=".scratch/c-check"
     mkdir -p "$objdir"
-    # -Weverything is the whole clang set rather than the handful -Wall names,
-    # and every tracked source compiles clean under it except the suppression
-    # below. -Wunsafe-buffer-usage flags the pointer arithmetic both benchmark
-    # loops are written as; drop it only with those loops. Drop a suppression
-    # when its findings are fixed, not before. -Wpadded was dropped: no tracked
-    # source trips it, verified by compiling without it. The per-file
-    # -Wno-declaration-after-statement for tests/cpubench_win32.c was dropped
-    # the same way once its two mixed-declaration sites moved to the top of
-    # their blocks, so both tracked C sources now compile under the one flag
-    # set; only the x86-windows-gnu target still differs for that file.
-    # -Wno-gcc-install-dir-libstdcxx is not a source finding at all: it is a
-    # clang driver notice about which host GCC directory would be preferred
-    # (both 13 and 14 are installed on some hosts), and -Werror promotes the
-    # notice to a failure before any source is read. Silencing the driver
-    # notice keeps -Weverything -Werror meaningful for the sources.
+    # -Weverything is the whole clang set, and every tracked source compiles
+    # clean under it with these suppressions. -Wunsafe-buffer-usage flags the
+    # pointer arithmetic both benchmark loops are written as; drop its
+    # suppression only with those loops. Drop a suppression when its findings
+    # are fixed, not before. -Wno-gcc-install-dir-libstdcxx is not about a
+    # source: clang's driver prints a notice about which host GCC directory it
+    # would prefer (both 13 and 14 are installed on some hosts), and -Werror
+    # makes that notice fail before any source is read.
     local flags=(
         -std=c99
         -Werror -Weverything -Wno-gcc-install-dir-libstdcxx
@@ -428,9 +395,7 @@ check_c() {
     )
     # The gate runs each step inside `if ! ...`, which suspends errexit for the
     # whole body, so a compile that fails does not stop the loop. The status is
-    # collected and returned here: without it a warning in the first source is
-    # printed and then forgotten, and the step reports success on a C file that
-    # does not compile.
+    # collected and returned here.
     local src status=0 count=0
     while IFS= read -r src; do
         count=$((count + 1))
@@ -443,17 +408,12 @@ check_c() {
     zig cc -c -o "$objdir/cpubench_win32.o" -target x86-windows-gnu \
         "${flags[@]}" \
         tests/cpubench_win32.c || status=1
-    # fltk_bridge.h is the one tracked header, consumed as C by zig's
-    # translate-c (which carries no warning flags) and as C++ by the bridge
-    # (check_cxx above), so its C face is analyzed nowhere. Compile it as a
-    # C translation unit under the same flag set; a warning there then
-    # blocks here instead of surfaceing only in a -Dfltk build. The staged
-    # TU is regenerated each run under .scratch/ and needs no tracked file.
-    # A missing header is a failure by name, not a skipped branch: the
-    # file is tracked and build.zig names it as the translate-c root, so
-    # its absence breaks the C face whatever this step says. Testing for
-    # it and compiling only when present let a deleted header pass this
-    # step on the remaining sources alone.
+    # fltk_bridge.h is the one tracked header. zig's translate-c consumes it as
+    # C, without warning flags, and the bridge as C++ (check_cxx below), so
+    # compile it here as a C translation unit under the same flag set. The
+    # staged TU is regenerated each run under .scratch/. A missing header is a
+    # failure by name: the file is tracked, and build.zig names it as the
+    # translate-c root.
     if [[ -f src/gui/fltk_bridge.h ]]; then
         printf '#include "fltk_bridge.h"\n' >"$objdir/fltk_bridge_hdr.c"
         zig cc -c -o "$objdir/fltk_bridge_hdr.o" "${flags[@]}" -Isrc/gui "$objdir/fltk_bridge_hdr.c" || status=1
@@ -465,35 +425,27 @@ check_c() {
 }
 
 # src/gui/fltk_bridge.cpp is the one tracked C++ source, and the Zig build
-# only reaches it under `zig build -Darch=x86_64 -Dfltk`, so without a step
-# here nothing in the gate analyzes it: a warning, or a syntax error, merges
-# unseen and surfaces only in someone's FLTK build. `zig build check-cxx`
-# compiles the file alone with the flags build.zig gives the -Dfltk
-# executable, so the include paths and the warning set stay defined once, in
-# build.zig. It links nothing: the FLTK executable also needs X11, Xft and
-# fontconfig, and the gate has no business requiring a display stack to
-# check one file's warnings. The FLTK development headers are the only
-# requirement, CI installs them, and build.zig names the packages when it
-# finds them in neither the Arch nor the Debian layout.
+# only reaches it under `zig build -Darch=x86_64 -Dfltk`, so nothing else in the
+# gate analyzes it. `zig build check-cxx` compiles the file alone with the flags
+# build.zig gives the -Dfltk executable, so the include paths and the warning
+# set stay defined once, in build.zig. It links nothing: the FLTK executable
+# also needs X11, Xft and fontconfig, and the gate should not need a display
+# stack for one file's warnings. The FLTK development headers are
+# the only requirement, CI installs them, and build.zig names the packages when
+# it finds them in neither the Arch nor the Debian layout.
 check_cxx() {
     zig build check-cxx --summary all
 }
 
-# src/gui/app.js and src/gui/dialogs.js are embedded into the wasm artifact
-# and served to a browser, so a syntax error in either ships and surfaces
-# only as a page that does not run.
-# Nothing else in the gate reads it: the Zig build only carries the bytes, and
-# the CLI suites drive the emulator, not the Web UI. Bun's built-in Transpiler
-# parses each file and stops, so a construct a browser would accept is not the
-# gate's business. bun is the version .bun-version pins, installed by CI's
-# setup-bun step, and the vendored VanJS bundle is checked with the rest: it is
-# a local repackaging, not an upstream artifact, and a browser parses it the
-# same way.
-# Inline <script> blocks in tracked HTML are scripts too and *.js never
-# sees them: tests/gui_file_dialog.html carries its harness inline, so a
-# syntax error there passed this step and surfaced only when someone opened
-# the page. Both tracked *.js files and inline <script> blocks are parsed by
-# tests/scripts/check_web.ts via Bun's built-in Transpiler.
+# src/gui/app.js and src/gui/dialogs.js are embedded into the wasm artifact and
+# served to a browser, so a syntax error in either ships as a page that does not
+# run. Nothing else in the gate reads them: the Zig build only carries the
+# bytes, and the CLI suites drive the emulator, not the Web UI.
+# tests/scripts/check_web.ts parses every tracked *.js file, and the inline
+# <script> blocks in tracked HTML (tests/gui_file_dialog.html carries its
+# harness inline), with the built-in Transpiler of the bun version .bun-version
+# pins. The vendored VanJS bundle is checked with the rest: it is a local
+# repackaging, not an upstream artifact.
 check_web() {
     bun tests/scripts/check_web.ts
 }
@@ -509,17 +461,14 @@ check_scripts() {
 
 # A test block only runs when src/test_root.zig reaches its file, directly or
 # through another import, so a new test file nobody imports compiles clean and
-# runs nowhere: the suite stays green with its tests silently absent. This
-# walks the static @import graph from the test root and fails on every tracked
-# source holding a test declaration that walk does not reach, and on every
-# test-bearing source not named directly in the root: transitive reach can
-# vanish with one import refactor while the suite stays green, so a note
-# nobody reads is the silent-loss case this check exists to close. Every spelling
-# counts — `test "name" {`, anonymous `test {`, and `test decl {` — or a file
-# using one of the others held tests this walk never looked for. An unreadable
-# file fails by name rather than counting as test-free. The walk follows every
-# literal import textually, including conditional ones (runner.zig's
-# `if (embed_stubs) @import(...) else void`), so it can over-count
+# runs nowhere. This walks the static @import graph from the test root and fails
+# on every tracked source holding a test declaration that walk does not reach,
+# and on every test-bearing source not named directly in the root, since
+# transitive reach can vanish with one import refactor. Every spelling counts:
+# `test "name" {`, anonymous `test {`, and `test decl {`. An unreadable file
+# fails by name rather than counting as test-free. The walk follows every
+# literal import textually, including conditional ones (runner.zig's `if
+# (embed_stubs) @import(...) else void`), so it can over-count
 # reachability: a test-bearing file reached only transitively is named in the
 # output so it gets its own direct import in src/test_root.zig, which is what
 # guarantees the test binary pulls it in.
@@ -539,12 +488,7 @@ check_tests() {
     # reached only transitively depends on every edge of that chain.
     # Collapse "." and ".." segments of a repo-relative import path:
     # a ".." pops the last kept segment (a leading ".." that would leave
-    # the tree is kept); "." and empty segments drop. The old regex loop
-    # removed only the "/../" text and relied on a `%/*` strip for the
-    # segment before it, right for one ".." but wrong for two: its
-    # greedy first group swallows the earlier "..", so "a/b/../../c"
-    # became "a/b/c" and files reached only through a double-".."
-    # import were queued under names that do not exist and never walked.
+    # the tree is kept); "." and empty segments drop.
     normalize_path() {
         local seg last
         local -a parts=() out=()
@@ -574,12 +518,9 @@ check_tests() {
     while ((head < ${#queue[@]})); do
         file="${queue[head]}"
         head=$((head + 1))
-        # A queued file the walk cannot read would otherwise end its
-        # branch silently: grep's failure is swallowed below and every
-        # test-bearing file only it imports reads as unreached (or, when
-        # it carries no tests itself, the loss never surfaces at all).
-        # Fail by name here so an unreadable or vanished import target
-        # is never a silent shrink of the reached set.
+        # Fail by name when the walk cannot read a queued file: grep's failure
+        # is swallowed below, and the files only it imports would drop out of
+        # the reached set.
         if [[ ! -f "$file" ]]; then
             printf 'check_tests: %s is imported but missing or unreadable, so tests only it imports were not checked\n' "$file" >&2
             walk_status=1
@@ -679,19 +620,18 @@ check_tests() {
     printf 'check_tests: all %d test-bearing source(s) are reached from %s\n' "$total" "$root"
 }
 
-# The shipped SBOM, validated as the inventory downstream scanners consume
-# it: build.zig re-checks the pins it transcribes at configure, but a
-# malformed document (invalid JSON, a dependency ref no component carries,
-# a licenseFile the install never ships, a component with no license) would
-# still install silently. This parses the generated document, resolves
-# every dependsOn ref, and cross-checks each pinned component against the
-# manifest it transcribes (build.zig.zon for zig-toml, the vendored bytes
+# Validates the shipped SBOM. build.zig re-checks the pins it transcribes at
+# configure, but a malformed document (invalid JSON, a dependency ref no
+# component carries, a licenseFile the install never ships, a component with no
+# license) would still install. This parses the generated document,
+# resolves every dependsOn ref, and cross-checks each pinned component against
+# the manifest it transcribes (build.zig.zon for zig-toml, the vendored bytes
 # for VanJS). When the host carries
 # the -Dhost/-Dfltk headers it also builds those inventories and requires
 # the system component to carry the exact version the header declares, the
 # same rule build.zig enforces at configure; a host without them skips only
-# that branch, never the default inventory. Each skipped branch says so by
-# name below, so a host missing both headers cannot read as a full pass.
+# that branch, never the default inventory. Each skipped branch says so by name
+# below.
 check_sbom() {
     local status=0
     zig build sbom --summary all || status=1
@@ -710,9 +650,8 @@ check_sbom() {
         local host_sbom=.scratch/sbom-host/share/zine/sbom/zine.cdx.json
         bun tests/scripts/check_sbom.ts --wasmer "$host_sbom" || status=1
     else
-        # Not a silent pass: name the skipped branch in the durable step
-        # summary as well as the log, so a run page shows the -Dhost entry
-        # was never checked instead of reading the step as a full pass.
+        # Name the skipped branch in the durable step summary as well as the
+        # log, so a run page shows the -Dhost entry was never checked.
         printf 'check_sbom: skipped: /usr/include/wasmer.h not present, so the -Dhost wasmer entry was not checked\n'
         if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
             printf 'check_sbom: skipped: /usr/include/wasmer.h not present, so the -Dhost wasmer entry was not checked\n' >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || true
@@ -758,25 +697,22 @@ check_sbom() {
     ((status == 0)) || return 1
 }
 
-# The link properties the shipped native executables are only able to carry,
-# read out of the linked artifact rather than assumed from build.zig. The rest of
-# the usual hardening set is unavailable here and each exclusion is deliberate:
-# the images load at a fixed 0x70000000 so the low addresses stay free for guest
+# The link properties the shipped native executables can carry, read out of the
+# linked artifact. The rest of the usual hardening set is unavailable here: the
+# images load at a fixed 0x70000000 so the low addresses stay free for guest
 # PEs, which rules out PIE; a static binary has no dynamic relocations, so RELRO
 # and BIND_NOW have nothing to protect; and Zig's stack protector requires libc,
-# whose dynamic loader would give up the self-contained static artifact. What
-# survives is a non-executable stack, and a static link, so an INTERP segment
-# here means the link changed rather than that the check got stricter.
+# whose dynamic loader would give up the self-contained static artifact. What is
+# left is a non-executable stack and a static link, so an INTERP segment here
+# means the link changed.
 #
 # Both native targets are built first so the step stands alone; in the gate the
 # two build steps above already produced them and this is a cache hit.
 #
 # The gate runs a step inside `if ! ...`, which suspends errexit for the whole
-# body, so a build that fails here would be followed by a check of whatever the
-# previous step left in zig-out: the stale binaries carry the same headers the
-# step looks for, it prints its pass line, and the gate reports success on a
-# build that never happened. The status is collected here instead, the way
-# check_c and check_web do, and the function returns before it reads a file.
+# body, so after a failed build it would check whatever binaries the previous
+# step left in zig-out. The status is collected here instead, and the function
+# returns before it reads a file.
 hardening() {
     local status=0
     zig build --summary all || status=1
@@ -787,9 +723,8 @@ hardening() {
     fi
     local binary headers stack_flags
     for binary in zig-out/bin/zine.x86 zig-out/bin/zine.x86_64; do
-        # A missing file is its own failure: readelf's error is not the
-        # diagnosis, and running the checks on its empty output reports the
-        # artifact as having unstated stack permissions.
+        # A missing file is its own failure: on readelf's empty output the
+        # checks would report unstated stack permissions.
         if [[ ! -f "$binary" ]]; then
             printf '%s was not installed, so the link was not checked\n' "$binary" >&2
             return 1
@@ -840,12 +775,9 @@ hardening() {
         fi
         printf 'hardening: zine-host is a PIE with full RELRO and a non-executable stack\n'
     else
-        # Not a silent pass: this step builds without -Dhost, so a plain
-        # gate run never produces zine-host and its cc-link hardening was
-        # not checked. Name the skip in the log and the durable summary
-        # the way check_sbom names its header-gated branches, instead of
-        # letting the pass line below read as if every shipped artifact
-        # was checked.
+        # This step builds without -Dhost, so a plain gate run never produces
+        # zine-host and does not check its cc-link hardening. Name the skip in
+        # the log and the durable summary, as check_sbom does.
         printf 'hardening: skipped: zig-out/bin/zine-host not present (this step builds without -Dhost), so its PIE/RELRO/BIND_NOW/non-exec-stack properties were not checked\n'
         if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
             printf 'hardening: skipped: zig-out/bin/zine-host not present (this step builds without -Dhost), so its PIE/RELRO/BIND_NOW/non-exec-stack properties were not checked\n' >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || true
@@ -854,93 +786,67 @@ hardening() {
     printf 'hardening: both native executables are static with a non-executable stack\n'
 }
 
-# The benchmark harness must prove its own verdicts before anyone
-# reads a rate from it: tests/benchmark.sh decides what a mode's
-# lines mean (rank tag, case order, wall floor, A/A spread), and a
-# harness that passes a stale binary or a doubled workload would
-# pass any regression dressed the same way. This step runs only the
-# host pair at a 200 ms guest budget: no zine build, no wasm, no wine
-# (each is its own slow door; the gate already builds zine elsewhere,
-# and modes 3-8 verdicts rest on the same run() this step exercises).
+# tests/benchmark.sh decides what a mode's lines mean (rank tag, case order,
+# wall floor, A/A spread); this step checks those verdicts. It runs only the
+# host pair at a 200 ms guest budget: no zine build, no wasm, no wine. The
+# verdicts of modes 3-8 rest on the same run().
 #
-# Sixteen verdicts, each against a constructed wrong run:
+# Sixteen verdicts, all but the first against a constructed wrong run:
 #   1. unchanged host binary twice (A/A): accepted, and the A/A line
 #      says the pair agreed. Mode 2's 32-bit binary cannot build
 #      everywhere, so only mode 1 must appear; a missing 32-bit
 #      compiler SKIPs that mode inside benchmark.sh and is not a
 #      failure here.
 #   2. the same binary prebuilt with a different rank (a stale or
-#      foreign binary at a supplied path): refused — the script exits
-#      1 and prints no "Benchmark complete." success banner.
+#      foreign binary at a supplied path): refused; the script exits 1 and
+#      prints no "Benchmark complete." success banner.
 #   3. a binary printing the right tagged lines instantly, far under
 #      the guest budget its rates claim (a doubled sample in the only
-#      form exact on any machine): refused as INCONCLUSIVE — exit 1
+#      form exact on any machine): refused as INCONCLUSIVE: exit 1
 #      and an INCONCLUSIVE line, no success banner.
 #   4. a stateful binary whose second A/A run prints rates 1000x the
 #      first (a planted spread past the noise floor): the pair must
-#      be INCONCLUSIVE, not "agree within 2x". This is the verdict
-#      aa_within() exists for; case 1 alone cannot tell a working
-#      comparison from one that never compares.
+#      be INCONCLUSIVE, not "agree within 2x". Case 1 alone cannot tell a
+#      working comparison from one that never compares.
 #   5. slow binaries whose tagged lines carry no number, or a zero
-#      rate: refused by name (the unit words alone used to pass in
-#      order, and A/A "agreed" on zero extracted rates). A printed 0
-#      is a run that did no counted work, not a stable measurement,
-#      so identical zero runs must not read as A/A agreement either.
-#   6. a leading-zero budget (08): normalised to decimal instead of
-#      dying as an octal arithmetic error before any mode runs.
+#      rate: refused by name. A printed 0 is a run that did no counted work, so
+#      identical zero runs must not read as A/A agreement either.
+#   6. a leading-zero budget (08): normalised to decimal, not an octal
+#      arithmetic error.
 #   7. a forged line carrying a positive integer beside a negative
 #      printed rate ("999 -50 Kops/s"): refused, because the rate is
-#      the token immediately before the unit and exactly one integer
-#      token may appear on the line -- the any-integer-field scan
-#      read the 999 as the rate and printed A/A agreement over it.
+#      the token immediately before the unit and exactly one integer token may
+#      appear on the line.
 #   8. every mode skipped (no compiler, no zine, no guest PE):
-#      refused with exit 1 and no success banner, because a run that
-#      measured nothing must not read as a passed benchmark.
+#      refused with exit 1 and no success banner.
 #   9. a binary whose tag has this run's rank as a prefix
-#      ("benchgate-extra" for rank "benchgate"): refused, because
-#      the rank must be the whole token, not a substring -- a
-#      prefix match banked a foreign-tagged binary's rates under
-#      this run's fingerprint, A/A agreement included.
+#      ("benchgate-extra" for rank "benchgate"): refused, because the rank must
+#      be the whole token.
 #  10. a binary replaced during its own single run (ROUNDS=1, the
-#      default the A/A path uses): refused INCONCLUSIVE, because a
-#      re-fingerprint only after round 1 let the header name the
-#      bytes it started as over rates from other bytes, with the
-#      second A/A header showing a third hash and no line naming
-#      the disagreement.
-#  11. an even-round median with no python3 on PATH: the exact
-#      (a+b)/2, not the lower middle value flagged inexact on the
-#      "[median of N rounds]" line a reader quotes.
+#      default the A/A path uses): refused INCONCLUSIVE, because the header's
+#      fingerprint names other bytes than the ones that gave the rates.
+#  11. an even-round median with no python3 on PATH: the exact (a+b)/2, not the
+#      lower middle value.
 #  12. a binary that replaces itself with different bytes (equal
 #      printed rates) on its first A/A invocation: refused as
-#      INCONCLUSIVE, because the two "identical" runs executed
-#      different builds. run() used to re-fingerprint only under
-#      ROUNDS>1, so this default single-sample path printed A/A
-#      agreement over two different fingerprints and exited 0.
-#  13. a leading-zero all-zero budget (00): refused by name before
-#      any mode runs. "00" slipped the literal-0 pattern, normalised
-#      to a 0 ms budget, and printed rates for work that never ran.
+#      INCONCLUSIVE, because the two "identical" runs executed different builds.
+#  13. a leading-zero all-zero budget (00): refused by name before any mode
+#      runs.
 #  14. pooled rounds whose per-round extraction does not find the
-#      four rates run_once() accepted: refused by name. The median
-#      line was already guarded on a full count, but the round was
-#      dropped silently and the run still printed its success
-#      banner over fewer samples than ROUNDS claimed.
-#  15. an all-zero host budget ("000"): refused by name, because
-#      the dedicated case pattern matched only the single token
-#      "0" -- "000" normalised to a zero wall floor over zero
-#      guest work, and the A/A pair agreed on rates for a run
-#      that measured nothing.
+#      four rates run_once() accepted: refused by name.
+#  15. an all-zero host budget ("000"): refused by name.
+#  16. an inherited tracing variable (ZINE_TRACE, set but empty):
+#      refused by name before any mode runs.
 # The scratch binaries are built here and handed to benchmark.sh by
-# path; benchmark.sh preserves supplied binaries, so the prebuilt
-# ranks are exactly what its run() judges.
+# path; benchmark.sh preserves supplied binaries, so its run() judges the
+# prebuilt ranks.
 check_bench() {
     local scratch=".scratch/bench-check"
     mkdir -p "$scratch"
     local status=0
-    # The host binaries are built here, with known ranks, and handed
-    # to benchmark.sh by path (which preserves supplied binaries).
-    # This step needs a C compiler; the gate's preflight already
-    # requires zig and cc is zig cc's fallback inside benchmark.sh,
-    # so build with zig cc and fail by name if it cannot.
+    # The host binaries are built here, with known ranks, and handed to
+    # benchmark.sh by path (which preserves supplied binaries). Fail by name if
+    # neither zig cc nor cc can build them.
     if ! zig cc -O2 -std=c99 -static -DBENCH_RANK=\""benchgate\"" -o "$scratch/host64" tests/cpubench_int.c 2>/dev/null; then
         if ! cc -O2 -std=c99 -static -DBENCH_RANK=\""benchgate\"" -o "$scratch/host64" tests/cpubench_int.c 2>/dev/null; then
             printf 'check_bench: no C compiler can build the host benchmark\n' >&2
@@ -984,10 +890,7 @@ check_bench() {
     fi
     # 3. A binary that prints the right tagged lines instantly, far
     # under the guest budget it claims: INCONCLUSIVE (wall floor).
-    # The planted fault is a doubled sample in the only form exact
-    # on any machine: a run whose wall time cannot cover the budget
-    # its rates claim. A sleep-based plant would flake with the
-    # clock it tests.
+    # A sleep-based fake would flake with the clock it tests.
     printf '#!/bin/sh\nprintf "1. Integer Arithmetic... 100 Kops/s benchgate\\n2. Memory Bandwidth...   100 MB/s benchgate\\n3. String Operations...  100 Kops/s benchgate\\n4. Sieve (primes)...     100 iterations/sec benchgate\\n"\n' > "$scratch/fake64"
     chmod +x "$scratch/fake64"
     printf 'check_bench: instant tagged lines must be inconclusive\n'
@@ -1050,8 +953,8 @@ check_bench() {
             status=1
         fi
     done
-    # 6. Leading-zero budgets are decimal, not octal: 08 must not die
-    # in positive_int arithmetic or reach the guest C parse as 08.
+    # 6. Leading-zero budgets are decimal, not octal: 08 must not fail in
+    # positive_int arithmetic or reach the guest C parse as 08.
     printf 'check_bench: leading-zero budget must be normalised\n'
     if ! env ZINE_BENCH_SKIP_BUILD=1 ZINE_BENCH_MS=08 ZINE_BENCH_DURATION_MS=200 ZINE_BENCH_RANK=benchgate \
         ZINE_BENCH_LINUX64="$scratch/host64" \
@@ -1066,9 +969,8 @@ check_bench() {
     fi
     # 7. Forged rates: a positive integer beside the printed negative
     # rate, slow enough to clear the wall floor. Only the strict
-    # one-token-before-the-unit parse can refuse it, and it must do
-    # so by name with no success banner and no A/A agreement line:
-    # the any-field scan used to bank the 999 as the rate.
+    # one-token-before-the-unit parse can refuse it, and it must do so by name
+    # with no success banner and no A/A agreement line.
     printf '#!/bin/sh\nsleep 1\nprintf "1. Integer Arithmetic... 999 -50 Kops/s benchgate\\n2. Memory Bandwidth...   999 -50 MB/s benchgate\\n3. String Operations...  999 -50 Kops/s benchgate\\n4. Sieve (primes)...     999 -50 iterations/sec benchgate\\n"\n' > "$scratch/forge64"
     chmod +x "$scratch/forge64"
     printf 'check_bench: forged positive integer beside a negative rate must be refused\n'
@@ -1092,8 +994,8 @@ check_bench() {
     fi
     # 8. All eight modes skipped: supplied host paths that do not
     # exist and no build, so modes 1-2 skip on the missing binaries
-    # and modes 3-8 on the skipped build. The run measured nothing,
-    # so it must refuse by name, exit 1, and print no success banner.
+    # and modes 3-8 on the skipped build. The run must refuse by name, exit 1,
+    # and print no success banner.
     printf 'check_bench: all-modes-skipped run must be refused\n'
     if env ZINE_BENCH_SKIP_BUILD=1 \
         ZINE_BENCH_LINUX64="$scratch/nope64" \
@@ -1111,9 +1013,8 @@ check_bench() {
         status=1
     fi
     # 9. A tag that merely starts with this run's rank
-    # ("benchgate-extra"): the rank is the whole token, so a
-    # prefix match must refuse it -- including banking no A/A
-    # agreement over its rates. Slow enough to clear the wall
+    # ("benchgate-extra"): the rank is the whole token, so it must be refused,
+    # with no A/A agreement over its rates. Slow enough to clear the wall
     # floor, so only the token-boundary check can refuse it.
     printf '#!/bin/sh\nsleep 1\nprintf "1. Integer Arithmetic... 100 Kops/s benchgate-extra\\n2. Memory Bandwidth...   100 MB/s benchgate-extra\\n3. String Operations...  100 Kops/s benchgate-extra\\n4. Sieve (primes)...     100 iterations/sec benchgate-extra\\n"\n' > "$scratch/prefix64"
     chmod +x "$scratch/prefix64"
@@ -1134,10 +1035,9 @@ check_bench() {
         status=1
     fi
     # 10. A binary replaced by its own run (ROUNDS=1): the copy
-    # lands mid-run, so the header fingerprint names the mutator
-    # over rates the replacement would print. Only a
-    # re-fingerprint after the single round can refuse it, and the
-    # verdict is INCONCLUSIVE (the bytes, not the code, changed).
+    # lands mid-run, so the header fingerprint names the mutator, not the bytes
+    # left at the end. Only a re-fingerprint after the single round can refuse
+    # it, and the verdict is INCONCLUSIVE (the bytes, not the code, changed).
     # The target is read through RANK_TARGET, passed in the
     # environment rather than baked into the mutator text.
     printf '#!/bin/sh\nsleep 1\nprintf "1. Integer Arithmetic... 100 Kops/s benchgate\\n2. Memory Bandwidth...   100 MB/s benchgate\\n3. String Operations...  100 Kops/s benchgate\\n4. Sieve (primes)...     100 iterations/sec benchgate\\n"\n' > "$scratch/mutate-target64"
@@ -1165,9 +1065,8 @@ check_bench() {
     fi
     # 11. Even-round median with no python3: a PATH of symlinks to
     # just the tools benchmark.sh runs (python3 omitted) over a
-    # two-round host run. The median line must carry the exact
-    # value with no inexact flag: the lower middle value is not
-    # the median, and a reader quoting that line quoted it as one.
+    # two-round host run. The median line must carry the exact value with no
+    # inexact flag.
     mkdir -p "$scratch/nopy"
     local nopy_tool
     for nopy_tool in env bash sh date timeout grep awk sed sort head tail paste wc tr cut cat sleep dirname basename cp rm mkdir rmdir tee ls chmod; do
@@ -1200,10 +1099,9 @@ check_bench() {
     fi
     # 12. A binary that swaps its own bytes on the first A/A run but
     # prints identical rates: the pair is not identical runs of one
-    # build, so the agreement line must not print. The replacement
-    # carries the same rates but different bytes (an extra comment
-    # line), which is exactly the change a fingerprint exists to
-    # catch and rates cannot. The fake copies the replacement onto
+    # build, so the agreement line must not print. The replacement prints the
+    # same rates but has different bytes (an extra comment line), which only a
+    # fingerprint can catch. The fake copies the replacement onto
     # $0 (its own path as invoked); the replacement does not swap
     # further, so only the cross-run fingerprint comparison (or
     # run()'s after-rounds re-fingerprint) can refuse it. The
@@ -1231,8 +1129,7 @@ check_bench() {
         status=1
     fi
     # 13. ZINE_BENCH_DURATION_MS=00: an all-zero leading-zero budget.
-    # The literal-0 pattern missed "00", it normalised to 0 ms, and
-    # the host loops ran no work against a 0 ms wall floor. Refuse
+    # As 0 ms the host loops would run no work against a 0 ms wall floor. Refuse
     # by name before any mode runs: exit 2, the variable named, no
     # success banner.
     printf 'check_bench: all-zero leading-zero budget must be refused\n'
@@ -1252,13 +1149,10 @@ check_bench() {
     fi
     # 14. ROUNDS=2 over a binary whose second invocation prints an
     # extra tagged rate line: run_once() refuses that round (five
-    # tagged lines are not the four cases), so the mode fails and
-    # no median pools the surviving round as if it were the claimed
-    # two. The extra line is a fifth case-named line, which the
-    # units-in-order check catches; without the refusal the run
-    # would bank round 1's rates and print a median line over one
-    # sample labelled as two rounds. slow enough (sleep 1) to clear
-    # the wall floor so only the line-count refusal can fire.
+    # tagged lines are not the four cases), so the mode fails and no median is
+    # printed over the one surviving round. The units-in-order check catches the
+    # extra line. Slow enough (sleep 1) to clear the wall floor so only the
+    # line-count refusal can fire.
     # shellcheck disable=SC2016  # $c/$n text goes into the fake binary verbatim, expanded only when it runs
     printf '#!/bin/sh\nc="%s/extra-count"\nn=0\n[ -f "$c" ] && n=$(cat "$c")\nn=$((n + 1))\necho "$n" > "$c"\nsleep 1\nprintf "1. Integer Arithmetic... 100 Kops/s benchgate\\n2. Memory Bandwidth...   100 MB/s benchgate\\n3. String Operations...  100 Kops/s benchgate\\n4. Sieve (primes)...     100 iterations/sec benchgate\\n"\nif [ "$n" = "2" ]; then printf "5. Bonus...              100 Kops/s benchgate\\n"; fi\n' "$scratch" > "$scratch/extra64"
     chmod +x "$scratch/extra64"
@@ -1278,14 +1172,10 @@ check_bench() {
         printf 'check_bench: extra-line rounds run refused but still printed a success banner\n' >&2
         status=1
     fi
-    # 15. All-zero host budget ("000"): the case pattern that used
-    # to guard ZINE_BENCH_DURATION_MS matched only the single
-    # token "0", so "000" normalised to a zero wall floor over
-    # zero guest work and the A/A pair agreed over rates measured
-    # from nothing -- exit 0 and a success banner. The fake
-    # binary is slow enough to clear any nonzero floor, so only
-    # the budget refusal itself can catch it, and it must name
-    # the variable with no success banner.
+    # 15. All-zero host budget ("000"), as case 13 with another spelling. The
+    # fake binary is slow enough to clear any nonzero floor, so only the budget
+    # refusal itself can catch it, and it must name the variable with no success
+    # banner.
     printf '#!/bin/sh\nsleep 1\nprintf "1. Integer Arithmetic... 100 Kops/s benchgate\\n2. Memory Bandwidth...   100 MB/s benchgate\\n3. String Operations...  100 Kops/s benchgate\\n4. Sieve (primes)...     100 iterations/sec benchgate\\n"\n' > "$scratch/zerohost64"
     chmod +x "$scratch/zerohost64"
     printf 'check_bench: all-zero host budget must be refused\n'
@@ -1304,13 +1194,11 @@ check_bench() {
         cat "$scratch/zerohost.log" >&2
         status=1
     fi
-    # 16. An inherited tracing/profiling variable (ZINE_TRACE here,
-    # set to empty -- config.zig treats presence, even empty, as on):
-    # refused before any mode runs, by name, with no success banner.
-    # Such variables reach every guest mode (a spawned child inherits
-    # them), so guest rates measured with instrumentation inside the
-    # timed loops while host modes ran untraced -- and the run still
-    # printed "Benchmark complete." The fake runs no zine build, so
+    # 16. An inherited tracing/profiling variable (ZINE_TRACE here, set to
+    # empty; config.zig treats presence, even empty, as on): refused before any
+    # mode runs, by name, with no success banner. Such variables reach every
+    # guest mode but no host mode, so they would put instrumentation inside the
+    # guests' timed loops only. The fake runs no zine build, so
     # only the pre-build refusal can catch it.
     printf 'check_bench: inherited ZINE_TRACE must be refused\n'
     if env ZINE_TRACE= ZINE_BENCH_SKIP_BUILD=1 ZINE_BENCH_DURATION_MS=200 ZINE_BENCH_RANK=benchgate \
@@ -1337,18 +1225,15 @@ check_bench() {
 # raises it with ZINE_FUZZ_SECONDS.
 #
 # The budget is validated before it reaches zig: an empty, non-numeric or zero
-# value is a configuration error here, not a fuzz run. Zig's build would
-# otherwise take a non-numeric value as a usage error with no name for the
-# variable at fault, and a zero would run no inputs and report success.
+# value is a configuration error. Zig's build would report a non-numeric value
+# without naming the variable, and a zero would run no inputs and report
+# success.
 fuzz() {
     local seconds="${ZINE_FUZZ_SECONDS:-10}"
-    # 10# forces decimal, as benchmark.sh positive_int() does: a bare
-    # $seconds in (( )) reads a leading zero as octal, so "08" died
-    # with an unnamed arithmetic error and "010" read as 8 -- and the
-    # raw token then reached -Dfuzz-seconds= verbatim, so the run the
-    # gate budgeted as one number executed another (or none).
-    # Normalise before the zero check (so "00" refuses too) and pass
-    # only the normalised value to zig.
+    # 10# forces decimal, as in benchmark.sh positive_int(): a bare $seconds in
+    # (( )) reads a leading zero as octal, so "08" would be an unnamed
+    # arithmetic error and "010" would read as 8. Normalise before the zero
+    # check (so "00" is refused too) and pass the normalised value to zig.
     if [[ ! "$seconds" =~ ^[0-9]+$ ]] || ((10#$seconds == 0)); then
         printf 'ZINE_FUZZ_SECONDS must be a positive integer, got <%s>\n' "$seconds" >&2
         return 1
@@ -1387,43 +1272,30 @@ compare_installs() {
 # both wasm executables and the external-stub DLLs are built twice into two
 # install prefixes, the second run starting from a copy of the tree at a
 # different path, so anything the compiler records about the checkout
-# directory or the toolchain's own lib path shows up as a byte difference
-# rather than as a report the maintainers have to take on trust. The wasm
-# targets ship to browsers and the DLLs ship as the external-stub set, so
-# both count as artifacts a rebuild must match; stripping already removes
-# their DWARF in safe mode today, and comparing them is what stops a
-# re-enabled debug-info path from leaking checkout paths back in unnoticed.
+# directory or the toolchain's own lib path shows up as a byte difference. The
+# wasm targets ship to browsers and the DLLs ship as the external-stub set.
+# Stripping removes their DWARF in safe mode, and comparing them catches
+# checkout paths that re-enabled debug info would leak.
 #
-# The second build also runs under a different locale and timezone, which is
-# what makes the two runs independent of the ambient environment rather than
-# merely of the path. A sort order, a formatted date or a number format that
-# reached an artifact would agree under the pinned LC_ALL/TZ both runs
-# otherwise share, so the variation is what proves the toolchain ignores them.
+# The second build also runs under a different locale and timezone, because a
+# sort order, a formatted date or a number format that reached an artifact would
+# agree under the pinned LC_ALL/TZ both runs otherwise share.
 #
-# The second build is cold: the copy carries only what reaches the compiler, so
-# it has no .zig-cache of its own and recompiles from scratch. That is the point,
-# not the cost. A warm cache would prove only that Zig's cache is stable, not
-# that the artifacts are. The copy having no cache directory of its own is not
-# enough: the gate header above pins ZIG_LOCAL_CACHE_DIR to an absolute path in
-# the main checkout, so a plain `zig build` inside the copied tree still hits
-# the first build's entries and reports `cached` in milliseconds (verified:
-# the copy build took 0.3 s and compared a file against itself). Each
-# second-build subshell therefore repoints both caches and the package dir at
-# the copy's own scratch subtree, which starts empty and recompiles. The
-# source copy is made under the gitignored
-# .scratch/ directory and removed on the way out, so the step writes inside the
-# project and not into whatever TMPDIR happens to be (on many hosts that is a
-# tmpfs, and two full install trees plus a cold cache do not belong in RAM).
+# The second build is cold: the copy carries only what reaches the compiler, and
+# recompiles from scratch, since a warm cache would prove only that Zig's cache
+# is stable. The gate header above pins ZIG_LOCAL_CACHE_DIR to an absolute path
+# in the main checkout, so a plain `zig build` inside the copied tree would hit
+# the first build's entries (in a trial it took 0.3 s and compared a file
+# against itself). Each second-build subshell therefore repoints both caches and
+# the package dir at the copy's own scratch subtree, which starts empty and
+# recompiles. The source copy is made under the gitignored .scratch/ directory
+# and removed on the way out, not under TMPDIR, which on many hosts is a tmpfs:
+# two full install trees plus a cold cache do not belong in RAM.
 #
-# Removal happens on return, not only at script exit: an EXIT trap set here
-# would otherwise keep both install trees and the cold cache on disk for
-# every later gate step (and a restored EXIT trap would also survive a
-# failed step's `exit 1` only by accident of process exit). A single-quoted
-# trap body reading the global at trap time also removed whatever path a
-# reused variable later named; clearing the trap and removing the local
-# path explicitly keeps cleanup scoped to this step. The main loop's
-# INT/TERM trap still exits the process mid-step, and an EXIT trap armed
-# only for that path removes the scratch on the way out.
+# Removal happens on return, so both install trees and the cold cache are not on
+# disk for every later gate step. The EXIT trap covers the main loop's INT/TERM
+# trap, which exits the process mid-step; reproducible_cleanup clears it, so it
+# stays scoped to this step.
 reproducible_cleanup() {
     trap - EXIT
     if [[ -n "${reproducible_scratch:-}" && -d "$reproducible_scratch" ]]; then
@@ -1450,17 +1322,12 @@ reproducible() {
     # -a keeps the copy's timestamps, and only src/ plus the two build files
     # reach the compiler; the rest of the checkout is not an input. zig-pkg
     # comes along when it exists so the copied tree resolves the pinned TOML
-    # dependency from disk rather than over the network. LICENSE comes
-    # along too: build.zig installs it (share/licenses/zine/LICENSE) on
-    # every target, so a tree without it fails the second build before
-    # any comparison, as it did when the install was added without
-    # updating this copy list.
+    # dependency from disk rather than over the network. LICENSE comes along
+    # too: build.zig installs it (share/licenses/zine/LICENSE) on every target,
+    # so a tree without it fails the second build.
     cp -a src build.zig build.zig.zon LICENSE "$scratch/tree/" || status=1
-    # Unreadable/missing key input means no reuse, said out loud: without
-    # zig-pkg the copied tree fetches the pinned TOML over the network, so
-    # name that fetch (and its time) instead of silently changing the second
-    # build's inputs. The comparison still runs; the log now shows why the
-    # second build was cold in a second way too.
+    # Without zig-pkg the copied tree fetches the pinned TOML over the network,
+    # so name that fetch: it changes the second build's inputs and time.
     if [[ -d zig-pkg ]]; then
         cp -a zig-pkg "$scratch/tree/" || status=1
     else
@@ -1479,8 +1346,8 @@ reproducible() {
     # content; moving the epoch proves no producer reads it into the bytes.
     # Cold caches: see the note above. ZIG_LOCAL_PKG_DIR points at the copy's
     # own zig-pkg (already copied above when present) so the second build
-    # resolves the pinned TOML from the copy, never the network and never the
-    # main checkout's package dir.
+    # resolves the pinned TOML from the copy, not the main checkout's package
+    # dir.
     (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 ZIG_LOCAL_CACHE_DIR="$scratch/tree/.zig-cache/local" ZIG_GLOBAL_CACHE_DIR="$scratch/tree/.zig-cache/global" ZIG_LOCAL_PKG_DIR="$scratch/tree/zig-pkg" zig build -p "$b" --summary all) || status=1
     (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 ZIG_LOCAL_CACHE_DIR="$scratch/tree/.zig-cache/local" ZIG_GLOBAL_CACHE_DIR="$scratch/tree/.zig-cache/global" ZIG_LOCAL_PKG_DIR="$scratch/tree/zig-pkg" zig build -Darch=x86_64 -p "$b-64" --summary all) || status=1
     (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 ZIG_LOCAL_CACHE_DIR="$scratch/tree/.zig-cache/local" ZIG_GLOBAL_CACHE_DIR="$scratch/tree/.zig-cache/global" ZIG_LOCAL_PKG_DIR="$scratch/tree/zig-pkg" zig build -Darch=wasm32 -p "$b-wasm32" --summary all) || status=1
@@ -1491,9 +1358,8 @@ reproducible() {
         reproducible_cleanup
         return 1
     fi
-    # Every target is compared even when the first one fails: a report of what
-    # the gate is about to reject is worth more than the first difference, and
-    # either result failing the step is the point.
+    # Every target is compared even when the first one fails: the report should
+    # name every difference, and any one fails the step.
     compare_installs "$a" "$b" "$scratch" x86 || status=1
     compare_installs "$a-64" "$b-64" "$scratch" x86_64 || status=1
     compare_installs "$a-wasm32" "$b-wasm32" "$scratch" wasm32 || status=1
@@ -1516,8 +1382,7 @@ if (($# == 0)); then
     selected=("${step_names[@]}")
 fi
 # Repeating a step name runs it once: the count check below compares
-# selected against matched indices, so a duplicate would read as unknown
-# and name every known step instead of saying the repeat was ignored.
+# selected against matched indices, so a duplicate would read as unknown.
 unique=()
 for name in "${selected[@]}"; do
     seen=0
@@ -1554,9 +1419,8 @@ gate_start=$SECONDS
 step_times=()
 current_step='' current_command='' current_start=0
 # A cancelled run (the job's concurrency group, a timeout, SIGINT) kills this
-# script mid-step: without a record the summary loses the step times already
-# collected, the very evidence a slow or flaky step leaves behind. Trapping
-# TERM/INT appends them before exiting; the trap is cleared where a step
+# script mid-step: trapping TERM/INT appends the step times collected so far to
+# the summary before exiting; the trap is cleared where a step
 # exits normally below so a passing run is not recorded twice.
 record_interrupted() {
     local elapsed=$((SECONDS - current_start))
@@ -1582,31 +1446,23 @@ for i in "${run_indices[@]}"; do
     # The `if !` suspends errexit for the whole command, including the body of
     # a step function it calls and including a `set -e` in that body, so a step
     # made of more than one command has to collect its own status: without that,
-    # the last command decides the result and an earlier failure is printed and
-    # then forgotten. A step that needs errexit has to return the status of the
-    # command that failed rather than the status of the last one it ran.
+    # the last command decides the result.
     #
     # Word splitting is what runs each step; the command in step_commands
-    # is a literal from this file, not input. No SC2086 suppression is
-    # needed here: shellcheck does not flag an unquoted expansion in
-    # command position, which is the intentional-splitting case (verified
-    # by running shellcheck with the old bare disable removed).
+    # is a literal from this file, not input. shellcheck does not flag an
+    # unquoted expansion in command position, so no SC2086 suppression is
+    # needed.
     if ! ${step_commands[$i]}; then
         printf 'FAILED: %s: %s (after %ss)\n' "${step_names[$i]}" "${step_commands[$i]}" "$((SECONDS - start))" >&2
-        # The passing path prints a step-times summary at the end; a failure
-        # used to print none, so the record of how long every earlier step
-        # took (and that this one was the slow one) existed only if someone
-        # had kept the whole log. Print it here too, with the failed step's
-        # own time included, before naming what was skipped.
+        # Print the step times on failure too, with the failed step's own time
+        # included, before naming what was skipped.
         step_times+=("${step_names[$i]} $((SECONDS - start)) FAILED")
         printf 'step times (seconds): %s\n' "${step_times[*]}" >&2
         printf 'selected-steps total so far: %ss (preflight and remaining steps excluded)\n' "$((SECONDS - gate_start))" >&2
-        # In CI each step is its own `check.sh <step>` invocation, so this
-        # per-invocation summary alone gives no run-level record to compare
-        # a later run against. Append the same lines to GITHUB_STEP_SUMMARY
-        # when the runner provides it, so the run page keeps the durations
-        # (and the failure) after the log scrolls away. Locally the variable
-        # is unset and nothing is written.
+        # In CI each step is its own `check.sh <step>` invocation, so append the
+        # same lines to GITHUB_STEP_SUMMARY when the runner provides it. The run
+        # page then keeps the durations (and the failure) of every step. Locally
+        # the variable is unset and nothing is written.
         if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
             {
                 printf 'FAILED step: %s (%ss)\n' "${step_names[$i]}" "$((SECONDS - start))"
@@ -1632,9 +1488,8 @@ trap - INT TERM
 printf '\nstep times (seconds): %s\n' "${step_times[*]}"
 # Named steps run a subset in gate order, so this sum is the selected
 # steps' time, not the gate's: preflight (tool/version checks before
-# gate_start) is excluded, and in CI each step is its own invocation
-# whose preflight repeats. Say so instead of printing a total a later
-# comparison reads as whole-gate wall time.
+# gate_start) is excluded, and in CI each step is its own invocation whose
+# preflight repeats. The printed line says so.
 if (($# == 0)); then
     printf 'selected-steps total: %ss (all steps; preflight excluded)\n' "$((SECONDS - gate_start))"
 else
@@ -1642,8 +1497,8 @@ else
 fi
 # Keep the durations where a later run can be compared: in CI the step
 # summary is the durable form of the log's step-times line, and locally it
-# is simply absent. Writing is best-effort so a summary failure can never
-# turn a passing gate red.
+# is simply absent. Writing is best-effort, so a summary failure does not fail
+# the gate.
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     {
         printf 'gate step times (seconds): %s\n' "${step_times[*]}"

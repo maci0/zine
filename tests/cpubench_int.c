@@ -16,9 +16,8 @@
 
 /* Rank tag printed on every result line. The runner
    (tests/benchmark.sh) refuses a run whose lines do not carry the
-   rank it built with, so a stale or foreign binary cannot pass with
-   four rate-shaped lines of its own. Overridable at build time with
-   -DBENCH_RANK="..."; the default matches the runner. */
+   rank it built with, which catches a stale or foreign binary. Overridable at
+   build time with -DBENCH_RANK="..."; the default matches the runner. */
 #ifndef BENCH_RANK
 #define BENCH_RANK "rank"
 #endif
@@ -30,11 +29,9 @@ static double bench_duration = DURATION;
 
 /* Monotonic wall clock, not clock(): the Win32 guest times with
    GetTickCount64 (wall ms), so the host side of a cross-mode rate
-   comparison must time the same unit. clock() is CPU time: under
-   load it advances slower than wall time, the host loop runs past
-   its budget in wall seconds it never charges, and its printed
-   rate reads high against every guest mode timed by the wall.
-   clock_gettime(CLOCK_MONOTONIC) is the host twin of
+   comparison must time the same unit. clock() is CPU time: under load it
+   advances slower than wall time, so the host's printed rate would read high
+   against every guest mode. clock_gettime(CLOCK_MONOTONIC) is the host twin of
    GetTickCount64 and pauses neither for preemption nor sleeps. */
 static struct timespec bench_start;
 static void start_timer(void) { clock_gettime(CLOCK_MONOTONIC, &bench_start); }
@@ -47,19 +44,14 @@ static double elapsed_sec(void) {
 
 /* Measured elapsed seconds of the last timed loop. Rates divide by
    this, not by DURATION: a loop that checks the clock once per batch
-   overshoots DURATION by up to one batch, and dividing the count by
-   the budget credits that overshoot batch's work to a second it did
-   not run in. At 3 s native the overshoot is a fraction of a percent;
-   it is still the wrong denominator. */
+   overshoots DURATION by up to one batch, which is a fraction of a percent at 3
+   s native. */
 static double bench_elapsed;
 
 /* Observable sink for the timed loops' results. The sink must keep
-   every batch live at -O2 without being counted as work done: it
-   used to be folded into the returned op count masked to 255,
-   which inflated the printed rate by up to 255 phantom ops --
-   negligible at native speed, but on the 100 ms interpreter PE the
-   sieve runs only ~40 iterations, so the phantom count overstated
-   its rate by over 10%. A volatile file-scope accumulator is an
+   every batch live at -O2 without being counted as work done, which would
+   inflate the rate where the count is small (the sieve runs only ~40 iterations
+   on the 100 ms interpreter PE). A volatile file-scope accumulator is an
    observable use the compiler cannot delete or fold, and it stays
    out of `iters`, so the rate is exactly ops/elapsed. */
 static volatile long bench_sink;
@@ -82,17 +74,16 @@ static long bench_integer(void) {
 static long bench_memory(void) {
     long iters = 0; char *buf = (char*)malloc(1024*1024);
     long batch_sink = 0;
-    /* A failed allocation did no work: leave bench_elapsed a
-       non-positive value so main refuses this test (no rate for
-       work that did not run) instead of dividing by the previous
-       test's elapsed under a fresh-looking rate. */
+    /* A failed allocation did no work: leave bench_elapsed a non-positive value
+       so main refuses this test instead of dividing by the previous test's
+       elapsed. */
     if (!buf) { bench_elapsed = 0; return 0; }
     start_timer();
     while (elapsed_sec() < bench_duration) {
         memset(buf,0xAA,1024*1024); memcpy(buf+512*1024,buf,512*1024); iters+=1;
-        /* Per-iteration sink into a masked accumulator: without an
-           observable use the -O2 loop was deleted whole (buf freed
-           unread) and test 2 timed only clock(). One byte per 1.5 MiB. */
+        /* Per-iteration sink into a masked accumulator: without an observable
+           use -O2 deletes the whole loop, since buf is freed unread. One byte
+           per 1.5 MiB. */
         batch_sink = (batch_sink + (unsigned char)buf[0] + (unsigned char)buf[512*1024]) & 255;
     }
     bench_elapsed = elapsed_sec();
@@ -162,9 +153,8 @@ static long bench_sieve(void) {
     }
 }
 static int refuse_if_frozen(void) {
-    /* A non-positive elapsed means the clock never advanced: refuse
-       (no rate for this test, non-zero exit) rather than dividing by
-       zero and printing inf/undefined rates for work that did not run. */
+    /* A non-positive elapsed means the clock never advanced: refuse (no rate
+       for this test, non-zero exit). */
     if (bench_elapsed > 0) {
         /* Read the sink so its volatile writes stay observable end
            to end; the value itself decides nothing. */
