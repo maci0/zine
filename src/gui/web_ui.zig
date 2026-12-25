@@ -903,6 +903,10 @@ fn handleClientInner(stream: std.Io.net.Stream) !void {
             // are one gate (`staticPathGate`): rejecting ".." only keeps the
             // request inside `src/gui/`, which also holds the server's own
             // source, so the path must also be in the declared list.
+            if (win2kcssFile(asset_path)) |file| {
+                try respondStaticContent(&req, file.bytes, file.content_type);
+                continue;
+            }
             switch (staticPathGate(asset_path)) {
                 .refused => {
                     return refuse(stream, &req, "static request refused, path escapes asset root: {s}", .{asset_path}, .forbidden, "Forbidden", null);
@@ -1286,6 +1290,19 @@ const embedded_assets = blk: {
     };
     break :blk table;
 };
+
+const win2kcss = @import("win2kcss");
+
+/// Exact lookup in the embedded `win2kcss` release table for `/win2kcss/*`.
+fn win2kcssFile(asset_path: []const u8) ?win2kcss.File {
+    const prefix = "/win2kcss/";
+    if (!std.mem.startsWith(u8, asset_path, prefix)) return null;
+    const rel = asset_path[prefix.len..];
+    for (win2kcss.files) |file| {
+        if (std.mem.eql(u8, rel, file.path)) return file;
+    }
+    return null;
+}
 
 /// The asset named by its plain path, or null. `src/gui/` also holds the
 /// server's own source, so what may be read there is a lookup in this table.

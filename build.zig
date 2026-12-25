@@ -417,6 +417,7 @@ fn addNativeExe(
     target: std.Build.ResolvedTarget,
     optimize: std.lang.Optimize,
     toml_mod: *std.Build.Module,
+    win2kcss_mod: *std.Build.Module,
     fltk: ?FltkLayout,
     embed_stubs: bool,
     web_assets: *std.Build.Step.Options,
@@ -430,6 +431,7 @@ fn addNativeExe(
             .single_threaded = false,
             .imports = &.{
                 .{ .name = "toml", .module = toml_mod },
+                .{ .name = "win2kcss", .module = win2kcss_mod },
             },
         }),
     });
@@ -1057,6 +1059,7 @@ fn addRootTest(
     web_assets: *std.Build.Step.Options,
 ) *std.Build.Step.Compile {
     const toml_dep = b.dependency("toml", .{ .target = target, .optimize = optimize });
+    const win2kcss_dep = b.dependency("win2kcss", .{});
     const t = b.addTest(.{
         .filters = filters,
         .root_module = b.createModule(.{
@@ -1066,6 +1069,7 @@ fn addRootTest(
             .single_threaded = if (target.result.cpu.arch == .wasm32) true else null,
             .imports = &.{
                 .{ .name = "toml", .module = toml_dep.module("toml") },
+                .{ .name = "win2kcss", .module = win2kcss_dep.module("win2kcss") },
             },
         }),
     });
@@ -1149,12 +1153,14 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
         });
+        const win2kcss_dep = b.dependency("win2kcss", .{});
         if (a == archs_to_build[0]) {
             b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("LICENSE"), .prefix, "share/licenses/zine/LICENSE").step);
             b.getInstallStep().dependOn(&b.addInstallFileWithDir(toml_dep.path("LICENSE"), .prefix, "share/licenses/zine/zig-toml.LICENSE").step);
             // VanJS is vendored into the binary (van.min.js); shipping the full
             // license text alongside it keeps the attribution grant traceable.
             b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("src/gui/van.LICENSE"), .prefix, "share/licenses/zine/van.LICENSE").step);
+            b.getInstallStep().dependOn(&b.addInstallFileWithDir(win2kcss_dep.path("LICENSE"), .prefix, "share/licenses/zine/win2kcss.LICENSE").step);
             var system_libraries: std.ArrayList(SystemLibrary) = .empty;
             if (use_fltk) system_libraries.append(b.allocator, .{
                 .name = "fltk",
@@ -1196,7 +1202,7 @@ pub fn build(b: *std.Build) void {
                 cli_test_step.dependOn(&b.addFail("test-cli requires a native or plain wasm32 target; wasm64 and jit_host need a custom runtime").step);
             }
         } else {
-            const exe = addNativeExe(b, a, target, optimize, toml_dep.module("toml"), if (use_fltk) fltk else null, embed_stubs, web_assets);
+            const exe = addNativeExe(b, a, target, optimize, toml_dep.module("toml"), win2kcss_dep.module("win2kcss"), if (use_fltk) fltk else null, embed_stubs, web_assets);
             b.installArtifact(exe);
             addCliTest(b, cli_test_step, &.{"zine " ++ package_version}).addArtifactArg2(exe, .{});
 
@@ -1217,7 +1223,7 @@ pub fn build(b: *std.Build) void {
                 const run_optimize = optimize_opt orelse release_opt orelse std.lang.Optimize.debug;
                 const run_exe = if (run_optimize == optimize) exe else blk: {
                     const run_toml = b.dependency("toml", .{ .target = target, .optimize = run_optimize });
-                    break :blk addNativeExe(b, a, target, run_optimize, run_toml.module("toml"), if (use_fltk) fltk else null, embed_stubs, web_assets);
+                    break :blk addNativeExe(b, a, target, run_optimize, run_toml.module("toml"), win2kcss_dep.module("win2kcss"), if (use_fltk) fltk else null, embed_stubs, web_assets);
                 };
                 const run_cmd = b.addRunArtifact(run_exe);
                 run_step.dependOn(&run_cmd.step);
@@ -1524,6 +1530,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = fuzz_optimize,
     });
+    const win2kcss_fuzz_dep = b.dependency("win2kcss", .{});
     const fuzz_exe = b.addExecutable(.{
         .name = "zine-fuzz",
         .root_module = b.createModule(.{
@@ -1532,6 +1539,7 @@ pub fn build(b: *std.Build) void {
             .optimize = fuzz_optimize,
             .imports = &.{
                 .{ .name = "toml", .module = toml_fuzz_dep.module("toml") },
+                .{ .name = "win2kcss", .module = win2kcss_fuzz_dep.module("win2kcss") },
             },
         }),
     });
