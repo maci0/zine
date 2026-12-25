@@ -32,8 +32,8 @@ const checked_names = [_][]const u8{ "MAINICON", "mainicon", "a", "" };
 const checked_type_names = [_][]const u8{ "MYTYPE", "mytype", "MyType", "", "RT_ICON" };
 const checked_type_ids = [_]u32{ 1, 0, 0xFFFF_FFFF };
 
-/// Build a mapped image whose resource tree resolves, so the fuzzer starts
-/// from a walk that actually reaches the data entry. Returned by value so the
+/// Build a mapped image whose resource tree resolves, so the fuzzer starts from
+/// a walk that reaches the data entry. Returned by value so the
 /// seed corpus is a compile-time constant.
 fn buildImage() [image_len]u8 {
     var buf = @as([image_len]u8, @splat(0));
@@ -109,8 +109,8 @@ const out_of_range_image = blk: {
     break :blk buf;
 };
 
-/// Seed corpus: the resolving tree, the same tree at an unreachable RVA, and
-/// an input too short to even hold the RVA.
+/// Seed corpus: the resolving tree, the same tree at an unreachable RVA, and an
+/// input too short to hold the RVA.
 pub const seeds = [_][]const u8{
     &tree_image,
     &out_of_range_image,

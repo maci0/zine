@@ -93,9 +93,8 @@ fn declaredVersion(b: *std.Build, header_path: []const u8, comptime prefix: []co
 }
 
 fn headerDefineValue(source: []const u8, name: []const u8) ?u32 {
-    // Runtime concat: the macro names are call-site literals, but finding
-    // one inside the header text is a runtime search, so build the needle
-    // with the allocator-independent mem.print into a stack buffer.
+    // The header text is searched at runtime, so the needle is built at runtime
+    // too, with the allocator-independent mem.print into a stack buffer.
     var needle_buf: [64]u8 = undefined;
     const needle = std.mem.print(&needle_buf, "#define {s}", .{name}) catch return null;
     const at = std.mem.find(u8, source, needle) orelse return null;
@@ -117,10 +116,9 @@ fn fltkIncludeDir(b: *std.Build, layout: FltkLayout) std.Build.LazyPath {
 }
 
 // One warning set for src/gui/fltk_bridge.cpp, shared by the -Dfltk
-// executable and the gate's check-cxx step: a check that runs in one and not
-// the other means a warning can merge while the gate stays green. The FLTK
-// headers reach the compiler as a system include, so their own warnings do
-// not fail either compile.
+// executable and the gate's check-cxx step: a warning only one of them reports
+// could merge past the gate. The FLTK headers reach the compiler as a system
+// include, so their own warnings do not fail either compile.
 //
 // -Weverything is the whole clang set rather than the handful -Wall names,
 // and the suppressions below are exactly the warnings the bridge does not yet
@@ -129,43 +127,33 @@ fn fltkIncludeDir(b: *std.Build, layout: FltkLayout) std.Build.LazyPath {
 // replace; -Wold-style-cast is every C cast in the file;
 // -Wunsafe-buffer-usage flags the pointer arithmetic the pixel blits are
 // written as. -Wpadded is struct layout noise and -Wc++98-compat rejects
-// the C++11 this file is pinned to. Drop a suppression when its findings
-// are fixed, not before. The pre-c++14/17-compat, missing-prototypes,
-// conversion, double-promotion and float-conversion suppressions were
-// dropped: compiling without each is clean. The
-// implicit-int-float-conversion suppression was dropped as subsumed by
-// -Wno-implicit-float-conversion here. -Wused-but-marked-unused is
-// not a finding in this file: glibc's clang _FORTIFY_SOURCE wrappers
-// (bits/stdio2.h) are static __attribute__((__unused__)), so every
-// fortified snprintf call trips it under the gate's build (verified:
-// dropping it fails check-cxx with 12 errors on those wrappers, even
-// though a bare zig c++ probe without fortify stays clean).
-// -Wno-gcc-install-dir-libstdcxx silences a clang driver notice about
-// which host GCC directory would be preferred, not a source finding;
-// -Werror would otherwise promote it before any source is read.
-// -Wdate-time is named explicitly although -Weverything already enables
-// it: the shipped -Dfltk exe is the coarser gate besides check-cxx, and a
-// `__DATE__`/`__TIME__` use must fail by name in both instead of by a
-// warning-set side effect a future suppression could lift. The bridge
-// carries checkout and toolchain paths in its DWARF and type strings
+// the C++11 this file is pinned to. Drop a suppression only when its findings
+// are fixed. -Wno-implicit-float-conversion also covers
+// implicit-int-float-conversion. -Wused-but-marked-unused is not a finding in
+// this file: glibc's clang _FORTIFY_SOURCE wrappers (bits/stdio2.h) are static
+// __attribute__((__unused__)), so every fortified snprintf call trips it (12
+// errors under check-cxx, none in a build without fortify).
+// -Wno-gcc-install-dir-libstdcxx silences a clang driver notice about which
+// host GCC directory would be preferred; -Werror would promote it before any
+// source is read. -Wdate-time is named explicitly although -Weverything enables
+// it, so a later suppression cannot lift the ban on `__DATE__`/`__TIME__`. The
+// bridge carries checkout and toolchain paths in its DWARF and type strings
 // (DW_AT_comp_dir, absolute libcxx headers), so every shipped compile
 // names prefix maps stripping them; a debug (-O0) compile is exempt
 // like the other artifacts, whose debug DWARF is path-dependent by
 // design (see the `strip` notes on the native exes).
 const fltk_bridge_cxx_flags = [_][]const u8{
     "-std=c++11",
-    // -Wdate-time below names the reproducibility guard; it appears once.
     // _FORTIFY_SOURCE needs optimization to wrap the fortified libc calls
     // (glibc disables it at -O0); level 2 is the widely deployed setting.
-    // A debug (-O0) compile simply compiles without the wrappers.
+    // A debug (-O0) compile has no wrappers.
     "-D_FORTIFY_SOURCE=2",
-    // Reproducibility: -Wdate-time turns any __DATE__/__TIME__ expansion in
-    // the bridge into a warning (fatal under -Werror) instead of a wall-clock
-    // stamp in the shipped FLTK executable. -ffile-prefix-map cannot name the
-    // checkout here (this list is comptime and shared with check-cxx), so the
-    // reproducible gate's stripped shipped artifacts remain the guard for
-    // path leakage from this TU; do not add a per-build map without removing
-    // the shared-list design.
+    // -Wdate-time (fatal under -Werror) keeps a `__DATE__`/`__TIME__`
+    // wall-clock stamp out of the shipped FLTK executable. -ffile-prefix-map
+    // cannot name the checkout here, because this list is comptime and shared
+    // with check-cxx. The reproducible gate's stripped shipped artifacts guard
+    // against path leakage from this TU; do not add a per-build map without
+    // removing the shared-list design.
     "-Wdate-time",
     "-fno-exceptions",
     "-Werror",
@@ -184,11 +172,11 @@ comptime {
     if (!std.mem.eql(u8, package_version, @import("src/version.zig").string)) {
         @compileError("build.zig.zon version must match src/version.zig");
     }
-    // Exact toolchain pin, enforced by the build itself so a bare
-    // `zig build` cannot silently ship bytes a patch release produced.
-    // `.minimum_zig_version` is only Zig's floor; tests/check.sh already
-    // refuses any other version, and this makes the same refusal hold
-    // outside the gate. Bump the zon field to move the project forward.
+    // Exact toolchain pin, enforced by the build so a bare `zig build` cannot
+    // ship bytes another patch release produced. `.minimum_zig_version` is only
+    // a floor to Zig; tests/check.sh refuses any other version, and this
+    // refuses it outside the gate too. Bump the zon field to move the project
+    // forward.
     if (!std.mem.eql(u8, builtin.zig_version_string, @import("build.zig.zon").minimum_zig_version)) {
         @compileError("zig " ++ builtin.zig_version_string ++ " cannot build this tree; install zig " ++ @import("build.zig.zon").minimum_zig_version ++ " (see build.zig.zon)");
     }
@@ -219,15 +207,13 @@ fn testDecl(line: []const u8) ?TestDecl {
 
 /// Counts the test declarations (`test "name" {`, anonymous `test {`, and
 /// `test decl {`) under src/ that a `-Dtest-filter` would select, and reports
-/// the total found. A filter that matches nothing is
-/// otherwise a green build that ran no tests, after a full compile: the build
-/// runner reports "run test success" with no test count, so only a
-/// contributor re-reading their own filter spelling catches it.
+/// the total found. A filter that matches nothing otherwise passes after a full
+/// compile: the build runner reports "run test success" with no test count.
 ///
 /// Zig matches the filter against the qualified test name, which spells the
 /// source path with dots and without the extension: `x86.decoder` selects the
-/// tests in src/x86/decoder.zig, while `x86/decoder` and `log.zig` select
-/// nothing named, silently. Each declaration is therefore matched against its
+/// tests in src/x86/decoder.zig, while `x86/decoder` and `log.zig` select no
+/// named test. Each declaration is therefore matched against its
 /// full qualified name (`<dotted path>.test.<name>`, or
 /// `<dotted path>.decltest.<decl>` for `test decl`), not against the raw line:
 /// a substring that occurs only before `test` in the line (`test` itself, or
@@ -236,17 +222,16 @@ fn testDecl(line: []const u8) ?TestDecl {
 /// order) and always run under any filter, so they count as matched for every
 /// filter, including one that names a different test or matches nothing:
 /// filtering never excludes them (verified against `zig test` on this pinned
-/// toolchain). They also mean a filter matching nothing still runs them, so
-/// this check cannot promise a filtered run executed zero tests, only that
-/// it selected at least one named test or an anonymous one.
+/// toolchain). This check therefore only establishes that a filtered run
+/// selected at least one named test or an anonymous one.
 ///
 /// The scan covers every file in src/ rather than the ones src/test_root.zig
 /// reaches, which can only over-count: a filter that matches here matches a
 /// reachable test, so the check fires only when the compiler would have run
 /// nothing. A scan that finds no declarations at all, or hits an unreadable
-/// file, reports the total as inconclusive (0) rather than failing, so a
-/// change to the declaration syntax cannot turn this into a gate failure and
-/// an unreadable file cannot read as "this filter matches nothing".
+/// file, reports the total as inconclusive (0) rather than failing, so neither
+/// a change to the declaration syntax nor an unreadable file is reported as a
+/// filter that matches nothing.
 fn testFilterMatches(b: *std.Build, filter: []const u8) struct { matched: usize, total: usize } {
     const io = b.graph.io;
     const gpa = b.allocator;
@@ -376,13 +361,12 @@ fn nameForArch(arch: std.Target.Cpu.Arch, os_tag: std.Target.Os.Tag) []const u8 
 /// linker does not strip the way it strips the native exes. Both spellings
 /// of the checkout are mapped: the compiler records the logical `$PWD`
 /// (a symlinked checkout path) in DWARF, while the build runner's paths
-/// are physical, so mapping only one spelling leaves the other in the
-/// bytes (verified on this pinned toolchain: a physical map alone does
-/// not rewrite a logical comp_dir, both maps together do). The lib dir
-/// comes from `zig env`'s own report shape (`b.graph.zig_exe`'s parent's
-/// `lib/`); an unresolvable spelling is skipped rather than failing a
-/// build whose artifacts strip anyway. A debug compile needs no maps (its DWARF is path-dependent
-/// by design, see the `strip` notes), so the caller gates on optimize.
+/// are physical, so mapping only one spelling leaves the other in the bytes
+/// (verified on this pinned toolchain). The lib dir comes from `zig env`'s own
+/// report shape (`b.graph.zig_exe`'s parent's `lib/`); an unresolvable spelling
+/// is skipped rather than failing a build whose artifacts strip anyway. A debug
+/// compile needs no maps (its DWARF is path-dependent by design, see the
+/// `strip` notes), so the caller gates on optimize.
 fn prefixMapFlags(b: *std.Build) []const []const u8 {
     var flags: std.ArrayList([]const u8) = .empty;
     // Physical checkout: realpath of the build root.
@@ -451,8 +435,8 @@ fn addNativeExe(
     });
 
     // DWARF records absolute source paths (DW_AT_comp_dir) and absolute
-    // toolchain paths for std, so an unstripped artifact differs per
-    // checkout directory and per host. Debug builds keep them.
+    // toolchain paths for std, so an unstripped artifact differs by checkout
+    // directory and by host. Debug builds keep them.
     exe.root_module.strip = optimize != .debug;
 
     // Move the host binary to a high address so the low address
@@ -588,18 +572,15 @@ fn rewriteReference(allocator: std.mem.Allocator, content: []const u8, reference
 }
 
 /// The bytes an embedded text asset is served as: the source with its comments
-/// removed. Comments are the largest single block of bytes on the critical path
-/// that no visitor executes -- about half the stylesheet's compressed size and
-/// a quarter of the script's -- so they are deleted here rather than in the
-/// source files, which keep their explanations for the next reader. Only the
-/// embedded copy is stripped: the disk branch in `web_ui.zig` serves the source
-/// as written, so a build never changes what a checkout serves by path.
+/// removed. Comments are about half the stylesheet's compressed size and a
+/// quarter of the script's. Only the embedded copy is stripped: the disk branch
+/// in `web_ui.zig` serves the source as written, so a build never changes what
+/// a checkout serves by path.
 ///
-/// A stripper that could not tell a comment from a string would corrupt the
-/// asset it is trying to shrink, so both walks track string, template and
-/// (for script) regex context and copy those spans verbatim; a `//` or `/*`
-/// inside one is data, not a comment. Anything the walk cannot classify is
-/// copied through unchanged, which costs bytes but never changes meaning.
+/// Both walks track string, template and (for script) regex context and copy
+/// those spans verbatim; a `//` or `/*` inside one is data, not a comment.
+/// Anything the walk cannot classify is copied through unchanged, which costs
+/// bytes but never changes meaning.
 fn strippedAsset(allocator: std.mem.Allocator, path: []const u8, content: []const u8) ![]const u8 {
     if (std.mem.endsWith(u8, path, ".css")) return collapseLeadingWhitespace(allocator, try stripCssComments(allocator, content));
     if (std.mem.endsWith(u8, path, ".js")) return collapseLeadingWhitespace(allocator, try stripJsComments(allocator, content));
@@ -609,21 +590,17 @@ fn strippedAsset(allocator: std.mem.Allocator, path: []const u8, content: []cons
 
 /// Collapse each line's leading spaces to nothing, and drop lines that held
 /// only spaces (the blank lines the comment strippers leave where a comment
-/// stood). Runs only on the comment-stripped copy, whose strippers already
-/// copied every string, template and regex span verbatim but left the
-/// indentation they walked past: in the stripped bytes no line begins inside
-/// such a span (a span that does cannot occur: quoted strings end at their
-/// newline and the assets' template literals are single-line; the document
-/// has no `<pre>` or `<textarea>` content whose leading spaces render, and
-/// the SVG favicon has no `<text>`), so
-/// leading spaces are pure layout. A whitespace-only line's newline can go
-/// with it without joining two tokens: the previous line's own newline is
-/// kept, so at most one newline separates the neighbours, which is the
-/// ASI-safe count for the script, ample whitespace for the stylesheet, and
-/// a whitespace-collapsed text node for the document. Tabs at a line start
-/// are left alone: neither asset indents with them, and a tab at a line
-/// start in source is inside a literal the walker copied whole, so a line
-/// holding only tabs keeps its newline here too.
+/// stood). Runs only on the comment-stripped copy, where leading spaces are
+/// pure layout because no line begins inside a string, template or regex:
+/// quoted strings end at their newline, the assets' template literals are
+/// single-line, the document has no `<pre>` or `<textarea>` content whose
+/// leading spaces render, and the SVG favicon has no `<text>`. A
+/// whitespace-only line's newline can go too without joining two tokens: the
+/// previous line's newline is kept, so one newline separates the neighbours,
+/// which is safe for ASI in the script and for whitespace in the stylesheet and
+/// the document. Tabs at a line start are left alone: neither asset indents
+/// with them, and a tab at a line start in source is inside a literal the
+/// walker copied whole, so a line holding only tabs keeps its newline here too.
 fn collapseLeadingWhitespace(allocator: std.mem.Allocator, content: []const u8) ![]const u8 {
     var out = try std.Io.Writer.Allocating.initCapacity(allocator, content.len);
     defer out.deinit();
@@ -795,8 +772,7 @@ fn isJsKeywordBefore(content: []const u8, end: usize) bool {
     return false;
 }
 
-/// Drop `<!-- ... -->` comments. Nothing else in the document is text the
-/// browser has to download to paint.
+/// Drop `<!-- ... -->` comments.
 fn stripHtmlComments(allocator: std.mem.Allocator, content: []const u8) ![]const u8 {
     var out = try std.Io.Writer.Allocating.initCapacity(allocator, content.len);
     var i: usize = 0;
@@ -826,13 +802,11 @@ fn embeddedWebAssets(b: *std.Build) !*std.Build.Step.Options {
     var references: std.ArrayList(DigestReference) = .empty;
 
     inline for (web_asset_list.assets) |asset| {
-        // The embedded copy is what every visitor downloads, so it is the one
-        // stripped of comments; the file on disk keeps them (see
-        // `strippedAsset`). The digest below is over these served bytes.
-        // The source digest is carried alongside so the server can tell an
-        // unedited disk copy from the stripped embedded one by hash alone:
-        // comparing bytes never matches once comments are stripped, which
-        // left the plain-name gzip fast path in `web_ui.zig` dead.
+        // Only the embedded copy, which every visitor downloads, is stripped of
+        // comments (see `strippedAsset`). The digest below is over these served
+        // bytes. The source digest is carried alongside so the server can match
+        // an unedited disk copy to the stripped embedded one by hash; their
+        // bytes never compare equal.
         const source = @embedFile("src/gui/" ++ asset.path);
         var source_digest: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(source, &source_digest, .{});
@@ -851,10 +825,9 @@ fn embeddedWebAssets(b: *std.Build) !*std.Build.Step.Options {
             });
         }
 
-        // Both representations are embedded: the server matches a request's
-        // URL against the digest of the content it holds, and answers from the
-        // content or the compressed variant of it. Holding only the compressed
-        // bytes would leave it with no content to hash.
+        // Both representations are embedded: the server matches a request's URL
+        // against the digest of the content it holds, and answers with the
+        // content or its compressed variant.
         options.addOption([]const u8, asset.path, content);
         options.addOption([32]u8, asset.path ++ "_digest", digest);
         if (asset.precompress) {
@@ -868,7 +841,7 @@ fn embeddedWebAssets(b: *std.Build) !*std.Build.Step.Options {
         }
 
         // The document is served under its own name: its URL cannot carry a
-        // digest, because it is what names the assets that can. The option
+        // digest, because it names the assets that can. The option
         // name swaps '.' for '_' ("index_html") because Zig option fields
         // are identifiers; the plain `asset.path` option above already
         // carries the same bytes under "index.html".
@@ -895,10 +868,10 @@ const sbom_toml_hash = "toml-0.3.0-bV14BRmkAQDSILPPyXc31aAXPtJa1Uh8Frug3i6InAUc"
 
 // The SHA-256 of the vendored VanJS repackaging, as hex. VanJS has no upstream
 // version recorded in this tree (the vendored file is a re-wrap, so it matches
-// no published artifact), which leaves its bytes the one third-party input
-// nothing checks. Pinning the digest restores that: the vendored file's own
-// header points here, the build refuses to configure on a mismatch, and the
-// inventory carries the same value so a consumer can verify the shipped copy.
+// no published artifact), so the digest is what checks its bytes: the build
+// refuses to configure on a mismatch, and the inventory carries the same value
+// so a consumer can verify the shipped copy. The vendored file's header points
+// here.
 const sbom_vanjs_sha256 = "8136cb3c24633cbbb26b0dc7154a739d532ef9a0c4f8dd32bb4df752f99ae4c5";
 
 /// A library a build links from the host, as the SBOM describes it.
@@ -922,19 +895,16 @@ const SystemLibrary = struct {
 /// binary is not covered by the byte-identical-rebuild gate. They appear in
 /// the inventory only when the build that produced this document actually
 /// links them, so a default install never claims a component it does not
-/// contain — and a -Dfltk install names the LGPL-licensed library a consumer
-/// would otherwise miss. Each records the exact version its own header
-/// declares (declaredVersion).
+/// contain, and a -Dfltk install names its LGPL-licensed library. Each records
+/// the exact version its own header declares (declaredVersion).
 ///
 /// No timestamp and no serial number: the byte-identical rebuild gate compares
 /// two builds of one commit, and a generated identity would differ between
-/// them for no informational gain.
+/// them.
 ///
-/// The Zig version is the compiler's own `zig_version_string`, so the
-/// inventory names the toolchain that actually produced the bytes rather than
-/// the one build.zig.zon asks for. tests/check.sh refuses to run the gate on
-/// any other version, so a rebuild only reproduces the artifact when the two
-/// agree, and the inventory is what tells a consumer whether it does.
+/// The Zig version is the compiler's own `zig_version_string`, so the inventory
+/// names the toolchain that produced the bytes, not the one build.zig.zon asks
+/// for. A rebuild reproduces the artifact only when the two agree.
 fn addSbom(b: *std.Build, system_libraries: []const SystemLibrary) void {
     const zon = @embedFile("build.zig.zon");
     if (std.mem.find(u8, zon, sbom_toml_commit) == null) {
@@ -1036,12 +1006,11 @@ fn addSbom(b: *std.Build, system_libraries: []const SystemLibrary) void {
         "      ]\n" ++
         "    },\n" ++
         // Vendored, not fetched: src/gui/van.min.js carries the SPDX header
-        // the license expression below is transcribed from, and the file's own
-        // comment records that it is a repackaging rather than an upstream
-        // artifact. No version: the tree does not record which one. The digest
-        // is of the vendored bytes, so it identifies what ships even though the
-        // upstream release it came from is not named, and addSbom re-checks it
-        // against the file on every configure.
+        // the license expression below is transcribed from, and its own comment
+        // records that it is a repackaging. No version: the tree does not
+        // record which upstream release it came from. The digest identifies the
+        // vendored bytes, and addSbom re-checks it against the file on every
+        // configure.
         "    {\n" ++
         "      \"type\": \"library\",\n" ++
         "      \"bom-ref\": \"" ++ vanjs_ref ++ "\",\n" ++
@@ -1128,10 +1097,10 @@ pub fn build(b: *std.Build) void {
     const enable_jit_host = b.option(bool, "jit_host", "Enable JIT host imports (requires zine-host or browser)") orelse false;
     const enable_browser_ui = b.option(bool, "browser_ui", "Enable browser WASM canvas/input/audio host imports (wasm32/wasm64)") orelse false;
 
-    // safe by default: the artifacts `zig build` installs are the ones
-    // users run, and Zig's default (debug) leaves them unoptimized and large.
-    // -Doptimize=debug is still available for a debugging loop, and
-    // --release=<mode> keeps its usual meaning.
+    // safe by default: users run the artifacts `zig build` installs, and Zig's
+    // default (debug) leaves them unoptimized and large. -Doptimize=debug is
+    // still available for a debugging loop, and --release=<mode> keeps its
+    // usual meaning.
     const optimize_opt = b.option(
         std.lang.Optimize,
         "optimize",
@@ -1235,14 +1204,12 @@ pub fn build(b: *std.Build) void {
             // compile artifact directly and does not depend on the install
             // step: `zig build run -Doptimize=debug` must not overwrite the
             // shipped-mode binary in zig-out/bin/ that scripts launch.
-            // Without an explicit -Doptimize the run loop defaults to debug:
-            // it compiles the same single-unit exe, so reusing the shipped
-            // safe exe makes every edit-only loop pay the safe compile
-            // (cold here: 45 s for safe vs 13 s for debug on zig build).
-            // An explicit -Doptimize (or --release) selects that mode for
-            // both install and run, so a timed/profiled run never silently
-            // uses debug bytes; the startup line prints builtin.mode either
-            // way. The run artifact is separate from the installed exe
+            // Without an explicit -Doptimize the run step defaults to debug,
+            // which compiles faster (cold `zig build`: 13 s for debug, 45 s for
+            // safe). An explicit -Doptimize (or --release) selects that mode
+            // for both install and run, so a timed or profiled run never uses
+            // debug bytes by accident; the startup line prints builtin.mode
+            // either way. The run artifact is separate from the installed exe
             // only when its mode differs, so the common explicit-mode and
             // plain-install paths share one compile.
             if (a == default_arch and !build_all) {
@@ -1295,8 +1262,7 @@ pub fn build(b: *std.Build) void {
         const build_all_dlls = std.mem.eql(u8, arg, "true") or std.mem.eql(u8, arg, "all");
 
         // A name that matches nothing would otherwise build only the default
-        // executable and report success, hiding a typo in a DLL name from a
-        // release cut. Reject it and list the real names.
+        // executable and report success. Reject it and list the real names.
         if (!build_all_dlls) {
             for (dll_names) |name| {
                 if (std.mem.eql(u8, arg, name)) break;
@@ -1363,41 +1329,31 @@ pub fn build(b: *std.Build) void {
         const wasmer = b.addTranslateC(.{ .root_source_file = b.graph.cwdRelativePath(wasmer_header), .target = b.graph.host, .optimize = optimize });
         host_obj.root_module.addImport("wasmer", wasmer.createModule());
         host_obj.root_module.link_libc = true;
-        // wasmer's pkg-config has stale build-machine paths (-L/build/.wasmer/lib
-        // which doesn't exist here), so do NOT linkSystemLibrary("wasmer") on the
-        // object — lld then fails on the missing library dir. The object only
-        // needs the header (wasmer.h lives in /usr/include); the final link with
-        // -lwasmer happens in the cc step below.
+        // Do NOT linkSystemLibrary("wasmer") on the object: wasmer's pkg-config
+        // names a build-machine path that does not exist here
+        // (-L/build/.wasmer/lib), and lld fails on the missing library dir. The
+        // object only needs the header (wasmer.h lives in /usr/include); the
+        // final link with -lwasmer happens in the cc step below.
         host_obj.root_module.addSystemIncludePath(b.graph.cwdRelativePath(usr_include));
 
         const host_link = b.addSystemCommand(&.{ "cc", "-o" });
         const host_out = host_link.addOutputFileArg2("zine-host", .{});
         host_link.addArtifactArg2(host_obj, .{});
-        // Hardening the native exes get from Zig's linker by default; zine-host
-        // is linked by cc instead, so name them. -pie introduces ASLR the
-        // 0x70000000 image-base exes avoid; host_main installs no guest FS
-        // (no setupFS), so stack canaries are safe here unlike the FLTK exe.
-        // The cc link is the one shipped artifact Zig's linker does not
-        // produce, so it names reproducibility too, and the content-hash
-        // build-id stays the default (it is a function of the bytes, so it
-        // is deterministic; --build-id=none would only discard it).
+        // The native exes get this hardening from Zig's linker by default;
+        // zine-host is linked by cc instead, so name it. -pie gives ASLR, which
+        // the 0x70000000 image-base exes avoid. The content-hash build-id stays
+        // the default: it is a function of the bytes, so it is deterministic.
         //
-        // Compile-only flags at this link step are inert: clang warns
-        // 'argument unused during compilation' for -fstack-protector-strong,
-        // -D_FORTIFY_SOURCE=2, the prefix maps and -Wdate-time when the
-        // step only consumes a finished object (verified with the host
-        // clang) — no canary or fortified call is emitted and no path
-        // rewritten. The hardening that acts at generation time is
-        // therefore named on the Zig object above, where the code is
-        // actually produced: `stack_protector` arms Zig's canaries for
-        // every function (host_main installs no guest FS, unlike the
-        // FLTK exe), and the FORTIFY macro is declared for the module's
-        // C declarations. The prefix maps and -Wdate-time have no Zig
-        // equivalent for a pure-Zig object — the shipped object is
-        // stripped (see `strip` above), so no DWARF path survives into
-        // zine-host, and Zig has no `__DATE__`/`__TIME__` builtin to
-        // expand. The link keeps only what acts at link time: -pie,
-        // full RELRO/BIND_NOW, non-exec stack.
+        // Compile-only flags are inert at this link step (clang warns 'argument
+        // unused during compilation' for -fstack-protector-strong,
+        // -D_FORTIFY_SOURCE=2, the prefix maps and -Wdate-time). The Zig object
+        // above names the hardening that acts at code generation:
+        // `stack_protector` arms Zig's canaries for every function, which is
+        // safe here because host_main installs no guest FS (no setupFS), unlike
+        // the FLTK exe, and the FORTIFY macro is declared for the module's C
+        // declarations. The prefix maps and -Wdate-time have no Zig equivalent
+        // and need none: the shipped object is stripped (see `strip` above),
+        // and Zig has no `__DATE__`/`__TIME__` builtin.
         host_obj.root_module.stack_protector = true;
         host_obj.root_module.addCMacro("_FORTIFY_SOURCE", "2");
         host_link.addArgs(&.{ "-pie", "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack" });
@@ -1411,14 +1367,11 @@ pub fn build(b: *std.Build) void {
     // -----------------------------------------------------------------------
     // Test step: runs all unit tests via a unified root
     // -----------------------------------------------------------------------
-    // Using a single test root under src/ ensures that ../foo imports
-    // resolve correctly (individual files as module roots can't reach
-    // parent directories).
+    // A single test root under src/ lets ../foo imports resolve; individual
+    // files as module roots cannot reach parent directories.
     // -----------------------------------------------------------------------
     // Format check: fails any build/test while the tree deviates from
-    // canonical zig fmt output. zig fmt is the language's de-facto formatter;
-    // wiring its --check mode into install + test keeps unformatted code from
-    // compiling anywhere (there is no other CI gate for this).
+    // canonical zig fmt output. The install and test steps depend on it.
     // -----------------------------------------------------------------------
     const fmt_check = b.addFmt(.{
         .paths = b.pathList(&.{ "src", "build.zig", "build.zig.zon" }),
@@ -1434,8 +1387,7 @@ pub fn build(b: *std.Build) void {
     // for the safe compile of the same binary). An unfiltered run is the
     // gate, and keeps the shipped mode so tests whose behavior differs under
     // optimization still meet it. `-Doptimize=` and `--release=` override
-    // either default, so an explicit release request never silently runs
-    // debug bytes.
+    // either default, so an explicit release request never runs debug bytes.
     const test_optimize = optimize_opt orelse release_opt orelse if (test_filter != null) .debug else optimize;
     if (test_filter) |filter| {
         const scan = testFilterMatches(b, filter);
@@ -1475,22 +1427,17 @@ pub fn build(b: *std.Build) void {
     // ship at baseline x86_64 (SSE, no FMA), pentium x86 (scalar x87
     // form) and wasm32; rebuild the same test root for the three shipped
     // levels in the shipped optimize mode and run only the lane/pool
-    // exactness filters there, so a level-specific reassociation or
-    // fusion fails the gate instead of a probe. The wasm32 binary runs
-    // under Node's WASI (a gate preflight tool) through
-    // tests/wasm_test_runner.mjs, so no wasmtime is required; the Zig
-    // test runner executes natively where the target allows it and as a
-    // WASI command where it does not. wasm64 ships the same @Vector
-    // form but is deliberately not a leg here: its 64-bit WASI imports
-    // need a custom runtime (see the `test-cli` note in README), so
-    // Node's WASI preview1 cannot instantiate its test binary.
+    // exactness filters there, so a level-specific reassociation or fusion
+    // fails the gate. The wasm32 binary runs under Bun's `node:wasi` through
+    // tests/wasm_test_runner.mjs, so no wasmtime is required. wasm64 ships the
+    // same @Vector form but is not a leg here: its 64-bit WASI imports need a
+    // custom runtime (see the `test-cli` note in README), so `node:wasi`
+    // preview1 cannot instantiate its test binary.
     const shipped_test_step = b.step("test-shipped", "Run D3D7 lane, fuzz-pool exactness and guest code tests at shipped x86_64-baseline, pentium, and wasm32 levels");
-    // The lane/pool exactness these filters pin holds only in the shipped
-    // mode: run in debug the pentium leg's scalar form fuses/reassociates
-    // differently and the filters fail for a mode nobody ships, so an
-    // ambient -Doptimize= (or --release=) must not silently re-target this
-    // step. Pin it to the shipped mode unless the caller asked for one
-    // explicitly; override with -Dshipped-optimize=<mode>.
+    // The lane/pool exactness these filters pin holds only in the shipped mode:
+    // in debug the pentium leg's scalar form fuses/reassociates differently and
+    // the filters fail. An ambient -Doptimize= (or --release=) therefore does
+    // not apply to this step; override it with -Dshipped-optimize=<mode>.
     const shipped_optimize = b.option(
         std.lang.Optimize,
         "shipped-optimize",
@@ -1511,11 +1458,10 @@ pub fn build(b: *std.Build) void {
     }
     {
         // wasm32 ships the same @Vector form (see the step comment above):
-        // run its lane filters under Node's WASI, and what only the
-        // interpreter runs. The pool-claim filter is
-        // native-only: wasm32 here is single-threaded, so its threads
-        // cannot spawn and the every-job-once claim is already pinned by
-        // the two native levels above.
+        // run its lane filters under `node:wasi`, and what only the interpreter
+        // runs. The pool-claim filter is native-only: wasm32 here is
+        // single-threaded, so its threads cannot spawn and the every-job-once
+        // claim is already pinned by the two native levels above.
         const wasm_test = addRootTest(b, b.resolveTargetQuery(queryForArch(.wasm32, null)), shipped_optimize, &(shipped_filters ++ [_][]const u8{"interpreted threads and callbacks"}), test_options, web_assets);
         const wasm_run = b.addSystemCommand(&.{"bun"});
         wasm_run.addFileArg(b.path("tests/wasm_test_runner.mjs"));
@@ -1526,12 +1472,10 @@ pub fn build(b: *std.Build) void {
     // -----------------------------------------------------------------------
     // C++ check step: src/gui/fltk_bridge.cpp without the FLTK link
     // -----------------------------------------------------------------------
-    // The gate compiles the bridge on its own, with the flags and include
-    // paths the -Dfltk executable gives it and no link: the FLTK executable
-    // pulls in X11, Xft and fontconfig, and a warning in one C++ file must not
-    // require a display stack to find. The FLTK development headers are the
-    // only requirement, and tests/check.sh check_cxx runs this step both
-    // locally and in CI.
+    // The gate compiles the bridge on its own, with the flags and include paths
+    // the -Dfltk executable gives it. Without a link it needs only the FLTK
+    // development headers, not X11, Xft or fontconfig, and tests/check.sh
+    // check_cxx runs this step both locally and in CI.
     // -----------------------------------------------------------------------
     const check_cxx_step = b.step("check-cxx", "Compile src/gui/fltk_bridge.cpp warning-free");
     check_cxx_step.dependOn(&fmt_check.step);
@@ -1573,8 +1517,8 @@ pub fn build(b: *std.Build) void {
     const fuzz_seconds = b.option(u32, "fuzz-seconds", "Seconds each fuzz target runs") orelse 10;
     // Debug keeps the safety checks (integer overflow, bounds) that a
     // Release fuzzer would drop, so it stays the default. An explicit
-    // -Doptimize=/--release= selects that mode instead, so a timed fuzz
-    // run never silently measures debug bytes.
+    // -Doptimize=/--release= selects that mode instead, so a timed fuzz run
+    // never measures debug bytes by accident.
     const fuzz_optimize = optimize_opt orelse release_opt orelse .debug;
     const toml_fuzz_dep = b.dependency("toml", .{
         .target = b.graph.host,

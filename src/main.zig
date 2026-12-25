@@ -110,9 +110,8 @@ pub fn main(init: std.process.Init) !void {
     if (init.environ_map.contains("ZINE_SUSPENDED")) try std.posix.raise(.STOP);
     if (config.clock.start_ns) |start_ns| {
         runtime.installConfiguredClock(start_ns, config.clock.step_ns);
-        // WARN, not INFO: the seed a replay restarts from must survive a
-        // quiet log level on the failing run's own stderr, or the operator
-        // has to guess it back from the environment that is already gone.
+        // WARN, not INFO: the seed a replay restarts from must reach stderr at
+        // a quiet log level too.
         log.warn("virtual clock: first read {d} ns, {d} ns per read", .{ start_ns, config.clock.step_ns });
     }
     if (config.guest_seed) |seed| {
@@ -123,8 +122,8 @@ pub fn main(init: std.process.Init) !void {
         log.warn("Web UI is bound to {s}, reachable from other hosts", .{config.web_server.host()});
     }
 
-    // Windows processes essentially never cleanly free all memory before ExitProcess or exit()
-    // Using GPA will always report thousands of leaks because the process terminates.
+    // Windows processes rarely free all memory before ExitProcess or exit(), so the GPA would
+    // report thousands of leaks at termination.
     const allocator = init.arena.allocator();
     const io = init.io;
 
@@ -193,7 +192,7 @@ pub fn main(init: std.process.Init) !void {
                     \\                      accepted as --argv0=<name>
                     \\  -t, --trace         Enable all tracing (API + instructions)
                     \\      --trace-api     Enable API tracing only
-                    \\      --trace-insn    Enable x86 instruction tracing only
+                    \\      --trace-insn    Same as --trace: instruction lines need API tracing on
                     \\      --profile       Enable profiling (hot code, opcodes, stubs)
                     \\  -q, --quiet         Only report warnings and errors on stderr
                     \\
@@ -212,7 +211,7 @@ pub fn main(init: std.process.Init) !void {
                     \\
                     \\Environment:
                     \\  ZINE_TRACE          Set to any value to enable API tracing
-                    \\  ZINE_TRACE_INSN     Set to any value to enable instruction tracing
+                    \\  ZINE_TRACE_INSN     Set to any value to enable API and instruction tracing
                     \\  ZINE_PROFILE        Set to any value to enable profiling
                     \\  ZINE_LOG_LEVEL      fatal, error, err, warn, info, trace (default: trace)
                     \\  ZINE_WEB_HOST       Web UI bind address, IP literal (default: 127.0.0.1)
@@ -421,9 +420,7 @@ pub fn main(init: std.process.Init) !void {
         setGuestCwd(cwd_win_buf[0..cwd_win_len]);
     } else |err| {
         // Fallback: use exe dir if we can't get the real cwd. The guest
-        // resolves relative paths against this, so say which one it got
-        // rather than letting relative opens land somewhere the user never
-        // named.
+        // resolves relative paths against this, so log which one it got.
         log.warn("Cannot resolve the current directory ({}), relative paths resolve against the target's directory", .{err});
         setGuestCwd(runtime.main_exe_dir);
     }
@@ -518,9 +515,8 @@ pub fn main(init: std.process.Init) !void {
     var web_url_buf: [config.max_url_len]u8 = undefined;
     const web_url = config.web_server.url(&web_url_buf);
     // The settings the run resolved, on one line: an operator reads the active
-    // configuration here rather than reconstructing it from the environment it
-    // exported. The guest working directory is reported for every build, which
-    // only the WASI build reads.
+    // configuration here. The guest working directory is reported for every
+    // build, which only the WASI build reads.
     log.info("zine {s} | exe={s} | mode={s} | optimize={s} | gui={s} | web={s} | trace={s} | profile={s} | log={s} | cwd={s}", .{
         version.string,
         exe_name,
@@ -581,11 +577,11 @@ pub fn main(init: std.process.Init) !void {
     }
 
     // Build PEB Environment block (Must be UTF-16 on NT). Operator ZINE_*
-    // entries configure the emulator, not the guest, so they never enter
-    // the block guest code reads through the PEB either.
-    // Host entries are UTF-8: the wide block sizes in UTF-16 code
-    // units, not bytes, or a non-ASCII value overflows/truncates and
-    // reads back as mojibake (U+00C3 U+00A9 for one accented letter).
+    // entries configure the emulator, not the guest, so they stay out of the
+    // block guest code reads through the PEB. Host entries are UTF-8: the wide
+    // block sizes in UTF-16 code units, not bytes, or a non-ASCII value would
+    // overflow and read back as mojibake (U+00C3 U+00A9 for one accented
+    // letter).
     var env_total_chars: usize = 1; // Final null
     for (envp) |entry| {
         const span = trace.host_c_span(@intFromPtr(entry));
@@ -627,7 +623,7 @@ pub fn main(init: std.process.Init) !void {
     if (profiler.enabled.load(.acquire)) profiler.start();
 
     if (use_interpreter or use_jit) {
-        // x86 software interpreter path — jump straight to the entry point.
+        // x86 software interpreter path: jump straight to the entry point.
         if (comptime platform.uses_guest_memory) {
             var cpu = guest_image.initCpu(main_module, thread_env);
             x86_memory.guest_memory = &cpu.memory;
@@ -670,8 +666,8 @@ pub fn main(init: std.process.Init) !void {
         };
         const base: u32 = @truncate(main_module.image_base);
         // Honour the header like the WASM path (guestStackReserve, floored
-        // 64KB/capped 16MB): a fixed 1MB overflowed silently for any PE
-        // reserving more, exactly the bug the WASM layout already fixed.
+        // 64KB/capped 16MB): a fixed 1MB would overflow for any PE reserving
+        // more.
         const stack_size: usize = pe.guestStackReserve(main_module.parser.getNtHeaders().OptionalHeader.SizeOfStackReserve);
         const stack_top = try mapGuestStack(thread_env, stack_size);
 
@@ -710,7 +706,7 @@ pub fn main(init: std.process.Init) !void {
     if (compiler_pass) |invoke_addr| {
         trace.print("Executing MSVC Compiler Pass...\n", .{});
         if (comptime platform.is_x86_64) {
-            // On x86_64, _InvokeCompilerPass is in a 32-bit PE — must use compat mode
+            // On x86_64, _InvokeCompilerPass is in a 32-bit PE: must use compat mode
             const guest_esp_top: u32 = @intCast(try mapGuestStack(thread_env, compat_stack_size) - 64);
 
             // Push arguments for _InvokeCompilerPass@12 (stdcall: 3 params)
@@ -738,7 +734,7 @@ pub fn main(init: std.process.Init) !void {
         }
     } else if (main_module.entry_point) |ep| {
         if (comptime platform.is_x86_64) {
-            // On x86_64, PE entry point is 32-bit code — use compat mode
+            // On x86_64, PE entry point is 32-bit code: use compat mode
             const guest_esp: u32 = @intCast(try mapGuestStack(thread_env, compat_stack_size) - 64);
 
             // Push exit stub as return address

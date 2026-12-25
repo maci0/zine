@@ -51,7 +51,7 @@ fn widen(out: []u8, text: []const u8) bool {
 
 /// Stores the command line behind `_acmdln` and `_wcmdln`. Both exports are
 /// registered before the command line exists, so without this a guest whose
-/// WinMain startup parses them sees an empty one.
+/// WinMain startup parses them would see an empty one.
 pub fn publishCommandLine() void {
     if (command_line_published or msvcrt.msvcrt_acmdln == 0) return;
     var block = ArgBlock.init(null, 16 * 1024) orelse return;
@@ -232,7 +232,7 @@ const ArgBlock = struct {
             envp_addrs[envp_count] = self.putStr(Unit, src) orelse {
                 // A truncated environment ends where the block ends; the
                 // array below is null-terminated, so the guest reads a shorter
-                // environment rather than a hole.
+                // environment.
                 log.err("MSVCRT: guest argv block is full, environment truncated after {d} entries", .{envp_count});
                 break;
             };
@@ -286,7 +286,7 @@ pub fn getmainargs(
 
     // Build guest-accessible argv/envp (rebuilds after resetGuestArgs)
     ensureGuestArgs();
-    // Write argc (4 bytes — same width on both 32/64-bit)
+    // Write argc (4 bytes, the same width on 32/64-bit)
     if (argc_ptr != 0) {
         @as(*i32, @ptrFromInt(trace.addr(argc_ptr))).* = msvcrt.global_argc;
     }
@@ -458,10 +458,10 @@ pub fn appendCrtArgs(alloc: std.mem.Allocator, args: *std.ArrayList([]const u8),
 
 /// Join a bare command name onto the directory of a guest argv[0].
 /// dirname on the host path API only splits on '/', so a guest path
-/// with backslash separators must be folded first or the sibling lookup
-/// silently misses and falls back to PATH. Null when argv[0] has no
-/// directory component; the joined path keeps guest spelling for
-/// toHostPath to translate (arena-owned by the caller).
+/// with backslash separators must be folded or the sibling lookup misses and
+/// falls back to PATH. Null when argv[0] has no directory component; the joined
+/// path keeps guest spelling for toHostPath to translate (arena-owned by the
+/// caller).
 fn siblingJoin(alloc: std.mem.Allocator, exe_path: []const u8, cmdname: []const u8) ?[]u8 {
     const clean = alloc.dupe(u8, exe_path) catch return null;
     std.mem.replaceScalar(u8, clean, '\\', '/');
@@ -601,9 +601,7 @@ fn runChild(alloc: std.mem.Allocator, program: []const u8, argv0: u32, cmdline: 
     // Everything from here is guest-supplied (the PE path and its argv). End
     // host-option parsing first: the child is a fresh zine, and its parser
     // treats every leading "--*" as its own flag (--trace, --jit, --output,
-    // ...). A spawned program whose path or argv begins with one of those
-    // would otherwise reconfigure or abort the emulator instead of receiving
-    // the argument.
+    // ...), which a spawned program's path or argv may begin with.
     try args.append(alloc, "--");
 
     // A guest path: `..\..\evil.exe` anchors in drive_c/ as for every other
@@ -687,16 +685,16 @@ pub fn getenv(name_ptr: usize) callconv(.c) ?*anyopaque {
     var deleted_shadow = false;
     // Hold the lock across the cache insert: cacheEnv copies the value and
     // stores the key slice, and the table owns that key until a delete frees
-    // it — but every delete invalidates the cache before taking this lock
+    // it. Every delete invalidates the cache before taking this lock
     // (putenv/SetEnvironmentVariableA order), so the stored slice cannot be
     // freed under the entry. Lock order env_vars -> env_cache -> heap is
     // the only nesting; no path inverts it.
     {
         msvcrt.env_vars_mutex.lock();
         for (msvcrt.msvcrt_env_vars.items) |v| {
-            // CP1252-fold, not ASCII-only: a guest-set accented name
-            // ("CAF\xE9") must answer for its other-case spelling,
-            // matching kernel32 getEnvValue on the same store.
+            // CP1252-fold: a guest-set accented name ("CAF\xE9") must answer
+            // for its other-case spelling, matching kernel32 getEnvValue on the
+            // same store.
             if (!text_utils.eqlIgnoreCaseName(v.key, name)) continue;
             if (v.deleted) {
                 deleted_shadow = true;
@@ -726,8 +724,7 @@ pub fn getenv(name_ptr: usize) callconv(.c) ?*anyopaque {
             const env_str = trace.c_span(@intFromPtr(env_ptr));
             // Split at '=' and fold-compare the name, as getEnvValue
             // does: the host block is UTF-8 and the guest name CP1252,
-            // so a byte-prefix test misses an accented name entirely
-            // and could match a longer name sharing the prefix bytes.
+            // so a byte-prefix test would miss an accented name.
             const eq = std.mem.indexOfScalar(u8, env_str, '=') orelse continue;
             if (text_utils.eqlIgnoreCaseName(env_str[0..eq], name)) {
                 const val = env_str[eq + 1 ..];
@@ -741,8 +738,8 @@ pub fn getenv(name_ptr: usize) callconv(.c) ?*anyopaque {
 
     if (trace.enable_tracing) trace.print("MSVCRT: getenv '{s}' -> null\n", .{name});
 
-    // Windows usually expects TMP or TEMP to exist, but if it's missing in the native
-    // environment, we'll provide a generic fallback since CLI tools frequently require it.
+    // Windows usually expects TMP or TEMP to exist, and CLI tools often require it, so
+    // provide a generic fallback if the native environment has none.
     if (std.ascii.eqlIgnoreCase(name, "TMP") or std.ascii.eqlIgnoreCase(name, "TEMP")) {
         return @ptrCast(shared.cacheEnv(if (std.ascii.eqlIgnoreCase(name, "TMP")) "TMP" else "TEMP", "."));
     }
@@ -834,7 +831,7 @@ fn emitCheckedInit(code: *[checked_init_size]u8, at: u32, func: u32) void {
     code[5..].* = .{ 0x85, 0xC0, 0x74, 0x01, 0xC3 };
 }
 
-/// _initterm_e — like _initterm but callbacks return int (0 = success)
+/// _initterm_e: like _initterm but callbacks return int (0 = success)
 /// Implementation status: Partially implemented
 pub fn initterm_e(begin: [*]const u32, end: [*]const u32) callconv(.c) i32 {
     const funcs = begin[0 .. (@intFromPtr(end) -| @intFromPtr(begin)) / 4];
@@ -925,9 +922,8 @@ test "putenv empty value deletes; getenv sees deletion" {
     reset_buf[8] = 0;
     try std.testing.expectEqual(@as(i32, 0), putenv(@intFromPtr(&reset_buf)));
     const replaced = getenv(@intFromPtr(&name_buf)) orelse return error.TestUnexpectedResult;
-    // The stale "1" copy was freed on delete and its block recycled, so the
-    // new "2" copy may legitimately land at the same address; the values are
-    // what must differ.
+    // The "1" copy was freed on delete, so the "2" copy may land at the same
+    // address; only the values must differ.
     try std.testing.expectEqualStrings("2", std.mem.span(@as([*:0]const u8, @ptrCast(@alignCast(replaced)))));
 }
 
@@ -990,7 +986,7 @@ test "__wgetmainargs hands out UTF-16 behind 32-bit pointers" {
     defer {
         msvcrt.global_argc, msvcrt.global_argv, msvcrt.global_envp, guest_wargv_addr, guest_wenvp_addr = saved;
     }
-    // Longer than the 511 characters and 63 arguments the old copy kept.
+    // Longer than 511 characters and 63 arguments.
     var long: [600:0]u8 = @splat('q');
     var euro = "\u{20ac}\u{1f600}".*;
     var latin = "caf\xe9".*;

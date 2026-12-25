@@ -21,18 +21,16 @@
 //! parsers with relative imports, the same reason test_root.zig sits here.
 //!
 //! Run with `zig build fuzz -Dfuzz-seconds=10`. Each target takes the raw
-//! bytes a PE file supplies to the parser, so the driver mutates a seed
-//! corpus rather than inventing a synthetic structure. Failing inputs are
-//! written to `zig-out/fuzz/` for minimization and, once fixed, for a
-//! regression test.
+//! bytes a PE file supplies to the parser, so the driver mutates a seed corpus.
+//! Failing inputs are written to `zig-out/fuzz/` for minimization and, once
+//! fixed, for a regression test.
 //!
 //! Coverage-guided fuzzers (libFuzzer, AFL++, honggfuzz) can drive the same
 //! harnesses by linking any module under `fuzz/` and calling `harness` per input.
 //!
 //! Targets run on a worker pool (one worker per online CPU, capped at the
-//! target count) because each target already gets its own full time window:
-//! serially, 31 targets at a 60-second budget hold the gate for 31
-//! minutes on one core while the rest of the machine idles. The `path`,
+//! target count) because each target gets its own full time window: run
+//! serially, 31 targets at a 60-second budget take 31 minutes. The `path`,
 //! `registry_lookup`, and `imports` targets are the exceptions. `path` pins and restores
 //! the process-wide virtual CWD in `path_utils` (and stages through a
 //! function-local static buffer); `registry_lookup` initializes the
@@ -40,9 +38,8 @@
 //! thread-safe; `imports` registers into the process-global thunk and
 //! native-import tables in `x86/thunks.zig` with no lock (a full table
 //! aborts the process). Running any of them beside another target would let the global
-//! state leak into a neighbour's run. Each runs alone on the main thread
-//! after the pool drains, for the same window, so no target's verdict
-//! depends on a neighbour's global state. Every other target gets only
+//! state leak into a neighbour's run. Each runs alone on the main thread after
+//! the pool drains, for the same window. Every other target gets only
 //! its own arena, input buffer and PRNG stream per worker, so parallelism
 //! changes how many inputs fit in a window, never which contract is judged.
 
@@ -142,9 +139,8 @@ pub fn main(init: std.process.Init) !void {
         try extra.append(gpa, data);
     }
 
-    // A zero budget runs no inputs and reports success on a step that never
-    // fuzzed anything, so refuse it here as well as in the gate script: a
-    // direct `zig build fuzz -Dfuzz-seconds=0` must not pass either.
+    // A zero budget would run no inputs and report success. The gate script
+    // refuses it too; this covers a direct `zig build fuzz -Dfuzz-seconds=0`.
     if (fuzz_options.fuzz_seconds == 0) {
         std.debug.print("fuzz: fuzz_seconds is 0, so no inputs would run; pass a positive -Dfuzz-seconds\n", .{});
         return error.InvalidBudget;
@@ -158,9 +154,8 @@ pub fn main(init: std.process.Init) !void {
     std.debug.print("fuzz: seed 0x{x} optimize={s}\n", .{ seed, @tagName(builtin.mode) });
 
     // The serial target runs alone (see the file header); every other
-    // target is picked up by the pool. Splitting by thread-safety here
-    // rather than in each harness keeps the exception in one place: a new
-    // harness that touches process-wide state must be named serial to run.
+    // target is picked up by the pool. A new harness that touches process-wide
+    // state must be named serial here.
     const serial = struct {
         fn isSerial(name: []const u8) bool {
             return std.mem.eql(u8, name, "path") or std.mem.eql(u8, name, "registry_lookup") or std.mem.eql(u8, name, "imports");
@@ -218,8 +213,8 @@ pub fn main(init: std.process.Init) !void {
     for (pool, shared.results) |target, result| {
         std.debug.print("fuzz: {s}: {d} inputs, {d} failures\n", .{ target.name, result.executed, result.failures });
         total_failures += result.failures;
-        // A target that executed nothing ran no inputs; succeeding on it
-        // would let a truncated budget pass as coverage.
+        // A target that ran no inputs must fail, or a truncated budget would
+        // pass as coverage.
         if (result.executed == 0) total_failures += 1;
     }
 
@@ -235,9 +230,8 @@ pub fn main(init: std.process.Init) !void {
         total_failures += result.failures;
         if (result.executed == 0) total_failures += 1;
     }
-    // The counts and the crash files are the report; the exit status is the
-    // verdict. Without it a harness failure prints and the gate step still
-    // reports success, so CI stays green on a crashing parser.
+    // The counts and the crash files are the report; the exit status is what
+    // fails the gate step.
     if (total_failures != 0) {
         std.debug.print("fuzz: {d} failure(s) across all targets; crashing inputs are in {s}/\n", .{ total_failures, crash_dir });
         return error.FuzzFailures;
@@ -249,9 +243,8 @@ pub fn main(init: std.process.Init) !void {
 const TargetResult = struct {
     executed: u64,
     failures: u64,
-    /// Set when allocating the case list failed; the target still counts
-    /// as failed rather than letting an allocation error vanish on a
-    /// worker thread that cannot return it to main.
+    /// Set when allocating the case list failed; the target still counts as
+    /// failed, because a worker thread cannot return the error to main.
     oom: bool = false,
 };
 
@@ -281,9 +274,8 @@ fn expandingSeed(index: u64) u64 {
 /// Run targets until none remain. Each worker owns its arena and input
 /// buffer and reuses them across the targets it picks up. An allocation
 /// failure for one target's case list is recorded in that target's
-/// result (executed 0, failures 1) and the worker moves on: a thread
-/// cannot return an error to main, and silently dropping the target
-/// would pass it.
+/// result (executed 0, failures 1) and the worker moves on: a thread cannot
+/// return an error to main, and dropping the target would pass it.
 fn runWorker(shared: *Shared) void {
     var arena_state = std.heap.ArenaAllocator.init(shared.gpa);
     defer arena_state.deinit();
@@ -299,12 +291,10 @@ fn runWorker(shared: *Shared) void {
 
 /// Fuzz one target for one full budget window on the calling thread's
 /// arena and buffer. The window is per target, not per run: a target
-/// picked up late still gets its whole budget, so parallelism never
-/// trades coverage on one parser for inputs on another.
+/// picked up late still gets its whole budget, whatever ran before it.
 fn runTarget(shared: *Shared, target: Target, target_index: usize, arena_state: *std.heap.ArenaAllocator, buffer: *[mutation.max_input_len]u8) !TargetResult {
     const io = shared.io;
-    // Each target gets its own window so the first one cannot use up the
-    // whole budget. Duration budget on the monotonic clock: a wall-clock
+    // The budget is measured on the monotonic clock: a wall-clock
     // step (NTP correction, manual set) must not extend or truncate it.
     const deadline = std.Io.Timestamp.now(io, .awake).nanoseconds + shared.budget_ns;
     var cases = try shared.gpa.alloc([]const u8, target.seeds.len + shared.extra.len);
@@ -312,13 +302,11 @@ fn runTarget(shared: *Shared, target: Target, target_index: usize, arena_state: 
     for (target.seeds, 0..) |case_bytes, i| cases[i] = case_bytes;
     for (shared.extra, 0..) |item, i| cases[target.seeds.len + i] = item;
 
-    // The stream is derived from the target index, not the worker: the
-    // claim counter hands targets to whichever worker frees first, so a
-    // per-worker seed made a target's mutation stream depend on host
-    // scheduling, and the seed printed on failure could not name the
-    // stream that produced the crashing input. Target index is fixed by
-    // the targets table, so this seed replays the same stream on any
-    // worker count.
+    // The stream is derived from the target index, not the worker: the claim
+    // counter hands targets to whichever worker frees first, so a per-worker
+    // seed would make a target's mutation stream depend on host scheduling. The
+    // targets table fixes the index, so the seed printed on failure replays the
+    // same stream on any worker count.
     const stream_seed = shared.seed ^ expandingSeed(@intCast(target_index));
     var prng = std.Random.DefaultPrng.init(stream_seed);
     const rand = prng.random();
@@ -357,8 +345,7 @@ fn report_one(
     target.run(allocator, input) catch |err| {
         failures.* += 1;
         // The failure itself is already counted and printed; a crash file is
-        // best effort, so a write failure is reported here rather than
-        // silently losing the only copy of a failing input.
+        // best effort, so a write failure is only reported.
         saveCrash(io, target.name, input, failures.*) catch |save_err| {
             std.debug.print("fuzz: cannot save crashing input for {s} case {d} ({d} bytes): {t}\n", .{ target.name, case_index, input.len, save_err });
         };

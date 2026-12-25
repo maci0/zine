@@ -34,7 +34,7 @@ fn stub_UnDecorateSymbolName(lpName_ptr: usize, lpOutput_ptr: usize, nSize: u32,
         const msvcrt = @import("msvcrt/state.zig");
         if (msvcrt.global_argc > 1) {
             if (msvcrt.global_argv[@as(usize, @intCast(msvcrt.global_argc - 1))]) |last_arg| {
-                // global_argv entries are HOST pointers — read without translation.
+                // global_argv entries are HOST pointers: read without translation.
                 name = trace.host_c_span(@intFromPtr(last_arg));
             }
         }
@@ -46,7 +46,7 @@ fn stub_UnDecorateSymbolName(lpName_ptr: usize, lpOutput_ptr: usize, nSize: u32,
     var out_buf: [1024]u8 = undefined;
     const result = demangleMsName(name, &out_buf);
 
-    // lpOutput_ptr is a guest VA (usize param — not auto-translated).
+    // lpOutput_ptr is a guest VA (usize param, not auto-translated).
     const out = @as([*]u8, @ptrFromInt(trace.addr(lpOutput_ptr)));
     const copy_len = @min(result.len, @as(usize, @intCast(nSize)) - 1);
     @memcpy(out[0..copy_len], result[0..copy_len]);

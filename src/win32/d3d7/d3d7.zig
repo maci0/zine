@@ -1,4 +1,4 @@
-// Direct3D stubs — IDirect3D7, IDirect3D3, IDirect3DDevice3, IDirect3DViewport3
+// Direct3D stubs: IDirect3D7, IDirect3D3, IDirect3DDevice3, IDirect3DViewport3
 //
 // Europa 1400 uses IDirect3D3 (obtained via IDirectDraw::QueryInterface).
 // It then calls IDirect3D3::CreateDevice to get IDirect3DDevice3.
@@ -28,14 +28,14 @@ pub const IDirect3D7 = extern struct {
 };
 
 // ===== IDirect3DDevice3 =====
-// 42 methods — see docs/DX_VTABLES.md for the reference
+// 42 methods; see docs/DX_VTABLES.md for the reference
 
 pub const IDirect3DDevice3 = extern struct {
     lpVtbl: *const [42]u32,
 };
 
 // ===== IDirect3DViewport3 =====
-// 21 methods — see docs/DX_VTABLES.md
+// 21 methods; see docs/DX_VTABLES.md
 
 pub const IDirect3DViewport3 = extern struct {
     lpVtbl: *const [21]u32,
@@ -73,8 +73,8 @@ var texture2_vtbl: [6]u32 = undefined;
 // ===== Instances =====
 
 /// Guards texture_pool_count + slot claim in allocTexture: racing
-/// QueryInterface calls read the same count and handed out the same
-/// slot. Leaf lock, held only across the count bump, never a guest call.
+/// QueryInterface calls could otherwise hand out the same slot. Leaf lock, held
+/// only across the count bump, never a guest call.
 var texture_pool_mutex: @import("../../runtime.zig").Mutex = .{};
 
 pub var global_d3d7: IDirect3D7 = undefined;
@@ -103,7 +103,7 @@ pub fn allocTexture() *IDirect3DTexture2 {
         texture_pool_count += 1;
         return &texture_pool[idx];
     }
-    // Out of pool — recycle last one
+    // Out of pool: recycle last one
     return &texture_pool[MAX_TEXTURES - 1];
 }
 
@@ -184,8 +184,8 @@ fn vp_SetBackground(_: usize, handle: u32) callconv(w32cc.WINAPI) i32 {
 // IID_IDirect3DHALDevice = {84E63dE0-46AA-11CF-816F-0000C020156E}
 const hal_guid = [16]u8{ 0xE0, 0x3D, 0xE6, 0x84, 0xAA, 0x46, 0xCF, 0x11, 0x81, 0x6F, 0x00, 0x00, 0xC0, 0x20, 0x15, 0x6E };
 
-// D3DPRIMCAPS is 56 bytes (14 DWORDs), NOT 48!
-// Layout verified from Wine d3dcaps.h — see docs/DX_VTABLES.md
+// D3DPRIMCAPS is 56 bytes (14 DWORDs), not 48. Layout verified from Wine
+// d3dcaps.h; see docs/DX_VTABLES.md
 const primitive_caps = [14]u32{
     56, // dwSize
     0x3FF, // dwMiscCaps
@@ -254,8 +254,8 @@ fn d3d7_EnumDevices(_: *IDirect3D7, lpEnumDevicesCallback: usize, lpUserArg: usi
     return w32.D3D_OK;
 }
 
-/// IDirect3D3 EnumDevices — callback takes 6 args:
-/// HRESULT CALLBACK(GUID* lpGuid, LPSTR lpDesc, LPSTR lpName, LPD3DDEVICEDESC lpHWDesc, LPD3DDEVICEDESC lpHELDesc, LPVOID lpCtx)
+/// IDirect3D3 EnumDevices callback takes 6 args: HRESULT CALLBACK(GUID* lpGuid, LPSTR lpDesc, LPSTR lpName,
+/// LPD3DDEVICEDESC lpHWDesc, LPD3DDEVICEDESC lpHELDesc, LPVOID lpCtx)
 fn d3d3_EnumDevices(_: *IDirect3D7, lpEnumDevicesCallback: usize, lpUserArg: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D7: IDirect3D3::EnumDevices\n", .{});
 
@@ -284,7 +284,7 @@ fn d3d3_CreateDevice(_: *IDirect3D7, _: usize, lpDDS: usize, lplpD3DDevice: *?*a
     renderer.setResolution(display_surface.width, display_surface.height);
     _ = ddraw.setRenderTarget(lpDDS);
     lplpD3DDevice.* = @ptrCast(&global_d3d3_device);
-    // Signal that a paint is needed — so the next PeekMessageA returns WM_PAINT,
+    // Signal that a paint is needed, so the next PeekMessageA returns WM_PAINT,
     // allowing the game's WndProc to initialize rendering now that the D3D device exists.
     const user32 = @import("../user32/state.zig");
     user32.setNeedsPaint(true);
@@ -492,7 +492,7 @@ fn vp_Clear2(_: usize, dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32,
 }
 
 /// ===== Pipeline State Implementations =====
-/// SetTransform — shared implementation for Device3 (this, type, matrix) and Device7.
+/// SetTransform: shared implementation for Device3 (this, type, matrix) and Device7.
 /// D3D3 Device3 slot 25: SetTransform(this, d3dts, lpD3DMatrix)
 fn impl_SetTransform(_: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.WINAPI) usize {
     if (d3dts < state.max_transforms and lpMatrix != 0) {
@@ -503,7 +503,7 @@ fn impl_SetTransform(_: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.WIN
     return 0; // D3D_OK
 }
 
-/// GetTransform — retrieves a stored transform matrix.
+/// GetTransform: retrieves a stored transform matrix.
 fn impl_GetTransform(_: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.WINAPI) usize {
     if (d3dts < state.max_transforms and lpMatrix != 0) {
         const dst = @as(*align(1) [16]f32, @ptrFromInt(lpMatrix));
@@ -513,7 +513,7 @@ fn impl_GetTransform(_: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.WIN
     return 0;
 }
 
-/// MultiplyTransform — multiplies current matrix by new matrix: M[type] = M[type] × lpMatrix.
+/// MultiplyTransform: multiplies current matrix by new matrix: M[type] = M[type] × lpMatrix.
 fn impl_MultiplyTransform(_: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.WINAPI) usize {
     if (d3dts < state.max_transforms and lpMatrix != 0) {
         const m = @as(*align(1) const [16]f32, @ptrFromInt(lpMatrix));
@@ -523,7 +523,7 @@ fn impl_MultiplyTransform(_: usize, d3dts: usize, lpMatrix: usize) callconv(w32c
     return 0;
 }
 
-/// SetRenderState — stores a render state value.
+/// SetRenderState: stores a render state value.
 fn impl_SetRenderState(_: usize, dwState: usize, dwValue: usize) callconv(w32cc.WINAPI) usize {
     if (dwState < state.max_render_states) {
         state.render_states[dwState] = @truncate(dwValue);
@@ -532,7 +532,7 @@ fn impl_SetRenderState(_: usize, dwState: usize, dwValue: usize) callconv(w32cc.
     return 0;
 }
 
-/// GetRenderState — retrieves a stored render state.
+/// GetRenderState: retrieves a stored render state.
 fn impl_GetRenderState(_: usize, dwState: usize, lpdwValue: usize) callconv(w32cc.WINAPI) usize {
     if (dwState < state.max_render_states and lpdwValue != 0) {
         @as(*align(1) u32, @ptrFromInt(lpdwValue)).* = state.render_states[dwState];
@@ -540,7 +540,7 @@ fn impl_GetRenderState(_: usize, dwState: usize, lpdwValue: usize) callconv(w32c
     return 0;
 }
 
-/// SetTexture — binds a texture handle to a stage.
+/// SetTexture: binds a texture handle to a stage.
 fn impl_SetTexture(_: usize, dwStage: usize, lpTexture: usize) callconv(w32cc.WINAPI) usize {
     if (dwStage < MAX_TEXTURE_STAGES) {
         texture_handles[dwStage] = lpTexture;
@@ -549,7 +549,7 @@ fn impl_SetTexture(_: usize, dwStage: usize, lpTexture: usize) callconv(w32cc.WI
     return 0;
 }
 
-/// SetTextureStageState — stores a texture stage state value.
+/// SetTextureStageState: stores a texture stage state value.
 fn impl_SetTextureStageState(_: usize, dwStage: usize, dwState: usize, dwValue: usize) callconv(w32cc.WINAPI) usize {
     if (dwStage < MAX_TEXTURE_STAGES and dwState < MAX_TSS_STATES) {
         texture_stage_states[dwStage][dwState] = @truncate(dwValue);
@@ -558,7 +558,7 @@ fn impl_SetTextureStageState(_: usize, dwStage: usize, dwState: usize, dwValue: 
     return 0;
 }
 
-/// GetTextureStageState — retrieves a stored texture stage state.
+/// GetTextureStageState: retrieves a stored texture stage state.
 fn impl_GetTextureStageState(_: usize, dwStage: usize, dwState: usize, lpdwValue: usize) callconv(w32cc.WINAPI) usize {
     if (dwStage < MAX_TEXTURE_STAGES and dwState < MAX_TSS_STATES and lpdwValue != 0) {
         @as(*align(1) u32, @ptrFromInt(lpdwValue)).* = texture_stage_states[dwStage][dwState];
@@ -605,7 +605,7 @@ pub fn init() void {
     const F2 = failing(2, 0x80004001); // E_NOTIMPL
     const F3 = failing(3, 0x80004001);
 
-    // IDirect3DDevice3 vtable — 42 methods (traced stubs)
+    // IDirect3DDevice3 vtable: 42 methods (traced stubs)
     device3_vtbl = com.vtable(.{
         .QueryInterface = method(com.noInterface), // 0
         .AddRef = noop(1, "D3D3Dev: AddRef"), // 1
@@ -651,7 +651,7 @@ pub fn init() void {
         .ValidateDevice = method(com.validateDevice), // 41
     });
 
-    // IDirect3DDevice7 vtable — 49 methods
+    // IDirect3DDevice7 vtable: 49 methods
     device7_vtbl = com.vtable(.{
         .QueryInterface = method(com.noInterface),
         .AddRef = N1,
@@ -704,7 +704,7 @@ pub fn init() void {
         .GetInfo = method(com.getInfo),
     });
 
-    // IDirect3DViewport3 vtable — 21 methods
+    // IDirect3DViewport3 vtable: 21 methods
     viewport3_vtbl = com.vtable(.{
         .QueryInterface = method(com.noInterface), // 0
         .AddRef = N1, // 1
@@ -729,7 +729,7 @@ pub fn init() void {
         .Clear2 = method(vp_Clear2), // 20: this, count, rects, flags, color, z, stencil
     });
 
-    // IDirect3DMaterial3 vtable — 6 methods
+    // IDirect3DMaterial3 vtable: 6 methods
     material3_vtbl = com.vtable(.{
         .QueryInterface = method(com.noInterface),
         .AddRef = N1,
@@ -739,7 +739,7 @@ pub fn init() void {
         .GetHandle = method(material3_GetHandle),
     });
 
-    // IDirect3DLight vtable — 6 methods
+    // IDirect3DLight vtable: 6 methods
     light_vtbl = com.vtable(.{
         .QueryInterface = method(com.noInterface),
         .AddRef = N1,
@@ -749,7 +749,7 @@ pub fn init() void {
         .GetLight = F2,
     });
 
-    // IDirect3DTexture2 vtable — 6 methods
+    // IDirect3DTexture2 vtable: 6 methods
     texture2_vtbl = com.vtable(.{
         .QueryInterface = method(com.noInterface),
         .AddRef = N1,

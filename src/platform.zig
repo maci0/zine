@@ -1,17 +1,17 @@
-//! Platform abstraction layer for native (Linux x86/x86_64) and WASM targets.
-//!
-//! At comptime the correct backend (native or wasm) is chosen based on the
-//! target architecture. All platform-specific code should go through this module.
+//! Platform abstraction layer for native (Linux x86/x86_64), macOS and WASM
+//! targets.
+//! At comptime the backend (native, macos or wasm) is chosen based on the
+//! target. All platform-specific code should go through this module.
 
 const builtin = @import("builtin");
 
 /// Native backend targets: Linux x86/x86_64 hosts, plus x86-windows for
 /// the stub DLL builds (`zig build -Ddll=all`), which compile the same
-/// win32 modules through this dispatcher. Everything else (macOS, BSD,
-/// aarch64 Linux, freestanding) has no backend: `native.zig` is Linux
-/// syscalls and x86 inline asm behind `comptime is_x86/is_x86_64` gates
-/// that silently fall through to wrong defaults, so fail at compile time
-/// instead of linking a binary that misbehaves only at runtime.
+/// win32 modules through this dispatcher. WASM and macOS have their own
+/// backends. Everything else (BSD, aarch64 Linux, freestanding) has none:
+/// `native.zig` is Linux syscalls and x86 inline asm behind `comptime
+/// is_x86/is_x86_64` gates that fall through to wrong defaults, so fail at
+/// compile time.
 const native_supported = (builtin.target.os.tag == .linux and
     (builtin.target.cpu.arch == .x86 or builtin.target.cpu.arch == .x86_64)) or
     (builtin.target.os.tag == .windows and builtin.target.cpu.arch == .x86);
@@ -64,7 +64,7 @@ pub const FsyncError = error{
 /// host-sized `usize`, which on wasm64 would straddle array elements. A 32-bit
 /// host (x86, wasm32) stores them as `usize` directly.
 ///
-/// This is deliberately not `is_x86_64`: wasm64 is a 64-bit host without an
+/// This is not `is_x86_64`: wasm64 is a 64-bit host without an
 /// x86_64 compat backend.
 pub const wide_host = @sizeOf(usize) == 8;
 
@@ -78,11 +78,10 @@ pub const sleep = backend.sleep;
 pub const Mutex = backend.Mutex;
 pub const spawnThread = backend.spawnThread;
 
-/// Process ID the guest sees, from `GetCurrentProcessId`. The guest runs
-/// inside the emulator process, so there is no host pid to report: the host's
-/// differs on every run, so a guest writing it to a file or a log could not be
-/// replayed from a seed. Every backend reports the same value, so a native and
-/// a wasm run of the same guest agree.
+/// Process ID the guest sees, from `GetCurrentProcessId`. Not the host's pid,
+/// which differs on every run: a guest writing it to a file or a log could not
+/// be replayed from a seed. Every backend reports the same value, so a native
+/// and a wasm run of the same guest agree.
 pub const guest_process_id = backend.guest_process_id;
 pub const exitProcess = backend.exitProcess;
 pub const timestamp = backend.timestamp;

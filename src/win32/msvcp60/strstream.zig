@@ -11,8 +11,8 @@
 //!   +0x04 strstreambuf (0x50 bytes)
 //!   +0x54 basic_ios<char>, the virtual base (0x34 bytes)
 //!
-//! Virtual calls are not served: the vftables hold zeros, so a guest that
-//! calls through one faults at address 0 instead of running stray code.
+//! Virtual calls are not served: the vftables hold zeros, so a guest that calls
+//! through one faults at address 0.
 
 const std = @import("std");
 const trace = @import("../../trace.zig");

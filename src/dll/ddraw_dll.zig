@@ -24,5 +24,5 @@ fn stub_DirectDrawCreateEx(lpGUID: usize, lplpDD: usize, iid: usize, pUnkOuter: 
 
 fn stub_DirectDrawEnumerateExA(lpCallback: usize, lpContext: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
     _ = .{ lpCallback, lpContext, dwFlags };
-    return 0; // DD_OK — no devices enumerated
+    return 0; // DD_OK: no devices enumerated
 }

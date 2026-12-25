@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# benchmark.sh — Run CPU benchmark across all available execution modes
+# benchmark.sh: run the CPU benchmark across all available execution modes
 #
 # Modes tested:
 #   1. Linux native 64-bit
@@ -70,11 +70,9 @@ trap cleanup EXIT
 # Drop stale binary on build failure so modes are skipped, never mismeasured.
 drop_stale() { rm -f "$1"; }
 # Rank tag baked into every benchmark binary this run builds and
-# printed on all four result lines. A fresh tag per run (or
-# ZINE_BENCH_RANK naming the tag a supplied binary was built with)
-# makes the comparison a fingerprint: a stale or foreign binary
-# at a supplied path refuses itself in run() instead of passing
-# with four rate-shaped lines of its own. Charset-restricted so it
+# printed on all four result lines. The tag is fresh per run (or ZINE_BENCH_RANK
+# names the tag a supplied binary was built with), so run() refuses a stale or
+# foreign binary at a supplied path. Charset-restricted so it
 # is grep-safe in both the runner and the guest.
 RANK="${ZINE_BENCH_RANK:-}"
 if [ -z "$RANK" ]; then
@@ -89,14 +87,12 @@ case "$RANK" in
         ;;
 esac
 
-# Host-mode guest budget in ms. The host binary runs DURATION=3 s
-# unless ZINE_BENCH_DURATION_MS overrides it at run time (smoke
-# runs); a supplied host binary must honour the same override or
-# carry no rank and refuse itself. Validated here, with the other
-# knobs' positive_int() below (which normalises via 10#): this case
-# pattern alone let "000"/"00" through as a zero budget -- the
-# wall floor became 0 ms, the host binary ran zero work per test,
-# and the A/A pair agreed on rates for work that never ran.
+# Host-mode guest budget in ms. The host binary runs DURATION=3 s unless
+# ZINE_BENCH_DURATION_MS overrides it at run time (smoke runs); a supplied host
+# binary must honour the same override or carry no rank and refuse itself.
+# Validated here and, for the other knobs, by positive_int() below. Both
+# normalise via 10#, because "000" or "00" as a zero budget would give a 0 ms
+# wall floor and rates for work that never ran.
 HOST_MS="${ZINE_BENCH_DURATION_MS:-3000}"
 case "$HOST_MS" in
     ""|*[!0-9]*)
@@ -106,20 +102,15 @@ case "$HOST_MS" in
     *)
         ;;
 esac
-# Cap the digits too (as positive_int() below does for the
-# other knobs): an over-long token overflows shell
-# arithmetic and could normalise into a small positive
-# budget while the guest parse of the raw token differed.
+# Cap the digits too, as positive_int() below does: an over-long token overflows
+# shell arithmetic and could normalise into a small positive budget.
 if (( ${#HOST_MS} > 9 )); then
     echo "Error: ZINE_BENCH_DURATION_MS must be a positive integer of at most 9 digits (ms), got <$HOST_MS>" >&2
     exit 2
 fi
 # 10# keeps a leading-zero budget ("0300") out of the octal trap in
 # arithmetic expansion, which would read it as 192 (or error on 08/09).
-# A value of zero must refuse by name, not slip the pattern above:
-# "00" is not the literal 0, so it normalised to a 0 ms budget whose
-# host loops exit at once and whose wall floor is 0 ms (4 x 0), and
-# the run printed rates for work that never ran.
+# Zero is refused by name here, since "00" passes the pattern above.
 HOST_MS=$((10#$HOST_MS))
 if ((HOST_MS == 0)); then
     echo "Error: ZINE_BENCH_DURATION_MS must be a positive integer (ms), got <${ZINE_BENCH_DURATION_MS:-0}>" >&2
@@ -141,27 +132,25 @@ ZINE_WASM_JIT="$SCRATCH/zine_jit.wasm32.wasm"
 
 # Guest milliseconds each test runs. The two software interpreters execute a
 # given guest millisecond one to three orders of magnitude slower than native
-# code, so a run that keeps the native 3 s budget spends minutes inside the
-# first WASM test and then reports a timeout with no numbers. The interpreted
-# modes therefore get a second PE built with a short budget; each PE prints
-# its own duration and its rates are per second, so the two stay comparable.
+# code, so at the native 3 s budget the first WASM test alone takes minutes and
+# times out. The interpreted modes therefore get a second PE built with a short
+# budget; each PE prints its own duration and its rates are per second, so the
+# two stay comparable.
 DURATION_MS="${ZINE_BENCH_MS:-3000}"
 BATCH="${ZINE_BENCH_BATCH:-10000}"
-# One batch of the timed loops is the shortest a test can run, so the batch and
-# the duration together decide whether an interpreter finishes one. Measured:
-# with the 10000-iteration default the integer test had not returned after
-# four minutes under the WASM interpreter, and the short-budget PE finishes
-# the whole suite in 0.4 s on the native interpreter, so the short defaults
-# are what the interpreter modes need. Under WASM the same PE is still bound
-# by the guest's per-iteration clock read rather than by the arithmetic, and
-# test 1 does not return within 150 s; the WASM modes report that exit status
-# instead of a bare timeout, and ZINE_BENCH_BATCH_SLOW is the knob to turn.
+# The clock is read once per batch, so batch and duration together decide
+# whether an interpreter finishes a test. Measured: with the 10000-iteration
+# default the integer test had not returned after four minutes under the WASM
+# interpreter, while the short-budget PE finishes the whole suite in 0.4 s on
+# the native interpreter. Under WASM the same PE is still bound by the guest's
+# per-iteration clock read, not by the arithmetic, and test 1 does not return
+# within 150 s; the WASM modes report that exit status, and
+# ZINE_BENCH_BATCH_SLOW is the knob to turn.
 DURATION_MS_SLOW="${ZINE_BENCH_MS_SLOW:-100}"
 BATCH_SLOW="${ZINE_BENCH_BATCH_SLOW:-200}"
 
 # Wall-clock seconds a mode may take. Each default is sized for the guest budget
-# that mode runs, so a slow interpreter gets room instead of being cut off
-# mid-test; every one is overridable.
+# that mode runs, and each can be overridden.
 TIMEOUT="${ZINE_BENCH_TIMEOUT:-30}"                    # native binaries
 TIMEOUT_INTERP="${ZINE_BENCH_TIMEOUT_INTERP:-180}"    # zine interpreted
 TIMEOUT_WASM="${ZINE_BENCH_TIMEOUT_WASM:-300}"        # zine WASM (interpreter)
@@ -170,26 +159,22 @@ ROUNDS="${ZINE_BENCH_ROUNDS:-1}"
 # Every knob that sizes the work or bounds the run must be a positive
 # integer. A zero or negative guest budget builds a PE whose loops exit
 # before doing any work and whose rates divide by a fallback budget
-# (all zeros); a non-numeric budget fails the guest C parse and every
-# mode reports SKIPPED as if the tool were missing. Refuse here, before
-# any build, naming the variable: a refused run decides nothing, and
-# must not scroll past as a skipped mode or a table of zeros.
+# (all zeros); a non-numeric budget fails the guest C parse, and every mode
+# reports SKIPPED as if the tool were missing. Refuse here, before any build,
+# naming the variable.
 positive_int() {
     local name=$1 value=$2
     # 10# forces decimal: bare $value in (( )) reads a leading zero as
-    # octal, so 08/019 died with an arithmetic error naming no variable
-    # and the un-normalised token reached the guest C parse as 08.
+    # octal, so 08/019 would end in an arithmetic error that names no variable.
     if [[ ! $value =~ ^[0-9]+$ ]] || ((10#$value == 0)); then
         echo "Error: $name must be a positive integer, got <$value>" >&2
         exit 1
     fi
     # Normalise in the caller's variable (010 -> 10) so every later
     # arithmetic use and the -DDURATION_MS= guest parse see decimal.
-    # Cap the digits too: an over-long token overflows shell
-    # arithmetic (99999999999999999999 reads back as a small or
-    # negative number), so a huge budget could normalise into a
-    # small positive one and pass while the guest C parse of the
-    # un-normalised token did something else entirely.
+    # Cap the digits too: an over-long token overflows shell arithmetic
+    # (99999999999999999999 reads back as a small or negative number), so a huge
+    # budget could pass as a small positive one.
     if [[ ! $value =~ ^[0-9]{1,9}$ ]]; then
         echo "Error: $name must be a positive integer of at most 9 digits, got <$value>" >&2
         exit 1
@@ -223,35 +208,29 @@ BOLD='\033[1m'
 NC='\033[0m'
 
 header() { echo -e "\n${BOLD}${CYAN}=== $1 ===${NC}"; }
-# SKIPPED_MODES is declared with the other counters below; skip() is
-# defined before them only so the function exists for every caller.
+# skip() is defined here so every caller has it; SKIPPED_MODES is declared with
+# the other counters below.
 skip()   { echo -e "${YELLOW}  SKIPPED: $1${NC}"; SKIPPED_MODES=$((SKIPPED_MODES + 1)); }
 fail()   { echo -e "${RED}  FAILED: $1${NC}"; }
 
 # Modes that were attempted but produced no usable numbers. A run the
 # script itself refuses (partial output, result lines not carrying
 # this run's rank tag in case order, wall time under the guest budget)
-# or that exits non-zero is a failure of that mode, and the script's
-# exit status must say so: printing FAILED and still exiting 0 lets a
-# caller (or a reader skimming the tail) take a refused run for a
-# completed benchmark. SKIPPED modes (tool or binary absent before
-# the run starts) do not count: the mode never ran.
+# or that exits non-zero is a failure of that mode, and the script's exit status
+# must say so. SKIPPED modes (tool or binary absent before the run starts) do
+# not count: the mode never ran.
 #
 # A wall time below the guest budget is INCONCLUSIVE, not FAILED. It
 # proves the guest clock ran ahead of the host wall clock; load and
 # preemption only stretch wall time, so they cannot cause it, but a
-# virtual or stepped guest clock can, on an unchanged build. The
-# rates are still refused (per-second numbers from a clock that did
-# not keep wall seconds are not per-second), but the verdict names
-# the machine, not the code: rerun on a quiet machine. Inconclusive
-# still exits 1 at the end: it is not a pass, it is a third verdict
-# the banner names separately.
+# virtual or stepped guest clock can, on an unchanged build. The rates are still
+# refused, because they are not per wall second, but the verdict blames the
+# machine: rerun on a quiet one. Inconclusive also exits 1 at the end, and the
+# banner names it separately.
 FAILED_MODES=0
 INCONCLUSIVE_MODES=0
-# Modes never attempted (tool or binary absent). Counted so the final
-# report names how many of the eight modes produced no numbers: a run
-# where every mode skipped printed the same success banner as a full
-# run, with the SKIPPED lines only mid-log.
+# Modes never attempted (tool or binary absent). Counted so the final report can
+# say how many of the eight modes produced no numbers.
 SKIPPED_MODES=0
 # Set when a host mode ran the A/A pair (run_aa below); the final
 # report says so when none did, so a single-run rate is never read as
@@ -260,18 +239,12 @@ AA_MEASURED=0
 
 inconclusive() { echo -e "${YELLOW}  INCONCLUSIVE: $1${NC}"; }
 
-# Fingerprint of the bytes about to run: size plus SHA-256. A reader
-# comparing two runs can only trust the numbers if this reads the
-# same on both sides; a rebuild between rounds changes it. Without
-# bun there is no hash to compare, so the fingerprint says
-# NOHASH instead of printing a size shaped like a fingerprint: a
-# size-only line must never be read as proof the bytes matched.
-# Callers must read the NOHASH verdict off the printed prefix, not
-# a same-shell flag: every call site captures the output with
-# $(...), and a flag set inside that subshell dies with it -- the
-# run header then silently omitted the "fingerprints decide
-# nothing" warning while every line still read NOHASH. The
-# fingerprint itself carries the verdict in its NOHASH/ prefix.
+# Fingerprint of the bytes about to run: size plus SHA-256. Two runs are only
+# comparable when it is the same on both sides; a rebuild between rounds changes
+# it. Without bun there is no hash, and the fingerprint says NOHASH, since a
+# size alone does not prove the bytes matched. Callers must read NOHASH off the
+# printed prefix: every call site captures the output with $(...), and a flag
+# set in that subshell would be lost.
 fingerprint() {
     local path=$1 size hash=""
     size=$(wc -c < "$path" | tr -d ' ')
@@ -285,40 +258,30 @@ fingerprint() {
     fi
 }
 
-# run <limit> <reason> <guest_ms> <command...> — the body of a mode.
-# Output is streamed and kept, and a non-zero exit reports the status
-# and the reason instead of hiding both behind a "crashed or timed
-# out" line: a mode that ends with no numbers has to be able to say
-# what stopped it.
+# run_once <limit> <reason> <guest_ms> <log> <command...>: the body of a mode.
+# Output is streamed and kept, and a non-zero exit reports the status and the
+# reason.
 #
-# A zero exit is not a verdict either: a guest killed by SIGKILL (OOM,
+# A zero exit is not enough either: a guest killed by SIGKILL (OOM,
 # timeout's TERM at the limit raced with exit 0) or exiting 0 after
 # test 1 leaves numbers that look complete. Refuse any run whose
 # result lines are not exactly the four cases, in order, each tagged
 # with this run's rank (see RANK above): a count of rate-shaped lines
 # alone also passes a run that printed the same case four times, or
 # printed rates from a stale binary at a supplied path. Refuse any
-# run whose wall time is below the guest budget it ran — the guest
-# cannot have measured that budget of wall seconds in less wall
-# time, so its rates are not per-second (verdict: INCONCLUSIVE, see
-# above). Both refusals name the shortfall; the partial output stays
-# in the log for the reader.
+# run whose wall time is below the guest budget it ran: its rates are not
+# per-second (verdict: INCONCLUSIVE, see above). Both refusals name the
+# shortfall; the partial output stays in the log.
 #
 # The third argument is the guest budget the command's binary was
-# built with, so the wall floor is 4 tests x that budget instead of a
-# fixed 1 s. $SECONDS ticks once a second from an arbitrary phase, so
-# a fixed <1 s test refused a legit 0.45 s short-budget run (4 x
-# 100 ms guest, 458 ms wall measured) half the time. The floor is
-# taken in milliseconds from date +%s%N (host modes run HOST_MS per
-# test, interpreter modes 4 x DURATION_MS_SLOW), with 250 ms slack
-# for clock resolution and process start-up.
+# built with, so the wall floor is 4 tests x that budget. It is taken in
+# milliseconds from date +%s%N, as $SECONDS is too coarse for a short-budget run
+# (4 x 100 ms guest, 458 ms wall measured), with 250 ms slack for clock
+# resolution and process start-up.
 #
-# A mode that was attempted and failed makes the script exit 1 at the
-# end: a FAILED line above a success banner is a verdict nobody
-# reads, and callers (a human comparing modes, a wrapper script)
-# cannot tell a refused run from an accepted one except by parsing
-# the stream. SKIPPED modes (missing tool or binary) do not fail
-# the run. Each failed mode counts: the report names how many.
+# A mode that was attempted and failed makes the script exit 1 at the end, and
+# the report says how many did. SKIPPED modes (missing tool or binary) do not
+# fail the run.
 run_once() {
     local limit=$1 reason=$2 guest_ms=$3 log=$4
     shift 4
@@ -334,14 +297,10 @@ run_once() {
         return 1
     fi
     local untagged units
-    # Rank must be the whole last token, not a substring: a bare
-    # `grep -F "$RANK"` also matches a foreign tag that merely has
-    # this run's rank as a prefix ("benchgate-extra" for rank
-    # "benchgate"), banking that binary's rates under this run's
-    # fingerprint with the A/A agreement line over them. The tag
-    # charset ([A-Za-z0-9_-]+, validated above) has no end anchor
-    # in a plain substring match, so require the token boundary:
-    # space before the rank, then end-of-line or whitespace.
+    # Rank must be the whole last token: a bare `grep -F "$RANK"` also matches a
+    # foreign tag that has this run's rank as a prefix ("benchgate-extra" for
+    # rank "benchgate"). Require the token boundary: space before the rank, then
+    # end-of-line or whitespace.
     untagged=$({ grep -E 'Kops/s|MB/s|KB/s|iterations/sec' "$log" | grep -vcE " ${RANK}([[:space:]]|$)" || true; })
     if [[ "$untagged" != "0" ]]; then
         fail "$reason ($untagged rate line(s) carry no <$RANK> tag; wrong or stale binary, rates refused)"
@@ -357,38 +316,16 @@ run_once() {
             return 1
             ;;
     esac
-    # A unit and tag with no number, or a zero rate, is not a result:
-    # the checks above read only the unit words, so "abc Kops/s" and
-    # "0 Kops/s" passed in order with the right tag and printed a
-    # success banner over samples that measured nothing (reproduced
-    # with slow tagged scripts: exit 0, A/A "agreeing" on no rates).
-    # A zero rate is no measurement either: the guest divides its op
-    # count by the elapsed budget, so a printed 0 means the batch
-    # that should have filled the budget ran no work (or the count
-    # overflowed it). Untagged/duplicate lines refuse as FAILED
-    # above, but a well-formed all-zero run used to sail through
-    # run() -- and, on the default single-sample host path, through
-    # the whole script with a success banner -- because aa_within()
-    # could only refuse the zero check when an A/A pair ran. The
-    # zero match is textual ('0+'), so a legit leading zero
-    # ("0123") is not it. Require a numeric rate on each tagged
-    # line of this run; a non-numeric line is malformed and refuses
-    # as FAILED, a zero rate says nothing about the code under test
-    # and refuses as INCONCLUSIVE. Judge only this run's four lines
-    # (the tail the units check just pinned), not earlier modes'
-    # lines that a multi-round run left in the shared mode.log.
+    # The checks above read only the unit words, so "abc Kops/s" and "0 Kops/s"
+    # pass them. Require a numeric rate on each tagged line: a non-numeric line
+    # is malformed and refuses as FAILED. A zero rate means the batch that
+    # should have filled the budget ran no work (or the count overflowed it),
+    # which says nothing about the code under test, and refuses as INCONCLUSIVE.
+    # The zero match is textual ('0+'), so a leading zero ("0123") is not one.
     #
-    # The rate is the token immediately before the unit on each
-    # line, exactly one token: collect the four values with the
-    # anchored extraction below and refuse unless each line
-    # carries precisely one. The awk scan this replaced accepted
-    # ANY integer field on the line as a positive rate, so a forged
-    # "1. Integer... 999 -50 Kops/s <rank>" line passed on the 999
-    # (the "-50" that is the printed rate, negative and refused by
-    # the guest itself, was ignored), and the unanchored
-    # extract_rates grep in the A/A and rounds paths read that
-    # same 999 as the rate. One anchored parse, shared by every
-    # reader, is the only place a rate is read.
+    # The rate is the token immediately before the unit, and no other integer
+    # token may stand on the line: "1. Integer... 999 -50 Kops/s <rank>" must
+    # not pass on the 999. Every reader of a rate uses this rule.
     local tagged_lines last4 tagged_count bad_rates=0
     tagged_lines=$({ grep -E '(Kops/s|MB/s|KB/s|iterations/sec) '"$RANK"'([[:space:]]|$)' "$log" || true; })
     last4=$(printf '%s\n' "$tagged_lines" | tail -n 4)
@@ -415,17 +352,14 @@ run_once() {
 }
 
 # run <limit> <reason> <guest_ms> <binaries...> -- <command...>
-# One sample per mode (ROUNDS=1, the default) carries no noise floor: a
-# reader cannot tell a real difference from run-to-run spread. With
-# ROUNDS>=2 every round is printed and the median per test is the
-# headline figure beside its min/max spread, so a difference past the
-# spread is distinguishable from one inside it. Rounds repeat one mode
-# back to back; they do not interleave modes (the mode order is fixed
-# for readability), so they shrink sampling noise without removing
-# drift between modes -- set ROUNDS=3 before quoting a cross-mode gap.
-# A refused round fails the mode at once; later rounds do not retry it
-# into a pass. The fingerprint line names the exact bytes and budgets
-# each mode ran, so two runs are comparable only when those match.
+# One sample per mode (ROUNDS=1, the default) carries no noise floor. With
+# ROUNDS>=2 the median per test is printed beside its min/max spread. Rounds
+# repeat one mode back to back; they do not interleave modes (the mode order is
+# fixed for readability), so they shrink sampling noise without removing drift
+# between modes; set ROUNDS=3 before quoting a cross-mode gap. A refused round
+# fails the mode at once and is not retried. The fingerprint line names the
+# exact bytes and budgets each mode ran, so two runs are comparable only when
+# those match.
 run() {
     local limit=$1 reason=$2 guest_ms=$3
     shift 3
@@ -440,17 +374,12 @@ run() {
     for b in "${bins[@]}"; do
         if [[ -f $b ]]; then
             fps+=("$(basename "$b")=$(fingerprint "$b")")
-            # $(...) ran fingerprint() in a subshell, so a flag it
-            # set there never reaches this shell; read the verdict
-            # off the printed NOHASH/ prefix instead -- it is always
-            # set by fingerprint() itself, in every call shape.
+            # fingerprint() runs in a subshell, so read the verdict off its
+            # printed NOHASH/ prefix.
             [[ ${fps[-1]} == *"=NOHASH/"* ]] && fp_hashless=1
         else
-            # A named binary absent at fingerprint time: record it,
-            # not omit it. Omitting it made the first and last
-            # fingerprints both empty for a path deleted before the
-            # rounds, so neither the per-round check below nor the
-            # cross-run A/A comparison saw a change at all.
+            # Record a named binary absent at fingerprint time, so that the
+            # checks below see it appear or disappear.
             fps+=("$(basename "$b")=MISSING")
             fp_missing=1
         fi
@@ -460,12 +389,9 @@ run() {
     if ((fp_hashless)); then
         hashless_note=" hashless(no bun): fingerprints decide nothing"
     fi
-    # A MISSING entry in the fingerprint line: a named binary was
-    # absent before round 1, so the rates this run goes on to print
-    # came from a path whose bytes the header could not name. The
-    # mode still ran (the command may recreate it), and the
-    # after-rounds re-fingerprint refuses if the bytes changed; the
-    # note here keeps the header from reading MISSING as omission.
+    # A named binary was absent before round 1, so the header cannot name the
+    # bytes the rates come from. The mode still runs (the command may recreate
+    # it), and the re-fingerprint after the rounds refuses if the bytes changed.
     local missing_note=""
     if ((fp_missing)); then
         missing_note=" missing-binary(no file at header time)"
@@ -488,44 +414,21 @@ run() {
             rates3+=("${vals[2]}")
             rates4+=("${vals[3]}")
         else
-            # run_once() accepted exactly four tagged result lines,
-            # so the anchored extraction over the shared mode.log
-            # must find exactly four rates. Anything else means the
-            # log held other modes' lines interleaved with this
-            # round's (the file is rewritten per round, but a seam
-            # here would pool another binary's rates into this
-            # mode's median while printing a success line). Refuse
-            # the pooled figure by name instead of silently
-            # dropping the round: the median line below is guarded
-            # on a full count, but the success banner was not.
+            # run_once() accepted exactly four tagged result lines, so the
+            # extraction must find exactly four rates. Anything else fails the
+            # mode by name, because dropping the round would print a success
+            # line over fewer samples than ROUNDS claims.
             fail "$reason (round $round extracted ${#vals[@]} rates, not the 4 run_once() accepted; pooled rates refused)"
             FAILED_MODES=$((FAILED_MODES + 1))
             return 0
         fi
         echo "  [round $round/$ROUNDS done]"
     done
-    # Re-fingerprint around the rounds, for every ROUNDS value: the
-    # header line above names the bytes before round 1, but nothing
-    # checked they were still the bytes at the last round. With
-    # ROUNDS>1 a supplied path rebuilt or replaced between rounds
-    # would pool two different binaries' rates into one median; with
-    # ROUNDS=1 (the default, and the A/A path's `run` calls) a binary
-    # replaced during its single run would still print the header
-    # fingerprint of the bytes it started as over rates measured
-    # from other bytes -- and the second A/A header then shows a
-    # third hash, so no line ever named the disagreement. This check
-    # used to run only when ROUNDS > 1, so the default single-sample
-    # path printed its header fingerprint, ran, and never checked:
-    # a binary that replaced itself on its first A/A invocation
-    # changed bytes between the two runs whose rates run_aa()
-    # compared as "identical", and the log printed agreement over
-    # one fingerprint per run and a success exit. A change makes
-    # even one sample's rates ambiguous about which bytes produced
-    # them, so refuse INCONCLUSIVE rather than print them. The check
-    # costs one hash per binary and moves no budget, percentile or
-    # round count. A binary missing at re-fingerprint time records
-    # MISSING, as the header did, so a disappearance is a change,
-    # not an omission.
+    # Re-fingerprint after the rounds, for every ROUNDS value: a binary rebuilt
+    # or replaced meanwhile, even by its own single run, would put rates from
+    # other bytes under the header's fingerprint, or pool two binaries into one
+    # median. Refuse INCONCLUSIVE rather than print them. A binary missing now
+    # records MISSING, as in the header, so a disappearance is a change too.
     local fps_last=""
     for b in "${bins[@]}"; do
         if [[ -f $b ]]; then
@@ -553,18 +456,10 @@ run() {
             else
                 a=$(printf '%s\n' "$sorted" | sed -n "${mid_idx}p")
                 b=$(printf '%s\n' "$sorted" | sed -n "$((mid_idx + 1))p")
-                # Exact median without python3: (a+b)/2 in shell
-                # arithmetic, printed as an integer when the sum
-                # is even and with ".5" when it is odd. The old
-                # no-python3 branch printed the lower middle
-                # value flagged INEXACT on the "[median of N
-                # rounds]" line, so a reader quoting that line
-                # quoted a value the code itself said was not the
-                # median -- and bare NOHASH machines are exactly
-                # the ones that reach it. Rates are integers
-                # (10# so a leading zero stays decimal); a+b
-                # overflows only past 9e18, far above any printed
-                # rate the guest's 32-bit/64-bit division emits.
+                # Exact median: (a+b)/2 in shell arithmetic, printed as an
+                # integer when the sum is even and with ".5" when it is odd. 10#
+                # keeps a leading zero decimal; a+b overflows only past 9e18,
+                # far above any printed rate.
                 local sum=$((10#$a + 10#$b))
                 if ((sum % 2 == 0)); then
                     printf '%s' "$((sum / 2))"
@@ -578,30 +473,18 @@ run() {
     fi
 }
 
-# extract_rates <log> — the rate numbers of a log, in case order, one
-# per line: the single integer token immediately before the unit,
-# anchored at the unit, so a forged line carrying a second integer
-# ("999 -50" beside the unit) cannot smuggle a positive rate past
-# the reader while the printed rate is negative. Only called on
-# logs run_once() already accepted, whose four lines each carry
-# exactly one such token.
+# extract_rates <log>: the rate numbers of a log, in case order, one per line:
+# the token immediately before the unit. Only called on logs run_once()
+# accepted, whose four lines each carry exactly one integer there.
 extract_rates() {
     grep -E '(Kops/s|MB/s|KB/s|iterations/sec)' "$1" | awk '{ u=NF-1; if (u>=1) print $(u-1) }' || true
 }
 
-# aa_within <logA> <logB> — two identical runs agree within 2x on
-# every rate. The factor is deliberately gross: it catches a machine
-# or workload whose numbers move by multiples between back-to-back
-# identical runs, not ordinary jitter, and it is the only noise
-# floor this script measures. A zero rate is no measurement either:
-# the guest divides its op count by the elapsed budget, so a printed
-# 0 means the batch that should have filled the budget ran no work
-# (or the count overflowed it), and two zero runs "agreeing" within
-# 2x proved nothing. Both files are handed to awk separately: the
-# NR == FNR first-file idiom only fires across two input files, so
-# concatenating the rates into one stream left every record in the
-# "first file" branch and the comparison never ran (a 100x spread
-# read back as agreement).
+# aa_within <logA> <logB>: two identical runs agree within 2x on every rate. The
+# factor is wide on purpose: it catches a machine or workload whose numbers move
+# by multiples between back-to-back identical runs, not ordinary jitter, and it
+# is the only noise floor this script measures. A zero rate never agrees: the
+# guest ran no counted work (or the count overflowed).
 aa_within() {
     local -a ra=() rb=()
     local num
@@ -614,9 +497,8 @@ aa_within() {
     for i in 0 1 2 3; do
         # Integer form of 0.5 <= rb/ra <= 2.0, no float needed.
         # 10# on every operand: a printed rate with a leading zero
-        # ("08") is octal in arithmetic -- it errors (and, in a
-        # command segment under set -e, exits the script) or reads
-        # as a smaller number, so neither side may compare raw.
+        # ("08") is octal in arithmetic, so it errors or reads as a smaller
+        # number.
         if (( 10#${ra[i]} <= 0 || 10#${rb[i]} <= 0 || 10#${rb[i]} * 2 < 10#${ra[i]} || 10#${ra[i]} * 2 < 10#${rb[i]} )); then
             return 1
         fi
@@ -624,25 +506,20 @@ aa_within() {
     return 0
 }
 
-# run_aa <limit> <reason> <guest_ms> <binaries...> -- <command...> — run the identical
-# command twice (A/A) and compare the accepted rates. The spread
-# between the two is the noise floor: beyond 2x on any rate the
-# machine's numbers cannot be trusted at all, so the mode is
-# INCONCLUSIVE rather than passed on the first run's rates. A first
-# run already refused is not retried into a pass: the counters are
-# compared around each run, and any refusal ends the pair.
+# run_aa <limit> <reason> <guest_ms> <binaries...> -- <command...>: run the
+# identical command twice (A/A) and compare the accepted rates. The spread
+# between the two is the noise floor: beyond 2x on any rate the machine's
+# numbers cannot be trusted, so the mode is INCONCLUSIVE. A refused first run is
+# not retried: the counters are compared around each run, and any refusal ends
+# the pair.
 run_aa() {
     local limit=$1 reason=$2 guest_ms=$3
     shift 3
     local failed0=$FAILED_MODES inconclusive0=$INCONCLUSIVE_MODES
-    # Fingerprint the named binaries before the first run. run()
-    # re-checks each run against its own header fingerprint, but an
-    # A/A pair is two run() calls: without a cross-pair check, a
-    # binary replaced between the calls (or self-replaced on exit,
-    # after run() already re-fingerprinted) still reads as two
-    # "identical" runs whose rates agree -- the comparison's premise
-    # is one build on both sides. The bins are the leading args
-    # before the "--" separator run() consumes.
+    # Fingerprint the named binaries before the first run. run() checks each run
+    # against its own header, but the pair is two run() calls, and a binary
+    # replaced between them would still compare as two "identical" runs. The
+    # bins are the leading args before the "--" separator run() consumes.
     local -a aa_bins=()
     local aa_arg
     for aa_arg in "$@"; do
@@ -707,16 +584,12 @@ echo "Rank tag: $RANK (result lines without it are refused)"
 # reports SKIPPED), but the compiler's diagnostics are not discarded and
 # warnings are not muted, so "skipped" stays distinguishable from "broken".
 if command -v zig &>/dev/null; then
-    # Binaries supplied by path are left exactly as found: this run
-    # neither drops nor overwrites them, so their rank (or its
-    # absence) is what run() judges.
+    # Binaries supplied by path are neither dropped nor overwritten; run()
+    # judges their rank (or its absence).
     if [ -z "${ZINE_BENCH_LINUX64:-}" ]; then
         drop_stale "$BENCH_LINUX64"
-        # The host bench takes the same -DDURATION_MS= budget and rank
-        # as the PE: without the budget the host modes ran a hardcoded
-        # 3 s per test whatever ZINE_BENCH_MS said, so the printed
-        # budget label and the wall floor described work the binary
-        # never did.
+        # The host bench takes the same -DDURATION_MS= budget and rank as the
+        # PE, so the printed budget and the wall floor match what it runs.
         zig cc -target x86_64-linux-musl -O2 -std=c99 -static "-DDURATION_MS=$DURATION_MS" -DBENCH_RANK="\"$RANK\"" -o "$BENCH_LINUX64" "$BENCH_SRC" || \
             cc -O2 -std=c99 -static "-DDURATION_MS=$DURATION_MS" -DBENCH_RANK="\"$RANK\"" -o "$BENCH_LINUX64" "$BENCH_SRC" || true
     fi
@@ -724,17 +597,15 @@ if command -v zig &>/dev/null; then
         drop_stale "$BENCH_LINUX32"
         zig cc -target x86-linux-musl -O2 -std=c99 -static "-DDURATION_MS=$DURATION_MS" -DBENCH_RANK="\"$RANK\"" -o "$BENCH_LINUX32" "$BENCH_SRC" || true
     fi
-    # Win32 benchmark: no CRT, only KERNEL32.dll — works in all modes (native,
-    # interpret, WASM). -fno-builtin keeps the source's hand-written string
-    # loops from turning into CRT memcpy/memset calls the link cannot resolve.
+    # Win32 benchmark: no CRT, only KERNEL32.dll, so it works in all modes
+    # (native, interpret, WASM). -fno-builtin keeps the source's hand-written
+    # string loops from turning into CRT memcpy/memset calls the link cannot
+    # resolve.
     if [ -f "$BENCH_WIN_SRC" ] && [ -z "${ZINE_BENCH_WIN32:-}" ] && [ -z "${ZINE_BENCH_WIN32_SLOW:-}" ]; then
         drop_stale "$BENCH_WIN32"; drop_stale "$BENCH_WIN32_SLOW"
         # spec is <path>:<duration_ms>:<batch>. ${spec#*:} strips only the
         # path, leaving "<duration>:<batch>" for DURATION_MS, so split the
-        # remainder: duration is before its colon, batch after its last
-        # one. (Passing the remainder whole as DURATION_MS made the guest
-        # source fail to parse, so neither PE was built and every Win32
-        # mode reported SKIPPED.)
+        # remainder: duration is before its colon, batch after its last one.
         for spec in "$BENCH_WIN32:$DURATION_MS:$BATCH" "$BENCH_WIN32_SLOW:$DURATION_MS_SLOW:$BATCH_SLOW"; do
             rest="${spec#*:}"
             zig cc -target x86-windows-gnu -O2 -nostdlib -fno-builtin -lkernel32 \
@@ -754,34 +625,30 @@ else
 fi
 
 # Build zine (fast for fair comparison), unless ZINE_BENCH_SKIP_BUILD
-# is set (smoke runs that only exercise the host modes and their
-# verdicts: the installed zine is left untouched and unmeasured, and
-# every mode below that needs it SKIPs as missing rather than
-# measuring stale bytes under a fast label).
+# is set (smoke runs of the host modes only: the installed zine is left
+# untouched, and every mode below that needs it is SKIPPED).
 if [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ] && ! command -v zig &>/dev/null; then
     # No zig means no timed zine build, so modes 4-8 would measure
-    # whatever stale bytes a previous build left in the prefix. Refuse
-    # the run instead of printing figures beside a mode they are not.
+    # whatever stale bytes a previous build left in the prefix. Refuse the run.
     echo "Error: zig is required to build the timed zine binaries (or set ZINE_BENCH_SKIP_BUILD=1 for host-only smoke runs)" >&2
     exit 2
 fi
 if command -v zig &>/dev/null && [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ]; then
     echo "Building zine ($BENCH_OPTIMIZE)..."
-    # No fallback to a default build: a benchmark labeled fast that
-    # silently measured safe or debug numbers a different binary from
-    # the one the report names, so a failed build ends the run instead.
+    # No fallback to a default build: the report would label safe or debug
+    # numbers as fast, so a failed build ends the run.
     drop_stale "$ZINE"
     zig build --prefix "$BENCH_PREFIX" -Doptimize="$BENCH_OPTIMIZE" --summary all
-    # The remaining three modes are optional. Each is removed first, so a build
+    # The remaining builds are optional. Each is removed first, so a build
     # that fails reports SKIPPED below rather than running whatever bytes an
     # earlier run left behind.
     echo "Building zine.wasm (fast)..."
     # Plain build (no -Djit_host): modes 6-7 interpret. Mode 8 needs
-    # the -Djit_host=true build, whose host imports actually execute
-    # JIT blocks; without it --jit only compiles blocks and then
-    # interprets them (see wasm_main.zig), so a "JIT enabled" label on
-    # the plain build reports interpreter numbers. Both builds install
-    # to the same path, so mode 8 rebuilds after modes 6-7 have run.
+    # the -Djit_host=true build, whose host imports execute JIT blocks; without
+    # it --jit only compiles blocks and then interprets them (see
+    # wasm_main.zig), so a "JIT enabled" label on the plain build reports
+    # interpreter numbers. Both builds install to the same path, so mode 8
+    # rebuilds after modes 6-7 have run.
     drop_stale "$ZINE_WASM"
     drop_stale "$ZINE_WASM_PLAIN"
     drop_stale "$ZINE_WASM_JIT"
@@ -849,11 +716,7 @@ else
 fi
 
 # --- 5. Zine interpreted ---
-# The header above the script promises the interpreters run the
-# short-budget PE (100 ms / batch 200); modes 6-8 do. This mode ran
-# the 3000 ms / batch 10000 PE, so it timed out at 180 s with no
-# numbers and the comment's "finishes in 0.4 s" described a binary
-# this line never executed.
+# Runs the short-budget PE, like modes 6-8.
 header "5. Zine Interpreted (x86 software interpreter)"
 if [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ] && [ -x "$ZINE" ] && [ -f "$BENCH_WIN32_SLOW" ]; then
     run "$TIMEOUT_INTERP" "zine --interpret failed" $((DURATION_MS_SLOW)) "$ZINE" "$BENCH_WIN32_SLOW" -- "$ZINE" --interpret "$BENCH_WIN32_SLOW"
@@ -920,20 +783,17 @@ if ((AA_MEASURED == 0)); then
     echo "Note: host modes ran once; no A/A noise floor was measured."
     echo "Set ZINE_BENCH_DURATION_MS (ms) for short A/A-checked host runs (the check_bench gate step does this)."
 fi
-# Logged at every round count, not only ROUNDS=1: with ROUNDS>1 the
-# guest modes repeat back to back in fixed order too, so the same
-# "no interleaving" caveat applies to their medians.
+# Logged at every round count: with ROUNDS>1 the modes still run in fixed order,
+# so the medians have the same caveat.
 echo "Note: modes run in fixed order, never interleaved; a cross-mode gap inside one session may be drift, not code. Set ZINE_BENCH_ROUNDS>=2 before quoting one."
 if ((FAILED_MODES > 0 || INCONCLUSIVE_MODES > 0)); then
     echo "================================================================"
     exit 1
 fi
 if ((SKIPPED_MODES == 8)); then
-    # A run where every mode skipped (no compiler, no zine, no guest
-    # PE) measured nothing at all, and printing the success banner
-    # over it let a caller read "no numbers" as "benchmark passed".
-    # Partial skips stay a note (a headless CI box legitimately has
-    # no wine/wasmer); zero modes run is a refusal, exit 1.
+    # A run where every mode skipped (no compiler, no zine, no guest PE)
+    # measured nothing, so it is refused with exit 1. Partial skips stay a note,
+    # since a headless CI box may have no wine or wasmer.
     echo -e "${RED}${BOLD}Benchmark refused: all 8 modes SKIPPED, no rates measured.${NC}"
     echo "================================================================"
     exit 1

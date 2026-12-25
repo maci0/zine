@@ -78,8 +78,8 @@ pub const Cpu = struct {
     /// SSE/SSE2 XMM registers (XMM0-XMM7), 128 bits each.
     xmm: [8]u128 = @splat(0),
 
-    /// MXCSR — SSE control/status register.
-    /// Default: all exceptions masked (bits 7-12), round to nearest (bits 13-14 = 00).
+    /// MXCSR: SSE control/status register. Default: all exceptions masked (bits 7-12),
+    /// round to nearest (bits 13-14 = 00).
     mxcsr: u32 = 0x1F80,
 
     /// Guest memory reference (maps virtual guest addresses to host memory).
@@ -195,9 +195,8 @@ pub const Cpu = struct {
     }
 
     /// Effective address for a decoded memory operand: base + index*scale
-    /// + displacement, segment-resolved. Lives on Cpu (not in execute.zig)
-    /// so sse.zig and execute.zig share it without sse importing the
-    /// dispatcher that imports it.
+    /// + displacement, segment-resolved. Lives on Cpu because execute.zig
+    /// imports sse.zig, which needs it too.
     pub inline fn effectiveAddress(self: *const Cpu, insn: *const @import("decoder.zig").Instruction) u32 {
         var addr: u32 = 0;
         if (insn.mem_base != 0xF) addr +%= self.getReg(@fromBackingInt(@intCast(@as(u3, @truncate(insn.mem_base)))));

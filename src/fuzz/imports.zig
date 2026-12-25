@@ -3,10 +3,9 @@
 //! One input is one mapped-image tail: the import directory the harness
 //! plants at the head of a synthetic PE image, laid out as
 //! `[descriptor table][name strings][thunk tables]` in a small page.
-//! This is the one structural PE walk with no target of its own: the
-//! `pe`, `export`, `resource`, and `reloc` targets read headers, exports,
-//! resources, and relocations, but the descriptor/thunk walk that patches
-//! every IAT slot from guest-supplied RVAs runs only under a real load.
+//! The `pe`, `export`, `resource`, and `reloc` targets read headers, exports,
+//! resources, and relocations; this one covers the descriptor/thunk walk that
+//! patches every IAT slot from guest-supplied RVAs.
 //!
 //! The walk is driven with a real `Environment` whose builtins map holds
 //! exactly one stub export (`kernel32.dll` / `ZineStub`), so a resolved
@@ -18,7 +17,7 @@
 //!
 //! - every IAT slot the walk wrote holds either 0 or a value the walk
 //!   itself computed for that slot (the stub's registered entry on x86,
-//!   the compat thunk on x86_64, the truncation elsewhere) — never a
+//!   the compat thunk on x86_64, the truncation elsewhere), never a
 //!   guest-supplied RVA from the thunk table leaking through unwritten;
 //! - a slot the walk never reached (past a terminating null descriptor,
 //!   past an out-of-bounds descriptor/name/thunk break, or past the
@@ -26,17 +25,17 @@
 //!   pre-filled, so a walk that writes past its stop point or a wrong
 //!   table is caught;
 //! - the walk terminates: a descriptor or thunk table with no terminator
-//!   inside the image stops at the image end instead of looping, which
-//!   the bounds checks guarantee and the harness proves by returning.
+//!   inside the image stops at the image end instead of looping, so the harness
+//!   returns.
 //!
-//! Termination and bounds are the primary contract — on a malformed PE
-//! this walk runs at load time with host privileges, so an out-of-bounds
-//! read or an infinite loop is a load-time crash or hang before any guest
-//! code runs. The harness runs serially (named in `fuzz_main.zig`'s
-//! serial list alongside `path`): `resolveImports` registers into the
-//! process-global thunk/import tables in `x86/thunks.zig` with no lock,
-//! and a full table aborts the process, so no second target may register
-//! concurrently. The harness resets that table per input.
+//! Termination and bounds are the primary contract: this walk runs at load time
+//! with host privileges, so a malformed PE that caused an out-of-bounds read or
+//! an infinite loop would crash or hang before any guest code runs. The harness
+//! runs serially (named in `fuzz_main.zig`'s serial list alongside `path`):
+//! `resolveImports` registers into the process-global thunk/import tables in
+//! `x86/thunks.zig` with no lock, and a full table aborts the process, so no
+//! second target may register concurrently. The harness resets that table per
+//! input.
 //!
 //! Image layout (offsets are RVAs into an 8 KiB mapped page; the input
 //! supplies everything from `import_dir_rva` on):
@@ -115,8 +114,7 @@ pub const Failure = error{
 /// at `import_dir_rva` holds `data`. The image is allocator-backed
 /// (page-aligned) and released through the returned cleanup; the Module
 /// itself is a stack value the caller tears down field by field, since
-/// `Module.deinit` munmaps and destroys, which does not fit an
-/// allocator-backed synthetic page.
+/// `Module.deinit` munmaps and destroys.
 const Synthetic = struct {
     image: []align(4096) u8,
     file_data: []u8,
@@ -209,11 +207,10 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
     var syn = try Synthetic.build(allocator, data);
     defer syn.destroy(allocator);
 
-    // Pre-fill every plausible IAT word with the sentinel, so "untouched"
-    // is observable. The walk may write anywhere its tables point, so the
-    // whole tail past the import directory is sentinel-filled first and
-    // the input planted over it — no, the plant must win where the input
-    // has bytes. Re-plant: sentinel under the input, input on top.
+    // Pre-fill every plausible IAT word with the sentinel, so "untouched" is
+    // observable. The walk may write anywhere its tables point, so the whole
+    // tail past the import directory holds the sentinel, with the input planted
+    // over it.
     @memset(syn.image[import_dir_rva..], 0x5A);
     // Restore the sentinel pattern word-wise (0x5A5A5A5A).
     var fill_off: usize = import_dir_rva;
@@ -233,13 +230,9 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
 
     // A propagated error means loadModule failed for a guest-named DLL
     // on a path other than FileNotFound/ModuleNotFound (which the walk
-    // swallows): the walk stopped there, so slots at and past that
-    // descriptor legitimately keep the sentinel. The IAT check therefore
-    // only asserts the slots the walk reached before the error, which a
-    // non-null walk_err truncates to "patched at all" (every reached slot
-    // of an aborted walk is still checked for echo, the load-time crash
-    // shape, while the unpatched check applies only to a walk that ran
-    // to completion).
+    // swallows): the walk stopped there, so slots at and past that descriptor
+    // keep the sentinel. The echo check applies to every slot; the unpatched
+    // check applies only to a walk that ran to completion.
     var walk_completed = true;
     loader.resolveImports(&environment, &syn.mod) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
@@ -299,8 +292,7 @@ fn checkIat(image: []const u8, walked: []const WalkedSlot, walk_completed: bool)
         // than the table it names) is indistinguishable from untouched:
         // the walk patches it to a resolved entry or zero, but a name
         // RVA starting 0x5A5A... is OOB in this page and also zeroes it,
-        // which the check below still covers. Skip only the
-        // sentinel-equality test for that word; the echo check applies.
+        // so skip the unpatched check for that word.
         const iat = std.mem.readInt(u32, image[slot.iat_rva..][0..4], .little);
         // A slot the walk reached must have been patched: resolved writes
         // the stub entry/thunk, unresolved writes 0 (or not_implemented,
@@ -308,11 +300,8 @@ fn checkIat(image: []const u8, walked: []const WalkedSlot, walk_completed: bool)
         if (walk_completed and iat == iat_sentinel and slot.ilt_word != iat_sentinel) return error.IatUnpatched;
         // The walk must never echo the ILT word into the IAT: a resolved
         // slot holds a host/computed address, an unresolved one holds 0.
-        // (For a name import whose hint RVA coincidentally equals a
-        // resolved thunk address the check would false-positive; the
-        // sentinel-filled, allocator-backed image makes that collision
-        // unreachable for the seeds' RVAs, and mutations that build one
-        // have found a real echo bug shape worth reporting.)
+        // (A name import whose hint RVA equals a resolved thunk address would
+        // be a false positive; the seeds' RVAs cannot collide.)
         if (iat != 0 and slot.ilt_word != iat_sentinel and iat == slot.ilt_word) return error.IatSlotEchoedInput;
     }
 }

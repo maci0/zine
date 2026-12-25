@@ -39,8 +39,8 @@ fn copyUserName(comptime C: type, buffer: ?[*]C, size: ?*u32) i32 {
 
 /// Advances the fake CSP handle CryptAcquireContext hands out: each
 /// acquire gets a fresh handle value, so a guest holding two providers
-/// never aliases them. The value itself carries no entropy — the random
-/// bytes come from `runtime.guestRandomBytes`, the one guest stream.
+/// never aliases them. The value itself carries no entropy: the random bytes
+/// come from `runtime.guestRandomBytes`, the one guest stream.
 var next_crypt_handle: u32 = 0xC4970001;
 
 /// Acquires a handle to a cryptographic service provider. The context is
@@ -48,13 +48,8 @@ var next_crypt_handle: u32 = 0xC4970001;
 /// succeeds (unless the caller passes a null out-slot) and every later
 /// `CryptGenRandom` draws from the one guest stream
 /// (`runtime.guestRandomBytes`), seeded under `ZINE_SEED` and
-/// host-secure otherwise. Returning a handle on success matters for
-/// determinism: with no export registered, a guest calling
-/// CryptGenRandom fell through to the generic stub, which reported
-/// success without filling the buffer — the guest then used whatever
-/// bytes already sat in its buffer as "random", and no seed could
-/// replay that.
-/// Implementation status: Partially implemented (emulated CSP, no real provider state)
+/// host-secure otherwise. Implementation status: Partially implemented
+/// (emulated CSP, no real provider state)
 pub fn CryptAcquireContextA(phProv: usize, pszContainer: usize, pszProvider: usize, dwProvType: u32, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
     _ = .{ pszContainer, pszProvider, dwProvType, dwFlags };
     if (trace.enable_tracing) trace.print("ADVAPI32: CryptAcquireContextA\n", .{});
@@ -69,13 +64,10 @@ pub fn CryptAcquireContextA(phProv: usize, pszContainer: usize, pszProvider: usi
 /// Fills a buffer with random bytes from the one guest stream
 /// (`runtime.guestRandomBytes`): seeded under `ZINE_SEED`, so the same
 /// guest replayed from the same seed draws identical bytes, and
-/// host-secure otherwise. A guest that only used `rand()`/`UuidCreate`
-/// replayed under `ZINE_SEED` while one drawing its nonce or IV here
-/// did not — the stream had no seam on this entry point. The provider
-/// handle is not validated: the emulated CSP holds no per-handle state,
-/// so any handle (including one from a failed acquire the guest
-/// ignored) draws from the same stream rather than failing. On host
-/// entropy failure the buffer is zeroed and FALSE returned, so no
+/// host-secure otherwise. The provider handle is not validated: the emulated
+/// CSP holds no per-handle state, so any handle (including one from a failed
+/// acquire the guest ignored) draws from the same stream rather than failing.
+/// On host entropy failure the buffer is zeroed and FALSE returned, so no
 /// partly-filled buffer survives as plausible random bytes.
 /// Implementation status: Partially implemented (emulated CSP, no real provider state)
 pub fn CryptGenRandom(hProv: usize, dwLen: u32, pbBuffer: usize) callconv(w32cc.WINAPI) i32 {
@@ -99,11 +91,9 @@ pub fn CryptGenRandom(hProv: usize, dwLen: u32, pbBuffer: usize) callconv(w32cc.
 
 /// Next available handle for Service Control Manager stubs.
 pub var next_sc_handle: usize = 0xFE100001;
-// Live SCM/service handles are pooled (bounded): a bare counter plus a
-// no-op CloseServiceHandle meant an open/close loop burned handle space
-// forever. Close frees the slot; past the cap opens fail (0). The atomic
-// bump stays: two guest threads took the same handle from a plain
-// read-modify-write and aliased each other.
+// Live SCM/service handles, in a bounded pool: Close frees the slot, and past
+// the cap opens fail (0). The bump is atomic, or two guest threads could take
+// the same handle.
 const MAX_SC_HANDLES = 64;
 var sc_handles: [MAX_SC_HANDLES]usize = @splat(0);
 var sc_handles_mutex: runtime.Mutex = .{};
@@ -191,7 +181,7 @@ test "GetUserNameA writes the name and required size, and refuses a short buffer
     try std.testing.expectEqual(@as(u32, 5), size);
 
     // One byte short (and a null size pointer) must fail with the required
-    // size reported, not truncate into a lying success.
+    // size reported, not truncate and report success.
     var short: [4]u8 = @splat(0xFF);
     var short_size: u32 = @intCast(short.len);
     kernel32_error.SetLastError(0);

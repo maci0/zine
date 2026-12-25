@@ -25,10 +25,9 @@ pub const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
 /// The classes this process registered, with the atom each was handed.
 /// A duplicate RegisterClass* of a live name must fail (0 +
 /// ERROR_CLASS_ALREADY_EXISTS) instead of returning the same atom as a
-/// fresh success, so a guest retry cannot mistake "already there" for
-/// "just created" — and cannot overwrite the first registration's
-/// window procedure. Bounded: once the table is full a new name is
-/// handed a free atom and not recorded, as before this table existed.
+/// fresh success, so a guest retry cannot mistake "already there" for "just
+/// created" or overwrite the first registration's window procedure. Bounded:
+/// once the table is full a new name is handed a free atom and not recorded.
 pub const ClassTable = struct {
     const max_classes = 128;
     const first_atom = 0xC000;
@@ -48,8 +47,7 @@ pub const ClassTable = struct {
     entries: [max_classes]Entry = @splat(.{}),
     count: usize = 0,
     /// Registration is check-then-insert: unguarded, two guest threads
-    /// registering at once both pass the duplicate check, both write slot
-    /// `count`, and one class is lost while both report success.
+    /// registering at once could both write slot `count` and lose one class.
     mutex: runtime.Mutex = .{},
 
     fn indexOfLocked(self: *const ClassTable, name: []const u8) ?usize {
@@ -98,9 +96,8 @@ pub const ClassTable = struct {
             kernel32_error.SetLastError(refusal);
             return 0;
         }
-        // Lowest free atom, not a marching counter: a wrapped u16 counter
-        // re-issued a live class's atom, so two different classes compared
-        // equal. Freed atoms are reusable.
+        // Lowest free atom, not a marching counter: a wrapped u16 counter would
+        // re-issue a live class's atom. Freed atoms are reusable.
         var atom: u16 = first_atom;
         while (self.indexOfAtomLocked(atom) != null) atom += 1;
         const entry = &self.entries[self.count];
@@ -110,9 +107,9 @@ pub const ClassTable = struct {
         return atom;
     }
 
-    /// Swap-remove by name (UnregisterClassA). Without this the bounded table
-    /// filled once for the process: Register+Unregister cycles with fresh
-    /// names exhausted it and later classes went unrecorded.
+    /// Swap-remove by name (UnregisterClassA). Without this,
+    /// Register+Unregister cycles with fresh names would exhaust the table and
+    /// later classes would go unrecorded.
     pub fn remove(self: *ClassTable, name: []const u8) bool {
         self.mutex.lock();
         defer self.mutex.unlock();
@@ -257,9 +254,9 @@ pub fn wideToUtf8Copy(ptr: usize, buf: []u8) []const u8 {
     wide_conv_mutex.lock();
     defer wide_conv_mutex.unlock();
     const converted = text_utils.wideToUtf8(trace.c_span_w(ptr), &wide_conv_buf);
-    // Cut on a code point boundary, as wideToUtf8's own buffer does: a
-    // byte cut left half an emoji (or half an accented letter) in the
-    // caller's class/title buffer.
+    // Cut on a code point boundary, as wideToUtf8's own buffer does: a byte cut
+    // would leave half an emoji (or half an accented letter) in the caller's
+    // class/title buffer.
     const n = text_utils.truncateUtf8(converted, buf.len).len;
     @memcpy(buf[0..n], converted[0..n]);
     return buf[0..n];
@@ -485,7 +482,7 @@ fn createWindowExInternal(
     }
 
     if (is_edit or is_rich_edit) {
-        // Multiline edit control → show native textarea in web UI. RichEdit
+        // Multiline edit control: show native textarea in web UI. RichEdit
         // 1.0/2.0 uses the same text machinery (it is a superset of the edit
         // control) plus the EM_* rich messages.
         if (is_edit) user32.setEditHwnd(child_hwnd) else user32.setRichEditHwnd(child_hwnd);
@@ -542,9 +539,7 @@ pub fn isSystemClass(name: []const u8) bool {
 // Detect if a wide class name matches an ASCII string (case-insensitive)
 fn wideClassEql(class_ptr: usize, target: []const u8) bool {
     if (class_ptr == 0 or class_ptr <= 0xFFFF) return false; // ATOM, not a string
-    // Convert to UTF-8 first: a per-unit ASCII check rejected every
-    // non-ASCII class name and stopped at a surrogate half, while the
-    // fold compares code points (NFC/NFD included).
+    // Convert to UTF-8 first: the fold compares code points (NFC/NFD included).
     var buf: [512]u8 = undefined;
     const name = text_utils.wideToUtf8(trace.c_span_w(class_ptr), &buf);
     return text_utils.eqlIgnoreCaseName(name, target);
@@ -708,7 +703,7 @@ fn defWindowProc(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: bool
         return 0;
     }
 
-    // WM_ERASEBKGND: actually fill the client area with class's hbrBackground
+    // WM_ERASEBKGND: fill the client area with the class's hbrBackground
     if (Msg == 0x0014) { // WM_ERASEBKGND
         // All windows draw on the main one's surface: a child would erase that.
         if (!isMain(hWnd)) return 0;
@@ -868,7 +863,7 @@ pub fn stub_SetWindowPos(hWnd: usize, hWndInsertAfter: usize, X: i32, Y: i32, cx
         user32.postGenericMessage(w32.WM_SIZE, w32.SIZE_RESTORED, @as(isize, @intCast((ch << 16) | cw)));
     } else if (!is_main_window) {
         placeChild(hWnd, X, Y, cx, cy, uFlags);
-        // Child window — if it's the edit/rich-edit control, resize it in the renderer
+        // Child window: if it's the edit/rich-edit control, resize it in the renderer
         if ((hWnd == user32.getEditHwnd() or hWnd == user32.getRichEditHwnd()) and cx > 0 and cy > 0) {
             if (trace.enable_tracing) trace.print("  -> edit control resize to {d}x{d} at ({d},{d})\n", .{ cx, cy, X, Y });
             renderer.resizeEditControl(X, Y, cx, cy);
@@ -956,10 +951,10 @@ pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     // Send WM_DESTROY to WndProc so the app calls PostQuitMessage
     sendOwn(destroyProcOf(hWnd), hWnd, w32.WM_DESTROY);
     // Release the per-window registry entries so create/destroy cycles don't
-    // exhaust the fixed tables. Descendants first (deepest last is fine —
-    // every slot is dropped either way): a parent destroy must not leave
-    // children pinned in the 128-slot tables with their timers armed, or
-    // dialog controls that can never be reached again exhaust both.
+    // exhaust the fixed tables. Descendants first (in any order, as every slot
+    // is dropped): a parent destroy must not leave children pinned in the
+    // 128-slot tables with their timers armed, or dialog controls that can
+    // never be reached again exhaust both.
     var doomed: [128]usize = undefined;
     var doomed_count: usize = 0;
     doomed[doomed_count] = hWnd;
@@ -1002,9 +997,8 @@ pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
         if (user32.getEditHwnd() == dead) user32.setEditHwnd(0);
         if (user32.getRichEditHwnd() == dead) user32.setRichEditHwnd(0);
     }
-    // Keyboard input is delivered to focused_hwnd. Leaving it pointing at a
-    // window that no longer exists routes every later key to a dead hwnd
-    // (cleared per doomed window above).
+    // Keyboard input is delivered to focused_hwnd. It must not point at a
+    // window that no longer exists (cleared per doomed window above).
     return 1;
 }
 
@@ -1141,9 +1135,7 @@ pub fn stub_FillRect(hDC: usize, lprc: usize, hbr: usize) callconv(w32cc.WINAPI)
 
 /// Ensure the singleton window DC is registered. `registerDc` upserts
 /// by handle under `gdi_mutex`, so calling it on every GetDC/BeginPaint/
-/// GetWindowDC is idempotent and race-free; the prior `window_dc_registered`
-/// flag was an unsynchronized check-then-act on a plain bool that two
-/// guest threads could both pass (double register) or stale-read.
+/// GetWindowDC is idempotent and race-free.
 fn ensureWindowDcRegistered() void {
     _ = gdi32.registerDc(0xDC123);
 }
@@ -1164,8 +1156,8 @@ pub fn stub_BeginPaint(hWnd: usize, lpPaint: usize) callconv(w32cc.WINAPI) usize
     const hdc: usize = 0xDC123;
 
     // Register the window DC so SelectObject/drawing functions can resolve
-    // its selected pen/brush/font. GetDC does this; BeginPaint must too —
-    // without it every drawing call silently fell back to default colors.
+    // its selected pen/brush/font. GetDC does this; BeginPaint must too, or
+    // every drawing call falls back to default colors.
     ensureWindowDcRegistered();
 
     // Erase first: PAINTSTRUCT says what is left to do.
@@ -1502,9 +1494,9 @@ pub fn stub_SetClipboardData(uFormat: u32, hMem: usize) callconv(w32cc.WINAPI) u
         const text = user32.dupGuestText(runtime.gpa(), hMem, uFormat == CF_UNICODETEXT) orelse return 0;
         defer runtime.gpa().free(text);
         renderer.setClipboard(text);
-        // The clipboard routinely carries text the user did not intend to
-        // leave the machine (a copied password, an address, a token), so the
-        // trace records the size of the transfer, never its content.
+        // The clipboard may hold text that must not leave the machine (a copied
+        // password, an address, a token), so the trace records the size of the
+        // transfer, never its content.
         if (trace.enable_tracing) trace.print("USER32: SetClipboardData(text, {d} bytes)\n", .{text.len});
     }
     return hMem;

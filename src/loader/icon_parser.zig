@@ -44,11 +44,8 @@ const group_dir_len = 6 + 14;
 
 /// Cap on the decoded ICO handed to the UI. The FLTK backend already
 /// refuses a base64 payload decoding past 64 KiB (`processIconJson`);
-/// without the same bound here, every icon-bearing PE made the parser
-/// allocate the whole RT_ICON blob plus its base64 form before that
-/// refusal, on the guest thread at startup. Refusing at the parser --
-/// charged on the source length, before either allocation -- lets both
-/// backends share one limit.
+/// refusing here too, on the source length, avoids allocating the RT_ICON blob
+/// and its base64 form first, and gives both backends one limit.
 pub const max_icon_bytes: usize = 64 * 1024;
 const entry_offset = 6;
 

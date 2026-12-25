@@ -120,9 +120,7 @@ test "EqualSid compares SIDs correctly" {
 
 test "EqualSid rejects different identifier authority and subauthority count" {
     // Boundary: differing only in the authority word, or only in the count
-    // byte (with the first subauthority identical), must still be unequal —
-    // a comparison over fixed 8 bytes, or over count bytes only, passes
-    // both of these while answering wrong.
+    // byte (with the first subauthority identical), must still be unequal.
     var sid1 = [_]u8{ 1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0 };
     var sid2 = [_]u8{ 1, 1, 0, 0, 0, 0, 0, 6, 18, 0, 0, 0 };
     try std.testing.expectEqual(@as(i32, 0), EqualSid(@ptrCast(&sid1), @ptrCast(&sid2)));

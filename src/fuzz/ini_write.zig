@@ -14,8 +14,8 @@
 //! - round trip: storing a value with no line break, no leading
 //!   blank, and no trailing blank/CR (the trims the read side
 //!   applies) under names that survive being written into a header
-//!   or a `key=` line reads back byte-identical — fresh key,
-//!   overwrite, and new section alike (both sides take the first
+//!   or a `key=` line reads back byte-identical for a fresh key, an overwrite,
+//!   and a new section (both sides take the first
 //!   match, so a duplicate key overwrites the line the read returns);
 //! - convergence: storing the same value twice yields the same bytes
 //!   as storing it once (a guest retry cannot stack a line);
@@ -27,8 +27,8 @@
 //!   truncated file the read side would misparse.
 //!
 //! Values carrying a line break are stored raw (a guest C string can
-//! hold `\n`); the round-trip check excludes them by construction
-//! above, but the write itself must still never trap or overflow.
+//! hold `\n`); the round-trip check excludes them, but the write must still
+//! never trap or overflow.
 
 const std = @import("std");
 const profile = @import("../win32/kernel32/profile.zig");
@@ -148,9 +148,9 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
 
     if (value) |v| {
         if (!roundTrippable(v)) return;
-        // Names that would break the written header/line shape
-        // cannot round-trip by construction; the write itself must
-        // still not trap, which the sentinel checks above cover.
+        // Names that would break the written header/line shape cannot
+        // round-trip; the write must still not trap, which the sentinel checks
+        // above cover.
         if (!nameSafe(section) or !nameSafe(key_name)) return;
         // The read side trims the line start and the key's trailing
         // blanks, so a key carrying either cannot read back as asked.
@@ -169,12 +169,9 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
             return error.NotConvergent;
         if (!std.mem.eql(u8, out2[0..used2], stored)) return error.NotConvergent;
     } else {
-        // Delete: the matched line goes, so the pre-write value must
-        // not read back (a surviving duplicate with the same value
-        // would read back too — only fail when the value the read
-        // side would have returned before is still there and no
-        // duplicate carries it; the byte check below mirrors the
-        // absent case). Absent deletes are byte-identical no-ops.
+        // Delete: the matched line goes, so the pre-write value must not read
+        // back unless a duplicate key carries the same value. Absent deletes
+        // are byte-identical no-ops.
         const before = profile.lookupIniValue(content, section, key_name);
         if (before) |bv| {
             const after = profile.lookupIniValue(stored, section, key_name);

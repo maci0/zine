@@ -89,9 +89,7 @@ pub fn GetLocalTime(lpSystemTime: usize) callconv(w32cc.WINAPI) void {
     // the representable span instead of trapping the @intCast below (debug)
     // or wrapping into a wrong year (release).
     const ms = std.math.clamp(runtime.milliTimestamp(), minSystemTimeMs, maxSystemTimeMs);
-    // Floor split: ms=-1 is 1969-12-31 23:59:59.999, not the epoch. Clamping
-    // negative ms to 0 lost the whole pre-epoch date while the millisecond
-    // field claimed a floor split.
+    // Floor split: ms=-1 is 1969-12-31 23:59:59.999, not the epoch.
     const secs = @divFloor(ms, 1000);
     writeSystemTime(st, secs, @intCast(@mod(ms, 1000)));
 }
@@ -297,10 +295,9 @@ pub fn FileTimeToSystemTime(lpFileTime: usize, lpSystemTime: usize) callconv(w32
 
     const total_100ns: u64 = (@as(u64, ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
     // Reject above the last SYSTEMTIME-representable tick (30827-12-31
-    // 23:59:59.999): accepting up to maxInt(i64) named years past 30827,
-    // whose @intCast to u16 wrapped them into small years (ReleaseFast)
-    // or trapped (Debug) instead of failing like every other bad input.
-    // The i64 guard stays for the subtraction below.
+    // 23:59:59.999): a year past it does not fit the u16 field (@intCast wraps
+    // in ReleaseFast, traps in Debug). The i64 guard stays for the subtraction
+    // below.
     const ticks_per_day: i64 = 86_400 * 10_000_000;
     const max_filetime_ticks: u64 = @intCast((civil_time.daysFromCivil(30827, 12, 31) - civil_time.daysFromCivil(1601, 1, 1)) * ticks_per_day +
         86_399 * 10_000_000 + 999 * 10_000);
@@ -389,9 +386,8 @@ pub fn LocalFileTimeToFileTime(lpLocalFileTime: usize, lpFileTime: usize) callco
 /// this guest has no zone database and its clock is UTC with zero bias (see
 /// GetLocalTime), so the named zone is the UTC zone and the conversion is
 /// the identity. That is the documented policy of the unnamed pair above,
-/// stated for the named form so a guest converting through it gets the same
-/// instant back instead of a generic stub zero. The output is untouched on
-/// failure, like FileTimeToSystemTime.
+/// so a guest converting through it gets the same instant back. The output is
+/// untouched on failure, like FileTimeToSystemTime.
 /// Implementation status: Partially implemented
 pub fn SystemTimeToTzSpecificLocalTime(lpTimeZone: usize, lpUniversalTime: usize, lpLocalTime: usize) callconv(w32cc.WINAPI) i32 {
     _ = lpTimeZone;
@@ -407,8 +403,8 @@ pub fn SystemTimeToTzSpecificLocalTime(lpTimeZone: usize, lpUniversalTime: usize
 /// SYSTEMTIME in the named time zone -> UTC SYSTEMTIME
 /// (TzSpecificLocalTimeToSystemTime). Inverse of
 /// SystemTimeToTzSpecificLocalTime; on this UTC guest clock both are the
-/// identity through FILETIME, which also validates the calendar fields
-/// (Feb 29 on a non-leap year fails) instead of copying garbage through.
+/// identity through FILETIME, which also validates the calendar fields (Feb 29
+/// on a non-leap year fails).
 /// Implementation status: Partially implemented
 pub fn TzSpecificLocalTimeToSystemTime(lpTimeZone: usize, lpLocalTime: usize, lpUniversalTime: usize) callconv(w32cc.WINAPI) i32 {
     return SystemTimeToTzSpecificLocalTime(lpTimeZone, lpLocalTime, lpUniversalTime);
@@ -417,8 +413,8 @@ pub fn TzSpecificLocalTimeToSystemTime(lpTimeZone: usize, lpLocalTime: usize, lp
 const testing = std.testing;
 
 test "GetLocalTime floor-splits a pre-epoch millisecond clock" {
-    // ms=-1 is 1969-12-31 23:59:59.999. The old clamp reported the epoch
-    // date with 0 ms; floor division keeps secs and ms one instant.
+    // ms=-1 is 1969-12-31 23:59:59.999. Floor division keeps secs and ms one
+    // instant.
     const secs: i64 = @divFloor(@as(i64, -1), 1000);
     const days = @divFloor(secs, 86400);
     const cd = civil_time.civilFromDays(days);
@@ -433,8 +429,8 @@ test "QueryPerformanceCounter never steps backwards" {
     // Frozen virtual clock: QPC counts nanoseconds (frequency is 1e9), so
     // the reading is exactly now_ns. A second read at the same instant
     // must not move; a charged advance moves it by exactly that duration.
-    // The host-clock form could only assert >=, which a wall-clock or
-    // coarse-tick regression also satisfies.
+    // On the host clock a test could only assert >=, which a wall clock or
+    // coarse tick also satisfies.
     var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
     runtime.installVirtualClock(&clock);
     defer runtime.useHostClock();
@@ -451,11 +447,8 @@ test "QueryPerformanceCounter never steps backwards" {
 }
 
 test "GetTickCount never steps backwards" {
-    // Pin a virtual clock and advance it explicitly: the previous form
-    // busy-spun on the host clock hoping time passed between reads, so on
-    // a fast or loaded host it either asserted nothing (delta 0) or
-    // flaked on scheduling. Here every step is a charged advance, so the
-    // monotonicity is checked against known increments.
+    // Pin a virtual clock and advance it explicitly, so the monotonicity is
+    // checked against known increments.
     var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
     runtime.installVirtualClock(&clock);
     defer runtime.useHostClock();
@@ -478,12 +471,9 @@ test "GetTickCount never steps backwards" {
 }
 
 test "QueryPerformanceCounter is consistent with its frequency" {
-    // QPC counts at QueryPerformanceFrequency's rate, so a count that rose
-    // by more than the elapsed real time at that rate means the counter is
-    // not monotonic-scaled as documented (e.g. it switched to wall time in
-    // nanoseconds while the frequency still claimed 1e9 -- those agree -- or
-    // to ticks at 10 MHz). Pin the frequency value and that a null output
-    // pointer still reports success without writing.
+    // QPC counts at QueryPerformanceFrequency's rate, 1e9. Pin the frequency
+    // value and that a null output pointer still reports success without
+    // writing.
     var freq: u64 = 0xDEAD;
     try testing.expectEqual(@as(i32, 1), QueryPerformanceFrequency(@intFromPtr(&freq)));
     try testing.expectEqual(@as(u64, 1_000_000_000), freq);
@@ -567,9 +557,8 @@ test "SystemTimeToFileTime rejects invalid dates without changing output" {
 }
 
 test "FileTimeToSystemTime rejects ticks past the last SYSTEMTIME date" {
-    // One tick past 30827-12-31 23:59:59.999 (0x7FFF35F4F06C58F0) named a
-    // year u16 cannot hold; the old maxInt(i64) ceiling let it wrap into a
-    // small year in ReleaseFast and trap the u16 cast in Debug.
+    // One tick past 30827-12-31 23:59:59.999 (0x7FFF35F4F06C58F0) names a year
+    // u16 cannot hold.
     const past_last: w32.FILETIME = .{ .dwLowDateTime = 0xF06C58F1, .dwHighDateTime = 0x7FFF35F4 };
     const sentinel: w32.SYSTEMTIME = .{ .wYear = 2024, .wMonth = 2, .wDay = 29 };
     const saved_error = kernel32_error.GetLastError();
@@ -596,9 +585,8 @@ test "FileTimeToSystemTime rejects ticks past the last SYSTEMTIME date" {
 }
 
 test "FileTimeToSystemTime rejects the 0x7FFFFFFF-high FILETIME" {
-    // 0x7FFFFFFF_FFFFFFFF is past 30827-12-31: it used to convert anyway
-    // and @intCast its year 30828 into fields that disagreed with
-    // SystemTimeToFileTime's own 30827 ceiling.
+    // 0x7FFFFFFF_FFFFFFFF is past 30827-12-31, SystemTimeToFileTime's own
+    // ceiling.
     const ft: w32.FILETIME = .{ .dwLowDateTime = 0xFFFFFFFF, .dwHighDateTime = 0x7FFFFFFF };
     const sentinel: w32.SYSTEMTIME = .{ .wYear = 2024, .wMonth = 2, .wDay = 29 };
     const saved_error = kernel32_error.GetLastError();
@@ -656,9 +644,8 @@ test "Unix nanoseconds convert to FILETIME ticks, including a pre-epoch clock" {
 test "GetTickCount64 agrees with GetTickCount modulo 2^32" {
     // Pin the monotonic source with a virtual clock: GetTickCount is the
     // low 32 bits of the same reading GetTickCount64 returns, so under a
-    // frozen clock the two must be exactly related. The host-clock form
-    // sampled twice and only checked >=, which passes even if the two
-    // functions read unrelated clocks that happen to increase together.
+    // frozen clock the two must be exactly related. On the host clock only >=
+    // could be checked, which two unrelated clocks also pass.
     var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
     runtime.installVirtualClock(&clock);
     defer runtime.useHostClock();
@@ -677,9 +664,7 @@ test "GetTickCount64 agrees with GetTickCount modulo 2^32" {
 
 test "GetTickCount64 saturates a pre-epoch virtual clock at zero" {
     // now_ns = -1.5 s: monoMilliTimestamp is -1500. Bit-casting that to u64
-    // gave a tick near 2^64 while GetTickCount (correctly masked) read a
-    // large low word, so wide - narrow deltas were garbage. Both now read
-    // the saturated zero.
+    // would give a tick near 2^64; both read the saturated zero.
     var clock = runtime.VirtualClock{ .now_ns = -1_500_000_000, .step_ns = 0 };
     runtime.installVirtualClock(&clock);
     defer runtime.useHostClock();
@@ -725,11 +710,8 @@ test "DOS date/time round trip, odd-second truncation and range" {
 }
 
 test "GetLocalTime and GetSystemTime agree (UTC guest clock policy)" {
-    // Pin a fixed virtual clock (step 0) so both calls sample the same
-    // instant: the previous form sampled the host clock twice and allowed
-    // 2s of skew, which passes for any small offset bug (e.g. a 1-second
-    // zone shift) and still flakes across a boundary under load. With a
-    // frozen clock the agreement is exact and deterministic.
+    // Pin a fixed virtual clock (step 0) so both calls sample the same instant
+    // and the agreement is exact.
     var clock = runtime.VirtualClock{ .now_ns = 1_709_164_800_250_000_000, .step_ns = 0 };
     runtime.installVirtualClock(&clock);
     defer runtime.useHostClock();
@@ -738,9 +720,8 @@ test "GetLocalTime and GetSystemTime agree (UTC guest clock policy)" {
     var system: w32.SYSTEMTIME = .{};
     GetLocalTime(@intFromPtr(&local));
     GetSystemTime(@intFromPtr(&system));
-    // 2024-02-29 00:00:00.250 UTC. Both must equal it field by field: a
-    // zone offset on either path moves hour/day and fails here, where the
-    // 2s window let it through.
+    // 2024-02-29 00:00:00.250 UTC. Both must equal it field by field: a zone
+    // offset on either path moves hour/day.
     for ([_]w32.SYSTEMTIME{ local, system }) |st| {
         try testing.expectEqual(@as(u16, 2024), st.wYear);
         try testing.expectEqual(@as(u16, 2), st.wMonth);

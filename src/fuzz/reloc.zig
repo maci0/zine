@@ -177,10 +177,9 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
     @memcpy(work, data);
 
     // Keep the parsed header's directory RVAs in sync with the input
-    // words. The parse needs a well-formed-enough header; a mutation
-    // that breaks the MZ/PE/machine checks rejects here and the walk
-    // never runs — which is correct, because `Module.load` would have
-    // rejected the same image before relocation.
+    // words. The parse needs a well-formed-enough header; a mutation that
+    // breaks the MZ/PE/machine checks is rejected here, as `Module.load` would
+    // reject the image before relocation.
     if (work.len < 64 + @sizeOf(pe.IMAGE_NT_HEADERS32)) return;
     const dos: *align(1) pe.IMAGE_DOS_HEADER = @ptrCast(work);
     if (dos.e_magic != pe.IMAGE_DOS_SIGNATURE) return;
@@ -216,12 +215,10 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
 
     loader.applyReverseRelocations(work, &parser, @intCast(work.len), actual_base, preferred_base);
 
-    // Every reference patch must have gained exactly `reverse_delta`;
-    // every other byte must be unchanged. Build the expected image by
-    // applying only the reference patches to a copy, then compare —
-    // a patch written twice would differ from the single-add expected
-    // value when the same address appears twice in the walk, which
-    // matches the real walk's behaviour of adding per entry.
+    // Every reference patch must have gained `reverse_delta`; every other byte
+    // must be unchanged. The expected image applies only the reference patches
+    // to a copy, once per walk entry, so an address the walk names twice gains
+    // the delta twice.
     const expected = allocator.alloc(u8, data.len) catch return error.OutOfMemory;
     defer allocator.free(expected);
     @memcpy(expected, data);
@@ -250,9 +247,9 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
     }
 
     if (!std.mem.eql(u8, work, expected)) {
-        // Distinguish a write outside the image (impossible to observe —
-        // the buffer is the image) from a wrong value / stray write by
-        // finding the first differing byte.
+        // Distinguish a wrong value from a stray write by finding the first
+        // differing byte. A write outside the image is not observable here,
+        // because the buffer is the image.
         for (work, expected, 0..) |w, e, i| {
             if (w == e) continue;
             var on_patch = false;

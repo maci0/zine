@@ -23,10 +23,9 @@ pub var spawn_handler: ?*const fn ([]const u8, usize) i32 = null;
 
 /// KERNEL32 CreateThread, published by `win32/kernel32.zig` at registration.
 /// MSVCRT's `_beginthreadex` wraps CreateThread; reaching it through this
-/// slot keeps `msvcrt/process.zig` from importing `kernel32/process.zig`
-/// (the last stub-to-stub edge between the two process modules). Args mirror
-/// CreateThread's, minus the thread-attributes argument the CRT passes as 0:
-/// (stack_size, start_address, parameter, creation_flags, thread_id) ->
+/// slot keeps `msvcrt/process.zig` from importing `kernel32/process.zig`. Args
+/// mirror CreateThread's, minus the thread-attributes argument the CRT passes
+/// as 0: (stack_size, start_address, parameter, creation_flags, thread_id) ->
 /// thread handle, 0 on failure. Null until registered; `_beginthreadex`
 /// then fails the way CreateThread failure is reported (0).
 pub var create_thread_handler: ?*const fn (stack_size: usize, start_address: usize, parameter: usize, creation_flags: u32, thread_id: usize) usize = null;
@@ -62,14 +61,12 @@ var heap_free_pos: usize = 0;
 
 /// Size classes over the pooled blocks above: class `c < 12` covers
 /// `(8 << c, 8 << (c+1)]` bytes (class 12 is overflow, exact-size
-/// only). Blocks are pooled at their *class* size — freed blocks round
-/// up, allocations round up, and the bump carve is the class size.
+/// only). Blocks are pooled at their *class* size: freed blocks round up,
+/// allocations round up, and the bump carve is the class size.
 /// One stack per class (`heap_free_ptrs`), so a lookup pops its own
-/// class in O(1): the flat table it replaced scanned all 4096 slots on
-/// every alloc, hit or miss (Delphi FastMM churn). The overflow class
-/// keeps an exact-size scan, but only over its own entries. Indexing
-/// is by `total >> 3` class bits of the 8-byte-aligned size; see
-/// `heapFreeClass`.
+/// class in O(1). The overflow class keeps an exact-size scan, but only over
+/// its own entries. Indexing is by `total >> 3` class bits of the
+/// 8-byte-aligned size; see `heapFreeClass`.
 const heap_free_class_count: usize = 13;
 const heap_overflow_class: usize = heap_free_class_count - 1;
 
@@ -90,10 +87,9 @@ var heap_cap: usize = 0;
 
 /// Guards the bump-allocator cursor above. Every guest thread reaches
 /// `heapAlloc` through malloc/strdup, and `pos += aligned` is a
-/// read-modify-write: two threads allocating at once both read the same `pos`
-/// and are handed the same address, so the two blocks alias and the guest
-/// overwrites live data. The critical section covers only the cursor and the
-/// new-chunk mapping, and no allocation path takes another lock inside it.
+/// read-modify-write: two threads allocating at once could read the same `pos`
+/// and get the same address. The critical section covers only the cursor and
+/// the new-chunk mapping, and no allocation path takes another lock inside it.
 var heap_mutex: runtime.Mutex = .{};
 
 // Guest VirtualAlloc allocations use a separate address range from the
@@ -259,7 +255,7 @@ pub fn raw_alloc(size: usize) ?*anyopaque {
     // Native: bump-allocate from low-address heap
     const total = actual_size + 8;
     const ptr = heapAlloc(total) orelse {
-        trace.print("[CRITICAL] raw_alloc({d}) -> heapAlloc failed!\n", .{actual_size});
+        trace.print("[CRITICAL] raw_alloc({d}) -> heapAlloc failed\n", .{actual_size});
         return null;
     };
     const header = @as(*usize, @ptrCast(@alignCast(ptr)));
@@ -274,8 +270,7 @@ pub fn raw_alloc(size: usize) ?*anyopaque {
 /// like every Windows env lookup, so a differently-cased spelling in either
 /// the host block or the guest override table is dropped too.
 ///
-/// Loader control is not only the dynamic linker's own prefixes. A
-/// spawned child's C library and runtimes honour their own variables
+/// A spawned child's C library and runtimes honour their own variables
 /// before `main`: glibc `GLIBC_TUNABLES` (e.g. `glibc.rtld.optional_static_tls`,
 /// `glibc.malloc.mxfast`) and `MALLOC_*`/`MALLOC_CHECK_` tune allocator
 /// and loader behaviour; `LOCPATH`/`LANGUAGE`/`NLSPATH` and the iconv
@@ -289,23 +284,17 @@ pub fn raw_alloc(size: usize) ?*anyopaque {
 /// `JAVA_TOOL_OPTIONS`/`_JAVA_OPTIONS`/`JDK_JAVA_OPTIONS`, plus the
 /// `GIT_*` exec overrides (`GIT_EXEC_PATH`, `GIT_SSH`, `GIT_CONFIG`,
 /// `GIT_DIR`, …) a spawned git would obey. Every one of those is a
-/// pre-`main` code/file load in the child, so a guest `putenv` naming
-/// one must not ride along either — the child is a fresh zine, and no
-/// such name is its guest's to set; the same reasoning already filters
-/// the child env by the `ZINE_` prefix.
+/// pre-`main` code/file load in the child, so a guest `putenv` naming one must
+/// not ride along either: the child is a fresh zine, and no such name is its
+/// guest's to set. `ZINE_` names are filtered for the same reason.
 ///
-/// The filter is therefore prefix-first (`LD_`/`DYLD_`/`MALLOC_`/
-/// `GLIBC_`/`PYTHON`/`PERL5`/`RUBY`/`_JAVA`/`JDK_JAVA`/`GIT_`/`SSL_`/
-/// `OPENSSL_`), not a name list. An exact list silently misses the
-/// loader knobs it did not name — `LD_PROFILE` and `LD_USE_LD_SO` load
-/// a library, `LD_ORIGIN_PATH` feeds `$ORIGIN` expansion — and a future
-/// loader variable would inherit the wide grant until someone
-/// remembered to add it. Names with no prefix family (`GCONV_PATH`,
-/// `LOCPATH`, `NLSPATH`, `LANGUAGE`, `LOCALDOMAIN`, `RESOLV_HOST_CONF`,
-/// `HOSTALIASES`, `NODE_OPTIONS`, `NODE_PATH`, `JAVA_TOOL_OPTIONS`,
-/// `TMPDIR`) are listed exactly; `TMPDIR` is included because allocator
-/// and runtime temp-file creation honours it, letting a guest redirect
-/// a child's scratch files into a guest directory.
+/// The filter therefore goes by prefix. An exact list would miss the loader
+/// knobs it does not name: `LD_PROFILE` and `LD_USE_LD_SO` load a library,
+/// `LD_ORIGIN_PATH` feeds `$ORIGIN` expansion, and a future loader variable
+/// would pass until someone added it. Names with no prefix family are listed
+/// exactly; `TMPDIR` is included because allocator and runtime temp-file
+/// creation honours it, letting a guest redirect a child's scratch files into a
+/// guest directory.
 pub fn isHostLoaderVar(key: []const u8) bool {
     const prefixes = [_][]const u8{
         "LD_",         "DYLD_",    "MALLOC_", "GLIBC_",
@@ -383,11 +372,8 @@ test "isHostLoaderVar drops loader names case-insensitively" {
 /// --- getenv result cache (shared by MSVCRT and KERNEL32) ---
 /// Lives here, below both stub modules, because KERNEL32's
 /// SetEnvironmentVariableA must invalidate this cache on every write and
-/// MSVCRT's getenv fills it. When the table lived in `msvcrt/process.zig`,
-/// kernel32/process.zig importing `invalidateEnvCache` from there closed a
-/// cycle with msvcrt/process.zig's `_beginthreadex` -> CreateThread edge.
-/// Both stub modules reach the cache through this module instead.
-/// One cached getenv result. raw_alloc never frees, so a guest that looks a
+/// MSVCRT's getenv fills it. Neither stub module has to import the other for
+/// it. One cached getenv result. raw_alloc never frees, so a guest that looks a
 /// name up per file (the compiler's include search does) would otherwise grow
 /// the heap by the value's length on every call. The pointer is stable until
 /// putenv changes the name, which is the CRT contract: the guest may keep it
@@ -406,19 +392,18 @@ var env_cache_len: usize = 0;
 var env_cache_next: usize = 0;
 /// Guards the cache table above: getenv/putenv/SetEnvironmentVariableA run
 /// on any guest thread, and an unsynchronized insert is check-then-act on
-/// `env_cache_len` — two threads both claim the same slot and one entry
-/// overwrites the other. Held only for table ops; the raw_alloc copy is made
-/// before taking it (thread-safe via heap_mutex) so no alloc happens under it
-/// except the eviction raw_free, whose lock order (cache -> heap) already
-/// holds elsewhere and never inverts.
+/// `env_cache_len`: two threads could claim the same slot. Held only for table
+/// ops; the raw_alloc copy is made before taking it (thread-safe via
+/// heap_mutex) so no alloc happens under it except the eviction raw_free, whose
+/// lock order (cache -> heap) already holds elsewhere and never inverts.
 var env_cache_mutex: runtime.Mutex = .{};
 
 /// Drops the cached copy of `name`, if any. putenv and SetEnvironmentVariableA
 /// must call this: the cached pointer would otherwise keep answering with the
 /// value it replaced. Names are CP1252 bytes (the A APIs), so the match goes
 /// through `eqlIgnoreCaseName`, whose CP1252 fallback folds 0xC9/0xE9 alike;
-/// ASCII-only folding left a cached accented name answering under the wrong
-/// spelling after the other spelling was set.
+/// with ASCII-only folding a cached accented name would keep answering after
+/// its other spelling was set.
 pub fn invalidateEnvCache(name: []const u8) void {
     env_cache_mutex.lock();
     defer env_cache_mutex.unlock();
@@ -457,9 +442,8 @@ fn cachedEnvValue(name: []const u8, value: []const u8) ?[*:0]u8 {
 /// Copies `value` once and remembers it under `name`. A later lookup of the
 /// same name returns the same pointer. Re-caching a name already held with
 /// the same value returns the existing pointer without a second copy or a
-/// second slot, so a retry of the same lookup (two guest threads missing
-/// the cache together, or a repeat after an ambiguous failure) is
-/// indistinguishable from running it once.
+/// second slot, so two guest threads that miss the cache together get one
+/// entry.
 pub fn cacheEnv(name: []const u8, value: []const u8) ?[*:0]u8 {
     {
         env_cache_mutex.lock();

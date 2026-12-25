@@ -16,17 +16,16 @@ const x86_memory = @import("x86/memory.zig");
 /// Enables globally visible trace messages.
 pub var enable_tracing: bool = false;
 /// Enables printing every x86 instruction as it is executed (very verbose).
-/// Instruction lines go through `print`, so this flag alone emits nothing:
-/// setting it without `enable_tracing` is a silent no-op. Entry points that
-/// honor `--trace-insn`/`ZINE_TRACE_INSN` set both flags together.
+/// Instruction lines go through `print`, so this flag does nothing without
+/// `enable_tracing`. Entry points that honor `--trace-insn`/`ZINE_TRACE_INSN`
+/// set both flags together.
 pub var enable_instructions: bool = false;
 
 var trace_buf: [16384]u8 = undefined;
 /// Serializes `trace_buf`: every guest thread traces through `print`, and
-/// formatting into the shared buffer then emitting it without a lock let one
-/// thread's record overwrite (or tear) another's between the format and the
-/// emit. The lock is held across the emit (lock order: trace, then log's
-/// emit mutex — log never traces back), so the record stays intact.
+/// without a lock one thread's record could overwrite another's between the
+/// format and the emit. The lock is held across the emit (lock order: trace,
+/// then log's emit mutex; log never traces back).
 var trace_mutex: runtime.Mutex = .{};
 
 /// Emits a trace-level message if tracing is enabled.
@@ -48,12 +47,8 @@ noinline fn emitRecord(w: *std.Io.Writer, overflowed: bool) void {
     const trimmed = std.mem.trimEnd(u8, w.buffered(), "\n");
     if (overflowed) {
         // A record that overflows the buffer keeps the prefix that fit and
-        // names the claimed length, instead of vanishing behind a bare
-        // "TOO SMALL" line that says neither what was lost nor how much:
-        // a guest string longer than the buffer is exactly the record an
-        // operator tracing a failing call needs.
-        // `w.end` is the claimed length: the fixed writer counts every
-        // byte it was asked to write, beyond the buffer it holds.
+        // names the claimed length. `w.end` is that length: the fixed writer
+        // counts every byte it was asked to write, beyond the buffer it holds.
         log.emit(.trace, "{s} …[truncated: record is {d} bytes, buffer holds {d}]", .{
             trimmed, w.end, trace_buf.len,
         });
@@ -71,7 +66,7 @@ pub fn responseFile(path: []const u8, bytes: usize) void {
 }
 
 /// Returns a slice of the guest memory containing a null-terminated C string.
-/// Scans up to 64KB for the null terminator — sufficient for any Win32 string
+/// Scans up to 64KB for the null terminator, enough for any Win32 string
 /// (MAX_PATH=260, longest realistic strings are well under 64KB).
 pub fn c_span(ptr: usize) []const u8 {
     if (ptr < 0x10000) return ""; // NULL or near-NULL pointer guard
@@ -80,8 +75,8 @@ pub fn c_span(ptr: usize) []const u8 {
 }
 
 /// Returns a slice of HOST memory containing a null-terminated C string.
-/// Unlike c_span, the pointer is NOT translated through GuestMemory — use
-/// this for host-allocated buffers such as the global_argv/global_envp
+/// Unlike c_span, the pointer is NOT translated through GuestMemory. Use this
+/// for host-allocated buffers such as the global_argv/global_envp
 /// string entries, which on WASM live in linear memory but must not be
 /// re-mapped through the guest VA range.
 pub fn host_c_span(ptr: usize) []const u8 {
@@ -145,9 +140,9 @@ pub fn addr(guest_addr: usize) usize {
 
 /// Store one guest pointer-sized value through a guest out-pointer slot:
 /// 4 bytes at the translated address, truncated. A Win32 guest slot is
-/// always 4 bytes, whatever the host word size: writing `usize` (8 bytes
-/// on x86_64/wasm64) zeroed or filled the neighbouring slot too, and
-/// writing at the raw guest VA missed the buffer entirely on WASM.
+/// always 4 bytes, whatever the host word size: writing `usize` (8 bytes on
+/// x86_64/wasm64) would overwrite the neighbouring slot too, and writing at the
+/// raw guest VA would miss the buffer on WASM.
 pub fn writeGuestPtr(slot_guest_addr: usize, value: usize) void {
     @as(*align(1) u32, @ptrFromInt(addr(slot_guest_addr))).* = @truncate(value);
 }

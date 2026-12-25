@@ -144,11 +144,11 @@ pub fn hangulDecomp(cp: u21, out: *[3]u21) ?usize {
 /// NFD text uses, plus the combining blocks other scripts' NFD text uses
 /// (Hebrew points, Arabic vowel marks, Indic nukta/virama, Thai/Lao tone
 /// and vowel marks, Combining Diacritical Marks Extended/Supplement,
-/// Combining Diagraphs): reporting those as starters made a canonically
+/// Combining Diagraphs): reported as starters, they would make a canonically
 /// reordered pair ("a"+U+0301+U+0652 vs "a"+U+0652+U+0301) compare unequal.
 /// Marks outside the listed ranges still report zero, so a mark in an
-/// unlisted block never reorders against a listed one of a different
-/// class either; extending the ranges is the upgrade path.
+/// unlisted block never reorders against a listed one of a different class
+/// either.
 pub fn combiningClass(cp: u21) u8 {
     if (cp < 0x300) return 0;
     return switch (cp) {
@@ -251,8 +251,7 @@ pub const max_decomp = 4;
 /// NFD spellings of one name. `fold` maps one code point to its comparison
 /// key and is supplied by the caller, because the astral fold lives with
 /// the other text helpers. Returns null when either side is not valid
-/// UTF-8, so callers keep their invalid-input policy instead of receiving
-/// a mangled comparison.
+/// UTF-8, so callers keep their invalid-input policy.
 pub fn eqlFolded(a: []const u8, b: []const u8, fold: fn (u21) u21) ?bool {
     var ia = FoldedIter{ .text = a };
     var ib = FoldedIter{ .text = b };
@@ -274,8 +273,8 @@ pub fn eqlFolded(a: []const u8, b: []const u8, fold: fn (u21) u21) ?bool {
 /// before emission, so a mark sequence in non-canonical order compares
 /// equal to the canonical one. A segment holds at most `segment_cap`
 /// pieces; a longer run of marks flushes its sorted prefix and starts a
-/// fresh segment, which can misorder marks past the cap. That ceiling is
-/// unreachable for a filename and is named here rather than hidden.
+/// fresh segment, which can misorder marks past the cap. No filename reaches
+/// that ceiling.
 pub fn FoldedTextIter(
     comptime Unit: type,
     comptime decodeNext: fn (text: []const Unit, pos: *usize) error{InvalidText}!u21,
@@ -361,7 +360,7 @@ pub fn FoldedTextIter(
                     }
                     // Past that second cap the pieces are dropped: thirty-two
                     // buffered marks plus thirty-two held ones already exceed
-                    // any real name, and the comparison stays total.
+                    // any real name,
                 }
                 if (self.seg_len >= segment_cap) break;
             }
@@ -469,10 +468,10 @@ test "hangul syllables decompose algorithmically" {
 }
 
 test "decomposition covers Greek Extended and the Ohm/Kelvin singletons" {
-    // Greek Extended precomposed letters (U+1F00..U+1FFF) were absent from
-    // the table, so an NFC Greek Extended name never met its NFD spelling:
-    // U+1F04 is alpha + psili + oxia, and the ypogegrammeni forms carry a
-    // fourth piece (U+1F82 = alpha + psili + grave + ypogegrammeni).
+    // Greek Extended precomposed letters (U+1F00..U+1FFF) need table rows for
+    // an NFC name to meet its NFD spelling: U+1F04 is alpha + psili + oxia, and
+    // the ypogegrammeni forms carry a fourth piece (U+1F82 = alpha + psili +
+    // grave + ypogegrammeni).
     try testing.expectEqualSlices(u21, &.{ 0x3B1, 0x313, 0x301 }, decomposition(0x1F04).?);
     try testing.expectEqualSlices(u21, &.{ 0x3B1, 0x313, 0x300, 0x345 }, decomposition(0x1F82).?);
     try testing.expectEqualSlices(u21, &.{ 0x391, 0x313 }, decomposition(0x1F08).?);

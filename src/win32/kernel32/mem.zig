@@ -38,7 +38,7 @@ pub fn VirtualAlloc(lpAddress: usize, dwSize: usize, flAllocationType: u32, flPr
 
     if (lpAddress != 0) {
         if ((flAllocationType & MEM_COMMIT) != 0) {
-            // Committing pages at an existing address — apply the requested protection.
+            // Committing pages at an existing address: apply the requested protection.
             // MEM_RESERVE maps with PROT_NONE; MEM_COMMIT must enable read/write/exec.
             const platform = @import("../../platform.zig");
             const writable = (flProtect & 0x04) != 0 or (flProtect & 0x08) != 0 or
@@ -95,7 +95,7 @@ pub fn VirtualAlloc(lpAddress: usize, dwSize: usize, flAllocationType: u32, flPr
         return @intFromPtr(ptr.ptr);
     }
 
-    // Allocate with extra padding — apps like Delphi's MakeObjectInstance
+    // Allocate with extra padding: apps like Delphi's MakeObjectInstance
     // fill pages with trampoline stubs and may read metadata past the page
     // boundary into the next page. Providing an extra page prevents faults.
     const alloc_size = @max(dwSize, 0x2000); // at least 8KB
@@ -122,10 +122,9 @@ pub fn VirtualFree(lpAddress: usize, dwSize: usize, dwFreeType: u32) callconv(w3
 
     if (guest_memory()) |gmem| {
         // On WASM, lpAddress is a guest virtual address, not a host pointer.
-        // Wasmtime maps the whole process memory linearly, so blindly casting
-        // a guest VA to a host pointer and zeroing it would scribble over
-        // Zine's own runtime memory, corrupting the interpreter mid-run.
-        // Translate through the guest memory instead.
+        // Wasmtime maps the whole process memory linearly, so casting a guest
+        // VA to a host pointer and zeroing it would overwrite Zine's own
+        // runtime memory. Translate through the guest memory instead.
         const guest_va: u32 = @truncate(lpAddress);
 
         if ((dwFreeType & MEM_DECOMMIT) != 0 and dwSize > 0) {
@@ -183,10 +182,9 @@ pub fn VirtualFree(lpAddress: usize, dwSize: usize, dwFreeType: u32) callconv(w3
 }
 
 /// Native VirtualAlloc regions, so MEM_RELEASE can unmap exactly what
-/// VirtualAlloc mapped. Capped: past the cap, release falls back to the
-/// old zero-only behavior (mapping leaks, address space does not grow
-/// the table). Only the two heap-mapped forms are recorded; hint ranges
-/// for other mmaps never enter this table.
+/// VirtualAlloc mapped. Capped: past the cap, release only zeroes the region
+/// (the mapping leaks, the table does not grow). Only the two heap-mapped forms
+/// are recorded; hint ranges for other mmaps never enter this table.
 const valloc_max_tracked = 1024;
 const VallocRegion = struct { base: usize, len: usize };
 var valloc_regions: [valloc_max_tracked]VallocRegion = @as([valloc_max_tracked]VallocRegion, @splat(.{ .base = 0, .len = 0 }));
@@ -204,9 +202,9 @@ fn vallocTrack(base: usize, len: usize) void {
         valloc_region_count += 1;
         return;
     }
-    // Table full: evict the oldest entry so its slot is reused instead of
-    // stranding every later region untracked (and thus never unmapped).
-    // The evicted region leaks its mapping, but the table stays usable.
+    // Table full: evict the oldest entry, or every later region would go
+    // untracked and never be unmapped. The evicted region leaks its mapping,
+    // but the table stays usable.
     const drop = valloc_max_tracked / 4;
     std.mem.copyForwards(VallocRegion, valloc_regions[0 .. valloc_max_tracked - drop], valloc_regions[drop..]);
     valloc_region_count -= drop;
@@ -299,10 +297,10 @@ var win32_heap_cap: usize = 0;
 var win32_heap_mutex: runtime.Mutex = .{};
 
 /// Freed win32-heap blocks (header+payload), capped so the free lists
-/// stay bounded. HeapFree was a no-op, so a guest cycling
-/// HeapAlloc/HeapFree (Delphi FastMM does this constantly) advanced the
-/// bump cursor forever. Ring eviction when a class fills: evicted
-/// blocks stay mapped in their chunk, only their reuse claim is lost.
+/// stay bounded. Without reuse, a guest cycling HeapAlloc/HeapFree (Delphi
+/// FastMM does this constantly) would advance the bump cursor forever. Ring
+/// eviction when a class fills: evicted blocks stay mapped in their chunk, only
+/// their reuse claim is lost.
 const win32_free_cap: usize = 4096;
 /// Per-class free stacks: classes 0..11 pop/push in O(1) at their own
 /// cursor; class 12 (overflow) holds exact-size entries scanned linearly.
@@ -321,10 +319,9 @@ fn win32FreeClassBase(cls: usize) usize {
 /// heap in `shared.zig`): class `c < 12` covers `(16 << c, 16 << (c+1)]`
 /// total bytes (header included); class 12 is exact-size overflow.
 /// Blocks are pooled and carved at their class size, and one stack per
-/// class means a lookup pops its own class in O(1) -- the flat table it
-/// replaced scanned all 4096 slots on every alloc, hit or miss.
-/// `total` here is already 16-byte aligned plus the 16-byte header, so
-/// the smallest class (16 B) still covers it.
+/// class means a lookup pops its own class in O(1). `total` here is already
+/// 16-byte aligned plus the 16-byte header, so the smallest class (16 B) still
+/// covers it.
 const win32_free_class_count: usize = 13;
 
 inline fn win32FreeClass(total: usize) usize {
@@ -454,7 +451,7 @@ pub fn HeapFree(hHeap: ?*anyopaque, dwFlags: u32, lpMem: ?*anyopaque) callconv(w
         // start at the block (payload-24) with the guestAlloc size
         // (aligned + 16 win32 header + 16 raw_alloc reservation):
         // guestFreeSized ignores non-16-aligned offsets, so freeing at
-        // payload-16 silently leaked every block on wasm32/wasm64.
+        // payload-16 would leak every block on wasm32/wasm64.
         const header = @as(*const usize, @ptrCast(@alignCast(@as([*]const u8, @ptrFromInt(addr - 16)))));
         const actual = header.*;
         const aligned = (actual + 15) & ~@as(usize, 15);
@@ -533,10 +530,9 @@ pub fn LocalReAlloc(hMem: usize, uBytes: usize, uFlags: u32) callconv(w32cc.WINA
 pub fn GlobalMemoryStatus(lpBuffer: usize) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("KERNEL32: GlobalMemoryStatus()\n", .{});
     if (lpBuffer != 0) {
-        // lpBuffer is a guest VA (usize param — not auto-translated). Without
-        // translation the status landed at the raw guest VA in linear memory,
-        // leaving LINK's MEMORYSTATUS struct garbage → LNK1102 "out of memory"
-        // when it computed its heap limit from uninitialized values.
+        // lpBuffer is a guest VA (usize param, not auto-translated). An
+        // untranslated write would leave the guest's struct uninitialized, and
+        // LINK computes its heap limit from it (LNK1102 "out of memory").
         const status = @as(*w32.MEMORYSTATUS, @ptrFromInt(trace.addr(lpBuffer)));
         status.* = .{
             .dwMemoryLoad = 50,
@@ -556,7 +552,7 @@ pub fn GlobalAlloc(uFlags: u32, dwBytes: usize) callconv(w32cc.WINAPI) usize {
     _ = uFlags;
     const ret_addr = @returnAddress();
     const ptr = raw_alloc(dwBytes) orelse return 0;
-    // usize return — hand back a guest VA, not the raw host pointer, so the
+    // usize return: hand back a guest VA, not the raw host pointer, so the
     // guest dereferences its own address space (HeapAlloc gets this via the
     // thunk's pointer reverse-translation; GlobalAlloc's usize return does not).
     const guest_va = stub_common.hostToGuest(@intFromPtr(ptr));
@@ -623,7 +619,7 @@ pub fn VirtualProtect(lpAddress: usize, dwSize: usize, flNewProtect: u32, lpflOl
 
     // Write old protection value (pretend everything was PAGE_READWRITE)
     if (lpflOldProtect != 0) {
-        // lpflOldProtect is a guest VA (usize param — not auto-translated).
+        // lpflOldProtect is a guest VA (usize param, not auto-translated).
         @as(*u32, @ptrFromInt(trace.addr(lpflOldProtect))).* = w32.PAGE_READWRITE;
     }
     return 1; // TRUE

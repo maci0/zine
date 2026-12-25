@@ -80,9 +80,9 @@ pub fn readFromFile(file: std.Io.File, buf: []u8) error{ReadFailed}!usize {
     }
     // Sequential read at the CURRENT file position. readPositionalAll(..., 0)
     // reads offset 0 on every call, so repeated fread/fgetc calls would keep
-    // returning the same leading bytes (breaking P2's intermediate-file parse
-    // into "compiler limit: out of keys").
-    // It reports the end of the file as an error; here that is zero bytes.
+    // returning the same leading bytes (which breaks P2's intermediate-file
+    // parse with "compiler limit: out of keys"). It reports the end of the file
+    // as an error; here that is zero bytes.
     return file.readStreaming(runtime.io(), &.{buf}) catch |err|
         if (err == error.EndOfStream) 0 else error.ReadFailed;
 }
@@ -99,8 +99,7 @@ pub fn closeFile(file: std.Io.File) void {
 /// Close whose failure the caller must see: a writer that already created
 /// or truncated its destination reports `false` here instead of success
 /// when the close drops buffered data (delayed writeback, NFS error).
-/// Linux releases the fd even on error, so the caller must not retry the
-/// close; reporting is the contract, mirroring CloseHandle/fclose.
+/// Linux releases the fd even on error, so the caller must not retry the close.
 pub fn closeFileChecked(file: std.Io.File) bool {
     if (comptime builtin.target.os.tag == .linux) {
         const rc = std.os.linux.close(file.handle);
@@ -113,13 +112,11 @@ pub fn closeFileChecked(file: std.Io.File) bool {
 }
 
 /// Guest-visible stat with simulated timestamps under a virtual clock.
-/// A replay installs `ZINE_VIRTUAL_CLOCK_NS` so GetTickCount reads a fixed
-/// cursor; if file stamps still came from the host, the same guest run
-/// would read different FILETIME values on every execution and could not
-/// replay byte-for-byte. Under a virtual clock every stamp is the clock's
-/// current (advancing) reading and the file index is a fixed constant, so
-/// two sims of one run see identical metadata. Without a virtual clock the
-/// host stat is returned unchanged, so normal runs keep real file times.
+/// Under a virtual clock every stamp is the clock's current (advancing) reading
+/// and the file index is a fixed constant, so two runs of the same guest see
+/// identical metadata and a `ZINE_VIRTUAL_CLOCK_NS` replay is byte-for-byte.
+/// Without a virtual clock the host stat is returned unchanged, so
+/// normal runs keep real file times.
 pub fn guestStat(stat_in: std.Io.File.Stat) std.Io.File.Stat {
     if (!runtime.useVirtualClock()) return stat_in;
     var out = stat_in;
@@ -326,8 +323,7 @@ test "guestStat: virtual clock replaces host stamps and inode, host mode passes 
 
     // Virtual mode: stamps come from the simulated clock and the inode is
     // a fixed constant. Two runs of the same guest calls then see identical
-    // metadata, which is what a byte-for-byte replay needs; the host's
-    // atime/ctime/inode would differ on every execution.
+    // metadata, which a byte-for-byte replay needs.
     defer runtime.useHostClock();
     var vc = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 1_000_000 };
     runtime.installVirtualClock(&vc);

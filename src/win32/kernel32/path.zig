@@ -147,8 +147,8 @@ fn isRooted(path: []const u8) bool {
 /// fit in `size` units, and returns the length written; else returns the size
 /// required, NUL included. The Get*Directory, GetTempPath, and
 /// GetEnvironmentVariable contract. A wide `Unit` takes the character each
-/// byte stands for: 0x80 is U+20AC, so copying the byte would hand the guest
-/// a C1 control instead of what its A twin returned.
+/// byte stands for: 0x80 is U+20AC, so copying the byte would give a C1
+/// control.
 pub fn copyAnsiString(comptime Unit: type, text: []const u8, lpBuffer: usize, size: u32) u32 {
     if (lpBuffer == 0 or size <= text.len) return @intCast(text.len + 1);
     // lpBuffer is a guest VA (usize params are not auto-translated).
@@ -238,8 +238,8 @@ pub fn CreateDirectoryA(lpPathName: usize, lpSecurityAttributes: usize) callconv
 }
 
 /// Unicode twin of `CreateDirectoryA`: the path arrives wide, so it is
-/// narrowed first. Registering the A form directly read the wide path as
-/// narrow bytes (the first character followed by a NUL).
+/// narrowed first. The A form would read the wide path as narrow bytes (the
+/// first character followed by a NUL).
 pub fn CreateDirectoryW(lpPathName: usize, lpSecurityAttributes: usize) callconv(w32cc.WINAPI) i32 {
     _ = lpSecurityAttributes;
     var narrow: [1024]u8 = undefined;
@@ -314,9 +314,8 @@ fn removeDirectory(path_name: ?[]const u8) i32 {
 }
 
 /// Wide twin of `RemoveDirectoryA`: narrows the UTF-16 path first, like
-/// `CreateDirectoryW`. Registering the A form read wide bytes as narrow,
-/// so "C:\d" arrived as "C" and the call failed (or removed the wrong
-/// directory) for every non-trivial wide path.
+/// `CreateDirectoryW`. The A form would read wide bytes as narrow, so "C:\d"
+/// would arrive as "C".
 pub fn RemoveDirectoryW(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
     var narrow: [1024]u8 = undefined;
     return removeDirectory(wideArg(lpPathName, &narrow));

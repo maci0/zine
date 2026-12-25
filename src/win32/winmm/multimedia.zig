@@ -41,10 +41,9 @@ pub fn waveOutSetVolume(_: u32, dwVolume: u32) callconv(w32cc.WINAPI) u32 {
     setWaveoutVolume(dwVolume);
 
     // Average left and right channels, convert 0-0xFFFF to 0.0-1.0.
-    // Sum in u32 (max 131070, no wrap) and average in f64: (0x8000+0)/2 in
-    // f32 was exact, but the division by 131070 in f32 rounds half-LSB
-    // channel pairs (e.g. 0x0001_8000) down a step; f64 keeps the mean exact
-    // to well under one 16-bit LSB before the dB/trace conversions.
+    // Sum in u32 (max 131070, no wrap) and average in f64: the division by
+    // 131070 in f32 would round half-LSB channel pairs (e.g. 0x0001_8000) down
+    // a step.
     const left: u32 = dwVolume & 0xFFFF;
     const right: u32 = (dwVolume >> 16) & 0xFFFF;
     const avg: f32 = @floatCast((@as(f64, @floatFromInt(left)) + @as(f64, @floatFromInt(right))) / (2.0 * 65535.0));
@@ -136,8 +135,8 @@ fn liveTimer(idx: usize, generation: u32) ?MmTimer {
 }
 
 /// Waits out one timer period, or until timeKillEvent ends the timer: a killed
-/// timer's thread must exit promptly instead of pinning its stack for the full
-/// delay. A virtual clock is charged the period instead, which fixes the
+/// timer's thread must exit promptly, not hold its stack for the full delay. A
+/// virtual clock is charged the period instead, which fixes the
 /// number of callbacks a replay produces.
 fn waitPeriod(idx: usize, generation: u32, ns: u64) void {
     if (comptime builtin.target.os.tag == .linux) {
@@ -223,10 +222,9 @@ fn mmTimerThread(idx: usize, generation: u32) void {
     }
     // Free the slot, unless it was killed (and perhaps reissued) while the
     // callback ran: then it is not this thread's any more. This thread's own
-    // handle is taken out and detached on the spot: nobody can join it (the
-    // slot handle must go null before it can be reissued), and dropping
-    // joinable handles outright pins every exited thread's stack for process
-    // life, one per one-shot arm/kill cycle.
+    // handle is taken out and detached here: nobody can join it (the slot
+    // handle must go null before it can be reissued), and a dropped joinable
+    // handle would keep the exited thread's stack for process life.
     mm_timers_mutex.lock();
     defer mm_timers_mutex.unlock();
     const slot = &mm_timers[idx];
@@ -261,10 +259,8 @@ pub fn timeSetEvent(uDelay: u32, _: u32, fptc: usize, dwUser: usize, fuEvent: u3
 
     // A thread from a previous timer may still be winding down on this slot;
     // the new generation tells it to stop instead of firing this timer's
-    // callback. Its handle is overwritten below, so detach it first: an
-    // exited joinable thread's stack stays allocated until joined or
-    // detached, and overwriting the handle pins it for the life of the
-    // process, one per arm/kill cycle on this slot.
+    // callback. Its handle is overwritten below, so detach it first: an exited
+    // joinable thread's stack stays allocated until joined or detached.
     const generation = mm_timers[idx].generation +% 1;
     if (platform.is_native) {
         if (mm_timers[idx].thread) |prev| prev.detach();
@@ -1033,9 +1029,8 @@ test "timeSetEvent slot reuse detaches the previous timer thread" {
 
     // Repeated arm/kill cycles reuse slot 0. Each reissue overwrites the
     // previous thread handle; without detach the exited thread's stack is
-    // pinned for the life of the process. The observable contract here is
-    // that reuse keeps working (fresh id, live handle published) instead
-    // of the slot jamming or returning a corpse handle.
+    // pinned for the life of the process. Reuse must keep working (fresh id,
+    // live handle published).
     var prev_id: u32 = 0;
     for (0..20) |_| {
         const id = timeSetEvent(50, 0, 0, 0, 1);

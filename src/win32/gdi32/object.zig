@@ -87,9 +87,9 @@ pub fn SelectObject(hdc: usize, h: usize) callconv(w32cc.WINAPI) usize {
 }
 
 /// Deletes a GDI object, releasing its pixel buffer when zine allocated one.
-/// Without this, every CreateCompatibleBitmap/CreateDIBSection cycle leaked
-/// the full bitmap (up to megabytes) until process exit — a per-frame leak
-/// in any app that redraws through memory bitmaps.
+/// Without this, every CreateCompatibleBitmap/CreateDIBSection cycle would leak
+/// the full bitmap (up to megabytes) until process exit, which is once per
+/// frame in an app that redraws through memory bitmaps.
 pub fn stub_DeleteObject(h: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("GDI32: DeleteObject(0x{x})\n", .{h});
     // Unregister first, free second: freeing while the entry still
@@ -211,7 +211,7 @@ test "DeleteObject frees owned DIB buffers but not caller-owned ones" {
     const h = state.nextHandle();
     try std.testing.expect(state.registerDib(h, @intFromPtr(buf.ptr), 64, 64, 32, bytes, true));
     try std.testing.expectEqual(@as(i32, 1), stub_DeleteObject(h));
-    // findObject must no longer return the deleted handle.
+    // findObject must not return the deleted handle.
     try std.testing.expect(state.findObject(h) == null);
 
     // Caller-owned (stack/static) registrations must never be freed.
@@ -443,8 +443,8 @@ pub fn GetObjectA(h: usize, c: i32, pv: usize) callconv(w32cc.WINAPI) i32 {
             .Font => 60, // sizeof(LOGFONT)
             // LOGPALETTE for a halftone palette: WORD version + WORD n +
             // 256 PALETTEENTRY (4 bytes each, the halftone palette size).
-            // Returning 0 made a guest that sized its buffer from a first
-            // GetObject call read past c=0 as failure.
+            // A guest that sizes its buffer from a first GetObject call would
+            // take 0 as failure.
             .Palette => 4 + 256 * 4,
             .Region => 0,
         };
@@ -642,7 +642,7 @@ pub fn CreatePatternBrush(_: usize) callconv(w32cc.WINAPI) usize {
     return handle;
 }
 
-/// EnumFontsA — enumerates the fonts available on a specified device.
+/// EnumFontsA: enumerates the fonts available on a specified device.
 /// Returns 1 (success, no fonts enumerated) without invoking the callback.
 pub fn EnumFontsA(_: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("GDI32: EnumFontsA -> 1 (no fonts enumerated)\n", .{});

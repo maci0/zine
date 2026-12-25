@@ -72,9 +72,9 @@ pub fn setResolutionIsSet(v: bool) void {
 /// guest thread inside the GetKeyboardState / GetCursorPos / DirectInput
 /// stubs. Without it the 256-byte `keyboard_state` copy can be read half
 /// updated, and `mouse_dx` / `mouse_dy`, which DirectInput reads and clears in
-/// two steps, silently swallow a delta that arrives in between. Every
-/// critical section that takes this lock is a few arithmetic ops or a memcpy:
-/// no socket writes, no guest calls, so the spinlock never waits on I/O.
+/// two steps, lose a delta that arrives in between. Every critical section that
+/// takes this lock is a few arithmetic ops or a memcpy: no socket writes, no
+/// guest calls, so the spinlock never waits on I/O.
 pub var input_mutex: runtime.Mutex = .{};
 
 /// Current state of the keyboard (256 keys).
@@ -126,7 +126,7 @@ pub var cached_control_text_updates: std.ArrayList([]const u8) = .empty;
 
 var g_allocator: std.mem.Allocator = undefined;
 /// True once renderer.init() ran. Console apps keep the .none backend and never
-/// call init(), so g_allocator stays undefined — cache paths must skip it.
+/// call init(), so g_allocator stays undefined and cache paths must skip it.
 var g_allocator_ready: bool = false;
 /// Milliseconds between two pushed frames.
 const frame_interval_ms: i64 = 16;
@@ -136,8 +136,8 @@ var last_frame_time: ?i64 = null;
 
 /// Whether the screen contents have changed and need to be flushed to the backend.
 /// Atomic: any guest thread marks dirty while the message pump flushes;
-/// a plain check-then-clear lost a mark that landed between the check and
-/// the clear (frame never pushed until the next draw).
+/// a plain check-then-clear would lose a mark that lands between the check and
+/// the clear, and the frame would wait for the next draw.
 pub var screen_dirty: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
 
 /// Marks the screen as dirty, indicating a frame update is needed.
@@ -251,9 +251,8 @@ pub fn copyEditText(allocator: std.mem.Allocator) []const u8 {
     edit_text_mutex.lock();
     defer edit_text_mutex.unlock();
     return allocator.dupe(u8, edit_text_data) catch |err| {
-        // Empty is the guest-visible result of GetWindowText on an
-        // allocation failure; without this the empty read looks like an
-        // EDIT control that holds no text at all.
+        // An allocation failure reads as empty text to the guest; without this
+        // log line it looks like an EDIT control that holds none.
         log.err("renderer: copyEditText could not copy {d} bytes of edit text: {t}; reporting empty text", .{ edit_text_data.len, err });
         return &[_]u8{};
     };
@@ -414,8 +413,8 @@ fn cacheReplace(field: *?[]const u8, json: []const u8) void {
     if (!g_allocator_ready) return;
     const owned = g_allocator.dupe(u8, json) catch |err| {
         // The live frame still went out; only the reconnect-replay copy is
-        // lost. Name it, as cacheControlUpdate does, so a desynced client
-        // is not mistaken for a guest UI bug.
+        // lost. Log it, as cacheControlUpdate does, so a desynced client is not
+        // mistaken for a guest UI bug.
         log.err("renderer: cached frame copy failed ({d} bytes will not replay to reconnecting clients): {t}", .{ json.len, err });
         return;
     };
@@ -426,8 +425,7 @@ fn cacheReplace(field: *?[]const u8, json: []const u8) void {
 }
 
 /// Drops a cached JSON string, freeing it. The field owns what cacheReplace
-/// stored, so clearing one without this strands that copy for the life of the
-/// process: the next cacheReplace sees null and has nothing left to free.
+/// stored; setting one to null without this leaks that copy.
 fn cacheClear(field: *?[]const u8) void {
     cache_mutex.lock();
     defer cache_mutex.unlock();
@@ -491,16 +489,15 @@ fn cacheControlUpdateLocked(json: []const u8) void {
     }
     const owned = g_allocator.dupe(u8, json) catch |err| {
         // The update still reached live clients; only the reconnect-replay
-        // copy is lost. Say so, or a reconnect desync looks like a UI bug
-        // with no host-side trace.
+        // copy is lost. Log it, or a reconnect desync looks like a UI bug with
+        // no host-side trace.
         log.err("renderer: cacheControlUpdate copy failed ({d} bytes will not replay to reconnecting clients): {t}", .{ json.len, err });
         return;
     };
-    // Evict in one batch instead of orderedRemove(0) per insert: that
-    // memmoves the surviving 255 pointers on every update once the cap is
-    // reached (progress bars update continuously), so drop a quarter of
-    // the list at a time and append in O(1) amortized. Replay order and
-    // the cap are unchanged; the cache simply holds 192..256 entries.
+    // Drop a quarter of the list at a time, so an append is O(1) amortized:
+    // orderedRemove(0) per insert would memmove 255 pointers on every update
+    // once the cap is reached (progress bars update continuously). At the cap
+    // the cache holds 192..256 entries.
     if (cached_control_text_updates.items.len >= MAX_CACHED_CONTROL_UPDATES) {
         const drop = MAX_CACHED_CONTROL_UPDATES / 4;
         for (cached_control_text_updates.items[0..drop]) |old| g_allocator.free(old);
@@ -524,10 +521,9 @@ const btnface_pixel = [4]u8{ 0xC0, 0xC0, 0xC0, 0xFF };
 /// rounding down to whole pixels so a partial trailing pixel is left alone.
 ///
 /// The framebuffer is 4 MiB and `setResolution` refills the visible area every
-/// time the guest picks new dimensions, so a byte-at-a-time loop is a million
+/// time the guest picks new dimensions, so a pixel-at-a-time loop is a million
 /// iterations per fill. Seeding one pixel and doubling the written prefix with
-/// `memcpy` covers the same whole pixels in log2 steps, each one a vectorized
-/// block copy.
+/// `memcpy` takes log2 steps, each one a vectorized block copy.
 pub fn fillPixels(len: usize, pixel: [4]u8) void {
     const whole = len - len % pixel.len;
     if (whole < pixel.len) return;
@@ -1075,10 +1071,9 @@ fn appendDirectoryListing(json: *std.ArrayList(u8), path: []const u8) !void {
         });
 
     // One pass over the directory: folders must precede files in the JSON, but
-    // a single readdir yields them interleaved, and re-opening to re-scan (the
-    // previous shape) doubled the syscalls and raced directory changes between
-    // passes. readdir order is host filesystem order: buffer names per kind
-    // and sort, so the listing replays byte-for-byte.
+    // readdir yields them interleaved in host filesystem order. Buffer names
+    // per kind and sort, so the listing replays byte-for-byte; a second scan
+    // would double the syscalls and race directory changes.
     var arena_state: std.heap.ArenaAllocator = .init(g_allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1124,8 +1119,8 @@ pub var on_font_chosen: ?*const fn ([]const u8, i32, bool, bool) void = null;
 pub var on_print_chosen: ?*const fn (i32, i32, i32) void = null;
 
 /// Callback for when a page-setup dialog is confirmed:
-/// (left, top, right, bottom, paper_w, paper_h, orientation) — margins and
-/// paper size in the dialog's units; orientation 0 = portrait, 1 = landscape.
+/// (left, top, right, bottom, paper_w, paper_h, orientation). Margins and paper
+/// size in the dialog's units; orientation 0 = portrait, 1 = landscape.
 pub var on_page_setup_chosen: ?*const fn (i32, i32, i32, i32, i32, i32, i32) void = null;
 
 /// Opens a font selection dialog.
@@ -1315,9 +1310,8 @@ test "closeDialog frees the dialog it drops from the cache" {
     active_backend = .none;
     active_dialog = null;
 
-    // Open, close, open again. Each close used to null the field without
-    // freeing the copy cacheReplace owned, and the next open had nothing left
-    // to free, so a guest that cycled dialogs leaked one string per cycle.
+    // Open, close, open again: each close must free the copy cacheReplace owns,
+    // or a guest that cycles dialogs leaks one string per cycle.
     var cycle: usize = 0;
     while (cycle < 3) : (cycle += 1) {
         cacheReplace(&active_dialog, "{\"type\":\"show_dialog\"}");
@@ -1385,9 +1379,9 @@ test "closeFindDialog drops only the find cache, not a modal behind it" {
 test "fillPixels covers every whole pixel and stops at a partial tail" {
     const saved = global_framebuf;
     defer global_framebuf = saved;
-    // 3002 bytes is 750 whole pixels plus a 2-byte tail, and it is past the
-    // point where the doubling copy has to take a partial final block, so it
-    // exercises both the fill and the round-down.
+    // 3002 bytes is 750 whole pixels plus a 2-byte tail, and the doubling copy
+    // ends on a partial block, so it exercises both the fill and the
+    // round-down.
     global_framebuf = try std.testing.allocator.alloc(u8, 3002);
     defer std.testing.allocator.free(global_framebuf);
     @memset(global_framebuf, 0);
@@ -1424,11 +1418,10 @@ test "clampResolution keeps guest dimensions inside the framebuffer" {
 }
 
 test "jsonEscape keeps guest text inside one JSON string value" {
-    // The property callers depend on is that the escaped bytes parse back out
-    // of a JSON string as the original text: guest window titles, menu items,
-    // and dialog text are all embedded this way, and an unescaped quote is a
-    // frame the client cannot parse. CR is the documented exception, dropped
-    // so a Windows CRLF reaches the client as LF.
+    // The escaped bytes must parse back out of a JSON string as the original
+    // text: guest window titles, menu items, and dialog text are all embedded
+    // this way. CR is the documented exception, dropped so a Windows CRLF
+    // reaches the client as LF.
     const cases = [_]struct { text: []const u8, decoded: []const u8 }{
         .{ .text = "plain", .decoded = "plain" },
         .{ .text = "a \"type\" b", .decoded = "a \"type\" b" },
@@ -1520,7 +1513,7 @@ test "messageBoxButtons maps uType to the buttons and ids the guest asked for" {
     try std.testing.expectEqual(@as(i32, 6), messageBoxCancelId(4));
     // MB_CANCELTRYCONTINUE (6): Cancel/Try Again/Continue = IDCANCEL/
     // IDTRYAGAIN/IDCONTINUE, and Escape/X must answer IDCANCEL, not fall
-    // through to the default (which the old OK-only fallback returned).
+    // through to the default.
     try std.testing.expectEqual(@as(usize, 3), messageBoxButtons(6).len);
     try std.testing.expectEqual(@as(i32, 2), messageBoxButtons(6)[0].id);
     try std.testing.expectEqual(@as(i32, 10), messageBoxButtons(6)[1].id);
@@ -1667,8 +1660,8 @@ test "closeCommonDialog drops the color replay cache" {
     active_backend = .none;
     active_common_dialog = null;
 
-    // Reconnecting after ChooseColor returned used to replay the answered
-    // chooser, stranding the user behind a dialog nobody waits on.
+    // Reconnecting after ChooseColor returned must not replay the answered
+    // chooser: nobody waits on that dialog.
     cacheReplace(&active_common_dialog, "{\"type\":\"show_color_dialog\"}");
     try std.testing.expect(active_common_dialog != null);
     closeCommonDialog();

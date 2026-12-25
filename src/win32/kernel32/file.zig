@@ -173,9 +173,8 @@ pub fn GetFileType(hFile: usize) callconv(w32cc.WINAPI) u32 {
 /// else regular is NORMAL. Callers pass the kind as reported by the host
 /// stat they already made: stat follows links, so a sym_link kind only
 /// reaches here when the host stat did not follow (statx with
-/// SYMLINK_NOFOLLOW, or a dirent type) — the mapping is then exact for
-/// the kind it is given, and a followed link reports its target's kind,
-/// which is what Win32 does for a handle opened through the link.
+/// SYMLINK_NOFOLLOW, or a dirent type). A followed link reports its target's
+/// kind, as Win32 does for a handle opened through the link.
 pub fn fileAttributesForKind(kind: std.Io.File.Kind) u32 {
     return switch (kind) {
         .directory => w32.FILE_ATTRIBUTE_DIRECTORY,
@@ -206,8 +205,8 @@ fn fileTimeFromNs(ns: i128) w32.FILETIME {
 }
 
 /// Stamp a WIN32_FIND_DATAA from a host stat: size, creation from ctime, access
-/// from atime when reported, write from mtime. Without this the find APIs
-/// handed back 1601-01-01 for every file.
+/// from atime when reported, write from mtime. Without this the find APIs would
+/// report 1601-01-01 for every file.
 fn stampFindData(find_data: *align(1) w32.WIN32_FIND_DATAA, st: std.Io.File.Stat) void {
     find_data.nFileSizeLow = @truncate(st.size);
     find_data.nFileSizeHigh = @intCast(st.size >> 32);
@@ -276,7 +275,7 @@ fn createFile(name: ?[]const u8, dwDesiredAccess: u32, lpSecurityAttributes: usi
 fn openHandle(name: []const u8, dwDesiredAccess: u32, dwCreationDisposition: u32, dwFlagsAndAttributes: u32) usize {
     if (trace.enable_tracing) trace.print("KERNEL32: CreateFile('{s}', disp={d})\n", .{ name, dwCreationDisposition });
 
-    // Device paths (\\.\DeviceName) — return fake handles for known devices
+    // Device paths (\\.\DeviceName): return fake handles for known devices
     if (std.mem.cutPrefix(u8, name, "\\\\.\\")) |device| {
         if (!std.ascii.eqlIgnoreCase(device, "CpuidSDK") and !std.ascii.eqlIgnoreCase(device, "cpuz135")) return invalid(ERROR_FILE_NOT_FOUND);
         if (trace.enable_tracing) trace.print("KERNEL32: CreateFile -> fake device handle 0xFE000100\n", .{});
@@ -343,8 +342,8 @@ const Mapping = struct {
     owns_fd: bool = false,
     /// Empty for an unnamed mapping. A repeat create of a live name returns
     /// the existing handle (and reports ERROR_ALREADY_EXISTS) instead of a
-    /// second slot, so revisiting the same shared file cannot fork the file
-    /// into two mappings a guest then writes through inconsistently.
+    /// second slot, so one shared file never has two mappings with different
+    /// contents.
     name_buf: [256]u8 = @splat(0),
     name_len: usize = 0,
 };
@@ -356,9 +355,8 @@ const MappedView = struct {
     /// Null for a free slot.
     addr: usize = 0,
     size: usize = 0,
-    /// The file a writable copy goes back to, else -1. Without this, LINK.EXE
-    /// produced an all-zeros output: it writes the image into the mapped view
-    /// and relies on unmap to flush.
+    /// The file a writable copy goes back to, else -1. LINK.EXE writes its
+    /// output image into the mapped view and relies on unmap to flush it.
     fd: i32 = -1,
     offset: u64 = 0,
     /// As in `Mapping`.
@@ -454,8 +452,8 @@ fn createFileMapping(hFile: usize, max_size: u64, name: []const u8) usize {
     defer mapping_mutex.unlock();
     // A repeat create of a live name opens the existing mapping: hand back
     // its handle, report ERROR_ALREADY_EXISTS, and never extend the file
-    // again (a retry with a larger size must not grow it —
-    // the first create owns the size).
+    // again (a retry with a larger size must not grow it: the first create owns
+    // the size).
     if (openMappingLocked(name)) |existing| {
         kernel32_error.SetLastError(ERROR_ALREADY_EXISTS);
         return existing;
@@ -468,9 +466,7 @@ fn createFileMapping(hFile: usize, max_size: u64, name: []const u8) usize {
         const stat = host_io.statFile(file) orelse return fail(ERROR_INVALID_HANDLE);
         if (stat.size == 0 and max_size == 0) return fail(ERROR_FILE_INVALID);
         // A mapping of a file that was never extended faults past the current
-        // size; handing back a handle anyway makes the guest's later
-        // MapViewOfFile fail far from the cause. Fail here, where the extend
-        // is known to have failed.
+        // size; so fail here, not in the guest's later MapViewOfFile.
         if (stat.size < max_size) host_io.setLength(file, max_size) catch |err| {
             log.err("CreateFileMapping(hFile={d}, max_size={d}): extending the file failed: {t}", .{ fd, max_size, err });
             return fail(ERROR_WRITE_FAULT);
@@ -504,10 +500,8 @@ pub fn MapViewOfFileEx(hFileMappingObject: usize, dwDesiredAccess: u32, dwFileOf
     const is_write = dwDesiredAccess & 2 != 0;
 
     // On WASM the guest x86 interpreter can only read the combined
-    // buffer (guest memory). Mapping into the WASI heap would hand
-    // the guest a host pointer it cannot dereference — LINK.EXE
-    // read 0xCC-fill from the combined buffer and passed it to
-    // printf, trapping in vsnprintf. Allocate the view in guest
+    // buffer (guest memory). Mapping into the WASI heap would hand the guest a
+    // host pointer it cannot dereference. Allocate the view in guest
     // memory and copy the file content in.
     if (kernel32_mem.guest_memory()) |gmem| {
         const guest_size = std.math.cast(u32, map_size) orelse return fail(ERROR_NOT_ENOUGH_MEMORY);
@@ -528,7 +522,7 @@ pub fn MapViewOfFileEx(hFileMappingObject: usize, dwDesiredAccess: u32, dwFileOf
             return fail(ERROR_READ_FAULT);
         };
         @memset(slice[bytes_read..], 0);
-        // An unregistered view would silently lose every write on unmap
+        // An unregistered view would lose every write on unmap
         // (LINK.EXE output), so a full table fails the call.
         if (!addView(.{ .fd = if (is_write) fd else -1, .addr = va, .size = guest_size, .offset = offset })) {
             gmem.guestFreeSized(va, guest_size);
@@ -553,7 +547,7 @@ pub fn MapViewOfFileEx(hFileMappingObject: usize, dwDesiredAccess: u32, dwFileOf
     return fail(code);
 }
 
-/// DeviceIoControl — send a control code to a device driver.
+/// DeviceIoControl: send a control code to a device driver.
 /// Implementation status: Partially implemented (cpuidsdk device stub)
 pub fn DeviceIoControl(hDevice: usize, dwIoControlCode: u32, lpInBuffer: ?[*]align(1) const u32, nInBufferSize: u32, lpOutBuffer: ?[*]u8, nOutBufferSize: u32, lpBytesReturned: ?*align(1) u32, lpOverlapped: usize) callconv(w32cc.WINAPI) i32 {
     _ = lpOverlapped;
@@ -569,7 +563,7 @@ pub fn DeviceIoControl(hDevice: usize, dwIoControlCode: u32, lpInBuffer: ?[*]ali
             trace.print("\n", .{});
         }
 
-        // Return success with 0 bytes returned — cpuidsdk will check the output
+        // Return success with 0 bytes returned: cpuidsdk will check the output
         if (lpBytesReturned) |returned| returned.* = 0;
         if (lpOutBuffer) |out| @memset(out[0..nOutBufferSize], 0);
         return 1;
@@ -652,10 +646,9 @@ pub fn CloseHandle(hObject: usize) callconv(w32cc.WINAPI) i32 {
         defer mapping_mutex.unlock();
         if (handDownFdLocked(fd)) return 1;
     }
-    // Surface a failed close (e.g. delayed writeback) instead of silent
-    // success with data loss. (On Linux the fd is released even on error, so a
-    // retry close would hit a recycled fd — the caller must not blind-retry;
-    // reporting is the contract.)
+    // Report a failed close (e.g. delayed writeback), which means data loss. On
+    // Linux the fd is released even on error, so a retried close could hit a
+    // recycled fd: the caller must not retry.
     const file = host_io.fileFromFd(fd);
     const is_open = host_io.statFile(file) != null;
     if (is_open and host_io.closeFileChecked(file)) return 1;
@@ -793,8 +786,8 @@ pub fn GetTempPathA(nBufferLength: u32, lpBuffer: usize) callconv(w32cc.WINAPI) 
 }
 
 /// Unicode twin of `GetTempPathA`: the path is written as wide units.
-/// Registering the A form wrote narrow bytes into the wide buffer, so a
-/// guest reading UTF-16 saw one packed character per unit.
+/// The A form would write narrow bytes into the wide buffer, two characters to
+/// a unit.
 pub fn GetTempPathW(nBufferLength: u32, lpBuffer: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetTempPathW(len={d})\n", .{nBufferLength});
     return kernel32_path.copyAnsiString(u16, ".\\", lpBuffer, nBufferLength);
@@ -967,13 +960,12 @@ fn searchPath(lp_path: []const u8, file_name: ?[]const u8, extension: []const u8
     };
     if (trace.enable_tracing) trace.print("KERNEL32: SearchPath(lpPath='{s}', '{s}')\n", .{ lp_path, filename });
 
-    // Probe through toHostPath, the one translation every other file stub
-    // uses: a guest name is anchored in drive_c/ (or at the host root for
-    // Z:\) and its `..` segments resolve there, instead of resolving
-    // verbatim against the host working directory. The probe is a pure
-    // existence check (F_OK); the name returned is the Win32 spelling of
-    // the host path that matched, so a hit under drive_c/ reads back as
-    // C:\... and stays reopenable through the same translation.
+    // Probe through toHostPath, as every other file stub does: a guest name is
+    // anchored in drive_c/ (or at the host root for Z:\) and its `..` segments
+    // resolve there. The probe is a pure existence check (F_OK); the name
+    // returned is the Win32 spelling of the host path that matched, so a hit
+    // under drive_c/ reads back as C:\... and stays reopenable through the same
+    // translation.
     const Search = struct {
         host_buf: [1024]u8 = undefined,
         win_buf: *[1024]u8,
@@ -1335,8 +1327,7 @@ pub fn FindClose(hFindFile: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: FindClose({x})\n", .{hFindFile});
     if (closeFindHandle(hFindFile)) return 1; // TRUE
     // A handle that names no search is an error, as it is for CloseHandle in
-    // this file. Reporting TRUE hid a double close and a stale handle behind
-    // a success the guest could not check.
+    // this file. TRUE would hide a double close or a stale handle.
     return fail(ERROR_INVALID_HANDLE);
 }
 
@@ -1364,8 +1355,7 @@ pub fn WriteFile(hFile: usize, lpBuffer: [*]const u8, nNumberOfBytesToWrite: u32
     const overlapped = startOverlapped(hFile, lpOverlapped);
     if (lpNumberOfBytesWritten) |p| p.* = 0;
     // writeAllToFile is all-or-nothing, so a failure wrote nothing: report
-    // FALSE with a zero byte count and a last error, never a silent success
-    // that leaves the guest believing the bytes landed.
+    // FALSE with a zero byte count and a last error, never success.
     host_io.writeAllToFile(file, lpBuffer[0..nNumberOfBytesToWrite]) catch |err| {
         log.err("WriteFile(hFile={d}, size={d}) failed: {t}", .{ fd, nNumberOfBytesToWrite, err });
         return fail(if (host_io.statFile(file) == null) ERROR_INVALID_HANDLE else ERROR_WRITE_FAULT);
@@ -1505,7 +1495,7 @@ fn setFileAttributes(name: ?[]const u8, attributes: u32) i32 {
 /// Implementation status: Partially implemented (native sync, no-op otherwise)
 pub fn FlushFileBuffers(hFile: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: FlushFileBuffers({x})\n", .{hFile});
-    // Actually flush the fd if possible (not available on WASM/WASI)
+    // Flush the fd if possible (not available on WASM/WASI)
     if (comptime platform.is_native) {
         const fd = handleToFd(hFile);
         platform.fsync(fd) catch |err| {
@@ -1997,7 +1987,7 @@ test "the view table reports when it is full and ignores unknown addresses" {
     }
     views = @splat(.{});
 
-    // A full table reports failure instead of silently dropping the mapping.
+    // A full table reports failure.
     for (0..views.len) |i| try std.testing.expect(addView(.{ .addr = 0x2000000 + i * 0x10000, .size = 0x1000 }));
     try std.testing.expect(!addView(.{ .addr = 0xDEAD000, .size = 0x1000 }));
 
@@ -2035,8 +2025,8 @@ test "MoveFile onto an existing destination fails and only MOVEFILE_REPLACE_EXIS
     const dst = "mv_dst.bin\x00";
 
     // Plain MoveFile must not replace the destination: a guest rerun
-    // (retry after a lost response) would otherwise delete the file the
-    // first run produced, exactly what host rename(2) does silently.
+    // (retry after a lost response) would otherwise delete the file the first
+    // run produced, as host rename(2) does.
     kernel32_error.SetLastError(0);
     try std.testing.expectEqual(@as(i32, 0), MoveFileA(@intFromPtr(src.ptr), @intFromPtr(dst.ptr)));
     try std.testing.expectEqual(@as(u32, ERROR_FILE_EXISTS), kernel32_error.GetLastError());
@@ -2139,8 +2129,8 @@ test "a failed WriteFile reports a byte count of zero and a last error" {
     kernel32_error.SetLastError(0);
     try std.testing.expectEqual(@as(i32, 0), WriteFile(@intCast(read_only.handle), "payload", 7, &written, 0));
     try std.testing.expectEqual(@as(u32, 0), written);
-    // Exact code, not just nonzero: a regression mapping this to e.g.
-    // ERROR_INVALID_HANDLE (6) still misleads the guest about the fault.
+    // Exact code, not just nonzero: mapping this to e.g. ERROR_INVALID_HANDLE
+    // (6) would mislead the guest about the fault.
     try std.testing.expectEqual(@as(u32, ERROR_WRITE_FAULT), kernel32_error.GetLastError());
 }
 
@@ -2194,8 +2184,7 @@ test "CreateFile CREATE_NEW refuses an existing file and TRUNCATE_EXISTING refus
 
     // CREATE_NEW is the guest's create-only-if-absent guard: a second run
     // (retry after a lost response, rerun of a setup step) must fail with
-    // ERROR_FILE_EXISTS and leave the first file's contents alone, not
-    // silently reopen it for a second writer.
+    // ERROR_FILE_EXISTS and leave the first file's contents alone.
     try tmp.dir.writeFile(runtime.io(), .{ .sub_path = "guard.bin", .data = "first" });
     const guard = "guard.bin\x00";
     kernel32_error.SetLastError(0);
@@ -2283,8 +2272,8 @@ test "GetTempFileNameW widens the narrow temp name" {
     try std.testing.expectEqual(0, GetTempFileNameA(@intFromPtr("none"), @intFromPtr("x"), 0, @intFromPtr(&unused)));
     try std.testing.expectEqual(ERROR_PATH_NOT_FOUND, kernel32_error.GetLastError());
     // Counter starts at 0 with no collision, so the first name is tem1.
-    // A widening that only checked a prefix and a nonzero return would
-    // pass with the wrong suffix, a missing NUL, or no file created.
+    // Pin the whole name, the NUL and the created file, not only a prefix and a
+    // nonzero return.
     try std.testing.expectEqual(@as(u32, 1), uniq);
     const got = std.mem.sliceTo(&out_buf, 0);
     var narrow_buf: [128]u8 = undefined;
@@ -2366,7 +2355,7 @@ test "widenFindName gives a non-ASCII host name one unit per character" {
     widenFindName(&narrow, &wide);
 
     // A unit per byte would hand back 20 units of mojibake; the name has to
-    // survive as itself, or the guest cannot reopen what it just enumerated.
+    // survive intact, or the guest cannot reopen what it just enumerated.
     var want: [260]u16 = undefined;
     const want_n = text_utils.utf8ToWide(name, want[0..]);
     try std.testing.expectEqual(want_n, @as(usize, std.mem.len(@as([*:0]const u16, @ptrCast(&wide)))));

@@ -97,9 +97,8 @@ pub fn truncateUtf8(text: []const u8, max: usize) []const u8 {
     if (std.unicode.Utf8View.init(text[0..end]) catch null == null) {
         // Invalid bytes inside the prefix: keep only the valid head.
         // One walk: `utf8Decode` rejects overlong forms, surrogate
-        // halves and out-of-range code points per sequence, so the
-        // valid head is the prefix before the first bad sequence —
-        // no per-sequence re-validation of the whole prefix (O(n^2)).
+        // halves and out-of-range code points per sequence, so the valid head
+        // is the prefix before the first bad sequence.
         var valid_end: usize = 0;
         var i: usize = 0;
         while (i < end) {
@@ -176,7 +175,7 @@ pub fn eqlIgnoreCase(a: []const u8, b: []const u8) bool {
     // Fast path: pure-ASCII names (the overwhelming case: DLLs, env vars,
     // classes, files) fold bytewise. The NFD path below re-validates the
     // whole UTF-8 text, decomposes and folds per code point, and sorts
-    // combining marks per segment — measured ~15us per 128-byte compare vs
+    // combining marks per segment: measured ~15us per 128-byte compare vs
     // ~0.02us bytewise. ASCII bytes decompose to themselves and fold to
     // lowercase, so the two paths agree on ASCII input; a non-ASCII byte
     // anywhere takes the full folded path unchanged.
@@ -187,10 +186,8 @@ pub fn eqlIgnoreCase(a: []const u8, b: []const u8) bool {
 }
 
 pub fn isPureAscii(s: []const u8) bool {
-    // 8 bytes at a time: a plain byte loop is what SWAR/vectorised
-    // `std.ascii.eqlIgnoreCase` then rescans, so the ASCII check must
-    // not itself cost a scalar pass per byte on the table-scan paths
-    // (env vars, window classes) that call these compares per entry.
+    // 8 bytes at a time: the table-scan paths (env vars, window classes) call
+    // these compares per entry.
     var i: usize = 0;
     while (i + 8 <= s.len) : (i += 8) {
         const chunk = std.mem.readInt(u64, s[i..][0..8], .little);
@@ -226,9 +223,8 @@ fn eqlAsciiFold(a: []const u8, b: []const u8) ?bool {
 /// "café.txt") resolves through the first branch.
 pub fn eqlIgnoreCaseName(a: []const u8, b: []const u8) bool {
     // Pure ASCII on both sides is the overwhelming case (env names, class
-    // names, module names): one pass both proves ASCII and compares,
-    // exiting at the first differing pair instead of pre-scanning both
-    // strings (isPureAscii x2) and then rescanning to fold.
+    // names, module names): one pass checks for ASCII and compares, exiting at
+    // the first differing pair.
     if (eqlAsciiFold(a, b)) |eq| return eq;
     if (eqlIgnoreCase(a, b)) return true;
     // Invalid UTF-8 reaches here as CP1252 bytes (registry value names,
@@ -243,13 +239,13 @@ pub fn eqlIgnoreCaseName(a: []const u8, b: []const u8) bool {
 
 /// Fold a name into the key two spellings of one identity share, writing the
 /// folded *decomposed* (NFD) form into `out`, so an NFC spelling
-/// ("caf\u{00E9}.txt") and its NFD twin ("cafe\u{0301}.txt") share one key —
-/// the same equivalence `eqlIgnoreCase` proves, which a plain code-point
-/// fold missed (the two keys differed in length and bytes, so the registry
-/// loaded one module twice). Decomposition can grow a name (one precomposed
-/// code point becomes 2-3), so `out` should hold `name.len * 3`; a shorter
-/// destination stops on a code point boundary. A name that is not valid
-/// UTF-8 folds its ASCII bytes instead, matching the comparison fallback.
+/// ("caf\u{00E9}.txt") and its NFD twin ("cafe\u{0301}.txt") share one key, as
+/// they compare equal under `eqlIgnoreCase`. (A plain code-point fold gives
+/// them different keys, and the registry would load one module twice.)
+/// Decomposition can grow a name (one precomposed code point becomes 2-3), so
+/// `out` should hold `name.len * 3`; a shorter destination stops on a code
+/// point boundary. A name that is not valid UTF-8 folds its ASCII bytes
+/// instead, matching the comparison fallback.
 pub fn foldKeyUtf8(name: []const u8, out: []u8) []const u8 {
     // ASCII has no decompositions or combining marks. Its Unicode fold
     // is the ASCII lowercase mapping, including when the output truncates.
@@ -266,8 +262,8 @@ pub fn foldKeyUtf8(name: []const u8, out: []u8) []const u8 {
         return out[0..n];
     }
     // FoldedIter decomposes, folds, and canonically orders combining marks
-    // exactly as eqlFolded compares, so a key and a comparison can never
-    // disagree about whether two spellings are one name.
+    // exactly as eqlFolded compares, so a key and a comparison agree about
+    // whether two spellings are one name.
     var n: usize = 0;
     var iter = nfd.FoldedIter{ .text = name };
     while (iter.next(foldCodepoint)) |folded| {
@@ -306,7 +302,7 @@ pub fn foldCodepoint(cp: u21) u21 {
 /// capital. The offset is not always the capital count plus one: Osage and
 /// Old Hungarian reserve digits and numerals between the cases, so the
 /// offset is wider than the range (verified against the Unicode simple
-/// mappings). One table feeds both directions so they cannot drift.
+/// mappings). One table feeds both directions.
 const astral_pairs = [_]struct { cap_lo: u21, cap_hi: u21, offset: u21 }{
     .{ .cap_lo = 0x10400, .cap_hi = 0x10427, .offset = 0x28 }, // Deseret
     .{ .cap_lo = 0x104B0, .cap_hi = 0x104D3, .offset = 0x28 }, // Osage
@@ -398,8 +394,7 @@ fn eqlWideIgnoreCaseFolded(a: []const u16, b: []const u16) i32 {
 /// code point, extended back over combining marks, variation selectors,
 /// skin-tone modifiers, a ZWJ-joined sequence, and a regional-indicator
 /// pair (flag). Backspace uses this so one press removes one user-perceived
-/// character ("e" + combining acute, a ZWJ family emoji, a flag) instead
-/// of leaving half a cluster that no longer renders as typed. Invalid
+/// character ("e" + combining acute, a ZWJ family emoji, a flag). Invalid
 /// trailing bytes step back one byte at a time.
 pub fn prevGraphemeStart(text: []const u8, end: usize) usize {
     if (end == 0 or end > text.len) return 0;
@@ -422,8 +417,7 @@ pub fn prevGraphemeStart(text: []const u8, end: usize) usize {
             // A flag is a PAIR of regional indicators. Count the run
             // ending at `end`: even length means `last` is the second
             // half of a pair (delete both); odd length means it starts
-            // a new flag (delete it alone). Checking only the immediate
-            // predecessor always deleted two for a 4-RI run.
+            // a new flag (delete it alone).
             var run: usize = 0;
             var cursor: usize = end;
             while (cursor > 0) {
@@ -509,7 +503,7 @@ test "truncateUtf8 never splits a code point" {
 test "byteOffsetOfCodepoint and codepointIndexOfByte round trip non-ASCII" {
     // "a" + \u{00E9} (2 bytes, 1 code point) + U+1F600 (4 bytes, 1 code
     // point) + "b": code-point indexes differ from both byte offsets and
-    // UTF-16 unit indexes, which is exactly the EM_* boundary confusion.
+    // UTF-16 unit indexes, which the EM_* messages must not confuse.
     const text = "a\u{00e9}\u{1f600}b";
     try testing.expectEqual(@as(usize, 4), utf8CodepointCount(text));
     try testing.expectEqual(@as(usize, 0), byteOffsetOfCodepoint(text, 0));

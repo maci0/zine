@@ -199,9 +199,8 @@ fn addItemLocked(hMenu: usize, at: ?usize) ?*PopupItem {
     return &pm.items[index];
 }
 
-/// Value copy of a popup menu (sanctioned copy-out, cf.
-/// snapshotWindowInfo / copyControlClass); the caller frees `items`. TrackPopupMenu once built 4 KiB
-/// of JSON from the live entry unlocked while a concurrent DestroyMenu swap-removed/reused the slot.
+/// Value copy of a popup menu (cf. snapshotWindowInfo / copyControlClass), because a concurrent
+/// DestroyMenu may swap-remove or reuse the slot; the caller frees `items`.
 fn snapshotPopupMenu(hMenu: usize) ?PopupMenu {
     menu_mutex.lock();
     defer menu_mutex.unlock();
@@ -210,10 +209,8 @@ fn snapshotPopupMenu(hMenu: usize) ?PopupMenu {
     return pm;
 }
 
-/// Null when the table is full. Handing back the last one
-/// instead would alias a new menu onto an unrelated one, and every item the
-/// guest appended to it would appear in the other menu. Caller holds
-/// `menu_mutex`.
+/// Null when the table is full. Handing back the last one would alias a new
+/// menu onto an unrelated one. Caller holds `menu_mutex`.
 fn getOrCreatePopupMenuLocked(hMenu: usize) ?*PopupMenu {
     if (findPopupMenuLocked(hMenu)) |pm| return pm;
     if (popup_menu_count < popup_menus.len) {
@@ -226,10 +223,10 @@ fn getOrCreatePopupMenuLocked(hMenu: usize) ?*PopupMenu {
     return null;
 }
 
-/// Drops a menu with its submenus and the state of its items. Without this
-/// DestroyMenu left the table holding a dead handle forever, so a
-/// create/append/destroy loop exhausted it and later menus showed nothing.
-/// Returns whether there was such a menu. Caller holds `menu_mutex`.
+/// Drops a menu with its submenus and the state of its items. Without this a
+/// create/append/destroy loop would exhaust the table, and later menus would
+/// show nothing. Returns whether there was such a menu. Caller holds
+/// `menu_mutex`.
 fn releaseMenuLocked(hMenu: usize) bool {
     const live = releaseMenuHandleLocked(hMenu);
     for (&menu_item_states) |*s| {
@@ -293,7 +290,7 @@ pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32,
     _ = .{ nReserved, prcRect };
     const renderer = @import("../../gui/renderer.zig");
     const platform = @import("../../platform.zig");
-    if (!platform.is_native or renderer.active_backend == .none) return 0; // no UI to show — don't block
+    if (!platform.is_native or renderer.active_backend == .none) return 0; // no UI to show: don't block
 
     var pm_copy = snapshotPopupMenu(hMenu) orelse return 0;
     const pm = &pm_copy;
@@ -484,9 +481,8 @@ pub fn CheckMenuItem(hMenu: usize, uIDCheckItem: u32, uCheck: u32) callconv(w32c
 var next_menu_handle: usize = 0x00001000;
 
 /// Live menus created here, so DestroyMenu can recycle the handle value.
-/// CreateMenu handed out a bare counter and DestroyMenu only released
-/// tracking: a create/destroy loop burned handle space forever (and the
-/// counter eventually wrapped into dummy ranges). Caller holds menu_mutex; null when
+/// With a bare counter a create/destroy loop would run through the handle space
+/// and wrap into the dummy ranges. Caller holds menu_mutex; null when
 /// the table is full, so the full-check and the append stay one section.
 fn allocMenuHandleLocked() ?usize {
     if (live_menu_handle_count >= MAX_LIVE_MENUS) return null;
@@ -827,10 +823,8 @@ test "CreateMenu/DestroyMenu cycle recycles handle values" {
 test "concurrent CreateMenu at a near-full table hands out only the free slots" {
     // Prefill the live-handle table, free four slots, then race sixteen
     // creators at it: exactly the four freed slots may succeed each round.
-    // The full-check and the append used to be separate lock acquisitions,
-    // so every racer passed the check and appended past the array end
-    // (bounds panic in debug, silent corruption of adjacent globals in
-    // release), and handed out more handles than the table has slots for.
+    // If the full-check and the append were separate lock acquisitions, every
+    // racer could pass the check and append past the array end.
     var prefill: [MAX_LIVE_MENUS]usize = @splat(0);
     var prefill_count: usize = 0;
     while (true) {

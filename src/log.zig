@@ -1,7 +1,7 @@
 //! Structured diagnostic logging with colored level prefixes and timestamps.
 //!
-//! Provides five log levels — fatal, err, warn, info, trace — each
-//! emitting a colored `[FATAL]`, `[ERROR]`, `[WARN]`, `[INFO]`, `[TRACE]`
+//! Provides five log levels (fatal, err, warn, info, trace), each emitting a
+//! colored `[FATAL]`, `[ERROR]`, `[WARN]`, `[INFO]`, `[TRACE]`
 //! prefix to stderr.  Colors are auto-detected via TTY check and disabled
 //! on WASM or when stderr is piped to a file.
 //!
@@ -25,8 +25,8 @@ const runtime = @import("runtime.zig");
 
 /// Whether to emit ANSI color escape codes.  Lazily detected on first use.
 /// Three states in one atomic: unprobed, on, off. `emit` runs on every guest
-/// thread, and an unsynchronized `?bool` check-then-set let two threads race
-/// the lazy write (one observing a torn/partial optional, or both probing).
+/// thread, and with an unsynchronized `?bool` two threads could race the lazy
+/// write (one observing a torn optional, or both probing).
 var use_color: std.atomic.Value(u8) = std.atomic.Value(u8).init(0);
 
 fn getUseColor() bool {
@@ -39,13 +39,13 @@ fn getUseColor() bool {
 
 fn detectColorImpl() bool {
     if (builtin.target.cpu.arch.isWasm()) return false;
-    // TODO(windows): stdlib bug — `Environ.GlobalBlock` has no `view()` on Windows,
+    // TODO(windows): stdlib bug: `Environ.GlobalBlock` has no `view()` on Windows,
     // which makes `Environ.getPosix` fail to compile. Re-enable color + NO_COLOR
     // honoring once stdlib lands the fix, and wire up SetConsoleMode for VT.
     if (builtin.target.os.tag == .windows) return false;
     if (runtime.environ().getPosix("NO_COLOR") != null) return false;
-    // `tcgetattr` succeeds iff `handle` is a terminal — stand-in for the
-    // `std.posix.isatty` that was dropped in Zig 0.16.
+    // `tcgetattr` succeeds iff `handle` is a terminal; std.posix has no
+    // `isatty`.
     const handle = std.Io.File.stderr().handle;
     _ = std.posix.tcgetattr(handle) catch return false;
     return true;
@@ -96,11 +96,10 @@ pub const Level = enum(u3) {
 /// Default: .trace (show everything).  Set via ZINE_LOG_LEVEL env var
 /// or programmatically.
 ///
-/// A test binary starts at .fatal instead. The loader, stub and parser tests
-/// drive the deliberate failure paths, which each log a WARN or an ERROR, and
-/// the suite emitted around 1400 lines of expected output that buried the one
-/// real failure among them. Nothing under test reads the default, and
-/// ZINE_LOG_LEVEL raises it like any other build.
+/// A test binary starts at .fatal instead: the loader, stub and parser tests
+/// drive failure paths on purpose, and around 1400 lines of expected WARN and
+/// ERROR output would bury a real failure. No test reads the default, and
+/// ZINE_LOG_LEVEL raises it as in any other build.
 pub var min_level: std.atomic.Value(u8) = std.atomic.Value(u8).init(@backingInt(defaultLevel()));
 
 /// Snapshot of the active minimum level. Atomic: `emit` reads it on every
@@ -140,8 +139,7 @@ const redacted_home = "~";
 // POSIX form, separators flipped, plus the home name held only in its
 // NFD bytes: a path rebuilt by a tool that decomposes (`~/café` logged
 // after decomposition, or the reverse) must still redact. See
-// `initHomeRedaction` for why the extra form is NFD bytes only, never
-// a second encoding invention.
+// `initHomeRedaction` for why the extra form is NFD bytes only.
 const max_home_forms = 3;
 const max_home_len = 512;
 
@@ -166,17 +164,12 @@ fn initHomeRedaction(env: *const std.process.Environ.Map) void {
     for (rel, 0..) |c, i| home_forms[1][i] = if (c == '/') '\\' else c;
     home_forms_len = .{ rel.len, rel.len, 0 };
 
-    // Form 2: the same home name as NFD bytes, for records whose path
-    // text was decomposed (and, when `rel` is already NFD, its NFC
-    // counterpart is forms 0/1 themselves only when the decomposition
-    // is in-pattern; see below). NFD bytes are produced only by
-    // expanding single precomposed letters (é -> e + U+0301) with the
-    // table in nfd.zig: a home whose accented letters decompose to
-    // a starter plus one mark stays in-pattern; one needing anything
-    // else (Hangul, a three-way split, reordering) skips this form
-    // rather than holding a wrong pattern. Redaction is best-effort:
-    // a skipped form never leaks where forms 0/1 already matched the
-    // literal bytes, it only misses the cross-form spelling.
+    // Form 2: the same home name as NFD bytes, for records whose path text was
+    // decomposed. NFD bytes are produced only by expanding single precomposed
+    // letters (é -> e + U+0301) with the table in nfd.zig; a home that needs
+    // anything else (Hangul, a three-way split, reordering) skips this form.
+    // Redaction is best-effort: a skipped form misses only the cross-form
+    // spelling, since forms 0/1 match the literal bytes.
     if (nfdPatternBytes(rel, &home_forms[2])) |nfd_len| {
         if (nfd_len != rel.len) home_forms_len[2] = nfd_len;
     }
@@ -251,12 +244,12 @@ fn redactHome(body: []u8) []const u8 {
 /// of them drives the terminal that renders the log (OSC 52 rewrites the
 /// clipboard, OSC 0/2 rewrites the window title, CSI erases earlier output),
 /// and a carriage return replays a line over an earlier one. Both hide records
-/// from whoever reads the log. Tab survives; newline does not, so guest text
+/// from the reader. Tab survives; newline does not, so guest text
 /// cannot forge a log record that reads as a host record. Callers end their
 /// format string with a newline, which this escapes to `\x0a`; `emit` then
 /// appends the record's own terminator.
 /// The C0 range alone is not enough: DEL and the C1 controls (U+0080..U+009F,
-/// CSI among them — raw or UTF-8-encoded) drive terminals the same way, and
+/// CSI among them, raw or UTF-8-encoded) drive terminals the same way, and
 /// the Unicode bidi controls (U+061C, U+200E..U+200F, U+202A..U+202E,
 /// U+2066..U+2069) reorder the rendered record so a guest name can make the
 /// displayed path or value read as another one. Those code points are
@@ -331,9 +324,9 @@ fn escapeByte(dst: []u8, b: u8) usize {
 // ── Identity value redaction ────────────────────────────────────────
 
 /// Environment variables whose value is the operator's identity. Home
-/// redaction hides the account name inside a path; these carry it bare, so
-/// a trace that records a guest reading `USER` would otherwise paste the
-/// local account name into a bug report.
+/// redaction hides the account name inside a path; these carry it bare, so a
+/// trace that records a guest reading `USER` would otherwise carry the local
+/// account name.
 const identity_env_names = [_][]const u8{ "USER", "USERNAME", "LOGNAME", "EMAIL" };
 
 /// What a redacted value is replaced with. Fixed text, so the record keeps
@@ -355,10 +348,9 @@ pub fn redactEnvValue(name: []const u8, value: []const u8) []const u8 {
 /// it is inlined into every caller; on x86_64 the compat SIGSEGV dispatcher
 /// runs host code on the guest's stack, which cannot hold 80 KiB more per
 /// frame.
-/// Records larger than `log_buf` are truncated, not kept whole: the marker
-/// says so in the record itself. A truncated guest string (a file name, a
-/// window title) otherwise reads as the value itself, and the next record
-/// starts mid-string with nothing to say the line was cut.
+/// Records larger than `log_buf` are truncated, with a marker in the record: a
+/// truncated guest string (a file name, a window title) would otherwise read as
+/// the full value.
 const truncated_marker = "…[truncated]";
 
 var emit_mutex: runtime.Mutex = .{};
@@ -400,11 +392,10 @@ fn appendTruncatedMarker(redacted: []const u8) []const u8 {
 /// newlines, which would forge a second line), redacts the home path, and
 /// writes the result to stderr verbatim. For terminal-facing error paths
 /// (`failTargetLoad`, unknown-option errors) that interpolate an untrusted
-/// string — argv, a target path — where `emit`'s level/prefix shape does
-/// not fit but the same neutralization must hold: `std.debug.print` alone
-/// lets that string drive the terminal (OSC 52/0/2, CSI) or forge a
-/// following record. Output longer than the scratch buffer is truncated
-/// with the same marker `emit` uses, never spilled raw.
+/// string (argv, a target path) and do not want `emit`'s level and prefix:
+/// `std.debug.print` alone would let that string drive the terminal (OSC
+/// 52/0/2, CSI) or forge a following record. Output longer than the scratch
+/// buffer is truncated with the same marker `emit` uses.
 pub fn printSanitized(comptime fmt: []const u8, args: anytype) void {
     emit_mutex.lock();
     defer emit_mutex.unlock();
@@ -442,9 +433,8 @@ test "printSanitized neutralization primitives escape controls and interior newl
     try std.testing.expect(std.mem.indexOf(u8, clean, "\\x0a") != null);
 }
 
-/// The `[seconds.millis t<thread>] ` prefix every record carries. Factored
-/// out so the shape (elapsed time plus emitting thread) is pinned by a test
-/// instead of drifting between emit sites.
+/// The `[seconds.millis t<thread>] ` prefix every record carries. A test pins
+/// its shape (elapsed time plus emitting thread).
 pub fn formatPrefix(buf: []u8, elapsed_ms: u64, thread_id: anytype) []const u8 {
     return std.mem.print(buf, "[{d:>7}.{d:0>3} t{x}] ", .{
         elapsed_ms / 1000,
@@ -471,9 +461,9 @@ pub fn emit(level: Level, comptime fmt: []const u8, args: anytype) void {
     if (@backingInt(level) > @backingInt(getMinLevel())) return;
 
     // Compose the whole record into one buffer, then emit once.
-    // `std.debug.print` acquires the stderr lock per call, so batching matters
-    // especially on traced runs where `trace.print` lands here per instruction.
-    // The timestamp is taken under the lock so its lazy origin is set once.
+    // `std.debug.print` takes the stderr lock per call, and on traced runs
+    // `trace.print` lands here per instruction. The timestamp is taken under
+    // the lock so its lazy origin is set once.
     emit_mutex.lock();
     defer emit_mutex.unlock();
     writeRecord(level, formatRecord(fmt, args));
@@ -486,10 +476,8 @@ noinline fn writeRecord(level: Level, record: Record) void {
     const tag = if (getUseColor()) prefix.color else prefix.plain;
     // The emitting thread rides in the prefix: a run has the main/guest
     // thread, the web server and its per-client handler threads, and the
-    // FLTK thread, and without it their records interleave under one
-    // timestamp shape with no way to say which client or thread spoke.
-    // The id is stable per thread for the run, so an operator can follow
-    // one client's records by that id alone.
+    // FLTK thread, and their records interleave. The id is stable per thread
+    // for the run, so an operator can follow one client's records by it.
     var ts_buf: [48]u8 = undefined;
     const ts = formatPrefix(&ts_buf, getElapsedMs(), runtime.currentThreadId());
     // Never ends in a newline of its own: `sanitize` escapes them.

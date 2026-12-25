@@ -1,9 +1,8 @@
 //! JSON emission shared by the PE resource parsers.
 //!
 //! Resource names, class names and control text come from the PE image and are
-//! untrusted. Escaping them once here keeps a byte that JSON.parse rejects out
-//! of every message the parsers build, instead of leaving each parser to
-//! reimplement the rules and drift.
+//! untrusted. Escaping them here keeps a byte that JSON.parse rejects out of
+//! every message the parsers build.
 
 const std = @import("std");
 
@@ -94,7 +93,7 @@ test "writeJsonString output parses back to the original string" {
 
 test "writeJsonString replaces invalid UTF-8 bytes instead of emitting them" {
     // Truncated sequence, stray continuation byte, overlong form and a
-    // surrogate half in UTF-8 clothing: each byte becomes U+FFFD so the
+    // surrogate half encoded as UTF-8: each byte becomes U+FFFD so the
     // surrounding JSON still parses.
     const out = try escaped(testing.allocator, "a\xC3\xA9b\xE4\xBD\x80\xC3");
     defer testing.allocator.free(out);

@@ -6,11 +6,8 @@ const kernel32_error = @import("../kernel32/error.zig");
 
 var next_imagelist_handle: usize = 0xCC000001;
 
-/// Live image lists, bounded. ImageList_Create handed out a bare counter
-/// value and ImageList_Destroy freed nothing, so a guest create/destroy
-/// loop burned handle space forever and the handle values eventually
-/// collided with other fake ranges. A fixed pool makes destroy free the
-/// slot; past the cap Create fails (0) instead of leaking.
+/// Live image lists, in a fixed pool so the handle values cannot run into other
+/// fake ranges. Destroy frees the slot; past the cap Create fails (0).
 const MAX_IMAGELISTS = 64;
 const ImageListEntry = struct { handle: usize = 0, image_count: i32 = 0, size: [2]u32 = @splat(0), background: u32 = clr_none };
 /// CLR_NONE: the images are drawn without a background.

@@ -1,24 +1,22 @@
 //! Fuzz harness for the x86-to-WASM JIT translator.
 //!
 //! One input is one slice of guest code, exactly the bytes a PE section
-//! hands to `JitCompiler.compile` via `scanBlock`. The `decode` target
-//! covers the decoder's length contract alone; this target drives the
-//! deeper surface the decoder feeds: ModR/M/SIB addressing, operand-size
-//! prefixes, and the straight-line instruction mix the translator lowers
-//! to WASM. A translator bug here emits an invalid WASM module that a
-//! WASM engine rejects (or worse, accepts with the wrong shape) at
-//! runtime, long after the guest bytes were rejected as valid x86.
+//! hands to `JitCompiler.compile` via `scanBlock`. The `decode` target covers
+//! the decoder's length contract; this target drives what the decoder feeds:
+//! ModR/M/SIB addressing, operand-size prefixes, and the straight-line
+//! instruction mix the translator lowers to WASM. A translator bug here emits
+//! an invalid WASM module that a WASM engine rejects (or worse, accepts with
+//! the wrong shape) at runtime.
 //!
 //! The contract is pair-wise across the trust boundary: guest bytes in,
 //! WASM module out. Anything the translator accepts must be a
 //! structurally valid module: correct magic/version, sections tiling the
 //! buffer exactly in the emitter's fixed order, a code section with one
 //! body whose declared size matches its contents, the body terminated by
-//! `end`, and a `0x00`–terminated LEB stream that never runs past the
-//! section. Stack-shape validation (Wasmtime) is per AGENTS.md only via
-//! `-Djit_host=true`; native `--jit` validates compilation structurally,
-//! so this harness encodes the structural half as assertions the fuzzer
-//! can see. Unsupported opcodes are a documented rejection, not a bug:
+//! `end`, and a `0x00`-terminated LEB stream that never runs past the
+//! section. Stack-shape validation (Wasmtime) needs `-Djit_host=true`; native
+//! `--jit` validates compilation structurally, and this harness asserts that
+//! structural half. Unsupported opcodes are a documented rejection, not a bug:
 //! `translateInstruction` returns `error.UnsupportedOpcode` for encodings
 //! outside the straight-line subset, and the compile loop stops there.
 
@@ -179,12 +177,11 @@ fn checkCodeSection(code: []const u8) Failure!void {
 /// around the loop/branch idioms, so an underflow means an operand byte
 /// was decoded as an opcode (desync).
 ///
-/// This is a deliberately shallow walk: LEB immediates are skipped only
+/// This is a shallow walk: LEB immediates are skipped only
 /// for the opcodes whose immediate shapes the emitter uses in the
 /// prologue/body/epilogue, and any other opcode is treated as zero-
-/// immediate. It catches underflow desyncs without claiming to be a full
-/// WASM validator; stack-shape validity remains the host engine's job
-/// under `-Djit_host=true`.
+/// immediate. It catches underflow desyncs only; stack-shape validity is
+/// checked by the host engine under `-Djit_host=true`.
 fn checkBodyDepth(body: []const u8) Failure!void {
     var depth: i32 = 0;
     var i: usize = 0;

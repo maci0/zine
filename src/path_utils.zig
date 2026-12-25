@@ -17,9 +17,8 @@ const drive_root_len: usize = DRIVE_ROOT.len;
 
 /// The guest process's virtual current directory in Win32 form ("C:\...").
 /// Canonical storage lives here so `toHostPath` and the kernel32
-/// Get/SetCurrentDirectory stubs share one source of truth without this
-/// module depending on win32/. Set at startup by main; mutated through
-/// SetCurrentDirectory.
+/// Get/SetCurrentDirectory stubs share one copy without this module depending
+/// on win32/. Set at startup by main; mutated through SetCurrentDirectory.
 pub var current_directory: [1024]u8 = undefined;
 /// Length in bytes of the valid prefix of `current_directory` (0 = unset).
 pub var current_directory_len: usize = 0;
@@ -35,8 +34,8 @@ var current_directory_posix_src_len: usize = 0;
 
 /// Guards the two fields above. Any guest thread can call SetCurrentDirectory
 /// or open a relative path, and `toHostPath` reads the buffer across a
-/// `win32ToPosix` conversion, so an unsynchronized writer hands the reader a
-/// path spliced from two different directories. Every section is a memcpy of
+/// `win32ToPosix` conversion, so an unsynchronized writer could hand the reader
+/// a path spliced from two directories. Every section is a memcpy of
 /// at most 1 KiB and touches nothing else.
 pub var current_directory_mutex: runtime.Mutex = .{};
 
@@ -79,8 +78,8 @@ fn copyCurrentDirectoryPosix(out: *[1024]u8) usize {
 /// `foldKeyUtf8`, so a precomposed name becomes its decomposed spelling:
 /// an exact open of that spelling can miss an NFC-stored file, but every
 /// caller retries after an exact-spelling failure and the
-/// case-insensitive resolver that follows matches NFC/NFD, so the
-/// decomposed fallback reaches files ASCII folding missed. Decomposition
+/// case-insensitive resolver that follows matches NFC/NFD, so the decomposed
+/// fallback also reaches names with non-ASCII letters. Decomposition
 /// can grow the component, so the fold writes into the rest of `buf` (one
 /// byte reserved for the callers' terminator) and stops whole at its
 /// end. Invalid UTF-8 folds its ASCII bytes, matching foldKeyUtf8.
@@ -149,9 +148,8 @@ fn wasiPreopens() []const WasiPreopenEntry {
 }
 
 /// Call `op.tryDir(dir)` for every preopened directory on WASI, in fd order,
-/// returning the first non-null result. The relative-path callers (fd 3 may
-/// be "/" under zine-host rather than the cwd) tried this walk copy-pasted
-/// in four places; one helper now owns the bound and the prestat probe.
+/// returning the first non-null result. For relative paths, since fd 3 may be
+/// "/" under zine-host rather than the cwd.
 pub fn tryWasiPreopens(comptime T: type, op: anytype) ?T {
     if (comptime !is_wasi) return null;
     for (wasiPreopens()) |entry| {
@@ -276,10 +274,10 @@ pub fn win32ToPosix(win_path: []const u8, out: []u8) !usize {
         return terminate(out, pos);
     }
 
-    // No drive letter — check if root-relative or truly relative
+    // No drive letter: check if root-relative or truly relative
     if (src.len > 0 and src[0] == '/') {
         // Forward-slash path: this is a POSIX host path (e.g. from LIB env var).
-        // Pass it through unchanged — it's a real filesystem path.
+        // Pass it through unchanged.
         const pos = try appendBytes(out, 0, src);
         return terminate(out, pos);
     }
@@ -372,7 +370,7 @@ pub fn hasDriveLetter(path: []const u8) bool {
 //   1. Normalize \ → /
 //   2. Strip ./ or .\ prefix ("same dir as me" on Windows)
 //   3. Handle drive letters: Z:\path → /path, C:\path → drive_c/path
-//   4. Pass absolute POSIX and drive_c/ paths through unchanged
+//   4. Normalize absolute POSIX and drive_c/ paths, each anchored at its root
 //   5. Resolve relative paths against the virtual CWD
 //
 // Case-insensitive fallback is not done here. Callers that need it call
@@ -446,9 +444,8 @@ fn normalizePath(buf: []u8, len: usize, anchor: usize) usize {
 }
 
 /// Convert any Win32 path to a host-usable POSIX path, resolving CWD and
-/// case-insensitive filenames. This is the **single entry point** for path
-/// resolution — all stubs should call this instead of assembling their own
-/// mix of replaceScalar / win32ToPosix / stripDrive / resolvePath.
+/// case-insensitive filenames. All stubs should resolve paths through this
+/// function.
 pub fn toHostPath(win_path: []const u8, out: []u8) usize {
     if (win_path.len == 0 or out.len < 2) return 0;
 
@@ -474,17 +471,16 @@ pub fn toHostPath(win_path: []const u8, out: []u8) usize {
         return joinNormalized(out, DRIVE_ROOT, rest, drive_root_len);
     }
 
-    // Step 4: Absolute POSIX path — normalize, anchored at the host root
-    // so `..` cannot escape above `/` (every other branch normalizes;
-    // passing `.`/`..`/`//` through verbatim let a guest-supplied absolute
-    // path escape the drive it names, e.g. `/drive_c/x/../../etc/passwd`
-    // survived to host open() and resolved outside drive_c/).
+    // Step 4: Absolute POSIX path: normalize, anchored at the host root so `..`
+    // cannot escape above `/`. Passed through verbatim, a guest path like
+    // `/drive_c/x/../../etc/passwd` would reach host open() and resolve outside
+    // the drive it names.
     if (src.len > 0 and src[0] == '/') return joinNormalized(out, "", src, 1);
 
     // Step 5: already inside drive_c/
     if (isInsideDriveC(src)) return joinNormalized(out, "", src, drive_root_len);
 
-    // Step 6: Relative path — resolve against virtual CWD. Its cached form
+    // Step 6: Relative path: resolve against virtual CWD. Its cached form
     // has no trailing slash; the last byte of the buffer keeps room for one.
     var cwd_posix: [1025]u8 = undefined;
     const cwd_end = copyCurrentDirectoryPosix(cwd_posix[0..1024]);
@@ -682,9 +678,8 @@ test "toHostPath: C: drive traversal is blocked" {
 }
 
 test "toHostPath: absolute POSIX traversal is anchored at the root" {
-    // The absolute branch used to pass `.`/`..`/`//` through verbatim, so
-    // `/drive_c/x/../../etc/passwd` reached host open() unresolved. It now
-    // normalizes like every other branch, anchored at `/`.
+    // The absolute branch normalizes like every other, anchored at `/`:
+    // `/drive_c/x/../../etc/passwd` must not reach host open() unresolved.
     const cases = [_]struct { input: []const u8, expected: []const u8 }{
         .{ .input = "/drive_c/x/../../etc/passwd", .expected = "/etc/passwd" },
         .{ .input = "/a/b/../../c", .expected = "/c" },
@@ -878,7 +873,7 @@ test "tryCaseInsensitiveResolve matches on-disk filename casing" {
     const exact = try std.mem.print(&query_buf, "{s}/ReadMe.TXT", .{abs_dir});
     try testing.expect(tryCaseInsensitiveResolve(exact, &buf) != null);
 
-    // Missing files return null instead of fabricating a path.
+    // Missing files return null.
     const missing = try std.mem.print(&query_buf, "{s}/no_such_file.bin", .{abs_dir});
     try testing.expect(tryCaseInsensitiveResolve(missing, &buf) == null);
 }
@@ -940,11 +935,10 @@ test "tryCaseInsensitiveResolve matches non-ASCII filename casing" {
     try testing.expect(std.mem.endsWith(u8, resolved, "/Café.TXT"));
 }
 
-/// Case-insensitive path resolution: find the file under a different case,
-/// scanning each parent directory upward. Linux has a dedicated path
-/// (tryCaseInsensitiveResolveLinux) that resolves each directory component
-/// and rejects a filename longer than NAME_MAX; other targets take the
-/// portable walk below.
+/// Find the file under a different case, scanning each parent directory upward.
+/// Linux has a dedicated path (tryCaseInsensitiveResolveLinux) that resolves
+/// each directory component and rejects a filename longer than NAME_MAX; other
+/// targets take the portable walk below.
 pub fn tryCaseInsensitiveResolve(path: []const u8, buf: []u8) ?[]const u8 {
     if (comptime builtin.target.os.tag == .linux) return tryCaseInsensitiveResolveLinux(path, buf);
     if (path.len > buf.len) return null;

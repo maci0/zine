@@ -106,9 +106,8 @@ inline fn loadGuestFs(sel: u16) void {
 }
 
 /// Spawns a new thread. Returns true on success. The thread is detached:
-/// this fire-and-forget helper hands back no handle to join with, so a
-/// joinable thread's stack would stay allocated for the life of the
-/// process, one per spawn.
+/// no handle is returned to join with, so a joinable thread's stack would stay
+/// allocated for the life of the process.
 pub fn spawnThread(func: anytype, args: anytype) bool {
     const thread = std.Thread.spawn(.{}, func, args) catch return false;
     thread.detach();
@@ -145,7 +144,7 @@ pub fn mmap(
     if (comptime is_x86_64 and builtin.target.os.tag == .linux) {
         // MAP_32BIT constrains anonymous allocations to the low 4GB.
         // Don't set it for fixed-address mappings (the address is already
-        // known) — it can interfere with MAP_FIXED_NOREPLACE.
+        // known): it can interfere with MAP_FIXED_NOREPLACE.
         if (!fixed) {
             flags.@"32BIT" = true;
         }
@@ -154,10 +153,10 @@ pub fn mmap(
         flags.ANONYMOUS = true;
     }
     if (fixed) {
-        // Use MAP_FIXED_NOREPLACE to avoid silently destroying existing
-        // mappings (including the Zig host process itself).  If the
-        // requested address is already occupied, the kernel returns
-        // EEXIST and we fall back to a non-fixed mapping.
+        // Use MAP_FIXED_NOREPLACE to avoid destroying existing mappings
+        // (including the Zig host process itself). If the requested address is
+        // already occupied, the kernel returns EEXIST and we fall back to a
+        // non-fixed mapping.
         flags.FIXED_NOREPLACE = true;
     }
 
@@ -187,9 +186,8 @@ pub fn munmap(slice: []align(4096) u8) void {
 
 // Process
 
-/// See `platform.guest_process_id`. The host's real pid is deliberately not
-/// reported: it changes on every run, so a guest that writes it to output
-/// could not replay byte-for-byte under a virtual clock.
+/// See `platform.guest_process_id`. The host's pid changes on every run, so it
+/// is not reported.
 pub const guest_process_id: u32 = 4;
 
 /// Terminates the current process with the given exit code.
@@ -228,12 +226,11 @@ const guest_stack_bytes: usize = 8 * 1024 * 1024;
 
 /// A `/proc/self/maps` line is "start-end perms offset dev inode path"; the
 /// path may contain spaces, so it is the remainder after the inode field.
-/// Only the mapping that actually contains `frame_addr` counts: on a
-/// multi-threaded host `[stack]` is the main thread's stack, and returning
-/// it for a spawned thread hands the guest that thread's TEB the wrong
-/// StackBase/StackLimit (the main stack's range, possibly not even mapped
-/// on this thread's guard). `/proc` absence still falls back to the
-/// frame-derived default in `getStackBounds`.
+/// Only the mapping that contains `frame_addr` counts: on a
+/// multi-threaded host `[stack]` is the main thread's stack, and returning it
+/// for a spawned thread would give that thread's TEB the wrong
+/// StackBase/StackLimit. Without `/proc`, `getStackBounds` falls back to its
+/// frame-derived default.
 fn parseStackMapping(line: []const u8, frame_addr: usize, result: *StackBounds) bool {
     var fields = std.mem.tokenizeScalar(u8, line, ' ');
     const range = fields.next() orelse return false;
@@ -265,7 +262,7 @@ fn parseStackMapping(line: []const u8, frame_addr: usize, result: *StackBounds) 
 
 /// Chunk size for streaming `/proc/self/maps`. The file grows past any single
 /// read buffer on hosts with many mappings, and `[stack]` is one of the last
-/// entries, so a short read silently loses the whole stack mapping.
+/// entries, so a short read would lose the whole stack mapping.
 const maps_chunk_size: usize = 4096;
 /// Longest line carried across a chunk boundary. Real mappings lines are
 /// well under this; a longer line is dropped rather than buffered.
@@ -826,11 +823,11 @@ noinline fn handleFault(sig: std.posix.SIG, info: *const std.posix.siginfo_t, uc
 
     // x86_64: check CS to determine if the fault is in guest (32-bit) or host (64-bit) code.
     // Guest faults (CS=0x23) need INT 0xFE dispatch and AppCompat/SEH handling.
-    // Host faults (CS=0x33) should exit — they indicate bugs in Zig stubs.
+    // Host faults (CS=0x33) should exit: they indicate bugs in Zig stubs.
     if (comptime is_x86_64) {
         const cs = @as(usize, @bitCast(uctx.mcontext.gregs[REG.CSGSFS])) & 0xFFFF;
 
-        // INT 0xFE thunk detection or CPUID trap — works in both compat and 64-bit mode
+        // INT 0xFE thunk detection or CPUID trap; works in both compat and 64-bit mode
         if (sig == std.posix.SIG.SEGV and ip != 0) {
             // Only read instruction bytes if IP is in a mapped code range
             const in_pool = if (compat_handoff.pool_range) |r|
@@ -845,8 +842,8 @@ noinline fn handleFault(sig: std.posix.SIG, info: *const std.posix.siginfo_t, uc
                         dispatch(uctx, thunk_id);
                     return;
                 } else if (code[0] == 0x0F and code[1] == 0xA2) {
-                    if (trace.enable_tracing) trace.print("CPUID TRAPPED!\n", .{});
-                    // CPUID trapped! Emulate a basic Pentium Pro to appease MSVC6 heuristics
+                    if (trace.enable_tracing) trace.print("CPUID trapped\n", .{});
+                    // CPUID trapped: report a basic Pentium Pro, which satisfies MSVC6 heuristics
                     const leaf = @as(u32, @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[reg_ax]))));
                     var eax: u32 = 0;
                     var ebx: u32 = 0;
@@ -877,18 +874,18 @@ noinline fn handleFault(sig: std.posix.SIG, info: *const std.posix.siginfo_t, uc
             }
         }
 
-        // 64-bit host code fault — not guest code.
-        // Only exit for faults in the Zig binary itself (above 0x70000000).
-        // Faults in the 0-0x70000000 range with CS=0x33 can happen during
-        // callCompat32 nested signal handling — let them fall through to
-        // AppCompat/SEH handlers which handle compat mode guest faults.
+        // 64-bit host code fault, not guest code. Only exit for faults in the
+        // Zig binary itself (above 0x70000000). Faults in the 0-0x70000000
+        // range with CS=0x33 can happen during callCompat32 nested signal
+        // handling: let them fall through to AppCompat/SEH handlers which
+        // handle compat mode guest faults.
         if (cs != 0x23 and ip >= 0x70000000) {
             log.fatal("Segfault in host code at IP=0x{X}, fault_addr=0x{X}", .{ ip, fault_addr });
             exitProcess(1);
         }
     }
 
-    // Handle SIGILL — dispatch through SEH like Wine does.
+    // Handle SIGILL: dispatch through SEH like Wine does.
     // cpuidsdk's SEH handler catches EXCEPTION_ILLEGAL_INSTRUCTION and sets
     // EIP/registers appropriately. Only skip directly if no SEH handler exists.
     if (sig == std.posix.SIG.ILL) {
@@ -905,7 +902,7 @@ noinline fn handleFault(sig: std.posix.SIG, info: *const std.posix.siginfo_t, uc
             // Fall through to SEH dispatch below with EXCEPTION_ILLEGAL_INSTRUCTION
             log.info("AppCompat: SIGILL at 0x{X}, dispatching to SEH", .{ip});
         } else {
-            // No SEH handler — skip the instruction directly
+            // No SEH handler: skip the instruction directly
             const code = @as([*]const u8, @ptrFromInt(ip));
             var inst_len: usize = 2;
             if (code[0] == 0x0F) {
@@ -919,7 +916,7 @@ noinline fn handleFault(sig: std.posix.SIG, info: *const std.posix.siginfo_t, uc
         }
     }
 
-    // Handle SIGFPE (divide by zero) in game or native DLL code — skip the instruction
+    // Handle SIGFPE (divide by zero) in game or native DLL code: skip the instruction
     if (sig == std.posix.SIG.FPE) {
         const code = @as([*]const u8, @ptrFromInt(ip));
         // Determine instruction length: div/idiv are 2 bytes (F7 /6 or F7 /7 with modrm)
@@ -941,7 +938,7 @@ noinline fn handleFault(sig: std.posix.SIG, info: *const std.posix.siginfo_t, uc
     }
 
     const is_app_code = (ip >= runtime.app_code_start and ip < runtime.app_code_end);
-    // Detect execution in PE data/BSS sections — this means a bad jump
+    // Detect execution in PE data/BSS sections: this means a bad jump
     // (e.g., NULL function pointer from corrupt data). These should be
     // treated as crashes, not valid code.
     const is_pe_data = (ip >= runtime.app_code_end and ip < runtime.app_code_end + 0x200000 and ip >= 0x400000);
@@ -952,7 +949,7 @@ noinline fn handleFault(sig: std.posix.SIG, info: *const std.posix.siginfo_t, uc
     const is_native_dll = (ip >= 0x10000000 and ip < 0x30000000) or
         (ip >= 0xF0000000); // loaded DLLs (may be relocated)
 
-    // Handle privileged I/O port instructions (IN/OUT) — skip directly.
+    // Handle privileged I/O port instructions (IN/OUT): skip directly.
     // These cause #GP on Linux (SIGSEGV). cpuidsdk.dll uses VMware's backdoor
     // I/O port for detection. Skipping with EAX=0 indicates "not VMware".
     // Only check for I/O instructions if IP is in known mapped memory.
@@ -981,15 +978,14 @@ noinline fn handleFault(sig: std.posix.SIG, info: *const std.posix.siginfo_t, uc
         }
     }
     // Check if IP is within the zine binary's code segment. We use the address
-    // of this handler function as a reference point — all Zig-compiled stubs
+    // of this handler function as a reference point: all Zig-compiled stubs
     // (COM vtable methods, Win32 API stubs) are in the same binary and within
     // a ±64MB window. We can't use isNativeImport() because that only matches
     // exact function entry points, not instructions within functions.
     const zine_code_ref = @intFromPtr(&sigsegvHandler);
     const is_zine_code = (ip >= zine_code_ref -| (64 * 1024 * 1024)) and
         (ip < zine_code_ref + (64 * 1024 * 1024));
-    // Invalid IPs (null pointer, corrupt addresses like 0xAAAAAAAA).
-    // Invalid IP (null, corrupt pointer, freed memory, etc.)
+    // Invalid IP (null, corrupt pointer like 0xAAAAAAAA, freed memory, etc.).
     // Try to recover by scanning the stack for a valid return address.
     // If recovery fails after a few tries, halt the thread.
     if (!ip_in_known_range and sig == std.posix.SIG.SEGV) {
@@ -1046,7 +1042,7 @@ noinline fn handleFault(sig: std.posix.SIG, info: *const std.posix.siginfo_t, uc
     }
 
     if (ip != 0 and !is_app_code and !is_guest_alloc and !is_native_dll and !is_zine_code and sig != std.posix.SIG.ILL) {
-        // Bad function pointer call from game code — try to recover
+        // Bad function pointer call from game code: try to recover
         const BadIPState = struct {
             var last_recover_addr: u32 = 0;
             var recover_count: u32 = 0;
@@ -1089,11 +1085,11 @@ noinline fn handleFault(sig: std.posix.SIG, info: *const std.posix.siginfo_t, uc
                     uctx.mcontext.gregs[reg_ax] = 0;
                     return;
                 }
-                // Too many recoveries — stop trying
+                // Too many recoveries: stop trying
                 if (trace.enable_tracing) trace.print("AppCompat: Too many recoveries, giving up\n", .{});
             }
         }
-        // True emulator crash — print diagnostics and exit
+        // Emulator crash: print diagnostics and exit
         log.fatal("Segfault in emulator code at IP=0x{X}, fault_addr=0x{X}", .{ ip, fault_addr });
         log.fatal("  EAX=0x{X} ECX=0x{X} EDX=0x{X} EBX=0x{X}", .{
             @as(usize, @bitCast(uctx.mcontext.gregs[reg_ax])),
@@ -1125,7 +1121,7 @@ noinline fn handleFault(sig: std.posix.SIG, info: *const std.posix.siginfo_t, uc
             // Walk the stack to find the first valid code address
             // App code is in 0x401000-0x6B0000, zine code is in 0x100000-0x300000
             // App code is in .text section (bounds from PE loader)
-            // (.rdata starts at 0x662000 — must NOT jump there, it's data)
+            // (.rdata starts at 0x662000: must NOT jump there, it's data)
             const stack = @as([*]const u32, @ptrFromInt(esp & ~@as(usize, 3)));
             log.warn("AppCompat: EIP=0 fault. Stack walk:", .{});
             var found_ret: ?u32 = null;
@@ -1185,8 +1181,8 @@ noinline fn handleFault(sig: std.posix.SIG, info: *const std.posix.siginfo_t, uc
     // and return 0 (empty string) so the comparison fails gracefully.
     if (fault_addr >= 0x1000 and is_app_code and sig == std.posix.SIG.SEGV) {
         const ptr3 = @as([*]const u8, @ptrFromInt(ip));
-        // MOV EAX, [ESI-4]  (8B 46 FC) — Delphi @LStrCmp string length
-        // MOV EDX, [EDI-4]  (8B 57 FC) — second string length
+        // MOV EAX, [ESI-4] (8B 46 FC): Delphi @LStrCmp string length
+        // MOV EDX, [EDI-4] (8B 57 FC): second string length
         if (ptr3[0] == 0x8B and (ptr3[2] == 0xFC) and
             ((ptr3[1] == 0x46) or (ptr3[1] == 0x57)))
         {
@@ -1375,8 +1371,8 @@ noinline fn handleFault(sig: std.posix.SIG, info: *const std.posix.siginfo_t, uc
     seh_state.saved_hw_context = hw_ctx;
 
     // Push RaiseException args on the guest stack (stdcall: right-to-left).
-    // Verify ESP is in a plausible mapped range before writing to avoid
-    // crashing the signal handler itself.
+    // Verify ESP is in a plausible mapped range before writing, or the signal
+    // handler would crash.
     var esp: u32 = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[reg_sp])));
     if (esp < 0x10000) {
         log.fatal("SEH dispatch: ESP=0x{X} out of range at IP=0x{X}", .{ esp, ip });
@@ -1426,7 +1422,7 @@ pub fn installSegfaultHandler() void {
         // No SA_RESTART: a faulting guest instruction is followed by a long
         // stretch of host code in stub context, and an interrupted blocking
         // syscall there must surface EINTR (retried where it matters) rather
-        // than restart invisibly against guest memory.
+        // than restart.
         .flags = std.posix.SA.SIGINFO | std.posix.SA.NODEFER,
     };
     std.posix.sigaction(std.posix.SIG.SEGV, &act, null);
@@ -1451,7 +1447,7 @@ pub fn mapNullPage() void {
     ) catch |e| {
         // Non-fatal: some programs work without NULL page mapping, but
         // Delphi apps that read NULL pointers will segfault without it.
-        log.warn("failed to map null page (mmap_min_addr?): {} — Delphi NULL reads may crash", .{e});
+        log.warn("failed to map null page (mmap_min_addr?): {}; Delphi NULL reads may crash", .{e});
     };
 }
 
@@ -1462,7 +1458,7 @@ pub fn raiseStackLimit() void {
             var new_rlim = rlim;
             new_rlim.cur = rlim.max;
             _ = std.posix.setrlimit(.STACK, new_rlim) catch |e| {
-                log.warn("failed to raise stack limit: {} — deep recursion (MSVC _chkstk) may fail", .{e});
+                log.warn("failed to raise stack limit: {}; deep recursion (MSVC _chkstk) may fail", .{e});
             };
         } else |_| {}
     }

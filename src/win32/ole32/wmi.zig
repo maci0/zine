@@ -328,7 +328,7 @@ const smbios_table = [_]u8{
     3, // Processor Type: Central Processor
     0xFE, // Processor Family: see Family2
     2, // Processor Manufacturer (string index 2)
-    // Processor ID (8 bytes) — CPUID(1) result
+    // Processor ID (8 bytes): CPUID(1) result
     0x33, 0x06, 0x00, 0x00, // EAX: Family 6, Model 8, Stepping 3
     0xFF, 0xFB, 0x8B, 0x07, // EDX feature flags
     3, // Processor Version (string index 3)

@@ -1,4 +1,4 @@
-//! MPR.dll (Multiple Provider Router) — Windows Networking stubs.
+//! MPR.dll (Multiple Provider Router): Windows Networking stubs.
 
 const env = @import("../loader/env.zig");
 const shared = @import("shared.zig");

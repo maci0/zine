@@ -9,8 +9,8 @@ const civil_time = @import("../civil_time.zig");
 const Tm = msvcrt.Tm;
 
 /// Guards the static results in `Globals`: two guest threads formatting at once
-/// interleaved the fills, so a caller read a mix of both. That the next call
-/// overwrites what the last one returned is the C contract.
+/// would interleave the fills. That the next call overwrites what the last one
+/// returned is the C contract.
 var time_static_mutex: runtime.Mutex = .{};
 
 /// Broken-down conversion for a signed time_t. EpochSeconds takes an
@@ -19,8 +19,7 @@ var time_static_mutex: runtime.Mutex = .{};
 /// years tm_year (i32) can hold so a wild 64-bit input cannot trap the casts.
 /// The bounds are the civil years 1900+minInt(i32)..1900+maxInt(i32), whose
 /// (year - 1900) fits i32; the subtraction must widen before the cast, since
-/// 1900+maxInt(i32) itself does not fit i32 and trapped in Debug / wrapped
-/// in ReleaseFast for a clamped wild input (localtime64(i64max)).
+/// 1900+maxInt(i32) itself does not fit i32 (localtime64(i64max)).
 fn fillTmSigned(tm: *align(1) Tm, ts_in: i64) void {
     const min_ts: i64 = civil_time.daysFromCivil(@as(i64, std.math.minInt(i32)) + 1900, 1, 1) * 86400;
     const max_ts: i64 = civil_time.daysFromCivil(@as(i64, std.math.maxInt(i32)) + 1900, 12, 31) * 86400 + 86399;
@@ -49,7 +48,7 @@ pub fn time(time_out: ?*i32) callconv(.c) i32 {
     // trapping in @intCast. -1 stays reserved for the error return.
     // Floor division: a pre-epoch clock at -0.5s is -1s (1969-12-31
     // 23:59:59), matching the floor split GetLocalTime and ftime use;
-    // truncating reported the epoch with the second lost.
+    // truncating would report the epoch.
     const t = std.math.lossyCast(i32, time64(null));
     if (time_out) |p| p.* = t;
     return t;
@@ -168,13 +167,8 @@ const Utimbuf = extern struct { actime: i32, modtime: i32 };
 
 fn applyUtime(file: std.Io.File, times_ptr: usize) i32 {
     // Null times means "now" (utime semantics); otherwise both stamps come
-    // from the guest utimbuf. Previously this returned success without
-    // touching the file, so a guest that stamped a file to a DST-era
-    // instant and read it back saw the wall-clock now instead.
-    // The "now" stamp is the raw wall nanosecond reading (`time()` floors
-    // that to whole seconds for its own return). It was stored after a
-    // seconds conversion, so `_utime`/`_futime` with null times stamped
-    // 2024 as 1.7e9 ns = 1970 instead of 1.7e18 ns.
+    // from the guest utimbuf. The "now" stamp is the raw wall nanosecond
+    // reading (`time()` floors that to whole seconds for its own return).
     var atime_ns: i64 = @intCast(runtime.nanoTimestamp());
     var mtime_ns: i64 = atime_ns;
     if (times_ptr >= 0x10000) {
@@ -236,9 +230,8 @@ pub fn mktime(tm: *Tm) callconv(.c) i32 {
 
     // The 32-bit mktime return is a signed time_t: values from
     // 1901-12-13 to 2038-01-19 are representable (negative results before
-    // 1970 included), so only out-of-range results fail with -1. Clamping
-    // every pre-epoch date to -1 made 1969-01-01 indistinguishable from
-    // failure and broke round trips through localtime.
+    // 1970 included), so only out-of-range results fail with -1. 1969-01-01
+    // must not read as failure, and must round-trip through localtime.
     if (total_secs < std.math.minInt(i32) or total_secs > std.math.maxInt(i32)) return -1;
     fillTmSigned(tm, total_secs);
     return @intCast(total_secs);
@@ -246,7 +239,7 @@ pub fn mktime(tm: *Tm) callconv(.c) i32 {
 
 /// Convert struct tm to a 64-bit time_t. Same UTC normalization as mktime,
 /// without the 32-bit range failure: instants past 2038-01-19 and before
-/// 1901-12-13 round-trip through _localtime64 instead of failing as -1.
+/// 1901-12-13 round-trip through _localtime64.
 /// Implementation status: Partially implemented
 pub fn mktime64(tm: *Tm) callconv(.c) i64 {
     const total_secs = tmSeconds(tm);
@@ -328,8 +321,8 @@ fn weekNumber(tm: *const Tm, sunday_start: bool) i64 {
 
 /// Zero-pad targets below are formatted unsigned: Zig 0.17.1's padded
 /// decimal on a signed value emits a leading `+` instead of the pad
-/// (2 -> "+2", 29 -> "+29"), so every padded field casts through
-/// @mod/@max to u32 -- the same form ctime/asctime already use.
+/// (2 -> "+2", 29 -> "+29"), so every padded field casts through @mod/@max to
+/// u32, as in ctime/asctime.
 fn pad2(v: i64) u32 {
     return @intCast(@mod(v, 100));
 }
@@ -515,10 +508,9 @@ test "asctime tolerates null and garbage fields" {
     const weird: Tm = .{ .tm_mday = 4, .tm_mon = 25, .tm_wday = -7 };
     try testing.expectEqualStrings("Sun Feb  4 00:00:00 1900\n", asctimeStr(&weird));
 
-    // tm_year at the i32 edges: `tm_year + 1900` in i32 overflowed (trap in
-    // Debug/ReleaseSafe, wrap in ReleaseFast); the widened i64 add prints
-    // the true civil year. ctime shares the expression but its 32-bit
-    // time_t input cannot reach these edges through fillTmSigned.
+    // tm_year at the i32 edges: `tm_year + 1900` overflows i32; the widened i64
+    // add prints the true civil year. ctime shares the expression but its
+    // 32-bit time_t input cannot reach these edges through fillTmSigned.
     const edge_hi: Tm = .{ .tm_year = std.math.maxInt(i32), .tm_mday = 1, .tm_wday = 1 };
     try testing.expect(std.mem.endsWith(u8, asctimeStr(&edge_hi), "2147485547\n"));
     const edge_lo: Tm = .{ .tm_year = std.math.minInt(i32), .tm_mday = 1, .tm_wday = 1 };
@@ -617,8 +609,8 @@ test "localtime64 converts timestamps the 32-bit time_t cannot hold" {
 
 test "localtime64 clamps wild timestamps to the tm_year edges without trapping" {
     // i64 extremes clamp to civil years 1900+maxInt/minInt(i32): tm_year
-    // must be exactly maxInt/minInt(i32). Casting the civil year itself to
-    // i32 trapped in Debug and wrapped in ReleaseFast.
+    // must be exactly maxInt/minInt(i32). The civil year itself does not fit
+    // i32.
     const hi: i64 = std.math.maxInt(i64);
     const hi_tm = tm64Of(&hi);
     try testing.expectEqual(std.math.maxInt(i32), hi_tm.tm_year);
@@ -653,10 +645,9 @@ test "localtime inverts mktime on the UTC guest clock" {
 }
 
 test "_futime with null times stamps nanoseconds, not epoch seconds" {
-    // Regression: the null-times branch divided the wall reading to
-    // seconds and stored that as nanoseconds, so a 2024 clock stamped
+    // Seconds stored as nanoseconds would stamp a 2024 clock as
     // 1.7e9 ns (1970-01-01T00:28:34Z). Pin a virtual clock at the leap-day
-    // instant with a sub-second tail so seconds-vs-nanoseconds cannot hide.
+    // instant with a sub-second tail so the two cannot agree.
     const stamp_ns: i128 = 1_709_164_800_123_456_789;
     var vclock = runtime.VirtualClock{ .now_ns = stamp_ns, .step_ns = 0 };
     runtime.installVirtualClock(&vclock);
@@ -766,11 +757,10 @@ test "strftime formats the UTC guest clock with an explicit zero offset" {
 }
 
 test "strftime %C and %y recombine for negative years" {
-    // Concrete bad inputs: year -1 (tm_year -1901) and -101. Truncating
-    // %C gave century 0 (year -1 -> "00"/"99", reading back as 99) and
-    // pad2 folded negative centuries unsigned, dropping the sign. The
-    // signed floor century -1/-2 with the floored %y recombines exactly:
-    // -1*100+99 = -1, -2*100+99 = -101.
+    // Years -1 (tm_year -1901) and -101. A truncating %C would give century 0
+    // (year -1 -> "00"/"99", reading back as 99). The signed floor century
+    // -1/-2 with the floored %y recombines exactly: -1*100+99 = -1, -2*100+99 =
+    // -101.
     var neg_one: Tm = .{ .tm_year = -1901, .tm_mon = 0, .tm_mday = 1 };
     try testing.expectEqualStrings("-1", strftimeOut("%C", &neg_one));
     try testing.expectEqualStrings("99", strftimeOut("%y", &neg_one));

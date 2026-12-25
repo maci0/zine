@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tests/fltk_smoke.sh — FLTK backend verification under Xvfb.
+# tests/fltk_smoke.sh: FLTK backend verification under Xvfb.
 #
 # Compile and run the self-exiting GUI apps from test_msvc_cli.sh with
 # zine.x86_64 --fltk. Check -check/-done output. Skip WS-driven apps
@@ -57,7 +57,7 @@ cd "$WORKDIR" || exit 1
 PASS=0
 FAIL=0
 
-# extract_src <marker> <base> — pull `cat > <base>.c <<'<marker>_EOF' ... <marker>_EOF`
+# extract_src <marker> <base>: pull `cat > <base>.c <<'<marker>_EOF' ... <marker>_EOF`
 # out of the suite script.
 extract_src() {
     local marker="$1" base="$2"
@@ -84,9 +84,8 @@ run_app() {
         FAIL=$((FAIL + 1))
         return
     fi
-    # The GUI apps are killed by the timeout or exit on their own, so the
-    # status is collected instead of required: the verdict is what out.txt
-    # says, and a nonzero exit here is the normal case.
+    # The GUI apps are killed by the timeout or exit on their own, so a nonzero
+    # exit here is the normal case: the verdict is what out.txt says.
     status=0
     ( DISPLAY="$DISPLAY_NO" timeout 25 "$FLTK" --fltk "./$base.exe" > out.txt 2>&1 ) || status=$?
     if [ "$status" -eq 124 ]; then

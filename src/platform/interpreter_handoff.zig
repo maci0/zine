@@ -2,16 +2,15 @@
 //! stub layer.
 //!
 //! Dependency-free on purpose: thread teardown reaches tables of stub modules
-//! that import it, so the owners publish their release functions here — the
-//! same role `platform/seh_state.zig` plays for the SEH redirect stash.
+//! that import it, so the owners publish their release functions here, as
+//! `platform/seh_state.zig` does for the SEH redirect stash.
 
 /// Releases the calling host thread's entry in a per-host-thread kernel32
 /// table, registered by the owning stub module (`kernel32/sync.zig` for TLS,
 /// `kernel32/error.zig` for last error) via `registerThreadReleases` below.
-/// The guest-thread exit path in `kernel32/process.zig` invokes these
-/// through this leaf instead of importing the sibling stub modules, which
-/// sized their tables from the registry in `process.zig` -- registry ->
-/// sync/error and sync/error -> registry closed a cycle. Null until
+/// The guest-thread exit path in `kernel32/process.zig` invokes these through
+/// this leaf: the stub modules size their tables from the registry in
+/// `process.zig`, so importing them there would close a cycle. Null until
 /// registered (no-op).
 pub var release_tls_entry: ?*const fn () void = null;
 pub var release_last_error: ?*const fn () void = null;

@@ -327,7 +327,7 @@ pub fn SetViewportExtEx(hdc: usize, x: i32, y: i32, lpSize: usize) callconv(w32c
 /// Determines whether any part of the specified rectangle is within the clipping region of a DC.
 /// Implementation status: Stub (always returns 1)
 pub fn stub_RectVisible(_: usize, _: usize) callconv(w32cc.WINAPI) i32 {
-    return 1; // TRUE — rect is visible
+    return 1; // TRUE: rect is visible
 }
 
 /// Determines whether a point is in the clipping region, which is everything.

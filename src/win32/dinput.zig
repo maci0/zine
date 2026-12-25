@@ -61,7 +61,7 @@ pub const EventRingBuffer = struct {
         defer self.lock.unlock();
         const next_head = (self.head + 1) % EVENT_BUFFER_SIZE;
         if (next_head == self.tail) {
-            // Buffer full — drop oldest event
+            // Buffer full: drop oldest event
             self.tail = (self.tail + 1) % EVENT_BUFFER_SIZE;
         }
         self.events[self.head] = evt;
@@ -107,8 +107,7 @@ pub const EventRingBuffer = struct {
     }
 };
 
-// Global sequence counter for event ordering
-/// Monotonic event sequence shared by all producers (UI threads), so it must
+// Monotonic event sequence shared by all producers (UI threads), so it must
 /// be atomic.
 var global_sequence: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
 
@@ -271,8 +270,8 @@ fn device_GetDeviceState(this: *IDirectInputDevice, cbData: u32, lpvData: usize)
     if (cbData == 0 or lpvData == 0) return 0;
     const renderer = @import("../gui/renderer.zig");
     const out = @as([*]u8, @ptrFromInt(lpvData))[0..cbData];
-    // Read and clear as one step: a GUI thread accumulating a delta between the
-    // two would have it overwritten by the reset.
+    // Read and clear as one step, or the reset would overwrite a delta a GUI
+    // thread added in between.
     renderer.input_mutex.lock();
     defer renderer.input_mutex.unlock();
     if (this == &mouse_device) {
@@ -293,7 +292,7 @@ fn copyState(out: []u8, held: []const u8) void {
     @memset(out[len..], 0);
 }
 
-/// IDirectInputDevice::GetDeviceData — returns buffered input events.
+/// IDirectInputDevice::GetDeviceData: returns buffered input events.
 /// cbObjectData: size of each DIDEVICEOBJECTDATA struct (16 or 20 bytes)
 /// rgdod: output buffer for events (may be null to just query count)
 /// pdwInOut: IN = max items to read, OUT = items actually read

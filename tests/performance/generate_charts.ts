@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Automatic offline interactive HTML & SVG performance visualization generator for Zine.
+ * Generates offline interactive HTML & SVG performance charts for Zine.
  *
  * Reads the saved baseline and optimized E2E JSONs, 1-100B scaling JSONs, and
  * macOS `sample` folded stacks, then produces:
@@ -15,7 +15,7 @@
  * Usage:
  *   bun tests/performance/generate_charts.ts
  *   bun tests/performance/generate_charts.ts --campaign-dir docs/performance/campaign
- */
+ * */
 
 import { existsSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";

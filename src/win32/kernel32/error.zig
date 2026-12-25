@@ -15,9 +15,8 @@ const teb_layout = @import("../../teb_layout.zig");
 
 /// Guest exception record / CPU context handed to SEH handlers. Aliases of
 /// the canonical layouts in `teb_layout.zig` (the same types the PEB/
-/// TEB definitions and `seh_state.saved_hw_context` use), so a handler,
-/// the signal-handler stash, and this walk all share one definition instead
-/// of drifting copies with identical field order.
+/// TEB definitions and `seh_state.saved_hw_context` use), so a handler, the
+/// signal-handler stash, and this walk share one definition.
 pub const EXCEPTION_RECORD = teb_layout.EXCEPTION_RECORD;
 pub const CONTEXT = teb_layout.CONTEXT;
 
@@ -59,8 +58,8 @@ pub fn suppressAccessViolations(v: bool) void {
 
 /// Atomically clears the flag, returning its previous value: the pump's
 /// check-then-clear must be one step or two pumps clearing at once both
-/// fire the post-init repaint, and a set landing between check and clear
-/// is silently dropped.
+/// fire the post-init repaint, and a set landing between check and clear is
+/// lost.
 pub fn clearAccessViolationSuppression() bool {
     return suppress_access_violations.swap(false, .acq_rel);
 }
@@ -105,7 +104,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
 
     // Guard against re-entrant exceptions (e.g., SEH handler itself faults).
     if (seh_state.raise_exception_depth >= 1) {
-        if (trace.enable_tracing) trace.print("KERNEL32: RaiseException(code={x}) — NESTED, signaling handler fault\n", .{dwExceptionCode});
+        if (trace.enable_tracing) trace.print("KERNEL32: RaiseException(code={x}): NESTED, signaling handler fault\n", .{dwExceptionCode});
         seh_state.handler_faulted = true;
         return;
     }
@@ -178,10 +177,10 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
                 continue;
             }
             // On WASM, a host-side _except_handler3 that accepted sets the
-            // redirect for the suspended interpreter — stop the walk.
+            // redirect for the suspended interpreter: stop the walk.
             if (comptime platform.uses_guest_memory) {
                 if (seh_state.wasm_seh_redirect != null) {
-                    if (trace.enable_tracing) trace.print("  WASM SEH redirect set — stopping walk\n", .{});
+                    if (trace.enable_tracing) trace.print("  WASM SEH redirect set, stopping walk\n", .{});
                     return;
                 }
             }
@@ -213,33 +212,32 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
 
     // If we get here, no SEH handler handled the exception.
 
-    // STATUS_FATAL_APP_EXIT (0x40000015) — from _amsg_exit (R6025 pure virtual call, etc.)
-    // Instead of terminating, return gracefully. The calling code may recover.
+    // STATUS_FATAL_APP_EXIT (0x40000015), from _amsg_exit (R6025 pure virtual call, etc.)
+    // Return instead of terminating; the calling code may recover.
     if (dwExceptionCode == 0x40000015) {
-        if (trace.enable_tracing) trace.print("KERNEL32: RaiseException(STATUS_FATAL_APP_EXIT) — suppressed, returning\n", .{});
+        if (trace.enable_tracing) trace.print("KERNEL32: RaiseException(STATUS_FATAL_APP_EXIT) suppressed, returning\n", .{});
         return;
     }
 
     // Software exceptions (bit 29 set, e.g. 0xE0005031 from MSVC CRT longjmp)
-    // are non-fatal control flow mechanisms.  Return gracefully instead of
-    // crashing — the guest code may be able to continue.
+    // are non-fatal control flow mechanisms. Return, as the guest code may be
+    // able to continue.
     if (dwExceptionCode & 0x20000000 != 0) {
-        if (trace.enable_tracing) trace.print("KERNEL32: RaiseException(code={x}) — software exception, returning\n", .{dwExceptionCode});
+        if (trace.enable_tracing) trace.print("KERNEL32: RaiseException(code={x}): software exception, returning\n", .{dwExceptionCode});
         return;
     }
 
-    // For access violations, return gracefully instead of terminating.
+    // For access violations, return instead of terminating.
     // The Delphi exception handler was skipped to prevent an infinite loop
     // in SysUtils.Format. Returning lets the app continue with degraded state.
     if (dwExceptionCode == 0xC0000005) {
-        if (trace.enable_tracing) trace.print("KERNEL32: Unhandled AV — returning gracefully\n", .{});
+        if (trace.enable_tracing) trace.print("KERNEL32: Unhandled AV, returning\n", .{});
         return;
     }
 
-    // Name the terminating exception at the fatal level (with its code) so
-    // it groups with the other fatal records instead of standing alone as
-    // an unlevelled stderr line; the direct write stays because TLS is
-    // unusable here (FS = TEB on x86_64).
+    // Name the terminating exception at the fatal level (with its code) so it
+    // groups with the other fatal records; the direct write stays because TLS
+    // is unusable here (FS = TEB on x86_64).
     log.fatal("Unhandled guest exception 0x{X}, terminating", .{dwExceptionCode});
     std.debug.print("Unhandled exception, terminating.\n", .{});
     platform.exitProcess(1);
@@ -464,11 +462,11 @@ pub fn jumpToGuest(eip: u32, esp: u32, ebp: u32) void {
 }
 
 /// Last error code for the calling thread. Win32 scopes this per thread,
-/// and guest threads run on host threads, so a single process-wide slot let
-/// one thread's failure overwrite another's before it called GetLastError
-/// (silently wrong error propagation under load). One entry per host thread
-/// that can run guest code — sized like the TLS table in sync.zig, with an
-/// overflow entry whose writes drop (never another thread's slot).
+/// and guest threads run on host threads, so with a single process-wide slot
+/// one thread's failure could overwrite another's before it called
+/// GetLastError. One entry per host thread that can run guest code, sized like
+/// the TLS table in sync.zig, with an overflow entry whose writes drop (never
+/// another thread's slot).
 const MAX_LAST_ERROR_THREADS = @import("../thread_limits.zig").MAX_GUEST_THREADS + 1;
 
 var last_error_mutex: runtime.Mutex = .{};
@@ -571,8 +569,7 @@ pub fn OutputDebugStringA(lpOutputString: usize) callconv(w32cc.WINAPI) void {
 }
 
 /// Unicode twin of `OutputDebugStringA`: the guest string arrives wide.
-/// Registering the A form read UTF-16 bytes as narrow text, so the trace
-/// stopped at the first character's trailing NUL.
+/// The A form would stop at the first character's trailing NUL.
 pub fn OutputDebugStringW(lpOutputString: usize) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing and lpOutputString != 0) {
         const ansi = @import("../../ansi.zig");

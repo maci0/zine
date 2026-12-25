@@ -139,7 +139,7 @@ pub fn parseDialogData(allocator: std.mem.Allocator, data: []const u8) !?[]const
                 else => "Unknown",
             };
         } else {
-            // String class name — capture it (e.g. SysTabControl32, SysListView32).
+            // String class name; capture it (e.g. SysTabControl32, SysListView32).
             // `c` is the first code unit, already consumed; pass it on or the
             // first character of every string class name is lost.
             try readUtf16StringInto(allocator, &scratch, &reader, c, false);

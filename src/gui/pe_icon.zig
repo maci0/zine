@@ -56,7 +56,7 @@ pub fn extractIconBase64(allocator: std.mem.Allocator, data: []const u8) ?[]cons
     }
     if (rsrc_file_offset == 0) return null;
 
-    // Now parse the resource directory tree to find RT_GROUP_ICON (type 14)
+    // Parse the resource directory tree to find RT_GROUP_ICON (type 14)
     return parseResourceDirForIcon(allocator, data, rsrc_file_offset, rsrc_rva);
 }
 

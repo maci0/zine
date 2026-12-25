@@ -113,11 +113,10 @@ fn broadcastLocked(parts: []const []const u8, op: std.http.Server.WebSocket.Opco
         if (ws.writeMessageVec(bufs[0..parts.len], op)) {
             i += 1;
         } else |write_err| {
-            // Name the drop under the client's own id, so it joins the
-            // handshake and read records the handler thread logs for the
-            // same connection; the socket handle stays as the key an
-            // operator can check against /proc/net/tcp or lsof, and
-            // bytes/opcode say what was lost.
+            // Log the drop under the client's own id, so it joins the handshake
+            // and read records the handler thread logs for the same connection.
+            // An operator can check the socket handle against /proc/net/tcp or
+            // lsof; bytes/opcode say what was lost.
             var payload_len: usize = 0;
             for (bufs[0..parts.len]) |part| payload_len += part.len;
             log.warn("WebUI: client {d}: dropped broadcast socket={d} opcode={s} bytes={d}: {}", .{
@@ -128,10 +127,10 @@ fn broadcastLocked(parts: []const []const u8, op: std.http.Server.WebSocket.Opco
             // the close every dead browser tab leaks one fd plus its handler
             // thread until process exit, and the handler's own close then
             // double-closes a recycled fd. The handler deregisters by fd
-            // match after its read fails, so it finds no entry and its
-            // second close races the recycle window here — keep the close
-            // under clients_mutex so deregister-then-close stays atomic
-            // against this removal (handlers close after deregistering).
+            // match after its read fails, so it finds no entry and its second
+            // close races the recycle window here. Keep the close under
+            // clients_mutex so deregister-then-close stays atomic against this
+            // removal (handlers close after deregistering).
             const dead = clients.swapRemove(i);
             dead.stream.close(runtime.io());
         }
@@ -175,9 +174,8 @@ pub fn forgetSentFrame() void {
 
 /// Sends a JSON-encoded message to all connected Web UI clients.
 pub fn pushMessage(json: []const u8) void {
-    // No socket liveness check before broadcast: `std.posix.getsockopt` was
-    // removed and the replacement has no liveness query, so dead clients are
-    // only dropped when a send fails (see `broadcast`).
+    // No socket liveness check before broadcast: std has no liveness query, so
+    // dead clients are only dropped when a send fails (see `broadcast`).
     broadcast(&.{json}, .text);
 }
 
@@ -245,8 +243,7 @@ fn serverLoop() void {
     defer server.deinit(io);
 
     // The URL is announced by the startup line, which honors the log level; a
-    // second banner here would print it again on a path --quiet promises to
-    // stay silent.
+    // second banner here would print under --quiet.
 
     var consecutive_failures: u32 = 0;
     while (true) {
@@ -309,9 +306,8 @@ const accept_retry_max_delay_ms = 60;
 /// `accept_retry_max_delay_ms`, so a blip retries at once and an exhausted
 /// process backs off.
 fn acceptRetryDelayMs(consecutive_failures: u32) i64 {
-    // 0 is "no failure yet" to the caller, never a retry count: saturating
-    // subtraction keeps the helper total instead of wrapping to u32 max
-    // (2^31-shift trap in safe builds, base delay in release).
+    // 0 is "no failure yet" to the caller, never a retry count; without the
+    // saturating subtraction it would wrap to u32 max.
     const shift: u5 = @intCast(@min(consecutive_failures -| 1, 8));
     return @min(@as(i64, accept_retry_base_delay_ms) << shift, accept_retry_max_delay_ms);
 }
@@ -332,9 +328,8 @@ fn handleClient(stream: std.Io.net.Stream) void {
 const max_error_message_len = 256;
 
 /// The `{"type":"error","message":...}` frame. A message names the field that
-/// failed, so it carries quotes and is escaped: an unescaped quote leaves the
-/// client with a frame it cannot parse, which is the one thing this envelope
-/// exists to prevent.
+/// failed, so it carries quotes and is escaped: an unescaped quote would leave
+/// the client with a frame it cannot parse.
 fn errorFrame(msg: []const u8, buf: *[max_error_message_len * 6 + 64]u8) []const u8 {
     std.debug.assert(msg.len <= max_error_message_len);
     return std.mem.print(buf, "{{\"type\":\"error\",\"message\":\"{f}\"}}", .{json_escape.escaped(msg)}) catch unreachable;
@@ -342,10 +337,10 @@ fn errorFrame(msg: []const u8, buf: *[max_error_message_len * 6 + 64]u8) []const
 
 /// The client a `sendError` warning names. Threadlocal: set by the
 /// connection handler for the life of one connection (`handleClient`),
-/// so a rejection joins that client's handshake/read records instead of
-/// standing alone. Zero outside a connection (the fuzz entry point),
-/// where no id exists. One handler thread serves one connection, and
-/// `sendError` only runs on that thread, so no synchronization is needed.
+/// so a rejection joins that client's handshake/read records. Zero outside a
+/// connection (the fuzz entry point), where no id exists. One handler thread
+/// serves one connection, and `sendError` only runs on that thread, so no
+/// synchronization is needed.
 threadlocal var current_client_id: u64 = 0;
 
 /// Warns under the connection's own id when there is one.
@@ -358,12 +353,9 @@ fn warnClient(comptime fmt: []const u8, args: anytype) void {
 }
 
 fn sendError(ws: *std.http.Server.WebSocket, msg: []const u8) void {
-    // Every rejection message reaches the operator log as well as the
-    // client: before this, the dozens of validation failures below
-    // (bad field, out of range, oversize payload) were visible only to
-    // the browser tab, so a stale or buggy client was indistinguishable
-    // host-side from a silent drop. Name the client so the rejection
-    // joins its `WebSocket connected`/`disconnected` records.
+    // Every rejection message reaches the operator log as well as the client,
+    // so a stale or buggy client is visible host-side. Name the client so the
+    // rejection joins its `WebSocket connected`/`disconnected` records.
     warnClient("rejected client message: {s}", .{msg});
     var buf: [max_error_message_len * 6 + 64]u8 = undefined;
     const json = errorFrame(msg, &buf);
@@ -375,8 +367,7 @@ fn sendError(ws: *std.http.Server.WebSocket, msg: []const u8) void {
 /// What the status bar shows after a desktop icon or a Start menu entry is
 /// activated and nothing can start it. A session runs a single program, so
 /// the only handler that ever answers a launch is the open common file
-/// dialog's; outside one the caller reports this instead of dropping the
-/// click without a trace.
+/// dialog's; outside one the caller reports this.
 const launch_without_handler_message =
     "Zine runs one program at a time, so the browser cannot start this one. Run it on the host instead.";
 
@@ -477,9 +468,8 @@ const max_message_envelope_len = 1024;
 
 /// Largest frame the WebSocket reader accepts. std refuses a frame larger than
 /// the read buffer with `MessageOversize`, which ends the connection, so this
-/// is what bounds the payload limits above: a client that sends the full
-/// `max_sync_text_len` has to get a rejection it can act on, not a dropped
-/// connection.
+/// must exceed the payload limits above: a client that sends too much text has
+/// to get a rejection it can act on, not a dropped connection.
 const max_ws_message_len = max_sync_text_len + max_message_envelope_len;
 
 /// Actions the find and replace dialogs answer with. An unlisted value would
@@ -569,7 +559,7 @@ fn parseFontRequest(object: std.json.ObjectMap, reason: []u8) error{Malformed}!F
     if (pt_size < 1) return reject(reason, "font_chosen field \"size\" must be positive");
     // `bold` and `italic` default to off only when absent. A present value of
     // the wrong type is refused by name, like `copies` in `parsePrintRequest`,
-    // rather than silently answering with the style off.
+    // rather than answered with the style off.
     return .{
         .face = face,
         .size = pt_size,
@@ -633,8 +623,8 @@ fn narrow(comptime T: type, raw: i64, message_type: []const u8, key: []const u8,
 }
 
 /// A field with a default: only an absent field takes the default. A present
-/// value of the wrong type is refused by name rather than answered with a
-/// value the client never chose; one too large for `T` is refused by `narrow`.
+/// value of the wrong type is refused by name; one too large for `T` is refused
+/// by `narrow`.
 fn optionalInt(
     comptime T: type,
     object: std.json.ObjectMap,
@@ -710,10 +700,9 @@ fn originAllowed(req: *const std.http.Server.Request) bool {
 /// `Host` is that name even though the peer is local. A missing header is
 /// refused: HTTP/1.1 requires `Host` on every request, and every real
 /// WebSocket client (browser, curl, websocat) sends one, so accepting its
-/// absence would let a header-stripping client sidestep the rebinding
-/// check entirely while adding no legitimate client. `Origin` keeps its
-/// absent-is-allowed rule above because non-browser clients legitimately
-/// omit it and browsers always send it on a handshake.
+/// absence would let a header-stripping client sidestep the rebinding check.
+/// `Origin` keeps its absent-is-allowed rule above because non-browser clients
+/// legitimately omit it and browsers always send it on a handshake.
 fn hostAllowed(req: *const std.http.Server.Request) bool {
     var it = req.iterateHeaders();
     while (it.next()) |header| {
@@ -815,9 +804,9 @@ fn handleClientInner(stream: std.Io.net.Stream) !void {
                 sent_frame_len = 0;
                 try ws.writeMessage(visibleFrame(), .binary);
                 clients.append(g_allocator, .{ .stream = stream, .client_id = current_client_id }) catch |err| {
-                    // Broadcasts will never reach this client; log it instead
-                    // of silently leaving it on its first frame. Its handler
-                    // thread still serves it, so this is a warn, not a close.
+                    // Broadcasts will never reach this client; it stays on its
+                    // first frame. Its handler thread still serves it, so log a
+                    // warning and keep the connection.
                     warnClient("cannot register for broadcasts: {}", .{err});
                 };
                 break :blk ws;
@@ -873,11 +862,9 @@ fn handleClientInner(stream: std.Io.net.Stream) !void {
             // Static assets carry the same Host gate as the upgrade above.
             // A rebinding page that fetches the document under its own name
             // gets the UI script same-origin to that name, and the script's
-            // WebSocket then opens to `window.location.host` — the
-            // attacker's loopback name — which `hostAllowed` on `/ws` alone
-            // would not stop once the page is already script-running under
-            // the rebound origin. Every real browser request carries Host
-            // (HTTP/1.1), so refusing absence costs no legitimate client.
+            // WebSocket then opens to `window.location.host`, the attacker's
+            // name for loopback. Every browser request carries Host (HTTP/1.1),
+            // so refusing its absence costs no legitimate client.
             if (!hostAllowed(&req)) {
                 return refuse(stream, &req, "static request refused, host not allowed", .{}, .forbidden, "Forbidden", null);
             }
@@ -901,9 +888,9 @@ fn handleClientInner(stream: std.Io.net.Stream) !void {
 
             // The digested assets the document names exist only inside this
             // build: no file on disk carries those names, so they resolve here
-            // or not at all. The content is what the digest covers, so the
-            // response's own digest check still holds and the client is told
-            // the asset cannot change.
+            // or not at all. The digest covers the content, so the response's
+            // digest check holds and the client is told the asset cannot
+            // change.
             if (urlDigest(asset_path)) |digest| {
                 const asset = assetByDigest(digest) orelse {
                     return refuse(stream, &req, "digested asset not embedded: {s}", .{asset_path}, .not_found, "Not found", null);
@@ -915,8 +902,7 @@ fn handleClientInner(stream: std.Io.net.Stream) !void {
             // The traversal/encoding refusal and the declared-asset lookup
             // are one gate (`staticPathGate`): rejecting ".." only keeps the
             // request inside `src/gui/`, which also holds the server's own
-            // source, so the path is a lookup in the declared list rather
-            // than a read of whatever the directory happens to hold.
+            // source, so the path must also be in the declared list.
             switch (staticPathGate(asset_path)) {
                 .refused => {
                     return refuse(stream, &req, "static request refused, path escapes asset root: {s}", .{asset_path}, .forbidden, "Forbidden", null);
@@ -1001,7 +987,7 @@ fn dispatchSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allo
 
     // A message the server cannot read is answered with the same
     // {"type":"error",...} envelope as a message whose fields fail
-    // validation, so a client has one way to learn a send failed.
+    // validation, so a client learns of every failed send the same way.
     if (root != .object) {
         warnClient("message is not a JSON object (len={d})", .{msg.data.len});
         sendError(ws, "message must be a JSON object");
@@ -1021,9 +1007,8 @@ fn dispatchSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allo
     handleMessage(root.object, type_val.string, &reason) catch |err| switch (err) {
         error.Malformed => sendReason(ws, &reason),
         error.UnknownType => {
-            // The client is told, but an operator debugging a stale or
-            // forward-versioned tab otherwise cannot see which type the
-            // server refused. Quote the type prefix only: the frame is
+            // Log the refused type for an operator debugging a stale or newer
+            // tab. Quote the type prefix only: the frame is
             // client-controlled and log.emit neutralizes control characters.
             warnClient("unknown message type '{s}' (len={d})", .{ type_val.string[0..text_utils.truncateUtf8(type_val.string, 64).len], msg.data.len });
             sendError(ws, "unknown message type");
@@ -1200,8 +1185,8 @@ fn handleMessage(object: std.json.ObjectMap, kind: []const u8, reason: []u8) err
             const is_down = std.mem.eql(u8, kind, "mousedown");
             // A browser reports the middle button as 1, and the guest window has
             // no use for it. Delivering it as the primary button would click
-            // wherever the user scrolled, so a button with no Win32 equivalent is
-            // dropped, the same way a key with no Win32 equivalent is.
+            // wherever the user scrolled, so it is dropped, like a key with no
+            // Win32 equivalent.
             msg_id = switch (button) {
                 0 => if (is_down) w32.WM_LBUTTONDOWN else w32.WM_LBUTTONUP,
                 2 => if (is_down) w32.WM_RBUTTONDOWN else w32.WM_RBUTTONUP,
@@ -1393,8 +1378,8 @@ fn respondStaticContent(req: *std.http.Server.Request, content: []const u8, cont
     const asset = assetByContent(content);
     const content_digest = if (asset) |a| a.digest else sha256(content);
     // A digested URL promises the bytes it names. One that does not match is a
-    // stale name, and serving it would pin a different asset in a cache entry
-    // the client is told never to revalidate.
+    // stale name, and serving it would pin a different asset in an immutable
+    // cache entry.
     const cache_control = if (urlDigest(req.head.target)) |url_digest| blk: {
         if (!std.mem.eql(u8, &url_digest, &content_digest)) {
             try respondStatus(req, .not_found, "Not found", null);
@@ -1559,7 +1544,7 @@ test "the frame limit covers the largest payload the protocol documents" {
     // A client that sends a full-length text_sync or clipboard_sync has to
     // reach the handler that reports the payload as too long, not the frame
     // reader, which ends the connection without reading the frame.
-    // Pin the arithmetic, not just >: max_ws_message_len is declared as
+    // Pin the arithmetic too: max_ws_message_len is declared as
     // payload + envelope, and a 1-byte envelope would still satisfy > while
     // dropping a maximal escaped payload at the frame reader.
     try std.testing.expectEqual(@as(usize, 1024), max_message_envelope_len);
@@ -1624,8 +1609,8 @@ test "a font answer is validated before it reaches the guest" {
         .{ .body = "{\"type\":\"font_chosen\",\"face\":\"Arial\",\"size\":0}", .expected = null },
         .{ .body = "{\"type\":\"font_chosen\",\"face\":\"Arial\",\"size\":-12}", .expected = null },
         .{ .body = "{\"type\":\"font_chosen\",\"face\":\"Arial\",\"size\":4294967296}", .expected = null },
-        // A style of the wrong type is refused by name rather than silently
-        // answered with the style off; an absent style still defaults off.
+        // A style of the wrong type is refused by name rather than answered
+        // with the style off; an absent style still defaults off.
         .{ .body = "{\"type\":\"font_chosen\",\"face\":\"Arial\",\"size\":12,\"bold\":\"yes\"}", .expected = null },
         .{ .body = "{\"type\":\"font_chosen\",\"face\":\"Arial\",\"size\":12,\"italic\":null}", .expected = null },
     };
@@ -1692,13 +1677,12 @@ test "endpoints answer an unsupported method with 405 and their Allow list" {
 }
 
 test "a rejected client message is logged with its client id, not only answered" {
-    // The rejection must reach the operator log as well as the client:
-    // a stale tab's bad frame was previously visible only in the browser.
+    // The rejection must reach the operator log as well as the client.
     // `current_client_id` is the threadlocal `sendError` reads; set it
     // for this thread, drive a refusal through the real dispatch, and
     // check the error frame still comes back (the log line itself goes
-    // to stderr at .fatal minimum in tests, so it is not asserted here —
-    // the frame and the absence of a crash are what this pins).
+    // to stderr at .fatal minimum in tests, so the test asserts only the
+    // frame).
     const saved = current_client_id;
     defer current_client_id = saved;
     current_client_id = 4242;
@@ -1931,7 +1915,7 @@ test "static assets map their extension to a content type" {
 }
 
 /// Descriptors this process holds open, counted through `/proc/self/fd`. The
-/// directory handle used to count them is open in both readings, so the two
+/// directory handle that counts them is open in both readings, so the two
 /// counts are comparable.
 fn openFdCount() ?usize {
     var dir = std.Io.Dir.openDirAbsolute(runtime.io(), "/proc/self/fd", .{ .iterate = true }) catch return null;
@@ -2036,8 +2020,8 @@ test "message fields are read by JSON type, missing and wrong-typed alike" {
     try std.testing.expect(jsonStr(object, "absent") == null);
     // Optional fields with defaults are read by optionalInt/optionalBool,
     // which default only when absent and refuse a present wrong-typed or
-    // out-of-range value; a lenient default-on-wrong-type helper would
-    // answer with a number the client never chose (see parsePrintRequest).
+    // out-of-range value; a default for a wrong type would be a number the
+    // client never chose (see parsePrintRequest).
 }
 
 test "static asset responses carry an etag and 304 on a matching If-None-Match" {
@@ -2277,9 +2261,8 @@ test "the document does not preload the deferred dialog stylesheet" {
 // Same contract for the guest-control stylesheet: win2k.css is
 // render-blocking, so controls.css must not be preloaded or linked from
 // the document either; app.js appends it on the first guest control.
-// And the deferred sheet must actually carry the guest-control rules
-// (a marker rule from the block that moved) while the critical sheet
-// no longer does, so the split cannot silently invert.
+// The deferred sheet must carry the guest-control rules (checked by a marker
+// rule) and the critical sheet must not.
 test "the document does not preload the deferred controls stylesheet" {
     const assets = @import("web_assets");
     const doc = assets.index_html;
@@ -2453,8 +2436,8 @@ test "the document and the script name the digested assets the build embedded" {
             try std.testing.expect(assetByDigest(digest).?.gzip == null);
         }
         // Whoever names the asset names the digested form. The document loads
-        // the scripts and the stylesheet, and it is digested last of the two
-        // so the names it carries are part of its own content. The icons are
+        // the scripts and the stylesheet, and it is digested last, so the names
+        // it carries are part of its own content. The icons are
         // inlined as data: URIs, so no asset is named for them.
         const namer = if (std.mem.find(u8, @embedFile("index.html"), "/" ++ asset.path) != null) assets.index_html else @field(assets, "app.js");
         try std.testing.expect(std.mem.find(u8, namer, url) != null);
@@ -2463,7 +2446,7 @@ test "the document and the script name the digested assets the build embedded" {
     // miss rather than a 200 that would pin bytes under an immutable URL.
     const absent: [std.crypto.hash.sha2.Sha256.digest_length]u8 = @as([32]u8, @splat(0));
     try std.testing.expect(assetByDigest(absent) == null);
-    // The document itself keeps a stable URL: it is what names the assets.
+    // The document itself keeps a stable URL: it names the assets.
     try std.testing.expect(urlDigest("/index.html") == null);
     try std.testing.expect(urlDigest("app.js") == null);
     try std.testing.expect(urlDigest("/start-0123456789abcdef.svg") == null);
@@ -2479,10 +2462,10 @@ test "the document and the script name the digested assets the build embedded" {
     try std.testing.expect(assetByPath("/web_ui.zig") == null);
     try std.testing.expect(assetByPath("app.js") == null);
     try std.testing.expect(assetByPath("") == null);
-    // The source digest is what lets the plain-name branch recognize an
-    // unedited disk file: the embedded copy is comment-stripped, so its
-    // bytes differ from the source for every stripped asset, and a byte
-    // comparison there would never serve the gzip variant by plain name.
+    // The source digest lets the plain-name branch recognize an unedited disk
+    // file: the embedded copy is comment-stripped, so its bytes differ from the
+    // source for every stripped asset, and a byte comparison there would never
+    // serve the gzip variant by plain name.
     inline for (list.assets) |asset| {
         const plain = try std.testing.allocator.print("/{s}", .{asset.path});
         defer std.testing.allocator.free(plain);

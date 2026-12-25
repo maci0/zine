@@ -130,9 +130,7 @@ pub const DueTimer = struct {
 /// Advance `t` past every whole period elapsed by `now`; true when due.
 /// Caller holds timers_mutex. Advance by whole periods from the scheduled
 /// fire time, not to `now`: a dispatcher delayed by host load (or a virtual
-/// clock step) would otherwise permanently shift every later firing by the
-/// delay -- repeating fixed 10ms-from-now blocks drift the schedule instead
-/// of recomputing per occurrence.
+/// clock step) would otherwise shift every later firing by the delay.
 fn advanceDue(t: *TimerEntry, now: i64) bool {
     if (!t.active) return false;
     const elapse: i64 = @intCast(t.elapse_ms);
@@ -144,7 +142,7 @@ fn advanceDue(t: *TimerEntry, now: i64) bool {
 }
 
 /// First timer due at `now`, without claiming it (PeekMessageA PM_NOREMOVE).
-/// Claims under timers_mutex exactly like the dispatcher thread, so a peek
+/// Claims under timers_mutex like the dispatcher thread, so a peek
 /// never reports an occurrence another producer is concurrently claiming.
 pub fn peekDueTimer(now: i64) ?DueTimer {
     if (active_timer_count.load(.monotonic) == 0) return null;
@@ -159,10 +157,8 @@ pub fn peekDueTimer(now: i64) ?DueTimer {
 }
 
 /// Claim the first timer due at `now`: advance it past the elapsed periods
-/// and return its identity. One occurrence, one claim -- the dispatcher
-/// thread and the message pump share this lock, so the same elapsed period
-/// cannot be delivered by both (each used to read last_fire unlocked /
-/// advance independently and post a second WM_TIMER for one period).
+/// and return its identity. The dispatcher thread and the message pump share
+/// this lock, so the same elapsed period cannot be delivered by both.
 pub fn claimDueTimer(now: i64) ?DueTimer {
     if (active_timer_count.load(.monotonic) == 0) return null;
     timers_mutex.lock();
@@ -177,10 +173,10 @@ fn timerThread() void {
     while (true) {
         const epoch = timer_event.current();
         const now = safeMilliTs();
-        // Collect under the lock, post after releasing it. Unlocking per timer
-        // and resuming the same walk let SetTimer reuse a slot the scan had
-        // already passed (that timer then waits a full extra period) and post
-        // a slot twice when KillTimer freed it for a new id mid-pass.
+        // Collect under the lock, post after releasing it. If the walk unlocked
+        // per timer, SetTimer could reuse a slot the scan had already passed
+        // (that timer would wait a full extra period), and a slot KillTimer
+        // freed for a new id mid-pass could post twice.
         var due: [timers.len]DueTimer = undefined;
         var due_count: usize = 0;
         // Time to the earliest next expiry; null while no timer is armed.
@@ -219,10 +215,9 @@ pub fn SetTimer(hWnd: usize, nIDEvent: usize, uElapse: u32, lpTimerFunc: usize) 
 /// stored leaves the guest waiting for WM_TIMER messages that cannot arrive.
 ///
 /// The slot scan and the store are one critical section. timerThread walks the
-/// same array under timers_mutex and rewrites last_fire, so scanning
-/// unlocked both raced on the entries and let the thread observe a half-written
-/// TimerEntry (new id paired with the old hwnd) and post a WM_TIMER carrying a
-/// mix of two timers' identity.
+/// same array under timers_mutex and rewrites last_fire, so with an unlocked
+/// scan the thread could read a half-written TimerEntry (new id paired with the
+/// old hwnd) and post a WM_TIMER that mixes two timers.
 fn armTimer(hWnd: usize, nIDEvent: usize, uElapse: u32, callback: usize) usize {
     defer timer_event.broadcast(); // After the unlock: the dispatcher takes the lock.
     timers_mutex.lock();
@@ -268,8 +263,8 @@ pub fn KillTimer(hWnd: usize, uIDEvent: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 /// Deactivate every timer owned by `hWnd`. Real Windows kills a window's
-/// timers in DestroyWindow; without this the 16 slots stay active for a
-/// dead hwnd and a create/destroy loop exhausts them for the process.
+/// timers in DestroyWindow; without this a create/destroy loop would exhaust
+/// the 16 slots.
 pub fn killTimersForWindow(hWnd: usize) void {
     timers_mutex.lock();
     defer timers_mutex.unlock();

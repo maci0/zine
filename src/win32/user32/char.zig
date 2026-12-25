@@ -17,7 +17,7 @@ pub fn CharPrevA(lpszStart: usize, lpszCurrent: usize) callconv(w32cc.WINAPI) us
 }
 
 /// The ExA forms name a code page. Every ANSI string here is single-byte
-/// CP1252, so they step exactly like CharNextA and CharPrevA.
+/// CP1252, so they step like CharNextA and CharPrevA.
 pub fn CharNextExA(CodePage: u32, lpCurrentChar: [*:0]const u8, dwFlags: u32) callconv(w32cc.WINAPI) [*:0]const u8 {
     _ = .{ CodePage, dwFlags };
     return CharNextA(lpCurrentChar);
@@ -50,14 +50,14 @@ pub fn CharToOemA(lpszSrc: usize, lpszDst: usize) callconv(w32cc.WINAPI) i32 {
     if (lpszSrc == 0 or lpszDst == 0) return 0;
     // Exactly one character is converted: lpszDst is a one-byte destination the
     // guest commonly keeps on its own stack frame, so copying the whole string
-    // overwrote whatever followed it.
+    // would overwrite whatever follows it.
     const ch = trace.c_span(lpszSrc)[0];
     const dst = @as([*]u8, @ptrFromInt(trace.addr(lpszDst)));
     dst[0] = ch;
     return @as(i32, ch);
 }
 
-// Identity — we don't distinguish ANSI and OEM codepages.
+// Identity: we don't distinguish ANSI and OEM codepages.
 pub fn OemToCharA(lpszSrc: usize, lpszDst: usize) callconv(w32cc.WINAPI) i32 {
     return CharToOemA(lpszSrc, lpszDst);
 }
@@ -91,8 +91,8 @@ fn mapWide(lpsz: usize, upper: bool) usize {
         return if (upper) unicase.toUpper(ch) else unicase.toLower(ch);
     }
     const str = @as([*]u16, @ptrFromInt(trace.addr(lpsz)));
-    // Capped at the trace.c_span_w window (32768 units) instead of scanning
-    // past an unterminated buffer.
+    // Capped at the trace.c_span_w window (32768 units) for an unterminated
+    // buffer.
     const len = std.mem.findScalarPos(u16, str[0..32768], 0, 0) orelse 32768;
     mapWideCaseBounded(str, len, upper);
     return lpsz;

@@ -20,8 +20,7 @@
 //!   `parseInt` the stub uses answers or defaults.
 //!
 //! The section/key split names the two seeds `main`/`name` on the
-//! no-NUL path, so mutations of a well-formed file keep reaching the
-//! match; a NUL in the file body is just another byte to the parser.
+//! no-NUL path, so mutations of a well-formed file keep reaching the match.
 
 const std = @import("std");
 const profile = @import("../win32/kernel32/profile.zig");

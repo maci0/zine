@@ -44,7 +44,7 @@ pub fn stub_CoCreateInstance(rclsid: usize, pUnkOuter: usize, dwClsContext: u32,
     _ = dwClsContext;
     _ = riid;
 
-    // Try WMI (WbemLocator) — needed by cpuidsdk.dll for CPU detection
+    // Try WMI (WbemLocator), needed by cpuidsdk.dll for CPU detection
     const wmi = @import("wmi.zig");
     if (wmi.tryCreateWbemLocator(rclsid, ppv)) {
         return 0; // S_OK
@@ -71,7 +71,7 @@ pub fn stub_CoCreateInstance(rclsid: usize, pUnkOuter: usize, dwClsContext: u32,
 pub fn CoTaskMemAlloc(cb: usize) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("OLE32: CoTaskMemAlloc({d})\n", .{cb});
     if (shared.raw_alloc(cb)) |ptr| {
-        // usize return — hand back a guest VA, not the raw host pointer.
+        // usize return: hand back a guest VA, not the raw host pointer.
         return shared.hostToGuest(@intFromPtr(ptr));
     }
     return 0;
@@ -81,8 +81,8 @@ pub fn CoTaskMemAlloc(cb: usize) callconv(w32cc.WINAPI) usize {
 /// The guest hands back the VA CoTaskMemAlloc returned (which the thunk
 /// reverse-translated from the host pointer on WASM), so translate it with
 /// trace.addr before raw_free reads its size header. Without this every
-/// CoTaskMemAlloc/CoTaskMemFree cycle (shell/PIDl and string APIs do this
-/// per call) advances the bump cursor by the block size forever. A null or
+/// CoTaskMemAlloc/CoTaskMemFree cycle (shell/PIDL and string APIs do this per
+/// call) would advance the bump cursor by the block size. A null or
 /// foreign pointer is ignored by raw_free's header bounds check.
 /// Implementation status: Partially implemented
 pub fn stub_CoTaskMemFree(pv: usize) callconv(w32cc.WINAPI) void {
@@ -105,8 +105,8 @@ pub fn stub_DoDragDrop(pDataObj: usize, pDropSource: usize, dwOKEffects: u32, pd
 /// starts 4 bytes before the string (its byte-length prefix) behind
 /// raw_alloc's 8-byte size header, so free from there. The guest passes the
 /// VA SysAllocStringLen returned; trace.addr maps it to the host pointer
-/// raw_alloc handed out. Without this every SysAllocString/SysFreeString
-/// cycle (per-call in COM/VARIANT churn) leaks the string forever.
+/// raw_alloc handed out. Without this every SysAllocString/SysFreeString cycle
+/// would leak the string.
 /// Implementation status: Partially implemented
 pub fn SysFreeString(bstrString: usize) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("OLEAUT32: SysFreeString(0x{X})\n", .{bstrString});
@@ -118,7 +118,7 @@ fn freeBstr(host: usize) void {
     if (host >= 12) shared.raw_free(@ptrFromInt(host - 4));
 }
 
-/// SysAllocStringLen — allocate a BSTR (length-prefixed wide string)
+/// SysAllocStringLen: allocate a BSTR (length-prefixed wide string)
 /// Layout: [u32 byte_length][wide chars...][u16 null]
 /// Implementation status: Partially implemented
 pub fn SysAllocStringLen(strIn: usize, ui: u32) callconv(w32cc.WINAPI) usize {
@@ -157,8 +157,8 @@ pub fn SysReAllocStringLen(destination: *?[*]u16, source: ?[*]const u16, len: u3
     const old = destination.*;
     destination.* = replacement;
     // The old BSTR is replaced even when the new content aliases it (the
-    // copy above already ran, from the old block, into the new one). Free
-    // its block — length prefix at -4 behind raw_alloc's header — or every
+    // copy above already ran, from the old block, into the new one). Free its
+    // block (length prefix at -4 behind raw_alloc's header) or every
     // realloc leaks one string. Heap pointers here are host pointers
     // (typed-pointer dispatch), so no guest translation applies.
     if (old) |old_ptr| freeBstr(@intFromPtr(old_ptr));
@@ -167,7 +167,7 @@ pub fn SysReAllocStringLen(destination: *?[*]u16, source: ?[*]const u16, len: u3
 
 const Variant = extern struct { vt: u16 = 0, reserved: [3]u16 = @splat(0), data: [2]u32 = @splat(0) };
 
-/// VariantClear — release any resources in a VARIANT and zero it
+/// VariantClear: release any resources in a VARIANT and zero it
 /// Implementation status: Partially implemented
 pub fn VariantClear(pvariant: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("OLEAUT32: VariantClear({x})\n", .{pvariant});
@@ -179,19 +179,19 @@ pub fn VariantClear(pvariant: usize) callconv(w32cc.WINAPI) i32 {
     return 0; // S_OK
 }
 
-/// VariantInit — initialize a VARIANT to VT_EMPTY
+/// VariantInit: initialize a VARIANT to VT_EMPTY
 /// Implementation status: Fully implemented
 pub fn VariantInit(pvariant: usize) callconv(w32cc.WINAPI) void {
     if (pvariant != 0) @as(*align(1) Variant, @ptrFromInt(trace.addr(pvariant))).* = .{};
 }
 
-/// SysStringLen — return length of BSTR in wide characters
+/// SysStringLen: return length of BSTR in wide characters
 /// Implementation status: Fully implemented
 pub fn SysStringLen(bstr: usize) callconv(w32cc.WINAPI) u32 {
     return SysStringByteLen(bstr) / 2;
 }
 
-/// SysStringByteLen — return length of BSTR in bytes
+/// SysStringByteLen: return length of BSTR in bytes
 /// Implementation status: Fully implemented
 pub fn SysStringByteLen(bstr: usize) callconv(w32cc.WINAPI) u32 {
     if (bstr == 0) return 0;

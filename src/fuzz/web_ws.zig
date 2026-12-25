@@ -2,8 +2,8 @@
 //!
 //! One input is one text frame a browser client sends to the local web UI,
 //! exactly as `handleClient` hands it to `dispatchSocketMessage` in
-//! `src/gui/web_ui.zig`. This is the only network-facing parser that takes
-//! structured client input: its output reaches guest-visible callbacks
+//! `src/gui/web_ui.zig`. It is the only network-facing parser that takes
+//! structured client input; its output reaches guest-visible callbacks
 //! (mouse, keys, dialogs, file launch) and the shared edit/clipboard caches.
 
 const std = @import("std");
@@ -274,8 +274,8 @@ const seen = struct {
 /// the error envelope and drops the frame. Only a broken envelope, an
 /// out-of-range callback, or a garbled cache is a failure.
 pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
-    // Save and replace every callback the dispatch can fire, so a mutated
-    // frame records instead of driving a guest that is not running.
+    // Save and replace every callback the dispatch can fire: a mutated frame is
+    // recorded, and no guest is running to receive it.
     const saved = .{
         .command = renderer.on_command,
         .resize = renderer.on_resize,

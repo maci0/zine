@@ -183,7 +183,7 @@ fn surface_Release(this: *IDirectDrawSurface) callconv(w32cc.WINAPI) u32 {
 const DDPCAPS_8BIT = 4;
 const DDPCAPS_ALLOW256 = 0x40;
 
-/// IDirectDraw::CreatePalette — a palette for 8bpp surfaces.
+/// IDirectDraw::CreatePalette: a palette for 8bpp surfaces.
 /// Implementation status: Partially implemented (no smaller palettes, as there are no such surfaces)
 fn ddraw_CreatePalette(_: *IDirectDraw, flags: u32, entries: usize, out: *?*IDirectDrawPalette, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::CreatePalette(flags=0x{x})\n", .{flags});
@@ -232,7 +232,7 @@ fn palette_GetEntries(this: *IDirectDrawPalette, _: u32, first: u32, count: u32,
     return w32.DD_OK;
 }
 
-/// IDirectDrawPalette::SetEntries — changes colors, on the screen too.
+/// IDirectDrawPalette::SetEntries: changes colors, on the screen too.
 /// Implementation status: Fully implemented
 fn palette_SetEntries(this: *IDirectDrawPalette, _: u32, first: u32, count: u32, entries: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawPalette::SetEntries({d}, {d})\n", .{ first, count });
@@ -249,7 +249,7 @@ fn paletteChanged() void {
     screenChanged(renderer.frameIsDue());
 }
 
-/// IDirectDrawSurface::SetPalette — attaches a palette, or none.
+/// IDirectDrawSurface::SetPalette: attaches a palette, or none.
 /// Implementation status: Partially implemented (all surfaces show and copy in the primary's colors)
 fn surface_SetPalette(this: *IDirectDrawSurface, address: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawSurface::SetPalette(this=0x{x} palette=0x{x})\n", .{ @intFromPtr(this), address });
@@ -478,7 +478,7 @@ fn copyArea(this: *IDirectDrawSurface, to: Area, source: *IDirectDrawSurface, fr
     return w32.DD_OK;
 }
 
-/// IDirectDrawSurface::BltFast — unscaled copy to (dwX, dwY) on this surface.
+/// IDirectDrawSurface::BltFast: unscaled copy to (dwX, dwY) on this surface.
 /// Implementation status: Partially implemented (clips; no destination color key)
 fn surface_BltFast(this: *IDirectDrawSurface, dwX: i32, dwY: i32, lpDDSrcSurface: usize, lpSrcRect: usize, dwTrans: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawSurface::BltFast(dst=0x{x} x={d} y={d} src=0x{x})\n", .{ @intFromPtr(this), dwX, dwY, lpDDSrcSurface });
@@ -538,7 +538,7 @@ fn surface_QueryInterface(this: *IDirectDrawSurface, riid: ?*align(1) const u32,
     return w32.S_OK;
 }
 
-/// IDirectDraw::Dummy — placeholder for unimplemented methods.
+/// IDirectDraw::Dummy: placeholder for unimplemented methods.
 /// Implementation status: Stub
 fn ddraw_Dummy(this: *anyopaque) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: Dummy(this=0x{x})\n", .{@intFromPtr(this)});
@@ -583,7 +583,7 @@ fn ddraw_GetVerticalBlankStatus(_: *IDirectDraw, out: *align(1) u32) callconv(w3
     return w32.DD_OK;
 }
 
-/// IDirectDraw::WaitForVerticalBlank — shows what is drawn, and sleeps until the
+/// IDirectDraw::WaitForVerticalBlank: shows what is drawn, and sleeps until the
 /// next vertical blank begins or ends.
 /// Implementation status: Partially implemented (no event)
 fn ddraw_WaitForVerticalBlank(_: *IDirectDraw, flags: u32, _: usize) callconv(w32cc.WINAPI) i32 {
@@ -602,7 +602,7 @@ fn ddraw_WaitForVerticalBlank(_: *IDirectDraw, flags: u32, _: usize) callconv(w3
 /// What the guest hears of video memory: surfaces are bounded by their number.
 const video_memory = 64 << 20;
 
-/// IDirectDraw::GetCaps — the same for the driver and the emulation.
+/// IDirectDraw::GetCaps: the same for the driver and the emulation.
 /// Implementation status: Partially implemented (without the raster operations)
 fn ddraw_GetCaps(_: *IDirectDraw, driver: usize, emulation: usize) callconv(w32cc.WINAPI) i32 {
     if (driver == 0 and emulation == 0) return w32.DDERR_INVALIDPARAMS;
@@ -665,7 +665,7 @@ fn ddraw_GetSurfaceFromDC(_: *IDirectDraw, dc: usize, out: *?*IDirectDrawSurface
     return w32.DD_OK;
 }
 
-/// IDirectDraw7::GetDeviceIdentifier — a device that no guest has a workaround
+/// IDirectDraw7::GetDeviceIdentifier: a device that no guest has a workaround
 /// for: only its names are set.
 fn ddraw_GetDeviceIdentifier(_: *IDirectDraw, out: usize, _: u32) callconv(w32cc.WINAPI) i32 {
     if (out == 0) return w32.DDERR_INVALIDPARAMS;
@@ -705,7 +705,7 @@ fn clipper_GetHWnd(_: *IDirectDrawClipper, out: *align(1) u32) callconv(w32cc.WI
     return w32.DD_OK;
 }
 
-/// IDirectDraw::CreateClipper — creates a DirectDrawClipper object.
+/// IDirectDraw::CreateClipper: creates a DirectDrawClipper object.
 /// Implementation status: Partially implemented (returns global instance)
 fn ddraw_CreateClipper(_: *IDirectDraw, _: u32, lplpDDClipper: *?*IDirectDrawClipper, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::CreateClipper\n", .{});
@@ -713,7 +713,7 @@ fn ddraw_CreateClipper(_: *IDirectDraw, _: u32, lplpDDClipper: *?*IDirectDrawCli
     return w32.DD_OK;
 }
 
-/// IDirectDraw::CreateSurface — creates a DirectDrawSurface object.
+/// IDirectDraw::CreateSurface: creates a DirectDrawSurface object.
 /// Implementation status: Partially implemented (supports primary, backbuffer, and offscreen surfaces)
 fn ddraw_CreateSurface(_: *IDirectDraw, lpDDSurfaceDesc: usize, lplpDDSurface: *?*IDirectDrawSurface, _: usize) callconv(w32cc.WINAPI) i32 {
     // Ensure shared surface buffer exists (fallback for shared operations).
@@ -782,13 +782,13 @@ fn ddraw_CreateSurface(_: *IDirectDraw, lpDDSurfaceDesc: usize, lplpDDSurface: *
     return w32.DD_OK;
 }
 
-/// IDirectDraw::SetDisplayMode — sets the mode of the display-device hardware.
+/// IDirectDraw::SetDisplayMode: sets the mode of the display-device hardware.
 /// Implementation status: Partially implemented (updates internal state and renderer resolution)
 fn ddraw_SetDisplayMode(_: *IDirectDraw, dwWidth: u32, dwHeight: u32, dwBPP: u32, _: u32, _: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::SetDisplayMode({d}x{d} @ {d}bpp)\n", .{ dwWidth, dwHeight, dwBPP });
     // A zero or oversized mode has no surface the framebuffer can hold:
-    // keep the old mode and fail, instead of poisoning every later
-    // Present (zero-size) or surface allocation with a huge size.
+    // keep the old mode and fail, or every later Present (zero size) or surface
+    // allocation (huge size) would break.
     if (dwWidth == 0 or dwHeight == 0 or dwWidth > 4096 or dwHeight > 4096) return w32.DDERR_INVALIDPARAMS;
     // The depths that EnumDisplayModes lists: surfaces have no other formats.
     if (dwBPP != 8 and dwBPP != 16 and dwBPP != 32) return DDERR_UNSUPPORTEDMODE;
@@ -797,7 +797,7 @@ fn ddraw_SetDisplayMode(_: *IDirectDraw, dwWidth: u32, dwHeight: u32, dwBPP: u32
     display_surface.bpp = dwBPP;
 
     // In fullscreen DDraw mode, the window client area equals the display mode.
-    // This ensures GetClientRect returns correct dimensions if the game cached
+    // GetClientRect then returns the right dimensions to a game that cached
     // them during WM_CREATE (before SetWindowPos expanded the window).
     const user32 = @import("user32/state.zig");
     user32.setCurrentClientWidth(@intCast(display_surface.width));
@@ -820,7 +820,7 @@ fn ddraw1_SetDisplayMode(this: *IDirectDraw, width: u32, height: u32, depth: u32
     return ddraw_SetDisplayMode(this, width, height, depth, 0, 0);
 }
 
-/// IDirectDraw::SetCooperativeLevel — how the guest shares the screen.
+/// IDirectDraw::SetCooperativeLevel: how the guest shares the screen.
 /// Implementation status: Partially implemented
 fn ddraw_SetCooperativeLevel(_: *IDirectDraw, _: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::SetCooperativeLevel(flags=0x{x})\n", .{dwFlags});
@@ -829,7 +829,7 @@ fn ddraw_SetCooperativeLevel(_: *IDirectDraw, _: usize, dwFlags: u32) callconv(w
     return w32.DD_OK;
 }
 
-/// IDirectDraw::RestoreDisplayMode — restores the display mode to the original mode.
+/// IDirectDraw::RestoreDisplayMode: restores the display mode to the original mode.
 /// Implementation status: Partially implemented (resets to 640x480x32)
 fn ddraw_RestoreDisplayMode(_: *IDirectDraw) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::RestoreDisplayMode\n", .{});
@@ -852,7 +852,7 @@ fn setPixelFormat(pf: *align(1) w32.DDPIXELFORMAT, bit_count: u32, alpha_mask: u
     };
 }
 
-/// IDirectDraw::GetDisplayMode — retrieves the current display mode.
+/// IDirectDraw::GetDisplayMode: retrieves the current display mode.
 /// Implementation status: Partially implemented (returns current width, height, and pixel format)
 fn ddraw_GetDisplayMode(_: *IDirectDraw, lpDDSurfaceDesc: usize) callconv(w32cc.WINAPI) i32 {
     const ret_addr = @returnAddress();
@@ -871,7 +871,7 @@ fn ddraw_GetDisplayMode(_: *IDirectDraw, lpDDSurfaceDesc: usize) callconv(w32cc.
     return w32.DD_OK;
 }
 
-/// IDirectDraw::EnumDisplayModes — enumerates all of the display modes the hardware supports.
+/// IDirectDraw::EnumDisplayModes: enumerates all of the display modes the hardware supports.
 /// Implementation status: Partially implemented (enumerates several common modes)
 fn ddraw_EnumDisplayModes(_: *IDirectDraw, _: u32, _: usize, lpContext: usize, lpEnumCallback: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::EnumDisplayModes\n", .{});
@@ -907,7 +907,7 @@ fn ddraw_EnumDisplayModes(_: *IDirectDraw, _: u32, _: usize, lpContext: usize, l
     return w32.DD_OK;
 }
 
-/// IDirectDrawSurface::Blt — performs a bit block transfer.
+/// IDirectDrawSurface::Blt: performs a bit block transfer.
 /// Implementation status: Partially implemented (supports color fill and basic blitting to primary)
 fn surface_Blt(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSrcSurface_raw: usize, lpSrcRect: usize, dwFlags: u32, lpDDBltFx: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) {
@@ -984,7 +984,7 @@ fn surface_Blt(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSrcSurface_raw:
     return copyArea(this, to, source, from, if (dwFlags & DDBLT_ROP != 0) .ofRop(fx[2], 0) else .{}, key);
 }
 
-/// IDirectDrawSurface::Lock — hands out the surface's pixels, from the corner of
+/// IDirectDrawSurface::Lock: hands out the surface's pixels, from the corner of
 /// a rectangle if one is given.
 /// Implementation status: Partially implemented (does not exclude other users)
 fn surface_Lock(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSurfaceDesc: usize, _: u32, _: usize) callconv(w32cc.WINAPI) i32 {
@@ -1018,7 +1018,7 @@ fn copyWhole(dest: *const View, source: *const View) void {
     );
 }
 
-/// IDirectDrawSurface::Unlock — the end of a Lock, which shows what the guest
+/// IDirectDrawSurface::Unlock: the end of a Lock, which shows what the guest
 /// drew on the primary.
 /// Implementation status: Fully implemented
 fn surface_Unlock(this: *IDirectDrawSurface, _: usize) callconv(w32cc.WINAPI) i32 {
@@ -1034,7 +1034,7 @@ fn surface_Unlock(this: *IDirectDrawSurface, _: usize) callconv(w32cc.WINAPI) i3
     return w32.DD_OK;
 }
 
-/// IDirectDrawSurface::GetDC — a DC that draws on the surface.
+/// IDirectDrawSurface::GetDC: a DC that draws on the surface.
 /// Implementation status: Fully implemented
 fn surface_GetDC(this: *IDirectDrawSurface, lphDC: *u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawSurface::GetDC(this=0x{x})\n", .{@intFromPtr(this)});
@@ -1075,7 +1075,7 @@ fn dropDc(dc: usize, bitmap: usize) void {
     if (bitmap != 0) _ = gdi.unregisterObject(bitmap);
 }
 
-/// IDirectDrawSurface::ReleaseDC — ends the use of GetDC's DC.
+/// IDirectDrawSurface::ReleaseDC: ends the use of GetDC's DC.
 /// Implementation status: Fully implemented
 fn surface_ReleaseDC(this: *IDirectDrawSurface, hDC: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawSurface::ReleaseDC(hDC=0x{x})\n", .{hDC});
@@ -1086,7 +1086,7 @@ fn surface_ReleaseDC(this: *IDirectDrawSurface, hDC: u32) callconv(w32cc.WINAPI)
     return w32.DD_OK;
 }
 
-/// IDirectDrawSurface::SetColorKey — stores the source color key.
+/// IDirectDrawSurface::SetColorKey: stores the source color key.
 /// Implementation status: Partially implemented (the low value of DDCKEY_SRCBLT)
 fn surface_SetColorKey(this: *IDirectDrawSurface, dwFlags: u32, lpDDColorKey: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawSurface::SetColorKey(flags=0x{x})\n", .{dwFlags});
@@ -1104,7 +1104,7 @@ fn surface_GetColorKey(this: *IDirectDrawSurface, dwFlags: u32, lpDDColorKey: us
     return w32.DD_OK;
 }
 
-/// IDirectDrawSurface::Flip — presents the back buffer, or the given surface.
+/// IDirectDrawSurface::Flip: presents the back buffer, or the given surface.
 /// Implementation status: Partially implemented (one back buffer, which keeps its pixels)
 fn surface_Flip(this: *IDirectDrawSurface, lpDDSurfaceTargetOverride: usize, _: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawSurface::Flip (this=0x{x} override=0x{x})\n", .{ @intFromPtr(this), lpDDSurfaceTargetOverride });
@@ -1115,7 +1115,7 @@ fn surface_Flip(this: *IDirectDrawSurface, lpDDSurfaceTargetOverride: usize, _: 
     return w32.DD_OK;
 }
 
-/// IDirectDrawSurface::EnumAttachedSurfaces — calls back with each attached
+/// IDirectDrawSurface::EnumAttachedSurfaces: calls back with each attached
 /// surface, whose new reference the guest owns.
 /// Implementation status: Fully implemented
 fn surface_EnumAttachedSurfaces(this: *IDirectDrawSurface, context: usize, callback: usize) callconv(w32cc.WINAPI) i32 {
@@ -1129,7 +1129,7 @@ fn surface_EnumAttachedSurfaces(this: *IDirectDrawSurface, context: usize, callb
     return w32.DD_OK;
 }
 
-/// IDirectDrawSurface::GetAttachedSurface — the back buffer of the primary, and
+/// IDirectDrawSurface::GetAttachedSurface: the back buffer of the primary, and
 /// the primary for the back buffer.
 /// Implementation status: Partially implemented (no other attachments)
 fn surface_GetAttachedSurface(this: *IDirectDrawSurface, lpDDSCaps: usize, lplpDDAttachedSurface: *?*IDirectDrawSurface) callconv(w32cc.WINAPI) i32 {
@@ -1145,7 +1145,7 @@ fn surface_GetAttachedSurface(this: *IDirectDrawSurface, lpDDSCaps: usize, lplpD
     return w32.DD_OK;
 }
 
-/// IDirectDrawSurface::AddAttachedSurface — a flipping chain the guest builds
+/// IDirectDrawSurface::AddAttachedSurface: a flipping chain the guest builds
 /// itself. A depth buffer needs no attaching here.
 /// Implementation status: Partially implemented
 fn surface_AddAttachedSurface(this: *IDirectDrawSurface, lpDDSAttachedSurface: usize) callconv(w32cc.WINAPI) i32 {
@@ -1159,7 +1159,7 @@ fn surface_AddAttachedSurface(this: *IDirectDrawSurface, lpDDSAttachedSurface: u
     return w32.DD_OK;
 }
 
-/// IDirectDrawSurface::GetCaps — retrieves the capabilities of the surface.
+/// IDirectDrawSurface::GetCaps: retrieves the capabilities of the surface.
 /// Implementation status: Fully implemented
 fn surface_GetCaps(this: *IDirectDrawSurface, lpDDSCaps: usize) callconv(w32cc.WINAPI) i32 {
     if (lpDDSCaps != 0) @as(*align(1) u32, @ptrFromInt(lpDDSCaps)).* = capsOf(this);
@@ -1170,7 +1170,7 @@ fn capsOf(surface: *const IDirectDrawSurface) u32 {
     return if (surface.caps != 0) surface.caps else w32.DDSCAPS_OFFSCREENPLAIN;
 }
 
-/// IDirectDrawSurface::GetSurfaceDesc — retrieves a description of the surface.
+/// IDirectDrawSurface::GetSurfaceDesc: retrieves a description of the surface.
 /// Implementation status: Partially implemented (returns dimensions and pixel format)
 fn surface_GetSurfaceDesc(this: *IDirectDrawSurface, lpDDSurfaceDesc: usize) callconv(w32cc.WINAPI) i32 {
     if (lpDDSurfaceDesc != 0) describe(this, lpDDSurfaceDesc);
@@ -1190,7 +1190,7 @@ fn describe(surface: *const IDirectDrawSurface, address: usize) void {
     desc.ddsCaps.dwCaps = capsOf(surface);
 }
 
-/// IDirectDrawSurface::GetPixelFormat — retrieves the pixel format of the surface.
+/// IDirectDrawSurface::GetPixelFormat: retrieves the pixel format of the surface.
 /// Implementation status: Partially implemented (returns current display mode pixel format)
 fn surface_GetPixelFormat(_: *IDirectDrawSurface, lpDDPixelFormat: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawSurface::GetPixelFormat\n", .{});
@@ -1344,7 +1344,7 @@ pub fn register(environment: *env.Environment) !void {
     d3d7.init();
 }
 
-/// DirectDrawCreate — creates an instance of a DirectDraw object.
+/// DirectDrawCreate: creates an instance of a DirectDraw object.
 /// Implementation status: Partially implemented (returns global instance)
 fn stub_DirectDrawCreate(_: usize, lplpDD: *?*IDirectDraw, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: DirectDrawCreate()\n", .{});
@@ -1354,7 +1354,7 @@ fn stub_DirectDrawCreate(_: usize, lplpDD: *?*IDirectDraw, _: usize) callconv(w3
     return w32.DD_OK;
 }
 
-/// DirectDrawCreateEx — creates an instance of a DirectDraw object that supports the IDirectDraw7 interface.
+/// DirectDrawCreateEx: creates an instance of a DirectDraw object that supports the IDirectDraw7 interface.
 /// Implementation status: Partially implemented (returns global instance)
 fn stub_DirectDrawCreateEx(_: usize, lplpDD: *?*anyopaque, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: DirectDrawCreateEx()\n", .{});
@@ -1362,7 +1362,7 @@ fn stub_DirectDrawCreateEx(_: usize, lplpDD: *?*anyopaque, _: usize, _: usize) c
     return w32.DD_OK;
 }
 
-/// DirectDrawEnumerateExA — enumerates all DirectDraw devices.
+/// DirectDrawEnumerateExA: enumerates all DirectDraw devices.
 /// Implementation status: Partially implemented (calls back once with the primary display driver)
 fn stub_DirectDrawEnumerateExA(lpCallback: usize, lpContext: usize, _: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: DirectDrawEnumerateExA()\n", .{});
@@ -1467,9 +1467,9 @@ test "a presented surface is scaled to the window, matching the division form by
 }
 
 test "a presented surface is scaled: odd sizes, fewer rows than dst, noise-filled dst" {
-    // The byte-for-byte test above uses 5 sizes; this extends to odd/prime
-    // ratios both directions and dest sizes the old cases omit, with dst
-    // pre-filled so an unstepped row/column shows. Reference = division form.
+    // Extends the byte-for-byte test above to odd/prime ratios in both
+    // directions and more dest sizes, with dst pre-filled so an unstepped
+    // row/column shows. Reference = division form.
     const saved_fb = renderer.global_framebuf;
     const saved_w = renderer.frameWidth();
     const saved_h = renderer.frameHeight();

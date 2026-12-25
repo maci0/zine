@@ -1,12 +1,12 @@
 //! KERNEL32 process-global state shared by the stub submodules.
 //!
-//! Dependency-light on purpose: only the loader env/module types, so
-//! `kernel32/*.zig` stubs can read the registered environment and main
-//! module without importing the `kernel32.zig` facade — which imports
-//! them for registration. That edge closed a cycle
-//! (`kernel32 -> kernel32/file -> kernel32/sync -> kernel32/process ->
-//! kernel32`). The facade's `register()` writes `global_env` here and
-//! entry points publish the main module here; everyone else reads.
+//! Imports only the loader env/module types, so `kernel32/*.zig` stubs can read
+//! the registered environment and main module without importing the
+//! `kernel32.zig` facade, which imports them for registration. That import
+//! would be a cycle (`kernel32 -> kernel32/file -> kernel32/sync ->
+//! kernel32/process -> kernel32`). The facade's `register()` writes
+//! `global_env` here and entry points publish the main module here; everyone
+//! else reads.
 
 const env = @import("../../loader/env.zig");
 const module = @import("../../loader/module.zig");

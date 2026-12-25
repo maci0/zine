@@ -1,7 +1,7 @@
 //! Guest TEB/PEB structure layouts and the host-visible TEB state.
 //!
-//! Layout declarations and the three `teb_*` globals are dependency-free on
-//! purpose: the host platform layer (`src/platform/native.zig`) reads and
+//! Layout declarations and the three `teb_*` globals are dependency-free: the
+//! host platform layer (`src/platform/native.zig`) reads and
 //! writes them from the signal handler, so importing anything that reaches
 //! back into `src/platform.zig` would close an import cycle.
 //! Allocation and FS setup live in `win32/teb.zig`.

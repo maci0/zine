@@ -3,13 +3,12 @@
 //! `win32/msvcrt/fmt.zig` (`vsnwprintf`, `swprintf_impl`, `sprintf_impl`).
 //!
 //! `printf_fmt` fuzzes the shared core `x86_vsnprintf`/`sscanf_impl`
-//! directly. These three wrappers are the only other code a guest format
-//! string reaches: they format through the core, at the width of the
-//! format, into the guest buffer — counted (`_vsnwprintf`: at most `max-1`
-//! units plus NUL, `-1` when truncated) or bounded by the end of guest memory
-//! alone (`swprintf`/`sprintf`: all `len` units plus NUL). A
-//! regression there traps on a non-ASCII wide format (surrogate pair,
-//! unmappable code point),
+//! directly. These three wrappers are the only other code a guest format string
+//! reaches: they format through the core, at the width of the format, into the
+//! guest buffer, counted (`_vsnwprintf`: at most `max-1` units plus NUL, `-1`
+//! when truncated) or bounded by the end of guest memory alone
+//! (`swprintf`/`sprintf`: all `len` units plus NUL). A mistake there traps
+//! on a non-ASCII wide format (surrogate pair, unmappable code point),
 //! writes past the caller's window, or reports a length that disagrees
 //! with the bytes written.
 //!
@@ -20,8 +19,7 @@
 //! to consume as `%s`). A string conversion that takes wide text reads the
 //! same pages as UTF-16; their zero fill terminates it.
 //!
-//! Contracts checked, in addition to the core's (repeatability and
-//! termination are `printf_fmt`'s to prove again here only as sentinels):
+//! Contracts checked, in addition to the core's (which `printf_fmt` checks):
 //!
 //! - `_vsnwprintf` writes only inside `[0, max)`, NUL-terminates at the
 //!   reported count, returns `-1` exactly when the untruncated length

@@ -29,8 +29,7 @@
 # x86_64 compat mode notes:
 #   --native64 builds with -Darch=x86_64 and runs 32-bit PEs in CPU compat
 #   mode (CS=0x23). API calls use INT 0xFE -> SIGSEGV signal dispatch.
-#   x86_64 --interpret is not yet supported (stubs return 64-bit pointers
-#   that the 32-bit interpreter can't handle).
+#   --interpret64 runs the same build through the software interpreter.
 #
 # Key constraints:
 # - Requires bun (see .bun-version) for the WebSocket test helper (tests/scripts/ws_dialog.ts)
@@ -53,16 +52,15 @@ while [ $# -gt 0 ]; do
 done
 
 # file_size: byte size of $1, portable across GNU stat (-c%s), BSD/macOS
-# stat (-f%z) and hosts with neither (wc -c tracks the same size). Replaces
-# direct GNU-only stat uses that silently reported 0 off GNU userlands.
+# stat (-f%z) and hosts with neither (wc -c tracks the same size).
 file_size() {
     stat -c%s "$1" 2>/dev/null || stat -f%z "$1" 2>/dev/null || wc -c < "$1" 2>/dev/null || echo 0
 }
 
-# abs_path: absolute form of $1 or empty when missing. Replaces
-# GNU/BSD-divergent realpath; callers only need a usable absolute path
-# for an existing binary, and pwd is POSIX. Symlinks stay unresolved,
-# which later test/exec follows identically.
+# abs_path: absolute form of $1 or empty when missing. realpath differs between
+# GNU and BSD; callers only need a usable absolute path for an existing binary,
+# and pwd is POSIX. Symlinks stay unresolved, which later test/exec follows
+# identically.
 abs_path() {
     case "$1" in
         /*) printf '%s\n' "$1" ;;
@@ -226,12 +224,10 @@ SKIPPED=0
 FAILURES=""
 SKIPS=""
 
-# skip_test: the SKIP counterpart of pass()/fail() below. Every
-# not-run section prints through here so the summary can name how
-# many tests did not run and why; the SKIP printf lines this replaced
-# left no count behind, so a run where a whole section skipped (a
-# missing tool, a WASM mode with no GUI renderer) read as a pass of
-# the remaining tests alone.
+# skip_test: the SKIP counterpart of pass()/fail() below. Every section that
+# does not run prints through here, so the summary names how many tests were
+# skipped and why. Without the count, a run where a whole section skipped (a
+# missing tool, a WASM mode with no GUI renderer) would read as a pass.
 skip_test() {
     local name="$1"; shift
     printf "  SKIP  %-35s %s\n" "$name" "$*"
@@ -277,7 +273,7 @@ if $IS_WASM; then
         exit 1
     fi
     if ! command -v "$WASM_RUNTIME" &>/dev/null; then
-        # zine-host is built into zig-out/bin (not installed on PATH) — accept
+        # zine-host is built into zig-out/bin (not installed on PATH), so accept
         # the project binary as the runtime.
         if [ "$WASM_RUNTIME" = "zine-host" ] && [ -x "$ROOT/zig-out/bin/zine-host" ]; then
             :
@@ -305,8 +301,7 @@ export LIB="$VC_LIB"
 
 # Work in a temp dir so relative paths work for CL/LINK. It lives under the
 # gitignored .scratch/ rather than TMPDIR, which on many hosts is a tmpfs:
-# the fixtures and captured output are disk artifacts, and a guest toolchain
-# under emulation is not short of RAM to spare.
+# fixtures and captures there would take RAM from the emulated toolchain.
 mkdir -p "$ROOT/.scratch"
 WORKDIR=$(mktemp -d "$ROOT/.scratch/msvc-cli.XXXXXX")
 trap 'rm -rf "$WORKDIR"' EXIT
@@ -426,8 +421,8 @@ check_startup "BIND.EXE"     "$COMMON_TOOLS/BIND.EXE"  99   ""
 check_startup "MAKEHM.EXE"   "$COMMON_TOOLS/MAKEHM.EXE" 1   ""
 check_startup "UUIDGEN.EXE"  "$COMMON_TOOLS/UUIDGEN.EXE" 0  ""
 
-# --profile must print its report on exit; a guard that discarded it left
-# the run silent with no error.
+# --profile must print its report on exit. Losing the report raises no error of
+# its own.
 if [ -f "$COMMON_TOOLS/UUIDGEN.EXE" ]; then
     rc=$(run out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" --profile "$COMMON_TOOLS/UUIDGEN.EXE")
     if [ "$rc" = "0" ] && grep -q 'profiler: === Profiling Report' out.txt; then
@@ -751,7 +746,7 @@ if should_run "APITEST|api.test"; then
 echo ""
 echo "=== API test: wide literals, GlobalAlloc, env vars, argv ==="
 ########################################
-# Regression guard for stub-level fixes: mbtowc (wide literal encoding),
+# Regression guard for these stubs: mbtowc (wide literal encoding),
 # GlobalAlloc/GlobalReAlloc/GlobalSize (guest VA returns), GetEnvironmentVariable
 # A/W (getEnvValue lookup + widening), and GetCommandLineA argv plumbing.
 
@@ -830,7 +825,7 @@ if [ -f apitest.exe ]; then
         # regression (e.g. wide literals re-corrupting via mbtowc).
         fail "APITEST: run apitest.exe" "exit $rc, missing expected output ($(tail -3 api_out.txt 2>/dev/null | tr '\n' ' '))"
     else
-        # Other runtimes cannot run compiled output yet — aspirational
+        # Other runtimes cannot run compiled output yet.
         skip_test "APITEST: run apitest.exe" "(exit $rc, running compiled output not yet supported)"
     fi
 fi
@@ -841,10 +836,10 @@ if should_run "GUI|gui.smoke"; then
 echo ""
 echo "=== GUI smoke: window create, paint, clean message-loop exit ==="
 ########################################
-# Regression guard for the Win32 GUI pipeline fixes: WM_CLOSE must destroy the
+# Regression guard for the Win32 GUI pipeline: WM_CLOSE must destroy the
 # window (→ WM_DESTROY → PostQuitMessage) and GetMessageA must return 0 on
-# WM_QUIT — otherwise the app hangs in an infinite WM_PAINT loop (the earlier
-# symptom was a timeout with thousands of BeginPaint calls).
+# WM_QUIT. Otherwise the app loops on WM_PAINT until the timeout, with thousands
+# of BeginPaint calls.
 
 cat > gui_smoke.c <<'GUI_EOF'
 #include <windows.h>
@@ -885,7 +880,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show) {
     RegisterClass(&wc);
     hwnd = CreateWindowEx(0, "GuiSmoke", "GuiSmoke",
         WS_OVERLAPPEDWINDOW, 0, 0, 200, 120, NULL, NULL, hInst, NULL);
-    /* Standard child control (BUTTON) — exercises the child-window path. */
+    /* Standard child control (BUTTON): exercises the child-window path. */
     btn = CreateWindowEx(0, "BUTTON", "Push", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
         10, 40, 60, 24, hwnd, (HMENU)1001, hInst, NULL);
     ShowWindow(hwnd, SW_SHOW);
@@ -919,7 +914,7 @@ if [ -f gui_smoke.obj ]; then
     fi
 fi
 
-# Step 3: run — the message loop must terminate cleanly (exit 0), not spin on
+# Step 3: run. The message loop must terminate cleanly (exit 0), not spin on
 # synthetic WM_PAINT forever. Only meaningful on native builds: the WASM build
 # has no GUI renderer wired (CreateWindowExA would crash in renderer.init-less
 # setResolution), so skip there.
@@ -1213,7 +1208,7 @@ if [ -f mbx_app.exe ]; then
         # The runtime runs compiled output, so missing markers is a real regression.
         fail "MBX: run mbx_app.exe" "exit $rc, missing expected output ($(tail -3 mbx_out.txt 2>/dev/null | tr '\n' ' '))"
     else
-        # Other runtimes cannot run compiled output yet — aspirational
+        # Other runtimes cannot run compiled output yet.
         skip_test "MBX: run mbx_app.exe" "(exit $rc, running compiled output not yet supported)"
     fi
 fi
@@ -1665,8 +1660,8 @@ if should_run "TIMER|wmtimer|settimer"; then
 echo ""
 echo "=== SetTimer: WM_TIMER dispatch thread ==="
 ########################################
-# SetTimer must actually fire WM_TIMER on a background host thread (the old
-# code registered timers but nothing ever delivered them).
+# SetTimer must deliver WM_TIMER from a background host thread, not only
+# register the timer.
 
 cat > timer_gui.c <<'TIMER_EOF'
 #include <windows.h>
@@ -1733,7 +1728,7 @@ if [ -f timer_gui.obj ]; then
     fi
 fi
 if [ -f timer_gui.exe ]; then
-    # WASM builds run GUI apps headless now (renderer backend .none), so
+    # WASM builds run GUI apps headless (renderer backend .none), so
     # WM_TIMER delivery via the message loop is verifiable everywhere.
     rc=$(run timer_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./timer_gui.exe)
     if grep -q "timer-check: ok" timer_out.txt 2>/dev/null; then
@@ -1969,7 +1964,7 @@ echo ""
 echo "=== Focus routing: keyboard to focused control + window title ==="
 ########################################
 # WM_KEYDOWN (and the WM_CHAR it produces via TranslateMessage) must reach
-# the FOCUSED control — typing into a focused EDIT inserts text. Also,
+# the FOCUSED control: typing into a focused EDIT inserts text. Also,
 # GetWindowText on the main window must return the title set by
 # CreateWindowEx/SetWindowText.
 
@@ -4199,9 +4194,9 @@ if should_run "STD|stdio|fflush"; then
 echo ""
 echo "=== MSVCRT stdio: fflush/_flushall/setvbuf/_fcloseall/freopen ==="
 ########################################
-# The five previously-stubbed stdio functions now have real semantics:
-# fflush/flushall report success, setvbuf accepts, _fcloseall closes dynamic
-# streams, freopen closes + reopens (verified via append-write).
+# Semantics of the five stdio functions: fflush/flushall report success, setvbuf
+# accepts, _fcloseall closes dynamic streams, freopen closes + reopens (verified
+# via append-write).
 
 cat > std_gui.c <<'STD_EOF'
 #include <stdio.h>
@@ -4225,8 +4220,8 @@ int main(void) {
     if (fflush(f) != 0) ok = 0;
     if (fclose(f) != 0) ok = 0;
     closed = _fcloseall();
-    /* Read-back: fopen "r" + fgets must return the written lines (wasmtime
-     * previously returned empty — ReadFile's guest buffer was not translated). */
+    /* Read-back: fopen "r" + fgets must return the written lines (on
+     * wasmtime, ReadFile has to translate its guest buffer for this). */
     f = fopen("std_test.txt", "r");
     if (!f) ok = 0;
     else {
@@ -4273,7 +4268,7 @@ echo ""
 echo "=== Per-application registry overrides ==="
 ########################################
 # REGAPP.EXE queries HKLM\...\CurrentVersion\ProductName. An
-# "app:REGAPP.EXE:<KEY>" override in registry.toml shadows the global value —
+# "app:REGAPP.EXE:<KEY>" override in registry.toml shadows the global value, so
 # the app must read the override.
 
 cat > regapp.c <<'REG_EOF'
@@ -4392,7 +4387,7 @@ if [ -f res_app.exe ]; then
         # regression in the string-table resource pipeline.
         fail "RES: run res_app.exe" "exit $rc, missing expected output ($(tail -3 res_out.txt 2>/dev/null | tr '\n' ' '))"
     else
-        # Other runtimes cannot run compiled output yet — aspirational
+        # Other runtimes cannot run compiled output yet.
         skip_test "RES: run res_app.exe" "(exit $rc, running compiled output not yet supported)"
     fi
 fi
@@ -4437,7 +4432,7 @@ if $e2e_ok; then
     fi
 fi
 
-# Step 3: dump disassembly (DUMPBIN /HEADERS hangs — known limitation)
+# Step 3: dump disassembly (known limitation: DUMPBIN /HEADERS hangs)
 if $e2e_ok; then
     rc=$(run e2e_disasm.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/DUMPBIN.EXE" /DISASM e2e.obj)
     if grep -qE "^  [0-9A-F]{8}: ([0-9A-F]{2} )+ +(push|mov|ret) " e2e_disasm.txt 2>/dev/null; then
@@ -4477,11 +4472,9 @@ echo "  FAILED:  $FAILED"
 echo "  SKIPPED: $SKIPPED"
 echo "==============================="
 
-# A filter matching no section, or a mode where every selected section
-# skipped, used to exit 0 on zero tests run: the summary read as a pass
-# of a suite that never executed. Name it as a failure here; a caller
-# that deliberately filters to nothing gets exit 1 with the filter
-# named, not a silent green.
+# A filter matching no section, or a mode where every selected section skipped,
+# runs zero tests. Exit 1 and name the filter: exit 0 would report a pass of a
+# suite that never executed.
 if [ "$PASSED" -eq 0 ] && [ "$FAILED" -eq 0 ]; then
     echo "FATAL: no tests ran (filter: ${FILTER:-none}); every selected section was skipped or none matched" >&2
     if [ -n "$SKIPS" ]; then

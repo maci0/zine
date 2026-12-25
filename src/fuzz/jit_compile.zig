@@ -3,13 +3,13 @@
 //!
 //! One input is one slice of guest code, exactly as a guest PE's text
 //! section hands it to the JIT validation loop. The decoder harness
-//! (`decode.zig`) proves a single decode's length contract; this one
-//! proves the walk over a whole block: `scanBlock` must step only by
-//! in-bounds instruction lengths and stop at (and include) the first
-//! terminator, and `compile` must either refuse (`error.Untranslatable`
-//! and friends) or emit a well-formed WASM module whose body ends at
-//! the last translated instruction — never a module that claims code
-//! it did not translate, and never a trap on a truncated encoding.
+//! (`decode.zig`) checks one decode's length contract; this one checks the walk
+//! over a whole block: `scanBlock` must step only by in-bounds instruction
+//! lengths and stop at (and include) the first terminator, and `compile` must
+//! either refuse (`error.Untranslatable` and friends) or emit a well-formed
+//! WASM module whose body ends at the last translated instruction. It never
+//! emits a module that claims code it did not translate, and never traps on a
+//! truncated encoding.
 //!
 //! Contracts checked, beyond absence of crashes:
 //!
@@ -23,9 +23,7 @@
 //!   byte-for-byte (no state leaks between blocks);
 //! - differential: compiling the scanBlock prefix and the whole input
 //!   agree whenever the scan stops before the end (the compiler stops
-//!   at control flow, so bytes past the terminator contribute
-//!   nothing — the prefix compile and the full compile are the same
-//!   module);
+//!   at control flow, so bytes past the terminator contribute nothing);
 //! - compile never succeeds with an empty module on non-empty input
 //!   that contains a translatable instruction, and refusal is clean:
 //!   the fresh compiler's cache mark is dropped (`isCached` false), so
@@ -209,21 +207,17 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
 
     // Differential: when the scan stops before the input end (a
     // terminator), the tail past it is unreachable, so the prefix and
-    // the whole input compile to the same module — or both refuse.
+    // the whole input compile to the same module, or both refuse.
     if (scanned > 0 and scanned < data.len) {
         const prefix = try compileFresh(allocator, data[0..scanned], eip);
         if (prefix) |p| {
             defer allocator.free(p);
             if (!std.mem.eql(u8, p, first)) return error.PrefixCompileMismatch;
         } else {
-            // The whole-input compile succeeded but its prefix refuses:
-            // the tail changed the verdict, which the stop-at-control-
-            // flow contract forbids. (A terminator the compiler does
-            // not stop at — scanBlock stops at JMP/HLT/INT3 too — is
-            // the one case where the prefix may differ; only RET-class
-            // and JMP stops are compiler stops. Requiring agreement
-            // here would flag scanBlock's wider stop set as a breach,
-            // so this branch needs the scan terminator re-check.)
+            // The whole-input compile succeeded but its prefix refuses.
+            // scanBlock also stops at terminators the compiler does not
+            // (HLT/INT3), so this is a breach only when the scan ended at a
+            // RET-class or JMP terminator.
             const last = decoder.decode(data[scanned - lastInsnLen(data, scanned) ..]);
             if (last.opcode == 0xC3 or last.opcode == 0xC2 or last.opcode == 0xCB or last.opcode == 0xCA or
                 last.opcode == 0xE9 or last.opcode == 0xEB)

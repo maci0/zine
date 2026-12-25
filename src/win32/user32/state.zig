@@ -1,12 +1,10 @@
 //! USER32 shared types, window tables and message-queue state.
 //!
-//! Dependency-light on purpose: only `platform`/`runtime` mutexes, `ansi`,
-//! `text_utils`, `trace` and the `calling_convention` leaf, so
-//! `user32/*.zig` stubs can read the tables and call `callWndProcSafe`
-//! without importing the `user32.zig` facade — which imports them for
-//! registration. That edge is the same wrong-direction pattern
-//! `kernel32/state.zig`, `gdi32/state.zig` and `msvcrt/state.zig` were
-//! extracted to break. The facade re-exports every name here.
+//! Imports only `platform`/`runtime` mutexes, `ansi`, `text_utils`, `trace` and
+//! the `calling_convention` leaf, so `user32/*.zig` stubs can read the tables
+//! and call `callWndProcSafe` without importing the `user32.zig` facade, which
+//! imports them for registration (as `kernel32/state.zig`, `gdi32/state.zig`
+//! and `msvcrt/state.zig` do). The facade re-exports every name here.
 
 const std = @import("std");
 const ansi = @import("../../ansi.zig");
@@ -88,13 +86,11 @@ pub fn copyAnsiToGuest(text: []const u8, lpString: usize, nMaxCount: i32) i32 {
     if (lpString == 0 or nMaxCount <= 0) return 0;
     const dst: [*]u8 = @ptrFromInt(trace.addr(lpString));
     const room = @as(usize, @intCast(nMaxCount)) - 1;
-    // Convert straight into the guest buffer in bounded chunks: converting
-    // into a fixed scratch buffer first capped every copy at the scratch
-    // size, so a guest with a larger buffer silently lost the tail of a
-    // long string (and disagreed with the length getter when that was
-    // fixed). Each chunk is one whole converted piece, so the copy stops
-    // exactly at `room` and never splits a character's single CP1252 byte
-    // (every code point is one byte here, so chunk edges are safe).
+    // Convert straight into the guest buffer in bounded chunks: a fixed scratch
+    // buffer would cap every copy at its size. Each chunk is one whole
+    // converted piece, so the copy stops exactly at `room` and never splits a
+    // character's single CP1252 byte (every code point is one byte here, so
+    // chunk edges are safe).
     var written: usize = 0;
     var rest = text;
     while (rest.len > 0 and written < room) {
@@ -160,10 +156,9 @@ pub fn dupGuestText(allocator: std.mem.Allocator, ptr: usize, wide: bool) ?[]u8 
 /// Byte length a UTF-8 host string occupies once encoded as CP1252, the unit
 /// the `*A` length getters report.
 pub fn ansiLen(text: []const u8) i32 {
-    // Counted, not converted into a fixed buffer: conversion capped the
-    // answer at the buffer size, so a long title reported a shorter length
-    // than its copy wrote, and a guest sizing its buffer from the length
-    // getter truncated the string it then read back.
+    // Counted, not converted into a fixed buffer: conversion would cap the
+    // answer at the buffer size, and a guest that sizes its buffer from the
+    // length getter would truncate a long title.
     return @intCast(ansi.fromUtf8Len(text));
 }
 
@@ -172,10 +167,8 @@ pub fn ansiLen(text: []const u8) i32 {
 /// SetWindowLong / SetWindowText concurrently, and the FLTK/web renderer
 /// callbacks walk the same tables. Each is check-then-insert on its count
 /// or a swap-remove a concurrent walk can tear (count published before the
-/// slot is written, or a middle entry overwritten by the last one), and
-/// `getHwndText` returned a slice into the table a concurrent swap-remove
-/// could free under the reader — same hazard `windowText` already works
-/// around for the edit control via `copyEditText`. A plain spinlock is
+/// slot is written, or a middle entry overwritten by the last one), so readers
+/// get copies, not slices into the table. A plain spinlock is
 /// enough: critical sections are short table scans/copies, never I/O or
 /// guest calls, and the callbacks that read these tables (button toggles,
 /// listbox clicks) must not be made to wait on a message-loop turn.
@@ -228,8 +221,8 @@ pub const WindowInfo = struct {
     // Per-window class-long storage for GetClassLong/SetClassLong:
     // the values SetClassLong stored for this hwnd, keyed below by the
     // GCL_ index. A fixed slot array (not a map) keeps lookups lock-only
-    // and bounded; an index outside [-32, 32) is not storable and
-    // SetClassLong reports failure for it instead of silently dropping.
+    // and bounded; an index outside [-32, 32) is not storable and SetClassLong
+    // reports failure for it.
     class_longs: [64]u32 = @splat(0),
     class_longs_set: [64]bool = @splat(false),
 };
@@ -269,11 +262,11 @@ pub fn getWindowInfo(hwnd: usize) ?*WindowInfo {
     return getWindowInfoLocked(hwnd);
 }
 
-/// Value copy of a `WindowInfo` entry: the sanctioned way for a caller that
-/// cannot hold `window_info_mutex` across a guest call or other work to
-/// read an entry, since the entry pointer itself moves under swap-remove.
-/// The pointer form (`findWindowInfo`) stays for same-thread field updates
-/// inside a short section.
+/// Value copy of a `WindowInfo` entry: the way to read an entry for a caller
+/// that cannot hold `window_info_mutex` across a guest call or other work,
+/// since the entry pointer itself moves under swap-remove. The pointer form
+/// (`findWindowInfo`) stays for same-thread field updates inside a short
+/// section.
 pub fn snapshotWindowInfo(hwnd: usize) ?WindowInfo {
     window_info_mutex.lock();
     defer window_info_mutex.unlock();
@@ -281,10 +274,9 @@ pub fn snapshotWindowInfo(hwnd: usize) ?WindowInfo {
     return entry.*;
 }
 
-/// Value copies of every entry, in table order. The sanctioned walk for a
-/// caller sweeping the whole table: the caller copies under the lock, then
-/// acts on the copies after releasing it, so a guest callback during the
-/// sweep cannot deadlock on the non-reentrant spinlock or race a
+/// Value copies of every entry, in table order. For a caller sweeping the whole
+/// table: it acts on the copies after the lock is released, so a guest callback
+/// during the sweep cannot deadlock on the non-reentrant spinlock or race a
 /// swap-remove.
 pub fn snapshotAllWindowInfo() struct { entries: [MAX_WINDOWS]WindowInfo, count: usize } {
     window_info_mutex.lock();
@@ -296,13 +288,13 @@ pub fn snapshotAllWindowInfo() struct { entries: [MAX_WINDOWS]WindowInfo, count:
 /// Lookup without allocating: a read-only probe must not consume one of the
 /// 128 slots for a window that may never be created, stored, or destroyed.
 /// Without this, probing dead hwnds (GetWindowLong on a destroyed handle,
-/// GetWndProc after DestroyWindow) pins entries forever — DestroyWindow's
-/// removeWindowInfo only runs for live destroys — until the table fills
-/// and every later CreateWindowEx child loses its info.
-/// Callers must copy the fields they need before releasing
-/// `window_info_mutex` (or use `snapshotWindowInfo`): holding the returned
-/// pointer across a guest call lets a concurrent `removeWindowInfo`
-/// swap-remove its slot out from under the reader.
+/// GetWndProc after DestroyWindow) would pin entries, since DestroyWindow's
+/// removeWindowInfo only runs for live destroys, until the table fills and
+/// every later CreateWindowEx child loses its info. Callers must copy the
+/// fields they need before releasing `window_info_mutex` (or use
+/// `snapshotWindowInfo`): holding the returned pointer across a guest call lets
+/// a concurrent `removeWindowInfo` swap-remove its slot out from under the
+/// reader.
 pub fn findWindowInfo(hwnd: usize) ?*WindowInfo {
     window_info_mutex.lock();
     defer window_info_mutex.unlock();
@@ -310,7 +302,7 @@ pub fn findWindowInfo(hwnd: usize) ?*WindowInfo {
 }
 
 /// Drops a destroyed window's entry so create/destroy cycles don't exhaust
-/// the 128-slot table (after which WndProc lookup silently fails).
+/// the 128-slot table (after which WndProc lookup fails).
 pub fn removeWindowInfo(hwnd: usize) void {
     window_info_mutex.lock();
     defer window_info_mutex.unlock();
@@ -351,7 +343,7 @@ pub fn windowProcOf(hwnd: usize) usize {
 /// writes CreateWindowEx / SetWindowLongA make right after allocating:
 /// the pointer that form returns can be moved by a concurrent
 /// swap-remove before the caller stores through it, so the store must
-/// re-resolve under the lock instead.
+/// re-resolve under the lock.
 pub fn updateWindowInfo(hwnd: usize, comptime field: std.meta.FieldEnum(WindowInfo), value: FieldType(field)) void {
     window_info_mutex.lock();
     defer window_info_mutex.unlock();
@@ -431,8 +423,8 @@ pub fn TextStore(comptime Key: type) type {
 // Main-window geometry/style/flags: written by CreateWindowEx/SetWindowPos
 // on any guest thread and read by paint/message code on others, so each
 // field is atomic (single-word). Compound read-modify-write sequences
-// (e.g. MoveWindow computing client size from style+menu) were already
-// not atomic across fields; this removes the torn/racing accesses.
+// (e.g. MoveWindow computing client size from style+menu) are not atomic across
+// fields.
 pub var window_style: std.atomic.Value(u32) = .init(0);
 pub var window_exstyle: std.atomic.Value(u32) = .init(0);
 pub var window_x: std.atomic.Value(i32) = .init(0);
@@ -641,9 +633,8 @@ pub fn calcFrameAdjustments(dwStyle: u32, bMenu: bool, dwExStyle: u32) struct { 
 /// reading, on the same monotonic clock and with the same 32-bit wrap
 /// (GetMessageTime and GetTickCount read the same value), so a guest that
 /// computes an age as `GetTickCount() - msg.time` gets a duration and not an
-/// underflow. A zero here says "posted at boot": the age comes out as the
-/// whole session uptime, and a guest that times a loop with
-/// `msg.time - start` wraps the other way and gives up instantly.
+/// underflow. A zero here would say "posted at boot": the age would come out as
+/// the whole session uptime.
 pub fn msgTime() u32 {
     return @truncate(@as(u64, @bitCast(runtime_mod.monoMilliTimestamp())));
 }
@@ -779,7 +770,7 @@ comptime {
             \\  call *%eax
             \\
             \\.L_cleanup:
-            \\  // Uninstall SEH — pop the saved next pointer into ECX so the
+            \\  // Uninstall SEH: pop the saved next pointer into ECX so the
             \\  // WndProc's return value in EAX is preserved.
             \\  popl %ecx
             \\  movl %ecx, %fs:0
@@ -827,4 +818,4 @@ pub fn callTimerProc(msg: MSG) bool {
     return true;
 }
 
-// Faithful implementations — Tier 3
+// Tier 3

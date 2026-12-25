@@ -144,7 +144,7 @@ fn registerNamed(environment: *env.Environment, comptime module: type, comptime 
     }
 }
 
-// Faithful implementations — Tier 6: C++ Exception Handling
+// Tier 6: C++ Exception Handling
 
 /// _CxxThrowException: C++ throw implementation
 /// Raises a Win32 SEH exception with code 0xE06D7363 ("msc") so the
@@ -162,13 +162,12 @@ fn CxxThrowException(pExceptionObject: usize, pThrowInfo: usize) callconv(.c) vo
     kernel32_error.RaiseException(cxxeh.cxx_exception, 1, 3, kernel32_error.guestAddress(args));
     // If RaiseException returns, the SEH handler handled it via RtlUnwind+longjmp.
     // The handler already transferred control to the catch block.
-    // This return path is a no-op — the caller's code is no longer on the real
-    // execution path (the catch block took over).
+    // This return path is a no-op: the catch block took over.
 }
 
 /// ?terminate@@YAXXZ: C++ std::terminate()
 /// Called when exception handling fails or unexpected exception
 fn terminate() callconv(.c) void {
-    if (trace.enable_tracing) trace.print("MSVCRT: terminate() — aborting\n", .{});
+    if (trace.enable_tracing) trace.print("MSVCRT: terminate(), aborting\n", .{});
     process.abort();
 }

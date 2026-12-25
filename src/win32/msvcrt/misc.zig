@@ -12,8 +12,7 @@ var rand_seed: u32 = 1;
 /// The LCG step is `seed * 214013 + 2531011`, a read-modify-write on
 /// `rand_seed` that any guest thread can reach. The multiply and the add
 /// cannot be one atomic op, so this is a CAS loop: without it two threads
-/// advancing the seed at once returned the same value twice and advanced the
-/// state once.
+/// advancing the seed at once could return the same value.
 fn nextRandSeed() u32 {
     var current = @atomicLoad(u32, &rand_seed, .monotonic);
     while (true) {
@@ -27,12 +26,9 @@ fn nextRandSeed() u32 {
 pub fn srand(seed: u32) callconv(.c) void {
     @atomicStore(u32, &rand_seed, seed, .monotonic);
     // Under ZINE_SEED, rand() draws from the one guest stream (see below),
-    // so the LCG store above would otherwise be dead: a guest that reseeds
-    // mid-run (the usual way to restart a sequence) would keep drawing the
-    // next stream values instead of restarting, and the same guest binary
-    // would replay differently here than on Windows. Reseed the guest
-    // stream to the argument instead, so srand stays a reset in both modes
-    // and every draw still comes from the one stream.
+    // and the LCG store above has no effect. Reseed the guest stream to the
+    // argument too, so srand restarts the sequence in both modes and every draw
+    // still comes from the one stream.
     const runtime = @import("../../runtime.zig");
     if (runtime.seededMode()) runtime.installGuestSeed(seed);
     if (trace.enable_tracing) trace.print("MSVCRT: srand({d})\n", .{seed});
@@ -42,8 +38,7 @@ pub fn srand(seed: u32) callconv(.c) void {
 pub fn rand() callconv(.c) i32 {
     // Seeded runs draw from the one guest stream: a guest that never calls
     // srand still replays byte-for-byte under ZINE_SEED instead of always
-    // starting at the fixed LCG default. Without a seed the LCG runs as
-    // before, so production behaviour is unchanged.
+    // starting at the fixed LCG default. Without a seed the LCG runs.
     const runtime = @import("../../runtime.zig");
     var buf: [4]u8 = undefined;
     const raw: u32 = if (runtime.seededMode() and runtime.guestRandomBytes(&buf))
@@ -119,19 +114,19 @@ pub fn stub_ignore_ptr() callconv(.c) ?*anyopaque {
 /// On native x86 the guest code lives at the host address and can be called
 /// directly; on x86_64 it runs via the compat dispatcher; on WASM it must be
 /// executed by the x86 interpreter (a guest function pointer is not a valid
-/// WASM indirect-call index — calling it directly traps with "out of bounds
-/// table access").
-// Reused guest stack for the nested comparator interpreter runs. The runs are
-// strictly sequential (the comparator returns before the next call), so a single
-// 64KB stack region is safe. Allocating a fresh 64KB stack per call made LINK's
-// qsort/bsearch (thousands of comparisons) exhaust the guest heap → LNK1102.
+/// WASM indirect-call index, so calling it directly traps with "out of bounds
+/// table access"). Reused guest stack for the nested comparator interpreter
+/// runs. The runs are strictly sequential (the comparator returns before the
+/// next call), so a single 64KB stack region is safe. A fresh 64KB stack per
+/// call would exhaust the guest heap in LINK's qsort/bsearch (thousands of
+/// comparisons; LNK1102).
 var comparator_stack_va: u32 = 0;
 var comparator_stack_owner: ?*const anyopaque = null;
 
 fn callComparator(compare_ptr: usize, a: usize, b: usize) i32 {
     // Direct call only on native 32-bit x86 (guest code IS host code there).
     // On native x86_64 the 32-bit guest function MUST run via the compat
-    // dispatcher (CS=0x23) — a direct 64-bit call executes the 32-bit
+    // dispatcher (CS=0x23): a direct 64-bit call executes the 32-bit
     // machine code in long mode, misdecoding `mov (%eax),%esi` as a 64-bit
     // `mov (%rax),%rsi` and reading garbage (LINK "ReadSymbolTable" crash).
     if (comptime @import("../../platform.zig").is_x86) {
@@ -161,8 +156,9 @@ fn callComparator(compare_ptr: usize, a: usize, b: usize) i32 {
     if (x86_memory.guest_memory) |gm| cpu.memory = gm.*;
     if (teb_mod.tebBaseAddr() != 0) cpu.fs_base = @intCast(teb_mod.tebBaseAddr());
     // The halt byte lives at the bottom of the reused stack region (see
-    // wndproc_stack_va): a per-call guestAlloc(1) bumped the never-rewinding
-    // heap cursor every comparison, so qsort/bsearch alone exhausted it.
+    // wndproc_stack_va): a per-call guestAlloc(1) would advance the
+    // never-rewinding heap cursor every comparison until qsort/bsearch
+    // exhausted it.
     const halt_va = comparator_stack_va;
     cpu.memory.write8(halt_va, 0xF4); // HLT
     cpu.esp = comparator_stack_va + stack_size - 16;
@@ -194,11 +190,10 @@ fn qsortSwap(a: usize, b: usize, width: usize) void {
 
 /// Sort `num` elements of `width` bytes at `base` with an introsort-shaped
 /// quicksort: median-of-three pivot, insertion sort for small partitions.
-/// Each comparison is a guest comparator call, the expensive operation in
-/// this stub, so dropping from O(n^2) comparisons (selection exchange) to
-/// O(n log n) is the win; element swaps stay in `qsortSwap`. Recursion is
-/// bounded by recursing on the smaller partition and looping on the larger,
-/// so stack depth is O(log n).
+/// Each comparison is a guest comparator call, the expensive operation in this
+/// stub, so it does O(n log n) of them; element swaps are in `qsortSwap`.
+/// Recursion is bounded by recursing on the smaller partition and looping on
+/// the larger, so stack depth is O(log n).
 fn qsortRange(base: usize, lo: usize, hi: usize, width: usize, compare_ptr: usize, depth_limit: usize) void {
     var lo_i = lo;
     var hi_i = hi;
@@ -207,7 +202,7 @@ fn qsortRange(base: usize, lo: usize, hi: usize, width: usize, compare_ptr: usiz
         if (depth == 0) {
             // Degenerate partitions (many equal keys): fall back to a
             // heapsort bound so comparisons stay O(n log n) worst-case.
-            // Insertion sort here would reintroduce O(n^2) on equal keys.
+            // Insertion sort here would be O(n^2) on equal keys.
             heapsortRange(base, lo_i, hi_i, width, compare_ptr);
             return;
         }
@@ -390,8 +385,8 @@ pub fn localeconv() callconv(.c) usize {
 /// GetACP reports (CP1252), the same conversion MultiByteToWideChar does. A
 /// byte in the 0x80..0x9F range decodes to its CP1252 character, so the euro
 /// sign in a `L"..."` literal becomes U+20AC rather than a C1 control. c1.dll
-/// uses this to encode wide string literals: a no-op returning 0 made every
-/// `L"..."` literal decode as an empty/garbage string in the .obj.
+/// uses this to encode wide string literals: a no-op returning 0 would make
+/// every `L"..."` literal an empty/garbage string in the .obj.
 ///
 /// Returns the number of bytes consumed (1 for single-byte), 0 for the null
 /// character, -1 on invalid input. With `s == NULL`, reports whether the
@@ -428,7 +423,7 @@ pub fn abs(n: i32) callconv(.c) i32 {
 /// host signature is i32 and the thunk layer maps the guest stack slot;
 /// an i64 host return would leave the high register holding the widened
 /// value a 32-bit caller never reads. `labs(INT32_MIN)` wraps to
-/// `INT32_MIN`, exactly as `abs` does.
+/// `INT32_MIN`, as `abs` does.
 pub fn labs(n: i32) callconv(.c) i32 {
     return abs(n);
 }
@@ -461,11 +456,9 @@ test "strerror and _strerror name the error" {
 }
 
 test "abs and friends wrap at INT_MIN instead of trapping" {
-    // Concrete bad input: abs(-2147483648). The exact result does not fit
-    // i32; MSVC wraps the negation and returns INT_MIN. A plain `-n`
-    // panics in safe builds ("integer overflow") and only wraps by
-    // accident in ReleaseFast, so the guest's result depended on how the
-    // host was built.
+    // The exact result does not fit i32; MSVC wraps the negation and returns
+    // INT_MIN. A plain `-n` panics in safe builds ("integer overflow") and
+    // wraps only in ReleaseFast.
     try testing.expectEqual(@as(i32, std.math.minInt(i32)), abs(std.math.minInt(i32)));
     try testing.expectEqual(@as(i32, std.math.minInt(i32)), labs(std.math.minInt(i32)));
     try testing.expectEqual(@as(i64, std.math.minInt(i64)), llabs(std.math.minInt(i64)));

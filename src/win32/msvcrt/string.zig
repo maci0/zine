@@ -297,7 +297,7 @@ fn parseLong(comptime T: type, str: [*]const T, radix: i32) ParsedLong {
         i += 1;
     }
     // A radix outside 2..36 has no digit set to convert with; C falls back to
-    // base 10 rather than trapping on the u8 cast.
+    // base 10.
     var base: u8 = if (radix >= 2 and radix <= 36) @intCast(radix) else 10;
     if (radix == 0 or radix == 16) {
         // A "0x" prefix is consumed only when a hex digit follows; a bare
@@ -411,8 +411,7 @@ fn mapWideCodePoints(str: [*]u16, upper: bool) void {
 }
 
 pub fn wcscpy(dst: [*]u16, src: [*]const u16) callconv(.c) [*]u16 {
-    // sliceTo already stops at the NUL; rescan through wideSpanLen doubled
-    // the scan for every copy.
+    // sliceTo already stops at the NUL, so no second scan through wideSpanLen.
     const src_span = std.mem.sliceTo(src, 0);
     @memmove(dst[0..src_span.len], src_span);
     dst[src_span.len] = 0;
@@ -499,9 +498,8 @@ pub fn wcstol(str: [*]const u16, end_ptr: usize, radix: i32) callconv(.c) i32 {
     return parseWideLong(str, end_ptr, radix).toSigned(i32);
 }
 
-/// wcstoul — unsigned twin: negate modulo 2^32 and saturate at ULONG_MAX,
-/// like strtoul. Registering the signed parser here folded "2147483648"
-/// to LONG_MAX and a long digit run to 0x7FFFFFFF.
+/// wcstoul: unsigned twin: negate modulo 2^32 and saturate at ULONG_MAX,
+/// like strtoul. The signed parser would fold "2147483648" to LONG_MAX.
 pub fn wcstoul(str: [*]const u16, end_ptr: usize, radix: i32) callconv(.c) u32 {
     return parseWideLong(str, end_ptr, radix).toUnsigned(u32);
 }
@@ -570,8 +568,8 @@ pub fn isctype(c: i32, mask: i32) callconv(.c) i32 {
 
 /// Implementation status: Partially implemented
 pub fn tolower(c: i32) callconv(.c) i32 {
-    // Pass the argument through unchanged past 255; masking to 16 bits
-    // would fold U+14141 'A' as if it were the byte+1 letter.
+    // Pass the argument through unchanged past 255; masking to a byte would
+    // fold U+14141 as 'A'.
     if (c < 0 or c > 255) return c;
     return unicase.toLowerAnsiByte(@intCast(c));
 }
@@ -647,10 +645,8 @@ pub fn towupper(c: i32) callconv(.c) i32 {
     // The input is a whole code point (the guest passes wchar values);
     // astral capitals map through the code point helper, BMP through
     // unicase. A lone surrogate half is returned unchanged. The full
-    // i32 is taken as the code point: masking to 20 bits would fold
-    // U+11041 ('A' at 0x10000 above) as U+1041 or U+41041 as U+1041's
-    // partner, and a value whose low 20 bits lie in range but whose
-    // high bits set it past U+10FFFF must pass through, not wrap.
+    // i32 is taken as the code point: masking to 16 bits would turn U+11041 and
+    // U+41041 into U+1041, and a value past U+10FFFF must pass through.
     if (c < 0 or c > 0x10FFFF) return c;
     const cp: u21 = @intCast(c);
     if (cp >= 0xD800 and cp < 0xE000) return c;
@@ -704,9 +700,9 @@ pub fn scanFloatPrefix(comptime T: type, s: []const u8, start: usize) ?struct { 
     const i = start;
     // C's strtod consumes the longest valid numeric prefix: "3.5abc" is 3.5,
     // "  -2.5xyz" is -2.5, and "1e" is 1.0 (the dangling exponent is not part
-    // of the number). Feeding the whole string to parseFloat rejected all
-    // of those to 0.0. Find that prefix, then let parseFloat convert it;
-    // back off over a trailing incomplete exponent or hex exponent.
+    // of the number). parseFloat rejects all of those as a whole. Find that
+    // prefix, then let parseFloat convert it; back off over a trailing
+    // incomplete exponent or hex exponent.
     var j = i;
     if (j < s.len and (s[j] == '+' or s[j] == '-')) j += 1;
     const rest = s[j..];
@@ -1158,7 +1154,7 @@ test "strtoul saturates a long digit run and rejects a bad radix" {
         @as(u32, std.math.maxInt(u32)),
         strtoul(@intFromPtr("1FFFFFFFFF"), 0, 16),
     );
-    // A radix with no digit set converts as base 10 instead of trapping.
+    // A radix with no digit set converts as base 10.
     try std.testing.expectEqual(@as(u32, 42), strtoul(@intFromPtr("42"), 0, 300));
     try std.testing.expectEqual(@as(u32, 10), strtoul(@intFromPtr("10"), 0, 1));
     // The signed conversion saturates at the long edges instead of folding
@@ -1271,8 +1267,7 @@ test "wcsupr and wcslwr fold the same characters towupper and towlower do" {
 }
 
 test "strlwr and strupr fold CP1252 the way tolower and toupper do" {
-    // "É" is 0xC9 in CP1252. ASCII-only folding left it uppercase, so a
-    // string normalized with _strlwr did not match under _stricmp.
+    // "É" is 0xC9 in CP1252. ASCII-only folding would leave it uppercase.
     var buf: [5]u8 = "CAF\xC9\x00".*;
     const p: [*:0]u8 = @ptrCast(&buf);
     try std.testing.expectEqual(@intFromPtr(p), @intFromPtr(strlwr(p).?));
@@ -1569,15 +1564,13 @@ test "wide classification reads past 255 and narrow mappers pass through" {
     try testing.expectEqual(@as(i32, 0), iswalpha(0x20AC)); // euro sign: symbol
     try testing.expectEqual(@as(i32, 0), iswctype(0x0436, 0x0001)); // not _UPPER
     try testing.expect(iswctype(0x0436, 0x0100) != 0); // _ALPHA
-    // A narrow mapper must not mask its argument to 16 bits: tolower of
+    // A narrow mapper must not mask its argument to a byte: tolower of
     // U+14141 (low byte 'A') is itself, not 'a'.
     try testing.expectEqual(@as(i32, 0x14141), tolower(0x14141));
     try testing.expectEqual(@as(i32, 0x14161), toupper(0x14161));
     try testing.expectEqual(@as(i32, 'a'), tolower('A'));
-    // Wide mappers take the whole code point: masking to 20 bits folded
-    // U+11041 (Deseret capital above its capitals' offset) onto
-    // U+1041 and U+41041 onto U+1041's block; past U+10FFFF passes
-    // through unchanged instead of wrapping into range.
+    // Wide mappers take the whole code point: masking to 16 bits would turn
+    // U+11041 and U+41041 into U+1041.
     try testing.expectEqual(@as(i32, 0x11041), towupper(0x11041));
     try testing.expectEqual(@as(i32, 0x11041), towlower(0x11041));
     try testing.expectEqual(@as(i32, 0x41041), towupper(0x41041));

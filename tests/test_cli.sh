@@ -41,9 +41,9 @@ if ! command -v timeout >/dev/null 2>&1; then
 fi
 
 # Under the gitignored .scratch/ rather than TMPDIR, which on many hosts is a
-# tmpfs: a suite that writes its captures to RAM adds to the memory the
-# emulator under test is short of. The root comes from the script's own
-# location so a hand-run from another directory lands in the same place.
+# tmpfs: captures there would take memory from the emulator under test. The root
+# comes from the script's own location, so a hand-run from another directory
+# uses the same place.
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 mkdir -p "$root/.scratch"
 workdir=$(mktemp -d "$root/.scratch/test-cli.XXXXXX")

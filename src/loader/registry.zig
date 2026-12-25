@@ -18,8 +18,8 @@ const is_wasi = builtin.target.os.tag == .wasi;
 
 /// Size of the fold-key scratch for a name: `name.len * 3 + 1`, refusing a
 /// length whose triple would wrap `usize` (a 32-bit host wraps near 1.4 GiB;
-/// a guest-supplied DLL name that long would otherwise allocate a tiny
-/// buffer whose bounded fold silently truncates onto another module's key).
+/// a guest-supplied DLL name that long would otherwise allocate a tiny buffer
+/// whose bounded fold truncates onto another module's key).
 fn foldKeyBufLen(name: []const u8) ?usize {
     const scaled = std.math.mul(usize, name.len, 3) catch return null;
     return std.math.add(usize, scaled, 1) catch return null;
@@ -51,7 +51,7 @@ fn fileExists(path: []const u8) bool {
     if (comptime is_wasi) {
         if (std.fs.path.isAbsolute(path)) {
             if (path_utils.resolveWasiPath(path)) |resolved| {
-                // Don't close resolved.dir — it's a borrowed preopened fd
+                // Don't close resolved.dir: it's a borrowed preopened fd
                 const file = resolved.dir.openFile(runtime.io(), resolved.rel_path, .{}) catch return false;
                 file.close(runtime.io());
                 return true;
@@ -79,8 +79,8 @@ fn fileExists(path: []const u8) bool {
 
 /// Whether `a` and `b` name the same file. Guest paths reach the registry in
 /// several spellings of one file (`\` for `/`, a relative or absolute root, a
-/// different case), so when the host platform can report device and inode we
-/// compare those; otherwise we fall back to normalized path text.
+/// different case), so device and inode are compared where the host reports
+/// them, and normalized path text otherwise.
 fn sameFile(a: []const u8, b: []const u8) bool {
     if (@import("../platform.zig").fileId(a)) |ida| {
         if (@import("../platform.zig").fileId(b)) |idb| return std.meta.eql(ida, idb);
@@ -179,7 +179,7 @@ fn openDirPortable(path: []const u8, args: std.Io.Dir.OpenOptions) !std.Io.Dir {
     if (comptime is_wasi) {
         if (std.fs.path.isAbsolute(path)) {
             if (path_utils.resolveWasiPath(path)) |resolved| {
-                // Don't close resolved.dir — it's a borrowed preopened fd
+                // Don't close resolved.dir: it's a borrowed preopened fd
                 return resolved.dir.openDir(runtime.io(), resolved.rel_path, args);
             }
             return error.FileNotFound;
@@ -334,11 +334,9 @@ pub const Registry = struct {
 
     /// Adds a directory to the search path list. Re-adding a path already
     /// held (compared by `pathsEqualCi`, so a backslash or case spelling of
-    /// the same directory counts) is a no-op: setup runs once per process,
-    /// but a nested spawn re-running it — or two callers registering one
-    /// directory after an ambiguous failure — must not duplicate the entry,
-    /// which would only slow every later module probe and grow the list
-    /// without bound for a caller that retries in a loop.
+    /// the same directory counts) is a no-op: a nested spawn reruns setup, and
+    /// a duplicate entry would slow every later module probe and let the list
+    /// grow without bound.
     pub fn addSearchPath(self: *Registry, path: []const u8) !void {
         self.mutex.lock();
         defer self.mutex.unlock();
@@ -357,8 +355,8 @@ pub const Registry = struct {
     /// `loadModule`, skipping the search when `index` rules every path out.
     pub fn loadModuleIndexed(self: *Registry, name: []const u8, index: ?*DllIndex) !*Module {
         // Stack scratch for ordinary names (DLL basenames, search names):
-        // the heap form allocated `name.len*3+1` and freed per call, on a
-        // path every LoadLibrary pays. Only an over-long name heap-allocs.
+        // every LoadLibrary takes this path. Only an over-long name
+        // heap-allocates.
         var key_stack: [256]u8 = undefined;
         const folded = try foldKeyScratch(self.allocator, name, &key_stack);
         defer if (folded.heap) |b| self.allocator.free(b);
@@ -428,7 +426,7 @@ pub const Registry = struct {
                         break;
                     }
                     // Casing fallback: the search dir itself may use different
-                    // case (e.g. BIN vs Bin) — resolve it via the parent scan.
+                    // case (e.g. BIN vs Bin); resolve it via the parent scan.
                     if (std.fs.path.dirname(path)) |parent| {
                         const base = std.fs.path.basename(path);
                         if (findDirEntryCiLinux(parent, base, &parent_buf)) |real_dir| {
@@ -658,8 +656,8 @@ test "registry: name lookup follows load order, not map order" {
     defer reg.deinit();
 
     // Two mappings sharing a basename cannot both be keyed, so the first one
-    // loaded has to be the answer for every later request. Stand-ins:
-    // deinit would try to unmap them, so drop them from the table first.
+    // loaded must answer every later request. Stand-ins: deinit would try to
+    // unmap them, so drop them from the table first.
     var first: Module = undefined;
     first.name = "game.dll";
     var second: Module = undefined;
@@ -764,9 +762,9 @@ test "registry: module search matches a non-ASCII name in any case" {
 
 test "registry: long module names do not alias on a truncated fold" {
     // Two 800-byte names share a 768-byte folded prefix and differ only
-    // in the suffix position: comparing truncated keys matched them.
-    // The long path folds by streaming compare and keeps them distinct,
-    // while a true long match in another case still resolves.
+    // in the suffix position: comparing truncated keys would match them. The
+    // long path folds by streaming compare and keeps them distinct; a true long
+    // match in another case still resolves.
     var base_buf: [800]u8 = undefined;
     @memset(&base_buf, 'a');
     var name_dll: [804]u8 = undefined;
@@ -825,9 +823,9 @@ test "registry: sameFile separates two real files sharing a basename" {
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "b/game.dll", .data = "second" });
 
     // sameFile takes a path, not a Dir, so resolve each file the way the
-    // loader would see it. Spelling the temp root out by hand would make the
-    // test silently fall back to path text the moment the layout changed,
-    // which is the very branch this test exists to reject.
+    // loader would see it. With the temp root spelled out by hand, a layout
+    // change would make the test fall back to path text, the branch it must not
+    // take.
     const a = try tmp.dir.realPathFileAlloc(testing.io, "a/game.dll", testing.allocator);
     defer testing.allocator.free(a);
     const b = try tmp.dir.realPathFileAlloc(testing.io, "b/game.dll", testing.allocator);

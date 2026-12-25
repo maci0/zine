@@ -31,9 +31,8 @@ mkdir -p .scratch
 display_file=$(mktemp .scratch/xvfb-display.XXXXXX)
 # Arm cleanup before starting Xvfb: a signal landing between the
 # background launch and the trap line would orphan the server on a
-# private display. Cleanup reaps the child (kill, then wait) instead
-# of only signalling it, so the EXIT path cannot leave a zombie or a
-# still-running Xvfb holding a lock the next run collides with.
+# private display. Cleanup kills the child and waits for it, so the EXIT path
+# leaves no zombie or running Xvfb whose lock the next run would hit.
 xvfb_pid=''
 cleanup_xvfb() {
     trap - EXIT INT TERM

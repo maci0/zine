@@ -30,7 +30,7 @@ const POOL_SIZE = 256 * 1024; // 256KB
 var pool_base: ?[*]align(4096) u8 = null;
 var pool_cursor: u32 = 0;
 
-/// Exit thunk ID — registered during init().
+/// Exit thunk ID, registered during init().
 var exit_thunk_id: u32 = 0;
 
 /// Called with (EBP, ECX, target, args...), calls the target with those.
@@ -405,8 +405,8 @@ pub noinline fn callCompat32Args(target: u32, args: []const u32) u32 {
     if (comptime !platform.is_x86_64) return 0;
     std.debug.assert(args.len <= 14);
     // Each guard below reports itself: the caller records this return value as
-    // a thread exit code, so a silent 0 is a thread that never ran and the
-    // guest reads as a clean exit.
+    // a thread exit code, so with a plain 0 a thread that never ran would look
+    // like a clean exit.
     if (pool_base == null) {
         log.err("compat: no thunk pool, cannot call a 32-bit target", .{});
         return 0;
@@ -494,11 +494,11 @@ pub noinline fn callCompat32Args(target: u32, args: []const u32) u32 {
     return result;
 }
 
-/// Switch from 64-bit long mode to 32-bit compatibility mode and jump
-/// to the PE entry point. Uses iretq to change CS to 0x23.
+/// Switch from 64-bit long mode to 32-bit compatibility mode and jump to the PE
+/// entry point. Uses iretq to change CS to 0x23.
 ///
-/// `entry_point` — 32-bit VA of the PE entry point
-/// `guest_esp`   — 32-bit VA of the guest stack (with exit stub pushed)
+/// `entry_point`: 32-bit VA of the PE entry point
+/// `guest_esp`: 32-bit VA of the guest stack (with exit stub pushed)
 pub fn enterCompatMode(entry_point: u32, guest_esp: u32) noreturn {
     // iretq stack frame (pushed in reverse order):
     //   SS     = 0x2B (user data segment, 32-bit compat)

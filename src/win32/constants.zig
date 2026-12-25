@@ -1,4 +1,4 @@
-//! Win32 API named constants — matches official Microsoft SDK naming.
+//! Win32 API named constants, matching official Microsoft SDK naming.
 //!
 //! Use these instead of magic numbers throughout stubs.
 
@@ -31,13 +31,13 @@ pub const DDSCAPS_OFFSCREENPLAIN: u32 = 0x00000040;
 
 // DirectDraw Struct Definitions (32-bit layout)
 
-/// DDCOLORKEY — 8 bytes.
+/// DDCOLORKEY, 8 bytes.
 pub const DDCOLORKEY = extern struct {
     dwColorSpaceLowValue: u32 = 0,
     dwColorSpaceHighValue: u32 = 0,
 };
 
-/// DDPIXELFORMAT — 32 bytes.
+/// DDPIXELFORMAT, 32 bytes.
 pub const DDPIXELFORMAT = extern struct {
     dwSize: u32 = 32,
     dwFlags: u32 = 0,
@@ -49,12 +49,12 @@ pub const DDPIXELFORMAT = extern struct {
     dwRGBAlphaBitMask: u32 = 0,
 };
 
-/// DDSCAPS — 4 bytes.
+/// DDSCAPS, 4 bytes.
 pub const DDSCAPS = extern struct {
     dwCaps: u32 = 0,
 };
 
-/// DDSURFACEDESC — 108 bytes (DirectDraw 1/2 variant used by 32-bit apps).
+/// DDSURFACEDESC, 108 bytes (DirectDraw 1/2 variant used by 32-bit apps).
 pub const DDSURFACEDESC = extern struct {
     dwSize: u32 = 108,
     dwFlags: u32 = 0,
@@ -96,7 +96,7 @@ pub const DSBVOLUME_MAX: i32 = 0;
 
 // DirectSound Struct Definitions (32-bit layout)
 
-/// WAVEFORMATEX — 18 bytes.
+/// WAVEFORMATEX, 18 bytes.
 pub const WAVEFORMATEX = extern struct {
     wFormatTag: u16 = 0,
     nChannels: u16 = 0,
@@ -107,7 +107,7 @@ pub const WAVEFORMATEX = extern struct {
     cbSize: u16 = 0,
 };
 
-/// DSBUFFERDESC — 20 bytes (DirectSound 1).
+/// DSBUFFERDESC, 20 bytes (DirectSound 1).
 pub const DSBUFFERDESC = extern struct {
     dwSize: u32 = 20,
     dwFlags: u32 = 0,
@@ -133,7 +133,7 @@ pub const D3DDEVTYPE_HAL: u32 = 1;
 
 // Direct3D 8 Struct Definitions (32-bit layout)
 
-/// D3DDISPLAYMODE — 16 bytes.
+/// D3DDISPLAYMODE, 16 bytes.
 pub const D3DDISPLAYMODE = extern struct {
     Width: u32 = 0,
     Height: u32 = 0,
@@ -141,7 +141,7 @@ pub const D3DDISPLAYMODE = extern struct {
     Format: u32 = 0,
 };
 
-/// D3DPRESENT_PARAMETERS — 56 bytes.
+/// D3DPRESENT_PARAMETERS, 56 bytes.
 pub const D3DPRESENT_PARAMETERS = extern struct {
     BackBufferWidth: u32 = 0,
     BackBufferHeight: u32 = 0,
@@ -158,7 +158,7 @@ pub const D3DPRESENT_PARAMETERS = extern struct {
     FullScreen_PresentationInterval: u32 = 0,
 };
 
-/// D3DVIEWPORT8 — 24 bytes.
+/// D3DVIEWPORT8, 24 bytes.
 pub const D3DVIEWPORT8 = extern struct {
     X: u32 = 0,
     Y: u32 = 0,
@@ -168,7 +168,7 @@ pub const D3DVIEWPORT8 = extern struct {
     MaxZ: f32 = 1.0,
 };
 
-/// D3DLOCKED_RECT — 8 bytes (32-bit: Pitch + pBits pointer).
+/// D3DLOCKED_RECT, 8 bytes (32-bit: Pitch + pBits pointer).
 pub const D3DLOCKED_RECT = extern struct {
     Pitch: u32 = 0,
     pBits: u32 = 0, // 32-bit pointer in guest memory
@@ -321,7 +321,7 @@ pub const OFN_ENABLEHOOK: u32 = 0x00000020;
 
 // User32 Struct Definitions (32-bit layout)
 
-/// WNDCLASSA — 40 bytes.
+/// WNDCLASSA, 40 bytes.
 pub const WNDCLASSA = extern struct {
     style: u32 = 0,
     lpfnWndProc: u32 = 0, // 32-bit function pointer
@@ -335,7 +335,7 @@ pub const WNDCLASSA = extern struct {
     lpszClassName: u32 = 0, // 32-bit string pointer
 };
 
-/// LOGFONTA — 60 bytes.
+/// LOGFONTA, 60 bytes.
 pub const LOGFONTA = extern struct {
     lfHeight: i32 = 0,
     lfWidth: i32 = 0,
@@ -353,7 +353,7 @@ pub const LOGFONTA = extern struct {
     lfFaceName: [32]u8 = @as([32]u8, @splat(0)),
 };
 
-/// NONCLIENTMETRICSA — 340 bytes (Win2K).
+/// NONCLIENTMETRICSA, 340 bytes (Win2K).
 pub const NONCLIENTMETRICSA = extern struct {
     cbSize: u32 = 340,
     iBorderWidth: i32 = 0,
@@ -374,7 +374,7 @@ pub const NONCLIENTMETRICSA = extern struct {
 
 // GDI32 Struct Definitions (32-bit layout)
 
-/// TEXTMETRICA — 56 bytes.
+/// TEXTMETRICA, 56 bytes.
 pub const TEXTMETRICA = extern struct {
     tmHeight: i32 = 0,
     tmAscent: i32 = 0,
@@ -399,7 +399,7 @@ pub const TEXTMETRICA = extern struct {
     _pad: [3]u8 = .{ 0, 0, 0 },
 };
 
-/// SIZE — 8 bytes.
+/// SIZE, 8 bytes.
 pub const SIZE = extern struct {
     cx: i32 = 0,
     cy: i32 = 0,
@@ -407,7 +407,7 @@ pub const SIZE = extern struct {
 
 // Common Dialog Struct Definitions (32-bit layout)
 
-/// OPENFILENAMEA — 76 bytes (Win2K 32-bit).
+/// OPENFILENAMEA, 76 bytes (Win2K 32-bit).
 pub const OPENFILENAMEA = extern struct {
     lStructSize: u32 = 76,
     hwndOwner: u32 = 0,
@@ -433,13 +433,13 @@ pub const OPENFILENAMEA = extern struct {
 
 // Additional Structs
 
-/// POINT — 8 bytes.
+/// POINT, 8 bytes.
 pub const POINT = extern struct {
     x: i32 = 0,
     y: i32 = 0,
 };
 
-/// MONITORINFO — 40 bytes.
+/// MONITORINFO, 40 bytes.
 pub const MONITORINFO = extern struct {
     cbSize: u32 = 40,
     rcMonitor: RECT = .{},
@@ -450,7 +450,7 @@ pub const MONITORINFO = extern struct {
 /// MONITORINFOF_PRIMARY: Primary monitor flag.
 pub const MONITORINFOF_PRIMARY: u32 = 1;
 
-/// RECT — 16 bytes.
+/// RECT, 16 bytes.
 pub const RECT = extern struct {
     left: i32 = 0,
     top: i32 = 0,
@@ -458,7 +458,7 @@ pub const RECT = extern struct {
     bottom: i32 = 0,
 };
 
-/// WINDOWPLACEMENT — 44 bytes.
+/// WINDOWPLACEMENT, 44 bytes.
 pub const WINDOWPLACEMENT = extern struct {
     length: u32 = 44,
     flags: u32 = 0,
@@ -468,7 +468,7 @@ pub const WINDOWPLACEMENT = extern struct {
     rcNormalPosition: RECT = .{},
 };
 
-/// WNDCLASSEXA — 48 bytes.
+/// WNDCLASSEXA, 48 bytes.
 pub const WNDCLASSEXA = extern struct {
     cbSize: u32 = 48,
     style: u32 = 0,
@@ -484,20 +484,20 @@ pub const WNDCLASSEXA = extern struct {
     hIconSm: u32 = 0,
 };
 
-/// UNICODE_STRING — 8 bytes (32-bit).
+/// UNICODE_STRING, 8 bytes (32-bit).
 pub const UNICODE_STRING = extern struct {
     Length: u16 = 0,
     MaximumLength: u16 = 0,
     Buffer: u32 = 0, // 32-bit pointer
 };
 
-/// TIMECAPS — 8 bytes.
+/// TIMECAPS, 8 bytes.
 pub const TIMECAPS = extern struct {
     wPeriodMin: u32 = 0,
     wPeriodMax: u32 = 0,
 };
 
-/// WSADATA — 400 bytes (Winsock 2).
+/// WSADATA, 400 bytes (Winsock 2).
 pub const WSADATA = extern struct {
     wVersion: u16 = 0,
     wHighVersion: u16 = 0,
@@ -510,13 +510,13 @@ pub const WSADATA = extern struct {
 
 // Kernel32 Structs
 
-/// FILETIME — 8 bytes.
+/// FILETIME, 8 bytes.
 pub const FILETIME = extern struct {
     dwLowDateTime: u32 = 0,
     dwHighDateTime: u32 = 0,
 };
 
-/// SYSTEMTIME — 16 bytes.
+/// SYSTEMTIME, 16 bytes.
 pub const SYSTEMTIME = extern struct {
     wYear: u16 = 0,
     wMonth: u16 = 0,
@@ -528,7 +528,7 @@ pub const SYSTEMTIME = extern struct {
     wMilliseconds: u16 = 0,
 };
 
-/// OSVERSIONINFOA — 148 bytes.
+/// OSVERSIONINFOA, 148 bytes.
 pub const OSVERSIONINFOA = extern struct {
     dwOSVersionInfoSize: u32 = 148,
     dwMajorVersion: u32 = 0,
@@ -538,7 +538,7 @@ pub const OSVERSIONINFOA = extern struct {
     szCSDVersion: [128]u8 = @as([128]u8, @splat(0)),
 };
 
-/// OSVERSIONINFOW — 276 bytes.
+/// OSVERSIONINFOW, 276 bytes.
 pub const OSVERSIONINFOW = extern struct {
     dwOSVersionInfoSize: u32 = 276,
     dwMajorVersion: u32 = 0,
@@ -551,7 +551,7 @@ pub const OSVERSIONINFOW = extern struct {
 /// VER_PLATFORM_WIN32_NT constant.
 pub const VER_PLATFORM_WIN32_NT: u32 = 2;
 
-/// MEMORYSTATUS — 32 bytes.
+/// MEMORYSTATUS, 32 bytes.
 pub const MEMORYSTATUS = extern struct {
     dwLength: u32 = 32,
     dwMemoryLoad: u32 = 0,
@@ -563,7 +563,7 @@ pub const MEMORYSTATUS = extern struct {
     dwAvailVirtual: u32 = 0,
 };
 
-/// MEMORY_BASIC_INFORMATION — 28 bytes (32-bit).
+/// MEMORY_BASIC_INFORMATION, 28 bytes (32-bit).
 pub const MEMORY_BASIC_INFORMATION = extern struct {
     BaseAddress: u32 = 0,
     AllocationBase: u32 = 0,
@@ -581,7 +581,7 @@ pub const MEM_COMMIT: u32 = 0x1000;
 /// Memory type: Mapped.
 pub const MEM_MAPPED: u32 = 0x40000;
 
-/// PROCESS_INFORMATION — 16 bytes.
+/// PROCESS_INFORMATION, 16 bytes.
 pub const PROCESS_INFORMATION = extern struct {
     hProcess: u32 = 0,
     hThread: u32 = 0,
@@ -589,7 +589,7 @@ pub const PROCESS_INFORMATION = extern struct {
     dwThreadId: u32 = 0,
 };
 
-/// STARTUPINFOA — 68 bytes.
+/// STARTUPINFOA, 68 bytes.
 pub const STARTUPINFOA = extern struct {
     cb: u32 = 68,
     lpReserved: u32 = 0,
@@ -611,8 +611,8 @@ pub const STARTUPINFOA = extern struct {
     hStdError: u32 = 0,
 };
 
-/// DEVMODEA — 156 bytes (Win2K, no dmDriverExtra).
-/// Only the fields we actually fill are named; the rest goes in padding arrays.
+/// DEVMODEA, 156 bytes (Win2K, no dmDriverExtra). Only the fields we actually
+/// fill are named; the rest goes in padding arrays.
 pub const DEVMODEA = extern struct {
     dmDeviceName: [32]u8 = @as([32]u8, @splat(0)), // offset 0
     dmSpecVersion: u16 = 0, // offset 32
@@ -640,7 +640,7 @@ pub const DM_DISPLAYFREQUENCY: u32 = 0x00400000;
 
 // GDI32 Structs
 
-/// BITMAPINFOHEADER — 40 bytes.
+/// BITMAPINFOHEADER, 40 bytes.
 pub const BITMAPINFOHEADER = extern struct {
     biSize: u32 = 40,
     biWidth: i32 = 0,
@@ -688,7 +688,7 @@ pub const OPEN_ALWAYS: u32 = 4;
 /// Create disposition: Truncate existing.
 pub const TRUNCATE_EXISTING: u32 = 5;
 
-/// BY_HANDLE_FILE_INFORMATION — 52 bytes.
+/// BY_HANDLE_FILE_INFORMATION, 52 bytes.
 pub const BY_HANDLE_FILE_INFORMATION = extern struct {
     dwFileAttributes: u32 = 0,
     ftCreationTime: FILETIME = .{},
@@ -702,7 +702,7 @@ pub const BY_HANDLE_FILE_INFORMATION = extern struct {
     nFileIndexLow: u32 = 0,
 };
 
-/// WIN32_FIND_DATAA — 320 bytes.
+/// WIN32_FIND_DATAA, 320 bytes.
 pub const WIN32_FIND_DATAA = extern struct {
     dwFileAttributes: u32 = 0,
     ftCreationTime: FILETIME = .{},
@@ -718,7 +718,7 @@ pub const WIN32_FIND_DATAA = extern struct {
 
 // NTDLL Structs
 
-/// SYSTEM_BASIC_INFORMATION — 44 bytes.
+/// SYSTEM_BASIC_INFORMATION, 44 bytes.
 pub const SYSTEM_BASIC_INFORMATION = extern struct {
     Reserved: u32 = 0,
     TimerResolution: u32 = 0,

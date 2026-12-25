@@ -18,8 +18,7 @@ fn registerClass(class: w32.WNDCLASSEXA, wide: bool) u16 {
     const RT_MENU = @import("../../pe_resources.zig").RT_MENU;
     const menu = if (class.lpszMenuName != 0) @import("resource.zig").find(RT_MENU, class.hInstance, class.lpszMenuName, wide) else null;
     // A repeat of a live name leaves the first registration as it is: a guest
-    // retry (double-init, replayed setup) learns ERROR_CLASS_ALREADY_EXISTS
-    // instead of silently replacing the class.
+    // retry (double-init, replayed setup) gets ERROR_CLASS_ALREADY_EXISTS.
     const atom = window.classes.add(name, &class, menu);
     if (trace.enable_tracing) trace.print("USER32: RegisterClass('{s}', wndproc={x}) -> {x}\n", .{ name, class.lpfnWndProc, atom });
     return atom;
@@ -165,9 +164,8 @@ const GCL_HMODULE: i32 = -2;
 
 /// Reads one class field for GetClassLong from the class as registered. The
 /// brush, and the procedure of a window of no known class, are the main
-/// window's. Returns null for
-/// indices this layer does not track, so the caller falls through to
-/// the per-window SetClassLong store instead of fabricating 0.
+/// window's. Returns null for indices this layer does not track, so the caller
+/// falls through to the per-window SetClassLong store.
 fn trackedClassLong(hWnd: usize, nIndex: i32) ?u32 {
     return switch (nIndex) {
         GCL_WNDPROC => blk: {
@@ -192,7 +190,7 @@ fn trackedClassLong(hWnd: usize, nIndex: i32) ?u32 {
     };
 }
 
-/// SetClassLongA/W — stores a value in the window class structure and
+/// SetClassLongA/W: stores a value in the window class structure and
 /// returns the previous value.
 /// Implementation status: Partially implemented (tracked fields + per-window store)
 pub fn SetClassLongA(hWnd: usize, nIndex: i32, dwNewLong: u32) callconv(w32cc.WINAPI) u32 {
@@ -241,7 +239,7 @@ pub fn GetClassNameW(hWnd: usize, lpString: usize, cchMax: i32) callconv(w32cc.W
     return getClassName(hWnd, lpString, cchMax, window.copyTextW);
 }
 
-/// GetClassLongA/W — returns a value from the WNDCLASS structure:
+/// GetClassLongA/W: returns a value from the WNDCLASS structure:
 /// a value stored by SetClassLong, else the tracked registration field
 /// (WndProc, background brush, module handle), else 0.
 /// Implementation status: Partially implemented
@@ -355,9 +353,8 @@ test "UnregisterClassA frees the slot so re-registering succeeds" {
 
 test "RegisterClassExA duplicate registration fails and keeps the atom" {
     if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
-    // Save/restore the whole table: resetting only the count orphaned
-    // entries other tests registered and leaked this test's behind, so
-    // pass/fail depended on which tests ran earlier in the process.
+    // Save/restore the whole table: resetting only the count would orphan
+    // entries of other tests and leave this test's behind.
     const saved_classes = window.classes;
     defer window.classes = saved_classes;
     window.classes.count = 0;

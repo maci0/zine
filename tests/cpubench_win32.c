@@ -1,4 +1,4 @@
-/* Minimal CPU benchmark — uses only KERNEL32.dll (no CRT) */
+/* Minimal CPU benchmark that uses only KERNEL32.dll (no CRT) */
 /* Compiled with: zig cc -target x86-windows-gnu -O2 -nostdlib -fno-builtin -lkernel32 */
 /* -fno-builtin keeps strcpy/strcat/fill loops from becoming CRT memcpy
    or memset calls unavailable under -nostdlib. The two large arrays are
@@ -39,10 +39,10 @@ static void print_num(long n) {
    GetSystemTime steps with NTP/manual changes, so elapsed time can
    go backwards or jump past the budget; GetTickCount64 is monotonic
    (zine: runtime.monoMilliTimestamp; Windows: uptime ms) and returns
-   ms directly, so no 64-bit division is needed — ___divdi3 has no
-   definition under -nostdlib and the link would fail. 32-bit rates
-   below divide `r` (up to ~2e9 for integer at native speed) over the
-   measured elapsed ms; that division is 32-bit and links. */
+   ms directly, so no 64-bit division is needed: ___divdi3 has no definition
+   under -nostdlib and the link would fail. 32-bit rates below divide `r` (up to
+   ~2e9 for integer at native speed) over the measured elapsed ms; that division
+   is 32-bit and links. */
 static long get_ms(void) {
     return (long)GetTickCount64();
 }
@@ -51,21 +51,15 @@ static long get_ms(void) {
    bench_* at loop exit. main divides by this, not DURATION_MS: a
    loop checked once per BENCH_BATCH overshoots the budget by up to
    one batch, and at the 100 ms slow budget that overshoot is a
-   large share of the run. Dividing by the budget credits the
-   overshoot batch's work to time it did not take. */
+   large share of the run. */
 static long bench_elapsed_ms;
 
 /* Observable sink for the timed loops' results. It must keep every
-   batch live at -O2 without being counted as work done: it used to
-   be folded into the returned op count masked to 255, inflating
-   the printed rate by up to 255 phantom ops on runs where the
-   count is small -- the 100 ms interpreter PE's sieve completes
-   only ~40 iterations there, and printed ~400 iterations/sec for
-   ~34 real ones (the 6 surviving-flag phantom is on top of the
-   per-batch sink's masked residue in the other tests). A volatile
-   file-scope accumulator is an observable use the compiler cannot
-   delete or fold, and it stays out of `iters`, so each rate is
-   exactly ops/elapsed. main reads it once per test. */
+   batch live at -O2 without being counted as work done, which would inflate the
+   rate where the count is small (the 100 ms interpreter PE's sieve completes
+   only ~40 iterations). A volatile file-scope accumulator is an observable use
+   the compiler cannot delete or fold, and it stays out of `iters`, so each rate
+   is exactly ops/elapsed. main reads it once per test. */
 static volatile long bench_sink;
 
 /* How long each test runs, in guest milliseconds. The runner overrides it
@@ -75,7 +69,7 @@ static volatile long bench_sink;
 #ifndef DURATION_MS
 #define DURATION_MS 3000
 #endif
-/* Iterrations between the two clock reads of the timed loops. The duration
+/* Iterations between the two clock reads of the timed loops. The duration
    can only end on a batch boundary, so this, not DURATION_MS, is what sets how
    long a loop can overshoot: on the software interpreters one 10000-iteration
    batch of bench_integer already costs minutes, and no shorter guest duration
@@ -84,18 +78,16 @@ static volatile long bench_sink;
 #define BENCH_BATCH 10000
 #endif
 /* Rank tag printed on every result line; the runner refuses a run
-   whose lines do not carry the rank it built with, so a stale or
-   foreign PE cannot pass with four rate-shaped lines of its own.
-   Overridable with -DBENCH_RANK="..."; default matches the runner. */
+   whose lines do not carry the rank it built with, which catches a stale or
+   foreign PE. Overridable with -DBENCH_RANK="..."; default matches the runner. */
 #ifndef BENCH_RANK
 #define BENCH_RANK "rank"
 #endif
 /* Rates are per guest second: ops * 1000 / elapsed_ms (the *1000
-   forms in main). Never a rounded SECONDS divisor — at the 100 ms
-   interpreter budget that divisor was 1 s, understating every
-   slow-mode rate 10x against the 3000 ms modes — and never the
-   budget DURATION_MS either, which overstates by the final batch's
-   overshoot. bench_elapsed_ms is the measured loop time. */
+   forms in main). Never a rounded SECONDS divisor, which would be 1 s at the
+   100 ms interpreter budget and understate every slow-mode rate 10x, and never
+   the budget DURATION_MS, which overstates by the final batch's overshoot.
+   bench_elapsed_ms is the measured loop time. */
 
 static long bench_sieve(void) {
     long iters = 0;
@@ -141,9 +133,9 @@ static long bench_integer(void) {
     }
     bench_elapsed_ms = get_ms() - start;
     /* Result sink (see bench_sink): without an observable use the
-       -O2 compiler proves a..d dead and deletes the whole batch
-       (add $0x4e20, no imul in the loop), so test 1 timed only the
-       clock read. The volatile store keeps every iteration live. */
+       -O2 compiler proves a..d dead and deletes the whole batch, and test 1
+       would time only the clock read. The volatile store keeps every iteration
+       live. */
     bench_sink = (long)(a ^ b ^ c ^ d);
     return iters;
 }
@@ -174,15 +166,15 @@ static long bench_string(void) {
         /* Per-batch sink, same reason as bench_memory: the post-loop
            sum observes only the last batch. Masked so the op count
            iters stays exact: three string ops per iteration
-           (strcpy, strcat, strcpy) -- the strcmp the host bench
-           counts as its fourth op has no counterpart here. */
+           (strcpy, strcat, strcpy). The strcmp the host bench counts as its
+           fourth op has no counterpart here. */
         iters += 3 * BENCH_BATCH;
         batch_sink = (batch_sink + (unsigned char)a[0] + (unsigned char)b[0]) & 255;
     }
     bench_elapsed_ms = get_ms() - start;
-    /* Result sink, same reason as bench_integer: the strcpy/strcat
-       writes to stack a[]/b[] were dead at -O2 and deleted. Sum the
-       final buffers so each batch's writes stay observable. */
+    /* Result sink, same reason as bench_integer: the strcpy/strcat writes to
+       stack a[]/b[] are dead at -O2 without it. Sum the final buffers so each
+       batch's writes stay observable. */
     {
         int j;
         long sink = batch_sink;
@@ -237,29 +229,16 @@ void mainCRTStartup(void) {
     print(" second(s) per test, 4 tests\n\n");
 
     /* Per-second rates from the measured elapsed ms: ops*1000/elapsed.
-       Integer/string count 2/3 ops per inner iteration (see the
-       benches); memory moves 64 KiB per iteration (64 KiB fill +
-       32 KiB copy = 96 KiB in the host build's units was 1.5 MiB;
-       here print KB/s = iters*96 KiB = iters*98304 B ~ iters*96 KB,
-       kept as iters*64*3/2 to stay in 32-bit: iters*192/2 = iters*96). */
-    /* per_sec without overflow: r*1000 wraps 32-bit long at native
-       rates, so split r into quotient/remainder over the elapsed ms.
-       bench_elapsed_ms is set by each bench before it returns. A
-       non-positive elapsed means the clock never advanced (budget 0,
-       or a virtual/frozen guest clock): refuse by exiting non-zero
-       with r printed per test missing, rather than dividing by a
-       fallback budget and printing a rate for work that did not run.
-       Checked after every bench below, before its rate prints.
-       Per-second value is p = (r/e)*1000 + ((r%e)*1000)/e; the
-       Kops/s print divides p by 1000 -- the split above already
-       divided once, so the old ((r/e)*1000 + ...)/1000 truncated
-       twice: r/e floored to whole ops/ms before the *1000, then
-       the sum floored again, dropping up to 999 Kops/s beside the
-       true value (over 1% on the 100 ms interpreter PE). The
-       host bench divides the double directly and prints the
-       exact integer, so divide the true per-second count here:
-       p/1000 with the remainder split the same way (the final
-       /1000 of a value <= ~2e9 per second cannot overflow). */
+       Integer/string count 2/3 ops per inner iteration (see the benches);
+       memory moves 96 KiB per iteration (64 KiB fill + 32 KiB copy), so its
+       KB/s is iters/s * 96 (the host build moves 1.5 MiB per iteration).
+       r*1000 wraps a 32-bit long at native rates, so split r into quotient and
+       remainder over the elapsed ms: the per-second value is p = (r/e)*1000 +
+       ((r%e)*1000)/e, and the Kops/s print is p/1000.
+       bench_elapsed_ms is set by each bench before it returns. A non-positive
+       elapsed means the clock never advanced (budget 0, or a virtual/frozen
+       guest clock): refuse by exiting non-zero without a rate. Checked after
+       every bench below, before its rate prints. */
     {
         long e, p;
         print("1. Integer Arithmetic... ");

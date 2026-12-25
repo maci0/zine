@@ -885,7 +885,7 @@ const BENCH_SPECS: Record<string, BenchSpec> = {
     unit: "output_pixels",
     project_up_to: 10 ** 11,
     na_reason: null,
-    model_family: "auto", // baseline is O(H^2 + W*H) -> linear in pixels!
+    model_family: "auto", // baseline is O(H^2 + W*H) -> linear in pixels
   },
   d3d7_rasterize_tri: {
     title: "D3D7 Software Triangle Rasterizer (Gouraud + Z)",
@@ -941,7 +941,7 @@ const BENCH_SPECS: Record<string, BenchSpec> = {
     unit: "variables",
     project_up_to: 10 ** 6,
     na_reason: "Exceeds OS/Win32 environment block size limits above 10^6 variables",
-    model_family: "auto", // detects O(N^2) vs O(N) automatically!
+    model_family: "auto", // detects O(N^2) vs O(N)
   },
   jit_compile_block: {
     title: "x86-to-WASM JIT Block Compiler",

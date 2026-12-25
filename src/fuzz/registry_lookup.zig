@@ -22,17 +22,16 @@
 //! - a hit is a value the embedded config actually holds: string hits
 //!   are non-empty CP1252 bytes, dword hits are the stored dword, and
 //!   the same spelling in the opposite case (and the NFC/NFD twin when
-//!   the input is valid UTF-8) hits identically — case folding is the
+//!   the input is valid UTF-8) hits identically. Case folding is the
 //!   documented contract, so a hit that only one spelling finds is a
 //!   fold bug across the trust boundary (guest write vs. config read);
 //! - a miss repeats as a miss under case/NFD respelling too (no twin
 //!   hit may appear for a miss), and an overlong key that cannot fit
 //!   the folded buffers misses cleanly instead of truncating onto a
 //!   real key;
-//! - `setAppModule` is not called per input: it page-allocates and
-//!   leaks the previous buffer by design (one startup call), which
-//!   would fail replay leak checks. Its fold is the same
-//!   `upperIdentity` the case/NFD twins already check.
+//! - `setAppModule` is not called per input: a name too long for its static
+//!   buffer gets a page allocation that is never freed (one startup call). Its
+//!   fold is the same `upperIdentity` the case/NFD twins check.
 //!
 //! The harness initializes the embedded config once per process
 //! (arena-backed, so replay leak checks stay clean under the testing
@@ -46,8 +45,7 @@ const registry_config = @import("../win32/advapi32/registry_config.zig");
 /// NFD spellings of an accented key (a miss on both, which must stay
 /// a miss), invalid-UTF-8/CP1252 bytes, empty names, and the boundary
 /// lengths around the fixed folded buffers (1023/1024/1536/3072):
-/// a key just past the folded capacity is the shape that overflowed
-/// the slice before the guard was fixed.
+/// a key just past the folded capacity must miss, not overflow the slice.
 pub const seeds = [_][]const u8{
     "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\x00ProductName",
     "hklm\\software\\microsoft\\windows nt\\currentversion\x00productname",
@@ -101,8 +99,8 @@ fn ensureConfig(allocator: std.mem.Allocator) Failure!void {
 }
 
 /// Free the arena (and with it the singleton's maps) so replay leak
-/// checks stay clean. Replay calls this after its sweep; the fuzz
-/// driver never does — the process exits with the arena. The next
+/// checks stay clean. Replay calls this after its sweep; the fuzz driver never
+/// does, because the process exits with the arena. The next
 /// `ensureConfig` re-initializes from the embedded TOML.
 pub fn testCleanup() void {
     if (!config_ready) return;
@@ -159,12 +157,10 @@ fn sameValue(a: ?registry_config.RegValue, b: ?registry_config.RegValue) bool {
 /// for a key too long to fold is.
 pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
     try ensureConfig(allocator);
-    // The panic this target exists to catch: `lookup`/`keyExists` slice
-    // `buf[0 .. len*3+3]` under a guard on the un-folded length, so a
-    // guest key of 1024..3071 bytes (lookup) or 512..1536 (keyExists)
-    // passed the guard and trapped in safe builds. The seeds hold the
-    // hit shapes; these overlong keys hold the trap shapes the
-    // mutation sweep's length cap (4096) reaches but rarely lands on.
+    // Overlong keys, which the mutation sweep (length cap 4096) rarely
+    // produces. `lookup`/`keyExists` slice `buf[0 .. len*3+3]`, so their guards
+    // must bound the folded length: keys of 1024..3071 bytes (lookup) or
+    // 512..1536 (keyExists) fit the buffer unfolded but not folded.
     if (data.len < 1024) {
         var long_key: [2048]u8 = undefined;
         @memset(&long_key, 'A');
@@ -230,13 +226,11 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
         }
     } else |_| {}
 
-    // `setAppModule` is deliberately not fuzzed: it page-allocates a
-    // fresh buffer per call and leaks the previous one by design
-    // (called once at startup), so per-input calls would leak under
-    // the testing allocator. The module branches it feeds are
-    // exercised by the baseline above once the module is set (see
-    // `ensureConfig` restore in replay), and its fold is the same
-    // `upperIdentity` the lookup twins already check.
+    // `setAppModule` is not fuzzed: it is called once at startup, and a name
+    // too long for its static buffer gets a page allocation that is never
+    // freed. The module branches it feeds are exercised by the baseline above
+    // once the module is set (see `ensureConfig` restore in replay), and its
+    // fold is the same `upperIdentity` the lookup twins check.
 }
 
 /// NFD-encode valid UTF-8 `text` into `out`; null when it does not

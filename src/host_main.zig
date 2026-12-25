@@ -44,7 +44,7 @@ const Block = struct {
 var jit_blocks: [MaxBlocks]Block = undefined;
 var jit_block_count: u32 = 0;
 
-// Shared memory from the main module — JIT blocks import this.
+// Shared memory from the main module; JIT blocks import it.
 var shared_memory: ?*c.wasm_memory_t = null;
 var shared_store: ?*c.wasm_store_t = null;
 // Exports vec of the main instance. wasm_extern_as_memory returns a pointer
@@ -117,7 +117,7 @@ fn jitCall(args: [*c]const c.wasm_val_vec_t, results: [*c]c.wasm_val_vec_t) call
         // The block aborted part-way: its stores landed but the CPU state it
         // would have written back never did, so the interpreter resumes from
         // whatever the block left behind. `jit_call` has no result channel, so
-        // the trap text is the only record that this happened at all.
+        // the trap text is the only record.
         var msg: c.wasm_message_t = undefined;
         c.wasm_trap_message(t, &msg);
         defer c.wasm_byte_vec_delete(&msg);
@@ -325,8 +325,8 @@ pub fn main(init: std.process.Init) !void {
             printErr("Warning: cannot list '/', absolute guest paths may not resolve: {s}.\n", .{@errorName(err)});
     }
 
-    // Out of memory ends the run: a variable missing from the guest's environment
-    // would read as the program ignoring a setting the host plainly has.
+    // Out of memory ends the run: a missing variable would look like the program
+    // ignoring a setting the host has.
     var env_it = init.environ_map.iterator();
     while (env_it.next()) |entry| {
         const name = try allocator.dupeSentinel(u8, entry.key_ptr.*, 0);
@@ -350,18 +350,18 @@ pub fn main(init: std.process.Init) !void {
     // Build imports array matching the module's import list.
     // wasi_get_imports FAILS on modules with non-WASI imports (it tries to
     // resolve every import, including our custom "jit" ones), so use
-    // wasi_get_unordered_imports instead — it only fills the WASI imports as
+    // wasi_get_unordered_imports instead, which fills only the WASI imports, as
     // named externs. We then place them in module-import order and patch in
     // the custom JIT functions.
     var named_imports: c.wasmer_named_extern_vec_t = undefined;
     if (!c.wasi_get_unordered_imports(wasi_env, module, &named_imports)) {
         failWasmer("failed to get WASI imports.");
     }
-    // NOTE: named_imports and wasi_imports are deliberately NOT freed here.
+    // NOTE: named_imports and wasi_imports are NOT freed here.
     // wasm_instance_new consumes the import externs (the instance owns them
     // and frees them when deleted), and wasi_imports borrows the same extern
-    // objects from named_imports — freeing either vector would double-free the
-    // shared externs. Both are small arrays; leaking them for the process
+    // objects from named_imports, so freeing either vector would double-free
+    // the shared externs. Both are small arrays; leaking them for the process
     // lifetime is harmless in this one-shot CLI.
 
     var wasi_imports: c.wasm_extern_vec_t = undefined;

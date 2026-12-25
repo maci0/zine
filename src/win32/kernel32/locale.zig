@@ -158,8 +158,7 @@ pub fn MultiByteToWideChar(CodePage: u32, dwFlags: u32, lpMultiByteStr_ptr: usiz
 }
 
 /// Maps a UTF-16 (wide character) string to a character string. A buffer too
-/// small for the whole string fails with ERROR_INSUFFICIENT_BUFFER, instead of
-/// reporting a truncated success the caller reads as the full string.
+/// small for the whole string fails with ERROR_INSUFFICIENT_BUFFER.
 /// Implementation status: Fully implemented
 pub fn WideCharToMultiByte(CodePage: u32, dwFlags: u32, lpWideCharStr_ptr: usize, cchWideChar: i32, lpMultiByteStr_ptr: usize, cbMultiByte: i32, lpDefaultChar: ?*const u8, lpUsedDefaultChar: ?*align(1) i32) callconv(w32cc.WINAPI) i32 {
     _ = dwFlags;
@@ -713,10 +712,9 @@ fn formatInputSystemTime(lpSystemTime: usize) w32.SYSTEMTIME {
 /// folds like mktime/asctime do.
 fn dayOfWeekIndex(st: *const w32.SYSTEMTIME) usize {
     // The weekday is a function of the date, not a free field: real
-    // Windows recomputes it (the parameter is ignored), so a caller that
-    // zeroes the struct before the call used to be told every date is a
-    // Sunday. Recompute for a real calendar date; only garbage month/day
-    // falls back to folding the caller's wDayOfWeek.
+    // Windows recomputes it (the parameter is ignored), so a caller may leave
+    // the struct zeroed. Recompute for a real calendar date; only garbage
+    // month/day falls back to folding the caller's wDayOfWeek.
     if (st.wYear >= 1601 and st.wYear <= 30827 and st.wMonth >= 1 and st.wMonth <= 12 and
         st.wDay >= 1 and st.wDay <= std.time.epoch.getDaysInMonth(st.wYear, @fromBackingInt(@intCast(st.wMonth))))
     {
@@ -1008,8 +1006,8 @@ test "lstrcmpiW folds case beyond ASCII" {
     }
 
     // Case folding must not make unrelated letters equal. Cyrillic small a
-    // (U+0430) folds to itself, above Latin 'a', so the order is +1 — pin
-    // the sign, not merely non-zero, or a reversed comparator passes.
+    // (U+0430) folds to itself, above Latin 'a', so the order is +1. Pin the
+    // sign, not merely non-zero, or a reversed comparator passes.
     const cyrillic = [_:0]u16{0x0430};
     const latin = [_:0]u16{'a'};
     try testing.expectEqual(@as(i32, 1), lstrcmpiW(@intFromPtr(&cyrillic), @intFromPtr(&latin)));
@@ -1129,7 +1127,7 @@ test "LCMapStringEx maps case and reports Win32 lengths" {
 
 test "LCMapStringEx and LCMapStringW fold astral letters as code points" {
     // Deseret capital U+10400 (D801 DC00) lowers to U+10428 (D801 DC28);
-    // a per-unit loop left it unfolded. A destination of one unit must
+    // a per-unit loop would leave it unfolded. A destination of one unit must
     // not receive the lone high half either.
     var src = [_:0]u16{ 0xD801, 0xDC00, 'a' };
     const src_va = @intFromPtr(&src);
@@ -1189,13 +1187,11 @@ test "CompareStringW folds I and dotless i together only in Turkish" {
 
     // Turkish treats I and dotless i as cases of one letter, so NORM_IGNORECASE
     // folds them together; the Unicode default mapping keeps them apart.
-    // Pin the direction, not merely "not equal": != 2 also holds for the
-    // reversed order, so a comparator that swapped its operands would
-    // pass. In the default mapping plain I folds to 'i' (0x69) while
-    // dotless i stays 0x131, so "IZIR" sorts before "IZ<dotless>R". In
-    // Turkish, plain I folds to dotless i (0x131) and dotted I (0x130)
-    // folds to 'i', so the dotted spelling sorts before the dotless one
-    // and plain I sorts after dotted I.
+    // Pin the direction: != 2 also holds for the reversed order. In the default
+    // mapping plain I folds to 'i' (0x69) while dotless i stays 0x131, so
+    // "IZIR" sorts before "IZ<dotless>R". In Turkish, plain I folds to dotless
+    // i (0x131) and dotted I (0x130) folds to 'i', so the dotted spelling sorts
+    // before the dotless one and plain I sorts after dotted I.
     try testing.expectEqual(@as(i32, 2), CompareStringW(LANG_TR, NORM_IGNORECASE, p, -1, l, -1));
     try testing.expectEqual(@as(i32, 1), CompareStringW(default_lcid, NORM_IGNORECASE, p, -1, l, -1));
     try testing.expectEqual(@as(i32, 3), CompareStringW(default_lcid, NORM_IGNORECASE, l, -1, p, -1));
@@ -1264,9 +1260,9 @@ test "GetLocaleInfoW returns the same locale data as GetLocaleInfoA" {
     var wide: [64]u16 = undefined;
 
     // Pin the count, not merely > 0: the Win32 contract includes the NUL,
-    // so "0409" reports 5 and "." reports 2. A regression that dropped the
-    // terminator (or counted it twice) kept n > 0 and n == w while handing
-    // the guest a wrong buffer size. The table at the end pins the strings.
+    // so "0409" reports 5 and "." reports 2. Dropping the terminator (or
+    // counting it twice) would keep n > 0 and n == w with a wrong buffer size.
+    // The table at the end pins the strings.
     const expected = [_]struct { lc: u32, text: []const u8 }{
         .{ .lc = LCType_ILANGUAGE, .text = "0409" },
         .{ .lc = LCType_SDECIMAL, .text = "." },
@@ -1286,8 +1282,7 @@ test "GetLocaleInfoW returns the same locale data as GetLocaleInfoA" {
         try testing.expectEqual(@as(u16, 0), wide[@intCast(w - 1)]);
     }
 
-    // A language identifier is not a code page number: the wide call used to
-    // answer "1252" for every query.
+    // A language identifier is not a code page number.
     try testing.expectEqualStrings("0409", localeInfoValue(LCType_ILANGUAGE) orelse return error.TestUnexpectedResult);
     try testing.expectEqualStrings("1252", localeInfoValue(LCType_IDEFAULTANSICODEPAGE) orelse return error.TestUnexpectedResult);
     try testing.expectEqualStrings(".", localeInfoValue(LCType_SDECIMAL) orelse return error.TestUnexpectedResult);
@@ -1314,8 +1309,7 @@ test "WideCharToMultiByte joins a surrogate pair into one default character" {
     try testing.expectEqual(@as(i32, 0), used_default);
 
     // The size query counts CP1252 bytes (one per code point), not
-    // UTF-16 code units, and a short buffer fails with 122 rather than
-    // truncating the conversion and reporting success.
+    // UTF-16 code units, and a short buffer fails with 122.
     const need_pair = WideCharToMultiByte(0, 0, @intFromPtr(&src), -1, 0, 0, null, null);
     try testing.expectEqual(@as(i32, 4), need_pair);
     var tiny: [2]u8 = undefined;
@@ -1359,8 +1353,8 @@ test "WideCharToMultiByte CP_UTF8 encodes without splitting sequences" {
     try testing.expectEqual(@as(i32, 10), n);
     try testing.expectEqualSlices(u8, &.{ 0xC3, 0xA9, 0xE4, 0xBD, 0xA0, 0xF0, 0x9F, 0x98, 0x80, 0 }, dst[0..10]);
     // A buffer too small for the whole string fails with
-    // ERROR_INSUFFICIENT_BUFFER (122) instead of reporting a truncated
-    // success; the size-query result above is what sizes the retry.
+    // ERROR_INSUFFICIENT_BUFFER (122); the size-query result above is what
+    // sizes the retry.
     var small: [4]u8 = undefined;
     kernel32_error.SetLastError(0);
     const m = WideCharToMultiByte(65001, 0, @intFromPtr(&src), -1, @intFromPtr(&small), small.len, null, null);
@@ -1413,8 +1407,7 @@ test "GetStringType answers CT_CTYPE2 and CT_CTYPE3 with the winnls.h values" {
 }
 
 test "GetDateFormatW and GetTimeFormatW widen the narrow formatters" {
-    // Unicode (wide) Delphi/VCL guests format dates through the W APIs;
-    // they were generic zero-return stubs, so a leap-day date showed blank.
+    // Unicode (wide) Delphi/VCL guests format dates through the W APIs.
     const st: w32.SYSTEMTIME = .{ .wYear = 2024, .wMonth = 2, .wDayOfWeek = 4, .wDay = 29, .wHour = 13, .wMinute = 5, .wSecond = 9 };
 
     var wbuf: [64]u16 = undefined;
