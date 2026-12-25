@@ -10,7 +10,7 @@
 //! embedded after stripping. The already-compressed `assets/og.png` relies
 //! on palette encoding for savings.
 //!
-//! Paint icons are a few hundred bytes each and inline as `data:` URIs in
+//! Paint icons are a few hundred bytes each and inlined in
 //! the document or script. This adds ~2.5 KiB compressed on the critical
 //! path and removes one request per icon on both first and later paints.
 //! The URL-fetched favicon is listed and served under its document-supplied
@@ -58,10 +58,8 @@ pub const assets = [_]Asset{
     .{ .path = "app.js", .precompress = true, .digested_url = true },
     .{ .path = "win2k.css", .precompress = true, .digested_url = true },
     .{ .path = "van.min.js", .precompress = true, .digested_url = true },
-    // The SVG favicon gzip-saves about half its 961 bytes; crawlers sending
+    // Gzip takes the SVG favicon from 598 to about 319 bytes; crawlers sending
     // Accept-Encoding: gzip get the variant, identity clients the source.
-    // Its XML comment is stripped at embed time like the document's
-    // (961 B -> 457 B gzip source, ~270 B gzip stripped).
     .{ .path = "assets/favicon.svg", .precompress = true, .digested_url = true },
     // og.png stays identity: it is already-compressed image data, and the
     // negotiation keys the variant by content digest, so gzipping it here
