@@ -1,58 +1,51 @@
 /*
- * Windows 2000 Classic Theme
+ * The Windows 2000 "Windows Standard" scheme at 96 DPI.
  *
- * Pixel-accurate recreation of the Windows 2000 default "Windows Standard"
- * color scheme and UI metrics at 96 DPI.
- *
- * Color source: Win2K registry HKCU\Control Panel\Colors defaults
- * Metric source: GetSystemMetrics / NONCLIENTMETRICS at 96 DPI
- *
- * 3D border model (SM_CXEDGE = 2px per side):
- *   Raised: outer ButtonHilight/ButtonDkShadow, inner ButtonLight/ButtonShadow
- *   Sunken: outer ButtonShadow/ButtonHilight, inner ButtonDkShadow/ButtonLight
- *   Modeled as: 1px CSS border (outer) + 1px box-shadow inset (inner)
+ * Colors: HKCU\Control Panel\Colors defaults.
+ * Metrics: GetSystemMetrics and NONCLIENTMETRICS.
+ * Edges: two lines of 1px (SM_CXEDGE), drawn as the --edge-* inset shadows.
  */
 
 * { box-sizing: border-box; }
 
 /* ===================================================================
- * Win2K System Cursors (1-bit pixel-grid SVG recreations)
- *
- * Cursor source: Windows 2000 built-in user32.dll resources at 96 DPI.
- * Each SVG uses shape-rendering='crispEdges' on a 32×32 canvas with
- * exact pixel coordinates and hotspot offsets.
+ * Cursors: 1-bit pictures on a 32×32 grid, one path unit a pixel
  * =================================================================== */
 
 /* IDC_ARROW (12×19, hotspot 0 0) */
-html                        { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M0,0h1v1h-1zM0,1h2v1h-2zM0,2h1v1h-1zM2,2h1v1h-1zM0,3h1v1h-1zM3,3h1v1h-1zM0,4h1v1h-1zM4,4h1v1h-1zM0,5h1v1h-1zM5,5h1v1h-1zM0,6h1v1h-1zM6,6h1v1h-1zM0,7h1v1h-1zM7,7h1v1h-1zM0,8h1v1h-1zM8,8h1v1h-1zM0,9h1v1h-1zM9,9h1v1h-1zM0,10h1v1h-1zM10,10h1v1h-1zM0,11h1v1h-1zM7,11h5v1h-5zM0,12h1v1h-1zM4,12h1v1h-1zM7,12h1v1h-1zM0,13h1v1h-1zM3,13h1v1h-1zM5,13h1v1h-1zM8,13h1v1h-1zM0,14h1v1h-1zM2,14h1v1h-1zM5,14h1v1h-1zM8,14h1v1h-1zM0,15h2v1h-2zM6,15h1v1h-1zM9,15h1v1h-1zM0,16h1v1h-1zM6,16h1v1h-1zM9,16h1v1h-1zM7,17h1v1h-1zM10,17h1v1h-1zM8,18h2v1h-2z'/%3E%3Cpath fill='%23fff' d='M1,2h1v1h-1zM1,3h2v1h-2zM1,4h3v1h-3zM1,5h4v1h-4zM1,6h5v1h-5zM1,7h6v1h-6zM1,8h7v1h-7zM1,9h8v1h-8zM1,10h9v1h-9zM1,11h6v1h-6zM1,12h3v1h-3zM5,12h2v1h-2zM1,13h2v1h-2zM6,13h2v1h-2zM1,14h1v1h-1zM6,14h2v1h-2zM7,15h2v1h-2zM7,16h2v1h-2zM8,17h2v1h-2z'/%3E%3C/svg%3E") 0 0, default; }
+html                        { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h-4v1h1v2h1v2h1v1h-1v1h-2v-1h-1v-1h-1v-2h-1v-2h-1v1h-1v1h-1v1h-1v1h-1z'/%3E%3Cpath fill='%23fff' d='M1 2h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h-3v2h1v2h1v2h1v1h-2v-1h-1v-2h-1v-2h-1v-1h-1v1h-1v1h-1v1h-1z'/%3E%3C/svg%3E") 0 0, default; }
 
-/* IDC_HAND (17×21, hotspot 5 0) — links only; Win2K uses arrow on buttons/controls */
-:any-link { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M5,0h2v1h-2zM4,1h1v1h-1zM7,1h1v1h-1zM4,2h1v1h-1zM7,2h1v1h-1zM4,3h1v1h-1zM7,3h1v1h-1zM4,4h1v1h-1zM7,4h1v1h-1zM4,5h1v1h-1zM7,5h3v1h-3zM4,6h1v1h-1zM7,6h1v1h-1zM10,6h3v1h-3zM4,7h1v1h-1zM7,7h1v1h-1zM10,7h1v1h-1zM13,7h1v1h-1zM1,8h2v1h-2zM4,8h1v1h-1zM7,8h1v1h-1zM10,8h1v1h-1zM13,8h3v1h-3zM0,9h1v1h-1zM3,9h2v1h-2zM7,9h1v1h-1zM10,9h1v1h-1zM13,9h1v1h-1zM16,9h1v1h-1zM0,10h1v1h-1zM4,10h1v1h-1zM7,10h1v1h-1zM10,10h1v1h-1zM13,10h1v1h-1zM16,10h1v1h-1zM1,11h1v1h-1zM4,11h1v1h-1zM16,11h1v1h-1zM2,12h1v1h-1zM16,12h1v1h-1zM2,13h1v1h-1zM16,13h1v1h-1zM3,14h1v1h-1zM15,14h1v1h-1zM3,15h1v1h-1zM15,15h1v1h-1zM4,16h1v1h-1zM14,16h1v1h-1zM4,17h1v1h-1zM14,17h1v1h-1zM5,18h1v1h-1zM13,18h1v1h-1zM5,19h1v1h-1zM13,19h1v1h-1zM5,20h9v1h-9z'/%3E%3Cpath fill='%23fff' d='M5,1h2v1h-2zM5,2h2v1h-2zM5,3h2v1h-2zM5,4h2v1h-2zM5,5h2v1h-2zM5,6h2v1h-2zM8,6h2v1h-2zM5,7h2v1h-2zM8,7h2v1h-2zM11,7h2v1h-2zM5,8h2v1h-2zM8,8h2v1h-2zM11,8h2v1h-2zM1,9h2v1h-2zM5,9h2v1h-2zM8,9h2v1h-2zM11,9h2v1h-2zM14,9h2v1h-2zM1,10h3v1h-3zM5,10h2v1h-2zM8,10h2v1h-2zM11,10h2v1h-2zM14,10h2v1h-2zM2,11h2v1h-2zM5,11h11v1h-11zM3,12h13v1h-13zM3,13h13v1h-13zM4,14h11v1h-11zM4,15h11v1h-11zM5,16h9v1h-9zM5,17h9v1h-9zM6,18h7v1h-7zM6,19h7v1h-7z'/%3E%3C/svg%3E") 5 0, pointer !important; }
+/* IDC_HAND (17×21, hotspot 5 0): links only. Buttons and lists keep the arrow. */
+:any-link { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath d='M5 0h2v1h1v4h2v1h3v1h1v1h2v1h1v5h-1v2h-1v2h-1v3h-9v-3h-1v-2h-1v-2h-1v-2h-1v-1h-1v-2h1v-1h2v1h1v-8h1z'/%3E%3Cpath fill='%23fff' d='M5 1h2v10h1v-5h2v5h1v-4h2v4h1v-2h2v5h-1v2h-1v2h-1v2h-7v-2h-1v-2h-1v-2h-1v-2h-1v-1h-1v-2h2v1h1v2h1z'/%3E%3C/svg%3E") 5 0, pointer !important; }
 
 /* IDC_IBEAM (7×16, hotspot 3 8) */
 input[type="text"],
 textarea,
 .win2k-edit,
-#edit-control   { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M0,0h2v1h-2zM5,0h2v1h-2zM2,1h1v1h-1zM4,1h1v1h-1zM3,2h1v1h-1zM3,3h1v1h-1zM3,4h1v1h-1zM3,5h1v1h-1zM3,6h1v1h-1zM3,7h1v1h-1zM3,8h1v1h-1zM3,9h1v1h-1zM3,10h1v1h-1zM3,11h1v1h-1zM3,12h1v1h-1zM3,13h1v1h-1zM2,14h1v1h-1zM4,14h1v1h-1zM0,15h2v1h-2zM5,15h2v1h-2z'/%3E%3C/svg%3E") 3 8, text !important; }
+#edit-control   { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h2v1h-2zM5 0h2v1h-2zM2 1h1v1h-1zM4 1h1v1h-1zM3 2h1v12h-1zM2 14h1v1h-1zM4 14h1v1h-1zM0 15h2v1h-2zM5 15h2v1h-2z'/%3E%3C/svg%3E") 3 8, text !important; }
 
 /* IDC_SIZENS (9×21, hotspot 4 10) */
 .resize-n,
-.resize-s  { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M4,0h1v1h-1zM3,1h1v1h-1zM5,1h1v1h-1zM2,2h1v1h-1zM6,2h1v1h-1zM1,3h1v1h-1zM7,3h1v1h-1zM0,4h4v1h-4zM5,4h4v1h-4zM3,5h1v1h-1zM5,5h1v1h-1zM3,6h1v1h-1zM5,6h1v1h-1zM3,7h1v1h-1zM5,7h1v1h-1zM3,8h1v1h-1zM5,8h1v1h-1zM3,9h1v1h-1zM5,9h1v1h-1zM3,10h1v1h-1zM5,10h1v1h-1zM3,11h1v1h-1zM5,11h1v1h-1zM3,12h1v1h-1zM5,12h1v1h-1zM3,13h1v1h-1zM5,13h1v1h-1zM3,14h1v1h-1zM5,14h1v1h-1zM3,15h1v1h-1zM5,15h1v1h-1zM0,16h4v1h-4zM5,16h4v1h-4zM1,17h1v1h-1zM7,17h1v1h-1zM2,18h1v1h-1zM6,18h1v1h-1zM3,19h1v1h-1zM5,19h1v1h-1zM4,20h1v1h-1z'/%3E%3Cpath fill='%23fff' d='M4,1h1v1h-1zM3,2h3v1h-3zM2,3h5v1h-5zM4,4h1v1h-1zM4,5h1v1h-1zM4,6h1v1h-1zM4,7h1v1h-1zM4,8h1v1h-1zM4,9h1v1h-1zM4,10h1v1h-1zM4,11h1v1h-1zM4,12h1v1h-1zM4,13h1v1h-1zM4,14h1v1h-1zM4,15h1v1h-1zM4,16h1v1h-1zM2,17h5v1h-5zM3,18h3v1h-3zM4,19h1v1h-1z'/%3E%3C/svg%3E") 4 10, ns-resize !important; }
+.resize-s  { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath d='M4 0h1v1h1v1h1v1h1v1h1v1h-3v11h3v1h-1v1h-1v1h-1v1h-1v1h-1v-1h-1v-1h-1v-1h-1v-1h-1v-1h3v-11h-3v-1h1v-1h1v-1h1v-1h1z'/%3E%3Cpath fill='%23fff' d='M4 1h1v1h1v1h1v1h-2v13h2v1h-1v1h-1v1h-1v-1h-1v-1h-1v-1h2v-13h-2v-1h1v-1h1z'/%3E%3C/svg%3E") 4 10, ns-resize !important; }
 
 /* IDC_SIZEWE (21×9, hotspot 10 4) */
 .resize-w,
-.resize-e  { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M4,0h1v1h-1zM16,0h1v1h-1zM3,1h2v1h-2zM16,1h2v1h-2zM2,2h1v1h-1zM4,2h1v1h-1zM16,2h1v1h-1zM18,2h1v1h-1zM1,3h1v1h-1zM4,3h13v1h-13zM19,3h1v1h-1zM0,4h1v1h-1zM20,4h1v1h-1zM1,5h1v1h-1zM4,5h13v1h-13zM19,5h1v1h-1zM2,6h1v1h-1zM4,6h1v1h-1zM16,6h1v1h-1zM18,6h1v1h-1zM3,7h2v1h-2zM16,7h2v1h-2zM4,8h1v1h-1zM16,8h1v1h-1z'/%3E%3Cpath fill='%23fff' d='M3,2h1v1h-1zM17,2h1v1h-1zM2,3h2v1h-2zM17,3h2v1h-2zM1,4h19v1h-19zM2,5h2v1h-2zM17,5h2v1h-2zM3,6h1v1h-1zM17,6h1v1h-1z'/%3E%3C/svg%3E") 10 4, ew-resize !important; }
+.resize-e  { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath d='M4 0h1v3h11v-3h1v1h1v1h1v1h1v1h1v1h-1v1h-1v1h-1v1h-1v1h-1v-3h-11v3h-1v-1h-1v-1h-1v-1h-1v-1h-1v-1h1v-1h1v-1h1v-1h1z'/%3E%3Cpath fill='%23fff' d='M3 2h1v2h13v-2h1v1h1v1h1v1h-1v1h-1v1h-1v-2h-13v2h-1v-1h-1v-1h-1v-1h1v-1h1z'/%3E%3C/svg%3E") 10 4, ew-resize !important; }
 
 /* IDC_SIZENWSE (15×15, hotspot 7 7) */
 .resize-nw,
-.resize-se { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M0,0h5v1h-5zM0,1h1v1h-1zM5,1h1v1h-1zM0,2h1v1h-1zM4,2h1v1h-1zM0,3h1v1h-1zM4,3h1v1h-1zM0,4h1v1h-1zM2,4h2v1h-2zM5,4h1v1h-1zM1,5h1v1h-1zM4,5h1v1h-1zM6,5h1v1h-1zM5,6h1v1h-1zM7,6h1v1h-1zM6,7h1v1h-1zM8,7h1v1h-1zM7,8h1v1h-1zM9,8h1v1h-1zM8,9h1v1h-1zM10,9h1v1h-1zM13,9h1v1h-1zM9,10h1v1h-1zM11,10h2v1h-2zM14,10h1v1h-1zM10,11h1v1h-1zM14,11h1v1h-1zM10,12h1v1h-1zM14,12h1v1h-1zM9,13h1v1h-1zM14,13h1v1h-1zM10,14h5v1h-5z'/%3E%3Cpath fill='%23fff' d='M1,1h4v1h-4zM1,2h3v1h-3zM1,3h3v1h-3zM1,4h1v1h-1zM4,4h1v1h-1zM5,5h1v1h-1zM6,6h1v1h-1zM7,7h1v1h-1zM8,8h1v1h-1zM9,9h1v1h-1zM10,10h1v1h-1zM13,10h1v1h-1zM11,11h3v1h-3zM11,12h3v1h-3zM10,13h4v1h-4z'/%3E%3C/svg%3E") 7 7, nwse-resize !important; }
+.resize-se { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h5v1h1v1h-1v2h1v1h1v1h1v1h1v1h1v1h1v1h2v-1h1v1h1v5h-5v-1h-1v-1h1v-2h-1v-1h-1v-1h-1v-1h-1v-1h-1v-1h-1v-1h-2v1h-1v-1h-1z'/%3E%3Cpath fill='%23fff' d='M1 1h4v1h-1v2h-2v1h-1zM4 4h1v1h-1zM5 5h1v1h-1zM6 6h1v1h-1zM7 7h1v1h-1zM8 8h1v1h-1zM9 9h1v1h-1zM10 10h1v1h-1zM13 10h1v4h-4v-1h1v-2h2z'/%3E%3C/svg%3E") 7 7, nwse-resize !important; }
 
 /* IDC_SIZENESW (15×15, hotspot 7 7) */
 .resize-ne,
-.resize-sw { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M10,0h5v1h-5zM9,1h1v1h-1zM14,1h1v1h-1zM10,2h1v1h-1zM14,2h1v1h-1zM10,3h1v1h-1zM14,3h1v1h-1zM9,4h1v1h-1zM11,4h2v1h-2zM14,4h1v1h-1zM8,5h1v1h-1zM10,5h1v1h-1zM13,5h1v1h-1zM7,6h1v1h-1zM9,6h1v1h-1zM6,7h1v1h-1zM8,7h1v1h-1zM5,8h1v1h-1zM7,8h1v1h-1zM1,9h1v1h-1zM4,9h1v1h-1zM6,9h1v1h-1zM0,10h1v1h-1zM2,10h2v1h-2zM5,10h1v1h-1zM0,11h1v1h-1zM4,11h1v1h-1zM0,12h1v1h-1zM4,12h1v1h-1zM0,13h1v1h-1zM5,13h1v1h-1zM0,14h5v1h-5z'/%3E%3Cpath fill='%23fff' d='M10,1h4v1h-4zM11,2h3v1h-3zM11,3h3v1h-3zM10,4h1v1h-1zM13,4h1v1h-1zM9,5h1v1h-1zM8,6h1v1h-1zM7,7h1v1h-1zM6,8h1v1h-1zM5,9h1v1h-1zM1,10h1v1h-1zM4,10h1v1h-1zM1,11h3v1h-3zM1,12h3v1h-3zM1,13h4v1h-4z'/%3E%3C/svg%3E") 7 7, nesw-resize !important; }
+.resize-sw { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath d='M10 0h5v5h-1v1h-1v-1h-2v1h-1v1h-1v1h-1v1h-1v1h-1v1h-1v2h1v1h-1v1h-5v-5h1v-1h1v1h2v-1h1v-1h1v-1h1v-1h1v-1h1v-1h1v-2h-1v-1h1z'/%3E%3Cpath fill='%23fff' d='M10 1h4v4h-1v-1h-2v-2h-1zM10 4h1v1h-1zM9 5h1v1h-1zM8 6h1v1h-1zM7 7h1v1h-1zM6 8h1v1h-1zM5 9h1v1h-1zM1 10h1v1h2v2h1v1h-4zM4 10h1v1h-1z'/%3E%3C/svg%3E") 7 7, nesw-resize !important; }
 
-/* Fullscreen games render their own cursor; hide the browser one */
-canvas                      { cursor: none; }
+/* Win2K never swaps the arrow for another shape over a control; without this
+   the browser's own arrow takes over on buttons and lists. The hourglass shows
+   while nothing on screen can answer: before the first connection. */
+button, input, select, label, canvas { cursor: inherit; }
+/* IDC_WAIT (13×22, hotspot 6 11) */
+.booting #desktop-area { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h13v3H0zM1 3h11v4l-3 3v2l3 3v4H1v-4l3-3v-2L1 7zM0 19h13v3H0z'/%3E%3Cpath fill='%23fff' d='M1 1h11v1H1zM2 3h9v3l-3 3v4l3 3v3H2v-3l3-3V9L2 6zM1 20h11v1H1z'/%3E%3Cpath d='M4 5h1v1H4zM6 5h1v1H6zM8 5h1v1H8zM5 6h1v1H5zM7 6h1v1H7zM6 7h1v1H6zM6 9h1v1H6zM6 13h1v1H6zM5 16h1v1H5zM7 16h1v1H7zM4 17h1v1H4zM6 17h1v1H6zM8 17h1v1H8zM3 18h1v1H3zM5 18h1v1H5zM7 18h1v1H7zM9 18h1v1H9z'/%3E%3C/svg%3E") 6 11, wait; }
 
 :root {
     /* ===== System Colors (GetSysColor / SystemColors) ===== */
@@ -69,61 +62,36 @@ canvas                      { cursor: none; }
 
     /* Text */
     --sys-text:         #000000;  /* ButtonText / ControlText                 RGB 0,0,0       */
-    --sys-gray-text:    #595959;  /* GrayText (disabled). 4.6:1 on --sys-face,
-                                     above the 3:1 floor for disabled text.   */
+    --sys-gray-text:    #808080;  /* GrayText, painted with a white copy one
+                                     pixel down and right. Disabled text only:
+                                     anything to be read uses --sys-text.     */
 
     /* Window */
     --sys-window:       #FFFFFF;  /* Window (client background)               RGB 255,255,255 */
     --sys-window-text:  #000000;  /* WindowText                               RGB 0,0,0       */
     --sys-frame:        #000000;  /* WindowFrame                              RGB 0,0,0       */
 
-    /* Title bars */
-    --sys-title:        #0A246A;  /* ActiveTitle / ActiveCaption               RGB 10,36,106   */
-    /* White title text needs 4.5:1 everywhere on the bar (WCAG 1.4.3); the
-       classic gradient end #A6CAF0 gave 1.7:1, so the active gradient stops
-       at a navy that stays near 6:1 instead. */
-    --sys-title-grad:   #2F5D8A;  /* GradientActiveTitle, darkened for 1.4.3   RGB 47,93,138   */
+    /* Title bars. The bar runs from the caption color to its true gradient
+       end, but white text needs 4.5:1 under it (WCAG 1.4.3) and #A6CAF0 gives
+       1.7:1, so the part behind the text stops at --sys-title-mid (9:1) and
+       only the part after it, under the buttons, reaches the end color. */
+    --sys-title:        #0A246A;  /* ActiveTitle / ActiveCaption              RGB 10,36,106   */
+    --sys-title-mid:    #2B4983;
+    --sys-title-grad:   #A6CAF0;  /* GradientActiveTitle                      RGB 166,202,240 */
     --sys-title-text:   #FFFFFF;  /* TitleText / CaptionText                  RGB 255,255,255 */
-    /* InactiveCaption white-on-#808080 is 3.95:1 and on its gradient end
-       #C0C0C0 1.8:1, so both stops darken until white clears 4.5:1. */
-    --sys-ititle:       #707070;  /* InactiveTitle / InactiveCaption           RGB 112,112,112 */
-    --sys-ititle-grad:  #757575;  /* GradientInactiveTitle, darkened for 1.4.3 RGB 117,117,117 */
-    --sys-ititle-text:  #FFFFFF;  /* InactiveTitleText. White clears 4.5:1 on
-                                     the inactive caption; the classic face
-                                     color did not.                           */
+    /* White on the classic #808080 is 3.95:1, so the text part is darker. */
+    --sys-ititle:       #707070;  /* InactiveTitle, darkened for 1.4.3        RGB 112,112,112 */
+    --sys-ititle-mid:   #757575;
+    --sys-ititle-grad:  #C0C0C0;  /* GradientInactiveTitle                    RGB 192,192,192 */
 
     /* Selection */
     --sys-sel:          #0A246A;  /* Hilight / Highlight                      RGB 10,36,106   */
     --sys-sel-text:     #FFFFFF;  /* HilightText / HighlightText              RGB 255,255,255 */
-    --sys-hot:          #000080;  /* HotTrackingColor                         RGB 0,0,128     */
+    --sys-sel-focus:    #F5DB95;  /* A focus rectangle inverts what is under
+                                     it: this is the selection color inverted. */
 
     --sys-error:        #9E0000;  /* Inline validation text. 7:1 on the dialog
                                      face, so the message is not color alone. */
-
-    /* Zine's own mark (the green bar in favicon/exe/gb.svg), worn only
-     * by host chrome; guest surfaces keep the era tokens above. The
-     * brand green (#8BAC0F) is 1.7:1 on the face, so the slab tokens
-     * below darken it to clear 3:1 for a graphical cue (WCAG 1.4.11);
-     * the brand value itself stays in the icons. */
-    --zine-accent:      #446104;
-
-    /* The Game Boy cartridge buttons in gb.svg (and its inlined twin in
-     * app.js) are magenta no other surface uses, so the pair states its
-     * own token instead of spending bare hex in the file. */
-    --sys-cart-button:  #A00050;
-
-    /* The Start flag's four panes (start.svg and its inlined twin in
-     * index.html) are fills no other surface uses, so the set states its
-     * own tokens instead of spending bare hex in the file. One token
-     * each: the panes stay distinguishable in sequence. */
-    --zine-flag-red:    #F05128;
-    --zine-flag-green:  #80C030;
-    --zine-flag-blue:   #00A0E0;
-    --zine-flag-yellow: #FFC000;
-
-    /* Menu and popup drop shadows, one token each: the same 2px/3px
-     * offset in three rules pointed at one strength instead. */
-    --sys-drop-shadow:  rgba(0,0,0,0.3);
 
     /* Menu */
     --sys-menu:         #D4D0C8;  /* Menu                                     RGB 212,208,200 */
@@ -133,56 +101,65 @@ canvas                      { cursor: none; }
     --sys-info:         #FFFFE1;  /* InfoWindow / Info                        RGB 255,255,225 */
     --sys-info-text:    #000000;  /* InfoText                                 RGB 0,0,0       */
 
-    /* Scrollbar */
-    --sys-scrollbar:    #D4D0C8;  /* Scrollbar                                RGB 212,208,200 */
+    /* The common dialog Places Bar: ButtonShadow, darkened like the inactive
+       caption so its white labels clear 4.5:1. */
+    --sys-places-bar:   #707070;
+
+    /* ===== Edges (DrawEdge), outer line then inner line ===== */
+
+    --edge-window:  inset -1px -1px var(--sys-dk-shadow), inset 1px 1px var(--sys-light),
+                    inset -2px -2px var(--sys-shadow), inset 2px 2px var(--sys-hilight);
+    --edge-button:  inset -1px -1px var(--sys-dk-shadow), inset 1px 1px var(--sys-hilight),
+                    inset -2px -2px var(--sys-shadow), inset 2px 2px var(--sys-light);
+    --edge-pressed: inset -1px -1px var(--sys-hilight), inset 1px 1px var(--sys-dk-shadow),
+                    inset -2px -2px var(--sys-light), inset 2px 2px var(--sys-shadow);
+    --edge-well:    inset -1px -1px var(--sys-hilight), inset 1px 1px var(--sys-shadow),
+                    inset -2px -2px var(--sys-light), inset 2px 2px var(--sys-dk-shadow);
+    --edge-raised:  inset -1px -1px var(--sys-shadow), inset 1px 1px var(--sys-hilight);
+    --edge-sunken:  inset -1px -1px var(--sys-hilight), inset 1px 1px var(--sys-shadow);
+
+    /* The same well and the etched group box line as border images, for boxes
+       that scroll (an inset shadow is painted under the content) or whose
+       border has a gap (a fieldset). A data URI cannot read the tokens. */
+    --well-image:   url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='5' height='5' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M0 0h5v5H0z'/%3E%3Cpath fill='gray' d='M0 0h4v4H0z'/%3E%3Cpath fill='%23d4d0c8' d='M1 1h3v3H1z'/%3E%3Cpath fill='%23404040' d='M1 1h2v2H1z'/%3E%3C/svg%3E") 2;
+    --etched-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='5' height='5' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M0 0h5v5H0z'/%3E%3Cpath fill='gray' d='M0 0h4v4H0z'/%3E%3Cpath fill='%23fff' d='M1 1h2v2H1z'/%3E%3C/svg%3E") 2;
+
+    /* One white pixel, one face pixel: scrollbar tracks and pressed taskbar buttons. */
+    --dither:       conic-gradient(var(--sys-hilight) 25%, var(--sys-face) 0 50%, var(--sys-hilight) 0 75%, var(--sys-face) 0) 0 0 / 2px 2px;
+
+    /* As a mask: every other pixel shows, so two flat colors mix. */
+    --checker:      conic-gradient(#000 25%, transparent 0 50%, #000 0 75%, transparent 0) 0 0 / 2px 2px;
+
+    /* The arrow of a combo box: a 17px raised button with a 7px triangle. */
+    --combo-arrow:  url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='17' shape-rendering='crispEdges'%3E%3Cpath fill='%23404040' d='M0 0h16v17H0z'/%3E%3Cpath fill='%23d4d0c8' d='M0 0h15v16H0z'/%3E%3Cpath fill='gray' d='M1 1h14v15H1z'/%3E%3Cpath fill='%23fff' d='M1 1h13v14H1z'/%3E%3Cpath fill='%23d4d0c8' d='M2 2h12v13H2z'/%3E%3Cpath d='M4 7h7v1H4zM5 8h5v1H5zM6 9h3v1H6zM7 10h1v1H7z'/%3E%3C/svg%3E");
 
     /* ===== Typography (NONCLIENTMETRICS lfMessageFont at 96 DPI) ===== */
 
-    /* The Win2k faces carry no glyphs outside Latin-1, and 'Noto Sans' and the
-     * DejaVu and Liberation faces stop at Cyrillic and Greek, so the script
-     * families are named explicitly before the generic fallback. 'Noto Sans
+    /* Tahoma 8pt. 'DejaVu Sans Condensed' is the common Linux face nearest its
+     * widths. These faces carry no glyphs outside Latin, Greek and Cyrillic,
+     * so the script families are named before the generic fallback; 'Noto Sans
      * CJK' and 'Noto Sans Arabic' are font-config aliases that also resolve
-     * to the SC/TC/JP/KR and regular cuts, so a stock Linux desktop matches
-     * them without the script subfamily having to be guessed. */
-    --font-ui:   'MS Sans Serif', 'Microsoft Sans Serif', 'Tahoma', 'Noto Sans', 'DejaVu Sans', 'Liberation Sans', 'Noto Sans CJK', 'Noto Sans Arabic', 'Noto Sans Hebrew', 'Noto Sans Devanagari', sans-serif;
-    --font-mono: 'Lucida Console', 'Consolas', 'Courier New', 'DejaVu Sans Mono', 'Noto Sans Mono', 'Noto Sans Mono CJK', 'Noto Sans Mono Arabic', monospace;
+     * to the SC/TC/JP/KR and regular cuts. */
+    --font-ui:   Tahoma, 'DejaVu Sans Condensed', Verdana, 'DejaVu Sans', 'Noto Sans', 'Noto Sans CJK', 'Noto Sans Arabic', 'Noto Sans Hebrew', 'Noto Sans Devanagari', sans-serif;
+    --font-mono: 'Lucida Console', Consolas, 'Courier New', 'DejaVu Sans Mono', 'Noto Sans Mono', 'Noto Sans Mono CJK', 'Noto Sans Mono Arabic', monospace;
 
-    /* ===== Surfaces outside the GetSysColor set =====
-     * Paint used by controls whose fill is not a system color:
-     * the common dialog Places Bar.
-     */
-
-    /* Places-bar blues, tints of the caption navy: the bar's own pair,
-       stated as tokens so the gradient stops can be retuned in one
-       place instead of drifting from the title-bar blues beside them. */
-    --sys-place-bar:      #39597F;
-    --sys-place-bar-hi:   #3A5F8A;
-    --sys-places-bar:     linear-gradient(to bottom, var(--sys-place-bar), var(--sys-place-bar-hi) 30%, var(--sys-place-bar));
-    /* Places-bar item states, as tints of its white label and its black
-       shadow: the same mixes the item rules below spelled as bare rgba(). */
-    --sys-place-hover-border: rgba(255,255,255,0.4);
-    --sys-place-hover-bg:     rgba(255,255,255,0.12);
-    --sys-place-active-bg:    rgba(0,0,0,0.15);
-    --sys-place-active-shadow: rgba(0,0,0,0.2);
+    /* Native widgets this stylesheet does not repaint (the color chooser, the
+     * date picker's calendar) take a light palette on a dark-mode system. */
+    color-scheme: light;
 }
 
 /* ===== Base ===== */
-
-/* Native widgets this stylesheet does not repaint (the color chooser's
- * swatch well, the date picker's calendar button, the combo dropdown
- * list) take the browser's default palette unless told otherwise.
- * Declaring the era as light-only keeps them in the sys tokens instead
- * of a dark-mode browser default that matches nothing here. */
-:root { color-scheme: light; }
 
 ::selection {
     background-color: var(--sys-sel);
     color: var(--sys-sel-text);
 }
 
-/* Firefox paints its scrollbars from the generic palette; point it at
- * the same face/shadow pair the WebKit scrollbar rules below use. */
-html { scrollbar-color: var(--sys-face) var(--sys-scrollbar); }
+/* Firefox has no scrollbar parts to paint. An engine that has them must not
+ * see this: the property turns its ::-webkit-scrollbar rules off. */
+@supports not selector(::-webkit-scrollbar) {
+    html { scrollbar-color: var(--sys-face) var(--sys-light); }
+}
 
 body {
     background-color: var(--sys-desktop);
@@ -192,255 +169,191 @@ body {
     margin: 0;
     overflow: hidden;
     /* dvh tracks the visible viewport as mobile browser chrome shows and
-       hides; 100vh alone left the taskbar under the URL bar. The block
-       below re-declares it for engines with dvh support. */
+       hides; 100vh alone left the taskbar under the URL bar. */
     height: 100vh;
     height: 100dvh;
     user-select: none;
 }
 
+button, input, select, textarea { font: inherit; border-radius: 0; }
+
 /* ===================================================================
- * Window  (SM_CXFRAME/SM_CYFRAME = 4px resize frame)
+ * Window  (SM_CXFRAME = 4px sizing frame, SM_CXFIXEDFRAME = 3px)
  *
- * Layout from outside in:
- *   1px  outline    — WindowFrame (#000)
- *   1px  border     — ButtonHilight / ButtonDkShadow
- *   1px  box-shadow — ButtonLight  / ButtonShadow       (paints over padding)
- *   2px  padding    — face-colored gap
- *   ---- content (title bar, menu, client) ----
- * Total visual frame = 1 + 1 + 1 + 1 = 4px  (outline is non-layout)
+ * EDGE_RAISED (2px) and then face up to the frame width. A window opens in the
+ * middle of the work area; app.js pins it there on the first drag. Auto margins
+ * keep it on whole pixels, which a translate(-50%) does not.
  * =================================================================== */
 
 .win2k-window {
     position: absolute;
+    inset: 0 0 28px;
+    margin: auto;
+    width: fit-content;
+    height: fit-content;
     background-color: var(--sys-face);
-    outline: 1px solid var(--sys-frame);
-    border: 1px solid;
-    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
-    box-shadow: inset 1px 1px var(--sys-light), inset -1px -1px var(--sys-shadow);
+    box-shadow: var(--edge-window);
     display: flex;
     flex-direction: column;
-    padding: 2px;
+    padding: 4px;
 }
 
+/* No larger than the page: the title bar has to stay in reach. */
+#main-window { min-width: 112px; max-width: 100vw; max-height: calc(100vh - 28px); max-height: calc(100dvh - 28px); }
+#main-window.maximized { max-width: none; max-height: none; }
+/* The host's first messages size and name the window; the last one ended it. */
+:is(.booting, .ended) :is(#main-window, #taskbar-app-btn, .taskbar-band:has(#taskbar-app-btn)) { visibility: hidden; }
+
 /* ===================================================================
- * Title Bar  (SM_CYCAPTION = 18px)
+ * Title Bar  (SM_CYCAPTION = 18px + 1px of face)
  *
- * |frame| icon(16px) |2px| text |  stretch  | buttons(18×18) |frame|
+ * |2px| icon(16px) |2px| text |  stretch  | buttons(16×14) |2px|
  * =================================================================== */
 
 .win2k-titlebar {
-    background: linear-gradient(to right, var(--sys-title), var(--sys-title-grad));
+    background-color: var(--sys-title-mid);
     color: var(--sys-title-text);
-    padding: 0 2px;
     font-weight: bold;
-    font-size: 11px;
+    line-height: 18px;
     display: flex;
-    justify-content: space-between;
-    align-items: center;
     height: 18px;
-    min-height: 18px;
+    flex-shrink: 0;
+    margin-bottom: 1px;
+    /* The guest sizes its window; a long title is cut short, never the size. */
+    contain: inline-size;
     touch-action: none;    /* a drag, as on the resize handles below */
-}
-
-.win2k-titlebar.inactive {
-    background: linear-gradient(to right, var(--sys-ititle), var(--sys-ititle-grad));
-    color: var(--sys-ititle-text);
-}
-
-/* Host dialogs (common dialogs, message boxes) wear Zine's accent as an
- * inset slab on the title bar, the same mark as the status line and Start
- * button. Guest dialogs and the main window keep the era bar untouched. */
-.win2k-titlebar.host {
-    box-shadow: inset 4px 0 0 var(--zine-accent);
-}
-
-/* A host window with no title bar (the file dialog's frame hole, whose
- * title lives in the dialog header) wears the slab down its left edge
- * instead, the FLTK twin's full-height bar in add_host_accent. */
-.win2k-window.host {
-    box-shadow: inset 1px 1px var(--sys-light), inset -1px -1px var(--sys-shadow), inset 4px 0 0 var(--zine-accent);
 }
 
 .win2k-titlebar-text {
     display: flex;
     align-items: center;
-    gap: 2px;             /* SM_CXSMICON padding */
+    gap: 3px;
+    min-width: 0;
+    padding: 0 6px 0 2px;
+    background: linear-gradient(to right, var(--sys-title), var(--sys-title-mid));
+}
+
+.win2k-titlebar-text span {
     overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
 }
 
+.win2k-titlebar-text img, .win2k-titlebar-text svg { flex: none; }
+
 .win2k-titlebar-buttons {
     display: flex;
-    gap: 2px;
+    flex: 1 0 auto;
+    justify-content: flex-end;
+    padding: 2px 2px 2px 0;
+    background: linear-gradient(to right, var(--sys-title-mid), var(--sys-title-grad));
 }
 
-/* Caption buttons (visual 16x14 inside the 18px bar; the hit area is
-   padded out to the WCAG 2.5.8 minimum of 24x24 CSS px with the tray-volume
-   ::before pattern, so adjacent buttons keep their classic spacing). */
+.win2k-titlebar.inactive { background-color: var(--sys-ititle-mid); }
+.inactive .win2k-titlebar-text { background: linear-gradient(to right, var(--sys-ititle), var(--sys-ititle-mid)); }
+.inactive .win2k-titlebar-buttons { background: linear-gradient(to right, var(--sys-ititle-mid), var(--sys-ititle-grad)); }
+
+/* What Windows says of a window whose program stopped answering. */
+.offline #window-title::after { content: " (Not Responding)"; }
+
+/* Caption buttons: 16×14, minimize and maximize touching, close apart. The hit
+   area is padded out to 24px with ::before (WCAG 2.5.8). */
 
 .win2k-titlebar-btn {
     width: 16px;
     height: 14px;
     background-color: var(--sys-face);
-    border: 1px solid;
-    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
-    box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
-    display: flex;
-    align-items: center;
-    justify-content: center;
+    border: 0;
+    box-shadow: var(--edge-button);
     padding: 0;
     position: relative;
-    font: inherit;
-    color: inherit;
-    cursor: default;
-    outline: none;
+    color: var(--sys-text);
 }
 
-/* WCAG 2.5.8: the visible face stays 16x14, the click/focus area is 24x24. */
+.win2k-titlebar-btn:last-child { margin-left: 2px; }
+
 .win2k-titlebar-btn::before {
     content: '';
     position: absolute;
-    top: -5px;
-    left: -4px;
-    right: -4px;
-    bottom: -5px;
+    inset: -5px 0;
 }
 
-/* Programmatic focus (dialog landings, Esc returns) does not always
-   match :focus-visible; the ring must still show (WCAG 2.4.7). */
-.win2k-titlebar-btn:focus {
-    outline: 2px dotted var(--sys-text);
-    outline-offset: -3px;
+.win2k-titlebar-btn:last-child::before { right: -6px; left: -2px; }
+
+.win2k-titlebar-btn:focus { outline: none; }
+
+/* The face is too small for a rectangle inside it. */
+.win2k-titlebar-btn:focus-visible {
+    outline: 1px dotted var(--sys-text);
+    outline-offset: 0;
 }
 
-.win2k-titlebar-btn:active {
-    border-color: var(--sys-dk-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-dk-shadow);
-    box-shadow: inset 1px 1px 0 var(--sys-shadow);
-}
+.win2k-titlebar-btn:active { box-shadow: var(--edge-pressed); }
+.win2k-titlebar-btn:active .btn-glyph { transform: translate(1px, 1px); }
 
-.win2k-titlebar-btn:active .btn-glyph {
-    transform: translate(1px, 1px);
-}
-
-/* Minimize glyph — 8×2 line at bottom */
-.btn-minimize {
-    width: 8px;
-    height: 2px;
-    background-color: var(--sys-text);
+/* Glyphs, on the 16×14 grid of the button (Marlett 0, 1, 2 and r). */
+.btn-glyph {
     position: absolute;
-    bottom: 3px;
-    left: 3px;
+    inset: 0;
+    background-color: currentColor;
+    mask: var(--glyph) no-repeat;
 }
-
-/* Maximize glyph — 9×9 rectangle with 2px top border */
-.btn-maximize {
-    width: 9px;
-    height: 9px;
-    border: 1px solid var(--sys-text);
-    border-top: 2px solid var(--sys-text);
-    position: absolute;
-    top: 1px;
-    left: 3px;
-}
-
-/* Restore glyph — two overlapping rectangles, the maximized window's way back */
-.btn-restore {
-    position: absolute;
-    top: 0;
-    left: 2px;
-    width: 7px;
-    height: 6px;
-    border: 1px solid var(--sys-text);
-}
-
-.btn-restore::after {
-    content: '';
-    position: absolute;
-    right: -3px;
-    bottom: -3px;
-    width: 7px;
-    height: 6px;
-    border: 1px solid var(--sys-text);
-    border-top-color: transparent;
-    background-color: var(--sys-face);
-    box-sizing: border-box;
-}
-
-/* Close glyph — X from two rotated lines */
-.btn-close {
-    width: 8px;
-    height: 8px;
-    position: absolute;
-    top: 2px;
-    left: 3px;
-}
-
-.btn-close::before,
-.btn-close::after {
-    content: '';
-    position: absolute;
-    width: 10px;
-    height: 2px;
-    background-color: var(--sys-text);
-    top: 3px;
-    left: -1px;
-}
-.btn-close::before { transform: rotate(45deg); }
-.btn-close::after  { transform: rotate(-45deg); }
+.btn-minimize { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='14' shape-rendering='crispEdges'%3E%3Cpath d='M4 9h6v2H4z'/%3E%3C/svg%3E"); }
+.btn-maximize { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='14' shape-rendering='crispEdges'%3E%3Cpath d='M3 2h9v9H3zM4 4v6h7V4z' fill-rule='evenodd'/%3E%3C/svg%3E"); }
+.btn-restore  { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='14' shape-rendering='crispEdges'%3E%3Cpath d='M5 2h6v6H9V7h1V4H6v1H5zM3 5h6v6H3zM4 7v3h4V7z' fill-rule='evenodd'/%3E%3C/svg%3E"); }
+.btn-close    { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='14' shape-rendering='crispEdges'%3E%3Cpath d='M4 3h2v1h1v1h2V4h1V3h2v1h-1v1h-1v1H9v1h1v1h1v1h1v1h-2V9H9V8H7v1H6v1H4V9h1V8h1V7h1V6H6V5H5V4H4z'/%3E%3C/svg%3E"); }
 
 /* ===================================================================
- * Menu Bar  (SM_CYMENU = 18px)
+ * Menu Bar  (SM_CYMENU = 18px + 1px of face)
  *
- * |6px| text |6px|  — per item
+ * Windows 2000 lifts the title under the pointer and presses the open one;
+ * the navy bar is for the rows of a popup.
  * =================================================================== */
 
 #menu-bar {
-    width: 100%;
-    background-color: var(--sys-menu);
     color: var(--sys-menu-text);
     display: flex;
     flex-wrap: wrap;
-    font-size: 11px;
-    border-bottom: 1px solid var(--sys-shadow);
-    border-top: 1px solid var(--sys-hilight);
-    padding: 0;
-    min-height: 18px;
+    margin-bottom: 1px;
+    /* The menu wraps to the guest's width, it does not widen the window. */
+    contain: inline-size;
 }
+
+/* A guest without a menu has no menu bar. */
+#menu-bar:empty { display: none; }
 
 .menu-item {
     position: relative;
-    padding: 2px 6px;     /* 6px horizontal padding per spec */
-    /* WCAG 2.5.8: 24px minimum target; the box is at least that tall
-       without changing the 6px horizontal inset. */
-    min-height: 24px;
-    display: flex;
-    align-items: center;
+    padding: 0 7px;
+    height: 18px;
+    line-height: 17px;
+    white-space: nowrap;
 }
 
-.menu-item:hover,
+.menu-item:hover { box-shadow: var(--edge-raised); }
+.menu-item.open { box-shadow: var(--edge-sunken); padding: 1px 6px 0 8px; }
+
 .menu-item:focus-visible {
-    background-color: var(--sys-sel);
-    color: var(--sys-sel-text);
-    /* The highlight is the focus cue; the outline stays so a high-contrast
-       theme, which drops the background, still shows where focus is. */
-    outline: 1px dotted var(--sys-sel-text);
+    outline: 1px dotted var(--sys-text);
     outline-offset: -2px;
 }
 
-/* Popup / dropdown menu */
+/* Popup / dropdown menu: EDGE_RAISED and 1px of face around the rows. */
 
 .popup-menu,
 .taskbar-context-menu {
     display: none;
     background-color: var(--sys-menu);
-    border: 1px solid var(--sys-frame);
-    box-shadow: inset 1px 1px 0 var(--sys-hilight),
-                inset -1px -1px 0 var(--sys-shadow),
-                2px 2px 3px var(--sys-drop-shadow);
-    min-width: 160px;
-    padding: 2px 0;
+    color: var(--sys-menu-text);
+    box-shadow: var(--edge-window);
+    padding: 3px;
+    line-height: 13px;
 }
+
+/* The menu effect of Windows 2000. */
+.popup-menu,
+.taskbar-context-menu { animation: menu-fade 0.15s linear; }
+@keyframes menu-fade { from { opacity: 0; } }
 
 .popup-menu {
     position: absolute;
@@ -449,68 +362,75 @@ body {
     z-index: 3000;
 }
 
-/* A hover opens a dropdown for a mouse; a tap opens it for a finger, and the
-   class the tap sets keeps it open after the finger leaves. */
-.menu-item:hover > .popup-menu,
 .menu-item.open > .popup-menu,
 .popup-item.open > .popup-menu {
     display: block;
 }
 
-/* A submenu opens beside its row, on the left when the right has no room. */
-.popup-item > .popup-menu { top: -3px; left: 100%; }
-.popup-item > .popup-menu.flipped { left: auto; right: 100%; }
-.taskbar-context-menu .popup-item > .popup-menu { top: auto; bottom: -3px; }
-
-.popup-item[aria-haspopup]::after {
-    content: '▸';
-    position: absolute;
-    right: 6px;
-}
+/* A submenu opens beside its row, its first row level with it. app.js flips it
+   to the left, or moves it up, when the page has no room. */
+.popup-item > .popup-menu { top: -3px; left: calc(100% - 1px); }
+.popup-item > .popup-menu.flipped { left: auto; right: calc(100% - 1px); }
 
 .popup-item {
-    padding: 2px 20px 2px 22px;
-    color: var(--sys-menu-text);
-    white-space: nowrap;
+    padding: 2px 22px 2px 20px;
+    min-height: 17px;
+    /* The text on both sides of an underlined letter keeps its spaces. */
+    white-space: pre;
     position: relative;
-    /* WCAG 2.5.8 floor: a text-only row was ~15px tall. */
-    min-height: 24px;
     display: flex;
     align-items: center;
 }
 
+/* The accelerator column, right of the widest command. */
+.popup-accel { margin-left: auto; padding-left: 20px; }
+
+/* The submenu arrow and the check mark , in the row's text color. */
+.popup-item[aria-haspopup]::after,
 .popup-item.checked::before {
-    content: '✓';
+    content: '';
     position: absolute;
-    left: 6px;
-    top: 2px;
-    font-size: 11px;
-    line-height: 1;
+    width: 9px;
+    height: 9px;
+    top: calc(50% - 5px);
+    background-color: currentColor;
+    mask: var(--glyph) center no-repeat;
 }
+.popup-item[aria-haspopup]::after { right: 6px; --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='7' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h1v1h1v1h1v1h1v1H3v1H2v1H1v1H0z'/%3E%3C/svg%3E"); }
+.popup-item.checked::before { left: 5px; --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='7' height='7' shape-rendering='crispEdges'%3E%3Cpath d='M0 2h1v1h1v1h1V3h1V2h1V1h1V0h1v3H6v1H5v1H4v1H3v1H2V6H1V5H0z'/%3E%3C/svg%3E"); }
+
+/* The pointer takes the focus with it, so one row at a time is lit. */
+.popup-item:focus-visible,
+.popup-item:focus:hover,
+.popup-item.open {
+    background-color: var(--sys-sel);
+    color: var(--sys-sel-text);
+    outline: none;
+}
+/* The rows of an open submenu are not its parent's color. */
+.popup-item.open > .popup-menu { color: var(--sys-menu-text); }
 
 .menu-item.disabled,
 .popup-item.disabled {
     color: var(--sys-gray-text);
+    text-shadow: 1px 1px var(--sys-hilight);
     pointer-events: none;
 }
 
-.popup-item:hover,
-.popup-item:focus-visible {
-    background-color: var(--sys-sel);
-    color: var(--sys-sel-text);
-    outline: 1px dotted var(--sys-sel-text);
-    outline-offset: -2px;
-}
+/* The window menu has the glyphs of the caption buttons. */
+.popup-item > .btn-glyph { inset: 1px auto auto 1px; width: 16px; height: 14px; }
+
+#context-menu-overlay { position: fixed; inset: 0; z-index: 9000; }
+#context-menu-overlay > .popup-menu { display: block; }
 
 .popup-separator {
-    height: 0;
-    border-top: 1px solid var(--sys-shadow);
-    border-bottom: 1px solid var(--sys-hilight);
-    margin: 3px 2px;
+    height: 2px;
+    background: linear-gradient(var(--sys-shadow) 50%, var(--sys-hilight) 0);
+    margin: 3px 1px 4px;
 }
 
 /* ===================================================================
- * Taskbar Context Menu  (right-click on taskbar app button)
+ * Taskbar menus: the Start menu and the window menu
  * =================================================================== */
 
 .taskbar-context-menu {
@@ -518,120 +438,177 @@ body {
     z-index: 7000;
 }
 
-.taskbar-context-menu .popup-item {
-    padding: 2px 20px;
-}
-
-.taskbar-context-menu .popup-header {
-    padding: 2px 8px;
-    color: var(--sys-gray-text);
-    font-size: 10px;
-    font-weight: bold;
-}
-
-/* Start menu drops above the taskbar's left edge. It is host chrome
-   opening from the Start button that wears the mark, so it carries
-   the same 4px slab as the button and the status line; the taskbar
-   window's own context menu (guest chrome) has none. */
+/* A banner strip, then rows with 32px pictures; the Programs submenu has 16px
+   ones. */
 #start-menu {
-    left: 3px;
-    bottom: 32px;
-    min-width: 180px;
-    border-left: 4px solid var(--zine-accent);
+    left: 2px;
+    bottom: 26px;
+    padding-left: 24px;
 }
+
+.start-banner {
+    position: absolute;
+    inset: 3px auto 3px 3px;
+    width: 21px;
+    /* Upside down, like the text. The second gradient, half a band on, shows
+       through every other pixel: five colors dithered as on a 256-color
+       display. The mark is the Z of the Start button. */
+    background:
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='11' shape-rendering='crispEdges'%3E%3Cpath fill='%23263600' d='M0 0h12v2h1v2h-1v1h-2v2H8v2h5v2H1V9H0V7h3V5h2V4H0z'/%3E%3Cpath fill='%23c0dc40' d='M1 1h12v3H1zM1 8h12v3H1zM3 6h7v2H3zM5 4h7v2H5z'/%3E%3Cpath fill='%238bac0f' d='M0 0h12v3H0zM0 7h12v3H0zM2 5h7v2H2zM4 3h7v2H4z'/%3E%3C/svg%3E") 4px 5px no-repeat,
+        linear-gradient(#0A246A 25%, #143277 0 45%, #1E4284 0 65%, #2C5894 0 85%, #3A6EA5 0);
+    color: var(--sys-title-text);
+    font-size: 17px;
+    font-weight: bold;
+    line-height: 21px;
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+    padding-top: 21px;
+}
+.start-banner::before {
+    content: '';
+    position: absolute;
+    inset: 21px 0 0;
+    z-index: -1;
+    background: linear-gradient(#0A246A 26%, #143277 0 49%, #1E4284 0 72%, #2C5894 0 95%, #3A6EA5 0);
+    mask: var(--checker);
+}
+.start-banner span { font-weight: normal; color: var(--sys-title-grad); }
+
+#start-menu > .popup-item {
+    min-height: 36px;
+    padding: 0 28px 0 6px;
+    gap: 8px;
+}
+
+#start-menu .popup-menu .popup-item { min-height: 20px; padding: 0 24px 0 4px; gap: 5px; }
+#start-menu .popup-menu { max-height: calc(100vh - 34px); overflow: hidden auto; min-width: 120px; }
+
+/* Text that is not a command wraps, so a phone-width menu holds it. */
+#start-menu .popup-note { white-space: normal; width: 210px; padding: 3px 8px; }
+
+.popup-item img { image-rendering: pixelated; flex: none; }
 
 /* ===================================================================
- * Push Button
+ * Push Button  (75×23)
  *
- * Min height  24px (WCAG 2.5.8)  |  H padding  12px  |  V padding  ~4px
- * 3D border   2px     |  Focus inset 3px
+ * The default button, and any that has the focus, wears a black frame and
+ * sits one pixel inside it; pressed, it is flat. Rows of buttons stay 6px
+ * apart, so 23px passes WCAG 2.5.8 by its spacing exception.
  * =================================================================== */
 
 .win2k-button {
     background-color: var(--sys-face);
-    border: 1px solid;
-    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
-    box-shadow: inset -1px -1px var(--sys-shadow), inset 1px 1px var(--sys-light);
-    padding: 4px 12px;
-    font-family: inherit;
-    font-size: 11px;
+    border: 0;
+    box-shadow: var(--edge-button);
+    padding: 3px 8px 4px;
     min-width: 75px;
-    /* WCAG 2.5.8 floor is 24px; the classic 23px fell 1px short. */
-    min-height: 24px;
+    min-height: 23px;
     text-align: center;
     color: var(--sys-text);
 }
 
+.win2k-button[data-dialog-default],
+.win2k-button.default,
+.win2k-button:focus {
+    box-shadow: inset 0 0 0 1px var(--sys-frame), inset -2px -2px var(--sys-dk-shadow), inset 2px 2px var(--sys-hilight),
+                inset -3px -3px var(--sys-shadow), inset 3px 3px var(--sys-light);
+}
+
+/* The frame moves with the focus from button to button. */
+:has(> .win2k-button:focus) > .win2k-button:is([data-dialog-default], .default):not(:focus) { box-shadow: var(--edge-button); }
+
 .win2k-button:active {
-    border-color: var(--sys-dk-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-dk-shadow);
-    box-shadow: inset 1px 1px var(--sys-shadow);
-    padding: 5px 11px 3px 13px;
+    box-shadow: inset 0 0 0 1px var(--sys-frame), inset 0 0 0 2px var(--sys-shadow);
+    padding: 4px 7px 3px 9px;
 }
 
 .win2k-button:focus {
     outline: 1px dotted var(--sys-text);
-    outline-offset: -4px;    /* focus rect inset 3px from face */
+    outline-offset: -5px;
 }
 
 /* ===================================================================
  * Edit / Text Input
  *
- * Border    2px (sunken)  |  Padding  2px H / 1px V  |  Min height  20px
+ * EDGE_SUNKEN client edge (2px). The boxes of the host's own dialogs and the
+ * closed combo box keep a 24px target (WCAG 2.5.8) around the 21px face.
  * =================================================================== */
 
 .win2k-edit {
-    border: 1px solid;
-    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
-    box-shadow: inset 1px 1px var(--sys-dk-shadow), inset -1px -1px var(--sys-light);
+    border: 2px solid;
+    border-image: var(--well-image);
     background-color: var(--sys-window);
     color: var(--sys-text);
     padding: 1px 2px;
-    font-family: inherit;
-    font-size: 11px;
-    /* WCAG 2.5.8: was 20px. */
+}
+
+input.win2k-field,
+select.win2k-combo,
+select.win2k-edit {
+    border: solid transparent;
+    border-width: 1px 0 2px;
+    background-clip: padding-box;
+    box-shadow: var(--edge-well);
+    padding: 2px 4px;
     min-height: 24px;
-    /* The era bevel model has no radius (see dialogs.css color-swatch
-       and the combo's squared arrow well): native text and date inputs
-       keep the browser's rounded corner unless squared here. */
-    border-radius: 0;
 }
 
 /* ===================================================================
  * Dialog
  *
- * Outer margin  7px  |  Control spacing  4px V / 6px H
+ * Outer margin  11px (7 dialog units)  |  Button spacing  6px
  * =================================================================== */
 
 .win2k-dialog {
-    z-index: 2000;
+    position: fixed;
     display: none;
-    min-width: fit-content;
+    padding: 3px;
+    /* A dialog larger than the page scrolls. */
+    max-width: calc(100vw - 8px);
+    max-height: calc(100vh - 36px);
+    max-height: calc(100dvh - 36px);
 }
+.win2k-content { overflow: auto; min-height: 0; }
 
-.win2k-content {
-    padding: 7px;          /* dialog outer margin */
-}
+/* BS_GROUPBOX: the etched line runs through the middle of its caption. */
+.win2k-group { margin: 0; padding: 0; border: 2px solid; border-image: var(--etched-image); min-width: 0; }
+.win2k-group > legend { margin-left: 7px; padding: 0 2px; line-height: 13px; }
+.host .win2k-group > legend { margin-left: 0; }
+
+/* A check box or radio button and its caption, which has the focus rectangle */
+.win2k-check { display: flex; align-items: center; white-space: nowrap; }
+.win2k-check > :last-child { padding: 0 1px 1px; overflow: hidden; text-overflow: ellipsis; }
+.win2k-check > input:focus-visible { outline: none; }
+.win2k-check > input:focus-visible + * { outline: 1px dotted var(--sys-text); outline-offset: 0; }
+
+/* A guest's dialog template places its controls from the client corner; the
+   host's own dialogs have the margin of a system one. */
+.host > .win2k-content { padding: 11px 11px 10px; }
+
+/* Message box: 32px icon, text beside it, buttons in the middle below. */
+.msgbox { display: flex; align-items: center; gap: 11px; max-width: min(460px, calc(100vw - 48px)); }
+.msgbox > img { align-self: flex-start; flex: none; image-rendering: pixelated; }
+/* A long message scrolls in the box; the buttons stay in reach. */
+.msgbox-text { max-height: min(50vh, 320px); overflow: hidden auto; overflow-wrap: anywhere; white-space: pre-wrap; padding-right: 4px; line-height: 13px; }
+.dlg-buttons { display: flex; justify-content: center; gap: 6px; margin-top: 13px; }
 
 /* Inline validation inside a dialog; hidden until a field is wrong */
 .dlg-error {
     color: var(--sys-error);
-    font-size: 11px;
-    margin: -4px 0 6px;
+    margin: 6px 0;
 }
 
 /* A field the inline message names stays marked after focus leaves it, so
-   the eye can find which box to fix (the file dialog's name field and the
-   print dialog's page fields both set aria-invalid). --sys-error keeps the
-   mark in the theme palette instead of a bare red. */
+   the eye can find which box to fix. */
 .win2k-edit[aria-invalid="true"] {
-    border-color: var(--sys-error);
-    box-shadow: inset 0 0 0 1px var(--sys-error);
+    outline: 1px solid var(--sys-error);
+    outline-offset: -1px;
 }
 
 /* ===================================================================
  * Window Resize Handles  (SM_CXFRAME = 4px)
  *
- * Transparent hit areas overlaid on window edges.
+ * Transparent hit areas over the window's edges.
  * =================================================================== */
 
 .resize-handle {
@@ -643,22 +620,42 @@ body {
     touch-action: none;
 }
 
-.resize-n  { top: -4px;    left: 6px;   right: 6px;  height: 6px; }
-.resize-s  { bottom: -4px; left: 6px;   right: 6px;  height: 6px; }
-.resize-w  { left: -4px;   top: 6px;    bottom: 6px; width: 6px; }
-.resize-e  { right: -4px;  top: 6px;    bottom: 6px; width: 6px; }
-.resize-nw { top: -4px;    left: -4px;  width: 10px; height: 10px; }
-.resize-ne { top: -4px;    right: -4px; width: 10px; height: 10px; }
-.resize-sw { bottom: -4px; left: -4px;  width: 10px; height: 10px; }
-.resize-se { bottom: -4px; right: -4px; width: 10px; height: 10px; }
+.resize-n  { top: -2px;    left: 16px;  right: 16px;  height: 6px; }
+.resize-s  { bottom: -2px; left: 16px;  right: 16px;  height: 6px; }
+.resize-w  { left: -2px;   top: 16px;   bottom: 16px; width: 6px; }
+.resize-e  { right: -2px;  top: 16px;   bottom: 16px; width: 6px; }
+.resize-nw, .resize-ne, .resize-sw, .resize-se { width: 18px; height: 18px; clip-path: polygon(0 0, 100% 0, 100% 6px, 6px 6px, 6px 100%, 0 100%); }
+.resize-nw { top: -2px;    left: -2px; }
+.resize-ne { top: -2px;    right: -2px;  rotate: 90deg; }
+.resize-se { bottom: -2px; right: -2px;  rotate: 180deg; }
+.resize-sw { bottom: -2px; left: -2px;   rotate: 270deg; }
+
+/* A maximized window has no edge to drag. */
+.maximized > .resize-handle { display: none; }
+
+/* What moves between a window and its taskbar button: a caption. */
+.zoom-caption {
+    position: fixed;
+    z-index: 6500;
+    height: 18px;
+    background: linear-gradient(to right, var(--sys-title), var(--sys-title-grad));
+    color: var(--sys-title-text);
+    font-weight: bold;
+    line-height: 18px;
+    padding-left: 20px;
+    overflow: hidden;
+    white-space: nowrap;
+    pointer-events: none;
+}
 
 /* ===================================================================
  * Canvas / Game Area
+ *
+ * The guest's client area meets the frame. Its edit control brings its own
+ * sunken edge.
  * =================================================================== */
 
 #game-container {
-    padding: 0;
-    background-color: var(--sys-face);
     display: flex;
     justify-content: center;
     align-items: center;
@@ -678,24 +675,15 @@ canvas {
 }
 
 /* The canvas is the one tab stop the guest needs; an outset ring reads as
-   a frame around the bitmap rather than focus. Inset it instead. Show the
-   ring on any focus, not only keyboard focus: focus arrives programmatically
-   from menus and dialogs, which :focus-visible does not always match, and a
-   keyboard user would then see no landing at all (WCAG 2.4.7). Two tones:
-   the ring sits on guest pixels, which can be the ring's own color, so a
-   single ink vanishes against half the frames (WCAG 1.4.11). */
-#screen:focus {
-    outline: 1px dotted var(--sys-text);
-    outline-offset: -3px;
-    box-shadow: inset 0 0 0 2px var(--sys-hilight);
+   a frame around the bitmap rather than focus. Inset it instead. The caption
+   says the same for a pointer: it is gray while the keyboard is elsewhere. */
+#screen:focus { outline: none; }
+#screen:focus-visible {
+    outline: 1px dotted var(--sys-hilight);
+    outline-offset: -1px;
 }
 
-.canvas-inset {
-    position: relative;
-    border: 1px solid;
-    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
-    box-shadow: inset 1px 1px 0 var(--sys-dk-shadow), inset -1px -1px 0 var(--sys-light);
-}
+.canvas-inset { position: relative; }
 
 #edit-control {
     position: absolute;
@@ -707,456 +695,337 @@ canvas {
     color: var(--sys-window-text);
     font-family: var(--font-mono);
     font-size: 13px;
-    border: none;
-    border-radius: 0;
-    /* The caret is the focus cue inside the editor; the ring shows it when the
-       window is not the thing under the pointer. */
+    border: 2px solid;
+    border-image: var(--well-image);
+    /* The caret is the focus cue inside the editor. */
     outline: none;
     resize: none;
-    padding: 2px 3px;
+    padding: 1px 2px;
     overflow: auto;
     white-space: pre;
     tab-size: 8;
     -webkit-user-drag: none;
 }
 
-#edit-control:focus-visible {
-    outline: 1px dotted var(--sys-text);
-    outline-offset: -2px;
-}
+/* ===================================================================
+ * Host messages
+ *
+ * One box, three looks: a dialog with a progress bar while there is no
+ * connection (.busy), a message box for an error, and a tray balloon for news
+ * that needs no answer (.note). It never takes the focus from the guest.
+ * =================================================================== */
 
-/* Host status line: the connection and API errors it reports have no
-   window of their own, so it wears the tooltip surface rather than
-   floating text on the desktop, where white on --sys-desktop lands near
-   5:1 and any tint of it below. */
-#status {
+#status-box {
+    position: fixed;
+    /* Over the dialogs of a program that is gone, under the menus. */
+    z-index: 6000;
+    padding: 3px;
+    width: min(350px, calc(100vw - 16px));
+    /* A connection made at once shows nothing. */
+    animation: appear 0s 0.5s backwards;
+}
+@keyframes appear { from { visibility: hidden; } }
+#status-box[hidden] { display: none; }
+
+.status-body { display: flex; gap: 12px; padding: 12px 12px 0; min-height: 46px; }
+.status-body > img, .status-body > svg { flex: none; image-rendering: pixelated; }
+.status-text { flex: 1; min-width: 0; line-height: 14px; align-self: center; }
+#status { white-space: pre-line; overflow-wrap: anywhere; }
+#status-box > .dlg-buttons { margin: 13px 0 11px; }
+.no-buttons > .dlg-buttons { display: none; }
+.no-buttons > .status-body { padding-bottom: 14px; }
+
+/* Three blocks that cross the well one step at a time. */
+.status-progress { display: none; height: 14px; margin-top: 9px; padding: 2px; box-shadow: var(--edge-sunken); overflow: hidden; }
+.busy .status-progress { display: block; }
+.status-progress::before {
+    content: '';
+    display: block;
+    height: 100%;
+    background: repeating-linear-gradient(to right, var(--sys-title) 0 6px, transparent 0 8px) no-repeat 0 0 / 30px 100%;
+    animation: progress-walk 2.4s steps(32) infinite;
+}
+@keyframes progress-walk { from { background-position-x: -32px; } to { background-position-x: calc(100% + 32px); } }
+
+#status-box.note {
+    inset: auto 6px 38px auto;
+    margin: 0;
+    width: auto;
+    max-width: min(300px, calc(100vw - 12px));
+    background: none;
+    box-shadow: none;
+    border: 3px solid;
+    border-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='7' height='7' shape-rendering='crispEdges'%3E%3Cpath d='M2 0h3v1h1v1h1v3H6v1H5v1H2V6H1V5H0V2h1V1h1z'/%3E%3Cpath fill='%23ffffe1' d='M2 1h3v1h1v3H5v1H2V5H1V2h1z'/%3E%3C/svg%3E") 3 fill;
+    color: var(--sys-info-text);
+    padding: 3px 7px 5px;
+    animation: none;
+}
+/* The tail points at the tray. */
+.note::after {
+    content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h12v12h-1v-1h-1v-1H9V9H8V8H7V7H6V6H5V5H4V4H3V3H2V2H1V1H0z'/%3E%3Cpath fill='%23ffffe1' d='M2 0h9v9h-1V8H9V7H8V6H7V5H6V4H5V3H4V2H3V1H2z'/%3E%3C/svg%3E");
     position: absolute;
-    top: 4px;
-    right: 8px;
-    /* A one-line notice unbounded its width, so a long error ran off the
-       left edge (or under the window) and its end went unread. Wrap
-       inside the small-viewport reserve instead of truncating. */
-    max-width: min(560px, calc(100vw - 16px));
-    white-space: normal;
-    overflow-wrap: anywhere;
+    height: 12px;
+    right: 48px;
+    bottom: -13px;
+}
+.note .win2k-titlebar { height: auto; margin: 0; background: none; color: inherit; contain: none; line-height: 15px; }
+.note .win2k-titlebar-text { background: none; padding: 0; }
+.note .win2k-titlebar-buttons, .note .status-body > :not(.status-text), .note > .dlg-buttons { display: none; }
+.note .status-body { padding: 0; min-height: 0; }
+
+/* A tooltip: half a second under the pointer, then until it leaves. */
+#tooltip {
+    position: fixed;
+    z-index: 9000;
     background-color: var(--sys-info);
     color: var(--sys-info-text);
     border: 1px solid var(--sys-frame);
-    /* Zine's mark on its own notice, as a 4px slab in the bevel model. */
-    border-left: 4px solid var(--zine-accent);
-    padding: 1px 4px 1px 6px;
-    font-size: 10px;
-    z-index: 100;
-}
-
-#status.error {
-    /* Reuses --sys-error (7:1 on face, above 4.5:1 here) instead of
-       restating it as a bare hex that can drift. */
-    color: var(--sys-error);
-    font-weight: bold;
+    padding: 1px 3px 2px;
+    max-width: 300px;
+    pointer-events: none;
 }
 
 /* ===================================================================
- * Taskbar  (height 30px, task-button 22px)
+ * Taskbar  (28px: 2px edge, 2px, 22px buttons, 2px)
  * =================================================================== */
 
 #taskbar {
     position: fixed;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    height: 30px;
+    inset: auto 0 0;
+    height: 28px;
     background-color: var(--sys-face);
-    border-top: 1px solid var(--sys-hilight);
+    box-shadow: inset 0 1px var(--sys-light), inset 0 2px var(--sys-hilight);
     display: flex;
-    align-items: center;
-    padding: 2px 4px;
+    padding: 4px 2px 2px;
     z-index: 5000;
-    gap: 3px;
 }
 
-/* Start button */
-
-.taskbar-start {
+.taskbar-start,
+.taskbar-window-btn,
+.quick-launch-btn {
     background-color: var(--sys-face);
-    border: 1px solid;
-    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
-    /* Zine's mark under the flag, on the shadow layer so the inset does
-       not repaint it. The guest task button beside this one has none. */
-    box-shadow: inset 4px 0 0 var(--zine-accent), inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
-    padding: 2px 5px 2px 7px;
-    font-weight: bold;
-    font-size: 11px;
+    color: var(--sys-text);
+    border: 0;
     display: flex;
     align-items: center;
-    gap: 4px;
-    /* WCAG 2.5.8: was 22px inside the 30px bar. */
-    min-height: 24px;
-    letter-spacing: 0.2px;
-    font-family: inherit;
-    color: var(--sys-text);
-    cursor: default;
+    gap: 3px;
+    padding: 0 4px;
+    height: 22px;
+    position: relative;
+    white-space: nowrap;
 }
+
+/* The bar's lowest pixels belong to its buttons too, and the target clears
+   WCAG 2.5.8. */
+.taskbar-start::before,
+.taskbar-window-btn::before,
+.quick-launch-btn::before,
+.tray-volume::before {
+    content: '';
+    position: absolute;
+    inset: -2px 0;
+}
+
+.taskbar-start { font-weight: bold; box-shadow: var(--edge-button); padding-right: 6px; }
+
+.taskbar-window-btn { width: 160px; min-width: 40px; box-shadow: var(--edge-button); text-align: left; }
+.taskbar-window-btn > span { overflow: hidden; text-overflow: ellipsis; }
 
 .taskbar-start:active,
-.taskbar-start[aria-expanded="true"] {
-    border-color: var(--sys-dk-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-dk-shadow);
-    box-shadow: inset 4px 0 0 var(--zine-accent), inset 1px 1px 0 var(--sys-shadow);
-    padding: 3px 4px 1px 8px;
-}
-
-/* Visible focus for widgets that carry a listbox role or hold their own
-   rows (WCAG 2.4.7). The classic theme paints no ring on a sunken edit box,
-   so a keyboard user landing on one saw nothing move; the dotted inset
-   ring matches the push-button focus rect. File-list rows size their ring
-   to the row instead of the empty pane. */
-.win2k-edit:focus-visible,
-.fontdlg-list:focus-visible,
-.comdlg-file-list:focus-visible,
-.win2k-listbox:focus-visible,
-.win2k-listview:focus-visible,
-.win2k-treeview:focus-visible,
-select.win2k-combo:focus-visible,
-input[type="range"]:focus-visible {
-    outline: 1px dotted var(--sys-text);
-    outline-offset: -2px;
-}
-
-.comdlg-file-list .file-item:focus-visible,
-.fontdlg-list-item:focus-visible,
-.win2k-listbox-item:focus-visible,
-.win2k-listview-row:focus-visible,
-.win2k-treeview-row:focus-visible {
-    outline: 1px dotted var(--sys-text);
-    outline-offset: -1px;
-}
-
-/* Listboxes driven by aria-activedescendant keep focus on the container
-   while the active row moves; the container ring above never moves with
-   it, so the active row itself carries the cue (WCAG 2.4.7). */
-[aria-activedescendant]:focus-within > [role="option"][aria-selected="true"] {
-    outline: 1px dotted var(--sys-text);
-    outline-offset: -1px;
-}
-
-/* Custom-styled checkboxes and radios drop the native focus ring with their
-   appearance; give the box itself the dotted cue (WCAG 2.4.7). */
-input[type="checkbox"]:focus-visible,
-input[type="radio"]:focus-visible {
-    outline: 1px dotted var(--sys-text);
-    outline-offset: 1px;
-}
-
-/* Focus cue (WCAG 2.4.7). */
-.win2k-tab:focus-visible,.win2k-updown-val:focus-visible,.comdlg-place-item:focus-visible,.comdlg-toolbar-btn:focus-visible{outline:1px dotted var(--sys-text)}
-
-.sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-
-.taskbar-start:focus-visible {
-    outline: 1px dotted var(--sys-dk-shadow);
-    outline-offset: -3px;
-}
-
-.taskbar-start .win-flag {
-    flex-shrink: 0;
-    /* The flag's four panes, tokenized in :root (--zine-flag-*) so the
-       inline twin's fills are named once instead of bare hex in markup.
-       The dk-shadow outline rides the same token as the bevels. */
-    background-color: var(--sys-face);
-}
-
-.win-flag-pane-red { fill: var(--zine-flag-red); }
-.win-flag-pane-green { fill: var(--zine-flag-green); }
-.win-flag-pane-blue { fill: var(--zine-flag-blue); }
-.win-flag-pane-yellow { fill: var(--zine-flag-yellow); }
-.win-flag-outline { stroke: var(--sys-dk-shadow); }
-
-/* Task window buttons */
-
-.taskbar-window-btn {
-    font-family: inherit;
-    color: var(--sys-text);
-    cursor: default;
-    text-align: left;
-    background-color: var(--sys-face);
-    border: 1px solid;
-    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
-    box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
-    padding: 1px 8px;
-    font-size: 11px;
-    /* WCAG 2.5.8: was 22px inside the 30px bar. */
-    min-height: 24px;
-    max-width: 160px;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    display: flex;
-    align-items: center;
-    gap: 3px;
-}
-
-.taskbar-window-btn:focus-visible {
-    outline: 1px dotted var(--sys-dk-shadow);
-    outline-offset: -3px;
-}
-
+.taskbar-start[aria-expanded="true"],
+.taskbar-window-btn:active,
 .taskbar-window-btn.active {
-    border-color: var(--sys-dk-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-dk-shadow);
-    box-shadow: inset 1px 1px 0 var(--sys-shadow);
-    background-color: var(--sys-face);
+    box-shadow: var(--edge-pressed);
+    padding-top: 1px;
+    padding-left: 5px;
 }
 
-/* Notification tray area (volume + clock) */
+/* The window in front: its button stays down on a dithered face. */
+.taskbar-window-btn.active { background: var(--dither); font-weight: bold; }
+
+.taskbar-start:focus-visible,
+.taskbar-window-btn:focus-visible {
+    outline: 1px dotted var(--sys-text);
+    outline-offset: -4px;
+}
+
+/* A band of the bar: an etched line, then the handle of the band. */
+.taskbar-band { display: flex; margin: 0 3px; padding-left: 10px; min-width: 0;
+    background: linear-gradient(to right, var(--sys-shadow) 1px, var(--sys-hilight) 0 2px, transparent 0 4px, var(--sys-hilight) 0 5px, var(--sys-face) 0 6px, var(--sys-shadow) 0 7px, transparent 0); }
+
+.quick-launch-btn { width: 23px; padding: 0 3px; }
+.quick-launch-btn:hover, .quick-launch-btn:focus-visible { box-shadow: var(--edge-raised); outline: none; }
+.quick-launch-btn:active { box-shadow: var(--edge-sunken); }
+.quick-launch-btn:focus-visible { outline: 1px dotted var(--sys-text); outline-offset: -3px; }
+
+/* Notification area: one sunken field for the volume icon and the clock. */
 
 .taskbar-tray {
     margin-left: auto;
     display: flex;
     align-items: center;
+    gap: 6px;
+    padding: 0 7px 0 4px;
+    box-shadow: var(--edge-sunken);
     position: relative;
+    flex: none;
 }
 
 .tray-volume {
     width: 16px;
     height: 16px;
     padding: 0;
-    margin-right: 4px;
-    background: transparent;
-    border: none;
-    color: var(--sys-text);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    /* Extend touch target beyond visual bounds for accessibility (WCAG 2.5.8) */
+    background: none;
+    border: 0;
     position: relative;
-    cursor: default;
 }
+.tray-volume::before { inset: -5px -5px -5px -4px; }
+.tray-volume svg { display: block; }
 
-.tray-volume::before {
-    content: '';
-    position: absolute;
-    top: -8px;
-    left: -8px;
-    right: -8px;
-    bottom: -8px;
-}
-
-.tray-volume:hover,
 .tray-volume:focus-visible {
-    color: var(--sys-hot);
     outline: 1px dotted var(--sys-text);
-    outline-offset: 1px;
+    outline-offset: 0;
 }
 
-/* Volume popup — styled after Win2K sndvol32 */
+/* A clock without its text would move the tray when app.js fills it. */
+.taskbar-clock { min-width: 44px; text-align: right; white-space: nowrap; }
+
+/* Volume popup: name, vertical trackbar, Mute */
 
 .volume-popup {
     display: none;
     flex-direction: column;
     align-items: center;
     position: absolute;
-    bottom: 28px;
-    /* Align to the tray's right edge: the old -20px offset pushed the
-       popup past the viewport edge on narrow screens, clipping the
-       slider the user opened it for. */
+    bottom: 26px;
     right: 0;
-    width: 68px;
+    width: 82px;
     background-color: var(--sys-face);
-    border: 1px solid;
-    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
-    /* Host tray popup: the mark sits on the left edge the way it does on
-       the status line, over the bevel layers; the drop shadow stays last. */
-    box-shadow: inset 4px 0 0 var(--zine-accent), inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light),
-                2px 2px 3px var(--sys-drop-shadow);
-    padding: 6px 4px 6px 8px;
+    box-shadow: var(--edge-window);
+    padding: 9px 4px 10px;
     z-index: 6000;
 }
 
-.volume-popup-title {
-    font-size: 10px;
-    font-weight: bold;
-    margin-bottom: 4px;
-    color: var(--sys-text);
-}
-
+/* Ticks on both sides of the channel: long ones at the ends and the middle. */
 .volume-slider-container {
+    height: 98px;
+    width: 46px;
+    margin: 6px 0 8px;
     display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 2px;
-    margin-bottom: 4px;
-    /* Reserve space for rotated slider: 80px tall + some padding */
-    height: 110px;
-    position: relative;
+    justify-content: center;
+    background:
+        linear-gradient(to right, var(--sys-shadow) 6px, transparent 0 40px, var(--sys-shadow) 0) 0 5px / 100% 1px no-repeat,
+        linear-gradient(to right, var(--sys-shadow) 6px, transparent 0 40px, var(--sys-shadow) 0) 0 48px / 100% 1px no-repeat,
+        linear-gradient(to right, var(--sys-shadow) 6px, transparent 0 40px, var(--sys-shadow) 0) 0 92px / 100% 1px no-repeat,
+        linear-gradient(to right, transparent 3px, var(--sys-shadow) 0 6px, transparent 0 40px, var(--sys-shadow) 0 43px, transparent 0) 0 26px / 100% 1px no-repeat,
+        linear-gradient(to right, transparent 3px, var(--sys-shadow) 0 6px, transparent 0 40px, var(--sys-shadow) 0 43px, transparent 0) 0 70px / 100% 1px no-repeat;
 }
-
-.volume-label-hi,
-.volume-label-lo {
-    font-size: 9px;
-    color: var(--sys-gray-text);
-}
-
-/* Vertical range slider — styled to match Win2K trackbar */
 
 .volume-range {
     -webkit-appearance: none;
     appearance: none;
-    width: 80px;
-    height: 24px;
+    writing-mode: vertical-lr;
+    direction: rtl;
+    width: 24px;
+    height: 100%;
+    margin: 0;
     background: transparent;
-    margin: -12px 0 0 -40px;
-    /* Rotate to make vertical — most reliable cross-browser method */
-    transform: rotate(-90deg);
-    transform-origin: center center;
-    position: absolute;
-    top: 50%;
-    left: 50%;
 }
 
 /* Track (channel) and thumb (knob) of every slider. Each engine drops a whole
-   rule that names the other's pseudo-element, so the two never share one. The
-   thumb is square: WebKit rounds it by default, a stock browser slider beside
-   the era track. */
+   rule that names the other's pseudo-element, so the two never share one. */
 .volume-range::-webkit-slider-runnable-track,
 .win2k-trackbar input[type="range"]::-webkit-slider-runnable-track {
-    background-color: var(--sys-face);
-    border: 1px solid;
-    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
-    box-shadow: inset 1px 1px 0 var(--sys-dk-shadow);
+    background-color: var(--sys-window);
+    box-shadow: var(--edge-well);
 }
 .volume-range::-moz-range-track,
 .win2k-trackbar input[type="range"]::-moz-range-track {
-    background-color: var(--sys-face);
-    border: 1px solid;
-    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
-    box-shadow: inset 1px 1px 0 var(--sys-dk-shadow);
+    background-color: var(--sys-window);
+    box-shadow: var(--edge-well);
 }
 .volume-range::-webkit-slider-thumb,
 .win2k-trackbar input[type="range"]::-webkit-slider-thumb {
     -webkit-appearance: none;
+    border: 0;
     border-radius: 0;
     background-color: var(--sys-face);
-    border: 1px solid;
-    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
-    box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
+    box-shadow: var(--edge-button);
 }
 .volume-range::-moz-range-thumb,
 .win2k-trackbar input[type="range"]::-moz-range-thumb {
+    border: 0;
     border-radius: 0;
     background-color: var(--sys-face);
-    border: 1px solid;
-    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
-    box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
+    box-shadow: var(--edge-button);
 }
 
 .volume-range::-webkit-slider-runnable-track { width: 4px; }
 .volume-range::-moz-range-track { width: 4px; }
 /* The negative margin centers the knob on the narrow track. */
-.volume-range::-webkit-slider-thumb { width: 16px; height: 10px; margin-left: -6px; }
-.volume-range::-moz-range-thumb { width: 16px; height: 10px; }
+.volume-range::-webkit-slider-thumb { width: 22px; height: 11px; margin-left: -9px; }
+.volume-range::-moz-range-thumb { width: 22px; height: 11px; }
 
 .volume-mute-label {
-    font-size: 10px;
     display: flex;
     align-items: center;
-    gap: 3px;
-    color: var(--sys-text);
-}
-
-/* Clock */
-
-.taskbar-clock {
-    border: 1px solid;
-    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
-    padding: 2px 8px;
-    font-size: 11px;
-    /* Reserve the populated box (a clock string plus padding and border)
-       so the tray does not jump when app.js writes the first time: an
-       empty clock is padding and border only, 18x6 against 66x21 filled.
-       Longer locales still grow the box; this only floors it. */
-    min-width: 66px;
-    min-height: 21px;
 }
 
 /* ===================================================================
- * Scrollbars
+ * Scrollbars  (16px, dithered track)
  * =================================================================== */
 
-::-webkit-scrollbar {
-    width: 16px;
-    height: 16px;
-    background-color: var(--sys-scrollbar);
-}
+::-webkit-scrollbar { width: 16px; height: 16px; }
+::-webkit-scrollbar-track { background: var(--dither); }
+::-webkit-scrollbar-corner { background-color: var(--sys-face); }
 
-::-webkit-scrollbar-track {
-    background-color: var(--sys-scrollbar);
-}
-
-::-webkit-scrollbar-thumb {
+::-webkit-scrollbar-thumb,
+::-webkit-scrollbar-button {
     background-color: var(--sys-face);
-    border: 1px solid;
-    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
-    box-shadow: inset -1px -1px var(--sys-shadow), inset 1px 1px var(--sys-light);
+    box-shadow: var(--edge-window);
 }
 
 ::-webkit-scrollbar-button {
-    background-color: var(--sys-face);
-    border: 1px solid;
-    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
-    box-shadow: inset -1px -1px var(--sys-shadow), inset 1px 1px var(--sys-light);
-    background-position: center;
     background-repeat: no-repeat;
     display: block;
     width: 16px;
     height: 16px;
 }
 
-::-webkit-scrollbar-button:active {
-    border-color: var(--sys-dk-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-dk-shadow);
-    box-shadow: inset 1px 1px var(--sys-shadow);
-}
+::-webkit-scrollbar-button:active { box-shadow: inset 0 0 0 1px var(--sys-shadow); background-position: 1px 1px; }
+/* One arrow at each end, not a pair. */
+::-webkit-scrollbar-button:start:increment, ::-webkit-scrollbar-button:end:decrement { display: none; }
 
-/* Scrollbar Arrows */
 ::-webkit-scrollbar-button:vertical:decrement {
-    background-image: url('data:image/svg+xml;utf8,<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><path d="M4 9 L8 5 L12 9 Z" fill="black"/></svg>');
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' shape-rendering='crispEdges'%3E%3Cpath d='M7 6h1v1H7zM6 7h3v1H6zM5 8h5v1H5zM4 9h7v1H4z'/%3E%3C/svg%3E");
 }
 ::-webkit-scrollbar-button:vertical:increment {
-    background-image: url('data:image/svg+xml;utf8,<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><path d="M4 7 L8 11 L12 7 Z" fill="black"/></svg>');
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' shape-rendering='crispEdges'%3E%3Cpath d='M4 6h7v1H4zM5 7h5v1H5zM6 8h3v1H6zM7 9h1v1H7z'/%3E%3C/svg%3E");
 }
 ::-webkit-scrollbar-button:horizontal:decrement {
-    background-image: url('data:image/svg+xml;utf8,<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><path d="M9 4 L5 8 L9 12 Z" fill="black"/></svg>');
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' shape-rendering='crispEdges'%3E%3Cpath d='M6 7h1v1H6zM7 6h1v3H7zM8 5h1v5H8zM9 4h1v7H9z'/%3E%3C/svg%3E");
 }
 ::-webkit-scrollbar-button:horizontal:increment {
-    background-image: url('data:image/svg+xml;utf8,<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><path d="M7 4 L11 8 L7 12 Z" fill="black"/></svg>');
-}
-
-::-webkit-scrollbar-button:vertical:decrement:active { background-position: center 1px; }
-::-webkit-scrollbar-button:vertical:increment:active { background-position: center 1px; }
-::-webkit-scrollbar-button:horizontal:decrement:active { background-position: 1px center; }
-::-webkit-scrollbar-button:horizontal:increment:active { background-position: 1px center; }
-
-::-webkit-scrollbar-corner {
-    background-color: var(--sys-face);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' shape-rendering='crispEdges'%3E%3Cpath d='M6 4h1v7H6zM7 5h1v5H7zM8 6h1v3H8zM9 7h1v1H9z'/%3E%3C/svg%3E");
 }
 
 /* ===================================================================
- * Desktop Icon Grid
+ * Desktop Icon Grid  (75px cells)
  * =================================================================== */
 
 #desktop-area {
     position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 28px; /* Leave room for taskbar */
-    background-color: var(--sys-desktop);
+    inset: 0 0 28px; /* Leave room for taskbar */
+    /* app.js draws the wallpaper. */
+    background: var(--sys-desktop) var(--wallpaper, none) center no-repeat;
     z-index: 0;
     overflow: hidden;
     display: grid;
     grid-template-rows: repeat(auto-fill, 75px);
     grid-auto-flow: column;
-    grid-auto-columns: 75px;
-    gap: 0;
-    padding: 4px;
+    /* Wider for a face wider than Tahoma, so a short name keeps one line. */
+    grid-auto-columns: max(75px, round(up, 13ch, 1px));
+    padding-top: 2px;
     align-content: start;
 }
 
@@ -1164,51 +1033,64 @@ input[type="radio"]:focus-visible {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 2px;
-    padding: 4px 2px;
+    gap: 4px;
+    outline: none;
+    min-width: 0;
 }
 
-.win2k-desktop-icon img {
-    width: 32px;
-    height: 32px;
-    flex-shrink: 0;
-}
+.desktop-icon-pic { position: relative; height: 32px; }
+.desktop-icon-pic img { display: block; image-rendering: pixelated; }
 
 .win2k-desktop-icon-label {
-    font-size: 11px;
-    /* White on the desktop blue is about 5:1; the shadow keeps it readable
-       where an icon sits over a lighter part of the wallpaper. */
+    /* White on the desktop blue is about 5:1. */
     color: var(--sys-hilight);
-    text-shadow: 1px 1px 0 var(--sys-dk-shadow);
     text-align: center;
-    max-width: 70px;
+    line-height: 13px;
+    padding: 0 2px 1px;
+    max-width: 100%;
     overflow: hidden;
-    word-wrap: break-word;
+    text-overflow: ellipsis;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     line-clamp: 2;
     -webkit-box-orient: vertical;
-    /* 1.5, not 1.2: WCAG 1.4.12 lets a reader raise line height to 1.5, and a
-       label clamped to two lines has to survive that without clipping. */
-    line-height: 1.5;
+}
+
+/* The whole name, over whatever is below it. A selection the keyboard has left
+   turns gray. */
+.win2k-desktop-icon.selected .win2k-desktop-icon-label,
+.win2k-desktop-icon:focus-visible .win2k-desktop-icon-label {
+    display: block;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    position: relative;
+    z-index: 1;
+    background-color: var(--sys-desktop);
 }
 
 .win2k-desktop-icon.selected .win2k-desktop-icon-label {
+    background-color: var(--sys-face);
+    color: var(--sys-text);
+}
+
+.win2k-desktop-icon.selected:focus .win2k-desktop-icon-label {
     background-color: var(--sys-sel);
     color: var(--sys-sel-text);
-    text-shadow: none;
 }
 
-.win2k-desktop-icon.selected img {
-    /* Dim only: brightness keeps the icon's own colors beside the navy
-       label; a saturation lift would repaint them. */
-    filter: brightness(0.6);
-    outline: 1px dotted var(--sys-sel-text);
+.win2k-desktop-icon:focus .win2k-desktop-icon-label {
+    outline: 1px dotted var(--sys-sel-focus);
+    outline-offset: -1px;
 }
 
-.win2k-desktop-icon:focus-visible .win2k-desktop-icon-label {
-    outline: 1px dotted var(--sys-sel-text);
-    outline-offset: 1px;
+/* ILD_SELECTED: every other pixel of the picture is the selection color.
+   app.js puts the picture in --icon for the mask. */
+.win2k-desktop-icon.selected:focus .desktop-icon-pic::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: conic-gradient(var(--sys-sel) 25%, transparent 0 50%, var(--sys-sel) 0 75%, transparent 0) 0 0 / 2px 2px;
+    mask: var(--icon) center / 32px 32px no-repeat;
 }
 
 /* Empty-Desktop guidance sits over the desktop grid (whose cells are
@@ -1218,168 +1100,135 @@ input[type="radio"]:focus-visible {
     position: absolute;
     top: 12px;
     left: 12px;
-    max-width: min(340px, calc(100vw - 24px));
+    max-width: min(300px, calc(100vw - 24px));
     color: var(--sys-hilight);
-    text-shadow: 1px 1px 0 var(--sys-dk-shadow);
-    font-size: 11px;
-    line-height: 1.5;
+    line-height: 1.4;
     pointer-events: none;
-}
-
-/* ===================================================================
- * Small Viewports
- *
- * Dialogs are authored at a desktop width and clamped from script; below
- * that the fixed minimums are dropped so a dialog fits the screen
- * instead of scrolling the page sideways.
- * =================================================================== */
-
-@media (max-width: 520px) {
-    /* The main window opens at its guest size, which is wider than a phone;
-       without a clamp its title bar and close button sit off-screen and the
-       only way back is the taskbar. Keep the whole window reachable. */
-    #main-window {
-        max-width: calc(100vw - 8px);
-        max-height: calc(100vh - 38px);
-        max-height: calc(100dvh - 38px);
-    }
-
-    /* The 6px edge handles are mouse-sized; widen the hit area so a finger
-       can grab an edge on a phone without pixel-hunting. The visible frame
-       (padding/border) does not change. touch-action:none keeps the drag
-       from becoming a scroll. */
-    .resize-n, .resize-s { height: 16px; }
-    .resize-w, .resize-e { width: 16px; }
-    .resize-nw, .resize-ne, .resize-sw, .resize-se { width: 20px; height: 20px; }
-
-    .win2k-dialog {
-        min-width: 0;
-        max-width: calc(100vw - 16px);
-        max-height: calc(100vh - 46px);
-        max-height: calc(100dvh - 46px);
-        /* The dialog is a flex column; without this the clamped content
-           cannot shrink and tall dialogs overflow past their buttons. */
-        min-height: 0;
-    }
-
-    .win2k-content {
-        /* A guest custom dialog wider than the phone (its controls are
-           absolutely positioned inside a guest-sized container, so they
-           cannot shrink) must not push its right edge off-screen
-           unreachable: scroll sideways inside the clamped dialog. */
-        overflow: auto;
-        min-height: 0;
-    }
-
-    .fontdlg-body {
-        min-width: 0;
-        width: auto;
-    }
-
-    .comdlg-body {
-        width: auto;
-    }
-
-    .comdlg-places-bar {
-        width: 64px;
-        min-width: 64px;
-    }
-
-    .comdlg-place-item {
-        width: 56px;
-    }
-
-    .comdlg-place-item span {
-        max-width: 54px;
-    }
-
-    .fontdlg-col-row {
-        flex-wrap: wrap;
-    }
-
-    .fontdlg-col {
-        min-width: 0;
-    }
 }
 
 /* ===================================================================
  * Form Controls (Checkbox, Radio, Select)
  * =================================================================== */
 
+/* 13×13 well and 12×12 round well. The era control has no room for a ring of
+   its own, so the caption beside it carries one. */
 input[type="checkbox"],
 input[type="radio"] {
     -webkit-appearance: none;
     appearance: none;
     width: 13px;
     height: 13px;
-    margin: 0 4px 0 0;
+    margin: 0 5px 0 0;
     background-color: var(--sys-window);
-    border: 1px solid;
-    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
-    box-shadow: inset 1px 1px 0 var(--sys-dk-shadow), inset -1px -1px 0 var(--sys-light);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    vertical-align: middle;
-    /* WCAG 2.5.8: the visible box stays 13px like the era control, the
-       hit area grows to 24x24 the way the titlebar buttons do. Without
-       it a motor-impaired user must hit a 13px box to toggle (2.5.8). */
-    position: relative;
+    box-shadow: var(--edge-well);
     flex: none;
+    /* WCAG 2.5.8: the box is 13px like the era control, ::before is 24px. */
+    position: relative;
 }
 
 input[type="checkbox"]::before,
 input[type="radio"]::before {
     content: '';
     position: absolute;
-    top: -6px;
-    left: -6px;
-    right: -6px;
-    bottom: -6px;
+    inset: -6px;
 }
 
 input[type="radio"] {
-    border-radius: 50%;
+    width: 12px;
+    height: 12px;
+    box-shadow: none;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M4 1h4v1h2v2h1v4h-1v2H8v1H4v-1H2V8H1V4h1V2h2z'/%3E%3Cpath fill='gray' d='M4 0h4v1H4zM2 1h2v1H2zM8 1h2v1H8zM1 2h1v2H1zM0 4h1v4H0zM1 8h1v2H1z'/%3E%3Cpath fill='%23404040' d='M4 1h4v1H4zM2 2h2v1H2zM8 2h2v1H8zM2 3h1v1H2zM1 4h1v4H1zM2 8h1v1H2z'/%3E%3Cpath fill='%23d4d0c8' d='M9 3h1v1H9zM10 4h1v4h-1zM9 8h1v1H9zM2 9h2v1H2zM8 9h2v1H8zM4 10h4v1H4z'/%3E%3Cpath fill='%23fff' d='M10 2h1v2h-1zM11 4h1v4h-1zM10 8h1v2h-1zM8 10h2v1H8zM4 11h4v1H4zM2 10h2v1H2z'/%3E%3C/svg%3E") no-repeat;
 }
 
-/* The tick/dot lives on ::after so ::before stays the hit area above in
-   both states; reusing it for the mark would shrink the target back to
-   13px the moment the box is checked. */
+/* The mark lives on ::after so ::before stays the hit area in both states. */
 input[type="checkbox"]:checked::after,
 input[type="radio"]:checked::after {
-    content: "";
+    content: '';
     position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-}
-
-input[type="checkbox"]:checked::after {
-    width: 7px;
-    height: 7px;
-    background-image: url('data:image/svg+xml;utf8,<svg width="7" height="7" viewBox="0 0 7 7" xmlns="http://www.w3.org/2000/svg"><path d="M2 3 L3 4 L6 1 L7 2 L3 6 L1 4 Z" fill="black"/></svg>');
-    background-position: center;
-    background-repeat: no-repeat;
+    inset: 3px;
+    background-color: currentColor;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='7' height='7' shape-rendering='crispEdges'%3E%3Cpath d='M0 2h1v1h1v1h1V3h1V2h1V1h1V0h1v3H6v1H5v1H4v1H3v1H2V6H1V5H0z'/%3E%3C/svg%3E") no-repeat;
 }
 
 input[type="radio"]:checked::after {
-    width: 5px;
-    height: 5px;
-    background-color: var(--sys-text);
-    border-radius: 50%;
+    inset: 4px;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4' shape-rendering='crispEdges'%3E%3Cpath d='M1 0h2v1h1v2H3v1H1V3H0V1h1z'/%3E%3C/svg%3E") no-repeat;
 }
 
-/* The era arrow well. Without appearance:none the well cannot paint and the
-   native arrow plus the browser's rounded corner stay. */
+/* The era arrow button. Without appearance:none it cannot paint and the native
+   arrow plus the browser's rounded corner stay. */
 select.win2k-combo,
 select.win2k-edit {
     -webkit-appearance: none;
     appearance: none;
-    padding-right: 18px;
-    background-image: url('data:image/svg+xml;utf8,<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="16" height="16" fill="%23D4D0C8"/><rect x="0" y="0" width="15" height="15" fill="none" stroke="%23FFFFFF" stroke-width="1"/><rect x="0" y="0" width="16" height="16" fill="none" stroke="%23404040" stroke-width="1"/><path d="M4 6 L12 6 L8 11 Z" fill="black"/></svg>');
-    background-position: right 1px center;
-    background-repeat: no-repeat;
+    color: var(--sys-text);
+    padding-right: 21px;
+    background: var(--sys-window) var(--combo-arrow) right 2px center no-repeat padding-box;
 }
+
+/* Where the drop-down list can be styled, it is a white list in a black line,
+   not the browser's menu. */
+@supports (appearance: base-select) {
+    select.win2k-combo, select.win2k-edit,
+    select.win2k-combo::picker(select), select.win2k-edit::picker(select) { appearance: base-select; }
+    select.win2k-combo, select.win2k-edit { align-items: center; }
+    select.win2k-combo::picker-icon, select.win2k-edit::picker-icon { display: none; }
+    select.win2k-combo::picker(select), select.win2k-edit::picker(select) {
+        background-color: var(--sys-window);
+        border: 1px solid var(--sys-frame);
+        border-radius: 0;
+        box-shadow: none;
+        margin: 0;
+        padding: 0;
+        font: inherit;
+    }
+    option { min-height: 0; padding: 0 4px; line-height: 14px; gap: 0; white-space: nowrap; }
+    option::checkmark { display: none; }
+    option:checked, option:hover, option:focus { background-color: var(--sys-sel); color: var(--sys-sel-text); outline: none; }
+    /* One bar in the list: on the row the pointer or the keyboard is at. */
+    select:has(option:is(:hover, :focus)) option:checked:not(:hover, :focus) { background-color: transparent; color: inherit; }
+}
+
+/* A closed combo box with the focus shows its choice selected. */
+select.win2k-combo:focus-visible,
+select.win2k-edit:focus-visible {
+    outline: 1px dotted var(--sys-text);
+    outline-offset: -5px;
+}
+
+/* ===================================================================
+ * Focus rectangles  (WCAG 2.4.7)
+ * =================================================================== */
+
+/* The caret shows the focus of a text box; a list shows it on its row. */
+.win2k-edit:focus, .fontdlg-list:focus { outline: none; }
+
+.comdlg-file-list:focus-visible,
+.win2k-listbox:focus-visible,
+.win2k-listview:focus-visible,
+.win2k-treeview:focus-visible {
+    outline: 1px dotted var(--sys-text);
+    outline-offset: -4px;
+}
+
+input[type="range"]:focus-visible,
+.win2k-updown-val:focus-visible,
+.comdlg-toolbar-btn:focus-visible {
+    outline: 1px dotted var(--sys-text);
+    outline-offset: 1px;
+}
+.win2k-updown-val:focus-visible, .comdlg-toolbar-btn:focus-visible { outline-offset: -3px; }
+
+.comdlg-file-list .file-item:focus-visible,
+.win2k-listbox-item:focus-visible,
+.win2k-listview-row:focus-visible,
+.win2k-treeview-row:focus-visible,
+[aria-activedescendant]:focus-within > [role="option"][aria-selected="true"] {
+    outline: 1px dotted var(--sys-text);
+    outline-offset: -1px;
+}
+.selected:focus-visible,
+[aria-activedescendant]:focus-within > [role="option"][aria-selected="true"] { outline-color: var(--sys-sel-focus); }
 
 /* ===================================================================
  * Disabled States
@@ -1387,38 +1236,76 @@ select.win2k-edit {
 
 :disabled {
     color: var(--sys-gray-text);
-    text-shadow: 1px 1px 0 var(--sys-hilight);
+    text-shadow: 1px 1px var(--sys-hilight);
 }
 
 input[type="checkbox"]:disabled,
-input[type="radio"]:disabled,
 select.win2k-edit:disabled {
     background-color: var(--sys-face);
 }
 
-.skip-link { position: absolute; top: -48px; left: 8px; z-index: 10001; padding: 6px 10px; min-height: 24px; background-color: var(--sys-face); color: var(--sys-text); border: 1px solid var(--sys-dk-shadow); }
-.skip-link:focus-visible { top: 8px; outline: 2px solid var(--sys-text); outline-offset: 1px; }
-/* WCAG 1.4.12: labels grow under raised text spacing instead of clipping. */
-.menu-item, .popup-item, .win2k-button, .win2k-desktop-icon-label,
-.taskbar-window-btn, .comdlg-place-item span, label { overflow-wrap: anywhere; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.skip-link { position: absolute; top: -48px; left: 8px; z-index: 10001; padding: 6px 10px; background-color: var(--sys-info); color: var(--sys-text); border: 1px solid var(--sys-frame); }
+.skip-link:focus-visible { top: 8px; outline: 1px dotted var(--sys-text); outline-offset: -4px; }
+
+/* ===================================================================
+ * Fingers and small screens
+ *
+ * Rows keep the pitch of the era for a mouse. A finger needs more (WCAG
+ * 2.5.8), so a touch screen gets taller rows and wider edges to grab.
+ * =================================================================== */
+
+@media (pointer: coarse) {
+    .menu-item { height: 28px; line-height: 27px; padding: 0 9px; }
+    .popup-item, #start-menu .popup-menu .popup-item { min-height: 28px; }
+    .resize-n, .resize-s { height: 16px; }
+    .resize-w, .resize-e { width: 16px; }
+    .win2k-listbox-item, .win2k-listview-row, .win2k-treeview-row,
+    .fontdlg-list-item, .comdlg-file-list .file-item { min-height: 24px; }
+}
+
+@media (max-width: 520px) {
+    .taskbar-window-btn { width: auto; max-width: 160px; }
+}
 
 /* ===================================================================
  * Reduced Motion (WCAG 2.3.3)
+ *
+ * Animations end at once instead of being removed: the delay that keeps the
+ * connecting box from flashing up is one.
  * =================================================================== */
 
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
-        animation: none !important;
-        transition-duration: 0.01ms !important;
+        animation-duration: 0s !important;
+        animation-iteration-count: 1 !important;
         scroll-behavior: auto !important;
     }
 }
 
-/* A forced-colors theme drops the authored palette, so a cue that was only a
-   background or a text color has to be a system color to survive it.
-   controls.css and dialogs.css load after this sheet, and a tab styles itself
-   inline, so what they also set is !important here. */
+/* A forced-colors theme drops the authored colors, shadows and gradients. The
+   tokens turn into system colors, so that what is drawn with gradients can opt
+   out, and every edge that was a shadow gets a line. controls.css and dialogs.css
+   load after this sheet: an ID in an :is() list lifts the whole list over the
+   rules there. */
 @media (forced-colors: active) {
+    :root {
+        --sys-face: ButtonFace;
+        --sys-light: ButtonFace;
+        --sys-hilight: ButtonText;
+        --sys-shadow: ButtonText;
+        --sys-dk-shadow: ButtonText;
+        --sys-text: ButtonText;
+        --sys-title: Highlight;
+        --sys-title-mid: Highlight;
+        --sys-title-grad: Highlight;
+        --sys-title-text: HighlightText;
+        --sys-ititle: Canvas;
+        --sys-ititle-mid: Canvas;
+        --sys-ititle-grad: Canvas;
+        --dither: none;
+    }
+
     .menu-item:focus-visible,
     .popup-item:focus-visible,
     .win2k-button:focus,
@@ -1426,6 +1313,7 @@ select.win2k-edit:disabled {
     #edit-control:focus-visible,
     .win2k-edit:focus-visible,
     .win2k-color:focus-visible,
+    .color-swatch:focus-visible,
     select.win2k-combo:focus-visible,
     .fontdlg-list:focus-visible,
     .comdlg-file-list:focus-visible,
@@ -1436,6 +1324,8 @@ select.win2k-edit:disabled {
     input[type="checkbox"]:focus-visible,
     input[type="radio"]:focus-visible,
     .comdlg-file-list .file-item:focus-visible,
+    .comdlg-toolbar-btn:focus-visible,
+    .comdlg-place-item:focus-visible,
     .win2k-tab:focus-visible,
     .win2k-updown-val:focus-visible,
     .fontdlg-list-item:focus-visible,
@@ -1446,73 +1336,91 @@ select.win2k-edit:disabled {
     .win2k-titlebar-btn:active,
     .taskbar-start:focus-visible,
     .taskbar-window-btn:focus-visible,
+    .quick-launch-btn:focus-visible,
     .tray-volume:focus-visible,
     .skip-link:focus-visible,
     #screen:focus {
         outline: 2px solid Highlight !important;
     }
 
-    /* Selection is background-only in author colors; forced-colors needs
-       a system Highlight fill or the chosen row vanishes (WCAG 1.4.1). */
-    .file-item.selected, .fontdlg-list-item.selected,
+    /* Selection is background-only in author colors; the chosen row vanishes
+       without a system fill (WCAG 1.4.1). */
+    :is(.file-item.selected, .fontdlg-list-item.selected,
     .win2k-listbox-item.selected, .win2k-listview-row.selected,
     .win2k-treeview-row.selected, .popup-item.checked,
-    .win2k-desktop-icon.selected .win2k-desktop-icon-label,
-    .taskbar-window-btn.active, .win2k-tab.active {
-        background-color: Highlight !important;
-        color: HighlightText !important;
+    #desktop-area .selected .win2k-desktop-icon-label,
+    .taskbar-window-btn.active, .win2k-tab.active,
+    .popup-item.open, .popup-item:focus) {
+        background: Highlight;
+        color: HighlightText;
         forced-color-adjust: none;
     }
+    .popup-item.open > .popup-menu { color: CanvasText; }
 
-    /* box-shadow is dropped in forced colors, so the canvas's second
-       tone needs a system-color ring to survive it (WCAG 1.4.11). */
-    #screen:focus { box-shadow: inset 0 0 0 2px Highlight; }
-
-    /* Raised and sunken bevels are box-shadow pairs, which forced colors
-       drops: without a real border the buttons, dialog, menus and header
-       columns merge into the canvas background (WCAG 1.4.11). */
-    .win2k-window {
-        border: 1px solid CanvasText;
+    /* Glyphs are masks over the text color, which a forced background hides. */
+    .btn-glyph,
+    .popup-item[aria-haspopup]::after,
+    .popup-item.checked::before,
+    input[type="checkbox"]:checked::after,
+    input[type="radio"]:checked::after {
+        background-color: currentColor;
+        forced-color-adjust: none;
     }
+    input[type="checkbox"]:checked::after { inset: 2px; }
+    input[type="radio"]:checked::after { inset: 3px; }
+    input[type="radio"] { background: none; border-radius: 50%; }
 
-    .win2k-button, .taskbar-start, .taskbar-window-btn,
-    .win2k-titlebar-btn, .comdlg-toolbar-btn, .comdlg-place-item {
+    /* A border where the outline is the focus ring, an outline elsewhere: it
+       takes no room, so nothing moves or starts to scroll. */
+    :is(.win2k-edit, select.win2k-combo, .win2k-color,
+    .comdlg-file-list, .comdlg-places-bar, .fontdlg-list,
+    .win2k-listbox, .win2k-listview, .win2k-treeview,
+    .win2k-updown-val, fieldset, #edit-control, input[type="checkbox"], input[type="radio"]) {
+        border: 1px solid CanvasText;
+        border-image: none;
+    }
+    div.win2k-static-frame { border-color: CanvasText; border-image: none; }
+    :is(.win2k-window, .popup-menu, .taskbar-context-menu, .volume-popup,
+    .win2k-progress, .status-progress, .taskbar-tray,
+    .tab-content, .win2k-statusbar-pane, .fontdlg-preview) {
+        outline: 1px solid CanvasText;
+        outline-offset: -1px;
+    }
+    #status-box.note { border: 1px solid CanvasText; border-image: none; background: Canvas; }
+
+    :is(.win2k-button, .taskbar-start, .taskbar-window-btn, .quick-launch-btn,
+    .win2k-titlebar-btn, .comdlg-toolbar-btn, .comdlg-place-item) {
         border: 1px solid ButtonText;
         background-color: ButtonFace;
         color: ButtonText;
     }
+    /* Drawn with gradients of the tokens above */
+    .win2k-tab, .win2k-trackbar::after, .win2k-treeview-row::before { forced-color-adjust: none; }
+    /* The colors are what this grid is for. */
+    .color-swatch { border: 1px solid ButtonText; forced-color-adjust: none; }
+
+    #desktop-area { background-image: none; }
+    .popup-separator { height: 1px; background: CanvasText; forced-color-adjust: none; }
+    #taskbar { border-top: 1px solid CanvasText; }
+    .start-banner { background: Highlight; forced-color-adjust: none; }
+    .start-banner::before { content: none; }
+    .start-banner span { color: inherit; }
 
     .menu-item.disabled, .popup-item.disabled, :disabled { color: GrayText; }
-
-    .win2k-edit, .comdlg-file-list, .fontdlg-list,
-    .win2k-listbox, .win2k-listview, .win2k-treeview,
-    .win2k-updown, .win2k-dtp, .win2k-progress {
-        border: 1px solid CanvasText;
-    }
-
-    .popup-menu, #start-menu,
-    #taskbar-context-menu, .volume-popup {
-        border: 1px solid CanvasText;
-        background-color: Canvas;
-        color: CanvasText;
-    }
 
     .win2k-header-item {
         border-right: 1px solid CanvasText;
     }
 
-    .win2k-progress-fill {
-        background-color: Highlight !important;
+    .win2k-progress > .win2k-progress-fill, .status-progress::before {
+        background: Highlight;
         forced-color-adjust: none;
     }
 
     .skip-link { background-color: Canvas; color: CanvasText; }
 
-    .win2k-titlebar,
-    .win2k-titlebar.inactive {
-        background: Highlight;
-        color: HighlightText;
-    }
+    .win2k-titlebar { forced-color-adjust: none; }
+    .win2k-titlebar.inactive { color: CanvasText; }
 
     .dlg-error,
     #status.error {
@@ -1521,12 +1429,15 @@ select.win2k-edit:disabled {
         outline: 1px solid CanvasText;
     }
 
-    /* Forced colors drop the thumb fill; give it a system edge. */
-    .win2k-trackbar input[type="range"]::-webkit-slider-thumb,
+    /* Without its shadow the channel is as white as the page, and so is the
+       volume knob. The knob of a trackbar is a picture and stays. */
+    .win2k-trackbar input[type="range"]::-webkit-slider-runnable-track,
+    .volume-range::-webkit-slider-runnable-track,
     .volume-range::-webkit-slider-thumb {
         border: 1px solid CanvasText;
     }
-    .win2k-trackbar input[type="range"]::-moz-range-thumb,
+    .win2k-trackbar input[type="range"]::-moz-range-track,
+    .volume-range::-moz-range-track,
     .volume-range::-moz-range-thumb {
         border: 1px solid CanvasText;
     }

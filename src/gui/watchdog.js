@@ -1,27 +1,20 @@
-'use strict';
-// Chunk-failure watchdog. app.js registers error handlers for the van and
-// app script elements, but that registration itself only runs when app.js
-// loads: if the app chunk fails, the handler that would say so never
-// attaches and the page sits on "Zine is connecting..." forever. This
-// script is deferred first, so it runs before both chunks whatever happens
-// to them, and reports a missing chunk (or one that loads but never starts
-// the UI) in the status line instead. app.js sets __zineAppReady once its
-// handlers are attached, which disarms the timer. Served under
-// script-src 'self', so the watchdog is a file, not an inline block.
+// Says so when the page cannot start. app.js cannot report its own failure to
+// load, so this script is deferred ahead of it and of van.min.js, and shows an
+// error for a script that is missing or that never runs. app.js sets
+// __zineAppReady as it starts, and nothing is shown after that. A file of its
+// own, because the page's policy refuses inline scripts.
 window.__zineAppReady = false;
 function zineChunkFailed() {
     if (window.__zineAppReady) return;
-    const status = document.getElementById('status');
-    if (!status) return;
-    status.textContent = 'Failed to load the Zine interface. Reload the page to try again.';
-    status.classList.add('error');
-    status.style.display = 'block';
+    const part = (id) => document.getElementById(id);
+    part('status-box').className = 'win2k-window error';
+    part('status-icon').src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' shape-rendering='crispEdges'%3E%3Cpath d='M10 1h12l9 9v12l-9 9H10l-9-9V10z'/%3E%3Cpath fill='%23d02010' d='M10 2h12l8 8v11l-8 9H10l-8-9V10z'/%3E%3Cpath stroke='%23fff' stroke-width='4' d='m10 10 12 12m0-12L10 22'/%3E%3C/svg%3E";
+    part('status-button').textContent = 'Reload';
+    part('status-button').onclick = () => location.reload();
+    part('status').textContent = 'Zine could not load its interface.\nReload the page to try again.';
 }
 for (const id of ['asset-van', 'asset-app']) {
-    const el = document.getElementById(id);
-    if (el) el.addEventListener('error', zineChunkFailed);
+    document.getElementById(id)?.addEventListener('error', zineChunkFailed);
 }
-// A chunk that neither errors nor runs (a server that accepts the request
-// and never answers) blocks DOMContentLoaded behind the deferred scripts,
-// so this timer is the only thing that can still fire.
+// A server that takes the request and never answers causes no error event.
 setTimeout(zineChunkFailed, 15000);

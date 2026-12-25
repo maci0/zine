@@ -1,83 +1,91 @@
-/* Guest-control stylesheet: the rules that only guest controls use, which
- * used to ride the render-blocking win2k.css. Nothing on the first
- * paint (shell window, taskbar, desktop) uses these selectors; they
- * style controls the guest creates after connecting, so app.js appends
- * this sheet on the first custom_dialog / show_controls / add_control
- * message and waits for it before building them. The base
- * .win2k-button / .win2k-edit rules, the checkbox, radio and select faces
- * and the disabled state stay in win2k.css: the volume popup, message
- * boxes and common dialogs use them without ever creating a guest control.
+/* The guest's controls: the rules that nothing on the first paint uses. app.js
+ * loads this sheet with the first custom_dialog, show_controls or add_control
+ * message and builds the controls after it. What the volume popup, message boxes
+ * and common dialogs use too (buttons, edit boxes, checkboxes, the select face,
+ * the edges) is in win2k.css.
  */
 
-/* Guest combo boxes reuse the select face; without it the native arrow
-   sat at the 20px classic height and the control fell under the 24px
-   target floor the file dialog selector already meets. */
-select.win2k-combo {
-    min-height: 24px;
-    font-family: inherit;
-    font-size: 11px;
-    background-color: var(--sys-window);
-    color: var(--sys-text);
-    border: 1px solid;
-    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
-    box-shadow: inset 1px 1px var(--sys-dk-shadow), inset -1px -1px var(--sys-light);
-    border-radius: 0;
+/* One tree of controls in the place of the canvas, or in a dialog. A window
+ * smaller than its controls scrolls. */
+#game-container:has(#controls-container) { overflow: auto; }
+#controls-container, .guest-dialog {
+    position: relative;
+    background-color: var(--sys-face);
+    overflow: hidden;
 }
+#controls-container { width: 100%; height: 100%; }
+
+.win2k-static { white-space: pre-wrap; overflow: hidden; line-height: 13px; }
+
+/* SS_ETCHEDFRAME, and a control of an unknown class. SS_ETCHEDHORZ and
+ * SS_ETCHEDVERT are its top and its left line alone. */
+.win2k-static-frame { border: 2px solid; border-image: var(--etched-image); }
+.win2k-static-frame.horz { border-width: 2px 0 0; }
+.win2k-static-frame.vert { border-width: 0 0 0 2px; }
+
+textarea.win2k-edit { resize: none; }
 
 /* ===================================================================
- * Tab Control  (SysTabControl32)
+ * Tab control  (SysTabControl32)
  *
- * Tab strip height ~22px, raised 3D outer border on content pane.
+ * The strip stands on the raised edge of the page. The selected tab is 2px
+ * larger on every side, covers its neighbors and opens into the page.
  * =================================================================== */
 
-.win2k-tab-control {
-    background-color: var(--sys-face);
-    border: 1px solid;
-    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
-    box-shadow: inset -1px -1px var(--sys-shadow), inset 1px 1px var(--sys-light);
-    /* WCAG 2.5.8: the strip must hold a 24px tab. */
-    padding-top: 24px;
-    position: relative;
-}
+.win2k-tab-control { padding-top: 22px; }
 
 .tab-header-row {
     position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    min-height: 24px;
+    inset: 0 0 auto;
+    height: 24px;
     display: flex;
     padding-left: 2px;
 }
 
 .win2k-tab {
-    padding: 2px 8px;
-    margin-bottom: -1px;
-    border: 1px solid;
-    border-bottom: none;
-    border-color: var(--sys-hilight) var(--sys-dk-shadow) transparent var(--sys-hilight);
-    background-color: var(--sys-face);
-    font-size: 11px;
-    display: flex;
-    align-items: center;
-    /* WCAG 2.5.8: inactive tabs were 20px tall. */
-    min-height: 24px;
+    position: relative;
+    margin-top: 2px;
+    height: 20px;
+    padding: 0 7px;
+    line-height: 19px;
+    white-space: nowrap;
+    /* Two clipped corners: one pixel off the outline, then one inside it. */
+    background:
+        linear-gradient(var(--sys-hilight), var(--sys-hilight)) 0 100% / 1px calc(100% - 2px) no-repeat,
+        linear-gradient(var(--sys-hilight), var(--sys-hilight)) 1px 1px / 1px 1px no-repeat,
+        linear-gradient(var(--sys-hilight), var(--sys-hilight)) 2px 0 / calc(100% - 4px) 1px no-repeat,
+        linear-gradient(var(--sys-dk-shadow), var(--sys-dk-shadow)) 100% 100% / 1px calc(100% - 2px) no-repeat,
+        linear-gradient(var(--sys-dk-shadow), var(--sys-dk-shadow)) calc(100% - 1px) 1px / 1px 1px no-repeat,
+        linear-gradient(var(--sys-shadow), var(--sys-shadow)) calc(100% - 1px) 100% / 1px calc(100% - 2px) no-repeat,
+        linear-gradient(var(--sys-face), var(--sys-face)) 1px 100% / calc(100% - 3px) calc(100% - 1px) no-repeat;
 }
 
+/* A finger's worth of height (WCAG 2.5.8) */
+.win2k-tab::before { content: ''; position: absolute; inset: -2px 0; }
+
 .win2k-tab.active {
-    padding-bottom: 4px;
-    margin-top: -2px;
+    margin: 0 -2px;
+    height: 24px;
+    padding: 0 9px;
+    line-height: 21px;
     z-index: 1;
 }
 
-.tab-content {
-    width: 100%;
-    height: calc(100% - 24px);
-    overflow: hidden;
+.win2k-tab:focus-visible {
+    outline: 1px dotted var(--sys-text);
+    outline-offset: -4px;
 }
 
+.tab-content {
+    position: relative;
+    height: 100%;
+    overflow: hidden;
+    box-shadow: var(--edge-button);
+}
+.tab-content:focus-visible { outline: 1px dotted var(--sys-text); outline-offset: -4px; }
+
 /* ===================================================================
- * ListBox, ListView (SysListView32) and TreeView (SysTreeView32)
+ * List box, list view (SysListView32) and tree view (SysTreeView32)
  * =================================================================== */
 
 .win2k-listbox,
@@ -85,31 +93,46 @@ select.win2k-combo {
 .win2k-treeview {
     background-color: var(--sys-window);
     color: var(--sys-window-text);
-    border: 1px solid;
-    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
-    box-shadow: inset 1px 1px var(--sys-dk-shadow), inset -1px -1px var(--sys-light);
+    border: 2px solid;
+    border-image: var(--well-image);
     overflow: auto;
-    font-size: 11px;
 }
 
-.win2k-treeview {
-    padding: 2px;
-}
+.win2k-treeview { padding: 1px 0 0 1px; }
 
-/* Rows, filled in from a set_listbox_items message. */
 .win2k-listbox-item,
 .win2k-listview-row,
 .win2k-treeview-row {
-    padding: 1px 4px;
-    font-size: 11px;
-    cursor: default;
+    padding: 0 2px;
+    line-height: 13px;
+    min-height: 13px;
     white-space: nowrap;
-    overflow: hidden;
+    display: flex;
+    align-items: center;
 }
+.win2k-listview-row { line-height: 14px; padding: 0 4px; }
 
-.win2k-listbox-item:hover,
-.win2k-listview-row:hover,
-.win2k-treeview-row:hover,
+/* A tree's items hang on a dotted line, and only the name is selected. */
+.win2k-treeview-row {
+    width: fit-content;
+    line-height: 16px;
+    padding: 0 3px;
+    margin-left: 19px;
+    position: relative;
+}
+.win2k-treeview-row::before {
+    content: '';
+    position: absolute;
+    left: -11px;
+    top: 0;
+    width: 10px;
+    height: 100%;
+    background:
+        repeating-linear-gradient(to right, var(--sys-shadow) 0 1px, transparent 0 2px) 0 50% / 100% 1px no-repeat,
+        repeating-linear-gradient(var(--sys-shadow) 0 1px, transparent 0 2px) 0 0 / 1px 100% no-repeat;
+}
+.win2k-treeview-row:last-child::before { background-size: 100% 1px, 1px 50%; }
+
 .win2k-listbox-item.selected,
 .win2k-listview-row.selected,
 .win2k-treeview-row.selected {
@@ -117,142 +140,169 @@ select.win2k-combo {
     color: var(--sys-sel-text);
 }
 
-/* Rows and the spinbutton value keep a 24px target (WCAG 2.5.8). */
-.win2k-listbox-item, .win2k-listview-row, .win2k-treeview-row,
-.win2k-updown-val {
-    min-height: 24px;
-    display: flex;
-    align-items: center;
-}
-
 /* ===================================================================
- * Header Control  (SysHeader32)
+ * Header control  (SysHeader32): one raised cell for each column
  * =================================================================== */
 
 .win2k-header {
     display: flex;
+    overflow: hidden;
     background-color: var(--sys-face);
-    border-bottom: 1px solid var(--sys-shadow);
-    font-size: 11px;
-    min-height: 18px;
 }
 
 .win2k-header-item {
-    padding: 2px 6px;
-    border-right: 1px solid var(--sys-shadow);
-    border-bottom: none;
+    display: flex;
+    align-items: center;
+    padding: 0 8px 1px 6px;
+    min-height: 17px;
+    min-width: 0;
     background-color: var(--sys-face);
-    border-top: 1px solid var(--sys-hilight);
-    box-shadow: inset 0 1px 0 var(--sys-light);
+    box-shadow: var(--edge-button);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
 
-.win2k-header-item:last-child {
-    border-right: none;
-    flex: 1;
-}
-
-.win2k-header-item:active {
-    border-color: var(--sys-dk-shadow);
-    box-shadow: inset 1px 1px 0 var(--sys-shadow);
-    padding: 3px 5px 1px 7px;
-}
+.win2k-header-item:last-child { flex: 1; }
 
 /* ===================================================================
- * Status Bar  (msctls_statusbar32)
+ * Status bar  (msctls_statusbar32): sunken parts and the size grip
  * =================================================================== */
 
 .win2k-statusbar {
-    background-color: var(--sys-face);
-    border-top: 1px solid var(--sys-shadow);
-    font-size: 11px;
-    display: flex;
-    align-items: center;
-    padding: 0 4px;
+    position: absolute;
+    inset: auto 0 0;
     height: 20px;
-    min-height: 20px;
-    position: relative;
+    padding-top: 2px;
+    display: flex;
+    gap: 2px;
+    background-color: var(--sys-face);
 }
 
 .win2k-statusbar-pane {
-    border: 1px solid;
-    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
-    padding: 0 4px;
-    height: 16px;
-    display: flex;
-    align-items: center;
+    box-shadow: var(--edge-sunken);
+    padding: 0 5px;
+    min-width: 40px;
+    line-height: 16px;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
 }
 
 /* The last part reaches the right edge, as a right edge of -1 asks. */
-.win2k-statusbar-pane:last-child { flex: 1; }
+.win2k-statusbar-pane:last-child {
+    flex: 1;
+    padding-right: 16px;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' shape-rendering='crispEdges'%3E%3Cpath stroke='%23fff' d='M0 12 12 0M4 12l8-8M8 12l4-4'/%3E%3Cpath stroke='gray' stroke-width='2' d='m1.5 12.5 11-11m-7 11 7-7m-3 7 3-3'/%3E%3C/svg%3E") calc(100% - 1px) calc(100% - 1px) no-repeat;
+}
 
 /* ===================================================================
- * Progress Bar  (msctls_progress32)
+ * Progress bar  (msctls_progress32)
  *
- * Sunken 2px border, blocks fill left-to-right.
+ * Whole blocks of 8px, 2px apart, or one solid bar with PBS_SMOOTH.
  * =================================================================== */
 
 .win2k-progress {
-    background-color: var(--sys-window);
-    border: 1px solid;
-    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
-    box-shadow: inset 1px 1px var(--sys-dk-shadow);
-    height: 16px;
-    overflow: hidden;
+    box-shadow: var(--edge-sunken);
+    padding: 2px;
 }
 
 .win2k-progress-fill {
     height: 100%;
-    width: 0%;
+    width: 0;
     background-color: var(--sys-title);
+    mask: repeating-linear-gradient(to right, #000 0 8px, transparent 0 10px);
+    clip-path: inset(0 mod(100%, 10px) 0 0);
 }
+.win2k-progress.smooth > .win2k-progress-fill { mask: none; clip-path: none; }
 
 /* ===================================================================
- * Up-Down / Spin Button  (msctls_updown32)
- *
- * An arrow button at each end of the value, along the control's longer side.
+ * Up-down  (msctls_updown32)
  * =================================================================== */
-
-.win2k-updown {
-    /* Was 15px (the classic buddy width): under the WCAG 2.5.8 24px
-       minimum for the spinbutton value inside it. */
-    width: 24px;
-    min-width: 24px;
-}
 
 .win2k-updown-val {
-    min-width: 24px;
-    flex: 1 1 auto;
-    justify-content: center;
-}
-
-/* ===================================================================
- * Trackbar / Slider  (msctls_trackbar32)
- * =================================================================== */
-
-.win2k-trackbar {
-    position: relative;
-    height: 30px;
+    position: absolute;
+    inset: 0;
+    background-color: var(--sys-window);
+    box-shadow: var(--edge-well);
+    padding: 0 20px 0 4px;
     display: flex;
     align-items: center;
-    padding: 0 6px;
 }
 
-/* The guest trackbar; win2k.css paints its track and thumb with the volume
-   slider's. */
+.win2k-updown-btn {
+    position: absolute;
+    z-index: 1;
+    right: 2px;
+    top: 2px;
+    width: 16px;
+    height: calc(50% - 2px);
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    background: var(--sys-face) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='5' height='3' shape-rendering='crispEdges'%3E%3Cpath d='M2 0h1v1H2zM1 1h3v1H1zM0 2h5v1H0z'/%3E%3C/svg%3E") center no-repeat;
+}
+.win2k-updown-btn:last-child {
+    top: 50%;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='5' height='3' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h5v1H0zM1 1h3v1H1zM2 2h1v1H2z'/%3E%3C/svg%3E");
+}
+.win2k-updown-btn:active { box-shadow: inset 0 0 0 1px var(--sys-shadow); padding: 0; background-position: calc(50% + 1px) calc(50% + 1px); }
+
+.narrow > .win2k-updown-val { background: none; box-shadow: none; color: transparent; }
+.narrow > .win2k-updown-btn { right: 0; top: 0; width: 100%; height: 50%; }
+.narrow > .win2k-updown-btn:last-child { top: 50%; }
+
+/* ===================================================================
+ * Trackbar  (msctls_trackbar32): a pointed thumb over a row of ticks
+ * =================================================================== */
+
+.win2k-trackbar { padding: 2px 8px; }
+.win2k-trackbar::after {
+    content: '';
+    display: block;
+    height: 4px;
+    margin: 0 5px;
+    background: repeating-linear-gradient(to right, var(--sys-text) 0 1px, transparent 0 10%), linear-gradient(var(--sys-text), var(--sys-text)) 100% 0 / 1px 100% no-repeat;
+}
+
+/* win2k.css paints the track and the thumb with those of the volume slider. */
 .win2k-trackbar input[type="range"] {
     -webkit-appearance: none;
     appearance: none;
     background: transparent;
+    display: block;
+    width: 100%;
     margin: 0;
     min-height: 24px;
 }
 .win2k-trackbar input[type="range"]::-webkit-slider-runnable-track { height: 4px; }
 .win2k-trackbar input[type="range"]::-moz-range-track { height: 4px; }
-.win2k-trackbar input[type="range"]::-webkit-slider-thumb { width: 11px; height: 21px; margin-top: -10px; }
-.win2k-trackbar input[type="range"]::-moz-range-thumb { width: 11px; height: 21px; }
+.win2k-trackbar input[type="range"]::-webkit-slider-thumb {
+    width: 11px;
+    height: 21px;
+    margin-top: -8px;
+    background-color: transparent;
+    box-shadow: none;
+    background-image: var(--thumb);
+}
+.win2k-trackbar input[type="range"]::-moz-range-thumb {
+    width: 11px;
+    height: 21px;
+    background-color: transparent;
+    box-shadow: none;
+    background-image: var(--thumb);
+}
+.win2k-trackbar { --thumb: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='11' height='21' shape-rendering='crispEdges'%3E%3Cpath fill='%23404040' d='M0 0h11v16h-1v1H9v1H8v1H7v1H6v1H5v-1H4v-1H3v-1H2v-1H1v-1H0z'/%3E%3Cpath fill='gray' d='M1 1h9v15H9v1H8v1H7v1H6v1H5v-1H4v-1H3v-1H2v-1H1z'/%3E%3Cpath fill='%23fff' d='M0 0h10v1H1v15H0zM1 16h1v1H1zM2 17h1v1H2zM3 18h1v1H3zM4 19h1v1H4z'/%3E%3Cpath fill='%23d4d0c8' d='M1 1h8v15H8v1H7v1H6v1H5v-1H4v-1H3v-1H2v-1H1z'/%3E%3C/svg%3E"); }
+
+/* ===================================================================
+ * Date picker  (SysDateTimePick32)
+ * =================================================================== */
+
+.win2k-dtp > input { width: 100%; height: 100%; }
+.win2k-dtp > input::-webkit-calendar-picker-indicator {
+    width: 16px;
+    height: 17px;
+    margin: 0 -2px 0 0;
+    padding: 0;
+    background: var(--combo-arrow) no-repeat;
+}

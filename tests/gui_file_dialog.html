@@ -15,10 +15,10 @@
     <pre id="result">RUNNING</pre>
     <p id="screen-help">Guest display. Keys go here.</p>
     <canvas id="screen" tabindex="0" role="img" aria-label="Application display" aria-describedby="screen-help"></canvas>
-    <div id="status"></div>
+    <div id="status-box"><img id="status-icon" alt=""><div id="status"></div><button type="button" id="status-button"></button></div>
     <div id="desktop-area"></div>
     <div id="menu-bar"></div>
-    <div id="main-window" role="region" aria-labelledby="window-title"><div id="main-titlebar"></div><span id="window-title"></span><button id="minimize-button"></button><button id="maximize-button" tabindex="-1"></button><button id="close-button"></button></div>
+    <section id="main-window" aria-labelledby="window-title"><div id="main-titlebar"></div><span id="window-title"></span><button type="button" id="minimize-button"></button><button type="button" id="maximize-button" tabindex="-1"></button><button type="button" id="close-button"></button></section>
     <div id="taskbar"><span id="taskbar-title"></span><img id="taskbar-icon" alt=""></div>
     <span id="titlebar-icon"></span>
     <div id="game-container"></div>
@@ -26,15 +26,16 @@
     <div id="dialog-overlay" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
         <div id="dialog-titlebar"><span id="dialog-title"></span></div>
         <div id="dialog-content"></div>
-        <button id="dialog-close-button"></button>
+        <button type="button" id="dialog-close-button"></button>
     </div>
     <div id="taskbar-clock"></div>
+    <button type="button" id="show-desktop"><img alt=""></button>
     <div id="taskbar-app-btn" tabindex="-1"></div>
     <div id="taskbar-context-menu" class="taskbar-context-menu"></div>
-    <button id="start-button"></button>
+    <button type="button" id="start-button"></button>
     <div id="start-menu" class="taskbar-context-menu"></div>
     <div id="volume-popup"></div>
-    <button id="tray-volume"></button>
+    <button type="button" id="tray-volume"></button>
     <input id="volume-slider">
     <input type="checkbox" id="volume-mute">
     <span id="vol-mute-line"></span>
@@ -48,6 +49,7 @@
             readyState = 1;
             constructor() { socket = this; }
             send(data) { sent.push(JSON.parse(data)); }
+            close() { this.readyState = 3; }
         };
     </script>
     <script src="../src/gui/van.min.js"></script>
@@ -83,6 +85,8 @@
                 await ensureControlsCss();
             }
         }
+        // A dialog takes the focus in the frame after it opens.
+        const nextFrame = () => new Promise(done => requestAnimationFrame(done));
         (async () => {
         try {
             for (const mode of ['open', 'save']) {
@@ -113,11 +117,11 @@
                 block23, block24, block25, block26, block27, block28, block29, block30, block31, block32,
                 block33, block34, block35, block36, block37, block38, block39, block40, block41, block42,
                 block43, block44, block45, block46, block47, block48, block49, block50, block51, block52,
-                block53, block54]) {
+                block53, block54, block55, block56, block57, block58]) {
                 await block();
                 await settleControls();
             }
-            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name, nested menu keyboard, hover expanded, disabled row inert, accelerator-marker drop, queued fills, canvas label halves, desktop icon selected state, message box default, up-down steps, trackbar range, offline retry, control window text, control captions, deferred stylesheets, trackbar face, forced colors, error descriptions';
+            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name, nested menu keyboard, hover expanded, disabled row inert, accelerator-marker drop, queued fills, canvas label halves, desktop icon selected state, message box default, up-down steps, trackbar range, offline retry, control window text, control captions, deferred stylesheets, trackbar face, forced colors, error descriptions, page dialogs, window menu, desktop keys, connection states';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
         }
@@ -209,8 +213,13 @@
             assert(listed.includes('Sol.exe') && !listed.includes('notes.txt'),
                 'Start must list the launchable programs only, got ' + listed);
             receive({type: 'desktop_icons', items: []});
-            assert(openStart().startsWith('No programs on the Desktop.') && openStart().endsWith('|Cancel'),
-                'An empty Desktop must say so and name the next step, got ' + openStart());
+            renderStartMenu();
+            const rows = (selector) => [...document.querySelectorAll(`#start-menu ${selector}`)].map(el => el.textContent);
+            const programs = rows('.popup-menu > .popup-item');
+            assert(programs.length === 1 && programs[0].startsWith('No programs on the Desktop.') && programs[0].includes('drive_c/Desktop/'),
+                'An empty Desktop must say so and name the next step, got ' + programs.join('|'));
+            const commands = rows('> .popup-item:not([aria-haspopup])').join('|');
+            assert(commands === 'Volume|About Zine|Shut Down…', `Start must end with its own commands, got ${commands}`);
             // A Start menu already open when the listing lands must gain the
             // programs without the user closing and reopening it.
             socket.onopen();
@@ -278,11 +287,11 @@
         // Escape dismisses the find dialog the way its Cancel button does, and
         // a modal dialog it cancels instead
         function block8() {
-            const escape = () => press(document, 'Escape');
+            const pressEscape = () => press(document, 'Escape');
 
             sent.length = 0;
             receive({type: 'open_find_dialog', mode: 'find', findText: 'note'});
-            escape();
+            pressEscape();
             // Escape also reaches the guest as a keystroke, so the dialog's own
             // report is what is checked.
             assert(sent[0].type === 'find_action' && sent[0].action === 'close',
@@ -294,7 +303,7 @@
 
             sent.length = 0;
             receive({type: 'message_box', title: 'Zine', text: 'Ready.'});
-            escape();
+            pressEscape();
             assert(sent[0].type === 'cancel_dialog',
                 'Escape must cancel a modal dialog, got ' + JSON.stringify(sent));
         }
@@ -500,14 +509,14 @@
             queued.length = 0;
             receive({type: 'set_resolution', width: 1, height: 1});
             socket.onmessage({data: new Uint8Array([10, 20, 200, 255]).buffer});
-            queued.forEach(fn => fn());
+            for (const fn of queued) fn();
             assert([...ctx.getImageData(0, 0, 1, 1).data].join() === '200,20,10,255', 'The frame must be painted with red and blue swapped');
             // A coalesced pointer move reports a guest pixel, not null.
             queued.length = 0;
             sent.length = 0;
             canvas.style.cssText = 'display:block; width:10px; height:10px;';
             canvas.dispatchEvent(new MouseEvent('mousemove', {clientX: 5, clientY: 5}));
-            queued.forEach(fn => fn());
+            for (const fn of queued) fn();
             assert(sent.length === 1 && sent[0].type === 'mousemove' && Number.isInteger(sent[0].x) && Number.isInteger(sent[0].y),
                 'A mouse move must carry integer coordinates, got ' + JSON.stringify(sent));
             window.requestAnimationFrame = realFrame;
@@ -607,14 +616,14 @@
             assert(document.getElementById('main-window').inert === false,
                 'Closing the dialog must un-inert the main window; got ' + document.getElementById('main-window').inert);
 
-            // Host dialogs wear Zine's accent on the title bar; a guest
-            // custom dialog keeps the era bar untouched.
-            const dlgBar = document.getElementById('dialog-titlebar');
+            // Only a dialog of the host gets the margin of the "host" class: a
+            // guest places its controls from the corner of its dialog.
+            const dlgClasses = document.getElementById('dialog-overlay').classList;
             receive({type: 'message_box', title: 'Save?', text: 'Save changes?', buttons: [{id: 6, label: 'Yes'}, {id: 7, label: 'No'}], default: 6, cancel: 7});
-            assert(dlgBar.classList.contains('host'), 'A message box must wear the host accent');
+            assert(dlgClasses.contains('host'), 'A message box must have the margin of a host dialog');
             closeDialog();
             receive({type: 'custom_dialog', title: 'Guest', cx: 100, cy: 100, items: []});
-            assert(!dlgBar.classList.contains('host'), 'A guest dialog must not wear the host accent');
+            assert(!dlgClasses.contains('host'), 'A guest dialog must have no margin of its own');
             closeDialog();
         }
 
@@ -736,12 +745,12 @@
                    document.getElementById(describedBy).textContent.includes('Save changes'),
                 'The message-box dialog must be described by its text, got ' + describedBy);
             assert(overlay.classList.contains('host'),
-                'A host message box must wear the accent slab');
+                'A message box must be a host dialog');
             closeDialog();
             assert(!overlay.hasAttribute('aria-describedby'),
                 'Closing must drop the dialog description');
             assert(!overlay.classList.contains('host'),
-                'Closing must drop the host slab');
+                'Closing must drop the host margin');
 
             receive({type: 'open_find_dialog', mode: 'replace', findText: '', replaceText: ''});
             for (const id of ['find-input', 'replace-input']) {
@@ -1270,17 +1279,17 @@
                 'The canvas name must follow the guest title, got "' + cv.getAttribute('aria-label') + '"');
         }
 
-        // block31: nested taskbar context-menu submenus stay keyboard-walkable,
-        // hover-opened dropdowns keep aria-expanded honest, and a disabled
-        // menu row cannot fire by pointer.
+        // block31: the submenus of the window menu can be walked by keyboard, the
+        // pointer opens a menu only while another one is open, and a disabled
+        // menu row does nothing.
         function block31() {
             const menuBarEl = document.getElementById('menu-bar');
-            // A top-level popup so hover sync has a menu to name.
             receive({type: 'menu', menu: [
                 {name: '&File', popup: [
                     {name: '&Open', id: 7001, flags: 0},
                     {name: '&Disabled', id: 7002, flags: 1},
                 ]},
+                {name: '&Edit', popup: [{name: '&Copy', id: 7003, flags: 0}]},
             ]});
             const top = menuBarEl.querySelector('.menu-item');
             assert(top && top.getAttribute('aria-haspopup') === 'menu',
@@ -1288,11 +1297,19 @@
             assert(top.getAttribute('aria-expanded') === 'false',
                 'A closed menu must start collapsed');
             top.dispatchEvent(new MouseEvent('mouseenter', {bubbles: true}));
-            assert(top.getAttribute('aria-expanded') === 'true',
-                'Hover-opening the dropdown must set aria-expanded, got "' + top.getAttribute('aria-expanded') + '"');
-            top.dispatchEvent(new MouseEvent('mouseleave', {bubbles: true}));
-            assert(top.getAttribute('aria-expanded') === 'false',
-                'Hover-leaving the dropdown must clear aria-expanded');
+            const second = menuBarEl.querySelectorAll('.menu-item')[1];
+            const openMenus = () => [top, second].map(el => {
+                const popup = el.querySelector('.popup-menu').getClientRects().length > 0;
+                assert(el.getAttribute('aria-expanded') === String(popup), 'aria-expanded must say whether the menu is open');
+                return popup;
+            }).join();
+            assert(openMenus() === 'false,false', `The pointer alone must open no menu, got ${openMenus()}`);
+            top.click();
+            assert(openMenus() === 'true,false', `A click must open the menu, got ${openMenus()}`);
+            second.dispatchEvent(new MouseEvent('mouseenter', {bubbles: true}));
+            assert(openMenus() === 'false,true', `The open menu must follow the pointer, got ${openMenus()}`);
+            second.click();
+            assert(openMenus() === 'false,false', `A second click must close the menu, got ${openMenus()}`);
 
             // Disabled rows are announced disabled and stay inert to a click.
             const disabled = [...menuBarEl.querySelectorAll('[role^="menuitem"]')]
@@ -1303,17 +1320,17 @@
             assert(!sent.some(m => m.id === 7002),
                 'A disabled row must not fire on click, got ' + JSON.stringify(sent));
 
-            // Taskbar context menu: a submenu header is a focusable menuitem
-            // and arrows walk into and through its rows.
+            // The menu of the taskbar button has the guest's menus as submenus,
+            // which the keyboard enters and walks.
             const btn = document.getElementById('taskbar-app-btn');
             btn.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true}));
             const ctx = document.getElementById('taskbar-context-menu');
             assert(ctx.style.display === 'block', 'The context menu must open');
-            const header = ctx.querySelector('.popup-header');
+            const header = ctx.querySelector('[role="menuitem"]');
             assert(header && header.getAttribute('role') === 'menuitem' && header.getAttribute('aria-haspopup') === 'menu',
                 'A nested submenu header must be a menu item with a popup');
             header.focus();
-            const row = ctx.querySelector('[role^="menuitem"]:not(.popup-header)');
+            const row = header.querySelector('[role^="menuitem"]');
             press(header, 'Enter');
             assert(document.activeElement === row,
                 'Enter on a submenu header must move focus to its first row, got "' + (document.activeElement && document.activeElement.textContent) + '"');
@@ -1556,7 +1573,7 @@
         function block43() {
             const probe = document.createElement('div');
             probe.innerHTML = '<input type="checkbox"><input type="radio"><select class="win2k-edit"></select>' +
-                '<button class="win2k-button" disabled>Off</button>';
+                '<button type="button" class="win2k-button" disabled>Off</button>';
             document.body.appendChild(probe);
             const looks = () => [...probe.children].map(el => {
                 const css = getComputedStyle(el);
@@ -1583,7 +1600,7 @@
             document.body.appendChild(probe);
             const highlight = getComputedStyle(probe).backgroundColor;
             const highlightText = getComputedStyle(probe).color;
-            probe.innerHTML = '<span style="color:GrayText"></span><button class="win2k-button" disabled>Off</button>';
+            probe.innerHTML = '<span style="color:GrayText"></span><button type="button" class="win2k-button" disabled>Off</button>';
             assert(getComputedStyle(probe.lastChild).color === getComputedStyle(probe.firstChild).color,
                 'A disabled button must use GrayText, got ' + getComputedStyle(probe.lastChild).color);
             const colors = [['ListBox', '.win2k-listbox-item.selected'], ['SysListView32', '.win2k-listview-row.selected'],
@@ -1905,6 +1922,157 @@
             assert(title() === 'Over it', 'A message box must open over the dialog sent before it, got "' + title() + '"');
             document.querySelector('#dialog-overlay [data-dialog-default]').click();
             receive({type: 'close_dialog'});
+        }
+
+        // block55: About and Shut Down belong to the page. Only a chosen
+        // command reaches the host, and a guest dialog below them comes back.
+        async function block55() {
+            const overlay = document.getElementById('dialog-overlay');
+            const title = () => dialogShown() ? document.getElementById('dialog-title').textContent : '';
+            const start = async name => {
+                document.getElementById('start-button').click();
+                [...document.querySelectorAll('#start-menu > .popup-item')].find(el => el.textContent === name).click();
+                await nextFrame();
+            };
+            receive({type: 'custom_dialog', title: 'Guest', cx: 90, cy: 40, items: []});
+            await settleControls();
+            await nextFrame();
+            sent.length = 0;
+            await start('About Zine');
+            assert(title() === 'About Zine' && overlay.textContent.includes('MIT License'), `About must open, got "${title()}"`);
+            assert(document.activeElement === dialogButton('OK'), 'About must start on OK');
+            dialogButton('OK').click();
+            assert(title() === 'Guest', `The guest dialog must come back after About, got "${title()}"`);
+            await start('Shut Down\u2026');
+            assert(title() === 'Shut Down Zine', `Shut Down must open, got "${title()}"`);
+            dialogButton('Cancel').click();
+            assert(sent.length === 0, `The dialogs of the page must send nothing, got ${JSON.stringify(sent)}`);
+            await start('Shut Down\u2026');
+            const choice = document.getElementById('shutdown-choice');
+            assertLabel(choice, 'What do you want', 'The choice must have a label');
+            const text = document.getElementById('shutdown-what').textContent;
+            choice.selectedIndex = 1;
+            choice.dispatchEvent(new Event('change'));
+            assert(document.getElementById('shutdown-what').textContent !== text, 'Each choice must be explained');
+            choice.selectedIndex = 0;
+            dialogButton('OK').click();
+            assert(JSON.stringify(sent) === '[{"type":"close"}]', `Shut down must ask the program to close, got ${JSON.stringify(sent)}`);
+            assert(title() === 'Guest', `The guest dialog must be back, got "${title()}"`);
+            receive({type: 'close_dialog'});
+            closeRequested = false;
+        }
+
+        // block56: the window menu holds the guest's menus and what the window
+        // can do now, an underlined letter runs its row, and a menu for a right
+        // click opens at the click.
+        function block56() {
+            const menu = document.getElementById('taskbar-context-menu');
+            const win = document.getElementById('main-window');
+            const appBtn = document.getElementById('taskbar-app-btn');
+            const row = name => [...menu.children].find(el => el.textContent.startsWith(name));
+            const off = name => row(name).getAttribute('aria-disabled') === 'true';
+            const open = () => appBtn.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true}));
+            receive({type: 'menu', menu: [{name: '&File', id: 0, popup: [{name: '&Open', id: 561, flags: 0}, {name: 'S&end\tCtrl+E', id: 562, flags: 0}, {name: '&Exit', id: 563, flags: 1}]}]});
+            open();
+            assert(menu.style.display === 'block' && row('File').getAttribute('aria-haspopup') === 'menu', 'The window menu must hold the menus of the guest');
+            assert(off('Restore') && !off('Minimize') && !off('Maximize') && !off('Close'), 'A window of its own size has nothing to restore');
+            row('Minimize').click();
+            assert(win.style.display === 'none' && menu.style.display === 'none', 'Minimize must hide the window and the menu');
+            open();
+            assert(!off('Restore') && off('Minimize'), 'A minimized window can be restored only');
+            row('Restore').click();
+            assert(win.style.display !== 'none', 'Restore must bring the window back');
+            sent.length = 0;
+            open();
+            row('Close').click();
+            assert(sent.length === 1 && sent[0].type === 'close', `Close must be sent, got ${JSON.stringify(sent)}`);
+            closeRequested = false;
+            document.getElementById('show-desktop').click();
+            assert(win.style.display === 'none', 'Show Desktop must minimize the window');
+            document.getElementById('show-desktop').click();
+            assert(win.style.display !== 'none', 'Show Desktop must bring the window back');
+
+            const file = document.querySelector('#menu-bar .menu-item');
+            file.click();
+            const accel = file.querySelector('.popup-accel');
+            assert(accel.textContent === 'Ctrl+E' && accel.parentElement.querySelector('u').textContent === 'e', 'The accelerator and the underlined letter must show');
+            file.querySelector('.popup-item').focus();
+            sent.length = 0;
+            press(document.activeElement, 'e');
+            assert(sent.length === 1 && sent[0].id === 562, `An underlined letter must run its row, not a disabled one, got ${JSON.stringify(sent)}`);
+            assert(!file.classList.contains('open'), 'The menu must close');
+            receive({type: 'menu', menu: []});
+
+            const items = [{id: 564, text: 'Copy'}];
+            const at = () => {
+                const {left, top} = document.querySelector('#context-menu-overlay [role="menu"]').getBoundingClientRect();
+                press(document.activeElement, 'Escape');
+                return `${left},${top}`;
+            };
+            lastRightClick = {at: -Infinity};
+            receive({type: 'show_context_menu', x: 10, y: 12, items});
+            assert(at() === '10,12', 'A menu from the keyboard must open where the guest asks');
+            document.getElementById('screen').dispatchEvent(new MouseEvent('mouseup', {button: 2, clientX: 70, clientY: 80, bubbles: true, cancelable: true}));
+            receive({type: 'show_context_menu', x: 10, y: 12, items});
+            assert(at() === '70,80', 'A menu for a right click must open at the click');
+        }
+
+        // block57: the icons of the desktop are one tab stop, the arrow keys
+        // move the selection, and a dialog with a text box starts in it.
+        async function block57() {
+            receive({type: 'desktop_icons', items: [{name: 'a_long-name.exe', ext: 'exe'}, {name: 'Docs', is_dir: true}, {name: 'c.txt', ext: 'txt'}]});
+            const icons = [...document.querySelectorAll('.win2k-desktop-icon')];
+            const stops = () => icons.map(el => el.tabIndex).join();
+            assert(stops() === '0,-1,-1', `The desktop must be one tab stop, got ${stops()}`);
+            assert(icons[0].textContent === 'a_long-name.exe' && icons[0].querySelectorAll('wbr').length === 3, 'A long name must have places to break and stay whole');
+            icons[0].focus();
+            press(icons[0], 'ArrowDown');
+            assert(document.activeElement === icons[1] && icons[1].classList.contains('selected') && stops() === '-1,0,-1', 'ArrowDown must move the focus, the selection and the tab stop');
+            press(icons[1], 'ArrowUp');
+            press(icons[0], 'ArrowUp');
+            assert(document.activeElement === icons[0], 'ArrowUp must stop at the first icon');
+
+            receive({type: 'open_find_dialog', mode: 'find', findText: 'abc'});
+            const field = document.getElementById('find-input');
+            await nextFrame();
+            assert(!matchMedia('(pointer: fine)').matches || document.activeElement === field && field.selectionEnd === 3, 'Find must start in its text box, with the text selected');
+            receive({type: 'close_find_dialog'});
+        }
+
+        // block58: a lost connection and the end of a program the user closed
+        // are different news, and both offer a new connection.
+        function block58() {
+            const box = document.getElementById('status-box');
+            const text = document.getElementById('status');
+            const reconnect = document.getElementById('status-button');
+            const lose = () => { socket.readyState = 3; socket.onclose(); clearTimeout(reconnectTimer); };
+            connect();
+            socket.onopen();
+            receive({type: 'error', message: 'Cannot open <b>x</b>.'});
+            assert(box.classList.contains('error') && text.textContent === 'Cannot open <b>x</b>.' && reconnect.textContent === 'OK', 'A host error must show as text with OK');
+            reconnect.click();
+            assert(box.hidden, 'OK must close the error');
+            lose();
+            assert(box.classList.contains('busy') && !box.hidden && /disconnected/.test(text.textContent) && reconnect.textContent === 'Reconnect', `A lost connection must say so, got ${text.textContent}`);
+            assert(document.getElementById('main-window').classList.contains('offline'), 'The window must look offline');
+            lose();
+            assert(/attempt 2/.test(text.textContent), `A second attempt must be counted, got ${text.textContent}`);
+            const before = socket;
+            reconnect.click();
+            assert(socket !== before, 'Reconnect must connect at once');
+            socket.onopen();
+            assert(!document.getElementById('main-window').classList.contains('offline') && text.textContent === 'Reconnected.', 'A new connection must clear the state');
+            closeWindow();
+            lose();
+            assert(box.classList.contains('ended') && /program has ended/.test(text.textContent), `The end of a closed program must not read as a fault, got ${text.textContent}`);
+            connect();
+            socket.onopen();
+            closeWindow();
+            press(document.getElementById('screen'), 'a');
+            lose();
+            assert(box.classList.contains('busy'), 'A program that was used after Close did not end by it');
+            connect();
+            socket.onopen();
         }
     </script>
 </body>
