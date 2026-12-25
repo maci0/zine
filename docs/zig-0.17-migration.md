@@ -1,6 +1,6 @@
 # Zig 0.17 migration audit
 
-The audit covers the [official Zig 0.17 release notes](https://ziglang.org/download/0.17.0/release-notes.html) in full, including language, standard library, build/package management, compiler/linker, and toolchain changes. The port first pinned 0.17.0, then 0.17.1 (see the 0.17.1 section and `.minimum_zig_version` in `build.zig.zon`). It preserves the guest's 32-bit ABI, native image base, and x86 CPU feature exclusions.
+This audit covers the [official Zig 0.17 release notes](https://ziglang.org/download/0.17.0/release-notes.html) in full: language, standard library, build and package management, compiler and linker, and toolchain changes. The port first pinned 0.17.0, then 0.17.1 (see the [0.17.1](#0171) section and `.minimum_zig_version` in `build.zig.zon`). It preserves the guest's 32-bit ABI, the native image base, and the x86 CPU feature exclusions.
 
 | Release-note area | Repository impact and migration |
 | --- | --- |
@@ -18,24 +18,24 @@ The audit covers the [official Zig 0.17 release notes](https://ziglang.org/downl
 | Additive APIs and other backends | New division, SPIR-V, semaphore, allocator, and collection APIs do not require new project features. Other CPU/OS backend changes are outside the four supported build targets. |
 | LLVM, native/WASM backends, linkers, C/C++ and runtime headers | Validate generated artifacts and execution rather than changing ABI settings speculatively: retain all four target builds, DLL builds, C/C++ checks, hardening, reproducibility, CLI tests, parser fuzzing, and guest-binary checks. |
 
-The full gate is `bash tests/check.sh`. Optional native guest integration is `bash tests/test_msvc_cli.sh --native`; proprietary fixtures and GUI/runtime dependencies are required. Guest startup smoke checks do not establish complete application or game compatibility.
+The full gate is `bash tests/check.sh`. The optional native guest integration suite, `bash tests/test_msvc_cli.sh --native`, needs proprietary fixtures and GUI/runtime dependencies. Guest startup smoke checks do not establish complete application or game compatibility.
 
 ## Verification results
 
-- The full `tests/check.sh` gate passed with Zig 0.17.0 at the time of this audit, covering x86, x86_64, wasm32, wasm64, DLLs, embedded/external stubs, C/C++, hardening, reproducibility, unit/CLI tests, and the nine fuzz targets that existed then (30 targets today; see `src/fuzz_main.zig`).
-- The `-Darch=wasm32 -Djit_host=true` variant compiled; compiled-block execution was not verified. WASM32 CLI tests and a BSTR pointer-output guest fixture passed under Wasmtime. Wasmer host build and native CLI checks passed. Actual Wasmer guest execution traps during WASI startup on both the separately built 0.16 baseline and the 0.17 port, including `--version`; it is not established as working. The FLTK variant builds with host glibc matching and translated bindings.
-- All local test-folder executables were exercised on x86. SMYGB loaded a scratch copy of the Pokémon ROM, initialized audio, and produced nonblank game frames. HxD, Notepad2, hgb, Notepad, PuTTY, PuTTYgen, and installed Europa remained running through startup checks. UPX and WinSCP exited normally. Pageant returned 1 without a guest exception; tennisbot is an unsupported 64-bit PE. Standalone Europa still faults when separated from its game assets; the installed copy runs past the reproduced mesh crash.
-- Native MSVC integration at the time of this audit: 155 passed, two failed because child LINK cannot find `LIBC.lib` (the pre-port run had 153 passes and four failures). Current suite results are in [`STATUS.md`](STATUS.md), not here.
-- FLTK runtime smoke at the time of this audit: 0/20 passed, with x86_64 compat startup faults. A separately built 0.16 release baseline, with only ignored-return and host-glibc build adjustments, reproduces the SMYGB startup trap. This port does not repair the existing x86_64 compat runtime. GUI binding compilation is covered; working FLTK guest execution was not established by this audit. (Later slices made the x86_64 compat chain and FLTK smoke suite pass; see `STATUS.md`.)
+- The full `tests/check.sh` gate passed with Zig 0.17.0 at the time of this audit, covering x86, x86_64, wasm32, wasm64, DLLs, embedded/external stubs, C/C++, hardening, reproducibility, unit/CLI tests, and the nine fuzz targets that existed then (31 targets today; see `src/fuzz_main.zig`).
+- The `-Darch=wasm32 -Djit_host=true` variant compiled; compiled-block execution was not verified. The WASM32 CLI tests and a BSTR pointer-output guest fixture passed under Wasmtime. The Wasmer host build and native CLI checks passed. Actual guest execution under Wasmer traps during WASI startup, even for `--version`, on both the separately built 0.16 baseline and the 0.17 port, so it is not established as working. The FLTK variant builds with host glibc matching and translated bindings.
+- Every executable in the local test folder was run on x86. SMYGB loaded a scratch copy of the Pokémon ROM, initialized audio, and produced nonblank game frames. HxD, Notepad2, hgb, Notepad, PuTTY, PuTTYgen, and installed Europa remained running through startup checks. UPX and WinSCP exited normally. Pageant returned 1 without a guest exception. tennisbot is an unsupported 64-bit PE. Standalone Europa still faults when separated from its game assets, but the installed copy runs past the mesh crash that had been reproduced.
+- Native MSVC integration at the time of this audit had 155 passes and two failures, because the child LINK cannot find `LIBC.lib` (the pre-port run had 153 passes and four failures). Current suite results are in [`STATUS.md`](STATUS.md), not here.
+- The FLTK runtime smoke test passed 0/20 at the time of this audit, with x86_64 compat startup faults. A separately built 0.16 release baseline, with only ignored-return and host-glibc build adjustments, reproduces the SMYGB startup trap, and this port does not repair the existing x86_64 compat runtime. The audit covers compilation of the GUI bindings but did not establish working FLTK guest execution. (Later slices made the x86_64 compat chain and the FLTK smoke suite pass; see `STATUS.md`.)
 
-These checks do not establish full gameplay or complete application compatibility. WASM64 is compile-checked; the installed Wasmtime cannot instantiate its memory64 WASI import signatures.
+These checks do not establish full gameplay or complete application compatibility. WASM64 is only compile-checked, because the installed Wasmtime cannot instantiate its memory64 WASI import signatures.
 
 ## 0.17.1
 
-Zig publishes no separate 0.17.1 release notes; the download page links the 0.17.0 notes. The delta below comes from diffing the 0.17.0 and 0.17.1 `lib/` trees.
+Zig publishes no separate 0.17.1 release notes; the download page links the 0.17.0 notes. The changes below come from a diff of the 0.17.0 and 0.17.1 `lib/` trees.
 
-- Standard-library changes that touch public APIs: `HashMap.removeByPtr` takes `*const K`, `Ip6Address.fromAny` returns `?Ip4Address`, `process.execvPath` is gone, `Io.Event.waitTimeout` no longer reports a spurious wakeup as `error.Timeout`, and `testing.checkAllAllocationFailures` no longer depends on in-place resizes. The project calls only the last of these (`src/loader/menu_parser.zig`), and that test passes unchanged.
-- The rest of the delta is bug fixes in compiler-rt, the build runner, `std.Io` backends, and targets outside the four supported builds.
+- These standard-library changes touch public APIs: `HashMap.removeByPtr` takes `*const K`, `Ip6Address.fromAny` returns `?Ip4Address`, `process.execvPath` is gone, `Io.Event.waitTimeout` no longer reports a spurious wakeup as `error.Timeout`, and `testing.checkAllAllocationFailures` no longer depends on in-place resizes. The project calls only the last of these (`src/loader/menu_parser.zig`), and that test passes unchanged.
+- The remaining changes are bug fixes in compiler-rt, the build runner, `std.Io` backends, and targets outside the four supported builds.
 
 The port also replaces every standard-library declaration the 0.17.1 sources mark deprecated:
 
@@ -48,4 +48,4 @@ The port also replaces every standard-library declaration the 0.17.1 sources mar
 | `Run.addArtifactArg`, `addOutputFileArg` | `addArtifactArg2`, `addOutputFileArg2` |
 | `LazyPath{ .cwd_relative = ... }` | `b.graph.cwdRelativePath(...)` |
 
-The fuzz mutator's insert-bytes case used `copyForwards` to shift the tail right, which smeared the first byte across it instead of preserving the tail; `@memmove` shifts it as intended.
+The fuzz mutator's insert-bytes case used `copyForwards` to shift the tail right, which copied the first byte across the whole tail instead of preserving it. `@memmove` shifts it as intended.
