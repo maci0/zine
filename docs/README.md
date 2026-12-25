@@ -29,7 +29,7 @@ The interactive explorer at [maci0.github.io/zine](https://maci0.github.io/zine/
 | [WASM_PLAN.md](WASM_PLAN.md) | WASM port design and in-process child PE execution |
 | [JIT.md](JIT.md) | x86-to-WASM basic-block JIT architecture and roadmap |
 | [cross-boundary-data-design.md](cross-boundary-data-design.md) | Guest/host pointer and data marshalling design |
-| [DX_VTABLES.md](DX_VTABLES.md) | DirectX COM vtable layouts (`ddraw`, `d3d7`, `d3d8`, `dinput`, `dsound`) |
+| [DX_VTABLES.md](DX_VTABLES.md) | COM vtable layouts for DirectDraw and Direct3D 3 (`ddraw`, `d3d7`), with the D3D capability structures |
 | [FLTK_PLAN.md](FLTK_PLAN.md) | Native FLTK 1.4 GUI backend (Linux x86_64) |
 | [WEB_UI_PROTOCOL.md](WEB_UI_PROTOCOL.md) | Web UI HTTP routes and WebSocket message schema |
 | [WEBGPU_TRANSLATION.md](WEBGPU_TRANSLATION.md) | DirectDraw/D3D to WebGPU translation proposal |

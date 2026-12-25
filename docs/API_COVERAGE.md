@@ -1,23 +1,24 @@
-# Win32 DLL API Coverage
+# Win32 DLL API coverage
 
-> **Interactive Explorer:** Search, filter, and inspect all 37 DLLs and 2,084 exported Win32 symbols in the Windows 2000-themed web explorer at [maci0.github.io/zine](https://maci0.github.io/zine/) ([`docs/index.html`](index.html)).
+The interactive explorer at [maci0.github.io/zine](https://maci0.github.io/zine/) (source: [`docs/index.html`](index.html)) searches and filters all 37 DLLs and 2,084 exported Win32 symbols in a Windows 2000-themed page.
 
-Indexes the 37 embedded Win32 stub modules (`src/win32/`), their standalone
+This page indexes the 37 embedded Win32 stub modules (`src/win32/`), their standalone
 x86-windows DLL counterparts (`src/dll/`), and per-DLL tables (`docs/dlls/`).
-Counts come from `addBuiltinExport*` / `addBuiltinDataExport` registrations:
+Counts come from the `addBuiltinExport*` and `addBuiltinDataExport` registrations:
+
 - `mfc42` registers 41 ordinal exports in a loop.
-- COM modules (`ddraw`, `d3d7`, `d3d8`, `dinput`, `dinput8`, `dsound`, `ole32`) expose methods mostly via vtables ([DX_VTABLES.md](DX_VTABLES.md)).
+- COM modules (`ddraw`, `d3d7`, `d3d8`, `dinput`, `dinput8`, `dsound`, `ole32`) expose most of their methods through vtables, which these counts leave out. [DX_VTABLES.md](DX_VTABLES.md) lists the `ddraw` and `d3d7` layouts.
 - `d3d7` (reached via `ddraw` `QueryInterface`) and `display_surface.zig` (shared state) are not standalone DLL modules.
 - `mpr` has no `src/dll/` build (`-Dexternal-stubs` produces 36 DLLs).
 - `mspdb60` is WASM-only; the other 36 register on every target.
 
 ## Summary
 
-- **Embedded DLL modules:** 37 (36 on native Linux & macOS, 37 on WASM)
-- **Standalone DLL builds (`-Ddll=all`):** 36 (all except `mpr`)
-- **Total exported symbols:** 2084 (Full: 214, Partial: 1031, Stub / No-op: 824, Data: 15; includes 12 variadic `VA` and 9 `__thiscall` exports)
+- Embedded DLL modules: 37 (36 on native Linux and macOS, 37 on WASM)
+- Standalone DLL builds (`-Ddll=all`): 36 (all except `mpr`)
+- Total exported symbols: 2084 (Full: 214, Partial: 1031, Stub / No-op: 824, Data: 15; includes 12 variadic `VA` and 9 `__thiscall` exports)
 
-## Per-DLL Coverage
+## Per-DLL coverage
 
 | DLL | Category | Exports | Data | VA | Thiscall | Full | Partial | Stub / No-op | Standalone DLL | Notes |
 |-----|----------|--------:|-----:|---:|---------:|-----:|--------:|-------------:|:--------------:|-------|
@@ -59,7 +60,7 @@ Counts come from `addBuiltinExport*` / `addBuiltinDataExport` registrations:
 | [`dinput8.dll`](dlls/dinput8.md) | DirectX | 1 | 0 | 0 | 0 | 0 | 0 | 1 | Yes | `DirectInput8Create` + COM vtables |
 | [`imagehlp.dll`](dlls/imagehlp.md) | Debug | 1 | 0 | 0 | 0 | 0 | 1 | 0 | Yes | Symbol / image helper stubs |
 
-## Platform Parity
+## Platform parity
 
 | Capability | Linux x86 | Linux x86_64 | macOS aarch64 / x86_64 | WASI wasm32 / wasm64 |
 |------------|-----------|--------------|------------------------|----------------------|
