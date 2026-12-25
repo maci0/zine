@@ -58,7 +58,7 @@ function sourceLink(fn) {
 function bar(counts) {
   const words = [["full", "fully implemented"], ["partial", "partial"], ["stub", "stub or no-op"], ["data", "data"]];
   const label = words.filter(([key]) => counts[key]).map(([key, word]) => `${counts[key]} ${word}`).join(", ");
-  const el = h("span.bar", { role: "img", "aria-label": label, "data-tip": label });
+  const el = h("span.bar", { role: "img", "aria-label": label, "data-tooltip": label });
   for (const [key] of words) {
     if (!counts[key]) continue;
     const part = h(`i.st-${key}`);
@@ -184,7 +184,7 @@ function buildExplorer() {
 
   /* Tree */
   const tree = h("div.tree", { role: "tree", "aria-label": "Folders" });
-  const treePane = h("div.pane.tree-pane", null, h("div.pane-head", null, "Folders", tool({ tip: "Close", onclick: () => showTree(false) })), h("div.sunken", { style: "flex:1" }, tree));
+  const treePane = h("div.pane.tree-pane", null, h("div.pane-head", null, "Folders", tool({ tip: "Close", onclick: () => showTree(false) })), h("div.win2k-sunken.sunken", { style: "flex:1" }, tree));
   const splitter = h("div.splitter", { "aria-hidden": "true" });
   const openCats = new Set();
   let rootOpen = true;
@@ -287,7 +287,7 @@ function buildExplorer() {
   });
 
   /* Address bar and toolbars */
-  const address = h("input.field", { type: "text", "aria-label": "Address", spellcheck: "false", autocomplete: "off" });
+  const address = h("input.win2k-edit.field", { type: "text", "aria-label": "Address", spellcheck: "false", autocomplete: "off" });
   const goTo = () => {
     const text = address.value.trim().replace(/^.*\\/, "");
     const wanted = text.toLowerCase();
@@ -452,11 +452,11 @@ function buildExplorer() {
     place: (box, w, height) => ({ x: (box.w - w) * 0.6, y: (box.h - height) * 0.35 }),
     body: [
       menus,
-      h("div.toolbar", { role: "toolbar", "aria-label": "Explorer" }, backTool, aheadTool, upTool, h("span.tool-sep"), tool({ glyph: icon16("search"), text: "Find", tip: "Find", onclick: () => openFind(place.dll ? { dll: place.dll } : {}) }), folders, h("span.tool-sep"), tool({ glyph: glyph("props"), tip: "Properties", onclick: properties })),
-      h("div.toolbar.address", null, h("label", { text: "Address", "aria-hidden": "true" }), address, tool({ glyph: glyph("forward"), text: "Go", tip: "Go", onclick: goTo })),
+      h("div.win2k-toolbar.toolbar", { role: "toolbar", "aria-label": "Explorer" }, backTool, aheadTool, upTool, h("span.win2k-separator.tool-sep"), tool({ glyph: icon16("search"), text: "Find", tip: "Find", onclick: () => openFind(place.dll ? { dll: place.dll } : {}) }), folders, h("span.win2k-separator.tool-sep"), tool({ glyph: glyph("props"), tip: "Properties", onclick: properties })),
+      h("div.win2k-toolbar.toolbar.address", null, h("label", { text: "Address", "aria-hidden": "true" }), address, tool({ glyph: glyph("forward"), text: "Go", tip: "Go", onclick: goTo })),
       callout,
       panes,
-      h("div.status", null, title, second, third),
+      h("div.win2k-statusbar.status", null, title, second, third),
     ],
   });
   if (isSmall()) showTree(false);
@@ -510,7 +510,7 @@ export function openFind(wanted = {}, from) {
 }
 
 function buildFinder() {
-  const name = h("input.field", { type: "search", id: "global-search", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: "Example: CreateFile" });
+  const name = h("input.win2k-edit.field", { type: "search", id: "global-search", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: "Example: CreateFile" });
   const where = select([["", "All DLLs"], ...data.dlls.map((d) => [d.stem, d.name]).sort((a, b) => a[1].localeCompare(b[1]))], "", update, { id: "find-dll" });
   const status = select([["", "Any status"], ...STATUSES.map((s) => [s, s])], "", update, { id: "find-status" });
   const kind = select([["", "Any kind"], ...KINDS.map((k) => [k, k])], "", update, { id: "find-kind" });
@@ -568,10 +568,10 @@ function buildFinder() {
         "div.find-form",
         { role: "search" },
         h("div.find-fields", null, ...field("global-search", "Named:", name), ...field("find-dll", "Look in:", where), ...field("find-status", "Status:", status), ...field("find-kind", "Kind:", kind)),
-        h("div.find-buttons", null, h("button.btn", { text: "New search", onclick: () => { set({}); name.focus(); } }), h("button.btn", { text: "Browse", onclick: () => openExplorer(where.value ? { dll: where.value } : {}) }))
+        h("div.find-buttons", null, h("button.win2k-button.btn", { text: "New search", onclick: () => { set({}); name.focus(); } }), h("button.win2k-button.btn", { text: "Browse", onclick: () => openExplorer(where.value ? { dll: where.value } : {}) }))
       ),
       list.el,
-      h("div.status", null, found, h("span", { text: `${coarse ? "Tap" : "Double-click"} a row for its properties` })),
+      h("div.win2k-statusbar.status", null, found, h("span", { text: `${coarse ? "Tap" : "Double-click"} a row for its properties` })),
     ],
   });
   return { win, set };
@@ -581,12 +581,12 @@ function buildFinder() {
 
 function sheet({ id, title, icon, body, buttons = [] }) {
   findWindow(id)?.close();
-  const close = h("button.btn.default", { text: "Close", onclick: () => win.close() });
-  const win = createWindow({ id, title, icon, dialog: true, width: 380, focus: () => close, body: h("div.dialog-body", null, ...[body].flat(), h("div.dialog-buttons", null, ...buttons, close)) });
+  const close = h("button.win2k-button.win2k-default.btn.default", { text: "Close", onclick: () => win.close() });
+  const win = createWindow({ id, title, icon, dialog: true, width: 380, focus: () => close, body: h("div.dialog-body", null, ...[body].flat(), h("div.win2k-buttons.dialog-buttons", null, ...buttons, close)) });
   return win.open();
 }
 
-const rule = () => h("hr.etched");
+const rule = () => h("hr.win2k-etched.etched");
 const facts = (...rows) => h("dl.facts", null, ...rows.flatMap((row) => (row ? [h("dt", { text: `${row[0]}:` }), h("dd", null, row[1])] : [rule()])));
 const heading = (icon, text) => h("div.facts-head", null, image(icon32(icon), 32), h("strong", { text }));
 
@@ -600,14 +600,14 @@ export function functionProperties(fn) {
     title: `${fn.name} properties`,
     icon: "function",
     body: [heading("function", fn.name), rule(), facts(["Exported by", show], ["Kind", fn.kind], ["Status", statusText(fn.status)], null, ["Source", source], ["Handler", h("code", { text: fn.target })])],
-    buttons: [h("button.btn", { text: "Copy link", onclick: () => copy(linkTo(address)) })],
+    buttons: [h("button.win2k-button.btn", { text: "Copy link", onclick: () => copy(linkTo(address)) })],
   });
 }
 
 function chart(c) {
   const rows = [["full", "Fully implemented"], ["partial", "Partially implemented"], ["stub", "Stub or no-op"], ["data", "Data export"]];
   return [
-    h("dl.facts.numbers", null, ...rows.flatMap(([key, label]) => [h("dt", null, swatch(`st-${key}`), `${label}:`), h("dd.num", { text: number.format(c[key]) }), h("dd.num", { text: c.total ? `${((100 * c[key]) / c.total).toFixed(1)}%` : "" })]), h("hr.etched"), h("dt", { text: "Exports:" }), h("dd.num", { text: number.format(c.total) }), h("dd")),
+    h("dl.facts.numbers", null, ...rows.flatMap(([key, label]) => [h("dt", null, swatch(`st-${key}`), `${label}:`), h("dd.num", { text: number.format(c[key]) }), h("dd.num", { text: c.total ? `${((100 * c[key]) / c.total).toFixed(1)}%` : "" })]), h("hr.win2k-etched.etched"), h("dt", { text: "Exports:" }), h("dd.num", { text: number.format(c.total) }), h("dd")),
     pie(rows.map(([key]) => [c[key], getComputedStyle(document.documentElement).getPropertyValue(`--pie-${key}`)])),
   ];
 }
@@ -669,7 +669,7 @@ export function dllProperties(dll) {
     title: `${dll.name} properties`,
     icon: "dll",
     body: h("div.tabbed", null, list, holder),
-    buttons: [h("button.btn", { text: "Find...", onclick: () => openFind({ dll: dll.stem }) })],
+    buttons: [h("button.win2k-button.btn", { text: "Find...", onclick: () => openFind({ dll: dll.stem }) })],
   });
 }
 

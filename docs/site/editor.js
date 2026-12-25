@@ -98,15 +98,15 @@ function build(program, id) {
         program.label
       ),
       h(
-        "div.toolbar",
+        "div.win2k-toolbar.toolbar",
         null,
         tool({ glyph: icon16("run"), text: "Run", tip: "Run", onclick: run }),
         tool({ glyph: glyph("delete"), text: "Reset", tip: "Reset", onclick: reset }),
-        h("span.tool-sep"),
+        h("span.win2k-separator.tool-sep"),
         pick
       ),
-      h("div.sunken", { style: "flex:1" }, text),
-      h("div.status", null, h("span", { text: program.note }), place),
+      h("div.win2k-sunken.sunken", { style: "flex:1" }, text),
+      h("div.win2k-statusbar.status", null, h("span", { text: program.note }), place),
     ],
   });
   win.el.addEventListener("keydown", (ev) => {

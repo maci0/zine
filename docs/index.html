@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="win2k">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
@@ -29,23 +29,24 @@
       if (location.hash || sessionStorage.getItem("zine_booted")) document.documentElement.className = "js booted";
     } catch { document.documentElement.className = "js booted"; }
   </script>
+  <link rel="stylesheet" href="site/win2kcss/css/win2k.min.css">
   <link rel="stylesheet" href="site/styles.css">
   <script type="module" src="site/app.js"></script>
 </head>
 <body>
   <a class="skip-link js-only" href="#welcome">Skip to the Welcome window</a>
 
-  <main id="main-content" class="desktop">
+  <main id="main-content" class="win2k-desktop desktop">
     <noscript>
       <p class="noscript">The desktop, the programs and the API list need JavaScript. Without it, read the text here, <a href="https://github.com/maci0/zine/releases/latest">download Zine</a>, or see the <a href="https://github.com/maci0/zine/blob/main/docs/API_COVERAGE.md">API coverage on GitHub</a>.</p>
     </noscript>
     <div id="wallpaper" class="wallpaper js-only"></div>
-    <div id="icons" class="icons js-only" role="listbox" aria-label="Desktop" aria-multiselectable="true"></div>
+    <div id="icons" class="win2k-icons icons js-only" role="listbox" aria-label="Desktop" aria-multiselectable="true"></div>
 
     <div id="windows">
-      <section id="win-welcome" class="window welcome">
-        <header class="caption"><p class="caption-text">Welcome to Zine</p></header>
-        <div class="window-body">
+      <section id="win-welcome" class="win2k-window window welcome">
+        <header class="win2k-titlebar caption"><p class="win2k-titlebar-text caption-text">Welcome to Zine</p></header>
+        <div class="win2k-content window-body">
           <div class="wizard-page" data-page="start">
             <div class="wizard-side" aria-hidden="true"></div>
             <div class="wizard-main">
@@ -94,9 +95,9 @@
               <img src="site/icons/zine-48.svg" alt="" width="48" height="48">
             </div>
             <div class="wizard-inner">
-              <div class="sunken wizard-list"><div id="choices" class="choices"></div></div>
+              <div class="win2k-sunken sunken wizard-list"><div id="choices" class="choices"></div></div>
               <p class="row">
-                <button id="wizard-add" type="button" class="btn"><span>Add files...</span></button>
+                <button id="wizard-add" type="button" class="win2k-button btn"><span>Add files...</span></button>
                 <span>Yours: .exe, .dll, .gb or .zip. They stay in this page; nothing is uploaded.</span>
               </p>
             </div>
@@ -111,13 +112,13 @@
             <div class="wizard-inner">
               <fieldset id="download-choices" class="radios"><legend class="sr-only">Your computer</legend></fieldset>
               <p class="row">
-                <a id="download-link" class="btn default" href="https://github.com/maci0/zine/releases/latest">Download</a>
-                <a class="btn" href="https://github.com/maci0/zine/releases/latest" target="_blank" rel="noopener noreferrer">SHA256SUMS and all files</a>
+                <a id="download-link" class="win2k-button win2k-default btn default" href="https://github.com/maci0/zine/releases/latest">Download</a>
+                <a class="win2k-button btn" href="https://github.com/maci0/zine/releases/latest" target="_blank" rel="noopener noreferrer">SHA256SUMS and all files</a>
               </p>
               <p>Put the archive and SHA256SUMS into one folder, then check, unpack and run it:</p>
-              <div class="sunken"><pre id="download-commands" class="commands"></pre></div>
+              <div class="win2k-sunken sunken"><pre id="download-commands" class="commands"></pre></div>
               <p class="row">
-                <button id="download-copy" type="button" class="btn">Copy</button>
+                <button id="download-copy" type="button" class="win2k-button btn">Copy</button>
                 <span>Later, <code>zine update</code> installs the newest release.</span>
               </p>
               <p>Windows, BSD and musl-based hosts such as Alpine are not supported.</p>
@@ -135,20 +136,20 @@
           </div>
 
           <div class="wizard-foot js-only">
-            <label class="check"><input id="wizard-startup" type="checkbox"><span>Show <span class="wide">this window </span>at startup</span></label>
-            <button id="wizard-back" type="button" class="btn"><span>&lt; <u>B</u>ack</span></button>
-            <button id="wizard-next" type="button" class="btn default"><span><u>N</u>ext &gt;</span></button>
-            <button id="wizard-close" type="button" class="btn">Close</button>
+            <label class="win2k-label check"><input id="wizard-startup" class="win2k-checkbox" type="checkbox"><span>Show <span class="wide">this window </span>at startup</span></label>
+            <button id="wizard-back" type="button" class="win2k-button btn"><span>&lt; <u>B</u>ack</span></button>
+            <button id="wizard-next" type="button" class="win2k-button win2k-default btn default"><span><u>N</u>ext &gt;</span></button>
+            <button id="wizard-close" type="button" class="win2k-button btn">Close</button>
           </div>
         </div>
       </section>
 
-      <section id="win-help" class="window">
-        <header class="caption"><h2 class="caption-text">Zine Help</h2></header>
-        <div class="window-body">
-          <div id="help-tools" class="toolbar help-tools js-only" role="toolbar" aria-label="Help"></div>
-          <div id="help-panes" class="panes">
-            <div class="sunken help-page">
+      <section id="win-help" class="win2k-window window">
+        <header class="win2k-titlebar caption"><h2 class="win2k-titlebar-text caption-text">Zine Help</h2></header>
+        <div class="win2k-content window-body">
+          <div id="help-tools" class="win2k-toolbar toolbar help-tools js-only" role="toolbar" aria-label="Help"></div>
+          <div id="help-panes" class="win2k-panes panes">
+            <div class="win2k-sunken sunken help-page">
               <section id="topics" class="topics" aria-label="Topic">
                 <article id="start" class="topic" data-book="First steps" data-keys="emulator, Zine, Wine, x86 CPU, PE loader">
                   <h2>What Zine does</h2>
@@ -313,13 +314,13 @@
     <p id="status-message" class="sr-only js-only" role="status"></p>
   </main>
 
-  <nav id="taskbar" class="taskbar js-only" aria-label="Taskbar">
-    <button id="start-btn" class="start" type="button" aria-haspopup="menu" aria-expanded="false" data-menu-owner><img src="site/icons/start-16.svg" alt="" width="16" height="16">Start</button>
-    <span class="gripper" aria-hidden="true"></span>
-    <div id="quick" class="quick"></div>
-    <span class="gripper" aria-hidden="true"></span>
-    <div id="tasks" class="tasks"></div>
-    <div id="tray" class="tray"></div>
+  <nav id="taskbar" class="win2k-taskbar taskbar js-only" aria-label="Taskbar">
+    <button id="start-btn" class="win2k-button win2k-start start" type="button" aria-haspopup="menu" aria-expanded="false" data-menu-owner><img src="site/icons/start-16.svg" alt="" width="16" height="16">Start</button>
+    <span class="win2k-gripper gripper" aria-hidden="true"></span>
+    <div id="quick" class="win2k-quick-launch quick"></div>
+    <span class="win2k-gripper gripper" aria-hidden="true"></span>
+    <div id="tasks" class="win2k-tasks tasks"></div>
+    <div id="tray" class="win2k-tray tray"></div>
   </nav>
 
   <div id="splash" class="splash js-only" aria-hidden="true"><img src="site/art/splash.svg" alt="" width="400" height="280"></div>

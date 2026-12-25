@@ -189,7 +189,7 @@ export class Guest {
       onHide: () => this.syncHidden(),
       onShow: () => this.syncHidden(),
       onClose: () => this.stop(),
-      body: [this.makeMenu(), this.screen, this.pad, h("div.status", null, this.sizePane, this.ratePane, this.inputPane)].filter(Boolean),
+      body: [this.makeMenu(), this.screen, this.pad, h("div.win2k-statusbar.status", null, this.sizePane, this.ratePane, this.inputPane)].filter(Boolean),
     });
     this.win.el.classList.add("guest");
     this.win.guest = this;
@@ -343,8 +343,8 @@ export class Guest {
   showInput() {
     this.inputPane.replaceChildren(
       hasInput()
-        ? h("span", { "data-tip": "Keyboard and mouse reach the program", text: "Input ready" })
-        : h("button.linklike", { text: "Reload for input", "data-tip": "Keyboard and mouse need one reload of the page", onclick: reloadForInput })
+        ? h("span", { "data-tooltip": "Keyboard and mouse reach the program", text: "Input ready" })
+        : h("button.linklike", { text: "Reload for input", "data-tooltip": "Keyboard and mouse need one reload of the page", onclick: reloadForInput })
     );
   }
 

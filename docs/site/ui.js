@@ -1,4 +1,6 @@
-/* Element helpers, stored settings, tooltips and the small shared controls. */
+/* Element helpers, stored settings and shared controls backed by win2kcss. */
+import { tabs as win2kTabs } from "./win2kcss/js/tabs.js";
+import { tooltips } from "./win2kcss/js/tooltip.js";
 
 export const REPO = "https://github.com/maci0/zine";
 export const BLOB = `${REPO}/blob/main/`;
@@ -77,28 +79,29 @@ export const prefs = {
 };
 
 export function button(label, onclick, extra = {}) {
-  return h("button.btn", { onclick, ...extra }, h("span", null, ...accessLabel(label)));
+  return h("button.win2k-button.btn", { onclick, ...extra }, h("span", null, ...accessLabel(label)));
 }
 
 /** A flat toolbar button. `text` is optional; `tip` always names the button. */
 export function tool({ glyph: src, text, tip, onclick, pressed, disabled }) {
   return h(
-    "button.tool",
-    { "aria-label": tip, "data-tip": text === tip ? null : tip, "aria-pressed": pressed, onclick, disabled },
+    "button.win2k-tool.tool",
+    { "aria-label": tip, "data-tooltip": text === tip ? null : tip, "aria-pressed": pressed, onclick, disabled },
     src && image(src),
     text && h("span", { text })
   );
 }
 
 export function checkbox(label, checked, onchange, type = "checkbox", extra = {}) {
-  const input = h("input", { type, checked, onchange: () => onchange?.(input.checked), ...extra });
-  const el = h("label.check", null, input, h("span", null, ...accessLabel(label)));
+  const inputCls = type === "radio" ? "input.win2k-radio" : "input.win2k-checkbox";
+  const input = h(inputCls, { type, checked, onchange: () => onchange?.(input.checked), ...extra });
+  const el = h("label.win2k-label.check", null, input, h("span", null, ...accessLabel(label)));
   el.input = input;
   return el;
 }
 
 export const select = (options, value, onchange, extra = {}) => {
-  const el = h("select.field", { onchange: () => onchange?.(el.value), ...extra });
+  const el = h("select.win2k-select.field", { onchange: () => onchange?.(el.value), ...extra });
   for (const [key, text] of options) el.append(new Option(text, key));
   if (value !== undefined) el.value = value;
   return el;
@@ -106,65 +109,27 @@ export const select = (options, value, onchange, extra = {}) => {
 
 /** Tabs after the ARIA pattern: arrows move, one tab stop. `pages` is [label, element][]. */
 export function tabs(label, pages, onchange) {
-  const list = h("div.tabs", { role: "tablist", "aria-label": label });
-  const holder = h("div.tab-page");
+  const list = h("div.win2k-tabs.tabs", { role: "tablist", "aria-label": label });
+  const holder = h("div.win2k-tab-page.tab-page");
   const id = `tabs-${++tabCount}`;
   const buttons = pages.map(([text, page], i) => {
     page.setAttribute("role", "tabpanel");
     page.id = `${id}-${i}`;
-    const btn = h("button.tab", { role: "tab", id: `${page.id}-tab`, "aria-controls": page.id, text, onclick: () => show(i) });
+    page.hidden = i !== 0;
+    const btn = h("button.win2k-tab.tab", { role: "tab", id: `${page.id}-tab`, "aria-controls": page.id, text });
     page.setAttribute("aria-labelledby", btn.id);
     list.append(btn);
     holder.append(page);
     return btn;
   });
-  function show(at) {
-    buttons.forEach((btn, i) => {
-      btn.setAttribute("aria-selected", String(i === at));
-      btn.tabIndex = i === at ? 0 : -1;
-      pages[i][1].hidden = i !== at;
-    });
-    onchange?.(at);
-  }
-  list.addEventListener("keydown", (ev) => {
-    const at = buttons.indexOf(document.activeElement);
-    const step = { ArrowRight: 1, ArrowLeft: -1 }[ev.key];
-    const next = step ? (at + step + buttons.length) % buttons.length : { Home: 0, End: buttons.length - 1 }[ev.key];
-    if (at < 0 || next === undefined) return;
-    ev.preventDefault();
-    show(next);
-    buttons[next].focus();
-  });
-  show(0);
-  return { list, holder, show };
+  const api = win2kTabs(list);
+  if (onchange) list.addEventListener("win2k:change", (ev) => onchange(buttons.indexOf(ev.detail.tab)));
+  return { list, holder, show: (at) => api.select(buttons[at]) };
 }
 let tabCount = 0;
 
 /* --- Tooltips --- */
 
-let tipTimer = 0;
-let tipBox = null;
-
-function hideTip() {
-  clearTimeout(tipTimer);
-  tipBox?.remove();
-  tipBox = null;
-}
-
 export function installTooltips() {
-  document.addEventListener("pointerover", (ev) => {
-    const host = ev.target instanceof Element && ev.target.closest("[data-tip]");
-    hideTip();
-    if (!host || ev.pointerType !== "mouse") return;
-    const { clientX, clientY } = ev;
-    tipTimer = setTimeout(() => {
-      tipBox = h("div.tip", { "aria-hidden": "true", text: host.dataset.tip });
-      document.body.append(tipBox);
-      const box = tipBox.getBoundingClientRect();
-      const below = clientY + 20 + box.height < innerHeight;
-      tipBox.style.left = `${clamp(clientX, 0, innerWidth - box.width)}px`;
-      tipBox.style.top = `${below ? clientY + 20 : clientY - box.height - 4}px`;
-    }, 500);
-  });
-  for (const type of ["pointerdown", "keydown", "wheel"]) document.addEventListener(type, hideTip, { capture: true, passive: true });
+  tooltips(document.body);
 }

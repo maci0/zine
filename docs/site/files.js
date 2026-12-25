@@ -132,7 +132,7 @@ function folderWindow({ id, title, icon, map, side, actions, empty }) {
   }
   function item(path) {
     const program = programForFile(path);
-    const el = h("div.icon", { role: "option", id: `${id}-${path}`, "aria-selected": String(path === selected), "data-tip": `${dosName(path)}\n${fileSize(map.get(path).length)}` });
+    const el = h("div.icon", { role: "option", id: `${id}-${path}`, "aria-selected": String(path === selected), "data-tooltip": `${dosName(path)}\n${fileSize(map.get(path).length)}` });
     el.style.setProperty("--icon", cssUrl(icon32(program?.icon ?? "document")));
     el.append(h("span.icon-img"), h("span.icon-label", { text: shortName(path) }));
     el.path = path;
@@ -195,8 +195,8 @@ function folderWindow({ id, title, icon, map, side, actions, empty }) {
         ],
         title
       ),
-      h("div.sunken.folder", { style: "flex:1" }, side.el, list),
-      h("div.status", null, count, size),
+      h("div.win2k-sunken.sunken.folder", { style: "flex:1" }, side.el, list),
+      h("div.win2k-statusbar.status", null, count, size),
     ],
   });
   render();
@@ -209,7 +209,7 @@ export function openFiles(from) {
 }
 
 function filesWindow() {
-  const args = h("input.field", { type: "text", id: "file-args", autocomplete: "off", spellcheck: "false" });
+  const args = h("input.win2k-edit.field", { type: "text", id: "file-args", autocomplete: "off", spellcheck: "false" });
   const about = h("div", { hidden: true }, h("p", { id: "file-about" }), h("label", { for: "file-args", text: "Arguments:" }), args);
   let path = null;
   args.addEventListener("input", () => argumentsOf.set(path, args.value));

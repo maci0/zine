@@ -3,7 +3,8 @@
  * An item is null for a separator, or { label, icon, key, run, href, items,
  * checked, radio, disabled, bold }; `label` marks its access key with "&".
  */
-import { accessKey, accessLabel, clamp, h, image, plainLabel, reducedMotion } from "./ui.js";
+import { accessKey, clamp, h, image, plainLabel, reducedMotion } from "./ui.js";
+import { menuLabel } from "./win2kcss/js/menu.js";
 
 const SUBMENU_DELAY = 250;
 const open = []; // the open chain, outermost first
@@ -60,25 +61,25 @@ function openSub(item, level, row, focusFirst) {
   if (focusFirst) rowsOf(open[level + 1].el)[0]?.focus();
 }
 
-const rowsOf = (el) => [...el.querySelectorAll(".menu-item")];
+const rowsOf = (el) => [...el.querySelectorAll(".win2k-menu-item, .menu-item")];
 
 function build(source, at) {
   const items = typeof source === "function" ? source() : source;
   const list = h("div.menu-items");
-  const el = h("div.menu", { role: "menu", "aria-label": at.label });
+  const el = h("div.win2k-menu.menu", { role: "menu", "aria-label": at.label });
   if (at.icons) el.classList.add(`icons${at.icons}`);
-  if (at.banner) el.append(h("div.menu-banner", { "aria-hidden": "true" }));
+  if (at.banner) el.append(h("div.win2k-start-banner.menu-banner", { "aria-hidden": "true" }));
   el.append(list);
   const menu = { el, opener: at.opener, timer: 0 };
   const level = at.level;
 
   for (const item of items) {
     if (!item) {
-      list.append(h("div.menu-sep", { role: "separator" }));
+      list.append(h("div.win2k-separator.menu-sep", { role: "separator" }));
       continue;
     }
     const role = item.checked === undefined ? "menuitem" : item.radio ? "menuitemradio" : "menuitemcheckbox";
-    const row = h(item.href ? "a.menu-item" : "button.menu-item", {
+    const row = h(item.href ? "a.win2k-menu-item.menu-item" : "button.win2k-menu-item.menu-item", {
       role,
       tabindex: -1,
       href: item.href,
@@ -90,10 +91,10 @@ function build(source, at) {
       "aria-expanded": item.items ? "false" : null,
       "data-access": accessKey(item.label),
     });
-    if (item.bold) row.classList.add("default");
+    if (item.bold) row.classList.add("win2k-default", "default");
     if (item.icon) row.append(image(item.icon, at.icons === 32 ? 32 : 16));
-    row.append(h("span", null, ...accessLabel(item.label)));
-    if (item.key) row.append(h("span.menu-key", { text: item.key }));
+    row.append(h("span", null, menuLabel(item.label)));
+    if (item.key) row.append(h("span.win2k-menu-shortcut.menu-key", { text: item.key }));
     row.addEventListener("click", (ev) => {
       if (item.href && !item.run) {
         // The browser follows the link itself.
@@ -206,18 +207,18 @@ let barStep = null; // moves the open menu to a neighbour of its bar
 
 /** `menus` is { label, items }[], where `items` may be a function. */
 export function menuBar(menus, label) {
-  const bar = h("div.menubar", { role: "menubar", "aria-label": label });
+  const bar = h("div.win2k-menubar.menubar", { role: "menubar", "aria-label": label });
   let current = -1;
 
   const tops = menus.map((menu, i) => {
-    const top = h("button.menubar-item", {
+    const top = h("button.win2k-menubar-item.menubar-item", {
       role: "menuitem",
       tabindex: i === 0 ? 0 : -1,
       "aria-haspopup": "menu",
       "aria-expanded": "false",
       "data-menu-owner": true,
       "data-access": accessKey(menu.label),
-    }, ...accessLabel(menu.label));
+    }, menuLabel(menu.label));
     top.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 0) return;
       ev.preventDefault();

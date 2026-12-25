@@ -1,11 +1,12 @@
 /*
- * The window manager. A window is a <section class="window"> in #windows, from
- * the page or built by createWindow(). It is closed ([hidden]), minimized
- * (.min), maximized (.max) or normal; on small screens every resizable window
- * is maximized.
+ * The window manager. Uses win2kcss/js/window.js for dragging, resizing,
+ * keyboard move/size, clamping and title-bar zoom, and win2kcss/js/switcher.js
+ * for Ctrl+` / Alt+Tab window switching.
  */
 import { menuIsOpen, openMenu } from "./menu.js";
-import { byId, clamp, cssUrl, h, icon16, icon32, image, prefs, reducedMotion } from "./ui.js";
+import { byId, clamp, cssUrl, h, icon16, icon32, image, prefs } from "./ui.js";
+import { switcher } from "./win2kcss/js/switcher.js";
+import { clamp as clampWindow, draggable, moveWithKeys, resizable, zoomTitle } from "./win2kcss/js/window.js";
 
 export const area = byId("main-content");
 const layer = byId("windows");
@@ -25,10 +26,9 @@ export const findWindow = (id) => all.get(id);
 export const activeWindow = () => windows.find((w) => w.el.classList.contains("active"));
 
 let depth = 10;
-const THRESHOLD = 3;
 const ICONS = 160; // the width the desktop icons take
 const GAP = 12;
-const KEEP = 80; // pixels of a caption that always stay reachable
+const outlineDrag = () => prefs.get("fulldrag", "") !== "1";
 
 export class Window {
   /**
@@ -44,7 +44,7 @@ export class Window {
     this.resizable = !opts.dialog && opts.resizable !== false;
     this.moved = false;
     this.rect = { x: 0, y: 0, w: opts.width, h: opts.height };
-    this.el = el ?? h("section.window");
+    this.el = el ?? h("section.win2k-window.window");
     this.build(opts);
     all.set(this.id, this);
   }
@@ -52,21 +52,24 @@ export class Window {
   build(opts) {
     const { el } = this;
     el.hidden = true;
-    el.classList.add("managed");
+    el.classList.add("win2k-window", "window", "win2k-inactive", "managed");
     el.tabIndex = -1;
     el.id ||= `win-${opts.id}`;
-    let bar = el.querySelector(":scope > .caption");
+    let bar = el.querySelector(":scope > .win2k-titlebar, :scope > .caption");
     if (!bar) {
-      bar = h("header.caption", null, h("h2.caption-text", { id: `${el.id}-title` }));
+      bar = h("header.win2k-titlebar.caption", null, h("h2.win2k-titlebar-text.caption-text", { id: `${el.id}-title` }));
       el.prepend(bar);
+    } else {
+      bar.classList.add("win2k-titlebar", "caption");
     }
     this.caption = bar;
-    this.titleEl = bar.querySelector(".caption-text");
+    this.titleEl = bar.querySelector(".win2k-titlebar-text, .caption-text");
+    this.titleEl.classList.add("win2k-titlebar-text", "caption-text");
     this.titleEl.id ||= `${el.id}-title`;
     el.setAttribute("aria-labelledby", this.titleEl.id);
     if (opts.dialog) {
       el.setAttribute("role", "dialog");
-      el.classList.add("dialog", "fixed");
+      el.classList.add("win2k-dialog", "dialog", "fixed");
       if (opts.modal) el.setAttribute("aria-modal", "true");
     }
     if (!this.resizable) el.classList.add("fixed");
@@ -80,26 +83,44 @@ export class Window {
       });
       bar.prepend(this.sys);
     }
-    const buttons = h("span.caption-buttons");
-    const add = (act, label, run) =>
-      buttons.append(h("button.cap-btn", { "data-act": act, "aria-label": label, tabindex: -1, onclick: run }));
-    if (!opts.dialog && opts.minimize !== false) add("min", "Minimize", () => this.minimize());
-    if (this.resizable) add("max", "Maximize", () => this.toggleMax());
-    add("close", "Close", () => this.close());
+    const buttons = h("span.win2k-titlebar-buttons.caption-buttons");
+    const add = (cls, act, label, run) =>
+      buttons.append(h(`button.win2k-titlebar-btn.${cls}.cap-btn`, { "data-act": act, "aria-label": label, tabindex: -1, onclick: run }));
+    if (!opts.dialog && opts.minimize !== false) add("win2k-minimize", "min", "Minimize", () => this.minimize());
+    if (this.resizable) add("win2k-maximize", "max", "Maximize", () => this.toggleMax());
+    add("win2k-close", "close", "Close", () => this.close());
     bar.append(buttons);
 
-    let body = el.querySelector(":scope > .window-body");
+    let body = el.querySelector(":scope > .win2k-content, :scope > .window-body");
     if (!body) {
-      body = h("div.window-body");
+      body = h("div.win2k-content.window-body");
       el.append(body);
+    } else {
+      body.classList.add("win2k-content", "window-body");
     }
     this.body = body;
     if (opts.body) body.append(...[opts.body].flat());
-    if (this.resizable) for (const dir of ["n", "s", "w", "e", "nw", "ne", "sw", "se"]) this.bindGrab(dir);
+    if (opts.minWidth) el.style.minWidth = `${opts.minWidth}px`;
+    if (opts.minHeight) el.style.minHeight = `${opts.minHeight}px`;
 
     this.setTitle(opts.title);
     this.setIcon(opts.icon);
-    this.bindCaption();
+
+    draggable(el, { outline: outlineDrag });
+    if (this.resizable) resizable(el, { outline: outlineDrag });
+    this.caption.addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      if (!this.opts.dialog) this.systemMenu({ x: ev.clientX, y: ev.clientY });
+    });
+    el.addEventListener("win2k:move", () => {
+      this.syncRect();
+      this.moved = true;
+    });
+    el.addEventListener("win2k:resize", () => {
+      this.syncRect();
+      this.moved = true;
+      this.opts.onSize?.();
+    });
     el.addEventListener("pointerdown", () => this.activate(), true);
     el.addEventListener("focusin", (ev) => {
       if (ev.target === el) this.focusInside();
@@ -113,13 +134,13 @@ export class Window {
         ev.preventDefault();
         this.close();
       } else if (ev.key === "Enter" && opts.dialog && ev.target.matches("input, select")) {
-        ev.preventDefault(); // or the same key press works the button that gets the focus next
-        el.querySelector(".btn.default:not(:disabled)")?.click();
+        ev.preventDefault();
+        el.querySelector(".win2k-default:not(:disabled), .btn.default:not(:disabled)")?.click();
       } else if (ev.key === "F10" && !ev.shiftKey) {
-        const menu = el.querySelector(".menubar");
+        const menu = el.querySelector(".win2k-menubar, .menubar");
         if (!menu) return;
         ev.preventDefault();
-        menu.focusFirst();
+        menu.focusFirst?.();
       } else if (ev.key === "Tab" && opts.dialog) this.trapTab(ev);
     });
     if (!el.isConnected) layer.append(el);
@@ -138,25 +159,27 @@ export class Window {
     return this.el.classList.contains("active");
   }
 
+  syncRect() {
+    this.rect.x = this.el.offsetLeft;
+    this.rect.y = this.el.offsetTop;
+    if (this.el.style.width && this.el.style.width !== "auto") this.rect.w = this.el.offsetWidth;
+    if (this.el.style.height && this.el.style.height !== "auto") this.rect.h = this.el.offsetHeight;
+  }
+
   setTitle(title) {
     if (this.title === title) return;
     this.title = title;
     this.titleEl.textContent = title;
-    this.lightText();
+    this.el.dataset.title = title;
     changed();
   }
 
   setIcon(name) {
     if (this.icon === name) return;
     this.icon = name;
+    this.el.dataset.icon = icon32(name);
     this.sys?.style.setProperty("--icon", cssUrl(icon16(name)));
     changed();
-  }
-
-  /* The caption stays dark behind its text, which is white. */
-  lightText() {
-    if (!this.isOpen || this.isMin) return;
-    this.caption.style.setProperty("--lit", `${this.titleEl.offsetLeft + this.titleEl.offsetWidth}px`);
   }
 
   open(from) {
@@ -172,15 +195,13 @@ export class Window {
       }
       this.fitMode();
       this.arrange();
-      if (from) zoom(from, this.caption.getBoundingClientRect());
+      if (from) zoomTitle(from, this.caption.getBoundingClientRect());
     } else if (this.isMin) this.restoreFromTask();
     this.activate();
     this.focusInside();
-    this.lightText();
     return this;
   }
 
-  /* Gives the window its first position, or keeps the one it had. */
   arrange() {
     const box = { w: area.clientWidth, h: area.clientHeight };
     if (!this.moved) {
@@ -207,7 +228,6 @@ export class Window {
     this.apply();
   }
 
-  /* The place that covers the least of the other windows, close to the middle. */
   freeSpot(box, w, hh) {
     const others = windows.filter((o) => o !== this && !o.isMin && !o.isMax).map((o) => o.startRect());
     const left = box.w - w > ICONS ? ICONS : 0;
@@ -220,7 +240,6 @@ export class Window {
         const inside = x >= 0 && y >= 0 && x + w <= box.w && y + hh <= box.h;
         if (!inside && best) continue;
         const covered = others.reduce((n, o) => n + Math.max(0, Math.min(x + w, o.x + o.w) - Math.max(x, o.x)) * Math.max(0, Math.min(y + hh, o.y + o.h) - Math.max(y, o.y)), 0);
-        // A caption of another window under this one counts far more than its content.
         const captions = others.reduce((n, o) => n + (y <= o.y + 10 && y + hh > o.y && x < o.x + o.w && x + w > o.x ? 1 : 0), 0);
         const cost = covered + captions * 40000 + Math.hypot(x - mid.x, y - mid.y) * 40;
         if (!best || cost < best.cost) best = { x, y, cost };
@@ -232,10 +251,17 @@ export class Window {
   apply() {
     const { x, y, w, h: height } = this.rect;
     const { style } = this.el;
-    style.setProperty("--x", `${x}px`);
-    style.setProperty("--y", `${y}px`);
-    style.setProperty("--w", w ? `${w}px` : "auto");
-    style.setProperty("--h", height ? `${height}px` : "auto");
+    if (this.isMax) {
+      style.left = "";
+      style.top = "";
+      style.width = "";
+      style.height = "";
+      return;
+    }
+    style.left = `${x}px`;
+    style.top = `${y}px`;
+    style.width = w ? `${w}px` : "auto";
+    style.height = height ? `${height}px` : "auto";
   }
 
   setRect(rect) {
@@ -243,15 +269,19 @@ export class Window {
     this.moved = true;
     this.apply();
     this.opts.onSize?.();
-    this.lightText();
   }
 
-  /* Small screens show resizable windows maximized and nothing else. */
   fitMode() {
     if (!this.resizable) return;
-    this.el.classList.toggle("max", isSmall() || Boolean(this.wantsMax));
-    const label = this.isMax ? "Restore" : "Maximize";
-    this.caption.querySelector('[data-act="max"]').setAttribute("aria-label", label);
+    const max = isSmall() || Boolean(this.wantsMax);
+    this.el.classList.toggle("max", max);
+    const btn = this.caption.querySelector('[data-act="max"]');
+    if (btn) {
+      btn.classList.toggle("win2k-maximize", !max);
+      btn.classList.toggle("win2k-restore", max);
+      btn.setAttribute("aria-label", max ? "Restore" : "Maximize");
+    }
+    this.apply();
   }
 
   toggleMax() {
@@ -259,16 +289,15 @@ export class Window {
     const from = this.caption.getBoundingClientRect();
     this.wantsMax = !this.isMax;
     this.fitMode();
-    zoom(from, this.caption.getBoundingClientRect());
+    zoomTitle(from, this.caption.getBoundingClientRect());
     this.opts.onSize?.();
-    this.lightText();
     changed();
   }
 
   minimize() {
     const from = this.caption.getBoundingClientRect();
     this.el.classList.add("min");
-    zoom(from, this.taskButton?.getBoundingClientRect());
+    zoomTitle(from, this.taskButton?.getBoundingClientRect());
     this.opts.onHide?.();
     this.deactivate();
     activateNext();
@@ -278,12 +307,12 @@ export class Window {
   restoreFromTask() {
     this.el.classList.remove("min");
     this.opts.onShow?.();
-    zoom(this.taskButton?.getBoundingClientRect(), this.caption.getBoundingClientRect());
+    zoomTitle(this.taskButton?.getBoundingClientRect(), this.caption.getBoundingClientRect());
   }
 
   close() {
     if (!this.isOpen || this.opts.onClose?.() === false) return;
-    if (!this.isOpen) return; // onClose() ended a program, which closed its window
+    if (!this.isOpen) return;
     for (const dialog of [...(this.dialogs ?? [])]) dialog.close();
     const wasActive = this.isActive;
     this.deactivate();
@@ -314,10 +343,10 @@ export class Window {
     for (const other of windows) if (other !== this) other.deactivate();
     if (!this.isOpen) return;
     this.el.classList.add("active");
+    this.el.classList.remove("win2k-inactive");
     this.el.style.zIndex = String(++depth);
     windows.splice(windows.indexOf(this), 1);
     windows.push(this);
-    // A dialog stays above its owner.
     for (const dialog of this.dialogs ?? []) dialog.el.style.zIndex = String(++depth);
     this.opts.onActivate?.();
     changed();
@@ -326,6 +355,7 @@ export class Window {
   deactivate() {
     if (!this.isActive) return;
     this.el.classList.remove("active");
+    this.el.classList.add("win2k-inactive");
     this.opts.onDeactivate?.();
     changed();
   }
@@ -358,8 +388,8 @@ export class Window {
     openMenu(
       [
         { label: "&Restore", run: () => this.toggleMax(), disabled: !this.isMax || isSmall() },
-        { label: "&Move", run: () => this.byKeys("move"), disabled: fixed },
-        { label: "&Size", run: () => this.byKeys("se"), disabled: fixed || !this.resizable },
+        { label: "&Move", run: () => moveWithKeys(this.el, "move", { outline: outlineDrag }).then(() => this.focusInside()), disabled: fixed },
+        { label: "&Size", run: () => moveWithKeys(this.el, "size", { outline: outlineDrag }).then(() => this.focusInside()), disabled: fixed || !this.resizable },
         { label: "Mi&nimize", run: () => this.minimize(), disabled: this.opts.minimize === false },
         { label: "Ma&ximize", run: () => this.toggleMax(), disabled: fixed || !this.resizable },
         null,
@@ -367,31 +397,6 @@ export class Window {
       ],
       { ...(at ?? { x: box.left - 2, y: box.bottom + 2 }), label: this.title, back: this.sys }
     );
-  }
-
-  /* --- Moving and sizing --- */
-
-  /** The rectangle after a drag of `dx`, `dy` on the edge or corner `dir`. */
-  dragged(start, dir, dx, dy) {
-    const r = { ...start };
-    if (dir === "move") {
-      r.x = clamp(start.x + dx, KEEP - start.w, area.clientWidth - KEEP);
-      r.y = clamp(start.y + dy, 0, area.clientHeight - 24);
-      return r;
-    }
-    const minW = this.opts.minWidth ?? 160;
-    const minH = this.opts.minHeight ?? 100;
-    if (dir.includes("e")) r.w = Math.max(minW, start.w + dx);
-    if (dir.includes("s")) r.h = Math.max(minH, start.h + dy);
-    if (dir.includes("w")) {
-      r.w = Math.max(minW, start.w - dx);
-      r.x = start.x + start.w - r.w;
-    }
-    if (dir.includes("n")) {
-      r.h = clamp(start.h - dy, minH, start.y + start.h);
-      r.y = start.y + start.h - r.h;
-    }
-    return r;
   }
 
   fitsArea() {
@@ -402,109 +407,6 @@ export class Window {
   startRect() {
     return { x: this.el.offsetLeft, y: this.el.offsetTop, w: this.el.offsetWidth, h: this.el.offsetHeight };
   }
-
-  /* A move keeps a content-sized window content-sized. */
-  commit(rect, dir) {
-    if (dir === "move") this.setRect({ x: rect.x, y: rect.y });
-    else this.setRect(rect);
-  }
-
-  bindDrag(handle, dir) {
-    let grab = null;
-    let frame = null;
-    const full = () => prefs.get("fulldrag", "") === "1";
-    const onKey = (ev) => {
-      if (ev.key !== "Escape") return;
-      ev.preventDefault();
-      ev.stopImmediatePropagation();
-      if (full() && grab?.rect) this.commit(grab.start, dir);
-      end(false);
-    };
-    handle.addEventListener("pointerdown", (ev) => {
-      if (ev.button !== 0 || ev.target.closest("button") || this.isMax) return;
-      grab = { x: ev.clientX, y: ev.clientY, start: this.startRect(), rect: null };
-      handle.setPointerCapture(ev.pointerId);
-      addEventListener("keydown", onKey, true);
-    });
-    handle.addEventListener("pointermove", (ev) => {
-      if (!grab) return;
-      const dx = ev.clientX - grab.x;
-      const dy = ev.clientY - grab.y;
-      if (!grab.rect && Math.hypot(dx, dy) < THRESHOLD) return;
-      grab.rect = this.dragged(grab.start, dir, dx, dy);
-      if (full()) {
-        this.commit(grab.rect, dir);
-        return;
-      }
-      if (!frame) {
-        frame = h("div.outline");
-        this.el.parentNode.append(frame);
-      }
-      drawFrame(frame, grab.rect);
-    });
-    const end = (keep) => {
-      removeEventListener("keydown", onKey, true);
-      if (keep && grab?.rect && !full()) this.commit(grab.rect, dir);
-      grab = null;
-      frame?.remove();
-      frame = null;
-    };
-    handle.addEventListener("pointerup", () => end(true));
-    handle.addEventListener("pointercancel", () => end(false));
-  }
-
-  bindCaption() {
-    this.bindDrag(this.caption, "move");
-    this.caption.addEventListener("dblclick", (ev) => {
-      if (!ev.target.closest("button")) this.toggleMax();
-    });
-    this.caption.addEventListener("contextmenu", (ev) => {
-      ev.preventDefault();
-      if (!this.opts.dialog) this.systemMenu({ x: ev.clientX, y: ev.clientY });
-    });
-  }
-
-  bindGrab(dir) {
-    const grab = h("div.grab", { "data-dir": dir });
-    this.el.append(grab);
-    this.bindDrag(grab, dir);
-  }
-
-  /* Move and Size of the system menu: arrow keys, Enter to keep, Esc to undo. */
-  byKeys(dir) {
-    const start = this.startRect();
-    let dx = 0;
-    let dy = 0;
-    const frame = h("div.outline");
-    this.el.parentNode.append(frame);
-    drawFrame(frame, start);
-    const stop = (keep) => {
-      frame.remove();
-      removeEventListener("keydown", onKey, true);
-      removeEventListener("pointerdown", onPointer, true);
-      if (keep) this.commit(this.dragged(start, dir, dx, dy), dir);
-      this.focusInside();
-    };
-    const onPointer = () => stop(true);
-    const onKey = (ev) => {
-      const step = ev.ctrlKey ? 1 : 10;
-      const by = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[ev.key];
-      if (by) {
-        dx += by[0];
-        dy += by[1];
-        drawFrame(frame, this.dragged(start, dir, dx, dy));
-      } else if (ev.key === "Enter") stop(true);
-      else if (ev.key === "Escape") stop(false);
-      ev.preventDefault();
-      ev.stopPropagation();
-    };
-    addEventListener("keydown", onKey, true);
-    addEventListener("pointerdown", onPointer, true);
-  }
-}
-
-function drawFrame(frame, r) {
-  frame.style.cssText = `left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px`;
 }
 
 const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea, [tabindex="0"]';
@@ -524,15 +426,6 @@ export function deactivateAll() {
   for (const w of windows) w.deactivate();
 }
 
-/* The caption that flies between a window and its taskbar button. */
-function zoom(from, to) {
-  if (!from || !to || !from.width || !to.width || reducedMotion() || prefs.get("animate", "1") !== "1") return;
-  const bar = h("div.zoom");
-  document.body.append(bar);
-  const key = (r) => ({ left: `${Math.round(r.left)}px`, top: `${Math.round(r.top)}px`, width: `${Math.round(r.width)}px` });
-  bar.animate([key(from), key(to)], { duration: 200, easing: "steps(10, end)" }).onfinish = () => bar.remove();
-}
-
 export const createWindow = (opts) => new Window(opts);
 
 /** Takes over a window whose markup is in the page. */
@@ -542,7 +435,7 @@ export const adoptWindow = (el, opts) => new Window({ keep: true, ...opts }, el)
 export function messageBox({ title, text, icon = "info", buttons = ["OK"], owner }) {
   return new Promise((resolve) => {
     let answer = buttons.at(-1);
-    const row = h("div.dialog-buttons");
+    const row = h("div.win2k-buttons.dialog-buttons");
     const box = createWindow({
       id: `message-${++messages}`,
       title,
@@ -551,17 +444,17 @@ export function messageBox({ title, text, icon = "info", buttons = ["OK"], owner
       modal: true,
       owner: owner?.isOpen ? owner : undefined,
       onClose: () => resolve(answer),
-      body: h("div.dialog-body", null, h("div.message", null, image(icon32(icon), 32), h("p.message-text", { text })), row),
+      body: h("div.dialog-body", null, h("div.win2k-msgbox.message", null, image(icon32(icon), 32), h("p.win2k-msgbox-text.message-text", { text })), row),
     });
     buttons.forEach((label, i) => {
-      const btn = h("button.btn", {
+      const btn = h("button.win2k-button.btn", {
         text: label,
         onclick: () => {
           answer = label;
           box.close();
         },
       });
-      if (i === 0) btn.classList.add("default");
+      if (i === 0) btn.classList.add("win2k-default", "default");
       row.append(btn);
     });
     box.el.setAttribute("role", "alertdialog");
@@ -570,64 +463,24 @@ export function messageBox({ title, text, icon = "info", buttons = ["OK"], owner
 }
 let messages = 0;
 
-/* --- Ctrl+` steps through the windows like Alt+Tab, which the browser never sees --- */
-
-let switcher = null;
-
-function stepSwitcher(back) {
-  if (!switcher) {
-    const list = windows.filter((w) => !w.opts.owner).toReversed();
-    if (list.length === 0) return;
-    const names = h("p", { "aria-live": "assertive" });
-    const items = list.map((w) => h("li", { role: "option", "aria-label": w.title }, image(icon32(w.icon), 32)));
-    const el = h("div.switcher", null, h("ul", { role: "listbox", "aria-label": "Windows" }, ...items), names);
-    switcher = { list, items, names, el, at: activeWindow() ? 0 : -1 };
-    document.body.append(el);
-  }
-  const { list, items, names } = switcher;
-  switcher.at = (switcher.at + (back ? -1 : 1) + list.length) % list.length;
-  for (const [i, item] of items.entries()) item.setAttribute("aria-selected", String(i === switcher.at));
-  names.textContent = list[switcher.at].title;
-}
-
-function endSwitcher(choose) {
-  if (!switcher) return;
-  const target = switcher.list[switcher.at];
-  switcher.el.remove();
-  switcher = null;
-  if (choose && target.isOpen) target.open();
-}
-
-addEventListener("keydown", (ev) => {
-  const wanted = (ev.code === "Backquote" && ev.ctrlKey) || (ev.key === "Tab" && ev.altKey);
-  if (wanted && !menuIsOpen()) {
-    ev.preventDefault();
-    ev.stopPropagation();
-    stepSwitcher(ev.shiftKey);
-  } else if (switcher && ev.key === "Escape") {
-    ev.preventDefault();
-    ev.stopPropagation();
-    endSwitcher(false);
-  }
-}, true);
-addEventListener("keyup", (ev) => {
-  if (ev.key === "Control" || ev.key === "Alt") endSwitcher(true);
-}, true);
-addEventListener("blur", () => endSwitcher(false));
+/* --- Ctrl+` / Alt+Tab window switcher from win2kcss --- */
+switcher({
+  windows: () => (menuIsOpen() ? [] : windows.filter((w) => !w.opts.owner).map((w) => w.el)),
+  open: (el) => windows.find((w) => w.el === el)?.open(),
+});
 
 /* --- The browser window changed --- */
 
 function refit() {
   for (const w of [...windows]) {
     w.fitMode();
-    if (w.moved) {
-      const { rect } = w;
-      rect.x = clamp(rect.x, KEEP - (rect.w || w.el.offsetWidth), Math.max(0, area.clientWidth - KEEP));
-      rect.y = clamp(rect.y, 0, Math.max(0, area.clientHeight - 24));
-      w.apply();
-    } else if (w.opts.place || w.opts.dialog || !w.fitsArea()) w.arrange();
+    if (w.moved && !w.isMax) {
+      clampWindow(w.el);
+      w.syncRect();
+    } else if (!w.isMax && (w.opts.place || w.opts.dialog || !w.fitsArea())) {
+      w.arrange();
+    }
     w.opts.onSize?.();
-    w.lightText();
   }
 }
 new ResizeObserver(refit).observe(area);

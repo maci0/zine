@@ -11,6 +11,7 @@ import { startSaver } from "./saver.js";
 import { openTaskManager } from "./taskmgr.js";
 import { BLOB, REPO, byId, checkbox, coarse, cssUrl, fileSize, glyph, h, icon16, icon32, image, plural, prefs, select, tabs, tool } from "./ui.js";
 import { area, createWindow, deactivateAll, events, findWindow, isSmall, messageBox, windows } from "./wm.js";
+import { clock as startClock } from "./win2kcss/js/desktop.js";
 
 const CELL = 75;
 let pitch = CELL; // the width of a column of icons
@@ -139,9 +140,9 @@ function programProperties(program) {
       "div.dialog-body",
       null,
       h("div.facts-head", null, image(icon32(program.icon), 32), h("strong", { text: program.label })),
-      h("hr.etched"),
+      h("hr.win2k-etched.etched"),
       h("dl.facts", null, ...rows.flatMap(([dt, dd]) => [h("dt", { text: `${dt}:` }), h("dd", null, dd)])),
-      h("div.dialog-buttons", null, program.user ? null : h("button.btn", { text: "License", onclick: () => openHelp("credits") }), h("button.btn.default", { text: "Close", onclick: () => win.close() }))
+      h("div.win2k-buttons.dialog-buttons", null, program.user ? null : h("button.win2k-button.btn", { text: "License", onclick: () => openHelp("credits") }), h("button.win2k-button.win2k-default.btn.default", { text: "Close", onclick: () => win.close() }))
     ),
   });
   win.open();
@@ -331,7 +332,7 @@ function drawTasks() {
   }
   for (const win of shown) {
     if (!win.taskButton) {
-      win.taskButton = h("button.task", { "data-task": true }, image(icon16(win.icon)), h("span.task-name"));
+      win.taskButton = h("button.win2k-button.win2k-task.task", { "data-task": true }, image(icon16(win.icon)), h("span.task-name"));
       win.taskButton.addEventListener("click", () => {
         if (win.isActive) win.minimize();
         else win.open();
@@ -417,36 +418,30 @@ function bindTaskbar() {
     tool({ glyph: icon16("console"), tip: "Command Prompt", onclick: () => openConsole() })
   );
 
-  const speaker = h("button.tray-btn", { "aria-pressed": "false" });
+  const speaker = h("button.win2k-tray-icon.tray-btn", { "aria-pressed": "false" });
   const drawSpeaker = () => {
     const text = sound.muted ? "Sound is off" : "Sound is on";
     speaker.replaceChildren(image(glyph(sound.muted ? "mute" : "speaker")));
     speaker.setAttribute("aria-label", "Mute");
     speaker.setAttribute("aria-pressed", String(sound.muted));
-    speaker.dataset.tip = text;
+    speaker.dataset.tooltip = text;
   };
   speaker.addEventListener("click", () => {
     sound.setMuted(!sound.muted);
     drawSpeaker();
   });
   drawSpeaker();
-  const keys = h("button.tray-btn.wide", { "aria-label": hasInput() ? "Keyboard and mouse input is ready" : "No keyboard and mouse input", onclick: aboutInput }, inputIcon());
-  keys.dataset.tip = hasInput() ? "Keyboard and mouse reach your programs" : "Programs get no input yet";
-  const load = h("button.tray-btn", { "aria-label": "Task Manager", onclick: () => openTaskManager() }, image(icon16("run")));
+  const keys = h("button.win2k-tray-icon.tray-btn.wide", { "aria-label": hasInput() ? "Keyboard and mouse input is ready" : "No keyboard and mouse input", onclick: aboutInput }, inputIcon());
+  keys.dataset.tooltip = hasInput() ? "Keyboard and mouse reach your programs" : "Programs get no input yet";
+  const load = h("button.win2k-tray-icon.tray-btn", { "aria-label": "Task Manager", onclick: () => openTaskManager() }, image(icon16("run")));
   const drawLoad = () => {
-    load.dataset.tip = guests.size ? `${plural(guests.size, "program")} running` : "No program is running";
+    load.dataset.tooltip = guests.size ? `${plural(guests.size, "program")} running` : "No program is running";
     load.hidden = !guests.size;
   };
   guestEvents.addEventListener("change", drawLoad);
   drawLoad();
-  const clock = h("time.clock");
-  const tick = () => {
-    const now = new Date();
-    clock.textContent = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    clock.dataset.tip = now.toLocaleDateString([], { weekday: "long", year: "numeric", month: "long", day: "numeric" });
-    setTimeout(tick, 60000 - (now % 60000));
-  };
-  tick();
+  const clock = h("time.win2k-clock.clock");
+  startClock(clock);
   byId("tray").append(load, speaker, keys, clock);
 
   byId("taskbar").addEventListener("contextmenu", (ev) => {
@@ -509,7 +504,7 @@ function aboutInput() {
 /* --- Dialogs --- */
 
 function openRun() {
-  const input = h("input.field", { type: "text", id: "run-line", autocomplete: "off", spellcheck: "false", list: "run-names", placeholder: "mines" });
+  const input = h("input.win2k-edit.field", { type: "text", id: "run-line", autocomplete: "off", spellcheck: "false", list: "run-names", placeholder: "mines" });
   const names = h("datalist", { id: "run-names" }, ...PROGRAMS.map((p) => new Option(p.label, p.id)), new Option("Version of the emulator", "zine --version"));
   const go = () => {
     const text = input.value.trim();
@@ -532,7 +527,7 @@ function openRun() {
         null,
         h("div.message", null, image(icon32("run"), 32), h("p", { text: "Type the name of a program, and arguments if it takes any." })),
         h("div.row", null, h("label", { for: "run-line", text: "Open:" }), input, names),
-        h("div.dialog-buttons", null, h("button.btn.default", { text: "OK", onclick: go }), h("button.btn", { text: "Cancel", onclick: () => win.close() }), h("button.btn", { text: "Browse...", onclick: () => { win.close(); openFiles(); } }))
+        h("div.win2k-buttons.dialog-buttons", null, h("button.win2k-button.win2k-default.btn.default", { text: "OK", onclick: go }), h("button.win2k-button.btn", { text: "Cancel", onclick: () => win.close() }), h("button.win2k-button.btn", { text: "Browse...", onclick: () => { win.close(); openFiles(); } }))
       ),
     });
   win.open();
@@ -571,7 +566,7 @@ function openShutDown() {
     body: [
       h("img.about-banner", { src: "site/art/about-banner.svg", alt: "", width: 413, height: 77 }),
       h("div.about", null, image(icon32("computer"), 32), h("div", null, h("p", { text: "What do you want the computer to do?" }), pick, text)),
-      h("div.dialog-body", null, h("div.dialog-buttons", null, h("button.btn.default", { text: "OK", onclick: go }), h("button.btn", { text: "Cancel", onclick: () => win.close() }))),
+      h("div.dialog-body", null, h("div.win2k-buttons.dialog-buttons", null, h("button.win2k-button.win2k-default.btn.default", { text: "OK", onclick: go }), h("button.win2k-button.btn", { text: "Cancel", onclick: () => win.close() }))),
     ],
   });
   document.body.append(dimmer, win.el);
@@ -581,12 +576,12 @@ function openShutDown() {
 
 function shutDown() {
   for (const guest of [...guests]) guest.stop();
-  const again = h("button.btn.default", { text: "Restart", onclick: () => location.reload() });
-  const back = h("button.btn", { text: "Back to the desktop", onclick: () => leave() });
+  const again = h("button.win2k-button.win2k-default.btn.default", { text: "Restart", onclick: () => location.reload() });
+  const back = h("button.win2k-button.btn", { text: "Back to the desktop", onclick: () => leave() });
   const screen = h(
     "div.off.safe",
     { role: "alertdialog", "aria-modal": "true", "aria-label": "Zine is shut down" },
-    h("div.window.built.active", null, h("div.caption", null, h("span.caption-text", { text: "Shut down Zine" })), h("div.dialog-body", null, h("div.message", null, image(icon32("computer"), 32), h("p", { text: "It is now safe to close this page." })), h("div.dialog-buttons", null, again, back)))
+    h("div.win2k-window.window.built.active", null, h("div.win2k-titlebar.caption", null, h("span.win2k-titlebar-text.caption-text", { text: "Shut down Zine" })), h("div.dialog-body", null, h("div.message", null, image(icon32("computer"), 32), h("p", { text: "It is now safe to close this page." })), h("div.win2k-buttons.dialog-buttons", null, again, back)))
   );
   const main = [area, byId("taskbar")];
   const leave = () => {
@@ -616,6 +611,8 @@ export function applyDisplay() {
   // The tiles are blue themselves, and the labels of the icons take the color of the desktop.
   const own = prefs.get("paper", "zine") === "tile" ? COLORS[0][0] : prefs.get("color", COLORS[0][0]);
   document.documentElement.style.setProperty("--desk", own);
+  document.documentElement.style.setProperty("--sys-desktop", own);
+  document.documentElement.style.setProperty("--win2k-zoom", prefs.get("animate", "1") === "1" ? "0.2s" : "0s");
 }
 
 function openDisplay() {
@@ -638,7 +635,7 @@ function openDisplay() {
   const field = (id, label, control) => [h("label", { for: id, text: label }), control];
   const pages = [
     ["Background", h("div.sheet-page", null, h("div.monitor", { "aria-hidden": "true" }, preview), h("div.settings", null, ...field("display-paper", "Wallpaper:", select(PAPERS, draft.paper, set("paper"), { id: "display-paper" })), ...field("display-color", "Color:", color)))],
-    ["Screen saver", h("div.sheet-page", null, h("div.monitor", { "aria-hidden": "true" }, h("span.monitor-screen.night")), h("div.settings", null, ...field("display-saver", "Falling blocks:", select([["0", "Never"], ["2", "After 2 minutes"], ["10", "After 10 minutes"]], draft.saver, set("saver"), { id: "display-saver" })), h("span"), h("div", null, h("button.btn", { text: "Preview", onclick: () => startSaver() }))))],
+    ["Screen saver", h("div.sheet-page", null, h("div.monitor", { "aria-hidden": "true" }, h("span.monitor-screen.night")), h("div.settings", null, ...field("display-saver", "Falling blocks:", select([["0", "Never"], ["2", "After 2 minutes"], ["10", "After 10 minutes"]], draft.saver, set("saver"), { id: "display-saver" })), h("span"), h("div", null, h("button.win2k-button.btn", { text: "Preview", onclick: () => startSaver() }))))],
     ["Effects", h("div.sheet-page", null, checkbox("Animate windows as they open and close", draft.animate === "1", flag("animate")), checkbox("Show window contents while dragging", draft.fulldrag === "1", flag("fulldrag")), h("p", { text: "Animations also stay off while your system asks for reduced motion." }))],
   ];
   const { list, holder } = tabs("Display", pages);
@@ -652,7 +649,7 @@ function openDisplay() {
     icon: "settings",
     dialog: true,
     width: 360,
-    body: h("div.dialog-body", null, h("div.tabbed", null, list, holder), h("div.dialog-buttons", null, h("button.btn.default", { text: "OK", onclick: () => { save(); win.close(); } }), h("button.btn", { text: "Cancel", onclick: () => win.close() }), h("button.btn", { text: "Apply", onclick: save }))),
+    body: h("div.dialog-body", null, h("div.tabbed", null, list, holder), h("div.win2k-buttons.dialog-buttons", null, h("button.win2k-button.win2k-default.btn.default", { text: "OK", onclick: () => { save(); win.close(); } }), h("button.win2k-button.btn", { text: "Cancel", onclick: () => win.close() }), h("button.win2k-button.btn", { text: "Apply", onclick: save }))),
   });
   draw();
   win.open();

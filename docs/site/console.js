@@ -53,7 +53,7 @@ export function openConsole(from) {
       keep: true,
       place: (box, w, height) => ({ x: (box.w - w) * 0.72, y: (box.h - height) * 0.78 }),
       focus: () => input,
-      body: h("div.sunken", { style: "flex:1" }, pane),
+      body: h("div.win2k-sunken.sunken", { style: "flex:1" }, pane),
     });
   return win.open(from);
 }

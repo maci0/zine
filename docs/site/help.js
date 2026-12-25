@@ -241,7 +241,7 @@ function buildHelp() {
   /* Index and Search. */
   const words = topics.flatMap((t) => (t.dataset.keys ?? "").split(",").map((word) => [word.trim(), t.id])).filter(([word]) => word).sort((a, b) => a[0].localeCompare(b[0]));
   const indexList = h("div.index-list");
-  const indexField = h("input.field", { type: "text", id: "help-index", autocomplete: "off", spellcheck: "false" });
+  const indexField = h("input.win2k-edit.field", { type: "text", id: "help-index", autocomplete: "off", spellcheck: "false" });
   const wordButton = ([word, id]) => h("button.entry", { text: word, tabindex: -1, onclick: () => visit(id) });
   indexList.append(...words.map(wordButton));
   indexField.addEventListener("input", () => {
@@ -250,7 +250,7 @@ function buildHelp() {
     for (const [i, el] of [...indexList.children].entries()) el.classList.toggle("hit", i === hit && indexField.value !== "");
   });
   const hits = h("div.hits");
-  const searchField = h("input.field", { type: "search", id: "help-search", autocomplete: "off", spellcheck: "false" });
+  const searchField = h("input.win2k-edit.field", { type: "search", id: "help-search", autocomplete: "off", spellcheck: "false" });
   const search = () => {
     const q = searchField.value.trim().toLowerCase();
     const found = q ? topics.filter((t) => t.textContent.toLowerCase().includes(q)) : [];
@@ -272,9 +272,9 @@ function buildHelp() {
       (document.activeElement[to] ?? (ev.key === "ArrowUp" ? field : null))?.focus();
     });
   }
-  const column = (id, label, field, list) => h("div.sheet-page", null, h("label", { for: id, text: label }), field, h("div.sunken", { style: "flex:1" }, list));
+  const column = (id, label, field, list) => h("div.sheet-page", null, h("label", { for: id, text: label }), field, h("div.win2k-sunken.sunken", { style: "flex:1" }, list));
   const side = tabs("Help", [
-    ["Contents", h("div.sheet-page", null, h("div.sunken", { style: "flex:1" }, tree))],
+    ["Contents", h("div.sheet-page", null, h("div.win2k-sunken.sunken", { style: "flex:1" }, tree))],
     ["Index", column("help-index", "Type the keyword to find:", indexField, indexList)],
     ["Search", column("help-search", "Type the word to look for:", searchField, hits)],
   ]);
@@ -355,9 +355,9 @@ export function openAbout() {
             h("p", { text: "Runs Win98 and Win2K programs without Windows or Wine." }),
             h("p", null, "Copyright (c) 2026 Marcel W. Wysocki and Zine contributors. ", external(`${BLOB}LICENSE`, "MIT License"), "."),
             h("p", null, "The demo programs have ", h("a", { href: "#credits", text: "their own licenses" }), "."),
-            h("hr.etched"),
+            h("hr.win2k-etched.etched"),
             h("p", { text: `This page uses WebAssembly, Web Workers and ${hasInput() ? "shared memory" : "no shared memory"}. It is not affiliated with Microsoft.` }),
-            h("div.dialog-buttons", null, h("button.btn.default", { text: "OK", onclick: () => win.close() }))
+            h("div.win2k-buttons.dialog-buttons", null, h("button.win2k-button.win2k-default.btn.default", { text: "OK", onclick: () => win.close() }))
           )
         ),
       ],

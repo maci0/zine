@@ -20,8 +20,8 @@ export function openTaskManager(from) {
 
 function build() {
   const text = (key) => (a, b) => String(key(a)).localeCompare(String(key(b)));
-  const end = h("button.btn", { text: "End task", onclick: () => apps.selected?.close() });
-  const go = h("button.btn", { text: "Switch to", onclick: () => apps.selected?.open() });
+  const end = h("button.win2k-button.btn", { text: "End task", onclick: () => apps.selected?.close() });
+  const go = h("button.win2k-button.btn", { text: "Switch to", onclick: () => apps.selected?.open() });
   const apps = new ListView({
     label: "Open windows",
     columns: [
@@ -34,8 +34,8 @@ function build() {
     onOpen: (w) => w.open(),
     onSelect: drawButtons,
   });
-  const kill = h("button.btn", { text: "End process", onclick: () => processes.selected?.stop() });
-  const again = h("button.btn", { text: "Run again", onclick: () => {
+  const kill = h("button.win2k-button.btn", { text: "End process", onclick: () => processes.selected?.stop() });
+  const again = h("button.win2k-button.btn", { text: "Run again", onclick: () => {
     const guest = processes.selected;
     if (guest) launch(guest.program, { ...guest.options, replace: guest });
   } });
@@ -114,9 +114,9 @@ function build() {
   }
 
   const pages = [
-    ["Applications", h("div.sheet-page", null, apps.el, h("div.dialog-buttons", null, end, go))],
-    ["Processes", h("div.sheet-page", null, processes.el, h("div.dialog-buttons", null, again, kill))],
-    ["Performance", h("div.sheet-page", null, h("div.group.grows", null, h("span.legend", { text: "Frames per second" }), graph), h("div.group", null, h("span.legend", { text: "Totals" }), h("dl.facts", null, h("dt", { text: "Now:" }), now, h("dt", { text: "Highest in the last minute:" }), best, h("dt", { text: "Running:" }), count)))],
+    ["Applications", h("div.sheet-page", null, apps.el, h("div.win2k-buttons.dialog-buttons", null, end, go))],
+    ["Processes", h("div.sheet-page", null, processes.el, h("div.win2k-buttons.dialog-buttons", null, again, kill))],
+    ["Performance", h("div.sheet-page", null, h("div.win2k-groupbox.group.grows", null, h("span.legend", { text: "Frames per second" }), graph), h("div.win2k-groupbox.group", null, h("span.legend", { text: "Totals" }), h("dl.facts", null, h("dt", { text: "Now:" }), now, h("dt", { text: "Highest in the last minute:" }), best, h("dt", { text: "Running:" }), count)))],
   ];
   const { list, holder } = tabs("Task Manager", pages, () => {
     draw();
@@ -150,7 +150,7 @@ function build() {
         "Task Manager"
       ),
       h("div.tabbed.roomy", null, list, holder),
-      h("div.status", null, left, right),
+      h("div.win2k-statusbar.status", null, left, right),
     ],
   });
   function minimizeAll() {
