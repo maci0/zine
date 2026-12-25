@@ -374,10 +374,17 @@ a:active {
 }
 
 .menu-banner {
+  position: static;
   flex: none;
   width: 21px;
+  height: auto;
   margin-right: 1px;
   background: #3a6ea5 url("art/start-banner.svg") 0 100% no-repeat;
+}
+
+.icons16 .menu-item,
+.icons32 .menu-item {
+  position: relative;
 }
 
 .icons16 .menu-item {
@@ -388,8 +395,11 @@ a:active {
 .icons16 img {
   position: absolute;
   left: 3px;
+  top: 50%;
+  transform: translateY(-50%);
   width: 16px;
   height: 16px;
+  margin: 0;
 }
 
 .icons32 .menu-item {
@@ -400,8 +410,11 @@ a:active {
 .icons32 img {
   position: absolute;
   left: 5px;
+  top: 50%;
+  transform: translateY(-50%);
   width: 32px;
   height: 32px;
+  margin: 0;
 }
 
 .toolbar label {
