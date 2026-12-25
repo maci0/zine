@@ -120,7 +120,7 @@ const dllList = (onOpen, onSelect) =>
     icon: () => icon16("dll"),
     sort: { id: "total", desc: true },
     compact: (d) => ({
-      text: `${plural(d.counts.total, "export")}, ${Math.round(share(d.counts) * 100)}% implemented`,
+      text: `${plural(d.counts.total, "export")}, ${Math.round(share(d.counts) * 100)}% full or partial`,
       side: h("span", { style: "display:block;width:64px" }, bar(d.counts)),
     }),
     onOpen,
@@ -364,7 +364,7 @@ function buildExplorer() {
       const sum = (key) => items.reduce((n, d) => n + d.counts[key], 0);
       note(`${plural(items.length, "DLL")}, ${plural(sum("total"), "export")}`);
       second.replaceChildren(...counts({ full: sum("full"), partial: sum("partial"), stub: sum("stub"), data: sum("data") }));
-      third.textContent = `${Math.round((100 * (sum("full") + sum("partial"))) / sum("total"))}% implemented`;
+      third.textContent = `${Math.round((100 * (sum("full") + sum("partial"))) / sum("total"))}% full or partial`;
       remember("#overview");
     }
   }

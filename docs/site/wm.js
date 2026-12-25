@@ -12,7 +12,10 @@ const layer = byId("windows");
 const small = matchMedia("(max-width: 640px), (max-height: 480px)");
 export const isSmall = () => small.matches;
 
-/** Fires "change" whenever a window opens, closes, moves in the order or is renamed. */
+/**
+ * Fires "change" whenever a window opens, closes, moves in the order or is
+ * renamed, and "close" with the id of the window as its detail.
+ */
 export const events = new EventTarget();
 const changed = () => events.dispatchEvent(new Event("change"));
 

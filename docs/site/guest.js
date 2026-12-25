@@ -29,9 +29,9 @@ const WM_DOWN = [0x0201, 0x0207, 0x0204]; // left, middle, right
 const WM_UP = [0x0202, 0x0208, 0x0205];
 const LONG_PRESS = 450;
 
-// A screen that stopped changing is fetched a few times a second, not at full rate.
+// A screen that stopped changing is fetched a few times a second, not at full rate. The guest runs on.
 const STILL_FRAMES = 30;
-const STILL_PAUSE = 200;
+const STILL_PAUSE = 100;
 
 export const guests = new Set();
 /** Fires "change" when a program starts, stops, or reports a new frame rate. */
@@ -349,7 +349,8 @@ export class Guest {
   }
 
   showRate() {
-    this.ratePane.textContent = this.resting ? "Idle" : this.fps ? `${this.fps} FPS` : "";
+    const text = this.resting ? "Idle" : this.fps ? `${this.fps} FPS` : "";
+    if (this.ratePane.textContent !== text) this.ratePane.textContent = text;
   }
 
   /* --- Frames --- */
@@ -374,7 +375,7 @@ export class Guest {
     this.still = 0;
     this.last = frame;
     this.drawn = true;
-    this.note.hidden = true;
+    if (!this.note.hidden) this.note.hidden = true;
     const { out } = this;
     for (let i = 0; i < frame.length; i++) {
       const p = frame[i];
