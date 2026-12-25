@@ -201,6 +201,17 @@ static int key_down(int vk) {
     return (GetAsyncKeyState(vk) & 0x8000) != 0;
 }
 
+/* Copies the name in the cartridge header, 16 bytes at most. Padding ends it:
+ * a byte that is not ASCII, or two blanks. */
+static void read_title(const uint8_t *from, char *out) {
+    int i;
+    for (i = 0; i < 16 && from[i] >= ' ' && from[i] < 0x7F; i++) {
+        if (from[i] == ' ' && (i == 15 || from[i + 1] == ' ')) break;
+        out[i] = (char)from[i];
+    }
+    out[i] = '\0';
+}
+
 /* Shows a frame and waits for the next; 0 when the program is to end. */
 static int next_frame(DWORD started) {
     MSG msg;
@@ -431,8 +442,7 @@ void WinMainCRTStartup(void) {
     }
 
     gb_init_lcd(&g_gb, lcd_draw_line);
-    gb_get_rom_name(&g_gb, cart_title);
-    cart_title[16] = '\0';
+    read_title(g_priv.rom + 0x134, cart_title);
     if (!cart_title[0]) lstrcpynA(cart_title, "Game Boy", (int)sizeof(cart_title));
     wsprintfA(title, "Peanut-GB (Win32) - %s", cart_title);
     SetWindowTextA(hwnd, title);
