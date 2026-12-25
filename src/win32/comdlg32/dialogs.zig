@@ -521,9 +521,8 @@ fn parseFilterString(comptime C: type, filter_ptr: usize) ?[]const u8 {
         if (!first) result.appendSlice(alloc, ",") catch return null;
         first = false;
         result.appendSlice(alloc, "\"") catch return null;
-        // JSON-escape the description. A failed append used to leave the
-        // description half-written and still hand the dialog a filter list
-        // that parsed as valid JSON, so a name the guest set disappeared.
+        // JSON-escape the description. A failed append must not leave a
+        // half-written description in a filter list that still parses.
         var folded: [4096]u8 = undefined;
         for (desc, 0..) |wc, i| folded[i] = filterChar(C, wc);
         json_escape.jsonEscapeAppend(alloc, &result, folded[0..desc.len]) catch return null;
@@ -632,8 +631,8 @@ fn commonFindText(lpfr_ptr: usize, is_replace: bool) usize {
         // store writes the identical value; store only if still unset.
         _ = @cmpxchgStrong(u32, &find_msg, 0, id, .monotonic, .monotonic);
     }
-    // Atomic: two guest threads opening find dialogs at once took the
-    // same hwnd from the plain read-modify-write.
+    // Atomic: with a plain read-modify-write, two guest threads opening find
+    // dialogs at once could take the same hwnd.
     var hwnd = @atomicRmw(usize, &find_hwnd, .Add, 1, .monotonic);
     if (hwnd == 0) {
         // First call wraps 0 -> skip it (0 is not a valid hwnd), CAS so a
@@ -704,7 +703,7 @@ fn commonPageSetupDlg(lppsd_ptr: usize) i32 {
     const inch = unitsPerInch(flags);
     const paper_w = @divExact(inch * 17, 2);
     const paper_h = inch * 11;
-    // Orientation: from the DEVMODE dmOrientation, which we don't track — the
+    // Orientation: from the DEVMODE dmOrientation, which we don't track, so the
     // host dialog defaults to portrait (0); landscape = 1.
     const units_label: []const u8 = if ((flags & PSD_INHUNDREDTHSOFMILLIMETERS) != 0) "0.01 mm" else "0.001 in";
     if (trace.enable_tracing) trace.print("COMDLG32: PageSetupDlg(margins={d},{d},{d},{d} paper={d}x{d})\n", .{ init_left, init_top, init_right, init_bottom, paper_w, paper_h });
@@ -751,8 +750,7 @@ test "parseFilterString escapes control bytes so the frame stays valid JSON" {
     @memcpy(buf[0..raw.len], raw);
     const json = parseFilterString(u8, @intFromPtr(&buf)).?;
     defer std.heap.page_allocator.free(json);
-    // LF now takes the shared escaper's short \n form (was \u000a); decoded
-    // value below is unchanged.
+    // LF takes the shared escaper's short \n form.
     try std.testing.expectEqualStrings("[\"Bad\\u0001\\n\\u001b\\\"desc\\\\name\"]", json);
     const parsed = try std.json.parseFromSlice([]const []const u8, std.testing.allocator, json, .{});
     defer parsed.deinit();

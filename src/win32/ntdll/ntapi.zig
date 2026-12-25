@@ -10,7 +10,7 @@ const runtime = @import("../../runtime.zig");
 const unicase = @import("../../unicase.zig");
 const text_utils = @import("../../text_utils.zig");
 
-/// NTDLL stub implementations — NT Native API and CRT intrinsics.
+/// NTDLL stub implementations: NT Native API and CRT intrinsics.
 /// Contains: NtQuerySystemInformation, RtlInitUnicodeString, SID functions,
 /// _chkstk/_allmul/_alldiv (x86 inline asm), string helpers, RtlUnwind.
 /// ANSI_STRING and UNICODE_STRING share one layout; lengths are in bytes.
@@ -192,7 +192,7 @@ test "RtlTimeToElapsedTimeFields splits a duration on absolute time" {
     stub_RtlTimeToElapsedTimeFields(@intFromPtr(&nin), @intFromPtr(&nout));
     try testing.expectEqual(@as(i16, 0), nout.Day);
     try testing.expectEqual(@as(i16, -1), nout.Hour);
-    // Null pointers are a no-op (output untouched), never a crash.
+    // Null pointers are a no-op (output untouched).
     var guard: TimeFields = .{ .Year = 7, .Month = 8, .Day = 9, .Hour = 10, .Minute = 11, .Second = 12, .Milliseconds = 13, .Weekday = 14 };
     stub_RtlTimeToElapsedTimeFields(0, @intFromPtr(&guard));
     try testing.expectEqual(@as(i16, 9), guard.Day);
@@ -263,8 +263,8 @@ pub fn NtQuerySystemInformation(systemInformationClass: u32, systemInformation: 
             // SYSTEMTIMEOFDAY_INFORMATION: BootTime (FILETIME), CurrentTime
             // (FILETIME), TimeZoneBias, Unknown[3]. Populating CurrentTime
             // from the guest clock keeps a guest reading the system time
-            // via NTDLL in agreement with GetSystemTime/nanoTimestamp; a
-            // zeroed struct silently reported 1601 in every mode.
+            // via NTDLL in agreement with GetSystemTime/nanoTimestamp; a zeroed
+            // struct would report 1601.
             const ticks: i128 = @divFloor(runtime.nanoTimestamp(), 100) + 11644473600 * 10_000_000;
             const filetime: u64 = @intCast(@max(ticks, 0));
             @as(*align(1) u64, @ptrCast(info + 8)).* = filetime;
@@ -313,9 +313,9 @@ pub fn RtlInitUnicodeString(dest: usize, source: usize) callconv(w32cc.WINAPI) v
     us.* = .{
         .Length = len * 2,
         .MaximumLength = len * 2 + 2,
-        // Buffer is a 32-bit guest VA. A checked @intCast panics in safe builds
-        // when a 64-bit host address reaches this stub, aborting the guest;
-        // truncation matches the guest-visible field width.
+        // Buffer is a 32-bit guest VA. A checked @intCast would panic in safe
+        // builds when a 64-bit host address reaches this stub; truncation
+        // matches the guest-visible field width.
         .Buffer = @truncate(source),
     };
 }

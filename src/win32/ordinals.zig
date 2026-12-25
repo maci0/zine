@@ -8,7 +8,7 @@ pub fn ordStr(comptime n: u16) []const u8 {
     return "ordinal_" ++ std.fmt.comptimePrint("{d}", .{n});
 }
 
-/// WS2_32.dll — Winsock 2.
+/// WS2_32.dll: Winsock 2.
 pub const WS2_32 = struct {
     pub const accept = ordStr(1);
     pub const bind = ordStr(2);
@@ -44,14 +44,14 @@ pub const WS2_32 = struct {
     pub const __WSAFDIsSet = ordStr(151);
 };
 
-/// WSOCK32.dll — the Winsock 1.1 ordinals that differ from `WS2_32`.
+/// WSOCK32.dll: the Winsock 1.1 ordinals that differ from `WS2_32`.
 pub const WSOCK32 = struct {
     pub const inet_addr = ordStr(10);
     pub const inet_ntoa = ordStr(11);
     pub const ioctlsocket = ordStr(12);
 };
 
-/// OLEAUT32.dll — OLE Automation
+/// OLEAUT32.dll: OLE Automation
 pub const OLEAUT32 = struct {
     pub const SysAllocString = ordStr(2);
     pub const SysFreeString = ordStr(6);
@@ -67,7 +67,7 @@ pub const OLEAUT32 = struct {
     pub const SysAllocStringByteLen = ordStr(150);
 };
 
-/// COMCTL32.dll — Common Controls
+/// COMCTL32.dll: Common Controls
 pub const COMCTL32 = struct {
     pub const CreateStatusWindowA = ordStr(6);
     pub const CreateMappedBitmap = ordStr(8);

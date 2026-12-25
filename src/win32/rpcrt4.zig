@@ -31,14 +31,12 @@ pub fn stub_UuidCreate(uuid_ptr: usize) callconv(w32cc.WINAPI) i32 {
         log.err("RPCRT4: UuidCreate: null UUID pointer", .{});
         return rpc_s_uuid_local_only;
     }
-    // uuid_ptr is a guest VA (usize param — not auto-translated).
+    // uuid_ptr is a guest VA (usize param, not auto-translated).
     const out = @as([*]u8, @ptrFromInt(trace.addr(uuid_ptr)));
     // Every call draws fresh bytes, so successive GUIDs differ the way
     // a real UuidCreate's do. The draw comes from the one guest stream
     // (see runtime.guestRandomBytes): seeded when the run asked for a
-    // seed, host-secure otherwise. The old constant fill made every
-    // GUID in a run identical, which no replay could distinguish from
-    // a guest bug that reused one buffer.
+    // seed, host-secure otherwise.
     if (!runtime.guestRandomBytes(out[0..16])) {
         // Host entropy failed: no fresh GUID exists to hand back. Zero the
         // buffer so no partial/stale bytes survive as a plausible UUID,

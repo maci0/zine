@@ -9,15 +9,14 @@ const linux = std.os.linux;
 const has_sockets = @import("builtin").target.os.tag == .linux;
 const runtime = @import("../../runtime.zig");
 
-/// WS2_32.dll — Winsock 2 (primary implementation on Win2K)
+/// WS2_32.dll: Winsock 2 (primary implementation on Win2K)
 /// These stubs provide REAL networking on Linux via direct syscalls; elsewhere the
 /// calls on sockets fail.
 const INVALID_SOCKET: usize = @as(usize, @bitCast(@as(isize, -1)));
 const SOCKET_ERROR: i32 = -1;
 
 // Winsock error codes. A guest can only tell a refused connect from a
-// timed-out one through WSAGetLastError, and returning SOCKET_ERROR with a
-// fixed 0 behind it makes every socket failure look the same.
+// timed-out one through WSAGetLastError, so every SOCKET_ERROR needs its code.
 const WSAEACCES: i32 = 10013;
 const WSAEFAULT: i32 = 10014;
 const WSAEINTR: i32 = 10004;
@@ -49,8 +48,7 @@ const WSAEHOSTUNREACH: i32 = 10065;
 const WSAHOST_NOT_FOUND: i32 = 11001;
 
 /// The error the next WSAGetLastError reports. Winsock scopes it to the
-/// calling thread, so it rides kernel32's per-thread table (error.zig) —
-/// a process-wide slot let one guest thread's failure overwrite another's.
+/// calling thread, so it rides kernel32's per-thread table (error.zig).
 fn setWsaError(code: i32) void {
     @import("../kernel32/error.zig").SetLastError(@bitCast(code));
 }
@@ -58,8 +56,8 @@ fn getWsaError() i32 {
     return @bitCast(@import("../kernel32/error.zig").GetLastError());
 }
 
-/// Records `code` and returns SOCKET_ERROR, so every failing call site both
-/// signals failure and says why through one path.
+/// Records `code` and returns SOCKET_ERROR, so every failing call site does
+/// both.
 fn wsaFail(code: i32) i32 {
     setWsaError(code);
     return SOCKET_ERROR;
@@ -72,9 +70,7 @@ fn wsaFailSocket(code: i32) usize {
 }
 
 /// Translates a host errno into the Winsock code a guest expects. Unmapped
-/// errnos report WSAEOPNOTSUPP rather than a misleading success, so an
-/// unsupported call is visible to the guest instead of looking like a
-/// different, already-handled failure.
+/// errnos report WSAEOPNOTSUPP so an unsupported call is visible to the guest.
 fn wsaCodeFromErrno(errno: linux.E) i32 {
     return switch (errno) {
         .INTR => WSAEINTR,
@@ -291,8 +287,8 @@ pub fn send(s: usize, buf: usize, len: i32, flags: i32) callconv(w32cc.WINAPI) i
         const sent = hostResult("send", linux.sendto(socketToFd(s), data.ptr, data.len, sendFlags(flags), null, 0)) orelse return SOCKET_ERROR;
         return @intCast(sent);
     }
-    // Reporting `len` bytes sent would tell the guest its data reached the
-    // network when nothing was transmitted, so the caller loses it silently.
+    // `len` would tell the guest its data reached the network when nothing was
+    // sent.
     return wsaFail(WSAENOTSOCK);
 }
 
@@ -335,7 +331,7 @@ pub fn closesocket(s: usize) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Partially implemented
 pub fn stub_shutdown(s: usize, how: i32) callconv(w32cc.WINAPI) i32 {
     if (comptime !has_sockets) return wsaFail(WSAENOTSOCK);
-    // Win32 SD_RECEIVE=0, SD_SEND=1, SD_BOTH=2 — same as POSIX SHUT_*
+    // Win32 SD_RECEIVE=0, SD_SEND=1, SD_BOTH=2, same as POSIX SHUT_*
     _ = hostResult("shutdown", linux.shutdown(socketToFd(s), how)) orelse return SOCKET_ERROR;
     return 0;
 }
@@ -410,7 +406,7 @@ pub fn select(nfds: i32, readfds: usize, writefds: usize, exceptfds: usize, time
     }
 
     if (n_poll == 0) {
-        // No fds — just sleep for timeout duration if given. An INFINITE
+        // No fds: just sleep for timeout duration if given. An INFINITE
         // timeval has no duration to sleep for, and with no descriptor
         // nothing can ever become ready, so the call returns instead of
         // blocking the emulator forever.
@@ -424,13 +420,12 @@ pub fn select(nfds: i32, readfds: usize, writefds: usize, exceptfds: usize, time
         if (trace.enable_tracing) trace.print("WS2_32: select/poll failed: {}\n", .{err});
         return wsaFail(WSAENOTSOCK);
     };
-    // A simulated run charges its waits to the virtual clock instead of
-    // spending real time in poll: poll only to snapshot readiness, then
-    // advance by the requested timeout when nothing was ready.
-    // On the host clock poll itself already waited the timeout out.
+    // A simulated run charges its waits to the virtual clock: poll only to
+    // snapshot readiness, then advance by the requested timeout when nothing
+    // was ready. On the host clock poll itself already waited the timeout out.
     if (n_ready == 0) _ = runtime.advanceVirtualClock(timeout_ns);
 
-    // Write results back into Win32 fd_sets — keep only ready fds
+    // Write results back into Win32 fd_sets: keep only ready fds
     var poll_idx: usize = 0;
     var result_count: i32 = 0;
     for (sets) |set| {
@@ -640,7 +635,7 @@ var static_results: ?*StaticResults = null;
 /// Serializes the writes to `static_results`: guest threads call `inet_ntoa` and
 /// `gethostbyname` concurrently. Held only across the format or copy, never
 /// across the guest's later read of the returned pointer: that aliasing is the
-/// documented Win32 contract, not a race this lock can fix.
+/// documented Win32 contract.
 var winsock_static_mutex = runtime.Mutex{};
 
 /// The block, for callers holding the mutex.
@@ -719,8 +714,7 @@ pub fn gethostbyname(name: usize) callconv(w32cc.WINAPI) usize {
         } });
         // Cancel on every exit so an early return abandons no lookup thread.
         // A failure to cancel or join leaves that thread running past this
-        // call; it owns only the stack queue above, so report it rather than
-        // discarding the one signal that the abandonment did not take.
+        // call; it owns only the stack queue above, so report it.
         defer lookup_future.cancel(io) catch |err| {
             @import("../../log.zig").err("gethostbyname('{s}'): DNS lookup cancel failed: {t}", .{ name_str, err });
         };
@@ -857,9 +851,9 @@ test "select under a virtual clock charges its timeout without blocking" {
     defer runtime.useHostClock();
 
     // One pipe read end with nothing written: select must time out on the
-    // simulated clock (advancing exactly the requested 25ms) instead of
-    // spending real time in poll. A socketpair is never readable until its
-    // peer sends, unlike an unbound/listen socket (POLLERR/readable at once).
+    // simulated clock (advancing exactly the requested 25ms). A socketpair is
+    // never readable until its peer sends, unlike an unbound/listen socket
+    // (POLLERR/readable at once).
     const linux2 = std.os.linux;
     var fds: [2]i32 = undefined;
     if (linux2.socketpair(linux2.AF.UNIX, linux2.SOCK.STREAM, 0, &fds) != 0) return error.SkipZigTest;
@@ -920,8 +914,7 @@ test "timeval to nanoseconds conversion keeps microseconds exact" {
     try testing.expectEqual(@as(u64, 0), timevalToNs(0, 0));
     try testing.expectEqual(@as(u64, std.time.ns_per_ms), timevalToNs(0, 1000));
     try testing.expectEqual(@as(u64, 1500 * std.time.ns_per_ms), timevalToNs(1, 500_000));
-    // Sub-millisecond waits keep their exact microsecond value instead of
-    // rounding up to a whole millisecond.
+    // Sub-millisecond waits keep their exact microsecond value.
     try testing.expectEqual(@as(u64, std.time.ns_per_us), timevalToNs(0, 1));
     try testing.expectEqual(@as(u64, 999 * std.time.ns_per_us), timevalToNs(0, 999));
     try testing.expectEqual(@as(u64, 1500 * std.time.ns_per_ms), timevalToNs(0, 1_500_000));
@@ -1083,8 +1076,7 @@ test "a failing socket call records a code WSAGetLastError reports" {
     defer setWsaError(saved);
 
     // A descriptor that is not a socket, given a well-formed address so the
-    // host syscall is what fails: the guest must be able to read why rather
-    // than seeing a bare SOCKET_ERROR.
+    // host syscall is what fails: the guest must be able to read why.
     var sa: SockaddrIn = .{
         .port = std.mem.nativeToBig(u16, 80),
         .addr = @bitCast([_]u8{ 127, 0, 0, 1 }),
@@ -1111,8 +1103,7 @@ test "an unmapped host errno still reports a failure code" {
     // An errno with no Winsock equivalent must not read back as 0, which a
     // guest would take as "no error".
     // The documented fallback is WSAEOPNOTSUPP (10045): an unmapped errno
-    // such as ERANGE must read back as exactly that, not merely nonzero --
-    // a wrong-but-nonzero code still misleads the guest about the failure.
+    // such as ERANGE must read back as exactly that.
     try testing.expectEqual(@as(i32, 10045), wsaCodeFromErrno(.RANGE));
     try testing.expectEqual(WSAEOPNOTSUPP, wsaCodeFromErrno(.RANGE));
     // A mapped errno keeps its own Winsock code, so the fallback does not

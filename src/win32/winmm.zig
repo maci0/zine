@@ -105,8 +105,8 @@ pub fn register(environment: *env.Environment) !void {
 /// Sanitise a linear gain before it reaches the dB conversion and the
 /// waveOut scaling: NaN compares false against every bound, so
 /// `clamp(NaN, 0, 1)` returns the upper bound (full volume) and
-/// `@log10(NaN)` would trap `@intFromFloat`. Silence is the safe value;
-/// +inf likewise clamps to the 0..1 range below only via this guard.
+/// `@log10(NaN)` would trap `@intFromFloat`. Silence is the safe value, for
+/// +inf too.
 fn sanitiseLinear(linear: f32) f32 {
     if (!std.math.isFinite(linear)) return 0.0;
     return std.math.clamp(linear, 0.0, 1.0);
@@ -114,11 +114,11 @@ fn sanitiseLinear(linear: f32) f32 {
 
 fn handleVolumeFromUI(linear_in: f32) void {
     const linear = sanitiseLinear(linear_in);
-    // UI slider changed — sync waveOut and DirectSound volume state.
-    // Round to nearest: `@intFromFloat` truncates, so a 50% slider reported
-    // 0x7FFF (32767) where half of full scale is 0x8000 (32768), and 99%
-    // reported 64879 rather than 64880. The web UI's own percent conversion
-    // in `renderer.setVolume` already rounds for the same reason.
+    // UI slider changed: sync waveOut and DirectSound volume state.
+    // Round to nearest: `@intFromFloat` truncates, so a 50% slider would report
+    // 0x7FFF (32767) where half of full scale is 0x8000 (32768), and 99% 64879
+    // rather than 64880. The web UI's own percent conversion in
+    // `renderer.setVolume` rounds for the same reason.
     const vol16: u32 = @intFromFloat(@round(@as(f64, linear) * 65535.0));
     stubs.setWaveoutVolume(vol16 | (vol16 << 16));
 

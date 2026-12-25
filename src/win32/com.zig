@@ -80,7 +80,7 @@ pub fn allocLockable(len: usize) ?[]u8 {
 pub const E_NOINTERFACE: u32 = 0x80004002;
 
 /// IUnknown::QueryInterface of an object with no other interface: S_OK would
-/// send the guest through a pointer nobody wrote.
+/// send the guest through an unwritten pointer.
 pub fn noInterface(_: usize, _: usize, ppvObj: usize) callconv(w32cc.WINAPI) i32 {
     if (ppvObj != 0) @as(*align(1) u32, @ptrFromInt(ppvObj)).* = 0;
     return @bitCast(E_NOINTERFACE);

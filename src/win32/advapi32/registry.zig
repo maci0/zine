@@ -7,10 +7,9 @@ const ansi = @import("../../ansi.zig");
 const unicase = @import("../../unicase.zig");
 
 /// Uppercase a CP1252 byte string for a registry key identity. ASCII-only
-/// upperString left byte 0xE9 distinct from 0xC9, so a key created through
-/// the A API and opened through W with the accented letter never met.
-/// CP1252 folding goes through the ANSI code page, matching
-/// `eqlIgnoreCaseName`.
+/// folding would leave byte 0xE9 distinct from 0xC9, so a key created through
+/// the A API would not open through W in the other case. CP1252 folding goes
+/// through the ANSI code page, matching `eqlIgnoreCaseName`.
 fn upperAnsiString(dst: []u8, src: []const u8) []const u8 {
     for (dst[0..src.len], src) |*d, c| {
         d.* = unicase.toUpperAnsiByte(c);
@@ -179,10 +178,9 @@ var handle_count: usize = 0;
 
 /// Guards `next_reg_handle` and the handle table below. Any guest thread can
 /// open or create a key, and both the counter bump and the append here are
-/// read-modify-write: two threads were handed the same handle, and two
-/// concurrent appends raced on `handle_count` and overwrote one entry's
-/// handle, so a later RegQueryValueEx resolved a path belonging to another
-/// key. Each section is a counter bump or a 512-byte copy.
+/// read-modify-write: unlocked, two threads could get the same handle or
+/// overwrite each other's entry. Each section is a counter bump or a 512-byte
+/// copy.
 var registry_mutex: runtime.Mutex = .{};
 
 /// The next key handle no open key uses, for callers holding `registry_mutex`.
@@ -218,10 +216,9 @@ fn storeHandlePath(handle: u32, path: []const u8) void {
 }
 
 /// Copies a handle's path into `out` under the lock. The caller reads the
-/// slice after this returns, so a slice into the table raced `storeHandlePath`
-/// recycling the slot (closed key's slot reused for a new path overwrites
-/// path/len mid-read). Bounded to [0..handle_count] since every live handle
-/// sits below the high-water mark.
+/// slice after this returns, so a slice into the table would race
+/// `storeHandlePath` recycling the slot. Bounded to [0..handle_count] since
+/// every live handle sits below the high-water mark.
 fn lookupHandlePathInto(handle: u32, out: *[512]u8) ?[]const u8 {
     if (handle == 0) return null;
     registry_mutex.lock();
@@ -245,7 +242,7 @@ fn releaseHandlePath(handle: u32) void {
 
 /// Full uppercase paths this process has created via RegCreateKeyEx*,
 /// so a repeat create reports REG_OPENED_EXISTING_KEY (2) instead of
-/// claiming REG_CREATED_NEW_KEY (1) again. Bounded with the table: the
+/// REG_CREATED_NEW_KEY (1) again. Bounded with the table: the
 /// 256th distinct new key is reported as created but not remembered, so
 /// its repeat also reports created rather than a wrong "opened".
 const MAX_CREATED_REG_KEYS = 256;
@@ -287,16 +284,13 @@ fn regCreateDisposition(full_path: []const u8) u32 {
 }
 
 /// Guest-written registry values, on top of the embedded read-only config.
-/// RegSetValueEx* used to report ERROR_SUCCESS and drop the data, so a
-/// setup step rerun (or the same guest reading back its own write) saw
-/// nothing: the write either lands here or the call must fail. Keyed by
+/// A RegSetValueEx* write either lands here or the call fails. Keyed by
 /// the uppercased full key path, like the created-key table above; the
 /// value name compares case-insensitively, as Win32 does. Bounded like
-/// that table: once full, a new value is refused with ERROR_MORE_DATA
-/// instead of silently dropped, and a rewrite of an existing value still
-/// succeeds. Rerunning the same set stores the same bytes in the same
-/// slot — never a second entry. Overrides never mutate the embedded
-/// config, so a deleted guest value reveals the config value again.
+/// that table: once full, a new value is refused with ERROR_MORE_DATA, and a
+/// rewrite of an existing value still succeeds, in the same slot. Overrides
+/// never mutate the embedded config, so a deleted guest value reveals the
+/// config value again.
 const MAX_GUEST_REG_VALUES = 256;
 const MAX_GUEST_REG_KEY_LEN = 767;
 const MAX_GUEST_REG_NAME_LEN = 255;
@@ -344,9 +338,8 @@ fn upperGuestKey(key_path: []const u8, buf: *[MAX_GUEST_REG_KEY_LEN]u8) ?[]const
 }
 
 /// Copy of a guest-written value for a query: callers copy it to the guest
-/// buffer after this returns, so handing out the table pointer let a
-/// concurrent `RegSetValueEx`/`RegDeleteValue` overwrite or swap-remove the
-/// entry mid-copy (torn length/data). A value copy under the lock is safe.
+/// buffer after this returns, so with a pointer into the table a concurrent
+/// `RegSetValueEx`/`RegDeleteValue` could change the entry mid-copy.
 const GuestRegValueCopy = struct {
     reg_type: u32,
     wide: bool,
@@ -575,9 +568,8 @@ const RegOut = struct {
     }
 
     /// `value` is CP1252 bytes (hardcoded strings are ASCII, config
-    /// strings were encoded at insert): expand each byte through the
-    /// code page to its code point instead of copying the byte as a
-    /// UTF-16 unit, or 0x80 (euro) would arrive as U+0080.
+    /// strings were encoded at insert): expand each byte through the code page
+    /// to its code point, or 0x80 (euro) would arrive as U+0080.
     fn writeWide(out: RegOut, value: []const u8) u32 {
         var units: [2047]u16 = undefined;
         if (value.len > units.len) {
@@ -632,8 +624,7 @@ fn createKey(hKey: usize, key: []const u8, phkResult: usize, lpdwDisposition: us
 
 /// Sets the data and type of a specified value under a registry key.
 /// The value is stored in the guest-value table above and read back by
-/// RegQueryValueExA/W. Unknown key handles fail with
-/// ERROR_FILE_NOT_FOUND instead of reporting a write that never landed.
+/// RegQueryValueExA/W. Unknown key handles fail with ERROR_FILE_NOT_FOUND.
 /// Implementation status: Partially implemented (guest values in memory;
 /// the embedded config stays read-only and is never mutated)
 pub fn RegSetValueExA(hKey: usize, lpValueName: usize, reserved: u32, dwType: u32, lpData: usize, cbData: u32) callconv(w32cc.WINAPI) u32 {

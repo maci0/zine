@@ -12,21 +12,19 @@ const ansi = @import("../../ansi.zig");
 const nfd = @import("../../nfd.zig");
 
 /// Fold a registry identity (key path, value name, module name) to the
-/// uppercase bytes the maps key on, matching registry.zig: an ASCII-only
-/// fold left accented bytes distinct by case. Two source encodings meet
+/// uppercase bytes the maps key on, matching registry.zig: an ASCII-only fold
+/// would leave accented bytes distinct by case. Two source encodings meet
 /// here: embedded TOML and a host exe basename are UTF-8, guest A-API
 /// names are CP1252 bytes. Valid UTF-8 folds per code point after
 /// canonical decomposition, so an NFC spelling ("Café") and its NFD twin
-/// ("Cafe" + combining acute) share one key — the same equivalence
-/// text_utils.eqlIgnoreCase proves for filenames. The key alphabet is
-/// uppercase UTF-8, not CP1252: in CP1252 a decomposed combining mark has
-/// no byte and would take '?', aliasing "café" with "cafè" on one key,
-/// and a code point outside CP1252 would likewise collapse onto '?'.
-/// ASCII identities fold to the same bytes as before. Invalid UTF-8
-/// folds per CP1252 byte, as before. The result never exceeds `dst` and
-/// may be shorter than `src`; `dst` must hold the decomposed form
-/// (callers size it by the input length, and decomposition of a
-/// precomposed code point never needs more bytes than the code point
+/// ("Cafe" + combining acute) share one key, as they compare equal under
+/// text_utils.eqlIgnoreCase. The key alphabet is uppercase UTF-8, not CP1252:
+/// in CP1252 a decomposed combining mark has no byte and would take '?',
+/// aliasing "café" with "cafè" on one key, and a code point outside CP1252
+/// would likewise collapse onto '?'. Invalid UTF-8 folds per CP1252 byte. The
+/// result never exceeds `dst` and may be shorter than `src`; `dst` must hold
+/// the decomposed form (callers size it by the input length, and decomposition
+/// of a precomposed code point never needs more bytes than the code point
 /// itself took, combining marks included).
 fn upperIdentity(dst: []u8, src: []const u8) []const u8 {
     if (text_utils.isPureAscii(src)) {
@@ -272,10 +270,10 @@ pub fn lookup(key_path: []const u8, value_name: []const u8) ?RegValue {
 
     var buf: [3072]u8 = undefined;
     // The slices below are sized `len*3+3` for the folded form, so the
-    // guard must bound the folded size, not the raw total: a guest key
-    // of 1024..3071 bytes passed the raw guard and trapped on the
-    // slice in safe builds (see fuzz/registry_lookup.zig). Folded
-    // forms that don't fit miss cleanly, never truncate.
+    // guard must bound the folded size, not the raw total: a guest key of
+    // 1024..3071 bytes fits unfolded but not folded (see
+    // fuzz/registry_lookup.zig). Folded forms that don't fit miss; they are
+    // never truncated.
     if (key_path.len > (buf.len -| 3) / 3) return null;
     if (value_name.len > (buf.len -| 3) / 3) return null;
     const key_fold_cap = key_path.len * 3 + 3;

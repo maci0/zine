@@ -171,7 +171,7 @@ fn defineLookup(name: []const u8) ?u32 {
 }
 
 /// RC entry point. Signature (from the real RCDLL): the last two args are
-/// (argc, argv) — RC.EXE passes its full command line that way.
+/// (argc, argv): RC.EXE passes its full command line that way.
 fn rc_main(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) callconv(w32cc.WINAPI) i32 {
     _ = .{ a, b, c, d };
     if (trace.enable_tracing) trace.print("RCDLL: RC(argc={d}, argv={x})\n", .{ e, f });
@@ -291,8 +291,8 @@ fn compileRcText(rc_text: []const u8, output: ?[]const u8) i32 {
         host_io.closeFile(out_file);
         return 1;
     };
-    // A failed close drops buffered .res data after a clean write: fail
-    // the compile instead of reporting success over a torn output.
+    // A failed close drops buffered .res data after a clean write: fail the
+    // compile.
     if (!host_io.closeFileChecked(out_file)) {
         log.err("RCDLL: closing '{s}' after writing {d} bytes failed; the output file may be truncated", .{ res_host_buf[0..res_host_len], ob });
         return 1;
@@ -457,11 +457,9 @@ fn parseStringTables(text: []const u8, strings: []StringEntry) usize {
                 entry.len += 1;
             }
             if (i < text.len and text[i] == '"') i += 1; // closing quote
-            // Entries are separated by commas or newlines — the next loop
-            // iteration skips whitespace/commas, so do NOT eat past the
-            // line (the old code scanned to the next ','/'}' and silently
-            // dropped every entry after the first in newline-separated
-            // STRINGTABLE blocks).
+            // Entries are separated by commas or newlines. The next loop
+            // iteration skips whitespace/commas, so do NOT scan on to the next
+            // ','/'}': that would drop newline-separated entries.
             if (count < strings.len and id >= 1 and id <= 0xFFFF) {
                 entry.id = @intCast(id);
                 strings[count] = entry;
@@ -475,8 +473,7 @@ fn parseStringTables(text: []const u8, strings: []StringEntry) usize {
 
 /// Groups the strings into 16-slot blocks, in order of first use.
 /// Win32 STRINGTABLE convention: string ID N lives in block (N>>4)+1 at index
-/// (N & 0xF) — so ID 1 is at block 1 index 1, ID 16 at block 2 index 0. (The
-/// old (id-1)%16 layout mismatched LoadStringA.)
+/// (N & 0xF), so ID 1 is at block 1 index 1, ID 16 at block 2 index 0.
 fn emitStringBlocks(out: *Out, strings: []const StringEntry) void {
     const Block = struct { base: u16, slots: [16][]const u16 };
     var blocks: [16]Block = undefined;
@@ -979,7 +976,7 @@ test "resource compilation preserves output when an icon cannot be loaded" {
     try std.testing.expectEqualSlices(u8, "h\x00e\x00l\x00l\x00o\x00", contents[36..46]);
 }
 
-/// Handler callback registration — no-op.
+/// Handler callback registration: no-op.
 fn rc_handler(a: usize) callconv(w32cc.WINAPI) void {
     _ = a;
     if (trace.enable_tracing) trace.print("RCDLL: Handler() (stub)\n", .{});

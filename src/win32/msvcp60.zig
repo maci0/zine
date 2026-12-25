@@ -15,15 +15,15 @@ pub fn register(environment: *env.Environment) !void {
     // do not exercise msvcp60 heavily during startup.
 
     // ??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@ABV?$allocator@D@1@@Z
-    //   basic_string(const allocator&)  -- default ctor
+    //   basic_string(const allocator&): default ctor
     try environment.addBuiltinExportComptime(m, "??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@ABV?$allocator@D@1@@Z", stub_common.stub_args(1));
 
     // ??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@ABV01@@Z
-    //   basic_string(const basic_string&)  -- copy ctor
+    //   basic_string(const basic_string&): copy ctor
     try environment.addBuiltinExportComptime(m, "??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@ABV01@@Z", stub_common.stub_args(1));
 
     // ??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBDABV?$allocator@D@1@@Z
-    //   basic_string(const char*, const allocator&) -- from c-str
+    //   basic_string(const char*, const allocator&): from c-str
     try environment.addBuiltinExportComptime(m, "??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBDABV?$allocator@D@1@@Z", stub_common.stub_args(2));
 
     // ??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBDIABV?$allocator@D@1@@Z
@@ -35,11 +35,11 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@IDABV?$allocator@D@1@@Z", stub_common.stub_args(3));
 
     // ??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@ABV01@IIABV?$allocator@D@1@@Z
-    //   basic_string(const basic_string&, size_t, size_t, const allocator&) -- substr ctor
+    //   basic_string(const basic_string&, size_t, size_t, const allocator&): substr ctor
     try environment.addBuiltinExportComptime(m, "??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@ABV01@IIABV?$allocator@D@1@@Z", stub_common.stub_args(4));
 
     // ??1?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@XZ
-    //   ~basic_string()  -- destructor
+    //   ~basic_string(): destructor
     try environment.addBuiltinExportComptime(m, "??1?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@XZ", stub_noop_thiscall);
 
     // --- Assignment & append ---

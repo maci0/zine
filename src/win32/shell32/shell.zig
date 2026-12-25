@@ -40,7 +40,7 @@ pub fn SHGetFileInfoA(pszPath: usize, dwFileAttributes: u32, psfi: usize, cbFile
     return 1; // Success (non-zero)
 }
 
-/// SHGetSpecialFolderLocation — returns a PIDL for a special folder.
+/// SHGetSpecialFolderLocation: returns a PIDL for a special folder.
 /// We use a simple encoding: the PIDL is a small allocated buffer containing
 /// the CSIDL value so SHGetPathFromIDList can decode it.
 pub fn SHGetSpecialFolderLocation(hwndOwner: usize, nFolder: i32, ppidl: usize) callconv(w32cc.WINAPI) i32 {
@@ -62,7 +62,7 @@ pub fn SHGetSpecialFolderLocation(hwndOwner: usize, nFolder: i32, ppidl: usize) 
     return 0; // S_OK
 }
 
-/// SHGetPathFromIDListA — converts a PIDL to a filesystem path.
+/// SHGetPathFromIDListA: converts a PIDL to a filesystem path.
 /// Recognizes our fake PIDLs from SHGetSpecialFolderLocation.
 pub fn stub_SHGetPathFromIDListA(pidl: usize, pszPath: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("SHELL32: SHGetPathFromIDListA(pidl={x})\n", .{pidl});
@@ -71,7 +71,7 @@ pub fn stub_SHGetPathFromIDListA(pidl: usize, pszPath: usize) callconv(w32cc.WIN
     const buf = @as(*align(1) const [4]u16, @ptrFromInt(trace.addr(pidl)));
     const cb = buf[0];
     if (cb == 6) {
-        // Our fake PIDL — decode CSIDL
+        // Our fake PIDL: decode CSIDL
         const csidl = @as(i16, @bitCast(buf[1]));
         const path: []const u8 = switch (csidl) {
             0x00 => "C:\\Desktop", // CSIDL_DESKTOP
@@ -90,7 +90,7 @@ pub fn stub_SHGetPathFromIDListA(pidl: usize, pszPath: usize) callconv(w32cc.WIN
         return 1; // TRUE
     }
 
-    // Unknown PIDL format — return empty
+    // Unknown PIDL format: return empty
     @as(*u8, @ptrFromInt(trace.addr(pszPath))).* = 0;
     return 0;
 }
