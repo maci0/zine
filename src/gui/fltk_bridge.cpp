@@ -38,6 +38,97 @@
 
 #include "fltk_bridge.h"
 
+/* ───────────────────────────────────────────────── theme */
+
+/* Every color of this file and its sizes; only offsets inside one widget or dialog
+ * stand in the code that draws it. FLTK loads no CSS, so the system colors repeat
+ * the tokens of the stylesheets by name (--sys-face is sys_face), with the values
+ * of Windows 2000. In the 0xRRGGBB00 form FLTK takes a color as it is; below 0x100
+ * a number is an index into its palette, where 0 is black. */
+enum SysColor : Fl_Color {
+    sys_face        = 0xD4D0C800,
+    sys_hilight     = 0xFFFFFF00,
+    sys_light       = 0xD4D0C800,
+    sys_shadow      = 0x80808000,
+    sys_dk_shadow   = 0x40404000,
+    sys_text        = 0x00000000,
+    sys_gray_text   = 0x80808000, /* over a copy in sys_hilight, one pixel down and right */
+    sys_window      = 0xFFFFFF00,
+    sys_window_text = 0x00000000,
+    sys_frame       = 0x00000000,
+    sys_sel         = 0x0A246A00,
+    sys_sel_text    = 0xFFFFFF00,
+    sys_sel_focus   = 0xF5DB9500, /* a focus rectangle inverts the selection under it */
+    sys_menu        = 0xD4D0C800,
+    sys_menu_text   = 0x00000000,
+    sys_error       = 0x9E000000, /* not a system color: text about a refused field */
+
+    /* Not drawn here: the window manager has the desktop and the captions, and no
+       tooltip shows. */
+    sys_desktop     = 0x3A6EA500,
+    sys_title       = 0x0A246A00,
+    sys_title_grad  = 0xA6CAF000,
+    sys_title_text  = 0xFFFFFF00,
+    sys_ititle      = 0x80808000,
+    sys_ititle_grad = 0xC0C0C000,
+    sys_ititle_text = 0xD4D0C800,
+    sys_info        = 0xFFFFE100,
+    sys_info_text   = 0x00000000
+};
+
+/* The inks of the pictures, by letter: ICON_COLORS of app.js. */
+struct Ink { char letter; Fl_Color color; };
+static const Ink inks[] = {
+    {'K', 0x00000000}, {'G', sys_shadow}, {'F', sys_light}, {'W', sys_hilight}, {'D', sys_dk_shadow},
+    {'N', 0x0A246A00}, {'A', 0x1E428400}, {'B', 0x3A6EA500}, {'7', 0x6A9CCF00}, {'S', 0xA6CAF000},
+    {'g', 0x8BAC0F00}, {'+', 0xC0DC4000}, {'8', 0x64800A00}, {'9', 0xECF8A000}, {'H', 0x445C0400},
+    {'*', 0x26360000}, {'j', 0xA0701800}, {'l', 0xFFF8A000}, {'f', 0xFFD82000}, {'n', 0xD8A00000},
+    {'1', 0x780C0400}, {'2', 0xFFC0A800}, {'3', 0xF8684800}, {'4', 0xE8382000}, {'5', 0xD0201000},
+    {'6', 0xA8180800},
+};
+
+/* The choices of the Color dialog, as 0xRRGGBB: BASIC_COLORS of dialogs.js. */
+static const int swatch_count = 48, swatch_columns = 8;
+static const unsigned basic_colors[swatch_count] = {
+    0xFF8080, 0xFFFF80, 0x80FF80, 0x00FF80, 0x80FFFF, 0x0080FF, 0xFF80C0, 0xFF80FF,
+    0xFF0000, 0xFFFF00, 0x80FF00, 0x00FF40, 0x00FFFF, 0x0080C0, 0x8080C0, 0xFF00FF,
+    0x804040, 0xFF8040, 0x00FF00, 0x008080, 0x004080, 0x8080FF, 0x800040, 0xFF0080,
+    0x800000, 0xFF8000, 0x008000, 0x008040, 0x0000FF, 0x0000A0, 0x800080, 0x8000FF,
+    0x400000, 0x804000, 0x004000, 0x004040, 0x000080, 0x000040, 0x400040, 0x400080,
+    0x000000, 0x808000, 0x808040, 0x808080, 0x408080, 0xC0C0C0, 0x400040, 0xFFFFFF,
+};
+
+/* --font-ui. FLTK takes the first family of the list that the host has; macOS has
+   Tahoma. */
+#ifdef __APPLE__
+static const char font_ui[] = "Tahoma";
+#else
+static const char font_ui[] = "Tahoma,DejaVu Sans Condensed,Verdana,DejaVu Sans,sans";
+#endif
+
+/* Pixels. */
+static const int font_size = 11; /* 8pt at 96 DPI */
+static const int mono_size = 13; /* in the guest's text editor */
+static const int icon_size = 32;
+static const int scrollbar_w = 16;
+static const int menubar_h = 20; /* FLTK leaves a pixel above and below an open title of 18 */
+static const int menu_row_h = 17;
+static const int menu_gutter = 17; /* left of the text for the check mark, right of it for the arrow */
+static const int statusbar_h = 20;
+static const int check_w = 13, radio_w = 12, check_text_x = 18;
+static const int combo_h = 22;
+static const int list_row_h = 13, view_row_h = 14, tree_row_h = 16; /* list box, list view, tree view */
+static const int tree_branch_w = 20; /* left of the names */
+static const int tab_strip_h = 22;
+static const int block_w = 8, block_pitch = 10; /* of a progress bar */
+static const int thumb_w = 11, thumb_h = 21; /* of a trackbar */
+static const int swatch_w = 18, swatch_h = 15, swatch_pitch_x = 26, swatch_pitch_y = 22;
+/* The host dialogs, as in dialogs.css. */
+static const int dialog_margin = 11, dialog_gap = 6;
+static const int button_w = 75, button_h = 23, edit_h = 21, line_h = 13;
+static const int group_top = 17, group_side = 8; /* from the edge of a group box to what is in it */
+static const int message_w = 440, message_h = 240; /* of the text of a message box, at most */
+
 /* ───────────────────────────────────────────────── globals */
 
 static Fl_Double_Window* g_window  = nullptr;
@@ -64,17 +155,8 @@ static int g_ctrl_cap = 0;
 template <class T> static T* as(Fl_Widget* w) {
     return w && typeid(*w) == typeid(T) ? static_cast<T*>(w) : nullptr;
 }
-/* ───────────────────────────────────────────────── the look */
 
-/* The system colors of win2k.css. In the 0xRRGGBB00 form FLTK takes them as they
- * are; below 0x100 a number is an index into its palette. */
-static const Fl_Color kFace     = 0xD4D0C800;
-static const Fl_Color kHilight  = 0xFFFFFF00;
-static const Fl_Color kShadow   = 0x80808000;
-static const Fl_Color kDkShadow = 0x40404000;
-static const Fl_Color kSel      = 0x0A246A00;
-static const Fl_Color kSelFocus = 0xF5DB9500; /* a focus rectangle inverts the selection under it */
-static const Fl_Color kError    = 0x9E000000;
+/* ───────────────────────────────────────────────── the look */
 
 static void draw_frame(int x, int y, int w, int h, Fl_Color top_left, Fl_Color bottom_right) {
     fl_rectf(x, y, w, 1, top_left);
@@ -84,28 +166,28 @@ static void draw_frame(int x, int y, int w, int h, Fl_Color top_left, Fl_Color b
 }
 
 /* The 3D edges, named as in win2k.css. The light comes from the top left. */
-static void edge_raised(int x, int y, int w, int h) { draw_frame(x, y, w, h, kHilight, kShadow); }
-static void edge_sunken(int x, int y, int w, int h) { draw_frame(x, y, w, h, kShadow, kHilight); }
+static void edge_raised(int x, int y, int w, int h) { draw_frame(x, y, w, h, sys_hilight, sys_shadow); }
+static void edge_sunken(int x, int y, int w, int h) { draw_frame(x, y, w, h, sys_shadow, sys_hilight); }
 static void edge_etched(int x, int y, int w, int h) {
     edge_sunken(x, y, w, h);
     edge_raised(x + 1, y + 1, w - 2, h - 2);
 }
 static void edge_button(int x, int y, int w, int h) {
-    draw_frame(x, y, w, h, kHilight, kDkShadow);
-    draw_frame(x + 1, y + 1, w - 2, h - 2, kFace, kShadow);
+    draw_frame(x, y, w, h, sys_hilight, sys_dk_shadow);
+    draw_frame(x + 1, y + 1, w - 2, h - 2, sys_light, sys_shadow);
 }
 static void edge_window(int x, int y, int w, int h) {
-    draw_frame(x, y, w, h, kFace, kDkShadow);
+    draw_frame(x, y, w, h, sys_light, sys_dk_shadow);
     edge_raised(x + 1, y + 1, w - 2, h - 2);
 }
 static void edge_well(int x, int y, int w, int h) {
     edge_sunken(x, y, w, h);
-    draw_frame(x + 1, y + 1, w - 2, h - 2, kDkShadow, kFace);
+    draw_frame(x + 1, y + 1, w - 2, h - 2, sys_dk_shadow, sys_light);
 }
 /* The well of a field whose text was refused, as .win2k-edit[aria-invalid]. */
 static void edge_refused(int x, int y, int w, int h) {
     edge_well(x, y, w, h);
-    draw_frame(x, y, w, h, kError, kError);
+    draw_frame(x, y, w, h, sys_error, sys_error);
 }
 
 template <void (*edge)(int, int, int, int)> static void draw_edge_frame(int x, int y, int w, int h, Fl_Color) {
@@ -117,7 +199,7 @@ template <void (*edge)(int, int, int, int)> static void draw_edge_box(int x, int
 }
 
 /* The line around a drop-down list. */
-static void edge_line(int x, int y, int w, int h) { draw_frame(x, y, w, h, FL_BLACK, FL_BLACK); }
+static void edge_line(int x, int y, int w, int h) { draw_frame(x, y, w, h, sys_frame, sys_frame); }
 
 /* The well of an edit box, with a margin of a pixel for the text. */
 static const Fl_Boxtype kEditBox    = FL_FREE_BOXTYPE;
@@ -135,7 +217,7 @@ static void draw_track(int x, int y, int w, int h, Fl_Color) {
     if (!tile) {
         unsigned char* rgb = new unsigned char[kTile * kTile * 3];
         for (int i = 0; i < kTile * kTile; i++) {
-            const Fl_Color c = (i + i / kTile) % 2 ? kFace : kHilight;
+            const Fl_Color c = (i + i / kTile) % 2 ? sys_face : sys_hilight;
             for (int channel = 0; channel < 3; channel++) rgb[i * 3 + channel] = (unsigned char)(c >> (24 - 8 * channel));
         }
         tile = new Fl_RGB_Image(rgb, kTile, kTile, 3);
@@ -147,32 +229,34 @@ static void draw_track(int x, int y, int w, int h, Fl_Color) {
     fl_pop_clip();
 }
 
-/* Text in the era face, clipped to its box. Disabled text is the shadow color
- * over a white copy one pixel down and right. */
-static const int kEraTextSize = 11;
+/* Text in the era face, clipped to its box. */
 static void draw_text(const char* text, int x, int y, int w, int h, Fl_Align align, Fl_Color color, bool enabled = true) {
-    fl_font(FL_HELVETICA, kEraTextSize);
+    fl_font(FL_HELVETICA, font_size);
     align |= FL_ALIGN_CLIP;
     if (!enabled) {
-        fl_color(kHilight);
+        fl_color(sys_hilight);
         fl_draw(text, x + 1, y + 1, w, h, align, nullptr, 0);
     }
-    fl_color(enabled ? color : kShadow);
+    fl_color(enabled ? color : sys_gray_text);
     fl_draw(text, x, y, w, h, align, nullptr, 0);
 }
+
+/* FLTK tells a label the state of its widget or row by the color alone: the text
+   color averaged with gray when disabled, white when selected. */
+static bool label_enabled(const Fl_Label* o) { return o->color != fl_inactive(sys_text); }
+static bool label_selected(const Fl_Label* o) { return o->color == FL_WHITE; }
 
 /* FLTK's normal label reads '@' as the start of a drawing symbol and drops the
    text after it; a guest's "user@host" is text. */
 static const Fl_Labeltype kPlainLabel = FL_FREE_LABELTYPE;
 static void draw_plain_label(const Fl_Label* o, int x, int y, int w, int h, Fl_Align align) {
     fl_font(o->font, o->size);
-    /* FLTK marks the label of a disabled widget by its color alone. */
-    const bool enabled = o->color != fl_inactive(FL_BLACK);
+    const bool enabled = label_enabled(o);
     if (!enabled) {
-        fl_color(kHilight);
+        fl_color(sys_hilight);
         fl_draw(o->value, x + 1, y + 1, w, h, align, o->image, 0);
     }
-    fl_color(enabled ? o->color : kShadow);
+    fl_color(enabled ? o->color : sys_gray_text);
     fl_draw(o->value, x, y, w, h, align, o->image, 0);
 }
 static void measure_plain_label(const Fl_Label* o, int& w, int& h) {
@@ -183,9 +267,7 @@ static void measure_plain_label(const Fl_Label* o, int& w, int& h) {
 /* The rows of menus and drop-down lists. FLTK gives a row the height its label
  * measures plus Fl::menu_linespacing(), fills it with one color and hands the
  * label a box inside it, so the labels below paint the whole row themselves. */
-static const int kMenuRow = 17, kListRow = 13; /* row heights */
-static const int kRowSlack = 6;                /* menu_linespacing */
-static const int kMenuGutter = 17;             /* left of the text for the check mark, right of it for the arrow */
+static const int kRowSlack = 6; /* menu_linespacing */
 
 static const Fl_Labeltype kMenuLabel    = (Fl_Labeltype)(FL_FREE_LABELTYPE + 1);
 static const Fl_Labeltype kCheckedLabel = (Fl_Labeltype)(FL_FREE_LABELTYPE + 2);
@@ -213,46 +295,46 @@ static void draw_check_mark(int x, int y, Fl_Color c) {
 /* "Name\tCtrl+N": `size` is not a text size here but the width that align_accels
    gave the column of the accelerators. */
 template <bool checked> static void draw_menu_label(const Fl_Label* o, int x, int y, int w, int h, Fl_Align) {
-    const bool selected = o->color == FL_WHITE, enabled = o->color != fl_inactive(FL_BLACK);
-    draw_row(x, y, w, h, kMenuBox, selected ? kSel : kFace);
+    const bool enabled = label_enabled(o);
+    const Fl_Color color = label_selected(o) ? sys_sel_text : sys_menu_text;
+    draw_row(x, y, w, h, kMenuBox, label_selected(o) ? sys_sel : sys_menu);
     const char* tab = strchr(o->value, '\t');
     const std::string name(o->value, tab ? (size_t)(tab - o->value) : strlen(o->value));
     if (checked) {
-        if (!enabled) draw_check_mark(x + 6, y + 6, kHilight);
-        draw_check_mark(x + 5, y + 5, enabled ? o->color : kShadow);
+        if (!enabled) draw_check_mark(x + 6, y + 6, sys_hilight);
+        draw_check_mark(x + 5, y + 5, enabled ? color : sys_gray_text);
     }
-    if (tab) draw_text(tab + 1, x + w - kMenuGutter - o->size, y, o->size + 1, h, FL_ALIGN_LEFT, o->color, enabled);
+    if (tab) draw_text(tab + 1, x + w - menu_gutter - o->size, y, o->size + 1, h, FL_ALIGN_LEFT, color, enabled);
     /* The color of the last text is the one FLTK draws a submenu's arrow in. */
-    draw_text(name.c_str(), x + kMenuGutter, y, w - kMenuGutter, h, FL_ALIGN_LEFT, o->color, enabled);
+    draw_text(name.c_str(), x + menu_gutter, y, w - menu_gutter, h, FL_ALIGN_LEFT, color, enabled);
 }
 static void measure_menu_label(const Fl_Label* o, int& w, int& h) {
     const char* tab = strchr(o->value, '\t');
     const std::string name(o->value, tab ? (size_t)(tab - o->value) : strlen(o->value));
-    fl_font(FL_HELVETICA, kEraTextSize);
+    fl_font(FL_HELVETICA, font_size);
     w = h = 0;
     fl_measure(name.c_str(), w, h, 0);
-    w += 2 * kMenuGutter - 7 + (tab ? o->size + 12 : 0);
-    h = kMenuRow - kRowSlack;
+    w += 2 * menu_gutter - 7 + (tab ? o->size + 12 : 0);
+    h = menu_row_h - kRowSlack;
 }
 static void draw_rule_label(const Fl_Label*, int x, int y, int w, int h, Fl_Align) {
-    draw_row(x, y, w, h, kMenuBox, kFace);
-    fl_rectf(x + 1, y + h / 2 - 1, w - 2, 1, kShadow);
-    fl_rectf(x + 1, y + h / 2, w - 2, 1, kHilight);
+    draw_row(x, y, w, h, kMenuBox, sys_menu);
+    fl_rectf(x + 1, y + h / 2 - 1, w - 2, 1, sys_shadow);
+    fl_rectf(x + 1, y + h / 2, w - 2, 1, sys_hilight);
 }
 static void measure_rule_label(const Fl_Label*, int& w, int& h) {
     w = 0;
-    h = kMenuRow - kRowSlack;
+    h = menu_row_h - kRowSlack;
 }
 
 /* A title in the bar or, once its menu is open, sunken in a window over it. */
 static void draw_title_label(const Fl_Label* o, int x, int y, int w, int h, Fl_Align) {
-    const bool open = o->color == FL_WHITE;
-    if (open) {
+    if (label_selected(o)) {
         w = Fl_Window::current()->w();
-        draw_edge_box<edge_sunken>(0, 0, w, h, kFace);
-        draw_text(o->value, 1, 1, w, h, FL_ALIGN_CENTER, FL_BLACK);
+        draw_edge_box<edge_sunken>(0, 0, w, h, sys_menu);
+        draw_text(o->value, 1, 1, w, h, FL_ALIGN_CENTER, sys_menu_text);
     } else {
-        draw_text(o->value, x - 3, y, w + 6, h, FL_ALIGN_CENTER, o->color, o->color != fl_inactive(FL_BLACK));
+        draw_text(o->value, x - 3, y, w + 6, h, FL_ALIGN_CENTER, sys_menu_text, label_enabled(o));
     }
 }
 static void measure_title_label(const Fl_Label* o, int& w, int& h) {
@@ -261,30 +343,23 @@ static void measure_title_label(const Fl_Label* o, int& w, int& h) {
 }
 
 static void draw_list_label(const Fl_Label* o, int x, int y, int w, int h, Fl_Align) {
-    const bool selected = o->color == FL_WHITE;
-    draw_row(x, y, w, h, kListBox, selected ? kSel : kHilight);
-    draw_text(o->value, x + 3, y, w - 3, h, FL_ALIGN_LEFT, o->color);
+    const bool selected = label_selected(o);
+    draw_row(x, y, w, h, kListBox, selected ? sys_sel : sys_window);
+    draw_text(o->value, x + 3, y, w - 3, h, FL_ALIGN_LEFT, selected ? sys_sel_text : sys_window_text);
 }
 static void measure_list_label(const Fl_Label* o, int& w, int& h) {
     measure_plain_label(o, w, h);
-    h = kListRow - kRowSlack;
+    h = list_row_h - kRowSlack;
 }
 
 static void set_look(void) {
     Fl::scheme("none");
-    Fl::set_color(FL_BACKGROUND_COLOR, 0xD4, 0xD0, 0xC8);
-    Fl::set_color(FL_BACKGROUND2_COLOR, 0xFF, 0xFF, 0xFF);
-    Fl::set_color(FL_FOREGROUND_COLOR, 0, 0, 0);
-    Fl::set_color(FL_SELECTION_COLOR, 0x0A, 0x24, 0x6A);
-    Fl::set_color(FL_INACTIVE_COLOR, 0x80, 0x80, 0x80);
-
-    /* --font-ui of win2k.css at 11px, which is 8pt at 96 DPI. FLTK takes the
-       first family of the list that the host has. */
-#ifdef __APPLE__
-    Fl::set_font(FL_HELVETICA, "Tahoma");
-#else
-    Fl::set_font(FL_HELVETICA, "Tahoma,DejaVu Sans Condensed,Verdana,DejaVu Sans,sans");
-#endif
+    Fl::set_color(FL_BACKGROUND_COLOR, sys_face);
+    Fl::set_color(FL_BACKGROUND2_COLOR, sys_window);
+    Fl::set_color(FL_FOREGROUND_COLOR, sys_text);
+    Fl::set_color(FL_SELECTION_COLOR, sys_sel);
+    Fl::set_color(FL_INACTIVE_COLOR, sys_gray_text);
+    Fl::set_font(FL_HELVETICA, font_ui);
     Fl::set_labeltype(kPlainLabel, draw_plain_label, measure_plain_label);
     Fl::set_labeltype(kMenuLabel, draw_menu_label<false>, measure_menu_label);
     Fl::set_labeltype(kCheckedLabel, draw_menu_label<true>, measure_menu_label);
@@ -309,7 +384,7 @@ static void set_look(void) {
     Fl::set_boxtype(kListBox, draw_edge_box<edge_line>, 1, 1, 2, 2);
     Fl::set_boxtype(kTrackBox, draw_track, 0, 0, 0, 0);
     Fl::set_boxtype(kThumbBox, draw_edge_box<edge_window>, 2, 2, 4, 4);
-    Fl::scrollbar_size(16);
+    Fl::scrollbar_size(scrollbar_w);
 
     /* FLTK shows a widget's tooltip under the pointer. The tooltips here are the
        names of the widgets (see the comments on WCAG 4.1.2), as aria-label is in
@@ -321,22 +396,21 @@ static void set_look(void) {
 static void era_text(Fl_Widget* w) {
     w->labeltype(kPlainLabel);
     w->labelfont(FL_HELVETICA);
-    w->labelsize(kEraTextSize);
+    w->labelsize(font_size);
 }
-/* The sunken white well with black text and navy selection. */
+/* The sunken well of a field or a list. */
 template <class W> static void era_well(W* w, Fl_Boxtype box = FL_DOWN_BOX) {
     w->textfont(FL_HELVETICA);
-    w->textsize(kEraTextSize);
-    w->textcolor(FL_BLACK);
+    w->textsize(font_size);
+    w->textcolor(sys_window_text);
     w->box(box);
-    w->color(kHilight);
-    w->selection_color(kSel);
+    w->color(sys_window);
+    w->selection_color(sys_sel);
 }
 
 /* ───────────────────────────────────────── pictures */
 
-/* Square pictures, one letter a pixel, with the letters of app.js's ICON_COLORS.
- * The mark is favicon.svg and the 32px `zine` of ICON_ROWS, which has the rest
+/* Square pictures, one of the inks a pixel. The mark is favicon.svg and the 32px `zine` of ICON_ROWS, which has the rest
  * too. */
 static const char kMark16[] =
     "GGGGGGGGGGGGGGGK"
@@ -523,18 +597,8 @@ static const char kErrorPicture[] =
 
 /* 0xRRGGBBAA of a letter; a dot is clear. */
 static unsigned ink(char letter) {
-    switch (letter) {
-        case 'K': return 0x000000FF; case 'G': return 0x808080FF; case 'F': return 0xD4D0C8FF;
-        case 'W': return 0xFFFFFFFF; case 'D': return 0x404040FF;
-        case 'N': return 0x0A246AFF; case 'A': return 0x1E4284FF;
-        case 'B': return 0x3A6EA5FF; case '7': return 0x6A9CCFFF; case 'S': return 0xA6CAF0FF;
-        case 'g': return 0x8BAC0FFF; case '+': return 0xC0DC40FF; case '8': return 0x64800AFF;
-        case '9': return 0xECF8A0FF; case 'H': return 0x445C04FF; case '*': return 0x263600FF;
-        case 'j': return 0xA07018FF; case 'l': return 0xFFF8A0FF; case 'f': return 0xFFD820FF;
-        case 'n': return 0xD8A000FF; case '1': return 0x780C04FF; case '2': return 0xFFC0A8FF;
-        case '3': return 0xF86848FF; case '4': return 0xE83820FF; case '5': return 0xD02010FF;
-        case '6': return 0xA81808FF; default: return 0;
-    }
+    for (const Ink& i : inks) if (i.letter == letter) return i.color | 0xFF;
+    return 0;
 }
 
 /* The picture lives as long as the program. */
@@ -546,11 +610,8 @@ static Fl_RGB_Image* new_picture(const char* rows, int size) {
     return new Fl_RGB_Image(rgba, size, size, 4);
 }
 
-/* The height of the menu bar. FLTK leaves a pixel above and below the title of
- * an open menu, so an 18px title takes 20. */
-static const int MENUBAR_H = 20;
 /* What the bar takes from the window: nothing while the guest has no menu. */
-static int bar_h(void) { return g_menubar && g_menubar->visible() ? MENUBAR_H : 0; }
+static int bar_h(void) { return g_menubar && g_menubar->visible() ? menubar_h : 0; }
 
 /* Adds one entry to a growable array; null when out of memory. */
 template <class T> static T* grow(T*& items, int& count, int& cap) {
@@ -692,7 +753,7 @@ public:
         Fl_Double_Window::resize(x, y, w, h);
         resizable(g_canvas);
         /* Re-layout: menubar at top, canvas fills the rest */
-        if (g_menubar) g_menubar->size(w - g_menubar->x(), MENUBAR_H);
+        if (g_menubar) g_menubar->size(w - g_menubar->x(), menubar_h);
         if (g_canvas)  g_canvas->resize(0, bar_h(), w, h - bar_h());
         layout_statusbar();
         emit(FLTK_EVT_RESIZE, w, h - bar_h());
@@ -760,7 +821,7 @@ void fltk_init(int w, int h, const char* title, const fltk_callbacks* callbacks)
     Fl_Window::default_icons(icons, 2);
 
     g_window = new ZineWindow(w, h, title);
-    g_window->color(FL_BACKGROUND_COLOR);
+    g_window->color(sys_face);
     /* FLTK runs the callback for the close box, and for an Escape no control
        took. The guest decides what closing does. */
     g_window->callback([](Fl_Widget*, void*) {
@@ -768,17 +829,17 @@ void fltk_init(int w, int h, const char* title, const fltk_callbacks* callbacks)
     });
 
     /* One pixel out of the window, so the first title is 2px from its edge. */
-    g_menubar = new ZineMenuBar(-1, 0, w + 1, MENUBAR_H);
+    g_menubar = new ZineMenuBar(-1, 0, w + 1, menubar_h);
     g_menubar->box(FL_FLAT_BOX);
     g_menubar->menu_box(kMenuBox);
     g_menubar->textfont(FL_HELVETICA);
-    g_menubar->textsize(kEraTextSize);
-    g_menubar->textcolor(FL_BLACK);
+    g_menubar->textsize(font_size);
+    g_menubar->textcolor(sys_menu_text);
     g_menubar->hide();
 
     g_canvas = new Fl_Box(0, 0, w, h);
     /* What shows until the guest paints: the button face, as on the web. */
-    g_canvas->color(kFace);
+    g_canvas->color(sys_face);
     g_canvas->box(FL_FLAT_BOX);
     g_canvas->tooltip("Application display");
 
@@ -900,7 +961,7 @@ static void menu_push_rule(int flags) {
 static Fl_Menu_Item* align_accels(Fl_Menu_Item* first) {
     double widest = 0;
     Fl_Menu_Item* item = first;
-    fl_font(FL_HELVETICA, kEraTextSize);
+    fl_font(FL_HELVETICA, font_size);
     for (; item->text; item++) {
         const char* tab = strchr(item->text, '\t');
         if (tab && fl_width(tab + 1) > widest) widest = fl_width(tab + 1);
@@ -982,7 +1043,7 @@ void fltk_menu_show_bar(void) {
     for (Fl_Menu_Item* title = items; title->text; title += title->submenu() ? 1 + title[1].size() : 1) {
         if (title->labeltype_ == kRuleLabel) title->hide(); /* the bar has no separators */
         else title->labeltype_ = (uchar)kTitleLabel;
-        title->labelsize_ = kEraTextSize;
+        title->labelsize_ = font_size;
     }
     g_menubar->menu(items);
     g_menubar->redraw();
@@ -1055,7 +1116,7 @@ static std::string without_mnemonics(const char* text) {
 /* ───────────────────────────────────────── widgets */
 
 /* A dotted focus rectangle: every other pixel of the outline. */
-static void draw_focus_dots(int x, int y, int w, int h, Fl_Color c = FL_BLACK) {
+static void draw_focus_dots(int x, int y, int w, int h, Fl_Color c = sys_text) {
     fl_color(c);
     for (int i = 0; i < w; i++) {
         if (i % 2 == 0) fl_rectf(x + i, y, 1, 1);
@@ -1072,8 +1133,8 @@ enum Direction { kUp, kDown, kLeft, kRight };
 /* A small button with an arrowhead of `rows` rows. Pressed, it is flat in a gray
    line and the arrowhead moves by a pixel. */
 static void draw_arrow_button(int x, int y, int w, int h, Direction to, int rows, bool pressed) {
-    fl_rectf(x, y, w, h, kFace);
-    if (pressed) draw_frame(x, y, w, h, kShadow, kShadow);
+    fl_rectf(x, y, w, h, sys_face);
+    if (pressed) draw_frame(x, y, w, h, sys_shadow, sys_shadow);
     else edge_window(x, y, w, h);
     const bool upright = to == kUp || to == kDown;
     const int across = 2 * rows - 1;
@@ -1081,8 +1142,8 @@ static void draw_arrow_button(int x, int y, int w, int h, Direction to, int rows
     y += (h - (upright ? rows : across)) / 2 + pressed;
     for (int row = 0; row < rows; row++) {
         const int half = to == kUp || to == kLeft ? row : rows - 1 - row;
-        if (upright) fl_rectf(x + rows - 1 - half, y + row, 2 * half + 1, 1, FL_BLACK);
-        else fl_rectf(x + row, y + rows - 1 - half, 1, 2 * half + 1, FL_BLACK);
+        if (upright) fl_rectf(x + rows - 1 - half, y + row, 2 * half + 1, 1, sys_text);
+        else fl_rectf(x + row, y + rows - 1 - half, 1, 2 * half + 1, sys_text);
     }
 }
 
@@ -1133,8 +1194,8 @@ void ZineButton::draw() {
     const ZineButton* other = as<ZineButton>(Fl::focus());
     const int line = pressed || focused || (is_default && active_r() && !(other && other->window() == window()));
     fl_rectf(x(), y(), w(), h(), color());
-    if (line) draw_frame(x(), y(), w(), h(), FL_BLACK, FL_BLACK);
-    if (pressed) draw_frame(x() + 1, y() + 1, w() - 2, h() - 2, kShadow, kShadow);
+    if (line) draw_frame(x(), y(), w(), h(), sys_frame, sys_frame);
+    if (pressed) draw_frame(x() + 1, y() + 1, w() - 2, h() - 2, sys_shadow, sys_shadow);
     else edge_button(x() + line, y() + line, w() - 2 * line, h() - 2 * line);
     draw_label(x() + 2 + pressed, y() + 2 + pressed, w() - 4, h() - 4);
     if (focused) draw_focus_dots(x() + 4, y() + 4, w() - 8, h() - 8);
@@ -1159,7 +1220,7 @@ private:
 };
 ZineCheck::~ZineCheck() = default;
 
-/* The 12x12 well of a radio button, with the letters of ink(). A space is the
+/* The 12x12 well of a radio button, in inks. A space is the
    inside, whose color changes; a dot shows the widget. */
 static const char kRadioWell[] =
     "....GGGG...."
@@ -1178,8 +1239,8 @@ static const char kRadioWell[] =
 void ZineCheck::draw() {
     draw_box();
     const bool held = Fl::pushed() == this && Fl::event_inside(this);
-    const Fl_Color well = held || !active_r() ? kFace : kHilight, mark = active_r() ? Fl_Color(FL_BLACK) : kShadow;
-    const int size = round ? 12 : 13, top = y() + (h() - size) / 2;
+    const Fl_Color well = held || !active_r() ? sys_face : sys_window, mark = active_r() ? sys_window_text : sys_gray_text;
+    const int size = round ? radio_w : check_w, top = y() + (h() - size) / 2;
     if (round) {
         for (int i = 0; i < size * size; i++) {
             const char c = kRadioWell[i];
@@ -1194,7 +1255,7 @@ void ZineCheck::draw() {
         if (value()) draw_check_mark(x() + 3, top + 3, mark);
     }
     if (!label() || !*label()) return;
-    const int left = x() + 18;
+    const int left = x() + check_text_x;
     draw_label(left, y(), x() + w() - left, h());
     if (Fl::focus() != this) return;
     const std::string shown = without_mnemonics(label());
@@ -1243,8 +1304,8 @@ void ZineGroup::draw() {
     if (!label() || !*label()) return;
     int text_w = 0, text_h = 0;
     measure_label(text_w, text_h);
-    fl_rectf(x() + 7, y(), text_w + 4, 13, color());
-    draw_label(x() + 9, y(), text_w, 13, FL_ALIGN_LEFT);
+    fl_rectf(x() + 7, y(), text_w + 4, line_h, color());
+    draw_label(x() + 9, y(), text_w, line_h, FL_ALIGN_LEFT);
 }
 
 /* The columns of a header control: one raised cell for each line of its text. The
@@ -1305,18 +1366,18 @@ void ZineStatusBar::draw() {
     for (int column = 0; column < 12; column++) {
         for (int row = 11 - column; row < 12; row++) {
             const int ridge = (column + row - 11) % 4;
-            if (ridge < 3) fl_rectf(right - 11 + column, bottom - 11 + row, 1, 1, ridge ? kShadow : kHilight);
+            if (ridge < 3) fl_rectf(right - 11 + column, bottom - 11 + row, 1, 1, ridge ? sys_shadow : sys_hilight);
         }
     }
 }
 
-/* A progress bar: whole blocks of 8px, 2px apart, or one solid bar. */
+/* A progress bar: whole blocks, or one solid bar. */
 class ZineProgress : public Fl_Progress {
 public:
     ZineProgress(int x, int y, int w, int h, bool is_smooth) : Fl_Progress(x, y, w, h), smooth(is_smooth) {
         box(FL_THIN_DOWN_BOX);
-        color(kFace);
-        selection_color(kSel);
+        color(sys_face);
+        selection_color(sys_sel);
     }
     ~ZineProgress() override;
 
@@ -1334,19 +1395,19 @@ void ZineProgress::draw() {
     const float part = span > 0 ? (value() - minimum()) / span : 0;
     const int filled = part >= 1 ? room : part > 0 ? (int)(part * room) : 0;
     if (smooth) fl_rectf(x() + 2, y() + 2, filled, h() - 4, selection_color());
-    for (int at = 0; !smooth && at < filled; at += 10) {
-        const int block = room - at < 8 ? room - at : 8; /* the last one of a full bar is cut */
+    for (int at = 0; !smooth && at < filled; at += block_pitch) {
+        const int block = room - at < block_w ? room - at : block_w; /* the last one of a full bar is cut */
         if (at + block <= filled) fl_rectf(x() + 2 + at, y() + 2, block, h() - 4, selection_color());
     }
 }
 
-/* A trackbar: a pointed 11x21 thumb on a 4px channel, over eleven ticks. */
+/* A trackbar: a pointed thumb on a channel, over eleven ticks. */
 class ZineTrackbar : public Fl_Slider {
 public:
     ZineTrackbar(int x, int y, int w, int h) : Fl_Slider(x, y, w, h) {
         type(FL_HORIZONTAL);
         box(FL_FLAT_BOX);
-        color(kFace);
+        color(sys_face);
         bounds(0, 100);
         value(0);
     }
@@ -1357,10 +1418,10 @@ protected:
     void draw() override;
 
 private:
-    /* FLTK makes the thumb half as long as the slider is high, and one more. */
-    static const int kThumbW = 11, kThumbH = 21;
+    /* The height handed to FLTK is thumb_h: it makes the thumb half as long, and
+       one more. */
     int left() const { return x() + 8; }
-    int top() const { return y() + (h() > 28 ? 4 : h() > kThumbH ? (h() - kThumbH) / 2 : 0); }
+    int top() const { return y() + (h() > 28 ? 4 : h() > thumb_h ? (h() - thumb_h) / 2 : 0); }
     int room() const { return w() - 16; }
 };
 ZineTrackbar::~ZineTrackbar() = default;
@@ -1370,28 +1431,28 @@ int ZineTrackbar::handle(int event) {
         Fl::focus(this);
         redraw();
     }
-    return Fl_Slider::handle(event, left(), top(), room(), kThumbH);
+    return Fl_Slider::handle(event, left(), top(), room(), thumb_h);
 }
 
 void ZineTrackbar::draw() {
     draw_box();
-    const int travel = room() - kThumbW;
+    const int travel = room() - thumb_w;
     if (travel <= 0) return;
     const double span = maximum() - minimum();
     double part = span != 0.0 ? (value() - minimum()) / span : 0;
     part = part < 0 ? 0 : part > 1 ? 1 : part;
     edge_well(left(), top() + 8, room(), 4);
     for (int tick = 0; tick <= 10; tick++) {
-        fl_rectf(left() + kThumbW / 2 + travel * tick / 10, top() + kThumbH + 1, 1, 4, labelcolor());
+        fl_rectf(left() + thumb_w / 2 + travel * tick / 10, top() + thumb_h + 1, 1, 4, labelcolor());
     }
     const int thumb = left() + (int)(part * travel + 0.5);
-    for (int row = 0; row < kThumbH; row++) {
+    for (int row = 0; row < thumb_h; row++) {
         /* Sixteen full rows, then a point */
-        const int in = row < 16 ? 0 : row - 15, width = kThumbW - 2 * in, line = top() + row;
-        fl_rectf(thumb + in, line, width, 1, row ? kFace : kHilight);
-        if (row && width > 2) fl_rectf(thumb + in + width - 2, line, 1, 1, kShadow);
-        fl_rectf(thumb + in, line, 1, 1, kHilight);
-        fl_rectf(thumb + in + width - 1, line, 1, 1, kDkShadow);
+        const int in = row < 16 ? 0 : row - 15, width = thumb_w - 2 * in, line = top() + row;
+        fl_rectf(thumb + in, line, width, 1, row ? sys_face : sys_hilight);
+        if (row && width > 2) fl_rectf(thumb + in + width - 2, line, 1, 1, sys_shadow);
+        fl_rectf(thumb + in, line, 1, 1, sys_hilight);
+        fl_rectf(thumb + in + width - 1, line, 1, 1, sys_dk_shadow);
     }
     if (Fl::focus() == this) draw_focus_dots(x(), y(), w(), h());
 }
@@ -1415,15 +1476,15 @@ protected:
     void draw() override;
 
 private:
-    bool narrow() const { return w() < 32; }
+    bool narrow() const { return w() < 2 * scrollbar_w; }
     void layout();
 };
 ZineSpinner::~ZineSpinner() = default;
 
 void ZineSpinner::layout() {
-    const int edge = narrow() ? 0 : 2, arrow_w = narrow() ? w() : 16, half = h() / 2;
+    const int edge = narrow() ? 0 : 2, arrow_w = narrow() ? w() : scrollbar_w, half = h() / 2;
     const int left = x() + w() - edge - arrow_w;
-    input_.resize(x() + 2, y() + 2, narrow() ? 0 : w() - 20, h() - 4);
+    input_.resize(x() + 2, y() + 2, narrow() ? 0 : w() - scrollbar_w - 4, h() - 4);
     up_button_.resize(left, y() + edge, arrow_w, half - edge);
     down_button_.resize(left, y() + half, arrow_w, h() - half - edge);
 }
@@ -1471,9 +1532,8 @@ protected:
     int item_width(void* item) const override { return text_x() + text_w(item) + 3; }
 
 private:
-    static const int kBranch = 20; /* left of the names of a tree */
-    int row_h() const { return kind == kBox ? 13 : kind == kView ? 14 : 16; }
-    int text_x() const { return kind == kBox ? 2 : kind == kView ? 4 : kBranch + 3; }
+    int row_h() const { return kind == kBox ? list_row_h : kind == kView ? view_row_h : tree_row_h; }
+    int text_x() const { return kind == kBox ? 2 : kind == kView ? 4 : tree_branch_w + 3; }
     int text_w(void* item) const {
         fl_font(textfont(), textsize());
         return (int)fl_width(item_text(item)) + 1;
@@ -1487,12 +1547,12 @@ void ZineList::item_draw(void* item, int left, int top, int width, int height) c
     if (kind == kTree) {
         /* Only the name is selected; FLTK has filled the row. */
         fl_rectf(left, top, width, height, color());
-        if (selected) fl_rectf(left + kBranch, top, text_w(item) + 6, height, selection_color());
-        fl_color(kShadow);
+        if (selected) fl_rectf(left + tree_branch_w, top, text_w(item) + 6, height, selection_color());
+        fl_color(sys_shadow);
         for (int i = 0; i < (item_next(item) ? height : height / 2 + 1); i += 2) fl_rectf(left + 9, top + i, 1, 1);
         for (int i = 2; i < 10; i += 2) fl_rectf(left + 9 + i, top + height / 2, 1, 1);
     }
-    draw_text(item_text(item), left + text_x(), top, width - text_x(), height, FL_ALIGN_LEFT, selected ? kHilight : textcolor(), active_r());
+    draw_text(item_text(item), left + text_x(), top, width - text_x(), height, FL_ALIGN_LEFT, selected ? sys_sel_text : textcolor(), active_r());
 }
 
 void ZineList::draw() {
@@ -1508,22 +1568,20 @@ void ZineList::draw() {
     const int line = top + (value() - 1) * row_h() - vposition();
     fl_rectf(left, line, width, row_h(), selection_color());
     item_draw(item, left - hposition(), line, width + hposition(), row_h());
-    if (kind == kTree) draw_focus_dots(left - hposition() + kBranch, line, text_w(item) + 6, row_h(), kSelFocus);
-    else draw_focus_dots(left, line, width, row_h(), kSelFocus);
+    if (kind == kTree) draw_focus_dots(left - hposition() + tree_branch_w, line, text_w(item) + 6, row_h(), sys_sel_focus);
+    else draw_focus_dots(left, line, width, row_h(), sys_sel_focus);
     fl_pop_clip();
 }
 
-/* A tab control. The strip is 22px high; the selected tab is 2px larger on every
+/* A tab control. The selected tab is 2px larger on every
    side, covers its neighbors and opens into the page. */
 class ZineTabs : public Fl_Tabs {
 public:
-    static const int kStrip = 22;
-
     ZineTabs(int x, int y, int w, int h) : Fl_Tabs(x, y, w, h) {
         era_text(this);
         box(FL_UP_BOX);
-        color(kFace);
-        selection_color(kFace);
+        color(sys_face);
+        selection_color(sys_face);
     }
     ~ZineTabs() override;
 
@@ -1536,14 +1594,14 @@ ZineTabs::~ZineTabs() = default;
 void ZineTabs::draw_tab(int left, int right, int, int, Fl_Widget* page, int, int) {
     const bool selected = page == value();
     const int grow_by = selected ? 2 : 0;
-    const int l = left - grow_by, w = right - left + 2 * grow_by, t = y() + 2 - grow_by, h = kStrip + 2 * grow_by - 2;
-    fl_rectf(l + 1, t + 1, w - 3, h - 1, kFace);
-    fl_rectf(l, t + 2, 1, h - 2, kHilight);
-    fl_rectf(l + 1, t + 1, 1, 1, kHilight);
-    fl_rectf(l + 2, t, w - 4, 1, kHilight);
-    fl_rectf(l + w - 2, t + 1, 1, 1, kDkShadow);
-    fl_rectf(l + w - 2, t + 2, 1, h - 2, kShadow);
-    fl_rectf(l + w - 1, t + 2, 1, h - 2, kDkShadow);
+    const int l = left - grow_by, w = right - left + 2 * grow_by, t = y() + 2 - grow_by, h = tab_strip_h + 2 * grow_by - 2;
+    fl_rectf(l + 1, t + 1, w - 3, h - 1, sys_face);
+    fl_rectf(l, t + 2, 1, h - 2, sys_hilight);
+    fl_rectf(l + 1, t + 1, 1, 1, sys_hilight);
+    fl_rectf(l + 2, t, w - 4, 1, sys_hilight);
+    fl_rectf(l + w - 2, t + 1, 1, 1, sys_dk_shadow);
+    fl_rectf(l + w - 2, t + 2, 1, h - 2, sys_shadow);
+    fl_rectf(l + w - 1, t + 2, 1, h - 2, sys_dk_shadow);
     draw_text(page->label(), l, t, w, selected ? 21 : 20, FL_ALIGN_CENTER, labelcolor());
     if (selected && Fl::focus() == this) draw_focus_dots(l + 4, t + 4, w - 8, h - 7);
 }
@@ -1615,11 +1673,11 @@ void ZineChoice::select(const char* text) {
 void ZineChoice::draw() {
     draw_box();
     const bool focused = Fl::focus() == this && !dropped;
-    const int left = x() + 3, top = y() + 3, width = w() - 22, height = h() - 6;
+    const int left = x() + 3, top = y() + 3, width = w() - scrollbar_w - 6, height = h() - 6;
     if (focused) fl_rectf(left, top, width, height, selection_color());
-    if (mvalue()) draw_text(mvalue()->text, left + 1, top, width - 2, height, FL_ALIGN_LEFT, focused ? kHilight : textcolor(), active_r());
-    if (focused) draw_focus_dots(left, top, width, height, kSelFocus);
-    draw_arrow_button(x() + w() - 18, y() + 2, 16, h() - 4, kDown, 4, dropped);
+    if (mvalue()) draw_text(mvalue()->text, left + 1, top, width - 2, height, FL_ALIGN_LEFT, focused ? sys_sel_text : textcolor(), active_r());
+    if (focused) draw_focus_dots(left, top, width, height, sys_sel_focus);
+    draw_arrow_button(x() + w() - scrollbar_w - 2, y() + 2, scrollbar_w, h() - 4, kDown, 4, dropped);
 }
 int ZineChoice::handle(int event) {
     const bool space = event == FL_KEYBOARD && Fl::event_key() == ' ' && !(Fl::event_state() & (FL_SHIFT | FL_CTRL | FL_ALT | FL_META));
@@ -1630,7 +1688,7 @@ int ZineChoice::handle(int event) {
 }
 /* Opens the list under the field, or above it where the screen ends. */
 void ZineChoice::drop() {
-    const int list_h = (size() - 1) * kListRow + 1;
+    const int list_h = (size() - 1) * list_row_h + 1;
     int top = y() + h();
     if (value() >= 0) {
         int screen_x, screen_y, screen_w, screen_h;
@@ -1638,7 +1696,7 @@ void ZineChoice::drop() {
         const int above = y() - list_h;
         if (window()->y_root() + top + list_h > screen_y + screen_h && window()->y_root() + above >= screen_y) top = above;
         /* FLTK puts the current entry over the middle of the box it is given. */
-        top += 1 + value() * kListRow - (h() - kListRow) / 2;
+        top += 1 + value() * list_row_h - (h() - list_row_h) / 2;
     } else {
         top = y();
     }
@@ -1767,7 +1825,7 @@ static Fl_Widget* make_control(Fl_Group* parent, const char* cls, int id, int x,
         in->maximum_size(512); /* what the guest's edit control holds */
         if (style & 0x800) { /* ES_READONLY */
             in->readonly(1);
-            in->color(kFace);
+            in->color(sys_face);
         }
         in->callback(edit_ctrl_cb);
         in->when(FL_WHEN_CHANGED);
@@ -1782,7 +1840,7 @@ static Fl_Widget* make_control(Fl_Group* parent, const char* cls, int id, int x,
     } else if (strstr(cls, "ComboBox")) {
         /* The height of a combo with a drop-down includes the open list. */
         const bool drops = (style & 3) != 1; /* CBS_SIMPLE */
-        ZineChoice* c = new ZineChoice(x, cy, w, drops && h > 22 ? 22 : h);
+        ZineChoice* c = new ZineChoice(x, cy, w, drops && h > combo_h ? combo_h : h);
         c->tooltip(caption ? caption : "List");
         c->callback(ctrl_cb);
         wid = c;
@@ -1810,7 +1868,8 @@ static Fl_Widget* make_control(Fl_Group* parent, const char* cls, int id, int x,
         /* The date text is the guest's current value, not a name, so the
            tooltip is "Date" (WCAG 4.1.2), like the web pick's fallback. */
         ZineText* dt = new ZineText(FL_DOWN_BOX, x, cy, w, h, label[0] ? label : "2000-01-01", FL_ALIGN_LEFT, 2);
-        dt->color(kHilight);
+        dt->color(sys_window);
+        dt->labelcolor(sys_window_text);
         dt->tooltip("Date");
         wid = dt;
     } else if (strstr(cls, "SysHeader32")) {
@@ -1871,7 +1930,7 @@ static ZineStatusBar* find_statusbar(void) {
 
 /* Puts the bar on the bottom edge of the window. */
 static void layout_statusbar(void) {
-    if (ZineStatusBar* bar = find_statusbar()) bar->resize(0, g_window->h() - 20, g_window->w(), 20);
+    if (ZineStatusBar* bar = find_statusbar()) bar->resize(0, g_window->h() - statusbar_h, g_window->w(), statusbar_h);
 }
 
 void fltk_statusbar_set_parts(int count) {
@@ -1980,7 +2039,7 @@ private:
 ZineDialog::ZineDialog(int w, int h, const char* title) : Fl_Window(w, h), back(Fl::focus()) {
     Fl::watch_widget_pointer(back); /* the guest may delete it meanwhile */
     copy_label(title);
-    color(kFace);
+    color(sys_face);
     callback([](Fl_Widget* self, void*) { ((ZineDialog*)self)->dismiss(); });
 }
 ZineDialog::~ZineDialog() { Fl::release_widget_pointer(back); }
@@ -2020,13 +2079,8 @@ static ZineDialog* new_host_dialog(int w, int h, const char* title) {
     return new_host_dialog(slot, w, h, title);
 }
 
-/* The measures of the host dialogs, as in win2k.css and dialogs.css. */
-static const int kMargin = 11, kGap = 6;
-static const int kButtonW = 75, kButtonH = 23, kEditH = 21, kLineH = 13;
-static const int kGroupTop = 17, kGroupSide = 8; /* from the edge of a group box to what is in it */
-
 static ZineButton* add_button(int x, int y, int w, const char* label, Fl_Callback* cb, void* data = nullptr) {
-    ZineButton* b = new ZineButton(x, y, w, kButtonH, label);
+    ZineButton* b = new ZineButton(x, y, w, button_h, label);
     b->callback(cb, data);
     return b;
 }
@@ -2034,25 +2088,25 @@ static ZineButton* add_button(int x, int y, int w, const char* label, Fl_Callbac
 /* The default button at (x, y) and Cancel at (dx, dy) from it. */
 static void add_confirm_cancel(ZineDialog* win, int x, int y, int dx, int dy, const char* confirm, Fl_Callback* on_confirm,
                                void* data = nullptr) {
-    win->ok = add_button(x, y, kButtonW, confirm, on_confirm, data);
+    win->ok = add_button(x, y, button_w, confirm, on_confirm, data);
     win->ok->is_default = true;
-    win->cancel = add_button(x + dx, y + dy, kButtonW, "Cancel", [](Fl_Widget* b, void*) {
+    win->cancel = add_button(x + dx, y + dy, button_w, "Cancel", [](Fl_Widget* b, void*) {
         emit(FLTK_EVT_CANCEL, 0, 0);
         dialog_of(b)->close();
     });
 }
 /* The two in the bottom right corner. */
 static void add_confirm_cancel(ZineDialog* win, const char* confirm, Fl_Callback* on_confirm, void* data = nullptr) {
-    add_confirm_cancel(win, win->w() - kMargin - 2 * kButtonW - kGap, win->h() - kMargin - kButtonH, kButtonW + kGap, 0,
+    add_confirm_cancel(win, win->w() - dialog_margin - 2 * button_w - dialog_gap, win->h() - dialog_margin - button_h, button_w + dialog_gap, 0,
                        confirm, on_confirm, data);
 }
 
 static void add_caption(int x, int y, int w, const char* text) {
-    ZineText* b = new ZineText(FL_NO_BOX, x, y, w, kLineH, nullptr, FL_ALIGN_LEFT);
+    ZineText* b = new ZineText(FL_NO_BOX, x, y, w, line_h, nullptr, FL_ALIGN_LEFT);
     b->copy_label(text);
 }
 /* A caption before the field at (x, y). */
-static void add_field_caption(int x, int y, int w, const char* text) { add_caption(x, y + (kEditH - kLineH) / 2, w, text); }
+static void add_field_caption(int x, int y, int w, const char* text) { add_caption(x, y + (edit_h - line_h) / 2, w, text); }
 
 static void add_group(int x, int y, int w, int h, const char* text) { (new ZineGroup(x, y, w, h, nullptr))->copy_label(text); }
 
@@ -2066,8 +2120,8 @@ static ZineCheck* add_check(int x, int y, int w, const char* label, bool checked
 /* Inline error slot, empty until a bad field needs its fix named in place, as
    the web twins do. */
 static void add_error_slot(ZineDialog* win, int x, int y, int w) {
-    win->error = new ZineText(FL_FLAT_BOX, x, y, w, kLineH, "", FL_ALIGN_LEFT);
-    win->error->labelcolor(kError);
+    win->error = new ZineText(FL_FLAT_BOX, x, y, w, line_h, "", FL_ALIGN_LEFT);
+    win->error->labelcolor(sys_error);
 }
 
 static void clear_field_error(Fl_Widget* field, void*) {
@@ -2091,7 +2145,7 @@ static void field_error(Fl_Input* bad, const char* msg) {
    are decoration, not associations, and an unnamed field is announced by its
    value alone (WCAG 4.1.2). */
 static Fl_Input* add_field(int x, int y, int w, const char* name, const char* value) {
-    Fl_Input* in = new Fl_Input(x, y, w, kEditH);
+    Fl_Input* in = new Fl_Input(x, y, w, edit_h);
     era_well(in, kEditBox);
     in->tooltip(name);
     in->value(value);
@@ -2150,26 +2204,26 @@ static Fl_RGB_Image* message_picture(int icon) {
     static Fl_RGB_Image* made[] = {nullptr, nullptr, nullptr, nullptr};
     const int i = (icon >> 4 & 0xF) - 1;
     if (i < 0 || i > 3) return nullptr;
-    if (!made[i]) made[i] = new_picture(rows[i], 32);
+    if (!made[i]) made[i] = new_picture(rows[i], icon_size);
     return made[i];
 }
 
-/* A message box as wide as its text, which wraps at 440px and scrolls past its
-   cap, so the buttons stay reachable. Buttons are counted from 0; Escape and the
-   close box answer with `cancel_index`. */
+/* A message box as wide as its text, which wraps at message_w and scrolls past
+   message_h, so the buttons stay reachable. Buttons are counted from 0; Escape
+   and the close box answer with `cancel_index`. */
 int fltk_message_box(const char* title, const char* text, const char* const* labels, int n,
                      int default_index, int cancel_index) {
     static int answer;
     Fl_RGB_Image* const picture = message_picture(g_message_icon);
     g_message_icon = 0;
-    const int text_x = kMargin + (picture ? 32 + kMargin : 0);
-    const int most_w = Fl::w() < 520 ? Fl::w() - 80 : 440, most_h = Fl::h() < 340 ? Fl::h() - 100 : 240;
+    const int text_x = dialog_margin + (picture ? icon_size + dialog_margin : 0);
+    const int most_w = Fl::w() < message_w + 80 ? Fl::w() - 80 : message_w, most_h = Fl::h() < message_h + 100 ? Fl::h() - 100 : message_h;
 
-    fl_font(FL_HELVETICA, kEraTextSize);
-    int button_w = kButtonW;
+    fl_font(FL_HELVETICA, font_size);
+    int each_w = button_w;
     for (int i = 0; i < n; i++) {
         const int label_w = (int)fl_width(labels[i]) + 20;
-        if (label_w > button_w) button_w = label_w;
+        if (label_w > each_w) each_w = label_w;
     }
     int text_w = 0, text_h = 0;
     fl_measure(text, text_w, text_h, 0);
@@ -2180,22 +2234,22 @@ int fltk_message_box(const char* title, const char* text, const char* const* lab
     /* A word wider than the box scrolls sideways. */
     const int body_w = (text_w > most_w ? most_w : text_w + 2) + (text_h > most_h ? Fl::scrollbar_size() : 0);
     const int body_h = (text_h > most_h ? most_h : text_h) + (text_w > most_w ? Fl::scrollbar_size() : 0);
-    const int row_h = picture && body_h < 32 ? 32 : body_h;
-    const int buttons_w = n * (button_w + kGap) - kGap, title_w = (int)fl_width(title) + 60;
+    const int row_h = picture && body_h < icon_size ? icon_size : body_h;
+    const int buttons_w = n * (each_w + dialog_gap) - dialog_gap, title_w = (int)fl_width(title) + 60;
     int w = text_x + body_w;
-    if (w < kMargin + buttons_w) w = kMargin + buttons_w;
+    if (w < dialog_margin + buttons_w) w = dialog_margin + buttons_w;
     if (w < title_w && title_w <= most_w) w = title_w;
-    w += kMargin;
+    w += dialog_margin;
 
-    ZineDialog win(w, row_h + kButtonH + 3 * kMargin, title);
-    Fl_Box icon(FL_NO_BOX, kMargin, kMargin, 32, 32, nullptr);
+    ZineDialog win(w, row_h + button_h + 3 * dialog_margin, title);
+    Fl_Box icon(FL_NO_BOX, dialog_margin, dialog_margin, icon_size, icon_size, nullptr);
     icon.image(picture);
-    ZineScroll body(text_x, kMargin + (row_h - body_h) / 2, body_w, body_h);
+    ZineScroll body(text_x, dialog_margin + (row_h - body_h) / 2, body_w, body_h);
     ZineText message(FL_NO_BOX, body.x(), body.y(), text_w + 2, text_h, text, FL_ALIGN_TOP_LEFT | FL_ALIGN_WRAP);
     body.end();
     int x = (w - buttons_w) / 2;
-    for (int i = 0; i < n; i++, x += button_w + kGap) {
-        ZineButton* b = add_button(x, row_h + 2 * kMargin, button_w, labels[i], [](Fl_Widget* pressed, void* index) {
+    for (int i = 0; i < n; i++, x += each_w + dialog_gap) {
+        ZineButton* b = add_button(x, row_h + 2 * dialog_margin, each_w, labels[i], [](Fl_Widget* pressed, void* index) {
             answer = (int)(intptr_t)index;
             dialog_of(pressed)->close();
         }, (void*)(intptr_t)i);
@@ -2208,23 +2262,11 @@ int fltk_message_box(const char* title, const char* text, const char* const* lab
     return answer;
 }
 
-/* The basic colors of the Color dialog: BASIC_COLORS in dialogs.js. */
-static const unsigned kBasicColors[] = {
-    0xFF8080, 0xFFFF80, 0x80FF80, 0x00FF80, 0x80FFFF, 0x0080FF, 0xFF80C0, 0xFF80FF,
-    0xFF0000, 0xFFFF00, 0x80FF00, 0x00FF40, 0x00FFFF, 0x0080C0, 0x8080C0, 0xFF00FF,
-    0x804040, 0xFF8040, 0x00FF00, 0x008080, 0x004080, 0x8080FF, 0x800040, 0xFF0080,
-    0x800000, 0xFF8000, 0x008000, 0x008040, 0x0000FF, 0x0000A0, 0x800080, 0x8000FF,
-    0x400000, 0x804000, 0x004000, 0x004040, 0x000080, 0x000040, 0x400040, 0x400080,
-    0x000000, 0x808000, 0x808040, 0x808080, 0x408080, 0xC0C0C0, 0x400040, 0xFFFFFF,
-};
-
 /* Rows of wells to choose a basic color from, by pointer or arrow keys. */
 class ZineSwatches : public Fl_Widget {
 public:
-    static const int kCount = 48, kColumns = 8;
-    static const int kWellW = 18, kWellH = 15, kPitchX = 26, kPitchY = 22;
     static const int kFrame = 3; /* room around the wells for the frame of the chosen one */
-    static const int kWidth = kColumns * kPitchX - 8 + 2 * kFrame, kHeight = 6 * kPitchY - 7 + 2 * kFrame;
+    static const int kWidth = (swatch_columns - 1) * swatch_pitch_x + swatch_w + 2 * kFrame, kHeight = 5 * swatch_pitch_y + swatch_h + 2 * kFrame;
 
     int chosen = -1;
 
@@ -2233,7 +2275,7 @@ public:
     int handle(int event) override;
     /* Marks the first well of that color, or none. */
     void show_color(unsigned rgb) {
-        for (chosen = kCount - 1; chosen >= 0 && kBasicColors[chosen] != rgb; chosen--) {}
+        for (chosen = swatch_count - 1; chosen >= 0 && basic_colors[chosen] != rgb; chosen--) {}
         redraw();
     }
 
@@ -2242,7 +2284,7 @@ protected:
 
 private:
     void choose(int well) {
-        if (well < 0 || well >= kCount) return;
+        if (well < 0 || well >= swatch_count) return;
         chosen = well;
         redraw();
         do_callback();
@@ -2256,9 +2298,9 @@ int ZineSwatches::handle(int event) {
         return 1;
     }
     if (event == FL_PUSH) {
-        const int column = (Fl::event_x() - x()) / kPitchX, row = (Fl::event_y() - y()) / kPitchY;
+        const int column = (Fl::event_x() - x()) / swatch_pitch_x, row = (Fl::event_y() - y()) / swatch_pitch_y;
         Fl::focus(this);
-        choose((row > 5 ? 5 : row) * kColumns + (column > 7 ? 7 : column));
+        choose((row > 5 ? 5 : row) * swatch_columns + (column > 7 ? 7 : column));
         return 1;
     }
     if (event != FL_KEYBOARD) return Fl_Widget::handle(event);
@@ -2266,8 +2308,8 @@ int ZineSwatches::handle(int event) {
     switch (Fl::event_key()) {
         case FL_Left: step = -1; break;
         case FL_Right: step = 1; break;
-        case FL_Up: step = -kColumns; break;
-        case FL_Down: step = kColumns; break;
+        case FL_Up: step = -swatch_columns; break;
+        case FL_Down: step = swatch_columns; break;
         default: return 0;
     }
     choose(chosen < 0 ? 0 : chosen + step);
@@ -2275,12 +2317,12 @@ int ZineSwatches::handle(int event) {
 }
 
 void ZineSwatches::draw() {
-    fl_rectf(x(), y(), w(), h(), kFace);
-    for (int i = 0; i < kCount; i++) {
-        const int left = x() + kFrame + i % kColumns * kPitchX, top = y() + kFrame + i / kColumns * kPitchY;
-        draw_edge_box<edge_well>(left, top, kWellW, kWellH, (Fl_Color)(kBasicColors[i] << 8));
-        if (i == chosen) draw_frame(left - 2, top - 2, kWellW + 4, kWellH + 4, FL_BLACK, FL_BLACK);
-        if (i == (chosen < 0 ? 0 : chosen) && Fl::focus() == this) draw_focus_dots(left - 3, top - 3, kWellW + 6, kWellH + 6);
+    fl_rectf(x(), y(), w(), h(), sys_face);
+    for (int i = 0; i < swatch_count; i++) {
+        const int left = x() + kFrame + i % swatch_columns * swatch_pitch_x, top = y() + kFrame + i / swatch_columns * swatch_pitch_y;
+        draw_edge_box<edge_well>(left, top, swatch_w, swatch_h, (Fl_Color)(basic_colors[i] << 8));
+        if (i == chosen) draw_frame(left - 2, top - 2, swatch_w + 4, swatch_h + 4, sys_frame, sys_frame);
+        if (i == (chosen < 0 ? 0 : chosen) && Fl::focus() == this) draw_focus_dots(left - 3, top - 3, swatch_w + 6, swatch_h + 6);
     }
 }
 
@@ -2302,18 +2344,18 @@ static void choose_color(unsigned rgb) {
 }
 
 void fltk_open_color_dialog(unsigned initial) {
-    const int right = kMargin + 200 + 18, top = 31;
-    ZineDialog* win = new_host_dialog(right + 210 + kMargin, 201, "Color");
-    add_caption(kMargin, kMargin, 200, "Basic colors:");
-    g_color_basic = new ZineSwatches(kMargin + 2, top);
+    const int right = dialog_margin + 200 + 18, top = 31;
+    ZineDialog* win = new_host_dialog(right + 210 + dialog_margin, 201, "Color");
+    add_caption(dialog_margin, dialog_margin, 200, "Basic colors:");
+    g_color_basic = new ZineSwatches(dialog_margin + 2, top);
     g_color_basic->tooltip("Basic colors");
     g_color_basic->callback([](Fl_Widget* w, void*) {
         const int chosen = ((ZineSwatches*)w)->chosen;
-        choose_color(kBasicColors[chosen]);
+        choose_color(basic_colors[chosen]);
         show_chosen_color(w, nullptr);
         ((ZineSwatches*)w)->chosen = chosen; /* two pairs of wells have the same color */
     });
-    add_caption(right, kMargin, 200, "Custom color:");
+    add_caption(right, dialog_margin, 200, "Custom color:");
     g_color_chooser = new Fl_Color_Chooser(right, top, 210, 125);
     /* FLTK exposes the tooltip as the AT name; an unnamed chooser is
        announced bare, with no word for what it picks (WCAG 4.1.2). */
@@ -2322,7 +2364,7 @@ void fltk_open_color_dialog(unsigned initial) {
     g_color_chooser->mode(1); /* channels from 0 to 255 */
     /* The chooser's own list of notations has FLTK's look, so another one stands
        over the three fields. */
-    ZineChoice* notation = new ZineChoice(right + 152, top, 58, kEditH);
+    ZineChoice* notation = new ZineChoice(right + 152, top, 58, edit_h);
     for (const char* name : {"rgb", "byte", "hex", "hsv"}) menu_push(name, nullptr, 0, 0, kListLabel);
     notation->take_entries();
     notation->value(1);
@@ -2336,10 +2378,10 @@ void fltk_open_color_dialog(unsigned initial) {
         if (!channel) continue;
         line += 34;
         era_well(channel, kEditBox);
-        channel->resize(right + 152, line, 58, line == top + 102 ? 23 : kEditH);
+        channel->resize(right + 152, line, 58, line == top + 102 ? 23 : edit_h);
     }
-    add_field_caption(kMargin, 168, 36, "Color:");
-    g_color_sample = new ZineText(FL_DOWN_BOX, kMargin + 38, 167, 64, kButtonH, "", 0);
+    add_field_caption(dialog_margin, 168, 36, "Color:");
+    g_color_sample = new ZineText(FL_DOWN_BOX, dialog_margin + 38, 167, 64, button_h, "", 0);
     choose_color(initial); /* 0x00RRGGBB */
     show_chosen_color(nullptr, nullptr);
     add_confirm_cancel(win, "OK", [](Fl_Widget* w, void*) {
@@ -2374,11 +2416,11 @@ void fltk_set_listbox_items(int id, const char* items, int count) {
         if (lb) lb->add(line.c_str());
         if (ch) menu_push(line.c_str(), nullptr, 0, 0, kListLabel);
         if (tabs) {
-            Fl_Group* g = new Fl_Group(tabs->x(), tabs->y() + ZineTabs::kStrip, tabs->w(), tabs->h() - ZineTabs::kStrip);
+            Fl_Group* g = new Fl_Group(tabs->x(), tabs->y() + tab_strip_h, tabs->w(), tabs->h() - tab_strip_h);
             g->copy_label(line.c_str());
             era_text(g);
-            g->color(kFace);
-            g->selection_color(kFace);
+            g->color(sys_face);
+            g->selection_color(sys_face);
             tabs->add(g);
             g->end();
         }
@@ -2508,7 +2550,7 @@ void fltk_set_icon(const unsigned char* ico, int len) {
     if (!g_window || img.fail()) return;
     g_window->icon(&img);
     /* A static that shows it goes on showing the old one, so that one stays. */
-    g_app_icon = (Fl_RGB_Image*)img.copy(img.w() > 32 ? 32 : img.w(), img.h() > 32 ? 32 : img.h());
+    g_app_icon = (Fl_RGB_Image*)img.copy(img.w() > icon_size ? icon_size : img.w(), img.h() > icon_size ? icon_size : img.h());
 }
 
 /* ─────────────────────────────── file dialog */
@@ -2583,7 +2625,7 @@ static void match_line(const FontColumn& column) {
 }
 
 static void add_font_column(FontColumn& column, int x, int w, const char* caption, const char* name, const char* value) {
-    add_caption(x, kMargin, w, caption);
+    add_caption(x, dialog_margin, w, caption);
     column.in = add_field(x, 25, w, name, value);
     column.in->callback([](Fl_Widget* field, void* own) {
         clear_field_error(field, nullptr);
@@ -2607,7 +2649,7 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
     char points[16];
     snprintf(points, sizeof(points), "%d", size < 1 ? 10 : size > 72 ? 72 : size);
     /* A face this host lacks stays the answer unless the user picks another. */
-    add_font_column(g_font_face, kMargin, 150, "Font:", "Font", face);
+    add_font_column(g_font_face, dialog_margin, 150, "Font:", "Font", face);
     add_font_column(g_font_style, 171, 100, "Font style:", "Font style", kFontStyles[(bold ? 2 : 0) + (italic ? 1 : 0)]);
     add_font_column(g_font_size, 281, 56, "Size:", "Size", points);
 
@@ -2628,7 +2670,7 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
         g_font_size.list->add(step);
     }
 
-    add_confirm_cancel(win, 349, 25, 0, kButtonH + 4, "OK", [](Fl_Widget* w, void*) {
+    add_confirm_cancel(win, 349, 25, 0, button_h + 4, "OK", [](Fl_Widget* w, void*) {
         if (!g_font_face.in->value()[0]) { field_error(g_font_face.in, "Type a font name."); return; }
         const int style = font_style();
         if (style < 0) { field_error(g_font_style.in, "Choose a style: Regular, Italic, Bold, Bold Italic."); return; }
@@ -2637,9 +2679,9 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
         g_cb.font(g_font_face.in->value(), chosen, style >> 1, style & 1);
         dialog_of(w)->close();
     });
-    add_group(kMargin, 147, 326, 71, "Sample");
-    g_font_sample = new ZineText(FL_THIN_DOWN_BOX, kMargin + kGroupSide, 147 + kGroupTop, 310, 46, "AaBbYyZz", FL_ALIGN_CENTER);
-    add_error_slot(win, kMargin, 222, 326);
+    add_group(dialog_margin, 147, 326, 71, "Sample");
+    g_font_sample = new ZineText(FL_THIN_DOWN_BOX, dialog_margin + group_side, 147 + group_top, 310, 46, "AaBbYyZz", FL_ALIGN_CENTER);
+    add_error_slot(win, dialog_margin, 222, 326);
 
     match_line(g_font_face);
     match_line(g_font_style);
@@ -2675,9 +2717,9 @@ void fltk_edit_show(int multiline) {
     g_edit_input = multiline ? new Fl_Multiline_Input(0, top, w, h) : new Fl_Input(0, top, w, h);
     g_window->add(g_edit_input);
     era_well(g_edit_input);
-    /* The web #edit-control default is --font-mono at 13px (win2k.css). */
+    /* As #edit-control of win2k.css, in --font-mono. */
     g_edit_input->textfont(FL_COURIER);
-    g_edit_input->textsize(13);
+    g_edit_input->textsize(mono_size);
     /* What the renderer's edit buffer takes; FLTK's own limit is 32767. */
     g_edit_input->maximum_size(65536);
     /* Matches the web textarea's aria-label; without it the native editor
@@ -2726,24 +2768,24 @@ static NumberField g_print_from, g_print_to, g_print_copies;
 void fltk_open_print_dialog(int from_page, int to_page, int min_page, int max_page, int copies) {
     /* A guest that leaves the limits 0 has none: the fields are 16-bit. */
     const int lo = min_page > 0 ? min_page : 1, hi = max_page >= lo ? max_page : 65535;
-    const int w = 300, in = kMargin + kGroupSide;
-    ZineDialog* win = new_host_dialog(w + 2 * kMargin, 189, "Print");
+    const int w = 300, in = dialog_margin + group_side;
+    ZineDialog* win = new_host_dialog(w + 2 * dialog_margin, 189, "Print");
 
-    add_group(kMargin, kMargin, w, 66, "Print range");
-    const int range = kMargin + kGroupTop, count = 85 + kGroupTop;
+    add_group(dialog_margin, dialog_margin, w, 66, "Print range");
+    const int range = dialog_margin + group_top, count = 85 + group_top;
     add_field_caption(in, range, 32, "From:");
     g_print_from = add_number(in + 38, range, 48, "From page", from_page, lo, hi);
     add_field_caption(in + 104, range, 20, "To:");
     g_print_to = add_number(in + 128, range, 48, "To page", to_page < from_page ? from_page : to_page, lo, hi);
     char limits[80];
     snprintf(limits, sizeof(limits), "Enter page numbers from %d to %d.", lo, hi);
-    add_caption(in, range + kEditH + kGap, w - 2 * kGroupSide, limits);
+    add_caption(in, range + edit_h + dialog_gap, w - 2 * group_side, limits);
 
-    add_group(kMargin, 85, w, 46, "Copies");
+    add_group(dialog_margin, 85, w, 46, "Copies");
     add_field_caption(in, count, 98, "Number of copies:");
     g_print_copies = add_number(in + 104, count, 48, "Copies", copies, 1, 999);
 
-    add_error_slot(win, kMargin, 136, w);
+    add_error_slot(win, dialog_margin, 136, w);
     add_confirm_cancel(win, "Print", [](Fl_Widget* button, void*) {
         int from, to, sets;
         if (!read_number(g_print_from, &from) || !read_number(g_print_to, &to)) return;
@@ -2785,30 +2827,30 @@ void fltk_close_find_dialog(void) {
 }
 
 void fltk_open_find_dialog(const char* find_text, const char* replace_text, int is_replace) {
-    const int w = 402, field = 86, right = w - kMargin - kButtonW, field_w = right - 10 - field;
+    const int w = 402, field = 86, right = w - dialog_margin - button_w, field_w = right - 10 - field;
     new_host_dialog(g_find_window, w, is_replace ? 126 : 102, is_replace ? "Replace" : "Find");
 
-    add_field_caption(kMargin, kMargin, field - kMargin, "Find what:");
-    g_find_input = add_field(field, kMargin, field_w, "Find what", find_text);
+    add_field_caption(dialog_margin, dialog_margin, field - dialog_margin, "Find what:");
+    g_find_input = add_field(field, dialog_margin, field_w, "Find what", find_text);
     add_error_slot(g_find_window, field, 34, field_w);
     g_repl_input = nullptr;
     g_find_up = nullptr;
     if (is_replace) {
-        add_field_caption(kMargin, 49, field - kMargin, "Replace with:");
+        add_field_caption(dialog_margin, 49, field - dialog_margin, "Replace with:");
         g_repl_input = add_field(field, 49, field_w, "Replace with", replace_text);
     }
-    g_find_match = add_check(kMargin, 78, 120, "Match case", false);
+    g_find_match = add_check(dialog_margin, 78, 120, "Match case", false);
     if (!is_replace) {
         const int group = right - 10 - 126;
         add_group(group, 50, 126, 41, "Direction");
-        g_find_up = add_check(group + kGroupSide, 50 + kGroupTop, 44, "Up", false, true);
-        add_check(group + kGroupSide + 50, 50 + kGroupTop, 56, "Down", true, true);
+        g_find_up = add_check(group + group_side, 50 + group_top, 44, "Up", false, true);
+        add_check(group + group_side + 50, 50 + group_top, 56, "Down", true, true);
     }
 
-    int y = kMargin;
+    int y = dialog_margin;
     const auto add = [&](const char* label, const char* action) {
-        ZineButton* b = add_button(right, y, kButtonW, label, find_cb, (void*)action);
-        y += kButtonH + 4;
+        ZineButton* b = add_button(right, y, button_w, label, find_cb, (void*)action);
+        y += button_h + 4;
         return b;
     };
     g_find_window->ok = add("Find Next", "find_next");
@@ -2839,14 +2881,14 @@ protected:
 };
 ZinePage::~ZinePage() = default;
 void ZinePage::draw() {
-    fl_rectf(x(), y(), w(), h(), kFace);
+    fl_rectf(x(), y(), w(), h(), sys_face);
     const bool wide = g_ps_landscape->value() != 0;
     const int paper_w = wide ? g_ps_paper_h : g_ps_paper_w, paper_h = wide ? g_ps_paper_w : g_ps_paper_h;
     const float scale = 96.0f / (paper_w > paper_h ? paper_w : paper_h);
     const int page_w = (int)(paper_w * scale) + 2, page_h = (int)(paper_h * scale) + 2;
     const int left = x() + (w() - page_w) / 2, top = y() + (h() - page_h) / 2;
-    fl_rectf(left + 3, top + 3, page_w, page_h, kShadow);
-    draw_edge_box<edge_line>(left, top, page_w, page_h, kHilight);
+    fl_rectf(left + 3, top + 3, page_w, page_h, sys_shadow);
+    draw_edge_box<edge_line>(left, top, page_w, page_h, sys_window);
     int inset[4];
     for (int i = 0; i < 4; i++) {
         int margin = 0;
@@ -2856,32 +2898,32 @@ void ZinePage::draw() {
     }
     const int text_w = page_w - inset[0] - inset[2], text_h = page_h - inset[1] - inset[3];
     if (text_w < 3 || text_h < 3) return;
-    draw_focus_dots(left + inset[0], top + inset[1], text_w, text_h, kShadow);
-    for (int line = 4; line < text_h - 2; line += 3) fl_rectf(left + inset[0] + 3, top + inset[1] + line, text_w - 6, 1, kShadow);
+    draw_focus_dots(left + inset[0], top + inset[1], text_w, text_h, sys_shadow);
+    for (int line = 4; line < text_h - 2; line += 3) fl_rectf(left + inset[0] + 3, top + inset[1] + line, text_w - 6, 1, sys_shadow);
 }
 
 void fltk_open_page_setup_dialog(int left, int top, int right, int bottom, int paper_w, int paper_h, int orientation, const char* units) {
     /* The dialog does not change the paper; US Letter when the guest names none. */
     g_ps_paper_w = paper_w > 0 ? paper_w : 8500;
     g_ps_paper_h = paper_h > 0 ? paper_h : 11000;
-    const int w = 340, in = kMargin + kGroupSide;
-    ZineDialog* win = new_host_dialog(w + 2 * kMargin, 320, "Page Setup");
+    const int w = 340, in = dialog_margin + group_side;
+    ZineDialog* win = new_host_dialog(w + 2 * dialog_margin, 320, "Page Setup");
     static ZinePage* page;
-    page = new ZinePage(kMargin, kMargin, w, 110);
+    page = new ZinePage(dialog_margin, dialog_margin, w, 110);
 
-    add_group(kMargin, 129, w, 41, "Orientation");
-    g_ps_landscape = add_check(in, 129 + kGroupTop, 120, "Landscape", orientation != 0);
+    add_group(dialog_margin, 129, w, 41, "Orientation");
+    g_ps_landscape = add_check(in, 129 + group_top, 120, "Landscape", orientation != 0);
     g_ps_landscape->callback([](Fl_Widget*, void*) { page->redraw(); });
 
     /* The group names the unit, as the web twin does; margins typed without it
        are guesses at the guest's scale. */
     char margin_title[64];
     snprintf(margin_title, sizeof(margin_title), units[0] ? "Margins (%s)" : "Margins", units);
-    add_group(kMargin, 178, w, 73, margin_title);
+    add_group(dialog_margin, 178, w, 73, margin_title);
     static const char* const names[4][2] = {{"Left:", "Left margin"}, {"Top:", "Top margin"}, {"Right:", "Right margin"}, {"Bottom:", "Bottom margin"}};
     const int values[4] = {left, top, right, bottom};
     for (int i = 0; i < 4; i++) {
-        const int x = i % 2 ? in + 128 : in, y = 178 + kGroupTop + i / 2 * (kEditH + kGap);
+        const int x = i % 2 ? in + 128 : in, y = 178 + group_top + i / 2 * (edit_h + dialog_gap);
         add_field_caption(x, y, 46, names[i][0]);
         g_ps_margins[i] = add_number(x + 46, y, 64, names[i][1], values[i], 0, 999999);
         g_ps_margins[i].in->callback([](Fl_Widget* field, void*) {
@@ -2890,7 +2932,7 @@ void fltk_open_page_setup_dialog(int left, int top, int right, int bottom, int p
         });
     }
 
-    add_error_slot(win, kMargin, 256, w);
+    add_error_slot(win, dialog_margin, 256, w);
     add_confirm_cancel(win, "OK", [](Fl_Widget* button, void*) {
         int m[4];
         for (int i = 0; i < 4; i++) if (!read_number(g_ps_margins[i], &m[i])) return;
