@@ -167,6 +167,20 @@ pub fn SetMapMode(hdc: usize, iMode: i32) callconv(w32cc.WINAPI) i32 {
     return exchangeAttribute(hdc, "map_mode", iMode, 1); // MM_TEXT
 }
 
+/// Retrieves the final translation origin for a specified device context.
+/// Implementation status: Partially implemented (origin is always 0, 0)
+pub fn GetDCOrgEx(_: usize, lpPoint: ?*align(1) w32.POINT) callconv(w32cc.WINAPI) i32 {
+    if (lpPoint) |pt| pt.* = .{ .x = 0, .y = 0 };
+    return 1;
+}
+
+/// Retrieves the current brush origin for the specified device context.
+/// Implementation status: Partially implemented (origin is always 0, 0)
+pub fn GetBrushOrgEx(_: usize, lpPoint: ?*align(1) w32.POINT) callconv(w32cc.WINAPI) i32 {
+    if (lpPoint) |pt| pt.* = .{ .x = 0, .y = 0 };
+    return 1;
+}
+
 /// Sets the current foreground mix mode of the specified device context.
 /// Implementation status: Fully implemented
 pub fn SetROP2(hdc: usize, rop2: i32) callconv(w32cc.WINAPI) i32 {
@@ -357,12 +371,69 @@ pub fn GetCurrentPositionEx(hdc: usize, lppt: usize) callconv(w32cc.WINAPI) i32 
 }
 
 /// Sets the viewport origin of the specified DC.
-/// Implementation status: Stub (stores no state, returns previous origin as 0,0)
-pub fn SetViewportOrgEx(_: usize, x: i32, y: i32, lppt: usize) callconv(w32cc.WINAPI) i32 {
+/// Implementation status: Partially implemented
+pub fn SetViewportOrgEx(hdc: usize, x: i32, y: i32, lppt: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("GDI32: SetViewportOrgEx(x={d}, y={d})\n", .{ x, y });
+    const old = state.setDcOrigin(hdc, x, y);
     if (lppt != 0) {
-        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt))).* = 0; // previous x
-        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt + 4))).* = 0; // previous y
+        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt))).* = old.x;
+        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt + 4))).* = old.y;
+    }
+    return 1;
+}
+
+/// Retrieves the viewport origin of the specified DC.
+/// Implementation status: Partially implemented
+pub fn GetViewportOrgEx(hdc: usize, lppt: usize) callconv(w32cc.WINAPI) i32 {
+    const cur = state.getViewportOrg(hdc);
+    if (lppt != 0) {
+        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt))).* = cur.x;
+        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt + 4))).* = cur.y;
+    }
+    return 1;
+}
+
+/// Modifies the viewport origin for a DC using the specified horizontal and vertical offsets.
+/// Implementation status: Partially implemented
+pub fn OffsetViewportOrgEx(hdc: usize, x: i32, y: i32, lppt: usize) callconv(w32cc.WINAPI) i32 {
+    const old = state.offsetViewportOrg(hdc, x, y);
+    if (lppt != 0) {
+        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt))).* = old.x;
+        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt + 4))).* = old.y;
+    }
+    return 1;
+}
+
+/// Sets the window origin of the specified DC.
+/// Implementation status: Partially implemented
+pub fn SetWindowOrgEx(hdc: usize, x: i32, y: i32, lppt: usize) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("GDI32: SetWindowOrgEx(x={d}, y={d})\n", .{ x, y });
+    const old = state.setWindowOrg(hdc, x, y);
+    if (lppt != 0) {
+        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt))).* = old.x;
+        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt + 4))).* = old.y;
+    }
+    return 1;
+}
+
+/// Retrieves the window origin of the specified DC.
+/// Implementation status: Partially implemented
+pub fn GetWindowOrgEx(hdc: usize, lppt: usize) callconv(w32cc.WINAPI) i32 {
+    const cur = state.getWindowOrg(hdc);
+    if (lppt != 0) {
+        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt))).* = cur.x;
+        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt + 4))).* = cur.y;
+    }
+    return 1;
+}
+
+/// Modifies the window origin for a DC using the specified horizontal and vertical offsets.
+/// Implementation status: Partially implemented
+pub fn OffsetWindowOrgEx(hdc: usize, x: i32, y: i32, lppt: usize) callconv(w32cc.WINAPI) i32 {
+    const old = state.offsetWindowOrg(hdc, x, y);
+    if (lppt != 0) {
+        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt))).* = old.x;
+        @as(*align(1) i32, @ptrFromInt(trace.addr(lppt + 4))).* = old.y;
     }
     return 1;
 }

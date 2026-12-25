@@ -47,8 +47,7 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
 
 fn peekMessage(lpMsg: *user32.MSG, filter: Filter, remove: bool) i32 {
     renderer.pollHostEvents();
-    const main_hwnd = user32.getGlobalHwnd();
-    var paint = false;
+    const main_hwnd = user32.activeTargetHwnd();
     {
         user32.pending_command_mutex.lock();
         defer user32.pending_command_mutex.unlock();
@@ -99,20 +98,8 @@ fn peekMessage(lpMsg: *user32.MSG, filter: Filter, remove: bool) i32 {
             lpMsg.* = user32.makeMsg(main_hwnd, w32.WM_PAINT, 0, 0);
             if (!remove) return 1;
             user32.setNeedsPaint(false);
-            paint = true;
+            return 1;
         }
-    }
-    if (paint) {
-        // The windows with a procedure of their own paint now, with no lock held:
-        // they may post or peek. The caller gets the main window's WM_PAINT.
-        const infos = user32.snapshotAllWindowInfo();
-        for (infos.entries[0..infos.count]) |*info| {
-            if (info.proc == 0 or info.hwnd == main_hwnd) continue;
-            if (trace.enable_tracing) trace.print("USER32: WM_PAINT dispatch child hwnd={x} proc={x}\n", .{ info.hwnd, info.proc });
-            var err: u32 = 0;
-            _ = user32.callWndProcSafe(info.proc, info.hwnd, w32.WM_PAINT, 0, 0, &err);
-        }
-        return 1;
     }
 
     // Check for expired SetTimer-based timers: WM_TIMER has lowest priority (after WM_PAINT)
@@ -281,8 +268,9 @@ pub fn GetMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFilt
         if (waited_ns >= paint_interval_ns) {
             waited_ns = 0;
             const filter: Filter = .{ .hwnd = hWnd, .min = wMsgFilterMin, .max = wMsgFilterMax };
-            if (!filter.takes(w32.WM_PAINT, user32.getGlobalHwnd())) continue;
-            lpMsg.* = user32.makeMsg(user32.getGlobalHwnd(), w32.WM_PAINT, 0, 0);
+            const paint_hwnd = user32.activeTargetHwnd();
+            if (!filter.takes(w32.WM_PAINT, paint_hwnd)) continue;
+            lpMsg.* = user32.makeMsg(paint_hwnd, w32.WM_PAINT, 0, 0);
             return 1;
         }
 

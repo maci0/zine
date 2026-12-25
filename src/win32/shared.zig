@@ -565,10 +565,15 @@ pub fn raw_realloc(old_ptr: ?*anyopaque, new_size: usize) ?*anyopaque {
 inline fn traceStub(comptime n: comptime_int) void {
     if (trace.enable_tracing) {
         const x86_thunks = @import("../x86/thunks.zig");
+        const platform = @import("../platform.zig");
         const ret_addr = @returnAddress();
         const label = "generic " ++ std.fmt.comptimePrint("stub{d}", .{n});
         if (x86_thunks.lookupUnresolvedName(ret_addr)) |name| {
             trace.print(label ++ " [{s}] called from {x}\n", .{ name, ret_addr });
+        } else if (comptime platform.is_wasm) {
+            trace.print(label ++ " called from {x}\n", .{ret_addr});
+        } else if (ret_addr < 6) {
+            trace.print(label ++ " called from {x}\n", .{ret_addr});
         } else {
             // Try to read the call instruction before the return address
             // to find the IAT target (FF 15 xx xx xx xx = call [iat_addr])

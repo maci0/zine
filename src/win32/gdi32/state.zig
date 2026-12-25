@@ -482,8 +482,18 @@ pub const DeviceContext = struct {
     map_mode: i32,
     /// Where LineTo starts.
     position: w32.POINT = .{},
+    /// Viewport/child origin offset applied when drawing to the screen DC.
+    origin_x: i32 = 0,
+    origin_y: i32 = 0,
+    /// Window origin offset (SetWindowOrgEx / OffsetWindowOrgEx); subtracted from drawing coords.
+    win_origin_x: i32 = 0,
+    win_origin_y: i32 = 0,
     /// Whether it draws on the selected bitmap only, never on the screen.
     memory: bool = false,
+
+    pub fn effectiveOrigin(self: DeviceContext) w32.POINT {
+        return .{ .x = self.origin_x -% self.win_origin_x, .y = self.origin_y -% self.win_origin_y };
+    }
 };
 
 /// A DC slot that belongs to no handle: handle 0 with the Win32 defaults for
@@ -553,15 +563,91 @@ pub fn registerDc(handle: usize) bool {
     // survives one unregisterDc.
     if (dc_index.find(handle) != null) return true;
     if (dc_count >= dc_entries.len) return false;
+    if (gdi_index.find(0x0B0B0015) == null) {
+        _ = registerObjectLocked(.{
+            .handle = 0x0B0B0015,
+            .obj_type = .Bitmap,
+            .data = .{ .bitmap = .{ .handle = 0x0B0B0015, .buffer = 0, .width = 1, .height = 1, .bpp = 1 } },
+        });
+    }
     const dc = &dc_entries[dc_count];
     dc.* = empty_dc;
     dc.handle = handle;
+    dc.bitmap = 0x0B0B0015; // default 1x1 stock bitmap (Windows returns non-NULL on first SelectObject)
     dc.brush = 0x0B0B0000; // WHITE_BRUSH
     dc.pen = 0x0B0B0007; // BLACK_PEN
     dc.font = 0x0B0B0011; // DEFAULT_GUI_FONT
     dc_index.put(handle, dc_count);
     dc_count += 1;
     return true;
+}
+
+/// Reads the effective drawing origin offset (viewport - window origin) for a DC.
+pub fn getDcOrigin(handle: usize) w32.POINT {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    const dc = getDc(handle) orelse return .{};
+    return dc.effectiveOrigin();
+}
+
+/// Reads the viewport origin of a DC.
+pub fn getViewportOrg(handle: usize) w32.POINT {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    const dc = getDc(handle) orelse return .{};
+    return .{ .x = dc.origin_x, .y = dc.origin_y };
+}
+
+/// Reads the window origin of a DC.
+pub fn getWindowOrg(handle: usize) w32.POINT {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    const dc = getDc(handle) orelse return .{};
+    return .{ .x = dc.win_origin_x, .y = dc.win_origin_y };
+}
+
+/// Updates the window origin offset (SetWindowOrgEx) for a DC.
+pub fn setWindowOrg(handle: usize, x: i32, y: i32) w32.POINT {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    const dc = getDc(handle) orelse return .{};
+    const old: w32.POINT = .{ .x = dc.win_origin_x, .y = dc.win_origin_y };
+    dc.win_origin_x = x;
+    dc.win_origin_y = y;
+    return old;
+}
+
+/// Offsets the window origin (OffsetWindowOrgEx) for a DC.
+pub fn offsetWindowOrg(handle: usize, dx: i32, dy: i32) w32.POINT {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    const dc = getDc(handle) orelse return .{};
+    const old: w32.POINT = .{ .x = dc.win_origin_x, .y = dc.win_origin_y };
+    dc.win_origin_x +%= dx;
+    dc.win_origin_y +%= dy;
+    return old;
+}
+
+/// Offsets the viewport origin (OffsetViewportOrgEx) for a DC.
+pub fn offsetViewportOrg(handle: usize, dx: i32, dy: i32) w32.POINT {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    const dc = getDc(handle) orelse return .{};
+    const old: w32.POINT = .{ .x = dc.origin_x, .y = dc.origin_y };
+    dc.origin_x +%= dx;
+    dc.origin_y +%= dy;
+    return old;
+}
+
+/// Updates the drawing origin offset (viewport or child client offset) for a DC.
+pub fn setDcOrigin(handle: usize, x: i32, y: i32) w32.POINT {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    const dc = getDc(handle) orelse return .{};
+    const old: w32.POINT = .{ .x = dc.origin_x, .y = dc.origin_y };
+    dc.origin_x = x;
+    dc.origin_y = y;
+    return old;
 }
 
 /// Binds a bitmap to a device context.

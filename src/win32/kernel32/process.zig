@@ -668,6 +668,23 @@ pub fn getEnvValue(name: []const u8) ?[]const u8 {
         const inherited = e_str[eq + 1 ..];
         return std.heap.page_allocator.dupe(u8, inherited) catch null;
     }
+    // Standard Windows environment defaults when unset on Linux/macOS/WASI.
+    const win_defaults = [_]struct { []const u8, []const u8 }{
+        .{ "APPDATA", "C:\\AppData" },
+        .{ "LOCALAPPDATA", "C:\\AppData" },
+        .{ "USERPROFILE", "C:\\Users\\User" },
+        .{ "HOMEDRIVE", "C:" },
+        .{ "HOMEPATH", "\\Users\\User" },
+        .{ "SystemRoot", "C:\\WINDOWS" },
+        .{ "WINDIR", "C:\\WINDOWS" },
+        .{ "TEMP", "C:\\TEMP" },
+        .{ "TMP", "C:\\TEMP" },
+    };
+    for (win_defaults) |entry| {
+        if (text_utils.eqlIgnoreCaseName(entry[0], name)) {
+            return std.heap.page_allocator.dupe(u8, entry[1]) catch null;
+        }
+    }
     return null;
 }
 
@@ -2255,6 +2272,38 @@ pub fn GlobalAddAtomW(lpString: usize) callconv(w32cc.WINAPI) u16 {
     var narrow_buf: [256]u8 = undefined;
     const name = ansi.narrowWide(trace.c_span_w(lpString), &narrow_buf);
     return addGlobalAtom("GlobalAddAtomW", name);
+}
+
+fn findGlobalAtom(label: []const u8, name: []const u8) u16 {
+    global_atom_mutex.lock();
+    defer global_atom_mutex.unlock();
+    for (global_atoms[0..global_atom_count]) |*e| {
+        if (e.len == name.len and std.mem.eql(u8, e.name[0..e.len], name)) {
+            if (trace.enable_tracing) trace.print("KERNEL32: {s}('{s}') -> 0x{X}\n", .{ label, name, e.atom });
+            return e.atom;
+        }
+    }
+    if (trace.enable_tracing) trace.print("KERNEL32: {s}('{s}') -> 0 (not found)\n", .{ label, name });
+    kernel32_error.SetLastError(2); // ERROR_FILE_NOT_FOUND
+    return 0;
+}
+
+/// Searches the global atom table for the specified character string.
+/// Implementation status: Partially implemented
+pub fn GlobalFindAtomA(lpString: usize) callconv(w32cc.WINAPI) u16 {
+    if (lpString == 0) return 0;
+    if (lpString < 0xC000) return @truncate(lpString);
+    return findGlobalAtom("GlobalFindAtomA", trace.c_span(lpString));
+}
+
+/// Wide twin of `GlobalFindAtomA`.
+/// Implementation status: Partially implemented
+pub fn GlobalFindAtomW(lpString: usize) callconv(w32cc.WINAPI) u16 {
+    if (lpString == 0) return 0;
+    if (lpString < 0xC000) return @truncate(lpString);
+    var narrow_buf: [256]u8 = undefined;
+    const name = ansi.narrowWide(trace.c_span_w(lpString), &narrow_buf);
+    return findGlobalAtom("GlobalFindAtomW", name);
 }
 
 /// The guest computer name both twins report: one source of truth, so a

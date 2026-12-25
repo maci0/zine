@@ -25,8 +25,17 @@ fn resSizeCacheIndex(ptr: usize) usize {
     return ((ptr >> 2) *% 2654435761) & (RES_SIZE_CACHE_SLOTS - 1);
 }
 
-fn cacheResourceSize(data: []const u8) usize {
-    const ptr = hostToGuest(@intFromPtr(data.ptr));
+fn moduleGuestBase(m: *const @import("../../loader/module.zig").Module) usize {
+    if (state.main_module) |mm| {
+        if (mm == m and state.main_module_handle != 0) return state.main_module_handle;
+    }
+    if (m.image_base != 0) return m.image_base;
+    return hostToGuest(@intFromPtr(m.mapped_memory.ptr));
+}
+
+fn cacheResourceSize(m: *const @import("../../loader/module.zig").Module, data: []const u8) usize {
+    const rva = @intFromPtr(data.ptr) - @intFromPtr(m.mapped_memory.ptr);
+    const ptr = moduleGuestBase(m) + rva;
     if (data.len <= 0xFFFF_FFFF) {
         res_size_mutex.lock();
         res_size_cache[resSizeCacheIndex(ptr)] = .{ .ptr = ptr, .size = @intCast(data.len) };
@@ -74,8 +83,9 @@ fn findResource(comptime Char: type, hModule: usize, lpName: usize, lpType: usiz
     if (trace.enable_tracing) trace.print("KERNEL32: FindResource(hMod={x}, name={x}, type={x})\n", .{ hModule, lpName, lpType });
     const m = state.moduleForInstance(if (hModule == 0) state.main_module_handle else hModule) orelse return fail(ERROR_RESOURCE_NAME_NOT_FOUND);
     const data = m.getResourceByKeys(resourceKey(Char, lpType), resourceKey(Char, lpName)) orelse return fail(ERROR_RESOURCE_NAME_NOT_FOUND);
-    if (trace.enable_tracing) trace.print("  -> {x} (size={d})\n", .{ @intFromPtr(data.ptr), data.len });
-    return cacheResourceSize(data);
+    const ptr = cacheResourceSize(m, data);
+    if (trace.enable_tracing) trace.print("  -> {x} (size={d})\n", .{ ptr, data.len });
+    return ptr;
 }
 
 /// Returns a handle for obtaining a pointer to the specified resource's first byte in memory.
@@ -94,7 +104,7 @@ pub fn stub_SizeofResource(hModule: usize, hResInfo: usize) callconv(w32cc.WINAP
     if (hResInfo == 0) return 0;
     if (lookupResourceSize(hResInfo)) |cached_size| return cached_size;
     const m = state.moduleForInstance(if (hModule == 0) state.main_module_handle else hModule) orelse return 0;
-    const offset = trace.addr(hResInfo) -% @intFromPtr(m.mapped_memory.ptr);
+    const offset = hResInfo -% moduleGuestBase(m);
     if (offset >= m.mapped_memory.len) return 0;
     const pe_res = @import("../../pe_resources.zig");
     const res_dir = m.parser.getNtHeaders().OptionalHeader.DataDirectory[@import("../../pe.zig").IMAGE_DIRECTORY_ENTRY_RESOURCE];

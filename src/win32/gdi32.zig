@@ -39,6 +39,8 @@ pub const getDc = state.getDc;
 pub const copyDc = state.copyDc;
 pub const unregisterDc = state.unregisterDc;
 pub const registerDc = state.registerDc;
+pub const setDcOrigin = state.setDcOrigin;
+pub const getDcOrigin = state.getDcOrigin;
 pub const bindDcBitmap = state.bindDcBitmap;
 pub const getDcDibCopy = state.getDcDibCopy;
 pub const gdi_objects = &state.gdi_objects;
@@ -78,6 +80,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CreateHalftonePalette", object.CreateHalftonePalette);
     try environment.addBuiltinExportComptime(m, "CreatePatternBrush", object.CreatePatternBrush);
     try environment.addBuiltinExportComptime(m, "CreateFontIndirectW", object.CreateFontIndirectW);
+    try environment.addBuiltinExportComptime(m, "AddFontMemResourceEx", object.AddFontMemResourceEx);
+    try environment.addBuiltinExportComptime(m, "RemoveFontMemResourceEx", object.RemoveFontMemResourceEx);
     try environment.addBuiltinExportComptime(m, "GetObjectW", object.GetObjectW);
 
     // Device Context (dc.zig)
@@ -88,6 +92,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "RestoreDC", dc.RestoreDC);
     try environment.addBuiltinExportComptime(m, "SetBkMode", dc.SetBkMode);
     try environment.addBuiltinExportComptime(m, "SetBkColor", dc.SetBkColor);
+    try environment.addBuiltinExportComptime(m, "GetDCOrgEx", dc.GetDCOrgEx);
+    try environment.addBuiltinExportComptime(m, "GetBrushOrgEx", dc.GetBrushOrgEx);
     try environment.addBuiltinExportComptime(m, "SetTextColor", dc.SetTextColor);
     try environment.addBuiltinExportComptime(m, "GetTextColor", dc.GetTextColor);
     try environment.addBuiltinExportComptime(m, "SetStretchBltMode", dc.SetStretchBltMode);
@@ -145,6 +151,11 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetTextExtentPointW", dc.GetTextExtentPoint32W);
     try environment.addBuiltinExportComptime(m, "CreateDIBitmap", drawing.CreateDIBitmap);
     try environment.addBuiltinExportComptime(m, "SetViewportOrgEx", dc.SetViewportOrgEx);
+    try environment.addBuiltinExportComptime(m, "GetViewportOrgEx", dc.GetViewportOrgEx);
+    try environment.addBuiltinExportComptime(m, "OffsetViewportOrgEx", dc.OffsetViewportOrgEx);
+    try environment.addBuiltinExportComptime(m, "SetWindowOrgEx", dc.SetWindowOrgEx);
+    try environment.addBuiltinExportComptime(m, "GetWindowOrgEx", dc.GetWindowOrgEx);
+    try environment.addBuiltinExportComptime(m, "OffsetWindowOrgEx", dc.OffsetWindowOrgEx);
     try environment.addBuiltinExportComptime(m, "GetTextExtentPointA", dc.GetTextExtentPoint32A);
     try environment.addBuiltinExportComptime(m, "GetDIBColorTable", object.GetDIBColorTable);
     try environment.addBuiltinExportComptime(m, "SetDIBColorTable", object.SetDIBColorTable);
@@ -167,9 +178,10 @@ pub fn register(environment: *env.Environment) !void {
             "GetLayout", "StartPage",
         } },
         .{ 2, .{
-            "CopyEnhMetaFileA", "GetClipBox",        "GetClipRgn",    "GetNearestPaletteIndex", "GetWindowOrgEx",
-            "PlayMetaFile",     "ResizePalette",     "SelectClipRgn", "SetAbortProc",           "SetEnhMetaFileBits",
-            "SetLayout",        "SetMetaFileBitsEx", "StartDocA",     "StartDocW",
+            "CopyEnhMetaFileA",   "GetClipBox",    "GetClipRgn",        "GetNearestPaletteIndex",
+            "PlayMetaFile",       "ResizePalette", "SelectClipRgn",     "SetAbortProc",
+            "SetEnhMetaFileBits", "SetLayout",     "SetMetaFileBitsEx", "StartDocA",
+            "StartDocW",
         } },
         .{ 3, .{
             "CreatePolygonRgn",             "DPtoLP",            "FillRgn", "GetBitmapBits", "GetEnhMetaFileBits", "GetEnhMetaFileHeader",
@@ -178,7 +190,7 @@ pub fn register(environment: *env.Environment) !void {
         } },
         .{ 4, .{
             "EnumFontFamiliesW",  "EnumFontsW",           "EnumMetaFile",  "GetPaletteEntries", "GetSystemPaletteEntries",
-            "PlayMetaFileRecord", "SetBitmapDimensionEx", "SetBrushOrgEx", "SetWindowOrgEx",
+            "PlayMetaFileRecord", "SetBitmapDimensionEx", "SetBrushOrgEx",
         } },
         .{ 5, .{
             "EnumFontFamiliesExA", "EnumFontFamiliesExW", "Escape", "ExtCreatePen", "ExtFloodFill",

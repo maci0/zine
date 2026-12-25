@@ -15,6 +15,18 @@ changes take the next minor version.
 
 ### Unreleased
 
+#### Added
+
+- Demo website: enabled Game Boy APU audio in `gbemu.exe` via `waveOut`, added a Win2K tray volume flyout with slider and mute control, and added the Holiday Island launcher (`HolidayIslandLauncher.exe`) under Programs -> Demos.
+- Win32: added `AddFontMemResourceEx`/`RemoveFontMemResourceEx`, `GetDCOrgEx`, `GetBrushOrgEx`, `SetWindowOrgEx`/`GetWindowOrgEx`/`OffsetWindowOrgEx`, `GetViewportOrgEx`/`OffsetViewportOrgEx`, `GlobalFindAtomA`/`W`, `GetStringTypeExA`, `EnumCalendarInfoA`, `mciSendCommandA`/`mciGetErrorStringA`, `midiOutSetVolume`, and `CreateIcon`/`CreateIconIndirect`/`CreateIconFromResourceEx` stubs.
+- Win32: added default Windows environment variables (`APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `SystemRoot`, `WINDIR`, `TEMP`, `TMP`) when unset on Linux, macOS, or WASI.
+
+#### Fixed
+
+- Win32: fixed Delphi VCL and multi-form apps (`HolidayIslandLauncher.exe`, `HOLIDAY32HD.EXE`): re-read `WNDPROC` after `WM_NCCREATE`, deliver synchronous `WM_SIZE` in `SetWindowPos`, paint visible child windows after the parent with DC viewport/window origins, give secondary top-level forms distinct handles with mouse hit-testing, provide a 1x1 stock bitmap on new DCs so `SelectObject` returns non-NULL, resolve imports without a `.dll` suffix (such as `WAVEMIX`), and return module guest addresses from `FindResource`/`SizeofResource` and `VirtualQuery` on WASM32.
+- Fixed `--trace-api` null-pointer panic in `traceStub` on WASM32.
+- Demo website: fixed maximized window overflow on mobile viewports and updated the Welcome version badge to `v0.22.0`.
+
 ### 0.22.0 (2026-12-25)
 
 #### Added

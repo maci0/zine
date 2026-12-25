@@ -237,6 +237,22 @@ pub fn CreateFontIndirectA(lplf: ?*align(1) const w32.LOGFONTA) callconv(w32cc.W
     return createLogFont("CreateFontIndirectA", fd);
 }
 
+/// Stub: acknowledges an in-memory font resource and returns a non-zero handle.
+/// Implementation status: Stub
+pub fn AddFontMemResourceEx(pbFont: ?*const anyopaque, cbSize: u32, _: ?*const anyopaque, pcFonts: ?*align(1) u32) callconv(w32cc.WINAPI) usize {
+    if (trace.enable_tracing) trace.print("GDI32: AddFontMemResourceEx(cbSize={d})\n", .{cbSize});
+    if (pbFont == null or cbSize == 0) return 0;
+    if (pcFonts) |out| out.* = 1;
+    return state.nextHandle();
+}
+
+/// Stub: acknowledges removal of an in-memory font resource handle.
+/// Implementation status: Stub
+pub fn RemoveFontMemResourceEx(fh: usize) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("GDI32: RemoveFontMemResourceEx(fh={x})\n", .{fh});
+    return if (fh != 0) 1 else 0;
+}
+
 /// CreateFontIndirectA for a LOGFONTW, which has the same fields up to the
 /// face name of 32 wide characters.
 pub fn CreateFontIndirectW(lplf: ?*align(1) const w32.LOGFONTA) callconv(w32cc.WINAPI) usize {

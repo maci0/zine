@@ -323,10 +323,15 @@ pub fn sendCreate(proc: usize, hwnd: usize, create_struct: usize) bool {
     const nc_result = user32.callWndProcSafe(proc, hwnd, 0x0081, 0, lp, &err_flag); // WM_NCCREATE
     if (err_flag != 0) return true;
     if (nc_result == 0) return false;
-    const result = user32.callWndProcSafe(proc, hwnd, 0x0001, 0, lp, &err_flag); // WM_CREATE
+    // WM_NCCREATE may subclass the window (e.g. Delphi VCL InitWndProc).
+    const cur = user32.windowProcOf(hwnd);
+    const create_proc = if (cur != 0) cur else proc;
+    const result = user32.callWndProcSafe(create_proc, hwnd, 0x0001, 0, lp, &err_flag); // WM_CREATE
     if (err_flag != 0 or result != -1) return true;
-    sendOwn(proc, hwnd, w32.WM_DESTROY);
-    sendOwn(proc, hwnd, WM_NCDESTROY);
+    const destroy_cur = user32.windowProcOf(hwnd);
+    const destroy_proc = if (destroy_cur != 0) destroy_cur else create_proc;
+    sendOwn(destroy_proc, hwnd, w32.WM_DESTROY);
+    sendOwn(destroy_proc, hwnd, WM_NCDESTROY);
     return false;
 }
 
@@ -360,7 +365,11 @@ fn createWindowExInternal(
         kernel32_error.SetLastError(1407); // ERROR_CANNOT_FIND_WND_CLASS
         return 0;
     }
-    if (!is_child) {
+    // Secondary top-level windows (e.g. Delphi secondary forms, TPUtilWindow,
+    // WAVEMIX callback window) created after the main form exists get their own
+    // unique HWND rather than aliasing onto main_hwnd (0x123).
+    const is_secondary_toplevel = !is_child and user32.getGlobalHwnd() != 0 and user32.getMainFormCreated();
+    if (!is_child and !is_secondary_toplevel) {
         const is_first_or_main = (user32.getGlobalHwnd() == 0) or !user32.getMainFormCreated();
 
         if (is_first_or_main) {
@@ -857,10 +866,18 @@ pub fn stub_SetWindowPos(hWnd: usize, hWndInsertAfter: usize, X: i32, Y: i32, cx
         renderer.setResolution(@intCast(user32.getCurrentClientWidth()), @intCast(user32.getCurrentClientHeight()));
         renderer.setWindowPos(cx, cy, user32.getCurrentClientWidth(), user32.getCurrentClientHeight());
 
-        // Post WM_SIZE so the app knows the client area changed
+        // Send WM_SIZE synchronously so frameworks (e.g. Delphi VCL) see the
+        // updated client dimensions before the next SetWindowPos call.
         const cw: u32 = @intCast(@as(u16, @truncate(@as(u32, @bitCast(user32.getCurrentClientWidth())))));
         const ch: u32 = @intCast(@as(u16, @truncate(@as(u32, @bitCast(user32.getCurrentClientHeight())))));
-        user32.postGenericMessage(w32.WM_SIZE, w32.SIZE_RESTORED, @as(isize, @intCast((ch << 16) | cw)));
+        const lparam: isize = @intCast((ch << 16) | cw);
+        const wndproc = user32.windowProcOf(hWnd);
+        if (wndproc != 0) {
+            var err: u32 = 0;
+            _ = user32.callWndProcSafe(wndproc, hWnd, w32.WM_SIZE, w32.SIZE_RESTORED, lparam, &err);
+        } else {
+            user32.postGenericMessage(w32.WM_SIZE, w32.SIZE_RESTORED, lparam);
+        }
     } else if (!is_main_window) {
         placeChild(hWnd, X, Y, cx, cy, uFlags);
         // Child window: if it's the edit/rich-edit control, resize it in the renderer
@@ -874,17 +891,35 @@ pub fn stub_SetWindowPos(hWnd: usize, hWndInsertAfter: usize, X: i32, Y: i32, cx
 }
 
 const SWP_NOMOVE: u32 = 0x0002;
+const WS_VISIBLE: i32 = 0x10000000;
 
 /// Moves a window inside its parent. One with a procedure hears of a new size.
 fn placeChild(hWnd: usize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) void {
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+    const SWP_HIDEWINDOW: u32 = 0x0080;
     const proc = blk: {
         user32.window_info_mutex.lock();
         defer user32.window_info_mutex.unlock();
         const info = user32.findWindowInfoLocked(hWnd) orelse return;
+        if ((flags & SWP_SHOWWINDOW) != 0) info.style |= WS_VISIBLE;
+        if ((flags & SWP_HIDEWINDOW) != 0) info.style &= ~WS_VISIBLE;
         const old = info.rect orelse return;
         const left, const top = if ((flags & SWP_NOMOVE) != 0) .{ old.left, old.top } else .{ x, y };
         const width, const height = if ((flags & w32.SWP_NOSIZE) != 0) .{ old.right - old.left, old.bottom - old.top } else .{ @max(cx, 0), @max(cy, 0) };
         info.rect = .{ .left = left, .top = top, .right = left +| width, .bottom = top +| height };
+        if (info.parent == 0 and width > 0 and height > 0) {
+            if ((flags & SWP_SHOWWINDOW) != 0 or ((info.style & WS_VISIBLE) != 0 and user32.getActiveFormHwnd() == hWnd)) {
+                user32.setActiveFormHwnd(hWnd);
+                renderer.setResolution(@intCast(width), @intCast(height));
+                user32.setNeedsPaint(true);
+            } else if ((flags & SWP_HIDEWINDOW) != 0 and user32.getActiveFormHwnd() == hWnd) {
+                user32.setActiveFormHwnd(0);
+                if (user32.getCurrentClientWidth() > 0 and user32.getCurrentClientHeight() > 0) {
+                    renderer.setResolution(@intCast(user32.getCurrentClientWidth()), @intCast(user32.getCurrentClientHeight()));
+                }
+                user32.setNeedsPaint(true);
+            }
+        }
         if (width == old.right - old.left and height == old.bottom - old.top) return;
         break :blk info.proc;
     };
@@ -900,6 +935,35 @@ pub fn stub_MoveWindow(hWnd: usize, X: i32, Y: i32, nWidth: i32, nHeight: i32, b
 
 pub fn stub_ShowWindow(hWnd: usize, nCmdShow: i32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("USER32: ShowWindow(hwnd={x}, nCmdShow={d})\n", .{ hWnd, nCmdShow });
+
+    if (!isMain(hWnd)) {
+        var top_w: i32 = 0;
+        var top_h: i32 = 0;
+        var is_top = false;
+        user32.window_info_mutex.lock();
+        if (user32.findWindowInfoLocked(hWnd)) |info| {
+            if (info.parent == 0) {
+                is_top = true;
+                if (info.rect) |r| {
+                    top_w = r.right -| r.left;
+                    top_h = r.bottom -| r.top;
+                }
+            }
+        }
+        user32.window_info_mutex.unlock();
+        if (is_top) {
+            if (nCmdShow != 0 and top_w > 0 and top_h > 0) {
+                user32.setActiveFormHwnd(hWnd);
+                renderer.setResolution(@intCast(top_w), @intCast(top_h));
+            } else if (nCmdShow == 0 and user32.getActiveFormHwnd() == hWnd) {
+                user32.setActiveFormHwnd(0);
+                if (user32.getCurrentClientWidth() > 0 and user32.getCurrentClientHeight() > 0) {
+                    renderer.setResolution(@intCast(user32.getCurrentClientWidth()), @intCast(user32.getCurrentClientHeight()));
+                }
+            }
+        }
+        user32.setNeedsPaint(true);
+    }
 
     // When showing (not hiding), trigger a paint cycle and dispatch
     // WM_SIZE + WM_SHOWWINDOW so Delphi lays out controls
@@ -950,6 +1014,13 @@ pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     if (!hook.allows(hook.HCBT_DESTROYWND, hWnd, 0)) return 0;
     // Send WM_DESTROY to WndProc so the app calls PostQuitMessage
     sendOwn(destroyProcOf(hWnd), hWnd, w32.WM_DESTROY);
+    if (user32.getActiveFormHwnd() == hWnd) {
+        user32.setActiveFormHwnd(0);
+        if (user32.getCurrentClientWidth() > 0 and user32.getCurrentClientHeight() > 0) {
+            renderer.setResolution(@intCast(user32.getCurrentClientWidth()), @intCast(user32.getCurrentClientHeight()));
+        }
+        user32.setNeedsPaint(true);
+    }
     // Release the per-window registry entries so create/destroy cycles don't
     // exhaust the fixed tables. Descendants first (in any order, as every slot
     // is dropped): a parent destroy must not leave children pinned in the
@@ -1126,8 +1197,9 @@ pub fn stub_FillRect(hDC: usize, lprc: usize, hbr: usize) callconv(w32cc.WINAPI)
     if (lprc == 0) return 0;
     const color = display.brushColor(hbr) orelse return 0;
     if (drawing.getFramebufferForDc(hDC)) |fb| {
+        const origin = gdi32.getDcOrigin(hDC);
         const rect = @as(*align(1) const w32.RECT, @ptrFromInt(trace.addr(lprc)));
-        fb.fillRect(rect.left, rect.top, rect.right -| rect.left, rect.bottom -| rect.top, color);
+        fb.fillRect(rect.left +% origin.x, rect.top +% origin.y, rect.right -| rect.left, rect.bottom -| rect.top, color);
         if (fb.is_screen) renderer.markScreenDirty();
     }
     return 1;
@@ -1159,6 +1231,15 @@ pub fn stub_BeginPaint(hWnd: usize, lpPaint: usize) callconv(w32cc.WINAPI) usize
     // its selected pen/brush/font. GetDC does this; BeginPaint must too, or
     // every drawing call falls back to default colors.
     ensureWindowDcRegistered();
+    const is_top = isMain(hWnd) or (if (user32.snapshotWindowInfo(hWnd)) |info| info.parent == 0 else false);
+    if (!is_top) {
+        const root_hwnd = user32.activeTargetHwnd();
+        const root_area = clientArea(root_hwnd);
+        const child_area = clientArea(hWnd);
+        _ = gdi32.setDcOrigin(hdc, child_area.left -% root_area.left, child_area.top -% root_area.top);
+    } else {
+        _ = gdi32.setDcOrigin(hdc, 0, 0);
+    }
 
     // Erase first: PAINTSTRUCT says what is left to do.
     const erase = !isMain(hWnd) or user32.getBgNeedsErase();
@@ -1176,9 +1257,60 @@ pub fn stub_BeginPaint(hWnd: usize, lpPaint: usize) callconv(w32cc.WINAPI) usize
     return hdc;
 }
 
+/// Finds the topmost visible child/owned window whose client area contains (x, y)
+/// relative to `root_hwnd`, returning the target HWND and its local coordinates.
+pub fn hitTestMouse(root_hwnd: usize, x: i32, y: i32) struct { hwnd: usize, x: i32, y: i32 } {
+    const root_area = clientArea(root_hwnd);
+    const screen_x = root_area.left +% x;
+    const screen_y = root_area.top +% y;
+    const infos = user32.snapshotAllWindowInfo();
+    var i: usize = infos.count;
+    while (i > 0) {
+        i -= 1;
+        const info = &infos.entries[i];
+        if (info.proc == 0 or info.hwnd == root_hwnd) continue;
+        if (!isChildTreeVisible(info.hwnd, root_hwnd)) continue;
+        const area = clientArea(info.hwnd);
+        if (screen_x >= area.left and screen_x < area.right and
+            screen_y >= area.top and screen_y < area.bottom)
+        {
+            return .{ .hwnd = info.hwnd, .x = screen_x -% area.left, .y = screen_y -% area.top };
+        }
+    }
+    return .{ .hwnd = root_hwnd, .x = x, .y = y };
+}
+
+fn isChildTreeVisible(hwnd: usize, root_hwnd: usize) bool {
+    var cur = hwnd;
+    var depth: usize = 0;
+    while (cur != 0 and cur != root_hwnd and depth < 32) : (depth += 1) {
+        const info = user32.snapshotWindowInfo(cur) orelse return false;
+        if ((info.style & WS_VISIBLE) == 0) return false;
+        if (info.parent == 0) return false;
+        cur = info.parent;
+    }
+    return cur == root_hwnd;
+}
+
+var painting_children: std.atomic.Value(bool) = .init(false);
+
 pub fn stub_EndPaint(hWnd: usize, lpPaint: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hWnd;
     _ = lpPaint;
+    _ = gdi32.setDcOrigin(0xDC123, 0, 0);
+    // Paint visible child controls after the root window has erased/drawn its own background.
+    const root_hwnd = user32.activeTargetHwnd();
+    if (hWnd == root_hwnd and !painting_children.swap(true, .acq_rel)) {
+        defer painting_children.store(false, .release);
+        const infos = user32.snapshotAllWindowInfo();
+        for (infos.entries[0..infos.count]) |*info| {
+            if (info.proc == 0 or info.hwnd == root_hwnd) continue;
+            if (!isChildTreeVisible(info.hwnd, root_hwnd)) continue;
+            if (trace.enable_tracing) trace.print("USER32: WM_PAINT dispatch child hwnd={x} proc={x}\n", .{ info.hwnd, info.proc });
+            var err: u32 = 0;
+            _ = user32.callWndProcSafe(info.proc, info.hwnd, w32.WM_PAINT, 0, 0, &err);
+        }
+        _ = gdi32.setDcOrigin(0xDC123, 0, 0);
+    }
     // Flush any batched screen updates accumulated during BeginPaint..EndPaint
     renderer.flushScreenIfDirty();
     return 1;

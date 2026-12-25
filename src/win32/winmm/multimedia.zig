@@ -26,6 +26,30 @@ pub fn setWaveoutVolume(v: u32) void {
     @atomicStore(u32, &waveout_volume, v, .release);
 }
 
+/// Stub: handles MCI open/status/play/stop/close silently so Delphi TMediaPlayer
+/// does not raise modal "No MCI device open" errors when playing intro/music.
+/// Implementation status: Stub
+pub fn mciSendCommandA(wDeviceID: u32, uMessage: u32, fdwCommand: u32, dwParam: usize) callconv(w32cc.WINAPI) u32 {
+    if (trace.enable_tracing) trace.print("WINMM: mciSendCommandA(dev={d}, msg=0x{x}, flags=0x{x})\n", .{ wDeviceID, uMessage, fdwCommand });
+    if (dwParam != 0) {
+        const ptr: [*]align(1) u32 = @ptrFromInt(trace.addr(dwParam));
+        switch (uMessage) {
+            0x0803 => ptr[1] = 1, // MCI_OPEN -> wDeviceID = 1
+            0x0814 => { // MCI_STATUS
+                const item = ptr[2];
+                ptr[1] = switch (item) {
+                    4 => 525, // MCI_STATUS_MODE -> MCI_MODE_STOP
+                    7 => 1, // MCI_STATUS_READY -> TRUE
+                    else => 0,
+                };
+            },
+            0x080B => ptr[1] = 1, // MCI_GETDEVCAPS -> TRUE
+            else => {},
+        }
+    }
+    return 0; // MMSYSERR_NOERROR
+}
+
 /// Implementation status: Partially implemented
 pub fn timeGetTime() callconv(w32cc.WINAPI) u32 {
     // Called in tight timing loops; yield to avoid 100% CPU usage.

@@ -8,6 +8,7 @@ const w32cc = @import("../../calling_convention.zig");
 const x86_memory = @import("../../x86/memory.zig");
 const log = @import("../../log.zig");
 const stub_common = @import("../shared.zig");
+const state = @import("state.zig");
 
 /// Access the shared guest memory global.
 /// Implementation status: Fully implemented
@@ -234,14 +235,36 @@ pub fn VirtualQuery(lpAddress: usize, lpBuffer_ptr: usize, dwLength: usize) call
     if (trace.enable_tracing) trace.print("KERNEL32: VirtualQuery(addr={x})\n", .{lpAddress});
 
     if (lpBuffer_ptr != 0 and dwLength >= 28) {
-        const mbi = @as(*w32.MEMORY_BASIC_INFORMATION, @ptrFromInt(lpBuffer_ptr));
-        mbi.BaseAddress = @intCast(lpAddress & ~@as(usize, 0xFFF));
-        mbi.AllocationBase = @intCast(lpAddress & ~@as(usize, 0xFFF));
+        const mbi = @as(*align(1) w32.MEMORY_BASIC_INFORMATION, @ptrFromInt(trace.addr(lpBuffer_ptr)));
+        const page_base = lpAddress & ~@as(usize, 0xFFF);
+        var alloc_base: usize = page_base;
+        var region_size: usize = 4096;
+        var mem_type: u32 = w32.MEM_MAPPED;
+        if (state.main_module) |mm| {
+            const mm_base = if (state.main_module_handle != 0) state.main_module_handle else mm.image_base;
+            if (lpAddress >= mm_base and lpAddress < mm_base + mm.mapped_memory.len) {
+                alloc_base = mm_base;
+                region_size = (mm_base + mm.mapped_memory.len) - page_base;
+                mem_type = 0x1000000; // MEM_IMAGE
+            }
+        }
+        if (mem_type != 0x1000000) {
+            if (state.global_env) |genv| {
+                if (genv.registry.moduleContaining(lpAddress)) |mod| {
+                    const mod_base = if (mod.image_base != 0) mod.image_base else @intFromPtr(mod.mapped_memory.ptr);
+                    alloc_base = mod_base;
+                    region_size = (mod_base + mod.mapped_memory.len) - page_base;
+                    mem_type = 0x1000000; // MEM_IMAGE
+                }
+            }
+        }
+        mbi.BaseAddress = @intCast(page_base);
+        mbi.AllocationBase = @intCast(alloc_base);
         mbi.AllocationProtect = w32.PAGE_READWRITE;
-        mbi.RegionSize = 4096;
+        mbi.RegionSize = @intCast(region_size);
         mbi.State = w32.MEM_COMMIT;
         mbi.Protect = w32.PAGE_READWRITE;
-        mbi.Type = w32.MEM_MAPPED;
+        mbi.Type = mem_type;
         return 28;
     }
     return 0;

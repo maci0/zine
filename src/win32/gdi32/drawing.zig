@@ -48,13 +48,18 @@ pub fn StretchBlt(hdcDest: usize, xDest: i32, yDest: i32, wDest: i32, hDest: i32
 }
 
 /// Draws the bitmap or screen of `hdcSrc` on the surface of `hdcDest`.
-fn blitDc(hdcDest: usize, hdcSrc: usize, x: Axis, y: Axis, rop: u32) i32 {
+fn blitDc(hdcDest: usize, hdcSrc: usize, x_in: Axis, y_in: Axis, rop: u32) i32 {
+    const dc = dcState(hdcDest);
+    const origin = dc.effectiveOrigin();
+    var x = x_in;
+    var y = y_in;
+    x.dst +%= origin.x;
+    y.dst +%= origin.y;
     const code = surface.ropCode(rop);
     if (!surface.usesSource(code)) return patternBlt(hdcDest, x, y, code);
     if (hdcSrc == 0) return 0;
     const src = surfaceForDc(hdcSrc);
     const dest = surfaceForDc(hdcDest);
-    const dc = dcState(hdcDest);
     const brush = selectedBrush(dc);
     if (surface.usesPattern(code) and brushIsNull(brush.style)) return 1;
     var mode: surface.BlitMode = .ofRop(rop, brush.color);
@@ -180,7 +185,9 @@ pub fn StretchDIBits(hdc: usize, xDest: i32, yDest: i32, DestWidth: i32, DestHei
 
 /// Drawing surface of a DC: its selected DIB, else the screen.
 fn surfaceForDc(hdc: usize) FramebufferInfo {
-    if (state.getDcDibCopy(hdc)) |dib| return .ofBitmap(&dib);
+    if (state.getDcDibCopy(hdc)) |dib| {
+        if (dib.buffer != 0) return .ofBitmap(&dib);
+    }
     // A memory DC starts with a bitmap of one pixel, which shows nowhere.
     if (dcState(hdc).memory) return .{ .buf = &.{}, .w = 0, .h = 0, .is_screen = false };
     return surface.screenSurface();
@@ -241,10 +248,13 @@ pub fn TextOutW(hdc: usize, x: i32, y: i32, lpString: usize, c: i32) callconv(w3
 }
 
 /// Draws CP1252 text with the reference point the DC's text alignment names.
-fn drawText(hdc: usize, x: i32, y: i32, text: []const u8) void {
+fn drawText(hdc: usize, x_in: i32, y_in: i32, text: []const u8) void {
     const fb = surfaceForDc(hdc);
     const font = @import("font5x7.zig");
     const dc = dcState(hdc);
+    const origin = dc.effectiveOrigin();
+    const x = x_in +% origin.x;
+    const y = y_in +% origin.y;
     const width = @as(i32, @intCast(text.len)) * font.glyph_width;
     const left = x -| switch (dc.text_align & 6) {
         2 => width, // TA_RIGHT
@@ -324,8 +334,13 @@ pub fn LineTo(hdc: usize, x: i32, y: i32) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
-pub fn Rectangle(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callconv(w32cc.WINAPI) i32 {
+pub fn Rectangle(hdc: usize, left_in: i32, top_in: i32, right_in: i32, bottom_in: i32) callconv(w32cc.WINAPI) i32 {
     const dc = dcState(hdc);
+    const origin = dc.effectiveOrigin();
+    const left = left_in +% origin.x;
+    const top = top_in +% origin.y;
+    const right = right_in +% origin.x;
+    const bottom = bottom_in +% origin.y;
     const fb = shapeSurface(hdc, &dc);
     const pen = selectedPen(dc);
     const brush = selectedBrush(dc);
@@ -479,7 +494,8 @@ pub fn CreateDIBitmap(hdc: usize, lpbmih: usize, init: u32, lpbInit: usize, lpbm
 pub fn PatBlt(hdc: usize, x: i32, y: i32, w: i32, h: i32, rop: u32) callconv(w32cc.WINAPI) i32 {
     const code = surface.ropCode(rop);
     if (surface.usesSource(code)) return 0;
-    return patternBlt(hdc, .unscaled(x, 0, w), .unscaled(y, 0, h), code);
+    const origin = dcState(hdc).effectiveOrigin();
+    return patternBlt(hdc, .unscaled(x +% origin.x, 0, w), .unscaled(y +% origin.y, 0, h), code);
 }
 
 /// ExtTextOutA: extended text output with opaque rectangle and character positioning.

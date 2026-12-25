@@ -715,8 +715,24 @@ pub fn postMessageOnce(hwnd: usize, message: u32, wParam: usize, lParam: isize) 
     postMessageTo(hwnd, message, wParam, lParam);
 }
 
+/// Active secondary top-level form (e.g. Delphi modal/popup form); 0 means main_hwnd.
+var active_form_hwnd: std.atomic.Value(usize) = .init(0);
+
+pub fn getActiveFormHwnd() usize {
+    return active_form_hwnd.load(.acquire);
+}
+
+pub fn setActiveFormHwnd(hwnd: usize) void {
+    active_form_hwnd.store(hwnd, .release);
+}
+
+pub fn activeTargetHwnd() usize {
+    const active = getActiveFormHwnd();
+    return if (active != 0) active else getGlobalHwnd();
+}
+
 pub fn postGenericMessage(msg_id: u32, wParam: usize, lParam: isize) void {
-    postMessageTo(getGlobalHwnd(), msg_id, wParam, lParam);
+    postMessageTo(activeTargetHwnd(), msg_id, wParam, lParam);
 }
 
 // --- Renderer Input Callbacks ---

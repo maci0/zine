@@ -375,6 +375,10 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetComputerNameW", kernel32_process.GetComputerNameW);
     try environment.addBuiltinExportComptime(m, "GetComputerNameA", kernel32_process.GetComputerNameA);
     try environment.addBuiltinExportComptime(m, "GlobalAddAtomA", kernel32_process.GlobalAddAtomA);
+    try environment.addBuiltinExportComptime(m, "GlobalFindAtomA", kernel32_process.GlobalFindAtomA);
+    try environment.addBuiltinExportComptime(m, "GlobalFindAtomW", kernel32_process.GlobalFindAtomW);
+    try environment.addBuiltinExportComptime(m, "GetStringTypeExA", stub_args5);
+    try environment.addBuiltinExportComptime(m, "EnumCalendarInfoA", stub_args4);
     try environment.addBuiltinExportComptime(m, "GlobalDeleteAtom", stub_args1);
     try environment.addBuiltinExportComptime(m, "GetEnvironmentVariableW", kernel32_process.GetEnvironmentVariableW);
     try environment.addBuiltinExportComptime(m, "SetEnvironmentVariableW", kernel32_process.SetEnvironmentVariableW);

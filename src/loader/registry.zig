@@ -574,6 +574,22 @@ pub const Registry = struct {
         }.key);
     }
 
+    /// Finds the loaded module whose guest image range contains `addr`.
+    pub fn moduleContaining(self: *Registry, addr: usize) ?*Module {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        for (self.load_order.items) |m| {
+            const base = if (m.image_base != 0) m.image_base else @intFromPtr(m.mapped_memory.ptr);
+            if (addr >= base and addr < base + m.mapped_memory.len) return m;
+        }
+        var it = self.modules.valueIterator();
+        while (it.next()) |m| {
+            const base = if (m.*.image_base != 0) m.*.image_base else @intFromPtr(m.*.mapped_memory.ptr);
+            if (addr >= base and addr < base + m.*.mapped_memory.len) return m.*;
+        }
+        return null;
+    }
+
     /// Finds the loaded module whose mapping starts at `handle`, the guest
     /// HINSTANCE form. A handle that names no mapping is not readable: every
     /// offset inside such an image would be unchecked.
@@ -627,7 +643,15 @@ pub const Registry = struct {
             const mod = blk: {
                 self.mutex.lock();
                 defer self.mutex.unlock();
-                break :blk self.modules.get(folded.key);
+                if (self.modules.get(folded.key)) |m| break :blk m;
+                // Imports like "WAVEMIX" omit ".dll" while the loaded module key includes it.
+                if (std.mem.indexOfScalar(u8, folded.key, '.') == null and folded.key.len + 4 <= 256) {
+                    var with_dll: [260]u8 = undefined;
+                    @memcpy(with_dll[0..folded.key.len], folded.key);
+                    @memcpy(with_dll[folded.key.len .. folded.key.len + 4], ".dll");
+                    if (self.modules.get(with_dll[0 .. folded.key.len + 4])) |m| break :blk m;
+                }
+                break :blk null;
             } orelse return null;
             // A forwarder string points into `mod`'s image, which outlives
             // this call.

@@ -12,7 +12,6 @@ const MMSYSERR_INVALHANDLE = 5;
 const MMSYSERR_NODRIVER = 6;
 const MMSYSERR_NOTSUPPORTED = 8;
 const JOYERR_UNPLUGGED = 167;
-const MCIERR_DEVICE_NOT_INSTALLED = 306;
 
 /// Functions of devices there are none of, with their argument count and result.
 const absent = .{
@@ -43,7 +42,6 @@ const absent = .{
     .{ "mixerSetControlDetails", 3, MMSYSERR_NODRIVER },
     .{ "waveInMessage", 4, MMSYSERR_NOTSUPPORTED },
     .{ "waveOutMessage", 4, MMSYSERR_NOTSUPPORTED },
-    .{ "mciSendCommandA", 4, MCIERR_DEVICE_NOT_INSTALLED },
     .{ "joyGetPosEx", 2, JOYERR_UNPLUGGED },
 };
 
@@ -95,6 +93,9 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "midiOutLongMsg", kernel32.stub_args3);
     try environment.addBuiltinExportComptime(m, "midiOutPrepareHeader", kernel32.stub_args3);
     try environment.addBuiltinExportComptime(m, "midiOutUnprepareHeader", kernel32.stub_args3);
+    try environment.addBuiltinExportComptime(m, "midiOutSetVolume", kernel32.stub_args2);
+    try environment.addBuiltinExportComptime(m, "mciSendCommandA", stubs.mciSendCommandA);
+    try environment.addBuiltinExportComptime(m, "mciGetErrorStringA", kernel32.stub_args3);
 
     // There is no mixer, auxiliary, recording, MCI or joystick device.
     inline for (absent) |e| try environment.addBuiltinExportComptime(m, e[0], shared.answering(e[1], e[2], .{ .message = "WINMM: " ++ e[0] }));

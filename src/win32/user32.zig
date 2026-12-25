@@ -424,7 +424,7 @@ pub fn register(environment: *env.Environment) !void {
     // --- Unicode (W) USER32 stubs ---
     try environment.addBuiltinExportComptime(m, "CharPrevW", char.CharPrevW);
     try environment.addBuiltinExportComptime(m, "CharUpperBuffW", char.CharUpperBuffW);
-    try environment.addBuiltinExportComptime(m, "CreateIconIndirect", stub_ret0_1);
+    try environment.addBuiltinExportComptime(m, "CreateIconIndirect", stub_create_icon_1);
     try environment.addBuiltinExportComptime(m, "DialogBoxIndirectParamA", dialog.DialogBoxIndirectParam);
     try environment.addBuiltinExportComptime(m, "DialogBoxIndirectParamW", dialog.DialogBoxIndirectParam);
     try environment.addBuiltinExportComptime(m, "DrawAnimatedRects", stub_ret0_4);
@@ -455,7 +455,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetKeyNameTextA", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "GetCursor", stub_ret0_0);
     try environment.addBuiltinExportComptime(m, "EnumThreadWindows", window.EnumThreadWindows);
-    try environment.addBuiltinExportComptime(m, "CreateIcon", stub_ret0_7);
+    try environment.addBuiltinExportComptime(m, "CreateIcon", stub_create_icon_7);
 
     try environment.addBuiltinExportComptime(m, "wvsprintfA", format.wvsprintfA);
     try environment.addBuiltinExportComptime(m, "mouse_event", stub_ret0_5);
@@ -486,7 +486,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "EnumChildWindows", window.EnumChildWindows);
     try environment.addBuiltinExportComptime(m, "DrawIconEx", stub_ret0_9);
     try environment.addBuiltinExportComptime(m, "DrawFrameControl", stub_ret0_4);
-    try environment.addBuiltinExportComptime(m, "CreateIconFromResourceEx", stub_ret0_7);
+    try environment.addBuiltinExportComptime(m, "CreateIconFromResourceEx", stub_create_icon_7);
     try environment.addBuiltinExportComptime(m, "CreateAcceleratorTableA", stub_ret0_2);
     try environment.addBuiltinExportComptime(m, "CharPrevExA", char.CharPrevExA);
     try environment.addBuiltinExportComptime(m, "CharNextExA", char.CharNextExA);
@@ -501,6 +501,14 @@ pub fn register(environment: *env.Environment) !void {
 const stub_common = @import("shared.zig");
 const stub_ret0_0 = stub_common.stub_args(0);
 const stub_ret0_1 = stub_common.stub_args(1);
+
+fn stub_create_icon_1(_: usize) callconv(w32cc.WINAPI) usize {
+    return 0x12345678;
+}
+
+fn stub_create_icon_7(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
+    return 0x12345678;
+}
 const stub_ret0_2 = stub_common.stub_args(2);
 const stub_ret0_3 = stub_common.stub_args(3);
 const stub_ret0_4 = stub_common.stub_args(4);
@@ -645,12 +653,13 @@ fn handleMouseEvent(msg_id: u32, x: i32, y: i32) void {
     if (dy != 0) dinput.pushMouseEvent(4, @bitCast(dy)); // DIMOFS_Y = 4
     if (button) |b| dinput.pushMouseEvent(12 + b.index, b.pressed);
 
+    const target = window.hitTestMouse(state.activeTargetHwnd(), x, y);
     // lParam = MAKELPARAM(x, y) = (y << 16) | (x & 0xFFFF)
-    const lx: u32 = @as(u32, @bitCast(x)) & 0xFFFF;
-    const ly: u32 = @as(u32, @bitCast(y)) & 0xFFFF;
+    const lx: u32 = @as(u32, @bitCast(target.x)) & 0xFFFF;
+    const ly: u32 = @as(u32, @bitCast(target.y)) & 0xFFFF;
     const lParam: isize = @intCast(@as(i32, @bitCast((ly << 16) | lx)));
 
-    state.postGenericMessage(msg_id, wParam, lParam);
+    state.postMessageTo(target.hwnd, msg_id, wParam, lParam);
 }
 
 // --- SEH / WndProc Safe Call ---
