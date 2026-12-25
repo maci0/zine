@@ -867,8 +867,8 @@ const sbom_toml_version = "0.3.0";
 // as the zine:zigContentHash property rather than a SHA-256 hash entry a
 // scanner would compare 64 hex characters against and never match.
 const sbom_toml_hash = "toml-0.3.0-bV14BRmkAQDSILPPyXc31aAXPtJa1Uh8Frug3i6InAUc";
-const sbom_win2kcss_version = "0.1.3";
-const sbom_win2kcss_hash = "N-V-__8AAJviCQCvetDjxwNf06BN1z5lmCaOfzIzOhqBY45O";
+const sbom_win2kcss_version = "0.1.4";
+const sbom_win2kcss_hash = "N-V-__8AAOukCgDjK1z-XxDsV-T_aDj1Mh9caqU7u00DfVFZ";
 
 // The SHA-256 of the vendored VanJS repackaging, as hex. VanJS has no upstream
 // version recorded in this tree (the vendored file is a re-wrap, so it matches
