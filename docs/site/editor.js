@@ -93,7 +93,7 @@ function build(program, id) {
               { label: "&Output", run: () => openConsole() },
             ],
           },
-          { label: "&Help", items: () => [{ label: "&About these programs", href: "#credits" }] },
+          { label: "&Help", items: () => [{ label: "&Credits and licenses", href: "#credits" }, null, { label: "&About Zine", href: "#about" }] },
         ],
         program.label
       ),

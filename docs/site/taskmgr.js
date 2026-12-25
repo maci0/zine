@@ -145,6 +145,7 @@ function build() {
         [
           { label: "&File", items: () => [{ label: "&Close", run: () => win.close() }] },
           { label: "&Windows", items: () => [{ label: "&Minimize all", run: minimizeAll }, { label: "&End all programs", disabled: !guests.size, run: endAll }] },
+          { label: "&Help", items: () => [{ label: "&About Zine", href: "#about" }] },
         ],
         "Task Manager"
       ),

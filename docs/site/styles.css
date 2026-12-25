@@ -346,6 +346,7 @@ samp {
   touch-action: none;
 }
 
+html:not(.js) .caption,
 .window.active > .caption {
   background: linear-gradient(90deg, #0a246a, #5877ad max(50%, var(--lit, 0px)), #a6caf0);
 }
@@ -608,9 +609,12 @@ input[list]::-webkit-calendar-picker-indicator {
   width: 16px;
   height: 17px;
   padding: 0;
-  background: var(--combo);
-  color: transparent;
-  opacity: 1;
+  opacity: 0;
+}
+
+input[list] {
+  padding-right: 20px;
+  background: #fff var(--combo) calc(100% - 2px) 2px no-repeat;
 }
 
 .sunken {
@@ -1201,9 +1205,11 @@ a:active {
   display: none;
 }
 
+/* The height is the one in listview.js. */
 .lv-compact .lv-row {
   display: flex;
   width: 100%;
+  height: 44px;
   gap: 8px;
   padding: 0 8px;
   border-bottom: 1px solid var(--face);
@@ -2227,9 +2233,17 @@ a:active {
 }
 
 .pad-mid .pad-btn {
+  position: relative;
   min-width: 54px;
   height: 30px;
   font-weight: normal;
+}
+
+/* Small to look at, with room for a finger. */
+.pad-mid .pad-btn::after {
+  position: absolute;
+  inset: -7px -3px;
+  content: "";
 }
 
 .pad-ab .pad-btn {
@@ -2632,6 +2646,12 @@ html:not(.js) #windows > .window {
   margin: 0 auto 16px;
 }
 
+@media (min-width: 641px) {
+  html:not(.js) .wizard-side {
+    min-height: 314px;
+  }
+}
+
 html:not(.js) .wizard-page + .wizard-page {
   border-top: 1px solid var(--shadow);
 }
@@ -2643,7 +2663,7 @@ html:not(.js) .topic {
 .noscript {
   position: relative;
   max-width: 860px;
-  margin: 0 auto;
+  margin: 0 auto 16px;
   padding: 6px 8px;
   border: 1px solid #000;
   background: #ffffe1;
@@ -2693,7 +2713,7 @@ html:not(.js) .topic {
 }
 
 @media (max-width: 640px) {
-  .js .wizard-page:not(.inner) {
+  .wizard-page:not(.inner) {
     flex-direction: column;
   }
 
@@ -3013,6 +3033,7 @@ html:not(.js) .topic {
 
   .cap-btn,
   .check input,
+  .pane-head .tool,
   select.field,
   .tree-box,
   .menu-item::after,
@@ -3022,6 +3043,7 @@ html:not(.js) .topic {
 
   .cap-btn,
   .check input,
+  .pane-head .tool,
   .tree-box {
     background-color: #fff;
   }
@@ -3060,7 +3082,10 @@ html:not(.js) .topic {
     display: block;
     width: auto;
     height: auto;
+    padding: 0;
     overflow: visible;
+    background: #fff;
+    border: 0;
     box-shadow: none;
   }
 
@@ -3071,7 +3096,8 @@ html:not(.js) .topic {
   .help-side,
   .toolbar,
   .caption,
-  .js .window:not(#win-help) {
+  .js:has(#win-help[hidden]) .window:not(.active),
+  .js:has(#win-help:not([hidden])) .window:not(#win-help) {
     display: none;
   }
 }

@@ -4,12 +4,12 @@
  */
 import { functionNamed, functionProperties, openExplorer, openFind, setData } from "./explorer.js";
 import { guests, launch } from "./guest.js";
-import { composed, openHelp, openWelcome, refreshDownloads } from "./help.js";
+import { composed, openAbout, openHelp, openWelcome, refreshDownloads } from "./help.js";
 import { programById } from "./programs.js";
 import { start } from "./files.js";
 import { startShell } from "./shell.js";
 import { byId, installTooltips, prefs } from "./ui.js";
-import { activeWindow, area, isSmall, messageBox } from "./wm.js";
+import { activeWindow, area, events, isSmall, messageBox } from "./wm.js";
 
 const SPLASH = 700; // milliseconds, less with any input
 const ISOLATION_WAIT = 2500;
@@ -113,6 +113,7 @@ function route() {
   } else if (path === "demo") openWelcome("programs");
   else if (path === "download") openWelcome("download");
   else if (path === "welcome") openWelcome("start");
+  else if (path === "about") openAbout();
   else if (path.startsWith("run/")) {
     const program = programById(path.slice(4));
     if (!program) return false;
@@ -125,6 +126,18 @@ function route() {
   return true;
 }
 addEventListener("hashchange", route);
+
+/* A window takes its address along when it closes, so a reload does not bring it back. */
+function windowOf(path) {
+  if (/^(overview$|dll\/)/.test(path)) return "explorer";
+  if (/^functions(\?|$)/.test(path)) return "find";
+  if (/^(welcome|demo|download)$/.test(path)) return "welcome";
+  return path === "about" ? "about" : "help";
+}
+events.addEventListener("close", ({ detail: id }) => {
+  const path = location.hash.slice(1);
+  if (path && !path.startsWith("run/") && windowOf(path) === id) history.replaceState(null, "", location.pathname + location.search);
+});
 
 /* A link to an address of the page opens its window, also when the address is there already. */
 document.addEventListener("click", (ev) => {

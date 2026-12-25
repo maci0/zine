@@ -299,7 +299,10 @@ function buildExplorer() {
     else openFind({ q: text });
   };
   address.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter") goTo();
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      goTo();
+    }
     if (ev.key === "Escape") address.value = addressOf(place);
   });
   address.addEventListener("focus", () => address.select());
@@ -428,6 +431,8 @@ function buildExplorer() {
         items: () => [
           { label: "What the &status means", href: "#coverage" },
           { label: "API coverage as &Markdown", href: `${BLOB}docs/API_COVERAGE.md` },
+          null,
+          { label: "&About Zine", href: "#about" },
         ],
       },
     ],

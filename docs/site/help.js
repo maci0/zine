@@ -1,8 +1,9 @@
-/* The Welcome wizard and the Help window. Their text is in index.html. */
+/* The Welcome wizard and the Help window, whose text is in index.html, and the About box. */
 import { pickFiles, start } from "./files.js";
+import { hasInput } from "./guest.js";
 import { PROGRAMS, programById } from "./programs.js";
-import { REPO, accessLabel, byId, glyph, h, icon32, image, prefs, tabs, tool } from "./ui.js";
-import { adoptWindow, isSmall } from "./wm.js";
+import { BLOB, REPO, accessLabel, byId, external, glyph, h, icon32, image, prefs, tabs, tool } from "./ui.js";
+import { adoptWindow, createWindow, findWindow, isSmall } from "./wm.js";
 
 /* --- Welcome --- */
 
@@ -326,4 +327,40 @@ function buildHelp() {
   });
   if (isSmall() || innerWidth < 760) showSide(false);
   return { win, go: visit };
+}
+
+/* --- About --- */
+
+export function openAbout() {
+  const version = byId("version-badge").textContent;
+  const win =
+    findWindow("about") ??
+    createWindow({
+      id: "about",
+      title: "About Zine",
+      icon: "zine",
+      dialog: true,
+      width: 421,
+      focus: () => win.el.querySelector(".btn"),
+      body: [
+        h("img.about-banner", { src: "site/art/about-banner.svg", alt: "", width: 413, height: 77 }),
+        h(
+          "div.about",
+          null,
+          image(icon32("zine"), 32),
+          h(
+            "div",
+            null,
+            h("p", { text: `Zine ${version}` }),
+            h("p", { text: "Runs Win98 and Win2K programs without Windows or Wine." }),
+            h("p", null, "Copyright (c) 2026 Marcel W. Wysocki and Zine contributors. ", external(`${BLOB}LICENSE`, "MIT License"), "."),
+            h("p", null, "The demo programs have ", h("a", { href: "#credits", text: "their own licenses" }), "."),
+            h("hr.etched"),
+            h("p", { text: `This page uses WebAssembly, Web Workers and ${hasInput() ? "shared memory" : "no shared memory"}. It is not affiliated with Microsoft.` }),
+            h("div.dialog-buttons", null, h("button.btn.default", { text: "OK", onclick: () => win.close() }))
+          )
+        ),
+      ],
+    });
+  win.open();
 }

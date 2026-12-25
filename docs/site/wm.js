@@ -110,6 +110,7 @@ export class Window {
         ev.preventDefault();
         this.close();
       } else if (ev.key === "Enter" && opts.dialog && ev.target.matches("input, select")) {
+        ev.preventDefault(); // or the same key press works the button that gets the focus next
         el.querySelector(".btn.default:not(:disabled)")?.click();
       } else if (ev.key === "F10" && !ev.shiftKey) {
         const menu = el.querySelector(".menubar");
@@ -301,6 +302,7 @@ export class Window {
         owner.focusInside();
       } else if (!activateNext() && this.returnFocus?.isConnected) this.returnFocus.focus();
     }
+    events.dispatchEvent(new CustomEvent("close", { detail: this.id }));
     changed();
   }
 
@@ -408,10 +410,18 @@ export class Window {
     let grab = null;
     let frame = null;
     const full = () => prefs.get("fulldrag", "") === "1";
+    const onKey = (ev) => {
+      if (ev.key !== "Escape") return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      if (full() && grab?.rect) this.commit(grab.start, dir);
+      end(false);
+    };
     handle.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 0 || ev.target.closest("button") || this.isMax) return;
       grab = { x: ev.clientX, y: ev.clientY, start: this.startRect(), rect: null };
       handle.setPointerCapture(ev.pointerId);
+      addEventListener("keydown", onKey, true);
     });
     handle.addEventListener("pointermove", (ev) => {
       if (!grab) return;
@@ -429,14 +439,15 @@ export class Window {
       }
       drawFrame(frame, grab.rect);
     });
-    const end = (keep) => () => {
+    const end = (keep) => {
+      removeEventListener("keydown", onKey, true);
       if (keep && grab?.rect && !full()) this.commit(grab.rect, dir);
       grab = null;
       frame?.remove();
       frame = null;
     };
-    handle.addEventListener("pointerup", end(true));
-    handle.addEventListener("pointercancel", end(false));
+    handle.addEventListener("pointerup", () => end(true));
+    handle.addEventListener("pointercancel", () => end(false));
   }
 
   bindCaption() {

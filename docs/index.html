@@ -36,6 +36,9 @@
   <a class="skip-link js-only" href="#welcome">Skip to the Welcome window</a>
 
   <main id="main-content" class="desktop">
+    <noscript>
+      <p class="noscript">The desktop, the programs and the API list need JavaScript. Without it, read the text here, <a href="https://github.com/maci0/zine/releases/latest">download Zine</a>, or see the <a href="https://github.com/maci0/zine/blob/main/docs/API_COVERAGE.md">API coverage on GitHub</a>.</p>
+    </noscript>
     <div id="wallpaper" class="wallpaper js-only"></div>
     <div id="icons" class="icons js-only" role="listbox" aria-label="Desktop" aria-multiselectable="true"></div>
 
@@ -243,7 +246,7 @@
                       </tbody>
                     </table>
                   </div>
-                  <p>Zine does not run on Windows, BSD or musl-based hosts such as Alpine. <a href="#download" class="js-only">Download it</a></p>
+                  <p>Zine does not run on Windows, BSD or musl-based hosts such as Alpine. <a href="#download" class="js-only">Choose a download</a></p>
                 </article>
 
                 <article id="coverage" class="topic" data-book="Reference" data-title="What the status means" data-keys="API coverage, COM, data export, DLLs, exports, no-op, standalone DLL, stub">
@@ -306,9 +309,6 @@
       </section>
     </div>
 
-    <noscript>
-      <p class="noscript">The desktop, the programs and the API list need JavaScript. Without it, read the text here, <a href="https://github.com/maci0/zine/releases/latest">download Zine</a>, or see the <a href="https://github.com/maci0/zine/blob/main/docs/API_COVERAGE.md">API coverage on GitHub</a>.</p>
-    </noscript>
     <p id="guest-keys-hint" hidden>Keys go to the program. Control and backquote switches windows.</p>
     <p id="status-message" class="sr-only js-only" role="status"></p>
   </main>

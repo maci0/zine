@@ -9,7 +9,7 @@ import { closeMenus, menuIsOpen, openMenu } from "./menu.js";
 import { PROGRAMS, programForFile } from "./programs.js";
 import { startSaver } from "./saver.js";
 import { openTaskManager } from "./taskmgr.js";
-import { BLOB, REPO, byId, checkbox, coarse, cssUrl, external, fileSize, glyph, h, icon16, icon32, image, plural, prefs, select, tabs, tool } from "./ui.js";
+import { BLOB, REPO, byId, checkbox, coarse, cssUrl, fileSize, glyph, h, icon16, icon32, image, plural, prefs, select, tabs, tool } from "./ui.js";
 import { area, createWindow, deactivateAll, events, findWindow, isSmall, messageBox, windows } from "./wm.js";
 
 const CELL = 75;
@@ -538,40 +538,6 @@ function openRun() {
   win.open();
 }
 
-export function openAbout() {
-  const version = byId("version-badge").textContent;
-  const win =
-    findWindow("about") ??
-    createWindow({
-      id: "about",
-      title: "About Zine",
-      icon: "zine",
-      dialog: true,
-      width: 421,
-      focus: () => win.el.querySelector(".btn"),
-      body: [
-        h("img.about-banner", { src: "site/art/about-banner.svg", alt: "", width: 413, height: 77 }),
-        h(
-          "div.about",
-          null,
-          image(icon32("zine"), 32),
-          h(
-            "div",
-            null,
-            h("p", { text: `Zine ${version}` }),
-            h("p", { text: "Runs Win98 and Win2K programs without Windows or Wine." }),
-            h("p", null, "Copyright Marcel W. Wysocki. ", external(`${BLOB}LICENSE`, "MIT License"), "."),
-            h("p", null, "The demo programs have ", h("a", { href: "#credits", text: "their own licenses" }), "."),
-            h("hr.etched"),
-            h("p", { text: `This page uses WebAssembly, Web Workers and ${hasInput() ? "shared memory" : "no shared memory"}. It is not affiliated with Microsoft.` }),
-            h("div.dialog-buttons", null, h("button.btn.default", { text: "OK", onclick: () => win.close() }))
-          )
-        ),
-      ],
-    });
-  win.open();
-}
-
 function openShutDown() {
   const says = {
     off: "Stops every program and shows that it is safe to close the page.",
@@ -630,6 +596,10 @@ function shutDown() {
   };
   screen.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") leave();
+    else if (ev.key === "Tab") {
+      ev.preventDefault();
+      (document.activeElement === again ? back : again).focus();
+    }
   });
   for (const el of main) el.inert = true;
   document.body.append(screen);
@@ -643,7 +613,9 @@ const COLORS = [["#3a6ea5", "Blue"], ["#008080", "Teal"], ["#445c04", "Green"], 
 
 export function applyDisplay() {
   byId("wallpaper").dataset.paper = prefs.get("paper", "zine");
-  document.documentElement.style.setProperty("--desk", prefs.get("color", COLORS[0][0]));
+  // The tiles are blue themselves, and the labels of the icons take the color of the desktop.
+  const own = prefs.get("paper", "zine") === "tile" ? COLORS[0][0] : prefs.get("color", COLORS[0][0]);
+  document.documentElement.style.setProperty("--desk", own);
 }
 
 function openDisplay() {
@@ -651,6 +623,7 @@ function openDisplay() {
   const draft = { paper: prefs.get("paper", "zine"), color: prefs.get("color", COLORS[0][0]), saver: prefs.get("saver", "0"), fulldrag: prefs.get("fulldrag", ""), animate: prefs.get("animate", "1") };
   const preview = h("span.monitor-screen");
   const draw = () => {
+    color.disabled = draft.paper === "tile";
     preview.dataset.paper = draft.paper;
     preview.style.backgroundColor = draft.color;
   };
@@ -658,12 +631,13 @@ function openDisplay() {
     draft[key] = value;
     draw();
   };
+  const color = select(COLORS, draft.color, set("color"), { id: "display-color" });
   const flag = (key) => (on) => {
     draft[key] = on ? "1" : "";
   };
   const field = (id, label, control) => [h("label", { for: id, text: label }), control];
   const pages = [
-    ["Background", h("div.sheet-page", null, h("div.monitor", { "aria-hidden": "true" }, preview), h("div.settings", null, ...field("display-paper", "Wallpaper:", select(PAPERS, draft.paper, set("paper"), { id: "display-paper" })), ...field("display-color", "Color:", select(COLORS, draft.color, set("color"), { id: "display-color" }))))],
+    ["Background", h("div.sheet-page", null, h("div.monitor", { "aria-hidden": "true" }, preview), h("div.settings", null, ...field("display-paper", "Wallpaper:", select(PAPERS, draft.paper, set("paper"), { id: "display-paper" })), ...field("display-color", "Color:", color)))],
     ["Screen saver", h("div.sheet-page", null, h("div.monitor", { "aria-hidden": "true" }, h("span.monitor-screen.night")), h("div.settings", null, ...field("display-saver", "Falling blocks:", select([["0", "Never"], ["2", "After 2 minutes"], ["10", "After 10 minutes"]], draft.saver, set("saver"), { id: "display-saver" })), h("span"), h("div", null, h("button.btn", { text: "Preview", onclick: () => startSaver() }))))],
     ["Effects", h("div.sheet-page", null, checkbox("Animate windows as they open and close", draft.animate === "1", flag("animate")), checkbox("Show window contents while dragging", draft.fulldrag === "1", flag("fulldrag")), h("p", { text: "Animations also stay off while your system asks for reduced motion." }))],
   ];

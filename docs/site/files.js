@@ -191,7 +191,7 @@ function folderWindow({ id, title, icon, map, side, actions, empty }) {
       menuBar(
         [
           { label: "&File", items: () => [...actions(selected), null, { label: "&Close", run: () => win.close() }] },
-          { label: "&Help", items: () => [{ label: "&Running your own programs", href: "#demo" }] },
+          { label: "&Help", items: () => [{ label: "&Running your own programs", href: "#programs" }, null, { label: "&About Zine", href: "#about" }] },
         ],
         title
       ),
@@ -214,7 +214,9 @@ function filesWindow() {
   let path = null;
   args.addEventListener("input", () => argumentsOf.set(path, args.value));
   args.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter") runFile(path);
+    if (ev.key !== "Enter") return;
+    ev.preventDefault();
+    runFile(path);
   });
   const trace = checkbox("Log Win32 calls (ZINE_TRACE=1)", settings.trace, (on) => {
     settings.trace = on;

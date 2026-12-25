@@ -159,7 +159,7 @@ export const PROGRAMS = [
     args: ["tcc/tcc.exe", "-run", "C:\\main.c"],
     sourceName: "main.c",
     sources: { "primes.c (console)": PRIMES_C, "ball.c (window)": WINDOW_C },
-    note: "Compiles to memory with the original Windows build of TCC 0.9.27, then runs the result.",
+    note: "Compiles to memory with TCC 0.9.27 and runs the result.",
   },
   {
     id: "sqlite",
@@ -171,7 +171,7 @@ export const PROGRAMS = [
     args: ["sqlite3.exe", "-batch", "-init", "C:\\query.sql", ":memory:", ".exit"],
     sourceName: "query.sql",
     sources: { "query.sql": QUERY_SQL },
-    note: "Runs on an in-memory database in the original Windows shell of SQLite 3.7.17.",
+    note: "Runs in the SQLite 3.7.17 shell on an in-memory database.",
   },
   {
     id: "plasma",

@@ -6,6 +6,7 @@ import { closeMenus } from "./menu.js";
 import { files, removeFile } from "./files.js";
 import { guests, launch, settings } from "./guest.js";
 import { openEditor } from "./editor.js";
+import { openAbout } from "./help.js";
 import { PROGRAMS, programById, programForFile } from "./programs.js";
 import { h, plural } from "./ui.js";
 import { createWindow, findWindow } from "./wm.js";
@@ -124,6 +125,7 @@ export function runLine(text) {
   const word = name.toLowerCase();
   if (!word) return true;
   if (word === "zine" && (args.length === 0 || args[0] === "--version")) runVersion();
+  else if (word === "winver") openAbout();
   else {
     const program = programById(word.replace(/\.(exe|gb)$/, "")) ?? programForFile(ownPath(name));
     if (!program || (program.user && !files.has(program.path))) return false;
