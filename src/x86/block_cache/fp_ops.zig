@@ -107,7 +107,7 @@ pub inline fn calcEa(r: *const [8]u32, base_enc: u8, idx_enc: u8, disp: i32) u32
 }
 
 /// Executes extended register integer ops (`alu_ext_nf`).
-pub inline fn execAluExt(cpu: *Cpu, r: *[8]u32, op: Op) u32 {
+pub noinline fn execAluExt(cpu: *Cpu, r: *[8]u32, op: Op) u32 {
     const sub: AluExtSub = @fromBackingInt(@intCast(op.c));
     const d_idx: u3 = @truncate(op.a);
     const s_idx: u3 = @truncate(op.b);
@@ -281,7 +281,7 @@ pub inline fn execDivR(r: *[8]u32, op: Op) bool {
 
 /// Executes extended reg-mem32/16/8 and mem-dest ALU ops (`alu_r_m32_ext`).
 /// Returns `null` on normal completion, or a `u32` resume EIP on SMC invalidation.
-pub inline fn execMemExt(
+pub noinline fn execMemExt(
     comptime linear: bool,
     cpu: *Cpu,
     cache: *BlockCache,
@@ -434,7 +434,7 @@ pub inline fn execMemExt(
 /// Executes extended 8-bit ALU/CMP ops (`alu8_ext`):
 /// `op.a` = dst reg8, `op.b` = src reg8 (if reg-reg) or imm8 (if reg-imm),
 /// `op.c` = `grp | (is_imm << 3) | (need_flags << 4)`.
-pub inline fn execAlu8Ext(cpu: *Cpu, r: *[8]u32, op: Op) void {
+pub noinline fn execAlu8Ext(cpu: *Cpu, r: *[8]u32, op: Op) void {
     const d_idx: u3 = @truncate(op.a);
     const a: u32 = mem_ops.getReg8(r, d_idx);
     const b: u32 = if ((op.c & 0x08) != 0) op.b else mem_ops.getReg8(r, @truncate(op.b));
@@ -722,7 +722,7 @@ pub inline fn execSseFpMem(
 /// Executes `UCOMISS`/`UCOMISD`/`COMISS`/`COMISD` (`sse_ucomis`).
 /// `c` bit 0 = is_f64, bit 1 = is_mem.
 /// Reg-reg: `a = dst`, `b = src`. Mem: `a = dst | (base << 4)`, `b = idx|(scale<<4) or 0xFF`, `imm = disp`.
-pub inline fn execSseUcomis(
+pub noinline fn execSseUcomis(
     comptime linear: bool,
     cpu: *Cpu,
     r: *const [8]u32,
@@ -758,7 +758,7 @@ inline fn truncFloatToI32(comptime T: type, x: T) u32 {
 }
 
 /// Executes SSE/SSE2 conversions (`sse_cvt`).
-pub inline fn execSseCvt(
+pub noinline fn execSseCvt(
     comptime linear: bool,
     cpu: *Cpu,
     r: *[8]u32,

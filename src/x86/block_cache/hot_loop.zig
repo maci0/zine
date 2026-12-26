@@ -567,6 +567,7 @@ inline fn stepTerminator(cpu: *Cpu, regs: *[8]u32, term: Op) bool {
 /// Every slot gets its own host `br_table` / jump PC -> ~100% BTB hit rate on
 /// WebAssembly (`wasm32`/`wasm64`), `x86`, and `aarch64`.
 pub noinline fn execHotAluLoop(loop: *const HotLoopBlock, r: *[8]u32, cpu: *Cpu) void {
+    @setEvalBranchQuota(20000);
     var regs: [8]u32 = r.*;
     var acc: u32 = 0;
     const ops = loop.ops;
@@ -598,6 +599,7 @@ pub noinline fn execHotMemLoop(
     w0_start: u32,
     w0_len: u32,
 ) ?u32 {
+    @setEvalBranchQuota(40000);
     const Mem = mem_ops.MemOps(linear);
     var regs: [8]u32 = r.*;
     var acc: u32 = 0;

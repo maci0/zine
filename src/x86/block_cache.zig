@@ -76,6 +76,7 @@ inline fn nextTag(p: [*]const Op) Tag {
 }
 
 fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *BlockCache) bool {
+    @setEvalBranchQuota(10000);
     const Mem = mem_ops.MemOps(linear);
     var r: [8]u32 = cpu.gprs().*;
     var acc: u32 = 0;
