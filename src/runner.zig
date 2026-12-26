@@ -55,6 +55,8 @@ const stubs_winspool = if (embed_stubs) @import("win32/winspool.zig") else void;
 const stubs_nddeapi = if (embed_stubs) @import("win32/nddeapi.zig") else void;
 const stubs_cards = if (embed_stubs) @import("win32/cards.zig") else void;
 const stubs_icmp = if (embed_stubs) @import("win32/icmp.zig") else void;
+const stubs_iphlpapi = if (embed_stubs) @import("win32/iphlpapi.zig") else void;
+const stubs_wininet = if (embed_stubs) @import("win32/wininet.zig") else void;
 const stubs_vdmdbg = if (embed_stubs) @import("win32/vdmdbg.zig") else void;
 const stubs_mag_hook = if (embed_stubs) @import("win32/mag_hook.zig") else void;
 const stubs_shlwapi = if (embed_stubs) @import("win32/shlwapi.zig") else void;
@@ -123,6 +125,8 @@ pub fn registerAllStubs(environment: *Environment, not_implemented_addr: usize) 
     try stubs_nddeapi.register(environment);
     try stubs_cards.register(environment);
     try stubs_icmp.register(environment);
+    try stubs_iphlpapi.register(environment);
+    try stubs_wininet.register(environment);
     try stubs_vdmdbg.register(environment);
     try stubs_mag_hook.register(environment);
     try stubs_shlwapi.register(environment);

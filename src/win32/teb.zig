@@ -110,6 +110,8 @@ pub fn initTEB() !*TEB {
 
 /// Implementation status: Partially implemented
 pub fn setupFS(teb_ptr: *TEB) !void {
-    teb_layout.thread_teb = @intFromPtr(teb_ptr);
+    if (comptime !platform.uses_guest_memory) {
+        teb_layout.thread_teb = @intFromPtr(teb_ptr);
+    }
     try platform.setupFS(teb_ptr);
 }

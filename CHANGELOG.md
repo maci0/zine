@@ -15,8 +15,13 @@ changes take the next minor version.
 
 ### Unreleased
 
+#### Added
+
+- Win32: added `iphlpapi.dll` (`GetIpAddrTable`, `GetTcpTable`), `wininet.dll` (`InternetOpenA`/`W`, `InternetOpenUrlA`/`W`, `InternetReadFile`, `HttpQueryInfoA`/`W`, `InternetSetOptionA`/`W`, `InternetCloseHandle`), and `advapi32.dll` `Crypt*` hash stubs.
+
 #### Fixed
 
+- Fixed WASM32 SEH exception dispatch: `teb.setupFS` no longer writes a host pointer to `teb_layout.thread_teb` when using guest memory, so `RaiseException` reads `FS:[0]` from the guest TEB and dispatches to guest `try`/`except` handlers.
 - Win32: exported `kernel32.dll::GetLongPathNameA` and allowed 1-byte alignment on `user32.dll` rectangle utilities (`IntersectRect`, `UnionRect`, `SubtractRect`, `InflateRect`, `OffsetRect`, `CopyRect`, `EqualRect`, `SetRectEmpty`, `IsRectEmpty`, `PtInRect`) for packed Delphi records.
 
 ### 0.23.0 (2026-12-26)

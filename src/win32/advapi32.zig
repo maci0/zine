@@ -98,6 +98,11 @@ pub const exports = .{
     .{ "CryptAcquireContextA", &services.CryptAcquireContextA },
     .{ "CryptAcquireContextW", &services.CryptAcquireContextA },
     .{ "CryptGenRandom", &services.CryptGenRandom },
+    .{ "CryptCreateHash", answering(5, 0, .{ .last_error = 120 }) },
+    .{ "CryptHashData", answering(4, 0, .{ .last_error = 120 }) },
+    .{ "CryptGetHashParam", answering(5, 0, .{ .last_error = 120 }) },
+    .{ "CryptDestroyHash", answering(1, 1, .{}) },
+    .{ "CryptReleaseContext", answering(2, 1, .{}) },
 };
 
 /// Registers ADVAPI32.dll functions with the environment.
