@@ -645,6 +645,15 @@ pub fn SetEvent(hEvent: usize) callconv(w32cc.WINAPI) i32 {
 fn signalEvent(event: *EventData) void {
     event.mutex.lock();
     event.signaled = true;
+    // Mark parked manual-reset waiters satisfied before unlocking, so a
+    // subsequent ResetEvent cannot undo a wake that SetEvent already granted.
+    if (event.manual_reset) {
+        var next = event.waiters.first;
+        while (next) |node| : (next = node.next) {
+            const waiter: *Waiter = @fieldParentPtr("node", node);
+            _ = waiter.pulse.release(waiter.index);
+        }
+    }
     event.mutex.unlock();
     // Wake after unlocking, so the woken thread does not block on the lock.
     if (event.manual_reset) event.cond.broadcast() else event.cond.signal();
@@ -862,6 +871,11 @@ fn takeAbandonedHandle(handle: usize) bool {
 fn waitUntilReady(obj: anytype, dwMilliseconds: u32) bool {
     obj.mutex.lock();
     defer obj.mutex.unlock();
+    return waitUntilReadyLocked(obj, dwMilliseconds);
+}
+
+/// Same as `waitUntilReady`, with `obj.mutex` already held by the caller.
+fn waitUntilReadyLocked(obj: anytype, dwMilliseconds: u32) bool {
     if (!obj.ready()) {
         if (dwMilliseconds == 0) return false;
         const deadline = Deadline.init(dwMilliseconds);
@@ -891,6 +905,47 @@ fn waitUntilReady(obj: anytype, dwMilliseconds: u32) bool {
     }
     obj.consume();
     return true;
+}
+
+/// Atomically signals `hObjectToSignal` and waits on `hObjectToWaitOn`.
+/// Holding the target event/semaphore lock across a mutex release prevents a
+/// racing thread from setting and resetting the event before this thread enters
+/// the wait queue (lost wakeup on Win32 condition-variable barriers).
+/// Implementation status: Partially implemented (never alertable)
+pub fn SignalObjectAndWait(hObjectToSignal: usize, hObjectToWaitOn: usize, dwMilliseconds: u32, bAlertable: i32) callconv(w32cc.WINAPI) u32 {
+    _ = bAlertable;
+    if (hObjectToSignal != hObjectToWaitOn) {
+        if (getKernelObject(hObjectToSignal)) |sig_ko| {
+            defer releaseKernelObject(sig_ko);
+            if (sig_ko.obj_type == .mutex) {
+                if (getKernelObject(hObjectToWaitOn)) |wait_ko| {
+                    defer releaseKernelObject(wait_ko);
+                    if (wait_ko.obj_type == .event or wait_ko.obj_type == .semaphore) {
+                        if (sig_ko.mutex_obj.owner.load(.acquire) != runtime.currentThreadId()) {
+                            return waitFailed(ERROR_NOT_OWNER);
+                        }
+                        if (wait_ko.obj_type == .event) {
+                            wait_ko.event.mutex.lock();
+                            defer wait_ko.event.mutex.unlock();
+                            const released = sig_ko.mutex_obj.release();
+                            sig_ko.mutex_obj.wake(released);
+                            return if (waitUntilReadyLocked(&wait_ko.event, dwMilliseconds)) 0 else WAIT_TIMEOUT;
+                        } else {
+                            wait_ko.semaphore.mutex.lock();
+                            defer wait_ko.semaphore.mutex.unlock();
+                            const released = sig_ko.mutex_obj.release();
+                            sig_ko.mutex_obj.wake(released);
+                            return if (waitUntilReadyLocked(&wait_ko.semaphore, dwMilliseconds)) 0 else WAIT_TIMEOUT;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (SetEvent(hObjectToSignal) == 0 and
+        ReleaseMutex(hObjectToSignal) == 0 and
+        ReleaseSemaphore(hObjectToSignal, 1, 0) == 0) return 0xFFFFFFFF; // WAIT_FAILED
+    return WaitForSingleObject(hObjectToWaitOn, dwMilliseconds);
 }
 
 /// Blocks until the calling thread owns `mutex`. A finite timeout is a deadline
@@ -2310,4 +2365,50 @@ test "finite waits block for at least the timeout on the host clock" {
         });
         try std.testing.expect(runtime.hostMonoNanoTimestamp() - start >= 15 * std.time.ns_per_ms);
     }
+}
+
+test "SignalObjectAndWait barrier does not lose wakeups on manual-reset SetEvent+ResetEvent" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const saved_objects = kernel_objects;
+    defer kernel_objects = saved_objects;
+    kernel_objects = @as([MAX_KERNEL_OBJECTS]KernelObject, @splat(.{}));
+
+    const rounds = 200;
+    const Ctx = struct {
+        mutex: usize,
+        ev: [2]usize,
+        arrived: u32 = 0,
+        bad: std.atomic.Value(u32) = .init(0),
+        fn worker(ctx: *@This()) void {
+            for (0..rounds) |r| {
+                if (WaitForSingleObject(ctx.mutex, INFINITE) != 0) _ = ctx.bad.fetchAdd(1, .monotonic);
+                ctx.arrived += 1;
+                if (SignalObjectAndWait(ctx.mutex, ctx.ev[r & 1], 5_000, 0) != 0) {
+                    _ = ctx.bad.fetchAdd(1, .monotonic);
+                }
+            }
+        }
+    };
+    var ctx: Ctx = .{
+        .mutex = CreateMutexA(0, 0, 0),
+        .ev = .{ CreateEventA(0, 1, 0, 0), CreateEventA(0, 1, 0, 0) }, // two alternating manual-reset events
+    };
+    const t = try std.Thread.spawn(.{}, Ctx.worker, .{&ctx});
+    for (0..rounds) |r| {
+        while (true) {
+            try std.testing.expectEqual(@as(u32, 0), WaitForSingleObject(ctx.mutex, INFINITE));
+            const ready = ctx.arrived == r + 1;
+            _ = ReleaseMutex(ctx.mutex);
+            if (ready) break;
+            std.Thread.yield() catch {};
+        }
+        // Immediately SetEvent + ResetEvent while worker is parked on ev[r & 1].
+        _ = SetEvent(ctx.ev[r & 1]);
+        try std.testing.expectEqual(@as(u32, 0), WaitForSingleObject(ctx.mutex, INFINITE));
+        _ = ResetEvent(ctx.ev[r & 1]);
+        _ = ReleaseMutex(ctx.mutex);
+    }
+    t.join();
+    try std.testing.expectEqual(@as(u32, 0), ctx.bad.load(.monotonic));
+    try std.testing.expectEqual(@as(u32, rounds), ctx.arrived);
 }

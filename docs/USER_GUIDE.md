@@ -214,11 +214,11 @@ spawned child keeps the `drive_c/` of its parent.
 
 | Flag | Purpose |
 |---|---|
-| `-Darch=x86\|x86_64\|aarch64\|wasm32\|wasm64` | Target architecture (default: `x86` on Linux, host arch on macOS) |
-| `-Dos=macos` | Override target OS to macOS (e.g. `-Darch=x86_64 -Dos=macos`) |
+| `-Darch=x86\|x86_64\|aarch64\|wasm32\|wasm64` | Target architecture (default: `x86` on x86/x86_64 Linux, host arch on aarch64 Linux and macOS) |
+| `-Dos=linux\|macos` | Override target OS (e.g. `-Darch=aarch64 -Dos=linux`, `-Darch=x86_64 -Dos=macos`) |
 | `-Dall` | Build all Linux and WASI architectures |
 | `-Doptimize=debug\|safe\|fast\|small` | Optimization mode (default: safe) |
-| `-Dfltk` | Enable native FLTK GUI backend (Linux x86/x86_64 and macOS) |
+| `-Dfltk` | Enable native FLTK GUI backend (Linux x86/x86_64/aarch64 and macOS) |
 | `-Djit_host` | Enable JIT host imports for WASM builds |
 | `-Dexternal-stubs` | Load Win32 stubs from DLLs instead of embedding |
 | `-Ddll=<name>\|all` | Build Windows DLL stubs as shared libraries |

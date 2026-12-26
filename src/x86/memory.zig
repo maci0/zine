@@ -174,9 +174,11 @@ pub const GuestMemory = struct {
             if (len > 4 and addr > 0x1_0000_0000 - len) return null;
             return @ptrFromInt(addr);
         }
-        const a = self.translate(addr) orelse return null;
-        if (self.base.len < len or a > self.base.len - len) return null;
-        return @ptrCast(self.base.ptr + a);
+        const limit: u64 = @min(@as(u64, self.base.len), @as(u64, 0x1_0000_0000) - @as(u64, self.base_addr));
+        if (limit < len) return null;
+        const off: u32 = addr -% self.base_addr;
+        if (off > @as(u32, @intCast(limit - len))) return null;
+        return @ptrCast(self.base.ptr + off);
     }
 
     /// Reads a little-endian `T` at `addr`, zero when out of bounds.
@@ -255,7 +257,7 @@ pub const GuestMemory = struct {
 
     /// `readSlice` for a length known at compile time.
     pub inline fn readArray(self: *const GuestMemory, comptime len: comptime_int, addr: u32) ?*const [len]u8 {
-        return (self.readSlice(addr, len) orelse return null)[0..len];
+        return self.hostBytes(addr, len);
     }
 
     /// Get a mutable slice of guest memory. All-or-nothing, as readSlice, and
@@ -278,11 +280,57 @@ pub const GuestMemory = struct {
 
     /// Check if a guest address is write-protected. Addresses outside the PE
     /// image (stack, heap, thunks) are always writable.
-    inline fn isWriteProtected(self: *const GuestMemory, addr: u32) bool {
+    pub inline fn isWriteProtected(self: *const GuestMemory, addr: u32) bool {
         if (self.pe_image_end == 0) return false;
         if (addr < self.base_addr or addr >= self.pe_image_end) return false;
         for (self.writable_sections[0..self.writable_section_count]) |r| {
             if (addr >= r[0] and addr < r[1]) return false;
+        }
+        return true;
+    }
+
+    /// Lowest address at or above which every in-bounds address is writable.
+    /// Extends downward from `pe_image_end` across contiguous trailing writable
+    /// sections (`.data`/`.bss`), covering data, stack, and heap with one compare.
+    pub fn writableTailStart(self: *const GuestMemory) u32 {
+        if (self.pe_image_end == 0) return 0;
+        var tail = self.pe_image_end;
+        var progress = true;
+        while (progress) {
+            progress = false;
+            for (self.writable_sections[0..self.writable_section_count]) |r| {
+                if (r[0] < tail and r[1] >= tail) {
+                    tail = r[0];
+                    progress = true;
+                }
+            }
+        }
+        return tail;
+    }
+
+    /// Largest registered writable PE section `[start, start+len)` (typically
+    /// `.data`/`.bss`), enabling an O(1) range check ahead of `isWriteProtected`.
+    pub fn primaryWritableRange(self: *const GuestMemory) struct { start: u32, len: u32 } {
+        var best_start: u32 = 0;
+        var best_len: u32 = 0;
+        for (self.writable_sections[0..self.writable_section_count]) |r| {
+            const len = r[1] -| r[0];
+            if (len > best_len) {
+                best_start = r[0];
+                best_len = len;
+            }
+        }
+        return .{ .start = best_start, .len = best_len };
+    }
+
+    /// True when `[start, start+len)` lies entirely in a non-writable PE image
+    /// region that guest stores cannot modify.
+    pub fn isReadOnlyRange(self: *const GuestMemory, start: u32, len: u32) bool {
+        if (self.native_linear or self.pe_image_end == 0 or len == 0) return false;
+        const end = @as(u64, start) + len;
+        if (start < self.base_addr or end > self.pe_image_end) return false;
+        for (self.writable_sections[0..self.writable_section_count]) |r| {
+            if (@as(u64, r[0]) < end and @as(u64, r[1]) > start) return false;
         }
         return true;
     }

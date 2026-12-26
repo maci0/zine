@@ -8,6 +8,8 @@ const runtime = @import("../runtime.zig");
 const cpu_mod = @import("cpu.zig");
 const decoder = @import("decoder.zig");
 const decode_cache = @import("decode_cache.zig");
+const block_cache = @import("block_cache.zig");
+const native_jit = @import("native_jit.zig");
 const flags_mod = @import("flags.zig");
 const thunks = @import("thunks.zig");
 const sse = @import("sse.zig");
@@ -28,9 +30,45 @@ const Segment = cpu_mod.Segment;
 
 // Entry point
 
-/// Runs instructions until `cpu.halted`. Decode cache lives here (not on `Cpu`)
-/// to avoid pulling `decoder.zig` into every stub that imports `cpu.zig`.
+/// Callbacks handed to the basic-block threaded engine for fallbacks and
+/// native/DLL call interception without circular imports.
+const BlockCallbacks = struct {
+    pub fn executeInsn(cpu: *Cpu, insn: *const Instruction) void {
+        selectHandler(insn)(cpu, insn);
+    }
+
+    pub fn dispatchNativeCall(cpu: *Cpu) void {
+        dispatchNativeCallImpl(cpu);
+    }
+
+    pub fn callDllNative(cpu: *Cpu) void {
+        callDllNativeImpl(cpu);
+    }
+};
+
+fn dispatchNativeCallImpl(cpu: *Cpu) void {
+    dispatchNativeCall(cpu);
+}
+
+fn callDllNativeImpl(cpu: *Cpu) void {
+    callDllNative(cpu);
+}
+
+pub fn executeInsnForTest(cpu: *Cpu, insn: *const Instruction) void {
+    selectHandler(insn)(cpu, insn);
+}
+
+/// Runs instructions until `cpu.halted`. Uses the W^X native x86_64 JIT tier
+/// on Linux x86_64 (`native_linear`), falling back to the portable basic-block
+/// bytecode engine (`block_cache`) and then the per-instruction loop when
+/// tracing or profiling is enabled.
 pub fn run(cpu: *Cpu) void {
+    if (!trace.enable_instructions and !profiler.enabled.load(.monotonic)) {
+        if (comptime native_jit.supported) {
+            if (cpu.memory.native_linear and native_jit.run(BlockCallbacks, cpu)) return;
+        }
+        if (block_cache.run(BlockCallbacks, cpu)) return;
+    }
     var cache: DecodeCache = undefined;
     cache.reset();
     while (!cpu.halted) stepInline(cpu, &cache);

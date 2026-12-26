@@ -70,6 +70,7 @@
                 <p>
                   <a data-download="linux-x86_64" href="https://github.com/maci0/zine/releases/latest">Linux x86_64</a>
                   <a data-download="linux-x86" href="https://github.com/maci0/zine/releases/latest">Linux x86</a>
+                  <a data-download="linux-aarch64" href="https://github.com/maci0/zine/releases/latest">Linux aarch64</a>
                   <a data-download="macos-aarch64" href="https://github.com/maci0/zine/releases/latest">macOS Apple silicon</a>
                   <a data-download="macos-x86_64" href="https://github.com/maci0/zine/releases/latest">macOS Intel</a>
                 </p>
@@ -221,7 +222,7 @@
 
                 <article id="memory" class="topic" data-book="How it works" data-title="Memory and Win32 calls" data-keys="address translation, GuestMemory, INT 0xFE, MAP_32BIT, memory layout, thunks">
                   <h2>Memory and Win32 calls</h2>
-                  <p>A guest address has 32 bits on every host. On macOS and WASI, guest memory is one buffer and Zine translates each address. On x86_64 Linux the program lives below 4 GB through <code>MAP_32BIT</code>, and on x86 Linux it uses the same addresses as Zine itself.</p>
+                  <p>A guest address has 32 bits on every host. On aarch64 (Linux and macOS) and WASI, guest memory is one buffer and Zine translates each address. On x86_64 Linux (<code>MAP_32BIT</code>) and Intel macOS (Mach VM), the program lives below 4 GB; on x86 Linux it uses the same addresses as Zine itself.</p>
                   <p>Where Zine cannot be called directly, an import points to a thunk: the instruction <code>INT 0xFE</code> and the number of a function.</p>
                   <div class="figure"><a href="diagrams/memory-and-thunk-dispatch.svg" target="_blank" rel="noopener noreferrer"><img src="diagrams/memory-and-thunk-dispatch.svg" alt="The regions of guest memory and the five steps of a Win32 call through INT 0xFE" loading="lazy"></a></div>
                   <p><a href="https://github.com/maci0/zine/blob/main/docs/MEMORY_LAYOUT.md" target="_blank" rel="noopener noreferrer">MEMORY_LAYOUT.md</a> lists the regions of the combined <code>GuestMemory</code> buffer.</p>
@@ -233,18 +234,18 @@
                   <div class="table">
                     <table>
                       <thead>
-                        <tr><th scope="col">Capability</th><th scope="col">Linux x86</th><th scope="col">Linux x86_64</th><th scope="col">macOS aarch64 and x86_64</th><th scope="col">WASI wasm32 and wasm64</th></tr>
+                        <tr><th scope="col">Capability</th><th scope="col">Linux x86</th><th scope="col">Linux x86_64</th><th scope="col">Linux aarch64</th><th scope="col">macOS x86_64</th><th scope="col">macOS aarch64</th><th scope="col">WASI wasm32 and wasm64</th></tr>
                       </thead>
                       <tbody>
-                        <tr><th scope="row">Platform backend</th><td><code>src/platform/native.zig</code></td><td><code>src/platform/native.zig</code></td><td><code>src/platform/macos.zig</code></td><td><code>src/platform/wasm.zig</code></td></tr>
-                        <tr><th scope="row">Guest execution</th><td>Direct native (or <code>--interpret</code>)</td><td>Compat64 <code>CS=0x23</code> (or <code>--interpret</code>)</td><td>Software interpreter (<code>GuestMemory</code>)</td><td>Software interpreter (<code>GuestMemory</code>)</td></tr>
-                        <tr><th scope="row">Address space</th><td>Direct 32-bit (exe base <code>0x70000000</code>)</td><td>Low 4 GB via <code>MAP_32BIT</code></td><td>32-bit virtual buffer in 16 KB <code>mmap</code></td><td>32-bit virtual buffer in WASI linear memory</td></tr>
-                        <tr><th scope="row">Embedded Win32 stubs</th><td>36 modules</td><td>36 modules</td><td>36 modules</td><td>37 modules (includes <code>mspdb60</code>)</td></tr>
-                        <tr><th scope="row">Web UI (HTTP + WS)</th><td>Yes</td><td>Yes</td><td>Yes</td><td>No (host browser provides UI)</td></tr>
-                        <tr><th scope="row">Native FLTK 1.4 GUI</th><td>Optional (<code>-Dfltk</code>)</td><td>Optional (<code>-Dfltk</code>)</td><td>Optional (<code>-Dfltk</code>)</td><td>No</td></tr>
-                        <tr><th scope="row">POSIX threads, pipe, dup</th><td>Yes</td><td>Yes</td><td>Yes</td><td>No (single-threaded)</td></tr>
-                        <tr><th scope="row">Host sockets (<code>ws2_32</code>)</th><td>Yes</td><td>Yes</td><td>Stubbed</td><td>Stubbed</td></tr>
-                        <tr><th scope="row">GitHub release archive</th><td><code>linux-x86-static.tar.gz</code></td><td><code>linux-x86_64-static.tar.gz</code></td><td><code>macos-{aarch64,x86_64}-static.tar.gz</code> (<code>libSystem</code> only)</td><td>Source build (<code>-Darch=wasm32</code>)</td></tr>
+                        <tr><th scope="row">Platform backend</th><td><code>src/platform/native.zig</code></td><td><code>src/platform/native.zig</code></td><td><code>src/platform/native.zig</code></td><td><code>src/platform/macos.zig</code></td><td><code>src/platform/macos.zig</code></td><td><code>src/platform/wasm.zig</code></td></tr>
+                        <tr><th scope="row">Guest execution</th><td>Direct native (or <code>--interpret</code>)</td><td>Compat64 <code>CS=0x23</code> (or <code>--interpret</code>)</td><td>Software interpreter (<code>GuestMemory</code>)</td><td>Compat64 LDT (or <code>--interpret</code>)</td><td>Software interpreter (<code>GuestMemory</code>)</td><td>Software interpreter (<code>GuestMemory</code>)</td></tr>
+                        <tr><th scope="row">Address space</th><td>Direct 32-bit (exe base <code>0x70000000</code>)</td><td>Low 4 GB via <code>MAP_32BIT</code></td><td>32-bit virtual buffer in <code>mmap</code></td><td>Low 4 GB via Mach VM (<code>__TEXT</code> at <code>0x70000000</code>)</td><td>32-bit virtual buffer in 16 KB <code>mmap</code></td><td>32-bit virtual buffer in WASI linear memory</td></tr>
+                        <tr><th scope="row">Embedded Win32 stubs</th><td>36 modules</td><td>36 modules</td><td>36 modules</td><td>36 modules</td><td>36 modules</td><td>37 modules (includes <code>mspdb60</code>)</td></tr>
+                        <tr><th scope="row">Web UI (HTTP + WS)</th><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>No (host browser provides UI)</td></tr>
+                        <tr><th scope="row">Native FLTK 1.4 GUI</th><td>Optional (<code>-Dfltk</code>)</td><td>Optional (<code>-Dfltk</code>)</td><td>Optional (<code>-Dfltk</code>)</td><td>Optional (<code>-Dfltk</code>)</td><td>Optional (<code>-Dfltk</code>)</td><td>No</td></tr>
+                        <tr><th scope="row">POSIX threads, pipe, dup</th><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>No (single-threaded)</td></tr>
+                        <tr><th scope="row">Host sockets (<code>ws2_32</code>)</th><td>Yes</td><td>Yes</td><td>Yes</td><td>Stubbed</td><td>Stubbed</td><td>Stubbed</td></tr>
+                        <tr><th scope="row">GitHub release archive</th><td><code>linux-x86-static.tar.gz</code></td><td><code>linux-x86_64-static.tar.gz</code></td><td><code>linux-aarch64-static.tar.gz</code></td><td><code>macos-x86_64-static.tar.gz</code> (<code>libSystem</code> only)</td><td><code>macos-aarch64-static.tar.gz</code> (<code>libSystem</code> only)</td><td>Source build (<code>-Darch=wasm32</code>)</td></tr>
                       </tbody>
                     </table>
                   </div>
@@ -284,7 +285,7 @@
                   </ul>
                 </article>
 
-                <article id="credits" class="topic" data-book="Reference" data-title="Programs and licenses" data-keys="2048, credits, Libbet, licenses, Peanut-GB, Plasma, Tobu Tobu Girl">
+                <article id="credits" class="topic" data-book="Reference" data-title="Programs and licenses" data-keys="2048, Bad Apple, credits, Fire &amp; 3D, Libbet, licenses, Peanut-GB, Plasma, Tobu Tobu Girl, Tunnel, Voxel Space">
                   <h2>Programs and licenses</h2>
                   <div class="table">
                     <table>
@@ -293,6 +294,10 @@
                         <tr><td>Minesweeper</td><td>Game on USER32 and GDI32</td><td>MIT</td><td><a href="https://github.com/maci0/zine/blob/main/docs/site/mines.c" target="_blank" rel="noopener noreferrer">mines.c</a></td></tr>
                         <tr><td>SkiFree</td><td>Original 32-bit Windows skiing game by Chris Pirih</td><td>Freeware</td><td><a href="https://ski.ihoc.net/" target="_blank" rel="noopener noreferrer">ski.ihoc.net</a></td></tr>
                         <tr><td>Plasma</td><td>Demo with a DIB section and waveOut sound</td><td>MIT</td><td><a href="https://github.com/maci0/zine/blob/main/docs/site/plasma.c" target="_blank" rel="noopener noreferrer">plasma.c</a></td></tr>
+                        <tr><td>Bad Apple!!</td><td>30 FPS bit-RLE shadow-art video and IMA-ADPCM audio player</td><td>MIT (player)</td><td><a href="https://github.com/maci0/zine/blob/main/docs/site/badapple.c" target="_blank" rel="noopener noreferrer">badapple.c</a></td></tr>
+                        <tr><td>Tunnel</td><td>3D warped texture wormhole with warp stars and techno synth</td><td>MIT</td><td><a href="https://github.com/maci0/zine/blob/main/docs/site/tunnel.c" target="_blank" rel="noopener noreferrer">tunnel.c</a></td></tr>
+                        <tr><td>Voxel Space</td><td>Comanche-style 3D terrain flyover with ambient synth pad</td><td>MIT</td><td><a href="https://github.com/maci0/zine/blob/main/docs/site/voxel.c" target="_blank" rel="noopener noreferrer">voxel.c</a></td></tr>
+                        <tr><td>Fire &amp; 3D</td><td>Doom cellular inferno and real-time lit 3D torus and polyhedra</td><td>MIT</td><td><a href="https://github.com/maci0/zine/blob/main/docs/site/fire3d.c" target="_blank" rel="noopener noreferrer">fire3d.c</a></td></tr>
                         <tr><td>Holiday Island Launcher</td><td>Delphi Win32 launcher for Holiday Island</td><td>MIT</td><td><a href="https://github.com/maci0/holidaydecomp" target="_blank" rel="noopener noreferrer">holidaydecomp</a></td></tr>
                         <tr><td>Console demo</td><td>KERNEL32 only</td><td>MIT</td><td><a href="https://github.com/maci0/zine/blob/main/docs/site/demo.c" target="_blank" rel="noopener noreferrer">demo.c</a></td></tr>
                         <tr><td>Tiny C Compiler 0.9.27</td><td>Original Windows binary; compiles to memory and runs the result</td><td>LGPL 2.1</td><td><a href="https://bellard.org/tcc/" target="_blank" rel="noopener noreferrer">bellard.org/tcc</a>, <a href="site/tcc-0.9.27.tar.bz2">source archive</a></td></tr>

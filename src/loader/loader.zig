@@ -656,7 +656,7 @@ fn runGuestCode(
     comptime check: fn (page: []align(4096) u8, base: u32) anyerror!void,
 ) !void {
     const compat_thunks = @import("../x86/compat_thunks.zig");
-    const signals = [_]std.posix.SIG{ .SEGV, .FPE, .ILL };
+    const signals = if (platform.is_macos) [_]std.posix.SIG{ .SEGV, .BUS, .FPE, .ILL } else [_]std.posix.SIG{ .SEGV, .FPE, .ILL };
     var saved: [signals.len]std.posix.Sigaction = undefined;
     for (signals, &saved) |sig, *act| std.posix.sigaction(sig, null, act);
     platform.installSegfaultHandler();

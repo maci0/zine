@@ -1582,9 +1582,73 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
                     const src: [*]const u8 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))));
                     const st = dtpStateOf(hWnd) orelse return 0;
                     if (!dtpSetSystemTime(st, src[0..16])) return 0;
+                    if (Msg == 0x1002) {
+                        var buf: [64]u8 = undefined;
+                        const formatted = std.mem.print(&buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{ st.year, st.month, st.day }) catch &[_]u8{};
+                        renderer.updateControlText(@intCast(hWnd), formatted);
+                    }
                 }
                 return 1;
             },
+            else => 0,
+        };
+    }
+
+    // IP Address control (SysIPAddress32): IPM_CLEARADDRESS..IPM_ISBLANK (WM_USER+100..105).
+    if (std.ascii.eqlIgnoreCase(class, "SysIPAddress32")) {
+        return switch (Msg) {
+            0x0464 => { // IPM_CLEARADDRESS
+                if (ipStateOf(hWnd)) |st| {
+                    st.addr = 0;
+                    st.blank = true;
+                }
+                renderer.updateControlText(@intCast(hWnd), "");
+                return 0;
+            },
+            0x0465 => { // IPM_SETADDRESS: lParam = MAKEIPADDRESS(a,b,c,d)
+                const addr: u32 = @truncate(@as(usize, @bitCast(lParam)));
+                if (ipStateOf(hWnd)) |st| {
+                    st.addr = addr;
+                    st.blank = false;
+                }
+                var buf: [32]u8 = undefined;
+                const formatted = std.mem.print(&buf, "{d}.{d}.{d}.{d}", .{
+                    (addr >> 24) & 0xFF,
+                    (addr >> 16) & 0xFF,
+                    (addr >> 8) & 0xFF,
+                    addr & 0xFF,
+                }) catch &[_]u8{};
+                renderer.updateControlText(@intCast(hWnd), formatted);
+                return 0;
+            },
+            0x0466 => { // IPM_GETADDRESS: lParam = *u32, returns count of non-blank fields (0 or 4)
+                const st = ipStateOf(hWnd) orelse return 0;
+                if (lParam != 0) {
+                    @as(*align(1) u32, @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))))).* = st.addr;
+                }
+                return if (st.blank) 0 else 4;
+            },
+            0x0467 => 1, // IPM_SETRANGE
+            0x0469 => { // IPM_ISBLANK
+                const st = ipStateOf(hWnd) orelse return 1;
+                return if (st.blank) 1 else 0;
+            },
+            else => 0,
+        };
+    }
+
+    // Hot Key control (msctls_hotkey32): HKM_SETHOTKEY..HKM_SETRULES (WM_USER+1..3).
+    if (std.ascii.eqlIgnoreCase(class, "msctls_hotkey32")) {
+        return switch (Msg) {
+            0x0401 => { // HKM_SETHOTKEY: LOWORD(wParam) = MAKEWORD(vk, mod)
+                if (hotkeyStateOf(hWnd)) |st| st.hotkey = @truncate(wParam & 0xFFFF);
+                return 0;
+            },
+            0x0402 => { // HKM_GETHOTKEY
+                const st = hotkeyStateOf(hWnd) orelse return 0;
+                return st.hotkey;
+            },
+            0x0403 => 0, // HKM_SETRULES
             else => 0,
         };
     }
@@ -1765,6 +1829,24 @@ fn dtpStateOf(hwnd: usize) ?*DtpState {
     // clock, not a fixed 2000-01-01 epoch (see kernel32/time.zig).
     kernel32_time.GetLocalTime(@intFromPtr(&entry.time));
     return &entry.time;
+}
+
+const IpState = struct { hwnd: usize, addr: u32 = 0, blank: bool = true };
+var ip_states: HwndTable(IpState, 16) = .{};
+
+fn ipStateOf(hwnd: usize) ?*IpState {
+    control_state_mutex.lock();
+    defer control_state_mutex.unlock();
+    return ip_states.findOrAdd(hwnd);
+}
+
+const HotkeyState = struct { hwnd: usize, hotkey: u16 = 0 };
+var hotkey_states: HwndTable(HotkeyState, 16) = .{};
+
+fn hotkeyStateOf(hwnd: usize) ?*HotkeyState {
+    control_state_mutex.lock();
+    defer control_state_mutex.unlock();
+    return hotkey_states.findOrAdd(hwnd);
 }
 
 // --- Tooltip text store (TTM_ADDTOOL captures the tip text per hwnd) ---

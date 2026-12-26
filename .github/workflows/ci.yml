@@ -340,10 +340,12 @@ jobs:
         run: bash tests/check.sh build
       - name: Build x86_64
         run: bash tests/check.sh build-x86_64
+      - name: Build aarch64-linux
+        run: bash tests/check.sh build-aarch64-linux
       # The linked artifacts' stack and loader properties, read back out of the
-      # binaries rather than taken from build.zig. Both native builds above are
-      # cache hits for it; run alone, tests/check.sh hardening rebuilds both
-      # native targets first so the step stands alone.
+      # binaries rather than taken from build.zig. The native builds above are
+      # cache hits for it; run alone, tests/check.sh hardening rebuilds them
+      # first so the step stands alone.
       - name: Hardening of the linked executables
         run: bash tests/check.sh hardening
       # Capture the checked binaries here. The external-stubs build below
@@ -361,12 +363,14 @@ jobs:
           fi
           cd zig-out
           mkdir packages
-          for arch in x86 x86_64; do
+          for entry in "x86:zine.x86" "x86_64:zine.x86_64" "aarch64:zine.aarch64-linux"; do
+            arch=${entry%%:*}
+            bin=${entry#*:}
             name="zine-$version-linux-$arch-static"
             tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
-              --transform="s|^bin/zine[.]$arch$|bin/zine|;s|^|$name/|" \
-              -czf "packages/$name.tar.gz" "bin/zine.$arch" share/licenses/zine share/zine/sbom/zine.cdx.json
-            tar -xOzf "packages/$name.tar.gz" "$name/bin/zine" | cmp - "bin/zine.$arch"
+              --transform="s|^bin/$bin$|bin/zine|;s|^|$name/|" \
+              -czf "packages/$name.tar.gz" "bin/$bin" share/licenses/zine share/zine/sbom/zine.cdx.json
+            tar -xOzf "packages/$name.tar.gz" "$name/bin/zine" | cmp - "bin/$bin"
           done
           cd packages
           sha256sum ./*.tar.gz > SHA256SUMS

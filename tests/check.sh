@@ -156,6 +156,7 @@ step_names=(
     check_scripts
     build
     build-x86_64
+    build-aarch64-linux
     hardening
     build-wasm32
     build-wasm64
@@ -189,6 +190,7 @@ step_commands=(
     'check_scripts'
     'zig build --summary all'
     'zig build -Darch=x86_64 --summary all'
+    'zig build -Darch=aarch64 -Dos=linux --summary all'
     'hardening'
     'zig build -Darch=wasm32 --summary all'
     'zig build -Darch=wasm64 --summary all'
@@ -717,12 +719,13 @@ hardening() {
     local status=0
     zig build --summary all || status=1
     zig build -Darch=x86_64 --summary all || status=1
+    zig build -Darch=aarch64 -Dos=linux --summary all || status=1
     if ((status != 0)); then
         printf 'hardening: a build failed, so the linked artifacts were not checked\n' >&2
         return 1
     fi
     local binary headers stack_flags
-    for binary in zig-out/bin/zine.x86 zig-out/bin/zine.x86_64; do
+    for binary in zig-out/bin/zine.x86 zig-out/bin/zine.x86_64 zig-out/bin/zine.aarch64-linux; do
         # A missing file is its own failure: on readelf's empty output the
         # checks would report unstated stack permissions.
         if [[ ! -f "$binary" ]]; then
@@ -783,7 +786,7 @@ hardening() {
             printf 'hardening: skipped: zig-out/bin/zine-host not present (this step builds without -Dhost), so its PIE/RELRO/BIND_NOW/non-exec-stack properties were not checked\n' >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || true
         fi
     fi
-    printf 'hardening: both native executables are static with a non-executable stack\n'
+    printf 'hardening: all native Linux executables are static with a non-executable stack\n'
 }
 
 # tests/benchmark.sh decides what a mode's lines mean (rank tag, case order,

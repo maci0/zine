@@ -19,7 +19,9 @@ Zine includes a PE loader, a software x86 CPU, Win32 stubs, a web UI served by t
 |---|---|
 | Linux x86 | Directly on the CPU. Needs host IA32 emulation. |
 | Linux x86_64 | In 32-bit compat mode (`CS=0x23` + `MAP_32BIT`) |
-| macOS aarch64, x86_64 | In the software x86 interpreter, with `GuestMemory` translation (`src/platform/macos.zig`) |
+| Linux aarch64 | In the software x86 interpreter, with `GuestMemory` translation (`src/platform/native.zig`) |
+| macOS x86_64 | In 32-bit compat mode (LDT CS/DS/FS + Mach VM low-4GB mappings, `src/platform/macos.zig`) |
+| macOS aarch64 | In the software x86 interpreter, with `GuestMemory` translation (`src/platform/macos.zig`) |
 | WASI wasm32, wasm64 | In the same interpreter, with the same translation (`src/platform/wasm.zig`) |
 
 Windows, BSD, and Alpine/musl-native hosts are unsupported.
@@ -30,8 +32,9 @@ Get standalone builds from [GitHub Releases](https://github.com/maci0/zine/relea
 
 | Archive | Host |
 |---|---|
-| `linux-x86_64-static` | Linux, 64-bit |
-| `linux-x86-static` | Linux, 32-bit |
+| `linux-x86_64-static` | Linux, 64-bit (x86_64) |
+| `linux-x86-static` | Linux, 32-bit (x86) |
+| `linux-aarch64-static` | Linux, 64-bit (aarch64) |
 | `macos-aarch64-static` | macOS, Apple Silicon |
 | `macos-x86_64-static` | macOS, Intel |
 
@@ -97,8 +100,9 @@ For runtime options and diagnostics, see the [user guide](docs/USER_GUIDE.md#run
 Install the exact version of Zig named in [build.zig.zon](build.zig.zon), then run:
 
 ```sh
-zig build                           # host default (x86 on Linux, host arch on macOS)
+zig build                           # host default (x86 on x86/x86_64 Linux, host arch on aarch64 Linux and macOS)
 zig build -Darch=x86_64             # Linux x86_64
+zig build -Darch=aarch64 -Dos=linux # Linux aarch64 (aarch64-linux-gnu)
 zig build -Darch=aarch64            # macOS Apple Silicon (aarch64-macos)
 zig build -Darch=x86_64 -Dos=macos  # macOS Intel (x86_64-macos)
 zig build -Darch=wasm32             # WASI wasm32

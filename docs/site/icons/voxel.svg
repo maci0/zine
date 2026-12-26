@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" shape-rendering="crispEdges">
+<title>Voxel Space</title>
+<path fill="#000" d="M7 27h3v-1H1v-5h23V1h8v24h-1v1h-9v2h4v2h-1v1H7z"/>
+<path fill="#6c6860" d="M1 0h30v25H0V1h1zm9 26h11v2h1v-1h3v3H6v-2h1v-1h3z"/>
+<path fill="#fff" d="M1 1h30v24H1zM3 3v18h25V3zM7 28h18v2H7z"/>
+<path fill="#c8c4bc" d="M2 2h28v22H2zM3 3v19h26V3zM7 29h18v1H7z"/>
+<path fill="#9c9890" d="M1 24h29V1h1v24H1zm10 2h10v2H11z"/>
+<path fill="#30c030" d="M26 23h2v1h-2z"/>
+<path fill="#2060b8" d="M4 4h24v5H4z"/>
+<path fill="#78b8ec" d="M4 9h24v5H4z"/>
+<path fill="#fff090" d="M22 6h3v3h-3z"/>
+<path fill="#586068" d="M8 10h2v1h1v1h2v2H5v-2h2v-1h1zm11-1h2v1h2v2h2v2h-9v-2h1v-1h2z"/>
+<path fill="#f4f8ff" d="M8 10h2v2H7v-1h1zm11-1h2v2h-3v-1h1z"/>
+<path fill="#2c7428" d="M4 13h24v4H4z"/>
+<path fill="#5ca038" d="M6 14h5v2H6zm10-1h7v2h-7z"/>
+<path fill="#144890" d="M4 17h24v4H4z"/>
+<path fill="#3080c8" d="M7 18h6v1H7zm10 1h7v1h-7z"/>
+</svg>

@@ -719,7 +719,7 @@ export function startShell() {
   drawIcons();
   bindIcons();
   bindTaskbar();
-  for (const name of ["folder", "tcc", "sqlite", "mines", "skifree", "game-2048", "tobu", "libbet", "plasma", "run", "display", "power", "document"]) {
+  for (const name of ["folder", "tcc", "sqlite", "mines", "skifree", "game-2048", "tobu", "libbet", "plasma", "badapple", "tunnel", "voxel", "fire3d", "run", "display", "power", "document"]) {
     new Image().src = icon16(name);
   }
   addEventListener("keydown", (ev) => {

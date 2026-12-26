@@ -1041,7 +1041,7 @@ test "_setmode accepts any open descriptor and no closed one" {
 }
 
 test "fscanf and ungetc leave unread characters for the next read" {
-    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag != .linux or !platform.host_pointers_fit_u32) return error.SkipZigTest;
     const copy = &state.liveGlobals().iob;
     const saved = .{ copy.*, stream_read_bufs[max_files] };
     defer copy.*, stream_read_bufs[max_files] = saved;

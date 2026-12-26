@@ -1,8 +1,9 @@
-//! Platform backend: Native Linux (x86 / x86_64).
+//! Platform backend: Native Linux (x86 / x86_64 / aarch64).
 //!
-//! Uses POSIX syscalls (mmap, sigaction, /proc/self/maps), inline asm for
-//! FS-segment setup, and std.Thread.  Compiled only when targeting a native
-//! CPU architecture.  Architecture-specific code is gated on is_x86/is_x86_64.
+//! Uses Linux syscalls (mmap, sigaction, /proc/self/maps) and std.Thread.
+//! x86/x86_64 direct/compat execution (FS-segment setup, hardware signal
+//! handlers) is gated on `is_x86`/`is_x86_64`; aarch64 runs guest code
+//! through the software interpreter with GuestMemory.
 
 const linux = std.os.linux;
 
@@ -11,9 +12,8 @@ const runtime = @import("../runtime.zig");
 const builtin = @import("builtin");
 const log = @import("../log.zig");
 const teb = @import("../teb_layout.zig");
-const trace = @import("../trace.zig");
-const seh_state = @import("seh_state.zig");
 const compat_handoff = @import("compat_handoff.zig");
+const fault_handler = @import("fault_handler.zig");
 
 // Architecture constants
 
@@ -80,6 +80,22 @@ pub noinline fn guestFs() u16 {
     return guest_fs;
 }
 
+pub fn compatCs() u16 {
+    return 0x23;
+}
+
+pub fn compatDs() u16 {
+    return 0x2B;
+}
+
+pub fn hostCs() u16 {
+    return 0x33;
+}
+
+pub fn threadId() u64 {
+    return @intCast(linux.gettid());
+}
+
 /// Puts FS back on the host's thread-locals when guest code left it at a TEB.
 /// A thread already on them has selector 0.
 inline fn loadHostFs() void {
@@ -138,7 +154,7 @@ pub fn mmap(
     fixed: bool,
 ) ![]align(4096) u8 {
     var prot: std.posix.PROT = .{ .READ = true, .WRITE = true };
-    if (executable) prot.EXEC = true;
+    if (executable and (comptime is_x86 or is_x86_64)) prot.EXEC = true;
 
     var flags: std.posix.MAP = if (shared) .{ .TYPE = .SHARED } else .{ .TYPE = .PRIVATE };
     if (comptime is_x86_64 and builtin.target.os.tag == .linux) {
@@ -538,7 +554,7 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
 }
 
 test "every thread keeps its own TEB in FS across context switches" {
-    if (comptime !is_x86_64) return error.SkipZigTest;
+    if (comptime !is_x86_64 or builtin.target.os.tag != .linux) return error.SkipZigTest;
     const size = 4096;
     const tebs = try mmap(null, 4 * size, false, -1, 0, false, false);
     defer munmap(tebs);
@@ -598,7 +614,7 @@ test "every thread keeps its own TEB in FS across context switches" {
 }
 
 test "a stub called from guest code reaches host thread-locals" {
-    if (comptime !is_x86_64) return error.SkipZigTest;
+    if (comptime !is_x86_64 or builtin.target.os.tag != .linux) return error.SkipZigTest;
     const compat_thunks = @import("../x86/compat_thunks.zig");
     const thunks = @import("../x86/thunks.zig");
     const Guest = struct {
@@ -655,7 +671,7 @@ pub fn mprotect(addr: usize, len: usize, readable: bool, writable: bool, executa
     var prot: std.posix.PROT = .{};
     if (readable) prot.READ = true;
     if (writable) prot.WRITE = true;
-    if (executable) prot.EXEC = true;
+    if (executable and (comptime is_x86 or is_x86_64)) prot.EXEC = true;
     const rc = std.os.linux.mprotect(@ptrFromInt(addr), len, prot);
     if (@as(isize, @bitCast(rc)) < 0) {
         log.err("mprotect(0x{X}, {d}) failed: errno {}", .{ addr, len, std.os.linux.errno(rc) });
@@ -666,6 +682,7 @@ pub fn mprotect(addr: usize, len: usize, readable: bool, writable: bool, executa
 /// Mark a memory region as read-write-execute. Used when VirtualAlloc
 /// re-commits a region with PAGE_EXECUTE_* protection.
 pub fn mprotectExec(addr: *anyopaque, len: usize) !void {
+    if (comptime !is_x86 and !is_x86_64) return;
     const aligned_addr = @intFromPtr(addr) & ~@as(usize, 4095);
     const aligned_len = ((@intFromPtr(addr) + len + 4095) & ~@as(usize, 4095)) - aligned_addr;
     const prot: std.posix.PROT = .{ .READ = true, .WRITE = true, .EXEC = true };
@@ -781,637 +798,49 @@ pub fn fsync(fd: i32) FsyncError!void {
 // Signal Handler Setup
 
 const signal_context = @import("signal_context.zig");
-
-const native_arch = builtin.target.cpu.arch;
-
-const REG = signal_context.REG;
 const ucontext_t = signal_context.ucontext_t;
 
-const reg_ip = if (native_arch == .x86) REG.EIP else @as(usize, REG.RIP);
-const reg_sp = if (native_arch == .x86) REG.ESP else @as(usize, REG.RSP);
-const reg_ax = if (native_arch == .x86) REG.EAX else @as(usize, REG.RAX);
-const reg_cx = if (native_arch == .x86) REG.ECX else @as(usize, REG.RCX);
-const reg_dx = if (native_arch == .x86) REG.EDX else @as(usize, REG.RDX);
-const reg_bx = if (native_arch == .x86) REG.EBX else @as(usize, REG.RBX);
-const reg_si = if (native_arch == .x86) REG.ESI else @as(usize, REG.RSI);
-const reg_di = if (native_arch == .x86) REG.EDI else @as(usize, REG.RDI);
-const reg_bp = if (native_arch == .x86) REG.EBP else @as(usize, REG.RBP);
-const reg_fl = if (native_arch == .x86) REG.EFL else @as(usize, REG.EFL);
+fn autoCommitPage(page_addr: usize) bool {
+    const result = std.posix.mmap(
+        @ptrFromInt(page_addr),
+        4096,
+        .{ .READ = true, .WRITE = true, .EXEC = true },
+        .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .FIXED = true },
+        -1,
+        0,
+    ) catch null;
+    return result != null;
+}
+
+fn writeStderrRaw(msg: []const u8) void {
+    _ = std.os.linux.write(2, msg.ptr, msg.len);
+}
+
+const fault_hooks: fault_handler.Hooks = .{
+    .compat_cs = 0x23,
+    .host_cs = 0x33,
+    .read_exception_list = &readExceptionList,
+    .auto_commit_page = &autoCommitPage,
+    .write_stderr = &writeStderrRaw,
+    .exit_process = &exitProcess,
+};
 
 /// Central signal handler for memory faults (SIGSEGV), illegal instructions (SIGILL),
 /// and floating-point exceptions (SIGFPE) occurring during natively executed guest code.
 /// `installSegfaultHandler` registers this handler for those three signals only; SIGBUS
 /// is not installed.
-///
-/// This function translates Linux signals into Windows `EXCEPTION_RECORD` structures,
-/// identifies whether the fault occurred in guest 32-bit code (CS=0x23) or host 64-bit code
-/// (CS=0x33), and dispatches the exception to the guest's SEH chain (via INT 0xFE emulation)
-/// or fatally crashes if the fault occurred within the emulator's host code.
 fn sigsegvHandler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, ctx_ptr: ?*anyopaque) callconv(.c) void {
     const uctx = @as(*ucontext_t, @ptrCast(@alignCast(ctx_ptr.?)));
-    if (comptime !is_x86_64) return handleFault(sig, info, uctx);
+    if (comptime !is_x86_64) return fault_handler.handleFault(sig, info, uctx, fault_hooks);
     loadHostFs();
-    handleFault(sig, info, uctx);
+    fault_handler.handleFault(sig, info, uctx, fault_hooks);
     // Sigreturn leaves FS alone, and `uctx` can resume either side.
-    if (@as(usize, @bitCast(uctx.mcontext.gregs[REG.CSGSFS])) & 0xFFFF == 0x23) loadGuestFs(guestFs());
-}
-
-/// Never inlined, so no thread-local access moves ahead of the FS switch.
-noinline fn handleFault(sig: std.posix.SIG, info: *const std.posix.siginfo_t, uctx: *ucontext_t) void {
-    const fault_addr = @intFromPtr(info.fields.sigfault.addr);
-    const ip: usize = @bitCast(uctx.mcontext.gregs[reg_ip]);
-
-    // x86_64: check CS to determine if the fault is in guest (32-bit) or host (64-bit) code.
-    // Guest faults (CS=0x23) need INT 0xFE dispatch and AppCompat/SEH handling.
-    // Host faults (CS=0x33) should exit: they indicate bugs in Zig stubs.
-    if (comptime is_x86_64) {
-        const cs = @as(usize, @bitCast(uctx.mcontext.gregs[REG.CSGSFS])) & 0xFFFF;
-
-        // INT 0xFE thunk detection or CPUID trap; works in both compat and 64-bit mode
-        if (sig == std.posix.SIG.SEGV and ip != 0) {
-            // Only read instruction bytes if IP is in a mapped code range
-            const in_pool = if (compat_handoff.pool_range) |r|
-                (ip >= r[0] and ip < r[1])
-            else
-                false;
-            if (in_pool or cs == 0x23) {
-                const code = @as([*]const u8, @ptrFromInt(ip));
-                if (code[0] == 0xCD and code[1] == 0xFE) {
-                    const thunk_id = @as(*align(1) const u32, @ptrCast(code + 2)).*;
-                    if (compat_handoff.dispatch_from_signal) |dispatch|
-                        dispatch(uctx, thunk_id);
-                    return;
-                } else if (code[0] == 0x0F and code[1] == 0xA2) {
-                    if (trace.enable_tracing) trace.print("CPUID trapped\n", .{});
-                    // CPUID trapped: report a basic Pentium Pro, which satisfies MSVC6 heuristics
-                    const leaf = @as(u32, @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[reg_ax]))));
-                    var eax: u32 = 0;
-                    var ebx: u32 = 0;
-                    var ecx: u32 = 0;
-                    var edx: u32 = 0;
-                    switch (leaf) {
-                        0 => {
-                            eax = 2;
-                            ebx = 0x756E6547;
-                            edx = 0x49656E69;
-                            ecx = 0x6C65746E;
-                        },
-                        1 => {
-                            eax = 0x00000633;
-                            ebx = 0x00010800;
-                            ecx = 0;
-                            edx = (1 << 0) | (1 << 4) | (1 << 5) | (1 << 8) | (1 << 11) | (1 << 15) | (1 << 23) | (1 << 24) | (1 << 25) | (1 << 26);
-                        },
-                        else => {},
-                    }
-                    uctx.mcontext.gregs[reg_ax] = @bitCast(@as(usize, eax));
-                    uctx.mcontext.gregs[reg_bx] = @bitCast(@as(usize, ebx));
-                    uctx.mcontext.gregs[reg_cx] = @bitCast(@as(usize, ecx));
-                    uctx.mcontext.gregs[reg_dx] = @bitCast(@as(usize, edx));
-                    uctx.mcontext.gregs[reg_ip] = @bitCast(ip + 2);
-                    return;
-                }
-            }
-        }
-
-        // 64-bit host code fault, not guest code. Only exit for faults in the
-        // Zig binary itself (above 0x70000000). Faults in the 0-0x70000000
-        // range with CS=0x33 can happen during callCompat32 nested signal
-        // handling: let them fall through to AppCompat/SEH handlers which
-        // handle compat mode guest faults.
-        if (cs != 0x23 and ip >= 0x70000000) {
-            log.fatal("Segfault in host code at IP=0x{X}, fault_addr=0x{X}", .{ ip, fault_addr });
-            exitProcess(1);
-        }
-    }
-
-    // Handle SIGILL: dispatch through SEH like Wine does.
-    // cpuidsdk's SEH handler catches EXCEPTION_ILLEGAL_INSTRUCTION and sets
-    // EIP/registers appropriately. Only skip directly if no SEH handler exists.
-    if (sig == std.posix.SIG.ILL) {
-        var has_seh = false;
-        if (teb.currentTebAddr() != 0) {
-            const seh_head = @as(*const u32, @ptrFromInt(teb.currentTebAddr())).*;
-            if (seh_head != 0 and seh_head != 0xFFFFFFFF) has_seh = true;
-        }
-        if (!has_seh) {
-            const seh_fs = readExceptionList();
-            if (seh_fs != 0 and seh_fs != 0xFFFFFFFF) has_seh = true;
-        }
-        if (has_seh) {
-            // Fall through to SEH dispatch below with EXCEPTION_ILLEGAL_INSTRUCTION
-            log.info("AppCompat: SIGILL at 0x{X}, dispatching to SEH", .{ip});
-        } else {
-            // No SEH handler: skip the instruction directly
-            const code = @as([*]const u8, @ptrFromInt(ip));
-            var inst_len: usize = 2;
-            if (code[0] == 0x0F) {
-                if (code[1] == 0x3F) inst_len = 4 else if (code[1] == 0x37) inst_len = 2 else if (code[1] == 0x01) inst_len = 3;
-            }
-            log.info("AppCompat: SIGILL at 0x{X}, no SEH, skipping {d} bytes", .{ ip, inst_len });
-            uctx.mcontext.gregs[reg_ip] = @bitCast(ip + inst_len);
-            uctx.mcontext.gregs[reg_ax] = 0;
-            uctx.mcontext.gregs[reg_dx] = 0;
-            return;
-        }
-    }
-
-    // Handle SIGFPE (divide by zero) in game or native DLL code: skip the instruction
-    if (sig == std.posix.SIG.FPE) {
-        const code = @as([*]const u8, @ptrFromInt(ip));
-        // Determine instruction length: div/idiv are 2 bytes (F7 /6 or F7 /7 with modrm)
-        var inst_len: usize = 2;
-        if (code[0] == 0xF7) {
-            const modrm = code[1];
-            const mod = (modrm >> 6) & 3;
-            const rm = modrm & 7;
-            if (mod == 0 and rm == 5) inst_len += 4 // [disp32]
-            else if (mod == 1) inst_len += 1 // [reg+disp8]
-            else if (mod == 2) inst_len += 4; // [reg+disp32]
-            if (rm == 4 and mod != 3) inst_len += 1; // SIB byte
-        }
-        log.info("AppCompat: SIGFPE at 0x{X}, skipping {d} bytes", .{ ip, inst_len });
-        uctx.mcontext.gregs[reg_ip] = @bitCast(ip + inst_len);
-        uctx.mcontext.gregs[reg_ax] = 0;
-        uctx.mcontext.gregs[reg_dx] = 0;
-        return;
-    }
-
-    const is_app_code = (ip >= runtime.app_code_start and ip < runtime.app_code_end);
-    // Detect execution in PE data/BSS sections: this means a bad jump
-    // (e.g., NULL function pointer from corrupt data). These should be
-    // treated as crashes, not valid code.
-    const is_pe_data = (ip >= runtime.app_code_end and ip < runtime.app_code_end + 0x200000 and ip >= 0x400000);
-    // VirtualAlloc'd code (Delphi runtime, JIT trampolines) lives in the
-    // low address space outside the main PE. Treat any mapped memory in
-    // the 0x10000–0x70000000 range as potentially valid guest code.
-    const is_guest_alloc = (ip >= 0x10000 and ip < 0x70000000 and !is_app_code and !is_pe_data);
-    const is_native_dll = (ip >= 0x10000000 and ip < 0x30000000) or
-        (ip >= 0xF0000000); // loaded DLLs (may be relocated)
-
-    // Handle privileged I/O port instructions (IN/OUT): skip directly.
-    // These cause #GP on Linux (SIGSEGV). cpuidsdk.dll uses VMware's backdoor
-    // I/O port for detection. Skipping with EAX=0 indicates "not VMware".
-    // Only check for I/O instructions if IP is in known mapped memory.
-    // IP might contain a corrupt value (e.g., path string "LER\") that
-    // would crash when we try to read instruction bytes from it.
-    const ip_in_known_range = (ip >= 0x400000 and ip < 0x900000) or // PE image
-        (ip >= 0x20140000 and ip < 0x20200000) or // VirtualAlloc executable (trampolines)
-        (ip >= 0x70000000 and ip < 0x80000000) or // Zig binary
-        is_native_dll; // Loaded DLLs (e.g. at 0x10000000)
-    if (sig == std.posix.SIG.SEGV and ip != 0 and ip_in_known_range) {
-        const code = @as([*]const u8, @ptrFromInt(ip));
-        const is_io = switch (code[0]) {
-            0xEC, 0xED, 0xEE, 0xEF => true,
-            0xE4, 0xE5, 0xE6, 0xE7 => true,
-            else => false,
-        };
-        if (is_io) {
-            const ilen: usize = switch (code[0]) {
-                0xE4, 0xE5, 0xE6, 0xE7 => 2,
-                else => 1,
-            };
-            log.info("AppCompat: I/O port at 0x{X}, skipping {d} bytes", .{ ip, ilen });
-            uctx.mcontext.gregs[reg_ip] = @bitCast(ip + ilen);
-            uctx.mcontext.gregs[reg_ax] = 0;
-            return;
-        }
-    }
-    // Check if IP is within the zine binary's code segment. We use the address
-    // of this handler function as a reference point: all Zig-compiled stubs
-    // (COM vtable methods, Win32 API stubs) are in the same binary and within
-    // a ±64MB window. We can't use isNativeImport() because that only matches
-    // exact function entry points, not instructions within functions.
-    const zine_code_ref = @intFromPtr(&sigsegvHandler);
-    const is_zine_code = (ip >= zine_code_ref -| (64 * 1024 * 1024)) and
-        (ip < zine_code_ref + (64 * 1024 * 1024));
-    // Invalid IP (null, corrupt pointer like 0xAAAAAAAA, freed memory, etc.).
-    // Try to recover by scanning the stack for a valid return address.
-    // If recovery fails after a few tries, halt the thread.
-    if (!ip_in_known_range and sig == std.posix.SIG.SEGV) {
-        const InvalidIPState = struct {
-            var recover_count: u32 = 0;
-        };
-        InvalidIPState.recover_count += 1;
-
-        // Log full register state for debugging
-        if (trace.enable_tracing) {
-            const esp_dbg: usize = @bitCast(uctx.mcontext.gregs[reg_sp]);
-            trace.print("AppCompat: Invalid IP=0x{X} (attempt {d})\n", .{ ip, InvalidIPState.recover_count });
-            trace.print("  EAX=0x{X} EBX=0x{X} ECX=0x{X} EDX=0x{X}\n", .{
-                @as(usize, @bitCast(uctx.mcontext.gregs[reg_ax])),
-                @as(usize, @bitCast(uctx.mcontext.gregs[reg_bx])),
-                @as(usize, @bitCast(uctx.mcontext.gregs[reg_cx])),
-                @as(usize, @bitCast(uctx.mcontext.gregs[reg_dx])),
-            });
-            trace.print("  ESP=0x{X} EBP=0x{X} ESI=0x{X} EDI=0x{X}\n", .{
-                esp_dbg,
-                @as(usize, @bitCast(uctx.mcontext.gregs[reg_bp])),
-                @as(usize, @bitCast(uctx.mcontext.gregs[reg_si])),
-                @as(usize, @bitCast(uctx.mcontext.gregs[reg_di])),
-            });
-            // Dump top of stack
-            if (esp_dbg > 0x10000 and esp_dbg < 0xFFFFF000) {
-                var si: usize = 0;
-                while (si < 16) : (si += 1) {
-                    const sv = @as(*align(1) const u32, @ptrFromInt(esp_dbg + si * 4)).*;
-                    trace.print("  stack[{d}] = 0x{X}\n", .{ si, sv });
-                }
-            }
-        }
-
-        if (InvalidIPState.recover_count <= 3) {
-            const esp_r: usize = @bitCast(uctx.mcontext.gregs[reg_sp]);
-            if (esp_r > 0x10000 and esp_r < 0xFFFFF000) {
-                // Pop the return address (pushed by the CALL instruction)
-                const ret_addr = @as(*align(1) const u32, @ptrFromInt(esp_r)).*;
-                if (trace.enable_tracing) trace.print("  [ESP] = 0x{X}, app_code={d}\n", .{ ret_addr, @as(u8, if (ret_addr >= runtime.app_code_start and ret_addr < runtime.app_code_end) 1 else 0) });
-                if (ret_addr >= runtime.app_code_start and ret_addr < runtime.app_code_end) {
-                    uctx.mcontext.gregs[reg_sp] = @bitCast(esp_r + 4);
-                    uctx.mcontext.gregs[reg_ax] = 0;
-                    uctx.mcontext.gregs[reg_bx] = 0; // Clear corrupt EBX
-                    uctx.mcontext.gregs[reg_ip] = ret_addr;
-                    if (trace.enable_tracing) trace.print("AppCompat: Invalid IP=0x{X}, returning to caller 0x{X}\n", .{ ip, ret_addr });
-                    return;
-                }
-            }
-        }
-        // Recovery exhausted: the guest crashed, which ends its process.
-        log.fatal("Guest crashed: invalid instruction address 0x{X}, fault_addr=0x{X}", .{ ip, fault_addr });
-        exitProcess(1);
-    }
-
-    if (ip != 0 and !is_app_code and !is_guest_alloc and !is_native_dll and !is_zine_code and sig != std.posix.SIG.ILL) {
-        // Bad function pointer call from game code: try to recover
-        const BadIPState = struct {
-            var last_recover_addr: u32 = 0;
-            var recover_count: u32 = 0;
-        };
-        const esp: usize = @bitCast(uctx.mcontext.gregs[reg_sp]);
-        if (esp > 0x1000) {
-            const stack = @as([*]const u32, @ptrFromInt(esp & ~@as(usize, 3)));
-            // Find a return address, skipping addresses we've already tried
-            var found_ret: ?u32 = null;
-            var found_idx: usize = 0;
-            for (0..200) |si| {
-                const val = stack[si];
-                if (val >= runtime.app_code_start and val < runtime.app_code_end) {
-                    // Skip addresses in the same function we keep recovering to
-                    if (BadIPState.last_recover_addr != 0 and
-                        BadIPState.recover_count > 3)
-                    {
-                        // Skip addresses within ±1024 of previous recovery
-                        const last = BadIPState.last_recover_addr;
-                        if (val >= last -| 1024 and val <= last + 1024) continue;
-                    }
-                    if (found_ret == null) {
-                        found_ret = val;
-                        found_idx = si;
-                    }
-                    break; // Use first matching
-                }
-            }
-            if (found_ret) |ret| {
-                if (ret == BadIPState.last_recover_addr) {
-                    BadIPState.recover_count += 1;
-                } else {
-                    BadIPState.last_recover_addr = ret;
-                    BadIPState.recover_count = 1;
-                }
-                if (BadIPState.recover_count <= 20) {
-                    if (trace.enable_tracing) trace.print("AppCompat: Bad IP=0x{X}, recovering to 0x{X} (count={d})\n", .{ ip, ret, BadIPState.recover_count });
-                    uctx.mcontext.gregs[reg_ip] = ret;
-                    uctx.mcontext.gregs[reg_sp] = @bitCast(esp + (found_idx + 1) * 4);
-                    uctx.mcontext.gregs[reg_ax] = 0;
-                    return;
-                }
-                // Too many recoveries: stop trying
-                if (trace.enable_tracing) trace.print("AppCompat: Too many recoveries, giving up\n", .{});
-            }
-        }
-        // Emulator crash: print diagnostics and exit
-        log.fatal("Segfault in emulator code at IP=0x{X}, fault_addr=0x{X}", .{ ip, fault_addr });
-        log.fatal("  EAX=0x{X} ECX=0x{X} EDX=0x{X} EBX=0x{X}", .{
-            @as(usize, @bitCast(uctx.mcontext.gregs[reg_ax])),
-            @as(usize, @bitCast(uctx.mcontext.gregs[reg_cx])),
-            @as(usize, @bitCast(uctx.mcontext.gregs[reg_dx])),
-            @as(usize, @bitCast(uctx.mcontext.gregs[reg_bx])),
-        });
-        log.fatal("  ESP=0x{X} EBP=0x{X} ESI=0x{X} EDI=0x{X}", .{
-            @as(usize, @bitCast(uctx.mcontext.gregs[reg_sp])),
-            @as(usize, @bitCast(uctx.mcontext.gregs[reg_bp])),
-            @as(usize, @bitCast(uctx.mcontext.gregs[reg_si])),
-            @as(usize, @bitCast(uctx.mcontext.gregs[reg_di])),
-        });
-        const fatal_esp: usize = @bitCast(uctx.mcontext.gregs[reg_sp]);
-        if (fatal_esp > 0x1000) {
-            const stack = @as([*]const u32, @ptrFromInt(fatal_esp));
-            log.fatal("  Stack (first 16):", .{});
-            for (0..16) |si| {
-                log.fatal("    [{d}] = 0x{X}", .{ si, stack[si] });
-            }
-        }
-        exitProcess(1);
-    }
-
-    // AppCompat: Handle EIP=0 (null function pointer call or corrupted ret)
-    if (ip == 0) {
-        const esp: usize = @bitCast(uctx.mcontext.gregs[reg_sp]);
-        if (esp > 0x1000) {
-            // Walk the stack to find the first valid code address
-            // App code is in 0x401000-0x6B0000, zine code is in 0x100000-0x300000
-            // App code is in .text section (bounds from PE loader)
-            // (.rdata starts at 0x662000: must NOT jump there, it's data)
-            const stack = @as([*]const u32, @ptrFromInt(esp & ~@as(usize, 3)));
-            log.warn("AppCompat: EIP=0 fault. Stack walk:", .{});
-            var found_ret: ?u32 = null;
-            var found_idx: usize = 0;
-            for (0..200) |si| {
-                const val = stack[si];
-                if (val >= runtime.app_code_start and val < runtime.app_code_end) {
-                    if (found_ret == null) {
-                        found_ret = val;
-                        found_idx = si;
-                    }
-                    if (si < 10 or found_ret != null) {
-                        log.warn("  stack[{d}] = 0x{X} <app>", .{ si, val });
-                    }
-                } else if (si < 10) {
-                    log.warn("  stack[{d}] = 0x{X}", .{ si, val });
-                }
-            }
-            if (found_ret) |ret| {
-                log.info("AppCompat: Recovering to app code 0x{X} (stack[{d}])", .{ ret, found_idx });
-                uctx.mcontext.gregs[reg_ip] = ret;
-                uctx.mcontext.gregs[reg_sp] = @bitCast(esp + (found_idx + 1) * 4);
-                uctx.mcontext.gregs[reg_ax] = 0;
-                return;
-            }
-        }
-    }
-
-    // Early re-entrancy check: if we're already inside RaiseException's SEH
-    // dispatch and the handler itself faults, signal the fault and skip the
-    // instruction. Do NOT go through the NULL loop detector or AppCompat shims.
-    {
-        if (seh_state.raise_exception_depth > 0) {
-            seh_state.handler_faulted = true;
-            // Skip the faulting instruction to let the handler return
-            if (ip != 0 and ip < 0x70000000) {
-                const ptr2 = @as([*]const u8, @ptrFromInt(ip));
-                const skip2: usize = if (ptr2[0] == 0x89 or ptr2[0] == 0x8B) blk2: {
-                    const modrm2 = ptr2[1];
-                    const mod2 = (modrm2 >> 6) & 3;
-                    const rm2 = modrm2 & 7;
-                    var s: usize = 2;
-                    if (rm2 == 4 and mod2 != 3) s += 1;
-                    if (mod2 == 1) s += 1 else if (mod2 == 2 or (mod2 == 0 and rm2 == 5)) s += 4;
-                    break :blk2 s;
-                } else 2;
-                uctx.mcontext.gregs[reg_ip] += @intCast(skip2);
-                if (ptr2[0] == 0x8B) uctx.mcontext.gregs[@as(usize, (ptr2[1] >> 3) & 7)] = 0;
-            }
-            return;
-        }
-    }
-
-    // AppCompat: skip Delphi @LStrCmp reads from corrupt string pointers.
-    // When a Delphi object has an uninitialized string field pointing to
-    // unmapped memory, the string comparison crashes. Skip the length read
-    // and return 0 (empty string) so the comparison fails gracefully.
-    if (fault_addr >= 0x1000 and is_app_code and sig == std.posix.SIG.SEGV) {
-        const ptr3 = @as([*]const u8, @ptrFromInt(ip));
-        // MOV EAX, [ESI-4] (8B 46 FC): Delphi @LStrCmp string length
-        // MOV EDX, [EDI-4] (8B 57 FC): second string length
-        if (ptr3[0] == 0x8B and (ptr3[2] == 0xFC) and
-            ((ptr3[1] == 0x46) or (ptr3[1] == 0x57)))
-        {
-            const reg3 = (ptr3[1] >> 3) & 7;
-            const dest: usize = switch (reg3) {
-                0 => reg_ax,
-                2 => reg_dx,
-                else => reg_ax,
-            };
-            uctx.mcontext.gregs[dest] = 0;
-            uctx.mcontext.gregs[reg_ip] += 3;
-            return;
-        }
-
-        // AppCompat: Auto-commit pages within known VirtualAlloc reservations.
-        // Only commit pages in the legitimate VirtualAlloc range (0x20000000+).
-        if (fault_addr >= 0x20000000 and fault_addr < 0x50000000) {
-            const page_addr = fault_addr & ~@as(usize, 0xFFF);
-            const result = std.posix.mmap(
-                @ptrFromInt(page_addr),
-                4096,
-                .{ .READ = true, .WRITE = true, .EXEC = true },
-                .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .FIXED = true },
-                -1,
-                0,
-            ) catch null;
-            if (result != null) {
-                if (trace.enable_tracing) trace.print("AppCompat: Auto-committed page at 0x{X} for fault at IP=0x{X}\n", .{ page_addr, ip });
-                return;
-            }
-        }
-    }
-
-    // Track repeated faults at the same IP to detect infinite loops.
-    const S = struct {
-        var last_null_ip: usize = 0;
-        var null_repeat_count: u32 = 0;
-    };
-
-    const skip_appcompat_null = blk: {
-        if (fault_addr < 0x1000 and ip != 0 and is_app_code) {
-            // For null+offset faults (e.g., [NULL+0x74]), always use AppCompat handler
-            // rather than deferring to SEH. Games often have null struct pointers with
-            // field offsets that their SEH handlers don't handle properly. Skipping the
-            // instruction and zeroing the destination register is the safer recovery.
-            if (fault_addr > 0) break :blk false;
-            if (ip == S.last_null_ip) {
-                S.null_repeat_count += 1;
-                if (S.null_repeat_count > 3) break :blk false;
-            } else {
-                S.last_null_ip = ip;
-                S.null_repeat_count = 1;
-            }
-            const seh_check = readExceptionList();
-            break :blk (seh_check != 0 and seh_check != 0xFFFFFFFF);
-        }
-        break :blk false;
-    };
-
-    if (!skip_appcompat_null) {
-        if (fault_addr < 0x1000 and ip != 0) {
-            if (S.null_repeat_count > 50) {
-                const msg = "NULL read loop, aborting.\n";
-                _ = std.os.linux.write(2, msg.ptr, msg.len);
-                exitProcess(1);
-            }
-        }
-        if (fault_addr < 0x1000 and ip != 0) {
-            const ptr = @as([*]u8, @ptrFromInt(ip));
-
-            // F2 AE = repnz scasb (strlen pattern: ecx=-1, al=0, scan es:[edi])
-            // When EDI is in the NULL page, simulate scanning an empty string:
-            // one iteration finds the null terminator, so ecx goes -1 → -2.
-            if (ptr[0] == 0xF2 and ptr[1] == 0xAE) {
-                log.info("AppCompat: Skipped NULL repnz scasb at 0x{X} (edi=0x{X})", .{ ip, @as(usize, @bitCast(uctx.mcontext.gregs[reg_di])) });
-                uctx.mcontext.gregs[reg_cx] = @bitCast(@as(isize, -2)); // as if one byte scanned
-                uctx.mcontext.gregs[reg_di] = 1; // edi advanced past the "null terminator"
-                uctx.mcontext.gregs[reg_ip] += 2; // skip F2 AE
-                return;
-            }
-
-            // ff 51 XX (call [ecx+disp8]) or ff 52 XX (call [edx+disp8])
-            if ((ptr[0] == 0xFF and (ptr[1] & 0xF8) == 0x50)) {
-                log.info("AppCompat: Skipped NULL pointer call at 0x{X} ({X} {X} {X})", .{ ip, ptr[0], ptr[1], ptr[2] });
-                uctx.mcontext.gregs[reg_ip] += 3;
-                uctx.mcontext.gregs[reg_sp] += if (native_arch == .x86) 4 else 8;
-                return;
-            }
-
-            // Generic x86 NULL-pointer read/write skip.  We decode the ModR/M
-            // (and optional SIB) byte to figure out how many bytes to skip.
-            //
-            // Reads:  8A (mov r8, [r/m])   8B (mov r32, [r/m])
-            //         3B (cmp r32, [r/m])
-            // Writes: 88/89 (mov [r/m], reg)  C6/C7 (mov [r/m], imm)
-            //         01/09/21/29/31 (alu [r/m], reg)
-            const maybe_opcode = ptr[0];
-
-            const is_read = switch (maybe_opcode) {
-                0x8A, 0x8B => true, // mov reg, [r/m] (8/32 bit)
-                0x3B => true, // cmp reg, [r/m]
-                else => false,
-            };
-            const is_store = switch (maybe_opcode) {
-                0x88, 0x89 => true, // mov [r/m], reg8/32
-                0xC6, 0xC7 => true, // mov [r/m], imm8/imm32
-                0x01 => true, // add [r/m], reg
-                0x29 => true, // sub [r/m], reg
-                0x09 => true, // or  [r/m], reg
-                0x21 => true, // and [r/m], reg
-                0x31 => true, // xor [r/m], reg
-                else => false,
-            };
-
-            if ((is_read or is_store) and ptr[1] & 0xC0 != 0xC0) { // Not reg-to-reg (mod != 11)
-                const modrm = ptr[1];
-                const mod_field = (modrm >> 6) & 3;
-                const rm_field = modrm & 7;
-                const reg_field = (modrm >> 3) & 7;
-                // Base instruction length: opcode(1) + modrm(1)
-                var skip: usize = 2;
-                // SIB byte present when rm == 4 and mod != 3
-                if (rm_field == 4 and mod_field != 3) skip += 1;
-                // Displacement
-                if (mod_field == 0 and rm_field == 5) {
-                    skip += 4; // [disp32]
-                } else if (mod_field == 1) {
-                    skip += 1; // [reg+disp8]
-                } else if (mod_field == 2) {
-                    skip += 4; // [reg+disp32]
-                }
-                // Immediate (for C6/C7)
-                if (maybe_opcode == 0xC6) skip += 1;
-                if (maybe_opcode == 0xC7) skip += 4;
-
-                if (is_read) {
-                    // Zero the destination register (from reg field of ModR/M)
-                    const dest_reg_idx: usize = switch (reg_field) {
-                        0 => reg_ax,
-                        1 => reg_cx,
-                        2 => reg_dx,
-                        3 => reg_bx,
-                        4 => reg_sp,
-                        5 => reg_bp,
-                        6 => reg_si,
-                        7 => reg_di,
-                        else => unreachable,
-                    };
-                    uctx.mcontext.gregs[dest_reg_idx] = 0;
-                    log.info("AppCompat: Skipped NULL pointer read at 0x{X} (reg={d})", .{ ip, reg_field });
-                } else {
-                    log.info("AppCompat: Skipped NULL pointer write at 0x{X}", .{ip});
-                }
-                uctx.mcontext.gregs[reg_ip] += @intCast(skip);
-                return;
-            }
-        }
-    } // end if (!skip_appcompat_null)
-
-    const exc_code: u32 = if (sig == std.posix.SIG.ILL)
-        0xC000001D // EXCEPTION_ILLEGAL_INSTRUCTION
-    else
-        0xC0000005; // EXCEPTION_ACCESS_VIOLATION
-
-    // Save hardware context for RaiseException's SEH dispatch. The stub
-    // registers its address in seh_state at startup; this handler must not
-    // import the Win32 stub layer to name it.
-    const raise_addr = seh_state.raise_exception_addr;
-
-    // Fill a static CONTEXT with the faulting register state
-    const hw_ctx = &(struct {
-        threadlocal var ctx: teb.CONTEXT = undefined;
-    }).ctx;
-    @memset(std.mem.asBytes(hw_ctx), 0);
-    hw_ctx.ContextFlags = 0x10007;
-    hw_ctx.Eax = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[reg_ax])));
-    hw_ctx.Ecx = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[reg_cx])));
-    hw_ctx.Edx = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[reg_dx])));
-    hw_ctx.Ebx = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[reg_bx])));
-    hw_ctx.Esi = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[reg_si])));
-    hw_ctx.Edi = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[reg_di])));
-    hw_ctx.Ebp = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[reg_bp])));
-    hw_ctx.Esp = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[reg_sp])));
-    hw_ctx.Eip = @truncate(ip);
-    hw_ctx.EFlags = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[reg_fl])));
-    seh_state.saved_hw_context = hw_ctx;
-
-    // Push RaiseException args on the guest stack (stdcall: right-to-left).
-    // Verify ESP is in a plausible mapped range before writing, or the signal
-    // handler would crash.
-    var esp: u32 = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[reg_sp])));
-    if (esp < 0x10000) {
-        log.fatal("SEH dispatch: ESP=0x{X} out of range at IP=0x{X}", .{ esp, ip });
-        exitProcess(1);
-    }
-    // Align ESP to 4 bytes (compat mode may have misaligned ESP)
-    esp &= ~@as(u32, 3);
-    esp -= 4;
-    @as(*align(1) u32, @ptrFromInt(esp)).* = 0; // lpArguments = NULL
-    esp -= 4;
-    @as(*align(1) u32, @ptrFromInt(esp)).* = 0; // nNumberOfArguments = 0
-    esp -= 4;
-    @as(*align(1) u32, @ptrFromInt(esp)).* = 0; // dwExceptionFlags = 0
-    esp -= 4;
-    @as(*align(1) u32, @ptrFromInt(esp)).* = exc_code; // dwExceptionCode
-    esp -= 4;
-    @as(*align(1) u32, @ptrFromInt(esp)).* = @truncate(ip); // fake return address
-
-    // Set signal context to call RaiseException when signal handler returns.
-    // On x86_64, set CS=0x33 since RaiseException is 64-bit Zig code and
-    // the fault may have been in 32-bit compat mode (CS=0x23).
-    uctx.mcontext.gregs[reg_sp] = esp;
-    uctx.mcontext.gregs[reg_ip] = @truncate(raise_addr);
-    if (comptime is_x86_64) {
-        const csgsfs: usize = @bitCast(uctx.mcontext.gregs[REG.CSGSFS]);
-        uctx.mcontext.gregs[REG.CSGSFS] = @bitCast((csgsfs & ~@as(usize, 0xFFFF)) | 0x33);
-    }
-
-    if (trace.enable_tracing) trace.print("SEH: Redirecting to RaiseException(code={x}) for exception at 0x{X}, fault_addr=0x{X}, EAX=0x{X} EBX=0x{X} ECX=0x{X} EDX=0x{X} ESI=0x{X} EDI=0x{X} ESP=0x{X} EBP=0x{X}\n", .{
-        exc_code,                                          ip,                                                fault_addr,
-        @as(usize, @bitCast(uctx.mcontext.gregs[reg_ax])), @as(usize, @bitCast(uctx.mcontext.gregs[reg_bx])), @as(usize, @bitCast(uctx.mcontext.gregs[reg_cx])),
-        @as(usize, @bitCast(uctx.mcontext.gregs[reg_dx])), @as(usize, @bitCast(uctx.mcontext.gregs[reg_si])), @as(usize, @bitCast(uctx.mcontext.gregs[reg_di])),
-        @as(usize, @bitCast(uctx.mcontext.gregs[reg_sp])), @as(usize, @bitCast(uctx.mcontext.gregs[reg_bp])),
-    });
-    return;
+    if (signal_context.getCs(uctx) == 0x23) loadGuestFs(guestFs());
 }
 
 /// Install the SIGSEGV/SIGFPE/SIGILL handler.
 pub fn installSegfaultHandler() void {
+    if (comptime !is_x86 and !is_x86_64) return;
     // SA_NODEFER allows the signal to be delivered while its handler is running.
     // This is required for x86_64 compat mode: callCompat32 enters compat mode
     // via iretq, and nested INT 0xFE signals must be delivered within the
@@ -1437,6 +866,7 @@ pub fn installSegfaultHandler() void {
 
 /// Map the null page for compatibility (may fail due to mmap_min_addr).
 pub fn mapNullPage() void {
+    if (comptime !is_x86 and !is_x86_64) return;
     _ = std.posix.mmap(
         @ptrFromInt(0),
         4096,
@@ -1453,6 +883,7 @@ pub fn mapNullPage() void {
 
 /// Increase the stack rlimit to avoid C1063.
 pub fn raiseStackLimit() void {
+    if (comptime !is_x86 and !is_x86_64) return;
     if (@hasDecl(std.posix, "getrlimit")) {
         if (std.posix.getrlimit(.STACK)) |rlim| {
             var new_rlim = rlim;
@@ -1465,7 +896,7 @@ pub fn raiseStackLimit() void {
 }
 
 test "a jump to an unmapped address ends the process" {
-    if (comptime !is_x86_64) return error.SkipZigTest;
+    if (comptime !is_x86_64 or builtin.target.os.tag != .linux) return error.SkipZigTest;
     const pid: linux.pid_t = @intCast(linux.fork());
     if (pid == 0) {
         // Not the crash message, which reads as a failure of this run.

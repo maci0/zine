@@ -1,8 +1,8 @@
 # Zine architecture
 
-Zine runs 32-bit Windows PEs on Linux (x86/x86_64), macOS (aarch64/x86_64), and
+Zine runs 32-bit Windows PEs on Linux (x86/x86_64/aarch64), macOS (aarch64/x86_64), and
 WebAssembly. It resolves their imports to built-in Win32 stubs and renders their GUIs
-over WebSocket or, optionally, with FLTK 1.4 (Linux x86/x86_64, macOS).
+over WebSocket or, optionally, with FLTK 1.4 (Linux x86/x86_64/aarch64, macOS).
 
 ## High-level overview
 
@@ -12,14 +12,15 @@ over WebSocket or, optionally, with FLTK 1.4 (Linux x86/x86_64, macOS).
 
 ## Build targets
 
-The build system (`build.zig`) supports six target combinations:
+The build system (`build.zig`) supports seven target combinations:
 
 | Target | Architecture | Description |
 |--------|-------------|-------------|
-| **x86** (Linux default) | `i386-linux` | Native 32-bit. Image base `0x70000000` leaves low space (`0x00400000+`) free for guest PEs. SSE/SSE2/AVX/AVX2 disabled to preserve 4-byte stack alignment; do not re-enable. |
+| **x86** (x86/x86_64 Linux default) | `i386-linux` | Native 32-bit. Image base `0x70000000` leaves low space (`0x00400000+`) free for guest PEs. SSE/SSE2/AVX/AVX2 disabled to preserve 4-byte stack alignment; do not re-enable. |
 | **x86_64** | `x86_64-linux` | 32-bit compat mode (`CS=0x23`), guest memory in low 4 GB (`MAP_32BIT`). API calls use `INT 0xFE` → SIGSEGV dispatch to 64-bit Zig stubs. |
+| **aarch64-linux** (`-Darch=aarch64 -Dos=linux`) | `aarch64-linux-gnu` | `zine.aarch64-linux` (static ELF). Software interpreter with `GuestMemory` (`runner.GuestImage`), `INT 0xFE` thunks, Linux syscalls (`src/platform/native.zig`). |
 | **aarch64** (Apple Silicon default) | `aarch64-macos` | `zine.aarch64` (links `/usr/lib/libSystem.B.dylib` only). Software interpreter with `GuestMemory` (`runner.GuestImage`), `INT 0xFE` thunks, 16 KB page alignment, W^X-safe RW mappings (`src/platform/macos.zig`). |
-| **x86_64-macos** (`-Darch=x86_64 -Dos=macos`) | `x86_64-macos` | `zine.x86_64-macos` (links `/usr/lib/libSystem.B.dylib` only). Same `GuestMemory` interpreter path as `aarch64-macos`. |
+| **x86_64-macos** (`-Darch=x86_64 -Dos=macos`) | `x86_64-macos` | `zine.x86_64-macos` (links `/usr/lib/libSystem.B.dylib` only). 32-bit compat mode via LDT CS/DS/FS (`i386_set_ldt`), Mach VM low-4GB mappings (`src/patch_macos_lowmem.zig`, `__TEXT` at `0x70000000`), and `INT 0xFE` → SIGSEGV dispatch (`src/platform/fault_handler.zig`). |
 | **wasm32** | `wasm32-wasi` | Software interpreter under WASI. Memory: 256 MB initial, 2 GB max. |
 | **wasm64** | `wasm64-wasi` | Experimental 64-bit WASI build of `wasm_main.zig`; same interpreter path, not in test suites. |
 
@@ -49,7 +50,7 @@ The environment variables are `ZINE_LOG_LEVEL`, `ZINE_TRACE`, `ZINE_TRACE_INSN`,
 
 The entry point also preprocesses `.bat`/`.cmd` files (`bat.zig`), derives `PATH`/`argv`/`envp` from them, installs the `SIGSEGV`/`SIGFPE`/`SIGILL` signal handlers (SEH and AppCompat shims), loads modules and imports, and detects `IMAGE_SUBSYSTEM_WINDOWS_GUI`.
 
-There are three native execution modes: direct native execution (the default on x86; x86_64 runs in compat mode via thunks), the interpreter (`--interpret`), and JIT-validated interpretation (`--jit`; executing the compiled blocks needs `-Djit_host=true` with `jit_compile`/`jit_call`).
+There are three native execution modes: direct native execution (default on x86; x86_64 Linux and x86_64 macOS run in 32-bit compat mode via thunks), the interpreter (`--interpret`; default on aarch64 Linux and aarch64 macOS), and JIT-validated interpretation (`--jit`; executing compiled blocks needs `-Djit_host=true` with `jit_compile`/`jit_call`).
 
 #### WASM: [`src/wasm_main.zig`](../src/wasm_main.zig)
 
@@ -93,31 +94,33 @@ flowchart TD
 
 ### 4. x86 emulation engine
 
-The software interpreter in [`src/x86/`](../src/x86/) is the default on WASM and macOS and runs on native Linux with `--interpret`. On WASM, `--jit` with a supporting JIT host executes compiled blocks instead.
+The software interpreter in [`src/x86/`](../src/x86/) is the default on WASM and aarch64 (Linux/macOS) and runs on x86/x86_64 with `--interpret`. On WASM, `--jit` with a supporting JIT host executes compiled blocks instead.
 
 | Module | Responsibility |
 |--------|---------------|
 | [cpu.zig](../src/x86/cpu.zig) | CPU state: 8 GPRs (General Purpose Registers: EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI), EIP (Extended Instruction Pointer), segment registers, lazy EFLAGS (CPU status flags register), FPU (Floating Point Unit) state, and guest memory reference. Provides inline typed accessors for 8/16/32-bit register operations and stack push/pop. |
 | [decoder.zig](../src/x86/decoder.zig) | Instruction decoder. Reads opcode bytes, prefixes, ModR/M (addressing mode byte), SIB (Scale-Index-Base byte), displacement, and immediates from the code stream. Produces a compact `Instruction` struct (~28 bytes) using flat `OpKind`/register/memory fields instead of tagged unions, optimized for cache-friendly decode caching. |
 | [decode_cache.zig](../src/x86/decode_cache.zig) | Instruction decode cache (inspired by Blink's `OpCache`). A 1024-entry hash-indexed cache that maps guest EIP addresses to previously decoded instructions, eliminating redundant decoding in loops. Validated by EIP tag, fetch length, and every fetched byte. |
-| [execute.zig](../src/x86/execute.zig) | The main interpreter loop. Fetches, decodes (via decode cache), and executes x86 instructions. Branch fusion executes short Jcc (0x70–0x7F) and near Jcc (0F 80–8F) instructions that follow flag-setting ops inline, saving a full decode/dispatch cycle. All hot-path helper functions (readOperand, writeOperand, `Cpu.effectiveAddress`) are marked `inline`. Dispatches `INT 0xFE` to the thunk table. Delegates FPU operations to `fpu.zig`. |
+| [block_cache.zig](../src/x86/block_cache.zig), [`block_cache/`](../src/x86/block_cache/) | Portable Tier 1 basic-block threaded bytecode engine (direct-threaded `sw: switch` on native hosts, reducible `.dispatch` loop on WebAssembly). Submodules hold IR/cache/pool (`ir.zig`), liveness/fusion compiler (`compiler.zig`), guarded memory/loop helpers (`mem_ops.zig`), and unit tests (`tests.zig`); uses an exact 32 KiB-chunk SMC bitmap across 4 GiB. |
+| [native_jit.zig](../src/x86/native_jit.zig), [`native_jit/`](../src/x86/native_jit/) | Tier 2 W^X native `x86_64` Linux dynamic binary translator for `--interpret` (`native_linear`). Submodules hold slab/pool/chunk-SMC state (`state.zig`), x86_64 encoder/trampoline (`emitter.zig`), block/loop translator (`compiler.zig`), bulk `REP`/SSE2 helpers (`helpers.zig`), and unit tests (`tests.zig`). Compiles into a 4 MiB `RW` -> `RX` slab with pinned GPR/XMM0–7, hardware RFLAGS, and in-place `rel32` patching. |
+| [execute.zig](../src/x86/execute.zig) | The main interpreter loop. Dispatches to `native_jit.zig` (on Linux `x86_64` `native_linear`) or `block_cache.zig` when tracing and profiling are off, and uses the per-instruction decode-cached loop for tracing, profiling, and fallback ops. Dispatches `INT 0xFE` to the thunk table and delegates FPU/SSE operations to `fpu.zig`/`sse.zig`. |
 | [sse.zig](../src/x86/sse.zig) | SSE/SSE2/MMX instruction execution. Handles all SIMD instructions dispatched from `execute.zig`. Prefix byte determines variant (none=PS/MMX, 66=PD/XMM integer, F3=SS, F2=SD). |
 | [flags.zig](../src/x86/flags.zig) | Lazy EFLAGS computation. Defers CF (Carry), ZF (Zero), SF (Sign), OF (Overflow), PF (Parity) flag calculations until read, recording the operation type and operands. |
 | [fpu.zig](../src/x86/fpu.zig) | x87 FPU state (ST(0)–ST(7) floating-point register stack, control/status words) and arithmetic, with the control word's rounding and precision and the status word's exception flags. |
 | [exception.zig](../src/x86/exception.zig) | Exceptions that guest instructions raise under the interpreter (`#DE`, `#UD`, `#BP`, `#BR`, `#MF`, jumps to unmapped addresses). Builds `EXCEPTION_RECORD` + `CONTEXT` on the guest stack and runs the handlers of the `FS:[0]` chain as guest code; `INT 0xFD` at their return address brings the disposition back. |
 | [memory.zig](../src/x86/memory.zig) | `GuestMemory` struct, which translates guest virtual addresses to host buffer offsets. Provides inline `read8/16/32`, `write8/16/32`, and `readSlice`/`writeSlice`. Supports `native_linear` mode for direct host memory access when using `--interpret` on native targets. |
 | [thunks.zig](../src/x86/thunks.zig) | Thunk dispatch table. Maps thunk IDs to handlers. On `INT 0xFE`, reads the 4-byte thunk ID from the code stream and calls the registered handler with the CPU state. Also manages the native import registry for stdcall (callee-cleans-stack calling convention) parameter cleanup. |
-| [compat_thunks.zig](../src/x86/compat_thunks.zig) | x86_64 compatibility mode thunk pool. Allocates `INT 0xFE` stubs in a 256KB executable pool in the low 4GB (`MAP_32BIT`). When the SIGSEGV handler detects `CD FE`, `dispatchFromSignal()` reads 32-bit args from the guest stack, calls 64-bit Zig stubs, and writes results back via ucontext. Also provides `enterCompatMode()` which uses `iretq` to switch CS to 0x23 and start the PE. |
+| [compat_thunks.zig](../src/x86/compat_thunks.zig) | x86_64 compatibility mode thunk pool (Linux and Intel macOS). Allocates `INT 0xFE` stubs in a 256KB executable pool in the low 4GB. When the SIGSEGV handler (`platform/fault_handler.zig`) detects `CD FE`, `dispatchFromSignal()` reads 32-bit args from the guest stack, calls 64-bit Zig stubs, and writes results back via `signal_context.ucontext_t`. Also provides `enterCompatMode()`/`callCompat32()` using `iretq` to switch CS to `platform.compatCs()`. |
 | [compat_abi.zig](../src/x86/compat_abi.zig) | Native adapters for pointer slots in the guest's fixed 32-bit ABI on 64-bit hosts: pointer outputs are staged in host-sized slots, then copied back as exactly four bytes so adjacent guest memory is never overwritten. |
 
-#### Thunk mechanism (WASM, macOS, and x86_64 compat mode)
+#### Thunk mechanism (WASM, aarch64, and x86_64 compat mode)
 
-On WASM, macOS, and x86_64, a guest cannot call a Win32 stub by jumping to its native function pointer. All three use the same `INT 0xFE + thunk_id` mechanism instead:
+On WASM, aarch64 (Linux/macOS), and x86_64 (Linux/macOS), a guest cannot call a Win32 stub by jumping to its native function pointer. All use the same `INT 0xFE + thunk_id` mechanism:
 
 1. During import resolution, each stub gets a thunk slot written into guest memory: `CD FE` (`INT 0xFE`, a software interrupt) followed by a 4-byte thunk ID.
 2. The PE's IAT is patched to point to this thunk code.
 3. When the guest x86 code executes `CALL [IAT_entry]`, it jumps to the thunk.
-4. On WASM and macOS (`platform.uses_guest_memory`), the interpreter's `INT 0xFE` handler reads the thunk ID and dispatches to the registered Zig function. On x86_64 Linux, `INT 0xFE` in 32-bit compat mode (CS=0x23) triggers SIGSEGV. The signal handler detects `CD FE` at the faulting IP, reads the thunk ID, and calls `compat_thunks.dispatchFromSignal()`.
+4. On WASM and aarch64 (`platform.uses_guest_memory`), the interpreter's `INT 0xFE` handler reads the thunk ID and dispatches to the registered Zig function. On x86_64 Linux and Intel macOS, `INT 0xFE` in 32-bit compat mode triggers SIGSEGV; `platform/fault_handler.zig` detects `CD FE` at the faulting IP, reads the thunk ID, and calls `compat_thunks.dispatchFromSignal()`.
 5. The dispatcher reads the 32-bit arguments from the guest stack, calls the stub function, writes the return value to EAX, and adjusts ESP for stdcall cleanup. On x86_64 it does so through the ucontext (RAX, RSP, and RIP, which it sets to the return address).
 
 On WASM and macOS, thunks live in a dedicated 24 KB region past the PE image and stack in the `GuestMemory` combined buffer (see [`MEMORY_LAYOUT.md`](MEMORY_LAYOUT.md) and [`memory-and-thunk-dispatch.svg`](diagrams/memory-and-thunk-dispatch.svg)). On x86_64 Linux they live in a 256 KB executable pool mapped with `MAP_32BIT`, so that their addresses fit in 32-bit IAT slots (~2-5 µs per call).
@@ -414,6 +417,8 @@ zine/
 │   │   ├── interpreter_handoff.zig # Interpreter<->stub handoff leaf (special-stub addrs, filter runner, thread releases)
 │   │   └── compat_handoff.zig # Compat-pool range + signal dispatcher handoff leaf (signal handler never imports x86/compat_thunks)
 │   ├── x86/
+│   │   ├── block_cache.zig  # Tier 1 portable basic-block threaded bytecode engine
+│   │   ├── native_jit.zig   # Tier 2 W^X native x86_64 Linux dynamic binary translator
 │   │   ├── cpu.zig          # CPU state struct
 │   │   ├── compat_abi.zig   # 32-bit pointer-slot adapters for 64-bit hosts
 │   │   ├── compat_thunks.zig # x86_64 compat mode thunk pool & signal dispatcher

@@ -2,7 +2,7 @@
 const gid = (id) => document.getElementById(id);
 // Read while this script runs. dialogSiblingUrl needs it later.
 const appScriptSrc = document.currentScript ? document.currentScript.src : '';
-const {div, span, button, input, textarea, select, option, label, fieldset, legend,
+const {a, div, span, button, input, textarea, select, option, label, fieldset, legend,
        u, img, wbr} = van.tags;
 // The page works from here on, so watchdog.js has nothing to report.
 window.__zineAppReady = true;
@@ -576,6 +576,8 @@ function ensureControlsCss() {
     controlsCssPromise = new Promise((resolve) => {
         const done = () => { controlsCssReady = true; resolve(); };
         deferredStylesheet('asset-win2kcss-controls-css', '/win2kcss/css/controls.min.css');
+        deferredStylesheet('asset-win2kcss-pickers-css', '/win2kcss/css/pickers.min.css');
+        deferredStylesheet('asset-win2kcss-explorer-css', '/win2kcss/css/explorer.min.css');
         const css = deferredStylesheet('asset-controls-css', '/controls.css');
         if (css.sheet) { done(); return; }
         css.addEventListener('load', done, { once: true });
@@ -1080,6 +1082,8 @@ function queueDialogMessage(msg) {
     // First, so that it is likely to land before the script that needs it. The
     // builders do not wait for it.
     deferredStylesheet('asset-win2kcss-controls-css', '/win2kcss/css/controls.min.css');
+    deferredStylesheet('asset-win2kcss-pickers-css', '/win2kcss/css/pickers.min.css');
+    deferredStylesheet('asset-win2kcss-explorer-css', '/win2kcss/css/explorer.min.css');
     deferredStylesheet('asset-win2kcss-dialogs-css', '/win2kcss/css/dialogs.min.css');
     deferredStylesheet('asset-dialogs-css', '/dialogs.css');
     const load = (src, isFallback) => {
@@ -2103,7 +2107,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     }
     // The height of a combo box includes its list, except for CBS_SIMPLE, whose
     // list stays open.
-    if (cls === 'ComboBox') {
+    if (cls === 'ComboBox' || cls === 'ComboBoxEx32') {
         return select({class: 'win2k-select win2k-combo', style: absPos + ((sty & 3) === 1 ? '' : ' height:24px;'), ...id, 'aria-label': nameOr('List')});
     }
     if (cls === 'SysHeader32') {
@@ -2163,12 +2167,62 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         return div({...id, class: 'win2k-updown' + (pcx < 32 ? ' narrow' : ''), style: absPos},
             stepBtn('Increase', 1), spinEl, stepBtn('Decrease', -1));
     }
-    // The browser's own date input: it can be typed into and stepped by keyboard.
+    // Date/time picker (SysDateTimePick32): win2kcss drop-down calendar field.
     if (cls === 'SysDateTimePick32') {
         const dtpValue = /^\d{4}-\d{2}-\d{2}$/.test(item.text || '') ? item.text : '2000-01-01';
-        return div({...id, class: 'win2k-dtp', style: absPos},
-            input({type: 'date', class: 'win2k-edit', value: dtpValue, 'aria-label': nameOr('Date'), 'data-dtp-id': item.id,
-                onchange: () => { sendCommand(item.id); }}));
+        const dtpInput = input({type: 'date', class: 'win2k-edit', value: dtpValue, 'aria-label': nameOr('Date'), 'data-dtp-id': item.id,
+            onchange: () => {
+                sendMessage({type: 'control_text', id: item.id, text: dtpInput.value}, 'The date was not sent.');
+                sendCommand(item.id);
+            }});
+        const dtpEl = div({...id, class: 'win2k-datefield win2k-dtp', style: absPos},
+            dtpInput, button({type: 'button', class: 'win2k-button', 'aria-label': 'Choose date'}));
+        globalThis.win2k?.dateField?.(dtpEl);
+        return dtpEl;
+    }
+    if (cls === 'SysMonthCal32') {
+        const calValue = /^\d{4}-\d{2}-\d{2}$/.test(item.text || '') ? item.text : '2000-01-01';
+        const calEl = div({...id, class: 'win2k-calendar', style: absPos, 'aria-label': nameOr('Calendar')});
+        calEl._cal = globalThis.win2k?.calendar?.(calEl, {value: calValue});
+        calEl.addEventListener('win2k:change', (e) => {
+            if (e.detail?.value) sendMessage({type: 'control_text', id: item.id, text: e.detail.value}, 'The date was not sent.');
+            sendCommand(item.id);
+        });
+        return calEl;
+    }
+    if (cls === 'SysIPAddress32') {
+        const ipEl = div({...id, class: 'win2k-ip', style: absPos, role: 'group', 'aria-label': nameOr('IP address')},
+            input({type: 'text', inputMode: 'numeric', maxLength: 3, 'aria-label': 'Octet 1'}), '.',
+            input({type: 'text', inputMode: 'numeric', maxLength: 3, 'aria-label': 'Octet 2'}), '.',
+            input({type: 'text', inputMode: 'numeric', maxLength: 3, 'aria-label': 'Octet 3'}), '.',
+            input({type: 'text', inputMode: 'numeric', maxLength: 3, 'aria-label': 'Octet 4'}));
+        ipEl._ip = globalThis.win2k?.ipAddress?.(ipEl);
+        if (ipEl._ip && /^\d+\.\d+\.\d+\.\d+$/.test(item.text || '')) ipEl._ip.value = item.text;
+        ipEl.addEventListener('win2k:change', (e) => {
+            sendMessage({type: 'control_text', id: item.id, text: e.detail?.value ?? ''}, 'The address was not sent.');
+            sendCommand(item.id);
+        });
+        return ipEl;
+    }
+    if (cls === 'msctls_hotkey32') {
+        const hkEl = input({type: 'text', class: 'win2k-edit', readOnly: true, style: absPos,
+            value: item.text || 'None', 'aria-label': nameOr('Shortcut key'), ...id});
+        globalThis.win2k?.shortcutKey?.(hkEl);
+        hkEl.addEventListener('change', () => {
+            sendMessage({type: 'control_text', id: item.id, text: hkEl.value}, 'The shortcut was not sent.');
+            sendCommand(item.id);
+        });
+        return hkEl;
+    }
+    if (cls === 'ToolbarWindow32') {
+        return div({...id, class: 'win2k-toolbar', role: 'toolbar', 'aria-label': nameOr('Toolbar'), style: absPos});
+    }
+    if (cls === 'ReBarWindow32') {
+        return div({...id, class: 'win2k-rebar', style: absPos});
+    }
+    if (cls === 'SysLink') {
+        return a({href: '#', class: 'win2k-static', style: absPos, dir: 'auto', ...id,
+            onclick: (e) => { e.preventDefault(); sendCommand(item.id); }}, stripAccel(item.text));
     }
     if (cls === 'SysTreeView32') {
         return div({...id, class: 'win2k-treeview', role: 'tree', tabindex: '0', 'aria-label': nameOr('Tree'), style: absPos});
@@ -2517,7 +2571,7 @@ const HOST_MESSAGES = {
             // A field's text is its value, "&" and all; its name stays. A write
             // moves the caret, so the same text is not written.
             if (el.value !== msg.text.replace(/\r\n/g, '\n')) el.value = msg.text;
-        } else if (el.matches('.win2k-progress, .win2k-trackbar, .win2k-updown, .win2k-dtp')) {
+        } else if (el.matches('.win2k-progress, .win2k-trackbar, .win2k-updown, .win2k-dtp, .win2k-calendar, .win2k-ip')) {
             // Its value too, spoken as such (WCAG 4.1.2).
             const text = displayText.trim();
             const isNumber = /^-?\d+$/.test(text);
@@ -2527,7 +2581,9 @@ const HOST_MESSAGES = {
             if (rangeEl && isNumber) setTrackbarValue(rangeEl, text);
             const dtpEl = el.querySelector('input[type=date]');
             if (dtpEl && /^\d{4}-\d{2}-\d{2}$/.test(text)) dtpEl.value = text;
-        } else if (el.matches('select, .win2k-listbox, .win2k-listview, .win2k-treeview, .win2k-header, .win2k-tab-control')) {
+            if (el._cal && /^\d{4}-\d{2}-\d{2}$/.test(text)) el._cal.value = text;
+            if (el._ip) el._ip.value = text;
+        } else if (el.matches('select, .win2k-listbox, .win2k-listview, .win2k-treeview, .win2k-header, .win2k-tab-control, .win2k-toolbar, .win2k-rebar')) {
             // Win32 keeps the window text of these but never draws it, and
             // writing it here would remove their rows.
         } else if (displayText || el.tagName !== 'BUTTON') {

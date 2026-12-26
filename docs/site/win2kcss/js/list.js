@@ -1,27 +1,5 @@
-/**
- * Selection with the pointer and the keyboard: list boxes, list views and
- * desktop icons.
- */
-
-import { closest, emit } from "./dom.js";
-
-/** @typedef {{ signal?: AbortSignal }} Options Aborting `signal` removes every listener the call added. */
-
-let ids = 0;
-/** @param {Element} el */
-const idOf = (el) => {
-  el.id ||= `win2k-${++ids}`;
-  return el.id;
-};
-
-/** How long typed letters count as one word. */
+import { closest, emit, idOf } from "./dom.js";
 const TYPING = 1000;
-
-/**
- * Finds the next item that starts with the letters typed so far.
- * @template {{ textContent: string | null }} [T=HTMLElement]
- * @returns {(key: string, items: T[], from: number) => T | undefined}
- */
 export function typeahead() {
   let typed = "";
   let at = 0;
@@ -29,7 +7,6 @@ export function typeahead() {
     const now = performance.now();
     typed = now - at > TYPING ? key : typed + key;
     at = now;
-    // Repeated single letter cycles through matching items.
     const same = [...typed].every((c) => c === typed[0]);
     const want = (same ? key : typed).toLowerCase();
     const start = same ? from + 1 : from;
@@ -37,34 +14,16 @@ export function typeahead() {
     return order.find((item) => item.textContent?.trim().toLowerCase().startsWith(want));
   };
 }
-
-/**
- * Runs a `.win2k-listbox` (`role="listbox"`) or table `.win2k-listview`. Manages
- * focus via `aria-activedescendant` and selection via `aria-selected` (Ctrl/Shift
- * multi-select when `aria-multiselectable="true"`).
- *
- * Fires `win2k:change` on selection change and `win2k:activate` on the row for
- * Enter/double-click. Rows are queried dynamically so DOM updates work anytime.
- * @param {HTMLElement} box @param {Options} [options]
- */
 export function listbox(box, { signal } = {}) {
-  const items = () =>
-    /** @type {HTMLElement[]} */ ([...box.querySelectorAll('[role="option"], tbody > tr')]).filter(
-      (item) => !item.hidden && item.getAttribute("aria-disabled") !== "true",
-    );
+  const items = () => [...box.querySelectorAll('[role="option"], tbody > tr')].filter((item) => !item.hidden && item.getAttribute("aria-disabled") !== "true");
   const current = () => items().find((item) => item.id !== "" && item.id === box.getAttribute("aria-activedescendant"));
   const selected = () => items().filter((item) => item.getAttribute("aria-selected") === "true");
   const multiple = () => box.getAttribute("aria-multiselectable") === "true";
   const find = typeahead();
-  /** Where a Shift selection starts. @type {HTMLElement | undefined} */
   let anchor;
-
-  /**
-   * @param {HTMLElement | undefined} item
-   * @param {"only" | "toggle" | "range" | "none"} [mode]
-   */
   const select = (item, mode = "only") => {
-    if (!item) return;
+    if (!item)
+      return;
     const all = items();
     const before = selected();
     box.setAttribute("aria-activedescendant", idOf(item));
@@ -78,7 +37,8 @@ export function listbox(box, { signal } = {}) {
       item.setAttribute("aria-selected", String(item.getAttribute("aria-selected") !== "true"));
       anchor = item;
     } else if (mode !== "none" || !multiple()) {
-      for (const other of all) other.setAttribute("aria-selected", String(other === item));
+      for (const other of all)
+        other.setAttribute("aria-selected", String(other === item));
       anchor = item;
     }
     const after = selected();
@@ -86,120 +46,141 @@ export function listbox(box, { signal } = {}) {
       emit(box, "change", { items: after });
     }
   };
-  const activate = (/** @type {HTMLElement | undefined} */ item) => item && emit(item, "activate");
-
-  /** @param {Event} event */
+  const activate = (item) => item && emit(item, "activate");
+  const check = (item) => {
+    const input = item?.querySelector('input[type="checkbox"]');
+    if (input)
+      input.click();
+    if (input || !item?.hasAttribute("aria-checked"))
+      return Boolean(input);
+    const checked = item.getAttribute("aria-checked") !== "true";
+    item.setAttribute("aria-checked", String(checked));
+    emit(item, "check", { checked });
+    return true;
+  };
   const hit = (event) => {
     const target = event.target;
     return target instanceof Element ? items().find((item) => item.contains(target)) : undefined;
   };
-
-  if (!box.hasAttribute("tabindex")) box.tabIndex = 0;
-  box.addEventListener(
-    "click",
-    (event) => select(hit(event), event.shiftKey ? "range" : event.ctrlKey || event.metaKey ? "toggle" : "only"),
-    { signal },
-  );
-  box.addEventListener("dblclick", (event) => activate(hit(event)), { signal });
-  box.addEventListener(
-    "focus",
-    () => {
-      if (!current()) select(selected()[0] ?? items()[0], selected().length ? "none" : "only");
-    },
-    { signal },
-  );
-  box.addEventListener(
-    "keydown",
-    (event) => {
-      if (event.target !== box || event.altKey) return;
-      const all = items();
-      const now = current();
-      const at = now ? all.indexOf(now) : -1;
-      const page = Math.max(1, Math.floor(box.clientHeight / (all[0]?.offsetHeight || 16)) - 1);
-      const last = all.length - 1;
-      const { key } = event;
-      const to = {
-        ArrowDown: Math.min(at + 1, last),
-        ArrowUp: Math.max(at - 1, 0),
-        Home: 0,
-        End: last,
-        PageDown: Math.min(at + page, last),
-        PageUp: Math.max(at - page, 0),
-      }[key];
-      if (to !== undefined) select(all[to], event.shiftKey ? "range" : event.ctrlKey ? "none" : "only");
-      else if (key === " ") select(now, multiple() ? "toggle" : "only");
-      else if (key === "Enter") {
-        if (!now) return;
-        activate(now);
-      } else if (key === "a" && event.ctrlKey && multiple()) {
-        anchor = all[0];
-        select(all[last], "range");
-      } else if (key.length === 1 && !event.ctrlKey && !event.metaKey) select(find(key, all, at));
-      else return;
-      event.preventDefault();
-    },
-    { signal },
-  );
-
+  const beside = (event, item) => item?.hasAttribute("aria-checked") === true && event.clientX < item.getBoundingClientRect().left;
+  if (!box.hasAttribute("tabindex"))
+    box.tabIndex = 0;
+  box.addEventListener("click", (event) => {
+    const item = hit(event);
+    if (closest(event, 'input[type="checkbox"]')) {
+      if (event.detail)
+        box.focus({ preventScroll: true });
+    } else if (beside(event, item))
+      check(item);
+    else
+      select(item, event.shiftKey ? "range" : event.ctrlKey || event.metaKey ? "toggle" : "only");
+  }, { signal });
+  box.addEventListener("dblclick", (event) => {
+    const item = hit(event);
+    if (!beside(event, item) && !closest(event, 'input[type="checkbox"]'))
+      activate(item);
+  }, { signal });
+  box.addEventListener("focus", () => {
+    if (!current())
+      select(selected()[0] ?? items()[0], selected().length ? "none" : "only");
+  }, { signal });
+  box.addEventListener("keydown", (event) => {
+    if (event.target !== box || event.altKey)
+      return;
+    const all = items();
+    const now = current();
+    const at = now ? all.indexOf(now) : -1;
+    const page = Math.max(1, Math.floor(box.clientHeight / (all[0]?.offsetHeight || 16)) - 1);
+    const last = all.length - 1;
+    const { key } = event;
+    const to = {
+      ArrowDown: Math.min(at + 1, last),
+      ArrowUp: Math.max(at - 1, 0),
+      Home: 0,
+      End: last,
+      PageDown: Math.min(at + page, last),
+      PageUp: Math.max(at - page, 0)
+    }[key];
+    if (to !== undefined)
+      select(all[to], event.shiftKey ? "range" : event.ctrlKey ? "none" : "only");
+    else if (key === " ")
+      check(now) || select(now, multiple() ? "toggle" : "only");
+    else if (key === "Enter") {
+      if (!now)
+        return;
+      activate(now);
+    } else if (key === "a" && event.ctrlKey && multiple()) {
+      anchor = all[0];
+      select(all[last], "range");
+    } else if (key.length === 1 && !event.ctrlKey && !event.metaKey)
+      select(find(key, all, at));
+    else
+      return;
+    event.preventDefault();
+  }, { signal });
   return { select, selected };
 }
-
-/**
- * Runs a `.win2k-icon` grid (e.g. `.win2k-icons`). Click selects; double-click,
- * Enter, or tap emits `win2k:activate` (and follows links). Arrow keys move to
- * the nearest icon in that direction.
- * @param {HTMLElement} root @param {Options} [options]
- */
 export function icons(root, { signal } = {}) {
-  const all = () => /** @type {HTMLElement[]} */ ([...root.querySelectorAll(".win2k-icon")]);
+  const selector = ".win2k-icon, .win2k-thumb";
+  const all = () => [...root.querySelectorAll(selector)];
   const find = typeahead();
-  /** @param {Event} event */
-  const hit = (event) => /** @type {HTMLElement | null} */ (closest(event, ".win2k-icon"));
-  const activate = (/** @type {Element | null} */ icon) => icon && emit(icon, "activate");
-
-  /** @param {HTMLElement | null | undefined} icon */
+  const hit = (event) => closest(event, selector);
+  const activate = (icon) => icon && emit(icon, "activate");
+  const trackSelection = root.classList.contains("win2k-thumbs");
   const go = (icon) => {
-    if (!icon) return;
-    for (const other of all()) other.tabIndex = other === icon ? 0 : -1;
+    if (!icon)
+      return;
+    let changed = false;
+    for (const other of all()) {
+      other.tabIndex = other === icon ? 0 : -1;
+      if (trackSelection) {
+        const next = String(other === icon);
+        if (other.getAttribute("aria-selected") !== next) {
+          other.setAttribute("aria-selected", next);
+          changed = true;
+        }
+      }
+    }
     icon.focus();
+    if (changed)
+      emit(root, "change", { item: icon });
   };
-
   all().forEach((icon, i) => {
     icon.tabIndex = i === 0 ? 0 : -1;
-    // Icon mask for selected-state dither.
-    const { src } = icon.querySelector("img") ?? {};
-    if (src) icon.style.setProperty("--win2k-icon", `url("${CSS.escape(src)}")`);
+    if (icon.classList.contains("win2k-icon")) {
+      const { src } = icon.querySelector("img") ?? {};
+      if (src)
+        icon.style.setProperty("--win2k-icon", `url("${CSS.escape(src)}")`);
+    }
   });
-  root.addEventListener(
-    "click",
-    (event) => {
-      const icon = hit(event);
-      go(icon);
-      const touch = event instanceof PointerEvent && event.pointerType === "touch";
-      if (touch || event.detail === 0) activate(icon);
-      else if (icon) event.preventDefault(); // Single-clicking a link icon selects without navigating.
-    },
-    { signal },
-  );
-  root.addEventListener("dblclick", (event) => hit(event)?.click(), { signal });
-  root.addEventListener(
-    "keydown",
-    (event) => {
-      const icon = hit(event);
-      if (!icon || event.ctrlKey || event.metaKey || event.altKey) return;
-      const [x, y] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key] ?? [];
-      if (x !== undefined && y !== undefined) go(nearest(icon, all(), x, y));
-      else if (event.key === "Home") go(all()[0]);
-      else if (event.key === "End") go(all().at(-1));
-      else if (event.key.length === 1 && event.key !== " ") go(find(event.key, all(), all().indexOf(icon)));
-      else return;
+  root.addEventListener("click", (event) => {
+    const icon = hit(event);
+    go(icon);
+    const touch = event instanceof PointerEvent && event.pointerType === "touch";
+    if (touch || event.detail === 0)
+      activate(icon);
+    else if (icon)
       event.preventDefault();
-    },
-    { signal },
-  );
+  }, { signal });
+  root.addEventListener("dblclick", (event) => hit(event)?.click(), { signal });
+  root.addEventListener("keydown", (event) => {
+    const icon = hit(event);
+    if (!icon || event.ctrlKey || event.metaKey || event.altKey)
+      return;
+    const [x, y] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key] ?? [];
+    if (x !== undefined && y !== undefined)
+      go(nearest(icon, all(), x, y));
+    else if (event.key === "Home")
+      go(all()[0]);
+    else if (event.key === "End")
+      go(all().at(-1));
+    else if (event.key.length === 1 && event.key !== " ")
+      go(find(event.key, all(), all().indexOf(icon)));
+    else
+      return;
+    event.preventDefault();
+  }, { signal });
 }
-
-/** @param {HTMLElement} from @param {HTMLElement[]} all @param {number} x @param {number} y */
 function nearest(from, all, x, y) {
   const a = from.getBoundingClientRect();
   let best;

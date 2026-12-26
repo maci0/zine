@@ -503,12 +503,7 @@ fn WaitForMultipleObjectsEx(nCount: u32, lpHandles: usize, bWaitAll: i32, dwMill
 
 /// Implementation status: Partially implemented (never alertable)
 fn SignalObjectAndWait(hObjectToSignal: usize, hObjectToWaitOn: usize, dwMilliseconds: u32, bAlertable: i32) callconv(w32cc.WINAPI) u32 {
-    _ = bAlertable;
-    // Each of these refuses the objects of the others.
-    if (kernel32_sync.SetEvent(hObjectToSignal) == 0 and
-        kernel32_sync.ReleaseMutex(hObjectToSignal) == 0 and
-        kernel32_sync.ReleaseSemaphore(hObjectToSignal, 1, 0) == 0) return 0xFFFFFFFF; // WAIT_FAILED
-    return kernel32_sync.WaitForSingleObject(hObjectToWaitOn, dwMilliseconds);
+    return kernel32_sync.SignalObjectAndWait(hObjectToSignal, hObjectToWaitOn, dwMilliseconds, bAlertable);
 }
 
 const ERROR_CALL_NOT_IMPLEMENTED = 120;

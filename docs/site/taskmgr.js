@@ -116,7 +116,7 @@ function build() {
   const pages = [
     ["Applications", h("div.sheet-page", null, apps.el, h("div.win2k-buttons.dialog-buttons", null, end, go))],
     ["Processes", h("div.sheet-page", null, processes.el, h("div.win2k-buttons.dialog-buttons", null, again, kill))],
-    ["Performance", h("div.sheet-page", null, h("div.win2k-groupbox.group.grows", null, h("span.legend", { text: "Frames per second" }), graph), h("div.win2k-groupbox.group", null, h("span.legend", { text: "Totals" }), h("dl.facts", null, h("dt", { text: "Now:" }), now, h("dt", { text: "Highest in the last minute:" }), best, h("dt", { text: "Running:" }), count)))],
+    ["Performance", h("div.sheet-page", null, h("fieldset.win2k-groupbox.group.grows", null, h("legend", { text: "Frames per second" }), graph), h("fieldset.win2k-groupbox.group", null, h("legend", { text: "Totals" }), h("dl.facts", null, h("dt", { text: "Now:" }), now, h("dt", { text: "Highest in the last minute:" }), best, h("dt", { text: "Running:" }), count)))],
   ];
   const { list, holder } = tabs("Task Manager", pages, () => {
     draw();
@@ -133,6 +133,7 @@ function build() {
     keep: true,
     focus: () => list.querySelector('[aria-selected="true"]'),
     place: (box, w, height) => ({ x: box.w - w - 24, y: box.h - height - 24 }),
+    onSize: drawGraph,
     onClose: () => {
       clearInterval(timer);
       timer = 0;

@@ -24,6 +24,8 @@ comptime {
     _ = @import("x86/cpu.zig");
     _ = @import("x86/decoder.zig");
     _ = @import("x86/decode_cache.zig");
+    _ = @import("x86/block_cache/tests.zig");
+    _ = @import("x86/native_jit/tests.zig");
     _ = @import("x86/exception.zig");
     _ = @import("x86/execute.zig");
     _ = @import("x86/sse.zig");
@@ -56,6 +58,7 @@ comptime {
     // Core utility tests
     _ = @import("clispec.zig");
     _ = @import("update.zig");
+    _ = @import("patch_macos_lowmem.zig");
     _ = @import("fuzz/update.zig");
     _ = @import("config.zig");
     _ = @import("trace.zig");

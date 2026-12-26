@@ -16,6 +16,10 @@ pub var release_tls_entry: ?*const fn () void = null;
 pub var release_last_error: ?*const fn () void = null;
 pub var release_errno: ?*const fn () void = null;
 
+/// True when the process was started with `--interpret` or `--jit`, so native
+/// `CreateThread` spawns interpreted guest threads instead of native/compat64.
+pub var interpret_mode: bool = false;
+
 /// Publishes the TLS / last-error release callbacks. Each owning module
 /// calls this from its own registration path; repeated stores of the same
 /// pointers are harmless.

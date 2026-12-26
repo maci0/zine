@@ -17,9 +17,15 @@ changes take the next minor version.
 
 #### Added
 
+- Linux `aarch64` host support (`zig build -Darch=aarch64 -Dos=linux` -> `zine.aarch64-linux`, static `linux-aarch64-static` release archive): runs 32-bit Windows PEs through the software x86 interpreter with `GuestMemory` and Linux syscalls (`src/platform/native.zig`).
+- Intel macOS (`x86_64-macos`) native 32-bit compatibility mode: runs 32-bit guest code directly using LDT CS/DS/FS descriptors (`i386_set_ldt`), Mach VM low-4GB mappings (`src/patch_macos_lowmem.zig`, `__TEXT` at `0x70000000`), and the shared signal fault handler (`src/platform/fault_handler.zig`, `src/platform/signal_context.zig`), matching `x86_64-linux`. `--interpret` remains available.
+- Demo website: added four Win32 demos next to Plasma (`Bad Apple!!` 30 FPS bit-RLE video + IMA-ADPCM audio player, `Tunnel` 3D warped texture wormhole, `Voxel Space` Comanche-style 3D terrain flyover, and `Fire & 3D` Doom inferno with lit 3D torus and polyhedra), each with `waveOut` audio and Win2K icons.
 - Win32: added `iphlpapi.dll` (`GetIpAddrTable`, `GetTcpTable`), `wininet.dll` (`InternetOpenA`/`W`, `InternetOpenUrlA`/`W`, `InternetReadFile`, `HttpQueryInfoA`/`W`, `InternetSetOptionA`/`W`, `InternetCloseHandle`), and `advapi32.dll` `Crypt*` hash stubs.
+- Interpreter: added a two-tier x86 software execution engine—a portable basic-block threaded bytecode engine (`src/x86/block_cache.zig`, `src/x86/block_cache/`) with flag-liveness elimination, accumulator forwarding, superinstruction/loop fusion, bulk `REP`/SSE2 ops, direct block chaining, return-stack caching, and zero-aliasing 32 KiB-chunk SMC tracking, plus a W^X native `x86_64` Linux dynamic binary translator (`src/x86/native_jit.zig`, `src/x86/native_jit/`) for `--interpret` with pinned GPR/XMM registers, hardware RFLAGS, in-place branch patching, inline `RET` hash dispatch, and zero-aliasing chunk SMC checks (18x–106x faster on native `--interpret`, 10x–148x faster on WASM32).
 
 #### Fixed
+
+- Win32: made `kernel32.dll::SignalObjectAndWait` hold the target event/semaphore lock across mutex release and marked parked manual-reset waiters satisfied on `SetEvent` before unlocking, eliminating lost-wakeup deadlocks on condition-variable barriers; routed `CreateThread` worker threads through the interpreter on native `x86`/`x86_64` when `--interpret` is active.
 
 - Fixed WASM32 SEH exception dispatch: `teb.setupFS` no longer writes a host pointer to `teb_layout.thread_teb` when using guest memory, so `RaiseException` reads `FS:[0]` from the guest TEB and dispatches to guest `try`/`except` handlers.
 - Win32: exported `kernel32.dll::GetLongPathNameA` and allowed 1-byte alignment on `user32.dll` rectangle utilities (`IntersectRect`, `UnionRect`, `SubtractRect`, `InflateRect`, `OffsetRect`, `CopyRect`, `EqualRect`, `SetRectEmpty`, `IsRectEmpty`, `PtInRect`) for packed Delphi records.

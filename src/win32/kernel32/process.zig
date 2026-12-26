@@ -1760,9 +1760,12 @@ fn threadWrapper(thread_info: *ThreadInfo) void {
         waitWhileSuspended(thread_info);
     }
 
+    const handoff = @import("../../platform/interpreter_handoff.zig");
     if (thread_info.start_address != 0) {
         const exit_code = if (comptime platform.uses_guest_memory)
             interpretGuestThread(thread_info, thread_info.start_address, thread_info.parameter)
+        else if (handoff.interpret_mode)
+            interpretNativeLinearThread(thread_info, thread_info.start_address, thread_info.parameter)
         else
             runGuestThreadOnTeb(thread_info, thread_info.start_address, thread_info.parameter);
         thread_info.setExitCode(exit_code);
@@ -1774,7 +1777,6 @@ fn threadWrapper(thread_info: *ThreadInfo) void {
     // Released through the handoff leaf (callbacks published by kernel32.zig at
     // registration), because importing those sibling stub modules here would be
     // an import cycle. No-ops until registered.
-    const handoff = @import("../../platform/interpreter_handoff.zig");
     if (handoff.release_tls_entry) |release_tls| release_tls();
     if (handoff.release_last_error) |release_err| release_err();
     if (handoff.release_errno) |release_errno| release_errno();
@@ -1899,6 +1901,55 @@ fn interpretGuestThread(thread_info: *ThreadInfo, start_address: usize, paramete
     return if (thread.exited) thread_info.exitCode() else cpu.eax;
 }
 
+/// Runs a guest thread through the x86 interpreter on native `x86`/`x86_64`
+/// hosts when `--interpret` is active, using its own low-32-bit stack and TEB.
+fn interpretNativeLinearThread(thread_info: *ThreadInfo, start_address: usize, parameter: usize) u32 {
+    const teb_mod = @import("../../teb_layout.zig");
+    const stack_size: usize = 4 * 1024 * 1024;
+    const stack = platform.mmap(null, stack_size, true, -1, 0, false, false) catch |err| {
+        log.err("CreateThread: cannot map {d}-byte interpreted stack: {t}", .{ stack_size, err });
+        return 0;
+    };
+    defer platform.munmap(stack);
+
+    const stack_limit: u32 = @intCast(@intFromPtr(stack.ptr));
+    const stack_top: u32 = stack_limit + @as(u32, @intCast(stack_size));
+
+    var thread: InterpretedThread = .{ .info = thread_info };
+    const cpu = &thread.cpu;
+    cpu.memory = .{
+        .base = stack,
+        .base_addr = stack_limit,
+        .native_linear = true,
+    };
+    cpu.eip = @intCast(start_address);
+    cpu.esp = stack_top - 16;
+    cpu.push32(0xF4); // HLT return sentinel
+    const halt = cpu.esp;
+    cpu.push32(@intCast(parameter));
+    cpu.push32(halt);
+
+    if (thread_info.teb_mem) |mem| {
+        const teb_ptr: *teb_mod.TEB = @ptrCast(@alignCast(mem.ptr));
+        const teb_addr: u32 = @intCast(@intFromPtr(mem.ptr));
+        teb_ptr.* = .{};
+        teb_ptr.NtTib.ExceptionList = 0xFFFFFFFF;
+        teb_ptr.NtTib.StackBase = stack_top;
+        teb_ptr.NtTib.StackLimit = stack_limit;
+        teb_ptr.NtTib.Self = teb_addr;
+        teb_ptr.ClientId.UniqueThread = guestThreadId(thread_info.handle);
+        cpu.fs_base = teb_addr;
+    } else {
+        cpu.fs_base = @truncate(teb_mod.tebBaseAddr());
+    }
+
+    const creator = interpreted_thread;
+    interpreted_thread = &thread;
+    defer interpreted_thread = creator;
+    @import("../../x86/execute.zig").run(cpu);
+    return if (thread.exited) thread_info.exitCode() else cpu.eax;
+}
+
 /// CreateThread: Creates a thread to execute within the virtual address space of the calling process.
 /// Implementation status: Partially implemented
 pub fn CreateThread(lpThreadAttributes: usize, dwStackSize: usize, lpStartAddress: usize, lpParameter: usize, dwCreationFlags: u32, lpThreadId: usize) callconv(w32cc.WINAPI) usize {
@@ -1959,14 +2010,13 @@ fn failThreadStart(ti: *ThreadInfo, step: []const u8, err: anyerror) usize {
 /// inside another callback of the thread still finishes the outer one)
 pub fn ExitThread(dwExitCode: u32) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("KERNEL32: ExitThread({d})\n", .{dwExitCode});
-    if (comptime platform.uses_guest_memory) {
-        if (interpreted_thread) |t| {
-            t.info.setExitCode(dwExitCode);
-            t.exited = true;
-            t.cpu.halted = true;
-            return;
-        }
-    } else {
+    if (interpreted_thread) |t| {
+        t.info.setExitCode(dwExitCode);
+        t.exited = true;
+        t.cpu.halted = true;
+        return;
+    }
+    if (comptime !platform.uses_guest_memory) {
         // Matching on the host thread id, not on "some running thread", is
         // what keeps one guest thread from ending another.
         thread_registry_mutex.lock();

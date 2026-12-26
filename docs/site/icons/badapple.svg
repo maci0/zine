@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" shape-rendering="crispEdges">
+<title>Bad Apple!!</title>
+<path fill="#000" d="M7 27h3v-1H1v-5h23V1h8v24h-1v1h-9v2h4v2h-1v1H7z"/>
+<path fill="#6c6860" d="M1 0h30v25H0V1h1zm9 26h11v2h1v-1h3v3H6v-2h1v-1h3z"/>
+<path fill="#fff" d="M1 1h30v24H1zM3 3v18h25V3zM7 28h18v2H7z"/>
+<path fill="#c8c4bc" d="M2 2h28v22H2zM3 3v19h26V3zM7 29h18v1H7z"/>
+<path fill="#9c9890" d="M1 24h29V1h1v24H1zm10 2h10v2H11z"/>
+<path fill="#30c030" d="M26 23h2v1h-2z"/>
+<path fill="#080808" d="M4 4h12v17H4z"/>
+<path fill="#f8f8f8" d="M16 4h12v17H16z"/>
+<path fill="#f8f8f8" d="M15 6h1v3h-1zm-3 3h4v10h-3v-1h-2v-2h-1v-4h1v-2h1z"/>
+<path fill="#080808" d="M16 6h2v1h2v1h-2v1h-2zm0 3h4v1h1v2h1v4h-1v2h-2v1h-3z"/>
+<path fill="#d82838" d="M15 6h2v2h-2z"/>
+</svg>

@@ -133,12 +133,14 @@ pub fn dispatchFromSignal(uctx: *signal_context.ucontext_t, thunk_id: u32) void 
         std.process.exit(1);
     }
 
+    const regs = signal_context.gregs(uctx);
+
     // Check if this is the return thunk from callCompat32.
     // The 32-bit function returned via RET to our stub. EAX holds the result.
     if (return_thunk_id != 0 and thunk_id == return_thunk_id) {
         if (trace.enable_tracing) {
             trace.print("compat: return thunk fired, slot={?d} eax=0x{X}\n", .{
-                callSlotOf(uctx), @as(usize, @bitCast(uctx.mcontext.gregs[REG.RAX])),
+                callSlotOf(uctx), @as(usize, @bitCast(regs[REG.RAX])),
             });
         }
         returnFromCompat(uctx);
@@ -151,23 +153,23 @@ pub fn dispatchFromSignal(uctx: *signal_context.ucontext_t, thunk_id: u32) void 
     };
 
     // Guest ESP is in the low 32 bits of RSP
-    var guest_esp: u32 = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[REG.RSP])));
+    var guest_esp: u32 = @truncate(@as(usize, @bitCast(regs[REG.RSP])));
 
     // The CALL instruction pushed a 32-bit return address onto the guest stack
-    const ret_addr = @as(*const u32, @ptrFromInt(@as(usize, guest_esp))).*;
+    const ret_addr = @as(*align(1) const u32, @ptrFromInt(@as(usize, guest_esp))).*;
     guest_esp += 4; // pop return address
 
     const target_addr = entry.native_addr;
 
     // This thunk has no native address, and entry.handler only runs on the
     // interpreter path.
-    if (thunk_id == exit_thunk_id) exitWith(@truncate(@as(usize, @bitCast(uctx.mcontext.gregs[REG.RAX]))));
+    if (thunk_id == exit_thunk_id) exitWith(@truncate(@as(usize, @bitCast(regs[REG.RAX]))));
 
     if (target_addr == 0) {
         log.warn("compat_thunks: null native address for thunk {d} ({s})", .{ thunk_id, entry.name });
-        uctx.mcontext.gregs[REG.RAX] = 0;
-        uctx.mcontext.gregs[REG.RSP] = @as(usize, guest_esp);
-        uctx.mcontext.gregs[REG.RIP] = @as(usize, ret_addr);
+        regs[REG.RAX] = 0;
+        regs[REG.RSP] = @as(usize, guest_esp);
+        regs[REG.RIP] = @as(usize, ret_addr);
         return;
     }
 
@@ -192,22 +194,22 @@ pub fn dispatchFromSignal(uctx: *signal_context.ucontext_t, thunk_id: u32) void 
     }
 
     // Call the 64-bit stub
-    const guest_ecx: u32 = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[REG.RCX])));
+    const guest_ecx: u32 = @truncate(@as(usize, @bitCast(regs[REG.RCX])));
     const result = thunks.callStub(target_addr, entry.typed_call, entry.native_conv, entry.native_param_bytes, args, guest_ecx);
     guest_esp += result.pop;
 
     // Set return value and resume guest at the return address
-    uctx.mcontext.gregs[REG.RAX] = @as(usize, result.value.eax);
-    if (result.value.edx) |edx| uctx.mcontext.gregs[REG.RDX] = @as(usize, edx);
-    if (result.value.st0) |st0| pushSt0(uctx.mcontext.fpregs, st0);
-    uctx.mcontext.gregs[REG.RSP] = @as(usize, guest_esp);
-    uctx.mcontext.gregs[REG.RIP] = @as(usize, ret_addr);
+    regs[REG.RAX] = @as(usize, result.value.eax);
+    if (result.value.edx) |edx| regs[REG.RDX] = @as(usize, edx);
+    if (result.value.st0) |st0| pushSt0(signal_context.fpregs64(uctx), st0);
+    regs[REG.RSP] = @as(usize, guest_esp);
+    regs[REG.RIP] = @as(usize, ret_addr);
 }
 
 /// Runs a register helper on the guest state that sigreturn restores.
 /// `guest_esp` is the stack pointer above `ret_addr`.
 fn runHelper(uctx: *signal_context.ucontext_t, helper: thunks.RegisterHelper, guest_esp: u32, ret_addr: u32) void {
-    const gregs = &uctx.mcontext.gregs;
+    const gregs = signal_context.gregs(uctx);
     // In the order of `Cpu.gprs`.
     const registers = [_]usize{ REG.RAX, REG.RCX, REG.RDX, REG.RBX, REG.RSP, REG.RBP, REG.RSI, REG.RDI };
     var cpu: Cpu = .{ .memory = .{ .base = &.{}, .native_linear = true } };
@@ -217,7 +219,7 @@ fn runHelper(uctx: *signal_context.ucontext_t, helper: thunks.RegisterHelper, gu
         // The TEB's own address, the base of the guest's FS.
         cpu.fs_base = @intCast(@import("../teb_layout.zig").currentTebAddr());
     }
-    const fp = uctx.mcontext.fpregs;
+    const fp = signal_context.fpregs64(uctx);
     var operands: [2]f80 = undefined;
     for (operands[0..helper.x87Operands()]) |*operand| operand.* = popSt0(fp);
     for (0..helper.x87Operands()) |i| cpu.fpu.push(operands[helper.x87Operands() - 1 - i]);
@@ -227,12 +229,12 @@ fn runHelper(uctx: *signal_context.ucontext_t, helper: thunks.RegisterHelper, gu
     gregs[REG.RIP] = cpu.eip;
 }
 
-const FpRegs = @typeInfo(@FieldType(signal_context.mcontext_t, "fpregs")).pointer.child;
+const FpRegs = signal_context.FpRegs64;
 
 /// Pushes `value` on the x87 stack that sigreturn restores. FXSAVE keeps the
 /// registers in stack order, so the other seven move, and one tag bit per
 /// physical register, set when it is in use.
-fn pushSt0(fp: *FpRegs, value: f80) void {
+fn pushSt0(fp: *align(1) FpRegs, value: f80) void {
     const top = @as(u3, @truncate(fp.swd >> 11)) -% 1;
     fp.swd = fp.swd & ~@as(u16, 7 << 11) | @as(u16, top) << 11;
     fp.ftw |= @as(u16, 1) << top;
@@ -241,7 +243,7 @@ fn pushSt0(fp: *FpRegs, value: f80) void {
 }
 
 /// Undoes `pushSt0`.
-fn popSt0(fp: *FpRegs) f80 {
+fn popSt0(fp: *align(1) FpRegs) f80 {
     const value = @as(*align(1) const f80, @ptrCast(&fp.st[0])).*;
     const top: u3 = @truncate(fp.swd >> 11);
     fp.swd = fp.swd & ~@as(u16, 7 << 11) | @as(u16, top +% 1) << 11;
@@ -268,6 +270,10 @@ const SavedState = extern struct {
     /// The control word Windows starts a thread with, which the asm loads
     /// from offset 24: 53-bit precision, exceptions masked.
     control_word: u16 = 0x027F,
+    /// 32-bit compat CS selector; the asm reads it at offset 26.
+    compat_cs: u16 = 0x23,
+    /// 32-bit compat DS/ES/SS selector; the asm reads it at offset 28.
+    compat_ds: u16 = 0x2B,
 };
 
 const MAX_COMPAT_CALLS = 32;
@@ -276,13 +282,13 @@ var saved_states: [MAX_COMPAT_CALLS]SavedState = undefined;
 var call_stacks: []align(4096) u8 = &.{};
 /// One bit per claimed slot.
 var slots_used: std.atomic.Value(u32) = .init(0);
-/// Linux thread id that claimed each slot, 0 while it is free.
-var slot_owners: [MAX_COMPAT_CALLS]std.atomic.Value(i32) = @splat(.init(0));
+/// Host thread id that claimed each slot, 0 while it is free.
+var slot_owners: [MAX_COMPAT_CALLS]std.atomic.Value(u64) = @splat(.init(0));
 var return_thunk_id: u32 = 0;
 var return_stub: u32 = 0;
 
 fn claimCallSlot() ?u5 {
-    const tid = std.os.linux.gettid();
+    const tid = platform.threadId();
     if (slots_used.load(.monotonic) != 0) releaseStaleSlotsOf(tid);
     var used = slots_used.load(.monotonic);
     while (used != std.math.maxInt(u32)) {
@@ -295,7 +301,7 @@ fn claimCallSlot() ?u5 {
     return null;
 }
 
-fn ownedSlots(tid: i32) u32 {
+fn ownedSlots(tid: u64) u32 {
     var mask: u32 = 0;
     for (&slot_owners, 0..) |*owner, slot| {
         if (owner.load(.monotonic) == tid) mask |= @as(u32, 1) << @intCast(slot);
@@ -352,16 +358,17 @@ pub fn leaveThread(exit_code: u32) noreturn {
 
 /// Frees the calls this thread left without returning.
 pub fn releaseStaleSlots() void {
-    releaseStaleSlotsOf(std.os.linux.gettid());
+    releaseStaleSlotsOf(platform.threadId());
 }
 
-fn releaseStaleSlotsOf(tid: i32) void {
+fn releaseStaleSlotsOf(tid: u64) void {
     releaseCallSlots(ownedSlots(tid) & ~activeSlots(@frameAddress()).mask);
 }
 
 /// The slot whose stack holds the guest ESP, or null when it is on none.
 fn callSlotOf(uctx: *signal_context.ucontext_t) ?usize {
-    return stackSlot(@as(u32, @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[REG.RSP])))));
+    const regs = signal_context.gregs(uctx);
+    return stackSlot(@as(u32, @truncate(@as(usize, @bitCast(regs[REG.RSP])))));
 }
 
 fn stackSlot(address: usize) ?usize {
@@ -376,15 +383,15 @@ fn returnFromCompat(uctx: *signal_context.ucontext_t) void {
         log.err("compat_thunks: return with ESP outside the compat call stacks", .{});
         std.process.exit(1);
     };
+    const regs = signal_context.gregs(uctx);
     const s = &saved_states[slot];
-    s.result = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[REG.RAX])));
+    s.result = @truncate(@as(usize, @bitCast(regs[REG.RAX])));
     // Restore RSP to the point where callee-saved regs were pushed.
     // The landing label (s.rip) will pop them and continue in callCompat32.
-    uctx.mcontext.gregs[REG.RSP] = @bitCast(s.rsp);
-    uctx.mcontext.gregs[REG.RIP] = @bitCast(s.rip);
-    // Set CS back to 0x33 (64-bit long mode)
-    const csgsfs: usize = @bitCast(uctx.mcontext.gregs[REG.CSGSFS]);
-    uctx.mcontext.gregs[REG.CSGSFS] = @bitCast((csgsfs & ~@as(usize, 0xFFFF)) | 0x33);
+    regs[REG.RSP] = @bitCast(s.rsp);
+    regs[REG.RIP] = @bitCast(s.rip);
+    // Set CS back to 64-bit long mode (0x33 on Linux, 0x2B on macOS).
+    signal_context.setCs(uctx, platform.hostCs());
 }
 
 /// Call a 32-bit function with up to 4 u32 arguments via compat mode (CS=0x23).
@@ -423,7 +430,14 @@ pub noinline fn callCompat32Args(target: u32, args: []const u32) u32 {
     @memcpy(stack_ptr[1..][0..args.len], args);
 
     const save_entry = &saved_states[slot];
-    save_entry.* = .{ .rsp = 0, .rip = 0, .guest_fs = platform.guestFs(), .result = 0 };
+    save_entry.* = .{
+        .rsp = 0,
+        .rip = 0,
+        .guest_fs = platform.guestFs(),
+        .result = 0,
+        .compat_cs = platform.compatCs(),
+        .compat_ds = platform.compatDs(),
+    };
 
     // Use inline asm to: save callee-saved regs, do iretq into compat mode,
     // and provide a landing label for returnFromCompat to jump to.
@@ -446,16 +460,15 @@ pub noinline fn callCompat32Args(target: u32, args: []const u32) u32 {
         \\ leaq 1f(%%rip), %%rax
         \\ movq %%rax, (%%rdi)
         // Build iretq frame
-        \\ movq $0x2B, %%rax
+        \\ movzwq 28(%%rsi), %%rax
         \\ movw %%ax, %%ds
         \\ movw %%ax, %%es
         \\ subq $40, %%rsp
-        \\ movq $0x2B, %%rax
         \\ movq %%rax, 32(%%rsp)
         \\ movq %%rcx, 24(%%rsp)
         \\ movq $0x202, %%rax
         \\ movq %%rax, 16(%%rsp)
-        \\ movq $0x23, %%rax
+        \\ movzwq 26(%%rsi), %%rax
         \\ movq %%rax, 8(%%rsp)
         \\ movq %%rdx, (%%rsp)
         \\ fldcw 24(%%rsi)
@@ -495,32 +508,30 @@ pub noinline fn callCompat32Args(target: u32, args: []const u32) u32 {
 }
 
 /// Switch from 64-bit long mode to 32-bit compatibility mode and jump to the PE
-/// entry point. Uses iretq to change CS to 0x23.
+/// entry point. Uses iretq to change CS to the 32-bit compat selector.
 ///
 /// `entry_point`: 32-bit VA of the PE entry point
 /// `guest_esp`: 32-bit VA of the guest stack (with exit stub pushed)
 pub fn enterCompatMode(entry_point: u32, guest_esp: u32) noreturn {
     // iretq stack frame (pushed in reverse order):
-    //   SS     = 0x2B (user data segment, 32-bit compat)
+    //   SS     = compatDs() (user data segment, 32-bit compat)
     //   RSP    = guest_esp
     //   RFLAGS = 0x202 (IF set)
-    //   CS     = 0x23 (user code segment, 32-bit compat)
+    //   CS     = compatCs() (user code segment, 32-bit compat)
     //   RIP    = entry_point
     //
     // Build the iretq frame in memory rather than using push instructions,
     // to avoid Zig's x86_64 encoder issues with push operand sizing.
     if (comptime !platform.is_x86_64) unreachable;
     asm volatile (
-        \\ movq $0x2B, %%rax
-        \\ movw %%ax, %%ds
-        \\ movw %%ax, %%es
+        \\ movw %%r9w, %%ds
+        \\ movw %%r9w, %%es
         \\ subq $40, %%rsp
-        \\ movq %%rax, 32(%%rsp)
+        \\ movq %%r9, 32(%%rsp)
         \\ movq %%rcx, 24(%%rsp)
         \\ movq $0x202, %%rax
         \\ movq %%rax, 16(%%rsp)
-        \\ movq $0x23, %%rax
-        \\ movq %%rax, 8(%%rsp)
+        \\ movq %%r8, 8(%%rsp)
         \\ movq %%rdx, (%%rsp)
         \\ pushq %%rax
         \\ movw $0x027F, %%ax
@@ -538,14 +549,19 @@ pub fn enterCompatMode(entry_point: u32, guest_esp: u32) noreturn {
         : [guest_fs] "{esi}" (@as(u32, platform.guestFs())),
           [esp_val] "{rcx}" (@as(u64, guest_esp)),
           [eip] "{rdx}" (@as(u64, entry_point)),
+          [cs_val] "{r8}" (@as(u64, platform.compatCs())),
+          [ds_val] "{r9}" (@as(u64, platform.compatDs())),
         : .{ .rax = true, .rbp = true, .memory = true });
     unreachable;
 }
 
 test "a 32-bit call starts with the control word of Windows and gives the host's back" {
     if (comptime !platform.is_x86_64) return error.SkipZigTest;
-    var saved: [3]std.posix.Sigaction = undefined;
-    const signals = [_]std.posix.SIG{ .SEGV, .FPE, .ILL };
+    const signals = if (comptime platform.is_macos)
+        [_]std.posix.SIG{ .SEGV, .BUS, .FPE, .ILL }
+    else
+        [_]std.posix.SIG{ .SEGV, .FPE, .ILL };
+    var saved: [signals.len]std.posix.Sigaction = undefined;
     for (signals, &saved) |sig, *action| std.posix.sigaction(sig, null, action);
     platform.installSegfaultHandler();
     defer for (signals, &saved) |sig, *action| std.posix.sigaction(sig, action, null);

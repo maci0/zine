@@ -1,26 +1,24 @@
-//! Platform abstraction layer for native (Linux x86/x86_64), macOS and WASM
-//! targets.
+//! Platform abstraction layer for native (Linux x86/x86_64/aarch64), macOS
+//! and WASM targets.
 //! At comptime the backend (native, macos or wasm) is chosen based on the
 //! target. All platform-specific code should go through this module.
 
 const builtin = @import("builtin");
 
-/// Native backend targets: Linux x86/x86_64 hosts, plus x86-windows for
-/// the stub DLL builds (`zig build -Ddll=all`), which compile the same
+/// Native backend targets: Linux x86/x86_64/aarch64 hosts, plus x86-windows
+/// for the stub DLL builds (`zig build -Ddll=all`), which compile the same
 /// win32 modules through this dispatcher. WASM and macOS have their own
-/// backends. Everything else (BSD, aarch64 Linux, freestanding) has none:
-/// `native.zig` is Linux syscalls and x86 inline asm behind `comptime
-/// is_x86/is_x86_64` gates that fall through to wrong defaults, so fail at
-/// compile time.
+/// backends. Everything else (BSD, freestanding) has none: `native.zig` is
+/// Linux syscalls, so fail at compile time.
 const native_supported = (builtin.target.os.tag == .linux and
-    (builtin.target.cpu.arch == .x86 or builtin.target.cpu.arch == .x86_64)) or
+    (builtin.target.cpu.arch == .x86 or builtin.target.cpu.arch == .x86_64 or builtin.target.cpu.arch == .aarch64)) or
     (builtin.target.os.tag == .windows and builtin.target.cpu.arch == .x86);
 
 const backend = blk: {
     if (builtin.target.cpu.arch.isWasm()) break :blk @import("platform/wasm.zig");
     if (builtin.target.os.tag == .macos) break :blk @import("platform/macos.zig");
     if (!native_supported) {
-        @compileError("unsupported target for zine platform backend: " ++ @tagName(builtin.target.cpu.arch) ++ "-" ++ @tagName(builtin.target.os.tag) ++ "; supported hosts are x86/x86_64 Linux, macOS, WASI (wasm32/wasm64), and x86-windows (stub DLLs only)");
+        @compileError("unsupported target for zine platform backend: " ++ @tagName(builtin.target.cpu.arch) ++ "-" ++ @tagName(builtin.target.os.tag) ++ "; supported hosts are x86/x86_64/aarch64 Linux, macOS, WASI (wasm32/wasm64), and x86-windows (stub DLLs only)");
     }
     break :blk @import("platform/native.zig");
 };
@@ -32,8 +30,9 @@ pub const is_x86 = backend.is_x86;
 pub const is_x86_64 = backend.is_x86_64;
 
 /// True when the target runs all guest x86 code through the software
-/// interpreter with a translated GuestMemory buffer (WASM and macOS).
-pub const uses_guest_memory = is_wasm or is_macos;
+/// interpreter with a translated GuestMemory buffer (WASM, macOS, and non-x86
+/// Linux such as aarch64).
+pub const uses_guest_memory = is_wasm or (!is_x86 and !is_x86_64);
 
 /// True when host pointers fit in 32 bits (32-bit hosts and Linux x86_64 via
 /// MAP_32BIT). False on 64-bit guest-memory hosts (macOS, wasm64) where host
@@ -94,6 +93,13 @@ pub const setupFS = backend.setupFS;
 pub const releaseFs = backend.releaseFs;
 /// FS selector to load where host code enters 32-bit guest code.
 pub const guestFs = if (is_x86_64) backend.guestFs else {};
+/// 32-bit compat CS/DS and 64-bit host CS selectors (`0x23`/`0x2B`/`0x33` on
+/// Linux; LDT-allocated 32-bit CS/DS and `0x2B` on Intel macOS).
+pub const compatCs = if (is_x86_64) backend.compatCs else {};
+pub const compatDs = if (is_x86_64) backend.compatDs else {};
+pub const hostCs = if (is_x86_64) backend.hostCs else {};
+/// Host thread identifier for compat call-slot ownership.
+pub const threadId = if (is_x86_64) backend.threadId else {};
 
 pub const readExceptionList = backend.readExceptionList;
 

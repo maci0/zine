@@ -305,6 +305,9 @@ fn queryForArch(arch: std.Target.Cpu.Arch, os_override: ?std.Target.Os.Tag) std.
         if (os_tag == .macos and (arch == .aarch64 or arch == .x86_64)) {
             return .{ .cpu_arch = arch, .os_tag = .macos };
         }
+        if (os_tag == .linux and arch == .aarch64) {
+            return .{ .cpu_arch = .aarch64, .os_tag = .linux, .abi = .gnu };
+        }
     }
     return switch (arch) {
         .x86 => .{
@@ -346,6 +349,7 @@ fn queryForArch(arch: std.Target.Cpu.Arch, os_override: ?std.Target.Os.Tag) std.
 
 fn nameForArch(arch: std.Target.Cpu.Arch, os_tag: std.Target.Os.Tag) []const u8 {
     if (os_tag == .macos and arch == .x86_64) return "zine.x86_64-macos";
+    if (os_tag == .linux and arch == .aarch64) return "zine.aarch64-linux";
     return switch (arch) {
         .x86 => "zine.x86",
         .x86_64 => "zine.x86_64",
@@ -447,10 +451,21 @@ fn addNativeExe(
     // On x86_64: 0x70000000 (same as x86, within the low 4GB for MAP_32BIT compat)
     // On macOS: Mach-O reserves the low 4GB (__PAGEZERO) and runs the guest
     // through the software interpreter, so no custom image_base is set.
-    if (target.result.os.tag == .linux) {
+    // Move the host binary to a high address so the low address
+    // space (0x00400000+) is free for guest Win32 PEs.
+    // On Linux x86/x86_64: 0x70000000 (same approach Wine uses).
+    // On Linux aarch64 and macOS aarch64: guest runs through GuestMemory.
+    // On macOS x86_64: keep __TEXT at 0x100000000 (above 4 GiB) and reserve
+    // header padding for `patch_macos_lowmem` to shrink __PAGEZERO to 0x1000
+    // and append __ZINE_LOW.
+    if (target.result.os.tag == .linux and (arch == .x86 or arch == .x86_64)) {
         exe.image_base = 0x70000000;
     } else if (target.result.os.tag == .macos) {
         exe.root_module.link_libc = true;
+        if (arch == .x86_64) {
+            exe.pagezero_size = 0x70000000;
+            exe.headerpad_size = 0x100;
+        }
     }
 
     // FLTK native GUI backend (optional, supported on Linux x86/x86_64 and macOS).
@@ -481,6 +496,8 @@ fn addNativeExe(
             // 32-bit hosts use /usr/lib.
             const system_dirs: []const []const u8 = if (arch == .x86)
                 &.{ "/usr/lib/i386-linux-gnu", "/usr/lib32", "/usr/lib" }
+            else if (arch == .aarch64)
+                &.{ "/usr/lib/aarch64-linux-gnu", "/usr/lib" }
             else
                 &.{ "/usr/lib/x86_64-linux-gnu", "/usr/lib" };
             for (system_dirs) |dir| addLibraryPathIfPresent(b, exe.root_module, dir);
@@ -867,8 +884,8 @@ const sbom_toml_version = "0.3.0";
 // as the zine:zigContentHash property rather than a SHA-256 hash entry a
 // scanner would compare 64 hex characters against and never match.
 const sbom_toml_hash = "toml-0.3.0-bV14BRmkAQDSILPPyXc31aAXPtJa1Uh8Frug3i6InAUc";
-const sbom_win2kcss_version = "0.10.1";
-const sbom_win2kcss_sha256 = "f95c5f0a4a45f48c5c9bc0a5eb80bc5b373d1f96ca726831c3a89fff0ee44779";
+const sbom_win2kcss_version = "0.12.0";
+const sbom_win2kcss_sha256 = "e167fc361cf4af8d6692247b05e0484af747e72a83c915a43795184ab76bde4b";
 
 // The SHA-256 of the vendored VanJS repackaging, as hex. VanJS has no upstream
 // version recorded in this tree (the vendored file is a re-wrap, so it matches
@@ -1079,6 +1096,8 @@ fn createWin2kcssModule(b: *std.Build) *std.Build.Module {
         .{ .path = "css/extras.min.css", .content_type = "text/css; charset=utf-8" },
         .{ .path = "css/controls.min.css", .content_type = "text/css; charset=utf-8" },
         .{ .path = "css/dialogs.min.css", .content_type = "text/css; charset=utf-8" },
+        .{ .path = "css/pickers.min.css", .content_type = "text/css; charset=utf-8" },
+        .{ .path = "css/explorer.min.css", .content_type = "text/css; charset=utf-8" },
         .{ .path = "js/global.min.js", .content_type = "application/javascript; charset=utf-8" },
     };
     const wf = b.addWriteFiles();
@@ -1124,7 +1143,31 @@ fn addRootTest(
     });
     t.root_module.addOptions("build_options", build_options);
     t.root_module.addOptions("web_assets", web_assets);
+    if (target.result.os.tag == .macos and target.result.cpu.arch == .x86_64) {
+        t.root_module.link_libc = true;
+        t.pagezero_size = 0x70000000;
+        t.headerpad_size = 0x100;
+    }
     return t;
+}
+
+/// Host build tool that patches `x86_64-macos` executables so the low 2 GiB
+/// address space is reservable and free for native 32-bit compat guests.
+fn addMacosLowMemPatcher(b: *std.Build) *std.Build.Step.Compile {
+    return b.addExecutable(.{
+        .name = "patch-macos-lowmem",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/patch_macos_lowmem.zig"),
+            .target = b.graph.host,
+            .optimize = .safe,
+        }),
+    });
+}
+
+fn patchMacosX64Binary(b: *std.Build, patcher: *std.Build.Step.Compile, exe: *std.Build.Step.Compile, out_name: []const u8) std.Build.LazyPath {
+    const run = b.addRunArtifact(patcher);
+    run.addFileArg(exe.getEmittedBin());
+    return run.addOutputFileArg(out_name);
 }
 
 /// Runs the CLI suite as part of `step`. `args` are the version line to expect
@@ -1140,7 +1183,7 @@ fn addCliTest(b: *std.Build, step: *std.Build.Step, args: []const []const u8) *s
 pub fn build(b: *std.Build) void {
     const web_assets = embeddedWebAssets(b) catch @panic("failed to embed Web UI assets");
     const arch = b.option(std.Target.Cpu.Arch, "arch", "Target architecture (x86, x86_64, aarch64, wasm32, or wasm64)");
-    const os_override = b.option(std.Target.Os.Tag, "os", "Override target OS (e.g. macos with -Darch=x86_64)");
+    const os_override = b.option(std.Target.Os.Tag, "os", "Override target OS (e.g. macos with -Darch=x86_64, linux with -Darch=aarch64)");
     const build_all = b.option(bool, "all", "Build all targets (x86 + x86_64 + wasm32 + wasm64)") orelse false;
 
     const use_fltk = b.option(bool, "fltk", "Enable FLTK native GUI backend (Linux x86/x86_64 and macOS)") orelse false;
@@ -1167,8 +1210,13 @@ pub fn build(b: *std.Build) void {
     };
     const optimize = optimize_opt orelse release_opt orelse .safe;
     const cli_test_step = b.step("test-cli", "Check native and wasm32 CLI output (wasm32 requires wasmtime)");
+    const macos_lowmem_patcher = addMacosLowMemPatcher(b);
 
-    const default_arch: std.Target.Cpu.Arch = if (b.graph.host.result.os.tag == .macos) b.graph.host.result.cpu.arch else .x86;
+    const default_arch: std.Target.Cpu.Arch = if (b.graph.host.result.os.tag == .macos or
+        (b.graph.host.result.os.tag == .linux and b.graph.host.result.cpu.arch == .aarch64))
+        b.graph.host.result.cpu.arch
+    else
+        .x86;
     const archs_to_build: []const std.Target.Cpu.Arch = if (build_all)
         &.{ .x86, .x86_64, .wasm32, .wasm64 }
     else if (arch) |a|
@@ -1191,9 +1239,11 @@ pub fn build(b: *std.Build) void {
     }
 
     for (archs_to_build) |a| {
-        const is_macos_host_default = (arch == null and !build_all and b.graph.host.result.os.tag == .macos);
+        const is_host_default = (arch == null and os_override == null and !build_all and
+            (b.graph.host.result.os.tag == .macos or
+                (b.graph.host.result.os.tag == .linux and b.graph.host.result.cpu.arch == .aarch64)));
         const is_native_target = (a != .wasm32 and a != .wasm64);
-        const target = if (is_macos_host_default)
+        const target = if (is_host_default)
             b.graph.host
         else
             b.resolveTargetQuery(if (use_fltk and is_native_target) fltkQuery(b, a, os_override) else queryForArch(a, os_override));
@@ -1252,8 +1302,15 @@ pub fn build(b: *std.Build) void {
         } else {
             const win2kcss_mod = createWin2kcssModule(b);
             const exe = addNativeExe(b, a, target, optimize, toml_dep.module("toml"), win2kcss_mod, if (use_fltk) fltk else null, embed_stubs, web_assets);
-            b.installArtifact(exe);
-            addCliTest(b, cli_test_step, &.{"zine " ++ package_version}).addArtifactArg2(exe, .{});
+            const is_macos_x64 = target.result.os.tag == .macos and a == .x86_64;
+            if (is_macos_x64) {
+                const patched = patchMacosX64Binary(b, macos_lowmem_patcher, exe, nameForArch(a, target.result.os.tag));
+                b.getInstallStep().dependOn(&b.addInstallFileWithDir(patched, .bin, nameForArch(a, target.result.os.tag)).step);
+                addCliTest(b, cli_test_step, &.{"zine " ++ package_version}).addFileArg(patched);
+            } else {
+                b.installArtifact(exe);
+                addCliTest(b, cli_test_step, &.{"zine " ++ package_version}).addArtifactArg2(exe, .{});
+            }
 
             // Only add run step for the default target. It runs the
             // compile artifact directly and does not depend on the install
@@ -1274,9 +1331,17 @@ pub fn build(b: *std.Build) void {
                     const run_toml = b.dependency("toml", .{ .target = target, .optimize = run_optimize });
                     break :blk addNativeExe(b, a, target, run_optimize, run_toml.module("toml"), win2kcss_mod, if (use_fltk) fltk else null, embed_stubs, web_assets);
                 };
-                const run_cmd = b.addRunArtifact(run_exe);
-                run_step.dependOn(&run_cmd.step);
-                run_cmd.addPassthruArgs();
+                if (is_macos_x64) {
+                    const patched_run = patchMacosX64Binary(b, macos_lowmem_patcher, run_exe, "zine.x86_64-macos-run");
+                    const run_cmd = std.Build.Step.Run.create(b, "run zine.x86_64-macos");
+                    run_cmd.addFileArg(patched_run);
+                    run_step.dependOn(&run_cmd.step);
+                    run_cmd.addPassthruArgs();
+                } else {
+                    const run_cmd = b.addRunArtifact(run_exe);
+                    run_step.dependOn(&run_cmd.step);
+                    run_cmd.addPassthruArgs();
+                }
             }
         }
     }
@@ -1472,10 +1537,26 @@ pub fn build(b: *std.Build) void {
     const filters: []const []const u8 = if (test_filter) |filter| &.{filter} else &.{};
     const t = addRootTest(b, b.graph.host, test_optimize, filters, test_options, web_assets);
     test_step.dependOn(&fmt_check.step);
-    test_step.dependOn(&b.addRunArtifact(t).step);
+    if (b.graph.host.result.os.tag == .macos and b.graph.host.result.cpu.arch == .x86_64) {
+        const patched_t = patchMacosX64Binary(b, macos_lowmem_patcher, t, "test");
+        const run_t = std.Build.Step.Run.create(b, "run test");
+        run_t.addFileArg(patched_t);
+        test_step.dependOn(&run_t.step);
+    } else {
+        test_step.dependOn(&b.addRunArtifact(t).step);
+    }
     const test_binary_step = b.step("test-binary", "Install the unit test binary for collection checks");
     test_binary_step.dependOn(&fmt_check.step);
-    test_binary_step.dependOn(&b.addInstallFileWithDir(t.getEmittedBin(), .prefix, "test").step);
+    const test_bin_target = if (arch) |a| b.resolveTargetQuery(queryForArch(a, os_override)) else b.graph.host;
+    const test_bin_compile = if (arch != null)
+        addRootTest(b, test_bin_target, test_optimize, filters, test_options, web_assets)
+    else
+        t;
+    const test_bin_file = if (test_bin_target.result.os.tag == .macos and test_bin_target.result.cpu.arch == .x86_64)
+        patchMacosX64Binary(b, macos_lowmem_patcher, test_bin_compile, "test")
+    else
+        test_bin_compile.getEmittedBin();
+    test_binary_step.dependOn(&b.addInstallFileWithDir(test_bin_file, .prefix, "test").step);
 
     // Shipped-level exactness: the host test binary above proves bit
     // results only for the build machine's CPU. The D3D7 vector lanes

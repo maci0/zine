@@ -1,34 +1,23 @@
-/** Tooltips in the style of the period, for the pointer and for the keyboard. */
 import { closest, el } from "./dom.js";
-
 const DELAY = 500;
-
-/**
- * Displays `data-tooltip` text under `root` on hover delay or immediately on
- * keyboard focus (Escape hides) and links it as the element's accessible description.
- * @param {HTMLElement} [root] @param {{ signal?: AbortSignal }} [options]
- */
 export function tooltips(root = document.body, { signal } = {}) {
   const tip = el("div", { class: "win2k-tooltip", id: "win2k-tooltip", role: "tooltip", hidden: true });
   tip.style.position = "fixed";
   tip.style.pointerEvents = "none";
   document.body.append(tip);
   let timer = 0;
-  /** @type {Element | null} */
   let owner = null;
-
   const hide = () => {
     clearTimeout(timer);
     tip.hidden = true;
     owner?.removeAttribute("aria-describedby");
     owner = null;
   };
-  /** @param {Element} el @param {number} x @param {number} y */
   const show = (el, x, y) => {
     hide();
     owner = el;
     tip.textContent = el.getAttribute("data-tooltip");
-    (el.closest("dialog") ?? document.body).append(tip); // Above a modal dialog's page.
+    (el.closest("dialog") ?? document.body).append(tip);
     tip.hidden = false;
     el.setAttribute("aria-describedby", tip.id);
     const { clientWidth, clientHeight } = document.documentElement;
@@ -36,36 +25,26 @@ export function tooltips(root = document.body, { signal } = {}) {
     tip.style.left = `${Math.max(0, Math.min(x, clientWidth - tip.offsetWidth))}px`;
     tip.style.top = `${Math.max(0, top)}px`;
   };
-  const target = (/** @type {Event} */ event) => closest(event, "[data-tooltip]");
-
-  root.addEventListener(
-    "pointerover",
-    (event) => {
-      const el = target(event);
-      if (!el || el === owner || event.pointerType === "touch") return;
+  const target = (event) => closest(event, "[data-tooltip]");
+  root.addEventListener("pointerover", (event) => {
+    const el = target(event);
+    if (!el || el === owner || event.pointerType === "touch")
+      return;
+    hide();
+    timer = window.setTimeout(() => show(el, event.clientX, event.clientY + 20), DELAY);
+  }, { signal });
+  root.addEventListener("pointerout", (event) => {
+    const el = target(event);
+    if (el && !(event.relatedTarget instanceof Node && el.contains(event.relatedTarget)))
       hide();
-      timer = window.setTimeout(() => show(el, event.clientX, event.clientY + 20), DELAY);
-    },
-    { signal },
-  );
-  root.addEventListener(
-    "pointerout",
-    (event) => {
-      const el = target(event);
-      if (el && !(event.relatedTarget instanceof Node && el.contains(event.relatedTarget))) hide();
-    },
-    { signal },
-  );
-  root.addEventListener(
-    "focusin",
-    (event) => {
-      const el = target(event);
-      if (!el?.matches(":focus-visible")) return;
-      const box = el.getBoundingClientRect();
-      show(el, box.left, box.bottom + 2);
-    },
-    { signal },
-  );
+  }, { signal });
+  root.addEventListener("focusin", (event) => {
+    const el = target(event);
+    if (!el?.matches(":focus-visible"))
+      return;
+    const box = el.getBoundingClientRect();
+    show(el, box.left, box.bottom + 2);
+  }, { signal });
   root.addEventListener("focusout", hide, { signal });
   root.addEventListener("pointerdown", hide, { signal });
   document.addEventListener("keydown", (event) => event.key === "Escape" && hide(), { signal });

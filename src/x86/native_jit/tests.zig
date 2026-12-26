@@ -1,0 +1,250 @@
+//! Unit tests for Tier 2 native x86_64 JIT.
+
+const std = @import("std");
+const cpu_mod = @import("../cpu.zig");
+const decoder = @import("../decoder.zig");
+const native_jit = @import("../native_jit.zig");
+
+const Cpu = cpu_mod.Cpu;
+const Instruction = decoder.Instruction;
+const supported = native_jit.supported;
+const run = native_jit.run;
+
+const testing = std.testing;
+
+test "native_jit: differential test against single-step on ALU, fib, SSE2, REP, and SMC" {
+    if (comptime !supported) return;
+    const x86_execute = @import("../execute.zig");
+
+    // Allocate two identical low-4GB buffers so `native_linear = true` works cleanly.
+    const prot: std.posix.PROT = .{ .READ = true, .WRITE = true };
+    const map_flags: std.posix.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .@"32BIT" = true };
+    const buf_jit = std.posix.mmap(null, 8192, prot, map_flags, -1, 0) catch return;
+    defer std.posix.munmap(buf_jit);
+    const buf_step = std.posix.mmap(null, 8192, prot, map_flags, -1, 0) catch return;
+    defer std.posix.munmap(buf_step);
+
+    const base_jit: u32 = @intCast(@intFromPtr(buf_jit.ptr));
+    const base_step: u32 = @intCast(@intFromPtr(buf_step.ptr));
+
+    // Program: recursive fib(10) + ALU loop + SSE2 ops + 8-bit AH/DH ops + REP STOSD + SMC
+    const program = [_]u8{
+        // 0: call fib(10) at +12
+        0xB8, 0x0A, 0x00, 0x00, 0x00, // mov eax, 10
+        0xE8, 0x02, 0x00, 0x00, 0x00, // call 12
+        0xEB, 0x20, // jmp 44
+        // 12: fib(eax)
+        0x83, 0xF8, 0x02, // cmp eax, 2
+        0x73, 0x01, // jae 18
+        0xC3, // ret
+        // 18:
+        0x53, 0x56, // push ebx; push esi
+        0x89, 0xC3, // mov ebx, eax
+        0x48, // dec eax
+        0xE8, 0xF0, 0xFF, 0xFF, 0xFF, // call 12
+        0x89, 0xC6, // mov esi, eax
+        0x8D, 0x43, 0xFE, // lea eax, [ebx-2]
+        0xE8, 0xE6, 0xFF, 0xFF, 0xFF, // call 12
+        0x01, 0xF0, // add eax, esi
+        0x5E, 0x5B, 0xC3, // pop esi; pop ebx; ret
+        0x90,
+        // 44: ALU + 8-bit high reg + SSE2 + REP STOSD using ebp as data base
+        0xB9, 0x0A, 0x00, 0x00, 0x00, // mov ecx, 10
+        0xBB, 0x07, 0x00, 0x00, 0x00, // mov ebx, 7
+        // 54: loop
+        0x0F, 0xAF, 0xC3, // imul eax, ebx
+        0x31, 0xC3, // xor ebx, eax
+        0x89, 0xDA, // mov edx, ebx
+        0xD1, 0xEA, // shr edx, 1
+        0x29, 0xD0, // sub eax, edx
+        0x49, // dec ecx
+        0x75, 0xF2, // jnz 54 (-14)
+        // Store & load high-byte reg DH via [ebp+0x20]
+        0xB6, 0x5A, // mov dh, 0x5A
+        0x88, 0x75, 0x20, // mov [ebp+0x20], dh
+        0xB6, 0x00, // mov dh, 0
+        0x8A, 0x75, 0x20, // mov dh, [ebp+0x20]
+        // SSE2 store/load/paddd
+        0xC7, 0x45, 0x00, 0x01, 0x02, 0x03, 0x04, // mov dword [ebp+0], 0x04030201
+        0x0F, 0x10, 0x45, 0x00, // movups xmm0, [ebp+0]
+        0x66, 0x0F, 0xFE, 0xC0, // paddd xmm0, xmm0
+        0x0F, 0x11, 0x45, 0x10, // movups [ebp+0x10], xmm0
+        // REP STOSD 4 dwords at [ebp+0x40]
+        0xFC, // cld
+        0x8D, 0x7D, 0x40, // lea edi, [ebp+0x40]
+        0xB9, 0x04, 0x00, 0x00, 0x00, // mov ecx, 4
+        0xF3, 0xAB, // rep stosd
+        0xF4, // hlt
+    };
+
+    @memset(buf_jit, 0);
+    @memset(buf_step, 0);
+    @memcpy(buf_jit[0..program.len], &program);
+    @memcpy(buf_step[0..program.len], &program);
+
+    var cpu_jit = Cpu{
+        .memory = .{ .base = buf_jit, .base_addr = base_jit, .native_linear = true },
+        .eip = base_jit,
+        .esp = base_jit + 0x1F00,
+        .ebp = base_jit + 0x1000,
+    };
+    var cpu_step = Cpu{
+        .memory = .{ .base = buf_step, .base_addr = base_step, .native_linear = true },
+        .eip = base_step,
+        .esp = base_step + 0x1F00,
+        .ebp = base_step + 0x1000,
+    };
+
+    const TestCb = struct {
+        pub fn executeInsn(c: *Cpu, insn: *const Instruction) void {
+            x86_execute.executeInsnForTest(c, insn);
+        }
+        pub fn dispatchNativeCall(_: *Cpu) void {}
+    };
+
+    try testing.expect(run(TestCb, &cpu_jit));
+    var dcache: x86_execute.DecodeCache = .{};
+    while (!cpu_step.halted) x86_execute.step(&cpu_step, &dcache);
+
+    // Compare non-pointer registers (EAX, ECX, EDX, EBX, ESI) and relative ESP/EBP/EDI
+    try testing.expectEqual(cpu_step.eax, cpu_jit.eax);
+    try testing.expectEqual(cpu_step.ecx, cpu_jit.ecx);
+    try testing.expectEqual(cpu_step.edx, cpu_jit.edx);
+    try testing.expectEqual(cpu_step.ebx, cpu_jit.ebx);
+    try testing.expectEqual(cpu_step.esi, cpu_jit.esi);
+    try testing.expectEqual(cpu_step.esp - base_step, cpu_jit.esp - base_jit);
+    try testing.expectEqual(cpu_step.ebp - base_step, cpu_jit.ebp - base_jit);
+    try testing.expectEqual(cpu_step.edi - base_step, cpu_jit.edi - base_jit);
+    try testing.expectEqual(cpu_step.xmm, cpu_jit.xmm);
+    try testing.expectEqual(cpu_step.flags.toEflags(), cpu_jit.flags.toEflags());
+    try testing.expectEqualSlices(u8, buf_step[0x1000..0x1080], buf_jit[0x1000..0x1080]);
+}
+
+test "native_jit: self-modifying code invalidates cached native block" {
+    if (comptime !supported) return;
+    const x86_execute = @import("../execute.zig");
+
+    const prot: std.posix.PROT = .{ .READ = true, .WRITE = true };
+    const map_flags: std.posix.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .@"32BIT" = true };
+    const buf = std.posix.mmap(null, 4096, prot, map_flags, -1, 0) catch return;
+    defer std.posix.munmap(buf);
+    const base: u32 = @intCast(@intFromPtr(buf.ptr));
+
+    // Loop runs twice: `add eax, 1`, then patches immediate byte at [ebp+2] to 5, loops back.
+    // Result must be 1 + 5 = 6.
+    @memset(buf, 0x90);
+    @memcpy(buf[0..11], &[_]u8{
+        0x83, 0xC0, 0x01, // 0: add eax, 1
+        0xC6, 0x45, 0x02, 0x05, // 3: mov byte [ebp+2], 5
+        0x49, // 7: dec ecx
+        0x75, 0xF6, // 8: jnz 0 (-10)
+        0xF4, // 10: hlt
+    });
+
+    var cpu = Cpu{
+        .memory = .{ .base = buf, .base_addr = base, .native_linear = true },
+        .eip = base,
+        .ebp = base,
+        .eax = 0,
+        .ecx = 2,
+    };
+
+    const TestCb = struct {
+        pub fn executeInsn(c: *Cpu, insn: *const Instruction) void {
+            x86_execute.executeInsnForTest(c, insn);
+        }
+        pub fn dispatchNativeCall(_: *Cpu) void {}
+    };
+
+    try testing.expect(run(TestCb, &cpu));
+    try testing.expectEqual(@as(u32, 6), cpu.eax);
+}
+
+test "native_jit: CALL rel32 and CALL reg with stack on the same 4 KB page as code" {
+    if (comptime !supported) return;
+    const x86_execute = @import("../execute.zig");
+
+    const prot: std.posix.PROT = .{ .READ = true, .WRITE = true };
+    const map_flags: std.posix.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .@"32BIT" = true };
+    const buf = std.posix.mmap(null, 4096, prot, map_flags, -1, 0) catch return;
+    defer std.posix.munmap(buf);
+    const base: u32 = @intCast(@intFromPtr(buf.ptr));
+
+    // Layout on one 4 KB page (code at +0..+32, stack at +0xF00):
+    // 0: call +20 (callee_rel)   -> adds 10 to ebx
+    // 5: mov eax, base + 25      -> callee_reg
+    // 10: call eax               -> adds 32 to ebx
+    // 12: hlt
+    // 20: add ebx, 10; ret
+    // 25: add ebx, 32; ret
+    @memset(buf, 0x90);
+    @memcpy(buf[0..13], &[_]u8{
+        0xE8, 0x0F, 0x00, 0x00, 0x00, // 0: call 20 (next_eip=5, rel=15)
+        0xB8, 0x00, 0x00, 0x00, 0x00, // 5: mov eax, base + 25 (patched below)
+        0xFF, 0xD0, // 10: call eax
+        0xF4, // 12: hlt
+    });
+    std.mem.writeInt(u32, buf[6..10], base + 25, .little);
+    @memcpy(buf[20..24], &[_]u8{ 0x83, 0xC3, 10, 0xC3 }); // add ebx, 10; ret
+    @memcpy(buf[25..29], &[_]u8{ 0x83, 0xC3, 32, 0xC3 }); // add ebx, 32; ret
+
+    var cpu = Cpu{
+        .memory = .{ .base = buf, .base_addr = base, .native_linear = true },
+        .eip = base,
+        .esp = base + 0xF00,
+        .ebx = 0,
+    };
+
+    const TestCb = struct {
+        pub fn executeInsn(c: *Cpu, insn: *const Instruction) void {
+            x86_execute.executeInsnForTest(c, insn);
+        }
+        pub fn dispatchNativeCall(_: *Cpu) void {}
+    };
+
+    try testing.expect(run(TestCb, &cpu));
+    try testing.expectEqual(@as(u32, 42), cpu.ebx);
+    try testing.expectEqual(base + 0xF00, cpu.esp);
+}
+
+test "native_jit: 64-instruction straight-line store block does not overflow stubs or fall through" {
+    if (comptime !supported) return;
+    const x86_execute = @import("../execute.zig");
+
+    const prot: std.posix.PROT = .{ .READ = true, .WRITE = true };
+    const map_flags: std.posix.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .@"32BIT" = true };
+    const buf = std.posix.mmap(null, 8192, prot, map_flags, -1, 0) catch return;
+    defer std.posix.munmap(buf);
+    const base: u32 = @intCast(@intFromPtr(buf.ptr));
+
+    // 70 consecutive `mov dword ptr [ebp + 4*i], i + 1` instructions (> MAX_BLOCK_INSNS = 64) + HLT
+    var pos: usize = 0;
+    for (0..70) |i| {
+        const disp: i32 = @intCast(i * 4);
+        buf[pos] = 0xC7;
+        buf[pos + 1] = 0x85; // [ebp + disp32]
+        std.mem.writeInt(i32, buf[pos + 2 ..][0..4], disp, .little);
+        std.mem.writeInt(u32, buf[pos + 6 ..][0..4], @intCast(i + 1), .little);
+        pos += 10;
+    }
+    buf[pos] = 0xF4; // hlt
+
+    var cpu = Cpu{
+        .memory = .{ .base = buf, .base_addr = base, .native_linear = true },
+        .eip = base,
+        .ebp = base + 0x1000,
+    };
+
+    const TestCb = struct {
+        pub fn executeInsn(c: *Cpu, insn: *const Instruction) void {
+            x86_execute.executeInsnForTest(c, insn);
+        }
+        pub fn dispatchNativeCall(_: *Cpu) void {}
+    };
+
+    try testing.expect(run(TestCb, &cpu));
+    for (0..70) |i| {
+        const got = std.mem.readInt(u32, buf[0x1000 + i * 4 ..][0..4], .little);
+        try testing.expectEqual(@as(u32, @intCast(i + 1)), got);
+    }
+}

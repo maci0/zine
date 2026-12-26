@@ -10,6 +10,7 @@ import { adoptWindow, createWindow, findWindow, isSmall } from "./wm.js";
 const PLATFORMS = [
   { id: "linux-x86_64", label: "Linux, 64-bit (x86_64)", file: "linux-x86_64-static", check: "sha256sum" },
   { id: "linux-x86", label: "Linux, 32-bit (x86)", file: "linux-x86-static", check: "sha256sum" },
+  { id: "linux-aarch64", label: "Linux, 64-bit (aarch64)", file: "linux-aarch64-static", check: "sha256sum" },
   { id: "macos-aarch64", label: "macOS, Apple silicon", file: "macos-aarch64-static", check: "shasum -a 256" },
   { id: "macos-x86_64", label: "macOS, Intel", file: "macos-x86_64-static", check: "shasum -a 256" },
 ];
@@ -22,6 +23,7 @@ const archiveUrl = (platform) => `${REPO}/releases/download/v${version()}/${arch
 function guessPlatform() {
   const agent = navigator.userAgent;
   if (/Mac/.test(agent)) return "macos-aarch64";
+  if (/aarch64|arm64/i.test(agent)) return "linux-aarch64";
   return /i686|i386/.test(agent) ? "linux-x86" : "linux-x86_64";
 }
 

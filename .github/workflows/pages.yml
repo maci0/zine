@@ -6,6 +6,7 @@ on:
     paths:
       - 'docs/**'
       - 'src/**'
+      - 'tests/scripts/pack_badapple.ts'
       - 'build.zig'
       - 'build.zig.zon'
       - '.github/workflows/pages.yml'
@@ -38,6 +39,9 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ steps.zig-version.outputs.version }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
       - name: Build zine.wasm32.wasm, Win32 demos, and pinned third-party programs
         run: |
           set -euo pipefail
@@ -74,17 +78,27 @@ jobs:
             -Wl,--subsystem,windows -Wl,--entry,WinMainCRTStartup \
             -o _site/site/gbemu.exe
 
-          # Minesweeper and Plasma (MIT, in-repo)
+          # Minesweeper and Win32 graphical demos (MIT, in-repo)
           zig cc -target x86-windows-gnu -Os -fno-builtin -c docs/site/mines.c -o _gb_build/mines.obj
           zig cc -target x86-windows-gnu -nostdlib _gb_build/mines.obj \
             -lgdi32 -luser32 -lkernel32 \
             -Wl,--subsystem,windows -Wl,--entry,WinMainCRTStartup \
             -o _site/site/mines.exe
-          zig cc -target x86-windows-gnu -O2 -fno-builtin -c docs/site/plasma.c -o _gb_build/plasma.obj
-          zig cc -target x86-windows-gnu -nostdlib _gb_build/plasma.obj \
-            -lwinmm -lgdi32 -luser32 -lkernel32 \
-            -Wl,--subsystem,windows -Wl,--entry,WinMainCRTStartup \
-            -o _site/site/plasma.exe
+          for demo in plasma tunnel voxel fire3d badapple; do
+            zig cc -target x86-windows-gnu -O2 -fno-builtin -c "docs/site/$demo.c" -o "_gb_build/$demo.obj"
+            zig cc -target x86-windows-gnu -nostdlib "_gb_build/$demo.obj" \
+              -lwinmm -lgdi32 -luser32 -lkernel32 \
+              -Wl,--subsystem,windows -Wl,--entry,WinMainCRTStartup \
+              -o "_site/site/$demo.exe"
+          done
+
+          # Bad Apple!! shadow-art video (pinned commit + SHA-256), packed to bit-RLE + IMA-ADPCM
+          command -v ffmpeg >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 \
+            "https://raw.githubusercontent.com/TGHuybu/bad-apple/044a309b397448da5a62d167a066dcb09a8ef6a2/bad_apple.mp4" \
+            -o _gb_build/bad_apple.mp4
+          echo "b1eebb9a2cb45c389b592d28fb0ebed1f9d0dea4639613a226a4e316b43e36cf  _gb_build/bad_apple.mp4" | sha256sum -c -
+          bun tests/scripts/pack_badapple.ts _gb_build/bad_apple.mp4 _site/site/badapple.zip
 
           # Open-source Game Boy ROMs (pinned commit + SHA-256):
           # - 2048.gb (Zlib License, Sanqui/2048-gb)

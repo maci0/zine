@@ -186,7 +186,7 @@ pub fn main(init: std.process.Init) !void {
                     \\Run a Win32 PE executable on Linux or macOS.
                     \\
                     \\Options:
-                    \\  -i, --interpret     Use x86 software interpreter (default on macOS)
+                    \\  -i, --interpret     Use x86 software interpreter (default on aarch64)
                     \\      --jit           Use JIT compiler (x86-to-WASM translation)
                     \\      --argv0 <name>  Override argv[0] passed to the target; also
                     \\                      accepted as --argv0=<name>
@@ -623,6 +623,7 @@ pub fn main(init: std.process.Init) !void {
     if (profiler.enabled.load(.acquire)) profiler.start();
 
     if (use_interpreter or use_jit) {
+        @import("platform/interpreter_handoff.zig").interpret_mode = true;
         // x86 software interpreter path: jump straight to the entry point.
         if (comptime platform.uses_guest_memory) {
             var cpu = guest_image.initCpu(main_module, thread_env);

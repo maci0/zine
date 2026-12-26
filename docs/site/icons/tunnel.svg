@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" shape-rendering="crispEdges">
+<title>Tunnel</title>
+<path fill="#000" d="M7 27h3v-1H1v-5h23V1h8v24h-1v1h-9v2h4v2h-1v1H7z"/>
+<path fill="#6c6860" d="M1 0h30v25H0V1h1zm9 26h11v2h1v-1h3v3H6v-2h1v-1h3z"/>
+<path fill="#fff" d="M1 1h30v24H1zM3 3v18h25V3zM7 28h18v2H7z"/>
+<path fill="#c8c4bc" d="M2 2h28v22H2zM3 3v19h26V3zM7 29h18v1H7z"/>
+<path fill="#9c9890" d="M1 24h29V1h1v24H1zm10 2h10v2H11z"/>
+<path fill="#30c030" d="M26 23h2v1h-2z"/>
+<path fill="#081438" d="M4 4h24v17H4z"/>
+<path fill="#1444a8" d="M4 4h24v2H4zm0 15h24v2H4zM4 4h3v17H4zm21 0h3v17h-3z"/>
+<path fill="#20c0f8" d="M5 5h22v1H5zm0 14h22v1H5zM5 5h1v15H5zm21 0h1v15h-1z"/>
+<path fill="#7820c8" d="M7 7h18v11H7z"/>
+<path fill="#e038c0" d="M8 8h16v1H8zm0 9h16v1H8zM8 8h1v10H8zm15 0h1v10h-1z"/>
+<path fill="#102868" d="M10 9h12v7H10z"/>
+<path fill="#48f0ff" d="M11 10h10v1H11zm0 5h10v1H11zm0-5h1v6h-1zm9 0h1v6h-1z"/>
+<path fill="#040818" d="M13 11h6v4h-6z"/>
+<path fill="#fff" d="M15 12h2v2h-2zM6 7h1v1H6zm19 0h1v1h-1zM6 17h1v1H6zm19 0h1v1h-1z"/>
+</svg>

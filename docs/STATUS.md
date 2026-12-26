@@ -24,8 +24,9 @@ Builds (Zig 0.17.1; do not pass `--` between `zig build` and `-D` flags):
 ```
 zig build -Darch=x86        # native 32-bit interpreter, web backend → zine.x86
 zig build -Darch=x86_64 -Dfltk   # native 64-bit compat + FLTK backend → zine.x86_64
+zig build -Darch=aarch64 -Dos=linux # Linux aarch64 (GuestMemory interpreter) → zine.aarch64-linux
 zig build -Darch=aarch64    # macOS Apple Silicon (GuestMemory interpreter) → zine.aarch64
-zig build -Darch=x86_64 -Dos=macos # macOS Intel (GuestMemory interpreter) → zine.x86_64-macos
+zig build -Darch=x86_64 -Dos=macos # macOS Intel (32-bit compat mode) → zine.x86_64-macos
 zig build -Darch=wasm32     # WASM build → zine.wasm32.wasm (no JIT imports; used by wasmtime/wasmer suites)
 zig build -Darch=wasm32 -Djit_host=true   # WASM build with JIT host imports → zine.wasm32.wasm (for zine-host --jit)
 zig build -Dhost      # zine-host: native wasmer wrapper (WASI + JIT imports)

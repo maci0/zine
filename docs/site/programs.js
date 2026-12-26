@@ -99,7 +99,11 @@ SELECT sqlite_version() AS sqlite, count(*) AS n FROM release;
 `;
 
 /* Virtual key codes of the menus below. */
-const VK = { escape: 0x1b, enter: 0x0d, f2: 0x71, f3: 0x72, one: 0x31, two: 0x32, three: 0x33 };
+const VK = {
+  escape: 0x1b, enter: 0x0d, space: 0x20, left: 0x25, right: 0x27,
+  f2: 0x71, f3: 0x72, one: 0x31, two: 0x32, three: 0x33,
+  c: 0x43, f: 0x46, i: 0x49, m: 0x4d, r: 0x52, s: 0x53, w: 0x57,
+};
 
 const gameBoy = (rom, label, icon, blurb) => ({
   id: rom.slice(0, -3),
@@ -203,6 +207,93 @@ export const PROGRAMS = [
     assets: { "plasma.exe": "plasma.exe" },
     args: ["plasma.exe"],
     menu: { label: "&Demo", items: [["E&xit", "Esc", VK.escape]] },
+  },
+  {
+    id: "badapple",
+    label: "Bad Apple!!",
+    icon: "badapple",
+    blurb: "30 FPS shadow-art video and IMA-ADPCM audio",
+    group: "Demos",
+    window: true,
+    size: [240, 180],
+    assets: { "badapple.exe": "badapple.exe" },
+    zips: ["badapple.zip"],
+    args: ["badapple.exe"],
+    menu: {
+      label: "&Demo",
+      items: [
+        ["&Pause / Resume", "Space", VK.space],
+        ["Seek -10s", "Left", VK.left],
+        ["Seek +10s", "Right", VK.right],
+        ["&Restart", "R", VK.r],
+        null,
+        ["Next &theme", "C", VK.c],
+        ["&Invert colors", "I", VK.i],
+        null,
+        ["E&xit", "Esc", VK.escape],
+      ],
+    },
+  },
+  {
+    id: "tunnel",
+    label: "Tunnel",
+    icon: "tunnel",
+    blurb: "3D warped texture wormhole and techno synth",
+    group: "Demos",
+    window: true,
+    size: [240, 160],
+    assets: { "tunnel.exe": "tunnel.exe" },
+    args: ["tunnel.exe"],
+    menu: {
+      label: "&Demo",
+      items: [
+        ["Next &texture", "Space", VK.space],
+        ["Toggle &turbo", "S", VK.s],
+        null,
+        ["E&xit", "Esc", VK.escape],
+      ],
+    },
+  },
+  {
+    id: "voxel",
+    label: "Voxel Space",
+    icon: "voxel",
+    blurb: "Comanche-style 3D terrain flyover and synth pad",
+    group: "Demos",
+    window: true,
+    size: [240, 160],
+    assets: { "voxel.exe": "voxel.exe" },
+    args: ["voxel.exe"],
+    menu: {
+      label: "&Demo",
+      items: [
+        ["Next &biome", "Space", VK.space],
+        ["Toggle &autopilot", "M", VK.m],
+        null,
+        ["E&xit", "Esc", VK.escape],
+      ],
+    },
+  },
+  {
+    id: "fire3d",
+    label: "Fire & 3D",
+    icon: "fire3d",
+    blurb: "Doom inferno and lit 3D torus / polyhedra",
+    group: "Demos",
+    window: true,
+    size: [240, 160],
+    assets: { "fire3d.exe": "fire3d.exe" },
+    args: ["fire3d.exe"],
+    menu: {
+      label: "&Demo",
+      items: [
+        ["Next 3D &object", "Space", VK.space],
+        ["Next &fire palette", "F", VK.f],
+        ["Toggle &wireframe", "W", VK.w],
+        null,
+        ["E&xit", "Esc", VK.escape],
+      ],
+    },
   },
   {
     id: "holiday",
