@@ -111,6 +111,12 @@ jobs:
             -o _site/site/HolidayIslandLauncher.exe
           echo "46f1ec317b4c63017476f284298e7cc58c3c62de51b3f378590b24e661aceaa2  _site/site/HolidayIslandLauncher.exe" | sha256sum -c -
 
+          # SkiFree 32-bit (Chris Pirih freeware, pinned SHA-256)
+          curl -fsSL "https://ski.ihoc.net/ski32.zip" -o _gb_build/ski32.zip
+          echo "74b39af5a3d7d1e96db70d4946326d0d88a51b34cb9eb86f316efcc0d44133d3  _gb_build/ski32.zip" | sha256sum -c -
+          unzip -o -j _gb_build/ski32.zip ski32.exe -d _site/site
+          echo "3572d3757638bc1ae388c3d007ba59ba1f370911901e2a35d2f1297e8cf0ff35  _site/site/ski32.exe" | sha256sum -c -
+
           # Unmodified upstream Windows binaries, unpacked by the page itself:
           # - SQLite 3.7.17 shell (public domain)
           # - Tiny C Compiler 0.9.27 (LGPL 2.1), served with its source archive

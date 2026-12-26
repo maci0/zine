@@ -444,7 +444,7 @@ function bindTaskbar() {
   const btn = byId("start-btn");
   btn.addEventListener("click", (ev) => toggleStart(ev.detail === 0));
   byId("quick").append(
-    tool({ glyph: glyph("showdesk"), tip: "Show desktop", onclick: showDesktop }),
+    tool({ glyph: icon16("desktop"), tip: "Show desktop", onclick: showDesktop }),
     tool({ glyph: icon16("computer"), tip: "Win32 API", onclick: () => openExplorer() }),
     tool({ glyph: icon16("console"), tip: "Command Prompt", onclick: () => openConsole() })
   );
@@ -719,6 +719,9 @@ export function startShell() {
   drawIcons();
   bindIcons();
   bindTaskbar();
+  for (const name of ["folder", "tcc", "sqlite", "mines", "skifree", "game-2048", "tobu", "libbet", "plasma", "run", "display", "power", "document"]) {
+    new Image().src = icon16(name);
+  }
   addEventListener("keydown", (ev) => {
     const typing = ev.target instanceof Element && ev.target.closest("input, textarea, select, canvas");
     if (ev.key === "/" && !typing && !ev.ctrlKey && !ev.metaKey && !menuIsOpen()) {

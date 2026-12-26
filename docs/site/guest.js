@@ -324,9 +324,15 @@ export class Guest {
         canvas.style.width = canvas.style.height = "1px";
         scale = Guest.fit(screen.clientWidth, screen.clientHeight, width, height);
       } else {
-        // About the size of the other windows; the rest of a window takes 90 pixels.
-        const high = Math.min(430, area.clientHeight - 90);
-        scale = Math.max(1, Math.floor(Math.min(480 / width, high / height)));
+        // Fit inside the work area when the guest window is larger; otherwise scale up crisply.
+        const maxW = Math.max(160, area.clientWidth - 24);
+        const maxH = Math.max(160, area.clientHeight - 90);
+        if (width > maxW || height > maxH) {
+          scale = Math.min(maxW / width, maxH / height);
+        } else {
+          const high = Math.min(430, maxH);
+          scale = Math.max(1, Math.floor(Math.min(480 / width, high / height)));
+        }
       }
     }
     canvas.style.width = `${width * scale}px`;

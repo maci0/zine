@@ -99,7 +99,7 @@ SELECT sqlite_version() AS sqlite, count(*) AS n FROM release;
 `;
 
 /* Virtual key codes of the menus below. */
-const VK = { escape: 0x1b, enter: 0x0d, f2: 0x71, one: 0x31, two: 0x32, three: 0x33 };
+const VK = { escape: 0x1b, enter: 0x0d, f2: 0x71, f3: 0x72, one: 0x31, two: 0x32, three: 0x33 };
 
 const gameBoy = (rom, label, icon, blurb) => ({
   id: rom.slice(0, -3),
@@ -144,6 +144,25 @@ export const PROGRAMS = [
       ],
       // The board is 16 pixels a column between a 12 and an 8 pixel edge.
       state: (width) => (width - 20) / 16,
+    },
+  },
+  {
+    id: "skifree",
+    label: "SkiFree",
+    icon: "skifree",
+    blurb: "Chris Pirih's 1991 Win32 skiing classic",
+    group: "Games",
+    window: true,
+    assets: { "ski32.exe": "ski32.exe" },
+    args: ["ski32.exe"],
+    menu: {
+      label: "&Game",
+      items: [
+        ["&New", "F2", VK.f2],
+        ["&Pause", "F3", VK.f3],
+        null,
+        ["E&xit", "Esc", VK.escape],
+      ],
     },
   },
   gameBoy("2048.gb", "2048", "game-2048", "Game Boy ROM in an emulator .exe"),
