@@ -585,32 +585,45 @@ pub noinline fn execStrcpyBisdLoop(
         if (fast_page) {
             const dst_p: [*]u8 = if (linear) @ptrFromInt(dst_addr) else mem_ptr + (dst_addr - mem_base);
             const src_p: [*]const u8 = if (linear) @ptrFromInt(src_addr) else mem_ptr + (src_addr - mem_base);
-            // Fast word-at-a-time scan + memcpy when dst and src do not overlap in-page.
-            const non_overlap = (@as(u64, dst_addr) + chunk <= src_addr) or (@as(u64, src_addr) + chunk <= dst_addr);
-            if (non_overlap) {
-                dst_p[0] = ch;
-                if (std.mem.findScalar(u8, src_p[0..chunk], 0)) |nul_pos| {
-                    if (nul_pos > 0) @memcpy(dst_p[1 .. nul_pos + 1], src_p[0..nul_pos]);
-                    i +%= @as(u32, @intCast(nul_pos + 1));
+            var k: u32 = 0;
+            while (k + 4 <= chunk) {
+                const c0 = src_p[k];
+                dst_p[k] = ch;
+                if (c0 == 0) {
+                    i +%= k + 1;
                     break :done;
                 }
-                if (chunk > 1) @memcpy(dst_p[1..chunk], src_p[0 .. chunk - 1]);
-                ch = src_p[chunk - 1];
-                val32 = ch;
-                i +%= chunk;
-            } else {
-                var k: u32 = 0;
-                while (k < chunk) : (k += 1) {
-                    dst_p[k] = ch;
-                    ch = src_p[k];
-                    if (ch == 0) {
-                        i +%= k + 1;
-                        break :done;
-                    }
+                const c1 = src_p[k + 1];
+                dst_p[k + 1] = c0;
+                if (c1 == 0) {
+                    i +%= k + 2;
+                    break :done;
                 }
-                val32 = ch;
-                i +%= chunk;
+                const c2 = src_p[k + 2];
+                dst_p[k + 2] = c1;
+                if (c2 == 0) {
+                    i +%= k + 3;
+                    break :done;
+                }
+                const c3 = src_p[k + 3];
+                dst_p[k + 3] = c2;
+                if (c3 == 0) {
+                    i +%= k + 4;
+                    break :done;
+                }
+                ch = c3;
+                k += 4;
             }
+            while (k < chunk) : (k += 1) {
+                dst_p[k] = ch;
+                ch = src_p[k];
+                if (ch == 0) {
+                    i +%= k + 1;
+                    break :done;
+                }
+            }
+            val32 = ch;
+            i +%= chunk;
         } else {
             Mem.write8(cpu, mem_ptr, mem_base, mem_limit, writable_tail, dst_addr, ch);
             if (cache.pageHasCode(dst_addr)) {

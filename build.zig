@@ -334,10 +334,12 @@ fn queryForArch(arch: std.Target.Cpu.Arch, os_override: ?std.Target.Os.Tag) std.
         .wasm32 => .{
             .cpu_arch = .wasm32,
             .os_tag = .wasi,
+            .cpu_features_add = std.Target.wasm.featureSet(&.{ .bulk_memory, .sign_ext, .nontrapping_fptoint, .simd128 }),
         },
         .wasm64 => .{
             .cpu_arch = .wasm64,
             .os_tag = .wasi,
+            .cpu_features_add = std.Target.wasm.featureSet(&.{ .bulk_memory, .sign_ext, .nontrapping_fptoint, .simd128 }),
         },
         .aarch64 => .{
             .cpu_arch = .aarch64,

@@ -126,9 +126,11 @@ pub fn flushICache(ptr: [*]const u8, len: usize) void {
     }
 }
 
+const page_align = std.heap.page_size_min;
+
 pub const AArch64Jit = struct {
     state: JitState,
-    slab: []align(4096) u8,
+    slab: []align(page_align) u8,
     pos: usize,
     writable: bool,
     trampoline: EnterFn,
@@ -170,13 +172,13 @@ pub const AArch64Jit = struct {
     pub fn create(emitTrampolineFn: *const fn (*AArch64Jit) void) ?*AArch64Jit {
         if (comptime !supported) return null;
 
-        const self_bytes = std.mem.alignForward(usize, @sizeOf(AArch64Jit), 4096);
+        const self_bytes = std.mem.alignForward(usize, @sizeOf(AArch64Jit), page_align);
         const rw_prot: std.posix.PROT = .{ .READ = true, .WRITE = true };
         const anon_flags: std.posix.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true };
         const jit_mem = std.posix.mmap(null, self_bytes, rw_prot, anon_flags, -1, 0) catch return null;
         const self: *AArch64Jit = @ptrCast(jit_mem.ptr);
 
-        const slab: []align(4096) u8 = blk: {
+        const slab: []align(page_align) u8 = blk: {
             if (comptime builtin.os.tag == .linux) {
                 break :blk std.posix.mmap(null, CODE_SLAB_SIZE, rw_prot, anon_flags, -1, 0) catch {
                     std.posix.munmap(jit_mem);
@@ -217,8 +219,8 @@ pub const AArch64Jit = struct {
     pub fn destroy(self: *AArch64Jit) void {
         if (comptime !supported) return;
         std.posix.munmap(self.slab);
-        const raw: [*]align(4096) u8 = @ptrCast(@alignCast(self));
-        std.posix.munmap(raw[0..std.mem.alignForward(usize, @sizeOf(AArch64Jit), 4096)]);
+        const raw: [*]align(page_align) u8 = @ptrCast(@alignCast(self));
+        std.posix.munmap(raw[0..std.mem.alignForward(usize, @sizeOf(AArch64Jit), page_align)]);
     }
 
     pub fn reset(self: *AArch64Jit) void {
