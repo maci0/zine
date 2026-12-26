@@ -5,6 +5,8 @@ const cpu_mod = @import("../cpu.zig");
 const decoder = @import("../decoder.zig");
 const flags_mod = @import("../flags.zig");
 const ir = @import("ir.zig");
+const fp_ops = @import("fp_ops.zig");
+const hot_loop = @import("hot_loop.zig");
 
 const Cpu = cpu_mod.Cpu;
 const Instruction = decoder.Instruction;
@@ -18,6 +20,8 @@ const hashCode = ir.hashCode;
 const MAX_OPS = ir.MAX_OPS;
 const MAX_LINKS = ir.MAX_LINKS;
 const MAX_WBLOCKS = ir.MAX_WBLOCKS;
+const MAX_HOT_LOOPS = ir.MAX_HOT_LOOPS;
+const MAX_HOT_LOOP_OPS = ir.MAX_HOT_LOOP_OPS;
 const MAX_BLOCK_INSNS = ir.MAX_BLOCK_INSNS;
 const EMPTY_EIP = ir.EMPTY_EIP;
 const UNLINKED_OP = ir.UNLINKED_OP;
@@ -79,8 +83,10 @@ fn insnPreservesFlags(insn: *const Instruction) bool {
         0x0FB6, 0x0FB7, 0x0FBE, 0x0FBF, 0x0FC8...0x0FCF => true, // MOVZX/MOVSX/BSWAP
         0x0F18...0x0F1F => true, // multi-byte NOP
         0xF6, 0xF7 => insn.has_modrm and insn.modrm_reg == 2, // NOT
-        // Pure SSE data/integer ops and DF flag ops that never touch status flags
-        0x0F10, 0x0F11, 0x0F28, 0x0F29, 0x0F60, 0x0F61, 0x0F6E, 0x0F6F, 0x0F70, 0x0F72, 0x0F7E, 0x0F7F, 0x0FD6, 0x0FEF, 0x0FFE, 0xFC, 0xFD => true,
+        // Pure SSE data/FP/integer ops (excluding UCOMI/COMI) and DF flag ops
+        0x0F10...0x0F17, 0x0F28...0x0F2D, 0x0F50...0x0F76, 0x0F7E, 0x0F7F, 0x0FC2, 0x0FC6, 0x0FD1...0x0FFE, 0xFC, 0xFD => true,
+        // x87 FPU ops that never touch EFLAGS
+        0xD8, 0xD9, 0xDC, 0xDD, 0xDE => true,
         else => false,
     };
 }
@@ -279,7 +285,9 @@ fn isSseStore128Bd(insn: *const Instruction) bool {
 /// its `first_op` index, or null if `start_eip` is unmapped / zero-length.
 pub fn translateBlock(cache: *BlockCache, cpu: *const Cpu, start_eip: u32) ?u16 {
     // Ensure enough room for a worst-case block (~2 ops/insn + links).
-    if (cache.op_count > MAX_OPS - 256 or cache.link_count > MAX_LINKS - 64 or cache.wblock_count >= MAX_WBLOCKS - 2) {
+    if (cache.op_count > MAX_OPS - 256 or cache.link_count > MAX_LINKS - 64 or
+        cache.wblock_count >= MAX_WBLOCKS - 2 or cache.hot_loop_count >= MAX_HOT_LOOPS - 1)
+    {
         cache.reset();
     }
 
@@ -496,6 +504,80 @@ pub fn translateBlock(cache: *BlockCache, cpu: *const Cpu, start_eip: u32) ?u16 
                         return first_op;
                     }
                 }
+            }
+        }
+    }
+
+    // Whole-block SSE2 16B/iter byte-sum loop (`movd + punpcklbw + punpcklwd + paddd` x4 + `add rB, 16; jne self`).
+    if (count == 18 and isJcc(&insns[17].insn) == @as(?u4, 0x5) and (insns[17].next_eip +% insns[17].insn.imm) == start_eip) {
+        const d_step = &insns[16];
+        const l0 = &insns[0].insn;
+        const l1 = &insns[1].insn;
+        const l2 = &insns[8].insn;
+        const l3 = &insns[9].insn;
+        const is_movd_bd = struct {
+            fn ok(ins: *const Instruction) bool {
+                return ins.operand_size_override and !ins.rep and !ins.repne and ins.opcode == 0x0F6E and
+                    ins.op0_kind == .reg and ins.op1_kind == .mem and isBdMem(ins);
+            }
+        }.ok;
+        const is_sse66_rr = struct {
+            fn ok(ins: *const Instruction, opc: u16) bool {
+                return ins.operand_size_override and !ins.rep and !ins.repne and ins.opcode == opc and
+                    ins.op0_kind == .reg and ins.op1_kind == .reg;
+            }
+        }.ok;
+        if (is_movd_bd(l0) and is_movd_bd(l1) and is_movd_bd(l2) and is_movd_bd(l3) and
+            regImmAlu32(&d_step.insn) == @as(?u3, 0) and d_step.insn.imm == 16 and
+            d_step.insn.op0_reg == l0.mem_base and
+            l1.mem_base == l0.mem_base and l2.mem_base == l0.mem_base and l3.mem_base == l0.mem_base and
+            l1.mem_disp == l0.mem_disp +% 4 and l2.mem_disp == l0.mem_disp +% 8 and l3.mem_disp == l0.mem_disp +% 12 and
+            is_sse66_rr(&insns[2].insn, 0x0F60) and is_sse66_rr(&insns[3].insn, 0x0F61) and is_sse66_rr(&insns[4].insn, 0x0FFE) and
+            is_sse66_rr(&insns[5].insn, 0x0F60) and is_sse66_rr(&insns[6].insn, 0x0F61) and is_sse66_rr(&insns[7].insn, 0x0FFE) and
+            is_sse66_rr(&insns[10].insn, 0x0F60) and is_sse66_rr(&insns[11].insn, 0x0F61) and is_sse66_rr(&insns[12].insn, 0x0FFE) and
+            is_sse66_rr(&insns[13].insn, 0x0F60) and is_sse66_rr(&insns[14].insn, 0x0F61) and is_sse66_rr(&insns[15].insn, 0x0FFE))
+        {
+            const tmp0 = l0.op0_reg;
+            const tmp1 = l1.op0_reg;
+            const acc0 = l2.op0_reg;
+            const acc1 = l3.op0_reg;
+            const zreg = insns[2].insn.op1_reg;
+            if (tmp0 != tmp1 and acc0 != acc1 and tmp0 != acc0 and tmp0 != acc1 and tmp1 != acc0 and tmp1 != acc1 and
+                zreg != tmp0 and zreg != tmp1 and zreg != acc0 and zreg != acc1 and
+                insns[2].insn.op0_reg == tmp0 and insns[3].insn.op0_reg == tmp0 and insns[3].insn.op1_reg == zreg and
+                insns[4].insn.op0_reg == tmp0 and insns[4].insn.op1_reg == acc0 and
+                insns[5].insn.op0_reg == tmp1 and insns[5].insn.op1_reg == zreg and
+                insns[6].insn.op0_reg == tmp1 and insns[6].insn.op1_reg == zreg and
+                insns[7].insn.op0_reg == tmp1 and insns[7].insn.op1_reg == acc1 and
+                insns[10].insn.op0_reg == acc0 and insns[10].insn.op1_reg == zreg and
+                insns[11].insn.op0_reg == acc0 and insns[11].insn.op1_reg == zreg and
+                insns[12].insn.op0_reg == acc0 and insns[12].insn.op1_reg == tmp0 and
+                insns[13].insn.op0_reg == acc1 and insns[13].insn.op1_reg == zreg and
+                insns[14].insn.op0_reg == acc1 and insns[14].insn.op1_reg == zreg and
+                insns[15].insn.op0_reg == acc1 and insns[15].insn.op1_reg == tmp1)
+            {
+                const fall = insns[17].next_eip;
+                const base_r: u3 = @intCast(l0.mem_base);
+                _ = cache.emit(.{
+                    .tag = .sse_sum_u8_loop,
+                    .a = base_r | (@as(u8, acc0) << 4),
+                    .b = acc1 | (@as(u8, tmp0) << 4),
+                    .c = tmp1,
+                    .imm = l0.mem_disp,
+                }, fall);
+                emitPatchJump(cache, fall, fall);
+                const slot = BlockCache.hashSlot(start_eip);
+                if (cache.blocks[slot].eip == EMPTY_EIP) {
+                    cache.used_slots[cache.used_slot_count] = slot;
+                    cache.used_slot_count += 1;
+                }
+                const is_ro = cpu.memory.isReadOnlyRange(start_eip, code_len);
+                const widx: u16 = if (is_ro) 0xFFFF else blk: {
+                    const bytes = cpu.memory.readSlice(start_eip, code_len) orelse &.{};
+                    break :blk cache.recordWritableBlock(start_eip, end_eip, hashCode(bytes), slot);
+                };
+                cache.blocks[slot] = .{ .eip = start_eip, .first_op = first_op, .wblock_idx = widx };
+                return first_op;
             }
         }
     }
@@ -1272,6 +1354,46 @@ pub fn translateBlock(cache: *BlockCache, cpu: *const Cpu, start_eip: u32) ?u16 
     // emit a chained jump to `end_eip`.
     if (!isBlockTerminator(&insns[count - 1].insn)) {
         emitPatchJump(cache, end_eip, end_eip);
+    } else if (ends_with_self_jcc and cache.hot_loop_count < MAX_HOT_LOOPS and cache.op_count >= first_op + 3) {
+        // Promote eligible self-loop blocks (body <= 16 ops) to the zero-BTB-mispredict
+        // 16-slot unrolled hot-loop engine (`hot_alu_loop` / `hot_mem_loop`).
+        const patch_idx = cache.op_count - 1;
+        const term_idx = cache.op_count - 2;
+        const patch_op = cache.ops[patch_idx];
+        const term_op = cache.ops[term_idx];
+        const body_len = term_idx - first_op;
+        if (patch_op.tag == .patch_link and patch_op.a == 0xFF and
+            hot_loop.isHotLoopTerminator(term_op) and
+            (term_op.c & 0x7F) == body_len and
+            body_len >= 1 and body_len <= MAX_HOT_LOOP_OPS)
+        {
+            var all_alu = true;
+            var all_mem = true;
+            for (cache.ops[first_op..term_idx]) |bop| {
+                if (!hot_loop.isHotAluOp(bop.tag)) all_alu = false;
+                if (!hot_loop.isHotMemOp(bop.tag)) {
+                    all_mem = false;
+                    break;
+                }
+            }
+            if (all_alu or all_mem) {
+                const hidx = cache.hot_loop_count;
+                var hblk: ir.HotLoopBlock = .{ .term = term_op, .body_len = @intCast(body_len) };
+                for (cache.ops[first_op..term_idx], 0..) |bop, bi| {
+                    hblk.ops[bi] = bop;
+                }
+                cache.hot_loops[hidx] = hblk;
+                cache.hot_loop_count = hidx + 1;
+                const fall_eip: u32 = @bitCast(patch_op.imm);
+                const next_eip_val = cache.op_next_eip[term_idx];
+                cache.op_count = first_op;
+                _ = cache.emit(.{
+                    .tag = if (all_alu) .hot_alu_loop else .hot_mem_loop,
+                    .imm = @intCast(hidx),
+                }, next_eip_val);
+                emitPatchJump(cache, fall_eip, next_eip_val);
+            }
+        }
     }
 
     // Insert into block hash table.
@@ -1517,6 +1639,10 @@ fn emitSingleInsn(cache: *BlockCache, d: *const DecodedInsn, start_eip: u32, eip
                 _ = cache.emit(.{ .tag = .load32_bisd, .a = insn.op0_reg, .b = @intCast(insn.mem_base), .c = @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4), .imm = insn.mem_disp }, eip_off);
                 return insn.op0_reg;
             }
+            if (isIsdMem(insn)) {
+                _ = cache.emit(.{ .tag = .load32_isd, .a = insn.op0_reg, .c = @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4), .imm = insn.mem_disp }, eip_off);
+                return insn.op0_reg;
+            }
             if (!insn.address16 and insn.mem_seg == .fs and insn.mem_base == 0xF and insn.mem_index == 0xF) {
                 _ = cache.emit(.{ .tag = .load32_fs, .a = insn.op0_reg, .imm = insn.mem_disp }, eip_off);
                 return insn.op0_reg;
@@ -1533,6 +1659,33 @@ fn emitSingleInsn(cache: *BlockCache, d: *const DecodedInsn, start_eip: u32, eip
             }
             if (isBisdMem(insn)) {
                 _ = cache.emit(.{ .tag = .store32_bisd, .a = insn.op1_reg, .b = @intCast(insn.mem_base), .c = @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4), .imm = insn.mem_disp }, eip_off);
+                return acc_in;
+            }
+            if (isIsdMem(insn)) {
+                _ = cache.emit(.{ .tag = .store32_isd, .a = insn.op1_reg, .c = @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4), .imm = insn.mem_disp }, eip_off);
+                return acc_in;
+            }
+        }
+    }
+    // MOV 16-bit (66 89 / 66 8B / 66 B8..BF)
+    if (insn.op_size == .word and insn.operand_size_override) {
+        if (insn.opcode >= 0xB8 and insn.opcode <= 0xBF) {
+            _ = cache.emit(.{ .tag = .alu_ext_nf, .a = insn.op0_reg, .c = @backingInt(fp_ops.AluExtSub.mov16_ri), .imm = @bitCast(insn.imm) }, eip_off);
+            return if (acc_in != null and acc_in.? == insn.op0_reg) null else acc_in;
+        }
+        if ((insn.opcode == 0x89 or insn.opcode == 0x8B)) {
+            if (insn.op0_kind == .reg and insn.op1_kind == .reg) {
+                _ = cache.emit(.{ .tag = .alu_ext_nf, .a = insn.op0_reg, .b = insn.op1_reg, .c = @backingInt(fp_ops.AluExtSub.mov16_rr) }, eip_off);
+                return if (acc_in != null and acc_in.? == insn.op0_reg) null else acc_in;
+            }
+            if (insn.op0_kind == .reg and insn.op1_kind == .mem and isFlatMem(insn)) {
+                const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
+                _ = cache.emit(.{ .tag = .alu_r_m32_ext, .a = insn.op0_reg | (@as(u8, @backingInt(fp_ops.MemExtSub.load16)) << 3), .b = insn.mem_base, .c = idx_enc, .imm = insn.mem_disp }, eip_off);
+                return if (acc_in != null and acc_in.? == insn.op0_reg) null else acc_in;
+            }
+            if (insn.op0_kind == .mem and insn.op1_kind == .reg and isFlatMem(insn)) {
+                const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
+                _ = cache.emit(.{ .tag = .alu_r_m32_ext, .a = insn.op1_reg | (@as(u8, @backingInt(fp_ops.MemExtSub.store16)) << 3), .b = insn.mem_base, .c = idx_enc, .imm = insn.mem_disp }, eip_off);
                 return acc_in;
             }
         }
@@ -1615,6 +1768,10 @@ fn emitSingleInsn(cache: *BlockCache, d: *const DecodedInsn, start_eip: u32, eip
                     _ = cache.emit(.{ .tag = .load8z_bisd, .a = insn.op0_reg, .b = @intCast(insn.mem_base), .c = @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4), .imm = insn.mem_disp }, eip_off);
                     return insn.op0_reg;
                 }
+                if (isIsdMem(insn)) {
+                    _ = cache.emit(.{ .tag = .load8z_isd, .a = insn.op0_reg, .c = @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4), .imm = insn.mem_disp }, eip_off);
+                    return insn.op0_reg;
+                }
             } else if (insn.opcode == 0x0FBE) {
                 if (isBdMem(insn)) {
                     _ = cache.emit(.{ .tag = .load8s_bd, .a = insn.op0_reg, .b = @intCast(insn.mem_base), .imm = insn.mem_disp }, eip_off);
@@ -1623,6 +1780,11 @@ fn emitSingleInsn(cache: *BlockCache, d: *const DecodedInsn, start_eip: u32, eip
                 if (isBisdMem(insn)) {
                     _ = cache.emit(.{ .tag = .load8s_bisd, .a = insn.op0_reg, .b = @intCast(insn.mem_base), .c = @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4), .imm = insn.mem_disp }, eip_off);
                     return insn.op0_reg;
+                }
+                if (isFlatMem(insn)) {
+                    const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
+                    _ = cache.emit(.{ .tag = .alu_r_m32_ext, .a = insn.op0_reg | (@as(u8, @backingInt(fp_ops.MemExtSub.load8s)) << 3), .b = insn.mem_base, .c = idx_enc, .imm = insn.mem_disp }, eip_off);
+                    return null;
                 }
             } else if (insn.opcode == 0x0FB7) {
                 if (isBdMem(insn)) {
@@ -1633,9 +1795,20 @@ fn emitSingleInsn(cache: *BlockCache, d: *const DecodedInsn, start_eip: u32, eip
                     _ = cache.emit(.{ .tag = .load16z_bisd, .a = insn.op0_reg, .b = @intCast(insn.mem_base), .c = @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4), .imm = insn.mem_disp }, eip_off);
                     return insn.op0_reg;
                 }
-            } else if (insn.opcode == 0x0FBF and isBdMem(insn)) {
-                _ = cache.emit(.{ .tag = .load16s_bd, .a = insn.op0_reg, .b = @intCast(insn.mem_base), .imm = insn.mem_disp }, eip_off);
-                return insn.op0_reg;
+                if (isIsdMem(insn)) {
+                    _ = cache.emit(.{ .tag = .load16z_isd, .a = insn.op0_reg, .c = @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4), .imm = insn.mem_disp }, eip_off);
+                    return insn.op0_reg;
+                }
+            } else if (insn.opcode == 0x0FBF) {
+                if (isBdMem(insn)) {
+                    _ = cache.emit(.{ .tag = .load16s_bd, .a = insn.op0_reg, .b = @intCast(insn.mem_base), .imm = insn.mem_disp }, eip_off);
+                    return insn.op0_reg;
+                }
+                if (isFlatMem(insn)) {
+                    const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
+                    _ = cache.emit(.{ .tag = .alu_r_m32_ext, .a = insn.op0_reg | (@as(u8, @backingInt(fp_ops.MemExtSub.load16s)) << 3), .b = insn.mem_base, .c = idx_enc, .imm = insn.mem_disp }, eip_off);
+                    return null;
+                }
             }
         }
     }
@@ -2014,11 +2187,403 @@ fn emitSingleInsn(cache: *BlockCache, d: *const DecodedInsn, start_eip: u32, eip
     }
 
     // Fallback: execute this instruction via `execute.executeInsn`.
+    // First check extended integer, SSE/SSE2 FP, and inline fast-path x87 FPU ops!
+    if (emitExtendedInsn(cache, d, eip_off, acc_in)) |new_acc| {
+        return new_acc;
+    }
+
     _ = cache.emit(.{
         .tag = .fallback,
         .a = insn.length,
         .b = if (isBlockTerminator(insn)) 1 else 0,
         .imm = @bitCast(d.eip),
     }, eip_off);
+    return null;
+}
+
+/// Lowers extended integer ALU/mem, full SSE/SSE2 FP, and fast-path x87 FPU ops.
+/// Returns `null` if not handled (caller emits `.fallback`), or `??u3` (wrapped
+/// `acc_reg` update) when emitted natively.
+fn emitExtendedInsn(cache: *BlockCache, d: *const DecodedInsn, eip_off: u32, acc_in: ?u3) ??u3 {
+    const insn = &d.insn;
+    const need_flags = d.flags_live or d.cf_live;
+
+    // BSWAP r32 (0F C8..CF), CWDE (98), SAHF (9E)
+    if (insn.opcode >= 0x0FC8 and insn.opcode <= 0x0FCF and insn.op_size == .dword) {
+        _ = cache.emit(.{ .tag = .alu_ext_nf, .a = insn.op0_reg, .c = @backingInt(fp_ops.AluExtSub.bswap) }, eip_off);
+        return @as(?u3, insn.op0_reg);
+    }
+    if (insn.opcode == 0x98 and insn.op_size == .dword) {
+        _ = cache.emit(.{ .tag = .alu_ext_nf, .c = @backingInt(fp_ops.AluExtSub.cwde) }, eip_off);
+        return @as(?u3, 0);
+    }
+    if (insn.opcode == 0x9E) {
+        _ = cache.emit(.{ .tag = .alu_ext_nf, .c = @backingInt(fp_ops.AluExtSub.sahf) }, eip_off);
+        return acc_in;
+    }
+
+    // ROL / ROR r32 (C1/D1/D3 /0, /1) when flags are dead
+    if (!need_flags and (insn.opcode == 0xC1 or insn.opcode == 0xD1 or insn.opcode == 0xD3) and
+        insn.op_size == .dword and insn.op0_kind == .reg and insn.has_modrm and insn.modrm_reg <= 1)
+    {
+        const sub: fp_ops.AluExtSub = if (insn.opcode == 0xD3)
+            (if (insn.modrm_reg == 0) .rol_rcl else .ror_rcl)
+        else
+            (if (insn.modrm_reg == 0) .rol_ri else .ror_ri);
+        _ = cache.emit(.{ .tag = .alu_ext_nf, .a = insn.op0_reg, .c = @backingInt(sub), .imm = @bitCast(insn.imm) }, eip_off);
+        return @as(?u3, insn.op0_reg);
+    }
+
+    // SHLD / SHRD r32, r32 (0F A4/A5/AC/AD) when flags are dead
+    if (!need_flags and (insn.opcode == 0x0FA4 or insn.opcode == 0x0FA5 or insn.opcode == 0x0FAC or insn.opcode == 0x0FAD) and
+        insn.op_size == .dword and insn.op0_kind == .reg and insn.op1_kind == .reg)
+    {
+        const sub: fp_ops.AluExtSub = switch (insn.opcode) {
+            0x0FA4 => .shld_ri,
+            0x0FA5 => .shld_rcl,
+            0x0FAC => .shrd_ri,
+            else => .shrd_rcl,
+        };
+        _ = cache.emit(.{ .tag = .alu_ext_nf, .a = insn.op0_reg, .b = insn.op1_reg, .c = @backingInt(sub), .imm = @bitCast(insn.imm) }, eip_off);
+        return @as(?u3, insn.op0_reg);
+    }
+
+    // NEG r32 (with flags), MUL/IMUL1 r32 (F7 /4,/5), guarded DIV/IDIV r32 (F7 /6,/7)
+    if (insn.opcode == 0xF7 and insn.op_size == .dword and insn.op0_kind == .reg and insn.has_modrm) {
+        if (insn.modrm_reg == 3) {
+            _ = cache.emit(.{ .tag = .alu_ext_nf, .a = insn.op0_reg, .c = @backingInt(fp_ops.AluExtSub.neg_r_f) }, eip_off);
+            return @as(?u3, insn.op0_reg);
+        }
+        if (insn.modrm_reg == 4 or insn.modrm_reg == 5) {
+            _ = cache.emit(.{
+                .tag = .alu_ext_nf,
+                .a = insn.op0_reg,
+                .b = @intFromBool(need_flags),
+                .c = @backingInt(if (insn.modrm_reg == 4) fp_ops.AluExtSub.mul_r else fp_ops.AluExtSub.imul1_r),
+            }, eip_off);
+            return @as(?u3, null);
+        }
+        if (insn.modrm_reg == 6 or insn.modrm_reg == 7) {
+            _ = cache.emit(.{ .tag = .div_r, .a = insn.op0_reg, .b = if (insn.modrm_reg == 7) 1 else 0 }, eip_off);
+            _ = cache.emit(.{ .tag = .halt, .a = insn.length, .imm = @bitCast(d.eip) }, eip_off);
+            return @as(?u3, null);
+        }
+    }
+
+    // IMUL r32, r32/imm (with flags) and IMUL r32, m32 (flagless)
+    if (insn.op_size == .dword and insn.op0_kind == .reg) {
+        if (insn.opcode == 0x0FAF and insn.op1_kind == .reg) {
+            _ = cache.emit(.{ .tag = .alu_ext_nf, .a = insn.op0_reg, .b = insn.op1_reg, .c = @backingInt(fp_ops.AluExtSub.imul_rr_f) }, eip_off);
+            return @as(?u3, insn.op0_reg);
+        }
+        if ((insn.opcode == 0x69 or insn.opcode == 0x6B) and insn.op1_kind == .reg) {
+            _ = cache.emit(.{ .tag = .alu_ext_nf, .a = insn.op0_reg, .b = insn.op1_reg, .c = @backingInt(fp_ops.AluExtSub.imul_rri_f), .imm = @bitCast(insn.imm) }, eip_off);
+            return @as(?u3, insn.op0_reg);
+        }
+        if (insn.opcode == 0x0FAF and insn.op1_kind == .mem and !need_flags and isFlatMem(insn)) {
+            const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
+            _ = cache.emit(.{ .tag = .alu_r_m32_ext, .a = insn.op0_reg | (@as(u8, @backingInt(fp_ops.MemExtSub.imul_nf)) << 3), .b = insn.mem_base, .c = idx_enc, .imm = insn.mem_disp }, eip_off);
+            return @as(?u3, null);
+        }
+    }
+
+    // BT (0F A3, 0F BA /4), BSF (0F BC), BSR (0F BD) on r32
+    if (insn.op_size == .dword and insn.op0_kind == .reg) {
+        if (insn.opcode == 0x0FA3 and insn.op1_kind == .reg) {
+            _ = cache.emit(.{ .tag = .alu_ext_nf, .a = insn.op0_reg, .b = insn.op1_reg, .c = @backingInt(fp_ops.AluExtSub.bt_rr) }, eip_off);
+            return acc_in;
+        }
+        if (insn.opcode == 0x0FBA and insn.has_modrm and insn.modrm_reg == 4) {
+            _ = cache.emit(.{ .tag = .alu_ext_nf, .a = insn.op0_reg, .c = @backingInt(fp_ops.AluExtSub.bt_ri), .imm = @bitCast(insn.imm) }, eip_off);
+            return acc_in;
+        }
+        if ((insn.opcode == 0x0FBC or insn.opcode == 0x0FBD) and insn.op1_kind == .reg) {
+            _ = cache.emit(.{ .tag = .alu_ext_nf, .a = insn.op0_reg, .b = insn.op1_reg, .c = @backingInt(if (insn.opcode == 0x0FBC) fp_ops.AluExtSub.bsf_rr else fp_ops.AluExtSub.bsr_rr) }, eip_off);
+            return @as(?u3, null);
+        }
+    }
+
+    // Extended 32-bit reg-mem ALU (any flat addressing mode: bd, abs, bisd, isd!)
+    if (insn.op_size == .dword and insn.op0_kind == .reg and insn.op1_kind == .mem and isFlatMem(insn)) {
+        const sub_opt: ?fp_ops.MemExtSub = switch (insn.opcode) {
+            0x03 => if (need_flags) .add_f else .add_nf,
+            0x0B => if (need_flags) .or_f else .or_nf,
+            0x13 => .adc_f,
+            0x1B => .sbb_f,
+            0x23 => if (need_flags) .and_f else .and_nf,
+            0x2B => if (need_flags) .sub_f else .sub_nf,
+            0x33 => if (need_flags) .xor_f else .xor_nf,
+            0x3B => .cmp_f,
+            else => null,
+        };
+        if (sub_opt) |sub| {
+            const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
+            _ = cache.emit(.{ .tag = .alu_r_m32_ext, .a = insn.op0_reg | (@as(u8, @backingInt(sub)) << 3), .b = insn.mem_base, .c = idx_enc, .imm = insn.mem_disp }, eip_off);
+            return if (sub == .cmp_f) acc_in else @as(?u3, null);
+        }
+    }
+    // Extended 32-bit mem-reg ALU / CMP / TEST / INC / DEC
+    if (insn.op_size == .dword and insn.op0_kind == .mem and isFlatMem(insn)) {
+        const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
+        if (insn.opcode == 0xFF and insn.has_modrm and insn.modrm_reg <= 1) {
+            const sub: fp_ops.MemExtSub = if (insn.modrm_reg == 0)
+                (if (need_flags) .inc_m32_f else .inc_m32_nf)
+            else
+                (if (need_flags) .dec_m32_f else .dec_m32_nf);
+            _ = cache.emit(.{ .tag = .alu_r_m32_ext, .a = @as(u8, @backingInt(sub)) << 3, .b = insn.mem_base, .c = idx_enc, .imm = insn.mem_disp }, eip_off);
+            return acc_in;
+        }
+        if (insn.op1_kind == .reg) {
+            const sub_opt: ?fp_ops.MemExtSub = switch (insn.opcode) {
+                0x01 => if (!need_flags) .add_m32_r_nf else null,
+                0x09 => if (!need_flags) .or_m32_r_nf else null,
+                0x21 => if (!need_flags) .and_m32_r_nf else null,
+                0x29 => if (!need_flags) .sub_m32_r_nf else null,
+                0x31 => if (!need_flags) .xor_m32_r_nf else null,
+                0x39 => .cmp_m32_r_f,
+                0x85 => .test_m32_r_f,
+                else => null,
+            };
+            if (sub_opt) |sub| {
+                _ = cache.emit(.{ .tag = .alu_r_m32_ext, .a = insn.op1_reg | (@as(u8, @backingInt(sub)) << 3), .b = insn.mem_base, .c = idx_enc, .imm = insn.mem_disp }, eip_off);
+                return acc_in;
+            }
+        }
+    }
+    // MOV mem8(isd), r8
+    if (insn.opcode == 0x88 and insn.op0_kind == .mem and insn.op1_kind == .reg and isIsdMem(insn)) {
+        const idx_enc: u8 = @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
+        _ = cache.emit(.{ .tag = .alu_r_m32_ext, .a = insn.op1_reg | (@as(u8, @backingInt(fp_ops.MemExtSub.store8)) << 3), .b = 0xF, .c = idx_enc, .imm = insn.mem_disp }, eip_off);
+        return acc_in;
+    }
+
+    // Extended 8-bit ALU/CMP (AL, imm8; r8, imm8; r8, r8)
+    if (insn.opcode == 0x04 or insn.opcode == 0x0C or insn.opcode == 0x24 or insn.opcode == 0x2C or insn.opcode == 0x34 or insn.opcode == 0x3C) {
+        const grp: u8 = @truncate(insn.opcode >> 3);
+        _ = cache.emit(.{ .tag = .alu8_ext, .a = 0, .b = @truncate(insn.imm), .c = grp | 0x08 | (if (need_flags or grp == 7) @as(u8, 0x10) else 0) }, eip_off);
+        return if (grp == 7) acc_in else if (acc_in != null and acc_in.? == 0) @as(?u3, null) else acc_in;
+    }
+    if (insn.opcode == 0x80 and insn.has_modrm and insn.op0_kind == .reg and insn.modrm_reg != 2 and insn.modrm_reg != 3) {
+        const grp: u8 = insn.modrm_reg;
+        _ = cache.emit(.{ .tag = .alu8_ext, .a = insn.op0_reg, .b = @truncate(insn.imm), .c = grp | 0x08 | (if (need_flags or grp == 7) @as(u8, 0x10) else 0) }, eip_off);
+        return if (grp == 7) acc_in else if (acc_in != null and acc_in.? == (insn.op0_reg & 3)) @as(?u3, null) else acc_in;
+    }
+    if ((insn.opcode == 0x00 or insn.opcode == 0x02 or insn.opcode == 0x28 or insn.opcode == 0x2A or insn.opcode == 0x38 or insn.opcode == 0x3A) and
+        insn.op0_kind == .reg and insn.op1_kind == .reg)
+    {
+        const grp: u8 = @truncate(insn.opcode >> 3);
+        _ = cache.emit(.{ .tag = .alu8_ext, .a = insn.op0_reg, .b = insn.op1_reg, .c = grp | (if (need_flags or grp == 7) @as(u8, 0x10) else 0) }, eip_off);
+        return if (grp == 7) acc_in else if (acc_in != null and acc_in.? == (insn.op0_reg & 3)) @as(?u3, null) else acc_in;
+    }
+
+    // --- Full SSE / SSE2 Scalar & Packed FP & Moves ---
+    // Moves: MOVSS, MOVSD, MOVAPS/APD/UPS/UPD/DQA/DQU (reg-reg and ANY flat mem!)
+    if ((insn.opcode == 0x0F10 or insn.opcode == 0x0F28 or (insn.opcode == 0x0F6F and (insn.rep or insn.operand_size_override) and !insn.repne)) and insn.op0_kind == .reg) {
+        if (insn.op1_kind == .reg) {
+            const sub: fp_ops.SseMovSub = if (insn.opcode == 0x0F10 and insn.rep and !insn.repne)
+                .movss_rr
+            else if (insn.opcode == 0x0F10 and insn.repne and !insn.rep)
+                .movsd_rr
+            else
+                .movaps_rr;
+            _ = cache.emit(.{ .tag = .sse_mov_ext, .a = insn.op0_reg, .b = insn.op1_reg, .c = @backingInt(sub) }, eip_off);
+            return acc_in;
+        }
+        if (insn.op1_kind == .mem and isFlatMem(insn)) {
+            const sub: fp_ops.SseMovSub = if (insn.opcode == 0x0F10 and insn.rep and !insn.repne)
+                .movss_load
+            else if (insn.opcode == 0x0F10 and insn.repne and !insn.rep)
+                .movsd_load
+            else
+                .movups_load;
+            const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
+            _ = cache.emit(.{ .tag = .sse_mov_ext, .a = insn.op0_reg | (insn.mem_base << 4), .b = idx_enc, .c = @backingInt(sub), .imm = insn.mem_disp }, eip_off);
+            return acc_in;
+        }
+    }
+    if ((insn.opcode == 0x0F11 or insn.opcode == 0x0F29 or insn.opcode == 0x0F2B or
+        (insn.opcode == 0x0F7F and (insn.rep or insn.operand_size_override) and !insn.repne) or
+        (insn.opcode == 0x0FE7 and insn.operand_size_override and !insn.rep and !insn.repne)) and insn.op1_kind == .reg)
+    {
+        if (insn.op0_kind == .reg) {
+            const sub: fp_ops.SseMovSub = if (insn.opcode == 0x0F11 and insn.rep and !insn.repne)
+                .movss_rr
+            else if (insn.opcode == 0x0F11 and insn.repne and !insn.rep)
+                .movsd_rr
+            else
+                .movaps_rr;
+            _ = cache.emit(.{ .tag = .sse_mov_ext, .a = insn.op0_reg, .b = insn.op1_reg, .c = @backingInt(sub) }, eip_off);
+            return acc_in;
+        }
+        if (insn.op0_kind == .mem and isFlatMem(insn)) {
+            const sub: fp_ops.SseMovSub = if (insn.opcode == 0x0F11 and insn.rep and !insn.repne)
+                .movss_store
+            else if (insn.opcode == 0x0F11 and insn.repne and !insn.rep)
+                .movsd_store
+            else
+                .movups_store;
+            const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
+            _ = cache.emit(.{ .tag = .sse_mov_ext, .a = insn.op1_reg | (insn.mem_base << 4), .b = idx_enc, .c = @backingInt(sub), .imm = insn.mem_disp }, eip_off);
+            return acc_in;
+        }
+    }
+
+    // UCOMISS/UCOMISD/COMISS/COMISD (0F 2E, 0F 2F)
+    if ((insn.opcode == 0x0F2E or insn.opcode == 0x0F2F) and insn.op0_kind == .reg) {
+        const is_f64: u8 = if (insn.operand_size_override or insn.repne) 1 else 0;
+        if (insn.op1_kind == .reg) {
+            _ = cache.emit(.{ .tag = .sse_ucomis, .a = insn.op0_reg, .b = insn.op1_reg, .c = is_f64 }, eip_off);
+            return acc_in;
+        }
+        if (insn.op1_kind == .mem and isFlatMem(insn)) {
+            const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
+            _ = cache.emit(.{ .tag = .sse_ucomis, .a = insn.op0_reg | (insn.mem_base << 4), .b = idx_enc, .c = is_f64 | 2, .imm = insn.mem_disp }, eip_off);
+            return acc_in;
+        }
+    }
+
+    // SSE/SSE2 FP arithmetic, bitwise, shuffles (0F 51, 54..59, 5C..5F, C6, 14, 15, DB, DF, EB)
+    if (insn.op0_kind == .reg) {
+        const variant: u8 = if (insn.rep) 0 else if (insn.repne) 1 else if (insn.operand_size_override) 3 else 2;
+        const fp_kind: ?u8 = switch (insn.opcode) {
+            0x0F58 => 0, // ADD
+            0x0F5C => 1, // SUB
+            0x0F59 => 2, // MUL
+            0x0F5E => 3, // DIV
+            0x0F5D => 4, // MIN
+            0x0F5F => 5, // MAX
+            0x0F51 => 6, // SQRT
+            0x0F57 => if (!insn.rep and !insn.repne) 7 else null, // XORPS/PD
+            0x0F54 => if (!insn.rep and !insn.repne) 8 else null, // ANDPS/PD
+            0x0F56 => if (!insn.rep and !insn.repne) 9 else null, // ORPS/PD
+            0x0F55 => if (!insn.rep and !insn.repne) 10 else null, // ANDNPS/PD
+            0x0FDB => if (insn.operand_size_override and !insn.rep and !insn.repne) 8 else null, // PAND
+            0x0FEB => if (insn.operand_size_override and !insn.rep and !insn.repne) 9 else null, // POR
+            0x0FDF => if (insn.operand_size_override and !insn.rep and !insn.repne) 10 else null, // PANDN
+            else => null,
+        };
+        if (fp_kind) |k| {
+            if (insn.op1_kind == .reg) {
+                _ = cache.emit(.{ .tag = .sse_fp_rr, .a = insn.op0_reg, .b = insn.op1_reg, .c = k | (variant << 4) }, eip_off);
+                return acc_in;
+            }
+            if (insn.op1_kind == .mem and isFlatMem(insn)) {
+                const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
+                _ = cache.emit(.{ .tag = .sse_fp_mem, .a = insn.op0_reg | (insn.mem_base << 4), .b = idx_enc, .c = k | (variant << 4), .imm = insn.mem_disp }, eip_off);
+                return acc_in;
+            }
+        }
+        if (insn.op1_kind == .reg and !insn.rep and !insn.repne) {
+            if (insn.opcode == 0x0FC6) {
+                _ = cache.emit(.{ .tag = .sse_fp_rr, .a = insn.op0_reg, .b = insn.op1_reg, .c = if (insn.operand_size_override) 12 else 11, .imm = @bitCast(insn.imm) }, eip_off);
+                return acc_in;
+            }
+            if (insn.opcode == 0x0F14 or insn.opcode == 0x0F15) {
+                const is_hi = insn.opcode == 0x0F15;
+                if (insn.operand_size_override) {
+                    _ = cache.emit(.{ .tag = .sse_fp_rr, .a = insn.op0_reg, .b = insn.op1_reg, .c = 15, .imm = @intFromBool(is_hi) }, eip_off);
+                } else {
+                    _ = cache.emit(.{ .tag = .sse_fp_rr, .a = insn.op0_reg, .b = insn.op1_reg, .c = if (is_hi) 14 else 13 }, eip_off);
+                }
+                return acc_in;
+            }
+        }
+    }
+
+    // SSE/SSE2 conversions (0F 2A, 0F 2C, 0F 5A, 0F 5B)
+    if (insn.op0_kind == .reg) {
+        if (insn.opcode == 0x0F2A and (insn.rep or insn.repne) and !insn.operand_size_override) {
+            if (insn.op1_kind == .reg) {
+                _ = cache.emit(.{ .tag = .sse_cvt, .a = insn.op0_reg, .b = insn.op1_reg, .c = @backingInt(if (insn.rep) fp_ops.SseCvtSub.cvtsi2ss_r else fp_ops.SseCvtSub.cvtsi2sd_r) }, eip_off);
+                return acc_in;
+            }
+            if (insn.op1_kind == .mem and isFlatMem(insn)) {
+                const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
+                _ = cache.emit(.{ .tag = .sse_cvt, .a = insn.op0_reg | (insn.mem_base << 4), .b = idx_enc, .c = @backingInt(if (insn.rep) fp_ops.SseCvtSub.cvtsi2ss_m else fp_ops.SseCvtSub.cvtsi2sd_m), .imm = insn.mem_disp }, eip_off);
+                return acc_in;
+            }
+        }
+        if (insn.opcode == 0x0F2C and (insn.rep or insn.repne) and !insn.operand_size_override) {
+            if (insn.op1_kind == .reg) {
+                _ = cache.emit(.{ .tag = .sse_cvt, .a = insn.op0_reg, .b = insn.op1_reg, .c = @backingInt(if (insn.rep) fp_ops.SseCvtSub.cvttss2si_r else fp_ops.SseCvtSub.cvttsd2si_r) }, eip_off);
+                return @as(?u3, null);
+            }
+            if (insn.op1_kind == .mem and isFlatMem(insn)) {
+                const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
+                _ = cache.emit(.{ .tag = .sse_cvt, .a = insn.op0_reg | (insn.mem_base << 4), .b = idx_enc, .c = @backingInt(if (insn.rep) fp_ops.SseCvtSub.cvttss2si_m else fp_ops.SseCvtSub.cvttsd2si_m), .imm = insn.mem_disp }, eip_off);
+                return @as(?u3, null);
+            }
+        }
+        if (insn.opcode == 0x0F5A) {
+            if (insn.rep and !insn.repne and !insn.operand_size_override) {
+                if (insn.op1_kind == .reg) {
+                    _ = cache.emit(.{ .tag = .sse_cvt, .a = insn.op0_reg, .b = insn.op1_reg, .c = @backingInt(fp_ops.SseCvtSub.cvtss2sd_r) }, eip_off);
+                    return acc_in;
+                }
+                if (insn.op1_kind == .mem and isFlatMem(insn)) {
+                    const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
+                    _ = cache.emit(.{ .tag = .sse_cvt, .a = insn.op0_reg | (insn.mem_base << 4), .b = idx_enc, .c = @backingInt(fp_ops.SseCvtSub.cvtss2sd_m), .imm = insn.mem_disp }, eip_off);
+                    return acc_in;
+                }
+            }
+            if (insn.repne and !insn.rep and !insn.operand_size_override) {
+                if (insn.op1_kind == .reg) {
+                    _ = cache.emit(.{ .tag = .sse_cvt, .a = insn.op0_reg, .b = insn.op1_reg, .c = @backingInt(fp_ops.SseCvtSub.cvtsd2ss_r) }, eip_off);
+                    return acc_in;
+                }
+                if (insn.op1_kind == .mem and isFlatMem(insn)) {
+                    const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
+                    _ = cache.emit(.{ .tag = .sse_cvt, .a = insn.op0_reg | (insn.mem_base << 4), .b = idx_enc, .c = @backingInt(fp_ops.SseCvtSub.cvtsd2ss_m), .imm = insn.mem_disp }, eip_off);
+                    return acc_in;
+                }
+            }
+            if (!insn.rep and !insn.repne and insn.op1_kind == .reg) {
+                _ = cache.emit(.{ .tag = .sse_cvt, .a = insn.op0_reg, .b = insn.op1_reg, .c = @backingInt(if (insn.operand_size_override) fp_ops.SseCvtSub.cvtpd2ps_r else fp_ops.SseCvtSub.cvtps2pd_r) }, eip_off);
+                return acc_in;
+            }
+        }
+        if (insn.opcode == 0x0F5B and !insn.rep and !insn.repne and !insn.operand_size_override and insn.op1_kind == .reg) {
+            _ = cache.emit(.{ .tag = .sse_cvt, .a = insn.op0_reg, .b = insn.op1_reg, .c = @backingInt(fp_ops.SseCvtSub.cvtdq2ps_r) }, eip_off);
+            return acc_in;
+        }
+    }
+
+    // --- Inline Fast-Path x87 FPU (0xD8..0xDF) ---
+    if (insn.opcode >= 0xD8 and insn.opcode <= 0xDF and insn.has_modrm) {
+        const op_off: u8 = @intCast(insn.opcode - 0xD8);
+        const enc_a: u8 = op_off | (@as(u8, insn.modrm_reg) << 3);
+        if (insn.op0_kind == .reg) {
+            const ok = switch (insn.opcode) {
+                0xD8 => true,
+                0xD9 => (insn.modrm_reg <= 1) or (insn.modrm_reg == 4 and insn.op0_reg <= 1) or
+                    (insn.modrm_reg == 5 and (insn.op0_reg == 0 or insn.op0_reg == 6)) or
+                    (insn.modrm_reg == 7 and insn.op0_reg == 2),
+                0xDA => insn.modrm_reg == 5 and insn.op0_reg == 1,
+                0xDB => insn.modrm_reg == 5 or insn.modrm_reg == 6,
+                0xDC => insn.modrm_reg != 2 and insn.modrm_reg != 3,
+                0xDD => insn.modrm_reg >= 2 and insn.modrm_reg <= 5,
+                0xDE => (insn.modrm_reg != 2 and insn.modrm_reg != 3) or (insn.modrm_reg == 3 and insn.op0_reg == 1),
+                0xDF => (insn.modrm_reg == 4 and insn.op0_reg == 0) or insn.modrm_reg == 5 or insn.modrm_reg == 6,
+                else => false,
+            };
+            if (ok) {
+                _ = cache.emit(.{ .tag = .x87_reg, .a = enc_a, .b = insn.op0_reg | (insn.length << 3), .imm = @bitCast(d.eip) }, eip_off);
+                return if (insn.opcode == 0xDF and insn.modrm_reg == 4) @as(?u3, null) else acc_in;
+            }
+        } else if (insn.op0_kind == .mem and isFlatMem(insn)) {
+            const ok = switch (insn.opcode) {
+                0xD8, 0xDC => true,
+                0xD9, 0xDB, 0xDD => insn.modrm_reg == 0 or insn.modrm_reg == 2 or insn.modrm_reg == 3,
+                else => false,
+            };
+            if (ok) {
+                const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
+                _ = cache.emit(.{ .tag = .x87_mem, .a = enc_a, .b = insn.mem_base, .c = idx_enc, .imm = insn.mem_disp }, eip_off);
+                _ = cache.emit(.{ .tag = .halt, .a = insn.length, .imm = @bitCast(d.eip) }, eip_off);
+                return acc_in;
+            }
+        }
+    }
+
     return null;
 }

@@ -357,3 +357,66 @@ test "block_cache: cross-page multi-byte store invalidates code on next 4KB page
     @import("../execute.zig").run(&cpu);
     try testing.expectEqual(@as(u32, 0x77), cpu.eax);
 }
+
+test "block_cache: differential check on extended ALU, SSE2 FP, inline x87, and unrolled hot loops" {
+    const x86_execute = @import("../execute.zig");
+    const program = [_]u8{
+        // Setup data at 0x200: 4 dwords + 2 f64s
+        0xBB, 0x00, 0x02, 0x00, 0x00, // mov ebx, 0x200
+        0xC7, 0x03, 0x12, 0x34, 0x56, 0x78, // mov dword [ebx], 0x78563412
+        0xC7, 0x43, 0x04, 0x07, 0x00, 0x00, 0x00, // mov dword [ebx+4], 7
+        // Indexed-no-base load (`load32_isd`) + BSWAP + ROR + SHRD + DIV + BSF
+        0x31, 0xC9, // xor ecx, ecx
+        0x8B, 0x04, 0x8D, 0x00, 0x02, 0x00, 0x00, // mov eax, [ecx*4 + 0x200]
+        0x0F, 0xC8, // bswap eax
+        0xC1, 0xC8, 0x05, // ror eax, 5
+        0xBA, 0x00, 0x00, 0x00, 0x00, // mov edx, 0
+        0xB9, 0x0D, 0x00, 0x00, 0x00, // mov ecx, 13
+        0xF7, 0xF1, // div ecx
+        0x0F, 0xAC, 0xD0, 0x03, // shrd eax, edx, 3
+        0x0F, 0xBC, 0xF0, // bsf esi, eax
+        // SSE2 scalar & packed f64 FP: CVTSI2SD, ADDSD, MULSD, SQRT, UCOMISD, CVTTSD2SI
+        0xF2, 0x0F, 0x2A, 0xC0, // cvtsi2sd xmm0, eax
+        0xF2, 0x0F, 0x2A, 0x4B, 0x04, // cvtsi2sd xmm1, [ebx+4]
+        0xF2, 0x0F, 0x59, 0xC1, // mulsd xmm0, xmm1
+        0xF2, 0x0F, 0x58, 0xC1, // addsd xmm0, xmm1
+        0xF2, 0x0F, 0x51, 0xC0, // sqrtsd xmm0, xmm0
+        0x66, 0x0F, 0x2E, 0xC1, // ucomisd xmm0, xmm1
+        0xF2, 0x0F, 0x11, 0x43, 0x10, // movsd [ebx+0x10], xmm0
+        0xF2, 0x0F, 0x2C, 0xF8, // cvttsd2si edi, xmm0
+        // Inline fast-path x87 FPU (53-bit Windows CW=0x027F): FLD m64, FMUL, FADD, FSTP, FNSTSW AX, SAHF
+        0xDD, 0x43, 0x10, // fld qword [ebx+0x10]
+        0xD9, 0xE8, // fld1
+        0xDE, 0xC1, // faddp st(1), st(0)
+        0xDC, 0x4B, 0x10, // fmul qword [ebx+0x10]
+        0xDD, 0x5B, 0x18, // fstp qword [ebx+0x18]
+        // Unrolled hot_alu_loop (10 iterations)
+        0xB9, 0x0A, 0x00, 0x00, 0x00, // mov ecx, 10
+        0xEB, 0x00, // jmp +0 (fresh block for hot_alu_loop)
+        0x0F, 0xAF, 0xC7, // imul eax, edi
+        0x01, 0xF0, // add eax, esi
+        0x31, 0xC6, // xor esi, eax
+        0x49, // dec ecx
+        0x75, 0xF6, // jnz -10
+        0xF4, // hlt
+    };
+
+    var mem_fast: [1024]u8 = @splat(0);
+    var mem_step: [1024]u8 = @splat(0);
+    @memcpy(mem_fast[0..program.len], &program);
+    @memcpy(mem_step[0..program.len], &program);
+
+    var cpu_fast = Cpu{ .memory = .{ .base = &mem_fast } };
+    var cpu_step = Cpu{ .memory = .{ .base = &mem_step } };
+    cpu_fast.fpu.setControlWord(0x027F);
+    cpu_step.fpu.setControlWord(0x027F);
+
+    x86_execute.run(&cpu_fast);
+    var dcache: x86_execute.DecodeCache = .{};
+    while (!cpu_step.halted) x86_execute.step(&cpu_step, &dcache);
+
+    try testing.expectEqual(cpu_step.gprs().*, cpu_fast.gprs().*);
+    try testing.expectEqual(cpu_step.xmm, cpu_fast.xmm);
+    try testing.expectEqual(cpu_step.flags.toEflags(), cpu_fast.flags.toEflags());
+    try testing.expectEqualSlices(u8, &mem_step, &mem_fast);
+}

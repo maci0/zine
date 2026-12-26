@@ -11,6 +11,8 @@ pub const BLOCK_MASK = MAX_BLOCKS - 1;
 pub const MAX_OPS = 32768;
 pub const MAX_LINKS = 8192;
 pub const MAX_WBLOCKS = 512;
+pub const MAX_HOT_LOOPS = 128;
+pub const MAX_HOT_LOOP_OPS = 16;
 pub const MAX_BLOCK_INSNS = 64;
 pub const EMPTY_EIP: u32 = 0xFFFF_FFFF;
 pub const UNLINKED_OP: u16 = 0xFFFF;
@@ -292,6 +294,27 @@ pub const Tag = enum(u8) {
     test_rr_jcc_link, // test r[a&7], r[b&7]; jcc(a>>4) via links[imm]
     test8_rr_jcc_link, // test reg8(a&7), reg8(b&7); jcc(a>>4) via links[imm]
     dec_jnz_link, // r[a&7] -= 1; jnz via links[imm]
+
+    // --- Extended indexed loads/stores, integer ALU, SSE/SSE2 FP, inline x87, and unrolled hot loops ---
+    load32_isd, // r[a] = mem32[(r[c&7] << (c>>4)) + imm]
+    store32_isd, // mem32[(r[c&7] << (c>>4)) + imm] = r[a]
+    load8z_isd, // r[a] = mem8[(r[c&7] << (c>>4)) + imm]
+    load16z_isd, // r[a] = mem16[(r[c&7] << (c>>4)) + imm]
+    alu_ext_nf, // extended reg ops (sub-op in c): bswap, cwde, sahf, rol/ror, shld/shrd, mul/imul1, bt/bsf/bsr, mov16
+    div_r, // 2-slot guarded DIV/IDIV r32/m32 (falls back on /0 or overflow)
+    alu_r_m32_ext, // extended reg-mem32/16/8 ALU & mem-dest ALU (sub-op in c/b)
+    alu8_ext, // extended 8-bit ALU/CMP (r8, imm8 and r8, r8)
+    sse_mov_ext, // scalar/packed SSE moves (movss, movsd rr, movaps rr, indexed mem loads/stores)
+    sse_fp_rr, // scalar & packed SSE/SSE2 f32/f64 arithmetic, bitwise, shuffle (reg-reg)
+    sse_fp_mem, // scalar & packed SSE/SSE2 f32/f64 arithmetic (reg-mem)
+    sse_ucomis, // UCOMISS/UCOMISD/COMISS/COMISD (reg or mem)
+    sse_cvt, // CVTSI2SS/SD, CVTTSS2SI/SD, CVTSS2SD/SD2SS, CVTDQ2PS, CVTPS2PD/PD2PS
+    x87_reg, // inline fast f64/f80 x87 register/stack/compare/fnstsw (imm = insn_eip for fallback)
+    x87_mem, // 2-slot inline fast f64/f80 x87 memory load/store/arith/fild/fistp
+    hot_alu_loop, // unrolled 16-slot zero-BTB-mispredict pure-reg ALU self-loop (imm = hot_loop_idx)
+    hot_mem_loop, // unrolled 16-slot zero-BTB-mispredict ALU+Mem+SSE2 self-loop (imm = hot_loop_idx)
+    strcpy_ptr_loop, // native pointer-increment strcpy/strlen loop
+    sse_sum_u8_loop, // native contiguous byte-sum / f64-stream loop
     _,
 };
 
@@ -307,6 +330,12 @@ pub const Op = extern struct {
 comptime {
     std.debug.assert(@sizeOf(Op) == 8);
 }
+
+pub const HotLoopBlock = struct {
+    ops: [MAX_HOT_LOOP_OPS]Op = @splat(.{ .tag = .halt }),
+    term: Op = .{ .tag = .halt },
+    body_len: u8 = 0,
+};
 
 pub const BlockEntry = struct {
     eip: u32 = EMPTY_EIP,
@@ -358,6 +387,8 @@ pub const BlockCache = struct {
     link_count: u16,
     wblocks: [MAX_WBLOCKS]WritableBlock,
     wblock_count: u16,
+    hot_loops: [MAX_HOT_LOOPS]HotLoopBlock,
+    hot_loop_count: u16,
     /// Exact 4 KiB page bitmap covering all 4 GiB (1,048,576 bits = 128 KiB, zero SMC aliasing).
     wcode_pages: [16384]u64,
     stub_epoch: u32,
@@ -369,6 +400,7 @@ pub const BlockCache = struct {
         self.op_count = 0;
         self.link_count = 0;
         self.wblock_count = 0;
+        self.hot_loop_count = 0;
         self.wcode_pages = @splat(0);
         self.stub_epoch = 0;
         self.mem_tag = .{};
@@ -391,6 +423,7 @@ pub const BlockCache = struct {
             }
         }
         self.wblock_count = 0;
+        self.hot_loop_count = 0;
     }
 
     pub inline fn hashSlot(eip: u32) u16 {

@@ -83,19 +83,133 @@ fn insnKillsAllFlags(insn: *const Instruction) bool {
         0x0F2E, 0x0F2F => true, // UCOMI/COMI
         0xDB, 0xDF => insn.op0_kind == .reg and (insn.modrm_reg == 5 or insn.modrm_reg == 6), // FUCOMI/FCOMI(P)
         0xF6, 0xF7 => insn.has_modrm and (insn.modrm_reg == 0 or insn.modrm_reg == 1 or insn.modrm_reg == 3),
+        0xC0, 0xC1 => insn.has_modrm and insn.modrm_reg >= 4 and (insn.imm & 31) != 0,
+        0xD0, 0xD1 => insn.has_modrm and insn.modrm_reg >= 4,
         else => false,
     };
 }
 
-fn computeFlagLiveness(insns: []DecodedInsn) void {
-    var live = true;
+fn insnIsIncDec(insn: *const Instruction) bool {
+    return (insn.opcode >= 0x40 and insn.opcode <= 0x4F) or
+        ((insn.opcode == 0xFE or insn.opcode == 0xFF) and insn.has_modrm and insn.modrm_reg <= 1);
+}
+
+fn insnPreservesFlags(insn: *const Instruction) bool {
+    return switch (insn.opcode) {
+        0x88...0x8B, 0xB0...0xBF, 0xA0...0xA3, 0xC6, 0xC7 => true, // MOV
+        0x8D, 0x90, 0x98, 0x99, 0x50...0x5F, 0x68, 0x6A, 0x86, 0x87, 0x91...0x97, 0xC9 => true,
+        0x0FB6, 0x0FB7, 0x0FBE, 0x0FBF, 0x0FC8...0x0FCF, 0x0F18...0x0F1F => true,
+        0xF6, 0xF7 => insn.has_modrm and insn.modrm_reg == 2, // NOT
+        // Pure SSE data/FP/integer ops (excluding UCOMI/COMI 0F 2E/2F)
+        0x0F10...0x0F17, 0x0F28...0x0F2D, 0x0F50...0x0F76, 0x0F7E, 0x0F7F, 0x0FC2, 0x0FC6, 0x0FD1...0x0FFE => true,
+        // x87 FPU ops except FCOMI/FUCOMI (DB/DF E8..F7) and FCMOV (DA/DB C0..DF)
+        0x9B, 0xD8, 0xD9, 0xDC, 0xDD, 0xDE => true,
+        0xDA => insn.op0_kind == .mem,
+        0xDB => insn.op0_kind == .mem,
+        0xDF => insn.op0_kind == .mem or (insn.modrm_reg == 4 and insn.op0_reg == 0), // FNSTSW AX
+        else => false,
+    };
+}
+
+fn peekTargetKillsFlags(cpu: *const Cpu, start_eip: u32) bool {
+    var eip = start_eip;
+    for (0..6) |_| {
+        const code = cpu.memory.readArray(16, eip) orelse return false;
+        const insn = decoder.decode(code);
+        if (insn.length == 0) return false;
+        if (insnKillsAllFlags(&insn)) return true;
+        if (insnReadsFlags(&insn)) return false;
+        if (insnPreservesFlags(&insn)) {
+            eip +%= insn.length;
+            continue;
+        }
+        return false;
+    }
+    return false;
+}
+
+fn blockHeaderKillsFlags(insns: []const DecodedInsn) bool {
+    for (insns) |*d| {
+        const insn = &d.insn;
+        if (insnKillsAllFlags(insn)) return true;
+        if (insnReadsFlags(insn)) return false;
+        if (insnPreservesFlags(insn) or insnIsIncDec(insn)) continue;
+        return false;
+    }
+    return false;
+}
+
+/// Backward two-bit flag liveness (`other_live` = ZF/SF/OF/PF/AF, `cf_live` = CF).
+/// Allows `DEC`/`INC` loops (e.g. `dec ecx; jnz`) and cross-block flag kills
+/// to drop `PUSHFQ`/`POPFQ` (~40 cycles on Xeon) from null/SMC guards.
+fn computeFlagLiveness(cpu: *const Cpu, start_eip: u32, insns: []DecodedInsn) void {
+    const last = &insns[insns.len - 1];
+    var other_live = true;
+    var cf_live = true;
+
+    if (isJcc(&last.insn)) |_| {
+        const target = last.next_eip +% last.insn.imm;
+        const fall = last.next_eip;
+        const taken_kills = if (target == start_eip) blockHeaderKillsFlags(insns) else peekTargetKillsFlags(cpu, target);
+        const fall_kills = peekTargetKillsFlags(cpu, fall);
+        if (taken_kills and fall_kills) {
+            other_live = false;
+            cf_live = false;
+        }
+    } else if ((last.insn.opcode == 0xE8 or last.insn.opcode == 0xE9 or last.insn.opcode == 0xEB) and
+        last.insn.op0_kind == .rel and !last.insn.operand_size_override)
+    {
+        const target = last.next_eip +% last.insn.imm;
+        const kills = if (target == start_eip) blockHeaderKillsFlags(insns) else peekTargetKillsFlags(cpu, target);
+        if (kills) {
+            other_live = false;
+            cf_live = false;
+        }
+    }
+
     var i = insns.len;
     while (i > 0) {
         i -= 1;
-        insns[i].flags_live_after = live;
-        if (insnKillsAllFlags(&insns[i].insn)) live = false;
-        if (insnReadsFlags(&insns[i].insn)) live = true;
-        insns[i].flags_live_before = live;
+        const insn = &insns[i].insn;
+        insns[i].flags_live_after = other_live or cf_live;
+
+        if (insnKillsAllFlags(insn)) {
+            other_live = false;
+            cf_live = false;
+        } else if (insn.opcode == 0x10 or insn.opcode == 0x11 or insn.opcode == 0x12 or insn.opcode == 0x13 or
+            insn.opcode == 0x14 or insn.opcode == 0x15 or insn.opcode == 0x18 or insn.opcode == 0x19 or
+            insn.opcode == 0x1A or insn.opcode == 0x1B or insn.opcode == 0x1C or insn.opcode == 0x1D or
+            ((insn.opcode == 0x80 or insn.opcode == 0x81 or insn.opcode == 0x82 or insn.opcode == 0x83) and
+                insn.has_modrm and (insn.modrm_reg == 2 or insn.modrm_reg == 3)))
+        {
+            other_live = false;
+            cf_live = true;
+        } else if (insnIsIncDec(insn)) {
+            other_live = false;
+        } else if (insn.opcode == 0x0FAF or insn.opcode == 0x69 or insn.opcode == 0x6B) {
+            cf_live = false;
+        } else if ((insn.opcode >= 0x70 and insn.opcode <= 0x7F) or
+            (insn.opcode >= 0x0F80 and insn.opcode <= 0x0F8F) or
+            (insn.opcode >= 0x0F90 and insn.opcode <= 0x0F9F) or
+            (insn.opcode >= 0x0F40 and insn.opcode <= 0x0F4F))
+        {
+            const cc: u4 = @truncate(insn.opcode);
+            switch (cc >> 1) {
+                1 => cf_live = true, // B / AE
+                3 => {
+                    cf_live = true;
+                    other_live = true;
+                },
+                else => other_live = true,
+            }
+        } else if (insnReadsFlags(insn)) {
+            other_live = true;
+            cf_live = true;
+        } else if (!insnPreservesFlags(insn)) {
+            other_live = true;
+            cf_live = true;
+        }
+        insns[i].flags_live_before = other_live or cf_live;
     }
 }
 
@@ -308,7 +422,7 @@ fn emitInsn(
         return true;
     }
 
-    // Flat 32-bit REP string ops -> fast bulk Zig helper exits
+    // Flat 32-bit string ops: REP forms -> fast bulk Zig helpers; unprefixed STOS/MOVS -> native!
     if (!insn.address16 and insn.seg_override == null) {
         const rep_exit: ?ExitReason = blk: {
             if ((insn.rep or insn.repne) and insn.opcode == 0xA4) break :blk .rep_movsb;
@@ -323,6 +437,27 @@ fn emitInsn(
             e.movImm32(15, d.next_eip);
             e.jmpRel32To(jit.epilogue_addr);
             return true;
+        }
+        // Unprefixed STOSB (AA) / STOSD (AB) — honors hardware DF, zero-extends EDI back to 32-bit!
+        if (!insn.rep and !insn.repne and (insn.opcode == 0xAA or (insn.opcode == 0xAB and insn.op_size == .dword))) {
+            const sz: u32 = if (insn.opcode == 0xAB) 4 else 1;
+            e.movRegReg32(10, 7); // r10d = edi
+            if (!emitNullGuard(e, d, sz, stubs, stub_count)) return false;
+            e.b1(@truncate(insn.opcode)); // stosb / stosd (uses host rdi == zero-ext guest edi, eax == guest eax)
+            e.movRegReg32(7, 7); // wrap rdi to 32-bit
+            return emitSmcGuard(e, d, sz, stubs, stub_count);
+        }
+        // Unprefixed MOVSB (A4) / MOVSD (A5)
+        if (!insn.rep and !insn.repne and (insn.opcode == 0xA4 or (insn.opcode == 0xA5 and insn.op_size == .dword))) {
+            const sz: u32 = if (insn.opcode == 0xA5) 4 else 1;
+            e.movRegReg32(10, 6); // r10d = esi
+            if (!emitNullGuard(e, d, sz, stubs, stub_count)) return false;
+            e.movRegReg32(10, 7); // r10d = edi
+            if (!emitNullGuard(e, d, sz, stubs, stub_count)) return false;
+            e.b1(@truncate(insn.opcode)); // movsb / movsd
+            e.movRegReg32(6, 6);
+            e.movRegReg32(7, 7);
+            return emitSmcGuard(e, d, sz, stubs, stub_count);
         }
     }
 
@@ -1625,7 +1760,7 @@ fn emitInsn(
         // Packed integer binary SSE2 ops (reg-reg and reg-mem via XMM15)
         if (insn.op0_kind == .reg and (insn.op1_kind == .reg or insn.op1_kind == .mem)) {
             const is_sse2_int = switch (insn.opcode) {
-                0x0F60...0x0F69, 0x0F6C, 0x0F6D, 0x0F74...0x0F76, 0x0FD1...0x0FD5, 0x0FD8...0x0FE5, 0x0FE8...0x0FF6, 0x0FF8...0x0FFE => true,
+                0x0F60...0x0F6D, 0x0F74...0x0F76, 0x0FD1...0x0FD5, 0x0FD8...0x0FE5, 0x0FE8...0x0FF6, 0x0FF8...0x0FFE => true,
                 else => false,
             };
             if (is_sse2_int) {
@@ -1769,7 +1904,7 @@ pub fn compileBlock(jit: *NativeJit, cpu: *const Cpu, start_eip: u32) ?usize {
     const end_eip = cur_eip;
     const code_len = end_eip -% start_eip;
     const insns = decoded[0..count];
-    computeFlagLiveness(insns);
+    computeFlagLiveness(cpu, start_eip, insns);
 
     // Align block entry to 16 bytes for optimal front-end fetch.
     var e = Emitter{ .buf = jit.slab, .pos = (jit.pos + 15) & ~@as(usize, 15) };

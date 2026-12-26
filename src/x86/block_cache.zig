@@ -22,6 +22,8 @@ const exception = @import("exception.zig");
 const ir = @import("block_cache/ir.zig");
 const compiler = @import("block_cache/compiler.zig");
 const mem_ops = @import("block_cache/mem_ops.zig");
+const fp_ops = @import("block_cache/fp_ops.zig");
+const hot_loop = @import("block_cache/hot_loop.zig");
 
 const Cpu = cpu_mod.Cpu;
 const OpSize = flags_mod.OpSize;
@@ -2532,6 +2534,171 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const link = links[@as(u32, @bitCast(op.imm))];
                 const target_op: u16 = if (v != 0) @truncate(link) else @truncate(link >> 16);
                 pc = ops_base + target_op;
+                continue :sw nextTag(pc);
+            },
+
+            // --- Extended indexed loads/stores, integer ALU, SSE/SSE2 FP, inline x87, and unrolled hot loops ---
+            .load32_isd => {
+                const op = pc[0];
+                const addr = (r[@as(u3, @truncate(op.c))] << @as(u2, @truncate(op.c >> 4))) +% @as(u32, @bitCast(op.imm));
+                acc = Mem.read32(mem_ptr, mem_base, mem_limit, addr);
+                r[@as(u3, @truncate(op.a))] = acc;
+                pc += 1;
+                continue :sw nextTag(pc);
+            },
+            .store32_isd => {
+                const op = pc[0];
+                const addr = (r[@as(u3, @truncate(op.c))] << @as(u2, @truncate(op.c >> 4))) +% @as(u32, @bitCast(op.imm));
+                Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, r[@as(u3, @truncate(op.a))]);
+                if (cache.pageHasCodeSpan(addr, 4)) {
+                    @branchHint(.unlikely);
+                    if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 4)) |re| {
+                        rsb = @splat(.{});
+                        next_eip = re;
+                        continue :outer;
+                    }
+                }
+                pc += 1;
+                continue :sw nextTag(pc);
+            },
+            .load8z_isd => {
+                const op = pc[0];
+                const addr = (r[@as(u3, @truncate(op.c))] << @as(u2, @truncate(op.c >> 4))) +% @as(u32, @bitCast(op.imm));
+                acc = Mem.read8(mem_ptr, mem_base, mem_limit, addr);
+                r[@as(u3, @truncate(op.a))] = acc;
+                pc += 1;
+                continue :sw nextTag(pc);
+            },
+            .load16z_isd => {
+                const op = pc[0];
+                const addr = (r[@as(u3, @truncate(op.c))] << @as(u2, @truncate(op.c >> 4))) +% @as(u32, @bitCast(op.imm));
+                acc = Mem.read16(mem_ptr, mem_base, mem_limit, addr);
+                r[@as(u3, @truncate(op.a))] = acc;
+                pc += 1;
+                continue :sw nextTag(pc);
+            },
+            .alu_ext_nf => {
+                acc = fp_ops.execAluExt(cpu, &r, pc[0]);
+                pc += 1;
+                continue :sw nextTag(pc);
+            },
+            .div_r => {
+                if (!fp_ops.execDivR(&r, pc[0])) {
+                    const fb = Op{ .tag = .fallback, .a = pc[1].a, .b = 0, .imm = pc[1].imm };
+                    if (mem_ops.execFallback(Callbacks, cpu, cache, &r, cur_block_eip, fb)) |target| {
+                        if (cpu.halted) return true;
+                        rsb = @splat(.{});
+                        next_eip = target;
+                        continue :outer;
+                    }
+                }
+                pc += 2;
+                continue :sw nextTag(pc);
+            },
+            .alu_r_m32_ext => {
+                const op_idx: u16 = @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op));
+                if (fp_ops.execMemExt(linear, cpu, cache, &r, pc[0], op_idx, mem_ptr, mem_base, mem_limit, writable_tail)) |re| {
+                    rsb = @splat(.{});
+                    next_eip = re;
+                    continue :outer;
+                }
+                pc += 1;
+                continue :sw nextTag(pc);
+            },
+            .alu8_ext => {
+                fp_ops.execAlu8Ext(cpu, &r, pc[0]);
+                pc += 1;
+                continue :sw nextTag(pc);
+            },
+            .sse_mov_ext => {
+                const op_idx: u16 = @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op));
+                if (fp_ops.execSseMovExt(linear, cpu, cache, &r, pc[0], op_idx, mem_ptr, mem_base, mem_limit, writable_tail, w0_start, w0_len)) |re| {
+                    rsb = @splat(.{});
+                    next_eip = re;
+                    continue :outer;
+                }
+                pc += 1;
+                continue :sw nextTag(pc);
+            },
+            .sse_fp_rr => {
+                fp_ops.execSseFpRR(cpu, pc[0]);
+                pc += 1;
+                continue :sw nextTag(pc);
+            },
+            .sse_fp_mem => {
+                fp_ops.execSseFpMem(linear, cpu, &r, pc[0], mem_ptr, mem_base, mem_limit);
+                pc += 1;
+                continue :sw nextTag(pc);
+            },
+            .sse_ucomis => {
+                fp_ops.execSseUcomis(linear, cpu, &r, pc[0], mem_ptr, mem_base, mem_limit);
+                pc += 1;
+                continue :sw nextTag(pc);
+            },
+            .sse_cvt => {
+                fp_ops.execSseCvt(linear, cpu, &r, pc[0], mem_ptr, mem_base, mem_limit);
+                pc += 1;
+                continue :sw nextTag(pc);
+            },
+            .x87_reg => {
+                if (!fp_ops.execX87Reg(cpu, &r, pc[0])) {
+                    const fb = Op{ .tag = .fallback, .a = pc[0].b >> 3, .b = 0, .imm = pc[0].imm };
+                    if (mem_ops.execFallback(Callbacks, cpu, cache, &r, cur_block_eip, fb)) |target| {
+                        if (cpu.halted) return true;
+                        rsb = @splat(.{});
+                        next_eip = target;
+                        continue :outer;
+                    }
+                }
+                pc += 1;
+                continue :sw nextTag(pc);
+            },
+            .x87_mem => {
+                const op_idx: u16 = @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op));
+                switch (fp_ops.execX87Mem(linear, cpu, cache, &r, pc[0], op_idx, mem_ptr, mem_base, mem_limit, writable_tail, w0_start, w0_len)) {
+                    .ok => {},
+                    .smc => |re| {
+                        rsb = @splat(.{});
+                        next_eip = re;
+                        continue :outer;
+                    },
+                    .fallback => {
+                        const fb = Op{ .tag = .fallback, .a = pc[1].a, .b = 0, .imm = pc[1].imm };
+                        if (mem_ops.execFallback(Callbacks, cpu, cache, &r, cur_block_eip, fb)) |target| {
+                            if (cpu.halted) return true;
+                            rsb = @splat(.{});
+                            next_eip = target;
+                            continue :outer;
+                        }
+                    },
+                }
+                pc += 2;
+                continue :sw nextTag(pc);
+            },
+            .hot_alu_loop => {
+                const hidx: usize = @intCast(@as(u32, @bitCast(pc[0].imm)));
+                hot_loop.execHotAluLoop(&cache.hot_loops[hidx], &r, cpu);
+                pc += 1;
+                continue :sw nextTag(pc);
+            },
+            .hot_mem_loop => {
+                const hidx: usize = @intCast(@as(u32, @bitCast(pc[0].imm)));
+                const op_idx: u16 = @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op));
+                if (hot_loop.execHotMemLoop(linear, &cache.hot_loops[hidx], cpu, cache, &r, op_idx, mem_ptr, mem_base, mem_limit, writable_tail, w0_start, w0_len)) |re| {
+                    rsb = @splat(.{});
+                    next_eip = re;
+                    continue :outer;
+                }
+                pc += 1;
+                continue :sw nextTag(pc);
+            },
+            .strcpy_ptr_loop => {
+                pc += 1;
+                continue :sw nextTag(pc);
+            },
+            .sse_sum_u8_loop => {
+                hot_loop.execSseSumU8Loop(linear, cpu, &r, pc[0], mem_ptr, mem_base, mem_limit);
+                pc += 1;
                 continue :sw nextTag(pc);
             },
             _ => {

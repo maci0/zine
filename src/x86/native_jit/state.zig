@@ -7,7 +7,7 @@ const cpu_mod = @import("../cpu.zig");
 
 const Cpu = cpu_mod.Cpu;
 
-pub const supported = builtin.cpu.arch == .x86_64 and builtin.os.tag == .linux;
+pub const supported = builtin.cpu.arch == .x86_64 and (builtin.os.tag == .linux or builtin.os.tag == .macos);
 
 pub const CODE_SLAB_SIZE: usize = 4 * 1024 * 1024;
 pub const TABLE_BITS = 12;
