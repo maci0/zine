@@ -12,7 +12,8 @@ const OFF_GPRS = state.OFF_GPRS;
 const OFF_EFLAGS = state.OFF_EFLAGS;
 const OFF_EXIT_REASON = state.OFF_EXIT_REASON;
 const OFF_NEXT_EIP = state.OFF_NEXT_EIP;
-const OFF_XMM = state.OFF_XMM;
+const OFF_HOST_MXCSR = state.OFF_HOST_MXCSR;
+const OFF_FXSAVE = state.OFF_FXSAVE;
 const OFF_FS_BASE = state.OFF_FS_BASE;
 const OFF_TABLE = state.OFF_TABLE;
 
@@ -341,10 +342,11 @@ pub fn emitTrampolineAndEpilogue(self: *NativeJit) void {
     e.b(&.{ 0x49, 0x89, 0xFD });
     e.b(&.{ 0x49, 0x89, 0xF7 });
 
-    // Load XMM0..XMM7 from [r13 + OFF_XMM + 16*k]
-    for (0..8) |k| {
-        e.movdquLoadState(@intCast(k), OFF_XMM + @as(i32, @intCast(k * 16)));
-    }
+    // Save host MXCSR and load guest XMM0..7 + 80-bit x87 FPU state via FXRSTOR
+    e.b(&.{ 0x41, 0x0F, 0xAE, 0x9D }); // stmxcsr [r13 + OFF_HOST_MXCSR]
+    e.i32le(OFF_HOST_MXCSR);
+    e.b(&.{ 0x41, 0x0F, 0xAE, 0x8D }); // fxrstor [r13 + OFF_FXSAVE]
+    e.i32le(OFF_FXSAVE);
 
     // Load EFLAGS from [r13 + OFF_EFLAGS]
     e.movLoadState32(0, OFF_EFLAGS); // mov eax, [r13 + OFF_EFLAGS]
@@ -372,10 +374,12 @@ pub fn emitTrampolineAndEpilogue(self: *NativeJit) void {
     for (0..8) |k| {
         e.movStoreState32(OFF_GPRS + @as(i32, @intCast(k * 4)), g2h(@intCast(k)));
     }
-    // Save XMM0..XMM7
-    for (0..8) |k| {
-        e.movdquStoreState(OFF_XMM + @as(i32, @intCast(k * 16)), @intCast(k));
-    }
+    // Save guest XMM0..7 + 80-bit x87 FPU state via FXSAVE, then restore host FPU/MXCSR
+    e.b(&.{ 0x41, 0x0F, 0xAE, 0x85 }); // fxsave [r13 + OFF_FXSAVE]
+    e.i32le(OFF_FXSAVE);
+    e.b(&.{ 0xDB, 0xE3 }); // fninit (reset x87 stack/CW for System V ABI)
+    e.b(&.{ 0x41, 0x0F, 0xAE, 0x95 }); // ldmxcsr [r13 + OFF_HOST_MXCSR]
+    e.i32le(OFF_HOST_MXCSR);
     // Save exit_reason (r14d) and next_eip (r15d)
     e.movStoreState32(OFF_EXIT_REASON, 14);
     e.movStoreState32(OFF_NEXT_EIP, 15);

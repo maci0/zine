@@ -25,6 +25,7 @@ const OFF_FS_BASE = state.OFF_FS_BASE;
 const OFF_AUX1 = state.OFF_AUX1;
 const OFF_AUX2 = state.OFF_AUX2;
 const OFF_AUX3 = state.OFF_AUX3;
+const OFF_FPU_UNMASKED = state.OFF_FPU_UNMASKED;
 const OFF_WCODE_BYTES = state.OFF_WCODE_BYTES;
 
 // --- Cold Stub Tracking (appended after block body) ---
@@ -68,6 +69,7 @@ fn insnReadsFlags(insn: *const Instruction) bool {
         0x9C, 0x9F, 0xCE, 0xE0, 0xE1 => true,
         0x27, 0x2F, 0x37, 0x3F => true,
         0xC0, 0xC1, 0xD0, 0xD1, 0xD2, 0xD3 => insn.modrm_reg == 2 or insn.modrm_reg == 3,
+        0xDA, 0xDB => insn.op0_kind == .reg and insn.modrm_reg < 4, // FCMOVcc
         0xF5 => true,
         else => false,
     };
@@ -78,6 +80,8 @@ fn insnKillsAllFlags(insn: *const Instruction) bool {
         0x00...0x05, 0x08...0x0D, 0x20...0x25, 0x28...0x2D, 0x30...0x35, 0x38...0x3D => true,
         0x80, 0x81, 0x82, 0x83 => insn.has_modrm and insn.modrm_reg != 2 and insn.modrm_reg != 3,
         0x84, 0x85, 0xA8, 0xA9 => true,
+        0x0F2E, 0x0F2F => true, // UCOMI/COMI
+        0xDB, 0xDF => insn.op0_kind == .reg and (insn.modrm_reg == 5 or insn.modrm_reg == 6), // FUCOMI/FCOMI(P)
         0xF6, 0xF7 => insn.has_modrm and (insn.modrm_reg == 0 or insn.modrm_reg == 1 or insn.modrm_reg == 3),
         else => false,
     };
@@ -868,70 +872,706 @@ fn emitInsn(
         return true;
     }
 
-    // CMOVcc r32, r32 (0F 40-4F)
-    if (insn.opcode >= 0x0F40 and insn.opcode <= 0x0F4F and !insn.operand_size_override and
-        insn.op0_kind == .reg and insn.op1_kind == .reg)
-    {
+    // CMOVcc r32, r/m32 (0F 40-4F)
+    if (insn.opcode >= 0x0F40 and insn.opcode <= 0x0F4F and !insn.operand_size_override and insn.op0_kind == .reg) {
         const hd = g2h(insn.op0_reg);
-        const hs = g2h(insn.op1_reg);
-        e.rex(false, hd >= 8, false, hs >= 8);
-        e.b(&.{ 0x0F, @truncate(insn.opcode) });
-        e.modrm(3, @truncate(hd), @truncate(hs));
+        if (insn.op1_kind == .reg) {
+            const hs = g2h(insn.op1_reg);
+            e.rex(false, hd >= 8, false, hs >= 8);
+            e.b(&.{ 0x0F, @truncate(insn.opcode) });
+            e.modrm(3, @truncate(hd), @truncate(hs));
+            return true;
+        }
+        if (insn.op1_kind == .mem) {
+            if (!e.leaGuestMem(10, insn)) return false;
+            if (!emitNullGuard(e, d, 4, stubs, stub_count)) return false;
+            e.rex(false, hd >= 8, false, true);
+            e.b(&.{ 0x0F, @truncate(insn.opcode) });
+            e.modrm(0, @truncate(hd), 2);
+            return true;
+        }
+    }
+
+    // SETcc m8 (0F 90-9F)
+    if (insn.opcode >= 0x0F90 and insn.opcode <= 0x0F9F and insn.op0_kind == .mem) {
+        if (!e.leaGuestMem(10, insn)) return false;
+        if (!emitNullGuard(e, d, 1, stubs, stub_count)) return false;
+        e.b(&.{ 0x41, 0x0F, @truncate(insn.opcode), 0x02 }); // setcc byte ptr [r10]
+        return emitSmcGuard(e, d, 1, stubs, stub_count);
+    }
+
+    // --- Additional hot integer ops (8-bit, 16-bit, mem forms, DIV/IDIV, SHLD/SHRD, BT/BSF/BSR) ---
+    // Flag manipulation & sign-extension: CLC/STC/CMC/SAHF/LAHF/CWDE/CBW/CWD
+    if (insn.opcode == 0xF8 or insn.opcode == 0xF9 or insn.opcode == 0xF5 or insn.opcode == 0x9E or insn.opcode == 0x9F) {
+        e.b1(@truncate(insn.opcode));
+        return true;
+    }
+    if (insn.opcode == 0x98) {
+        if (insn.operand_size_override) e.b1(0x66);
+        e.b1(0x98);
+        return true;
+    }
+    if (insn.opcode == 0x99 and insn.operand_size_override) {
+        e.b(&.{ 0x66, 0x99 });
         return true;
     }
 
-    // --- Hot SSE2 ops (1:1 native XMM0..XMM7!) ---
-    // MOVUPS / MOVAPS / MOVDQU / MOVDQA 128-bit load (emit movups/movdqu for unaligned safety)
-    if (((insn.opcode == 0x0F10 or insn.opcode == 0x0F28) and !insn.rep and !insn.repne and !insn.operand_size_override) or
-        (insn.opcode == 0x0F6F and (insn.rep or insn.operand_size_override) and !insn.repne))
+    // MOV AL, moffs8 (A0) / MOV moffs8, AL (A2)
+    if (insn.opcode == 0xA0 and insn.op0_kind == .mem and !insn.address16) {
+        if (!e.leaGuestMem(10, insn)) return false;
+        if (!emitNullGuard(e, d, 1, stubs, stub_count)) return false;
+        e.b(&.{ 0x41, 0x8A, 0x02 }); // mov al, [r10]
+        return true;
+    }
+    if (insn.opcode == 0xA2 and insn.op1_kind == .mem and !insn.address16) {
+        if (!e.leaGuestMem(10, insn)) return false;
+        if (!emitNullGuard(e, d, 1, stubs, stub_count)) return false;
+        e.b(&.{ 0x41, 0x88, 0x02 }); // mov [r10], al
+        return emitSmcGuard(e, d, 1, stubs, stub_count);
+    }
+
+    // 8-bit ALU AL, imm8 (04, 0C, 14, 1C, 24, 2C, 34, 3C)
+    if (insn.opcode == 0x04 or insn.opcode == 0x0C or insn.opcode == 0x14 or insn.opcode == 0x1C or
+        insn.opcode == 0x24 or insn.opcode == 0x2C or insn.opcode == 0x34 or insn.opcode == 0x3C)
     {
-        if (insn.op0_kind == .reg and insn.op1_kind == .mem) {
-            if (!e.leaGuestMem(10, insn)) return false;
-            if (!emitNullGuard(e, d, 16, stubs, stub_count)) return false;
-            e.b(&.{ 0x41, 0x0F, 0x10 }); // movups xmm, [r10]
-            e.modrm(0, insn.op0_reg, 2);
+        e.b(&.{ @truncate(insn.opcode), @truncate(insn.imm) });
+        return true;
+    }
+
+    // 8-bit ALU m8, r8 (00, 08, 10, 18, 20, 28, 30, 38) when r8 < 4
+    if (insn.op0_kind == .mem and insn.op1_kind == .reg and insn.op1_reg < 4 and
+        (insn.opcode == 0x00 or insn.opcode == 0x08 or insn.opcode == 0x10 or insn.opcode == 0x18 or
+            insn.opcode == 0x20 or insn.opcode == 0x28 or insn.opcode == 0x30 or insn.opcode == 0x38))
+    {
+        if (!e.leaGuestMem(10, insn)) return false;
+        if (!emitNullGuard(e, d, 1, stubs, stub_count)) return false;
+        e.b(&.{ 0x41, @truncate(insn.opcode), (@as(u8, insn.op1_reg) << 3) | 2 });
+        if (insn.opcode == 0x38) return true; // CMP doesn't write
+        return emitSmcGuard(e, d, 1, stubs, stub_count);
+    }
+
+    // 8-bit shifts/rotates r8 (C0, D0, D2) — no REX so AL..BL, AH..BH 1:1
+    if ((insn.opcode == 0xC0 or insn.opcode == 0xD0 or insn.opcode == 0xD2) and
+        insn.op0_kind == .reg and insn.has_modrm and insn.modrm_reg != 2 and insn.modrm_reg != 3)
+    {
+        e.b1(@truncate(insn.opcode));
+        e.modrm(3, insn.modrm_reg, insn.op0_reg);
+        if (insn.opcode == 0xC0) e.b1(@truncate(insn.imm));
+        return true;
+    }
+    // 8-bit NOT / NEG / MUL / IMUL r8 (F6 /2../5)
+    if (insn.opcode == 0xF6 and insn.op0_kind == .reg and insn.has_modrm and insn.modrm_reg >= 2 and insn.modrm_reg <= 5) {
+        e.b1(0xF6);
+        e.modrm(3, insn.modrm_reg, insn.op0_reg);
+        return true;
+    }
+    // 8-bit TEST m8, r8 (84) / TEST m8, imm8 (F6 /0)
+    if (insn.opcode == 0x84 and insn.op0_kind == .mem and insn.op1_kind == .reg and insn.op1_reg < 4) {
+        if (!e.leaGuestMem(10, insn)) return false;
+        if (!emitNullGuard(e, d, 1, stubs, stub_count)) return false;
+        e.b(&.{ 0x41, 0x84, (@as(u8, insn.op1_reg) << 3) | 2 });
+        return true;
+    }
+    if (insn.opcode == 0xF6 and insn.has_modrm and insn.modrm_reg <= 1 and insn.op0_kind == .mem) {
+        if (!e.leaGuestMem(10, insn)) return false;
+        if (!emitNullGuard(e, d, 1, stubs, stub_count)) return false;
+        e.b(&.{ 0x41, 0xF6, 0x02, @truncate(insn.imm) });
+        return true;
+    }
+    // 8-bit INC / DEC r/m8 (FE /0, /1)
+    if (insn.opcode == 0xFE and insn.has_modrm and insn.modrm_reg <= 1) {
+        if (insn.op0_kind == .reg) {
+            e.b1(0xFE);
+            e.modrm(3, insn.modrm_reg, insn.op0_reg);
             return true;
         }
+        if (insn.op0_kind == .mem) {
+            if (!e.leaGuestMem(10, insn)) return false;
+            if (!emitNullGuard(e, d, 1, stubs, stub_count)) return false;
+            e.b(&.{ 0x41, 0xFE });
+            e.modrm(0, insn.modrm_reg, 2);
+            return emitSmcGuard(e, d, 1, stubs, stub_count);
+        }
+    }
+
+    // 32-bit INC / DEC m32 (FF /0, /1)
+    if (insn.opcode == 0xFF and insn.op_size == .dword and insn.has_modrm and insn.modrm_reg <= 1 and insn.op0_kind == .mem) {
+        if (!e.leaGuestMem(10, insn)) return false;
+        if (!emitNullGuard(e, d, 4, stubs, stub_count)) return false;
+        e.b(&.{ 0x41, 0xFF });
+        e.modrm(0, insn.modrm_reg, 2);
+        return emitSmcGuard(e, d, 4, stubs, stub_count);
+    }
+    // 32-bit TEST m32, r32 (85) / TEST m32, imm32 (F7 /0)
+    if (insn.opcode == 0x85 and insn.op_size == .dword and insn.op0_kind == .mem and insn.op1_kind == .reg) {
+        const hs = g2h(insn.op1_reg);
+        if (!e.leaGuestMem(10, insn)) return false;
+        if (!emitNullGuard(e, d, 4, stubs, stub_count)) return false;
+        e.rex(false, hs >= 8, false, true);
+        e.b1(0x85);
+        e.modrm(0, @truncate(hs), 2);
+        return true;
+    }
+    if (insn.opcode == 0xF7 and insn.op_size == .dword and insn.has_modrm and insn.modrm_reg <= 1 and insn.op0_kind == .mem) {
+        if (!e.leaGuestMem(10, insn)) return false;
+        if (!emitNullGuard(e, d, 4, stubs, stub_count)) return false;
+        e.b(&.{ 0x41, 0xF7, 0x02 });
+        e.u32le(insn.imm);
+        return true;
+    }
+    // 32-bit Shifts/Rotates m32 (C1, D1, D3)
+    if ((insn.opcode == 0xC1 or insn.opcode == 0xD1 or insn.opcode == 0xD3) and insn.op_size == .dword and
+        insn.op0_kind == .mem and insn.has_modrm and insn.modrm_reg != 2 and insn.modrm_reg != 3)
+    {
+        if (!e.leaGuestMem(10, insn)) return false;
+        if (!emitNullGuard(e, d, 4, stubs, stub_count)) return false;
+        e.b(&.{ 0x41, @truncate(insn.opcode) });
+        e.modrm(0, insn.modrm_reg, 2);
+        if (insn.opcode == 0xC1) e.b1(@truncate(insn.imm));
+        return emitSmcGuard(e, d, 4, stubs, stub_count);
+    }
+    // 32-bit NOT / NEG / MUL / IMUL m32 (F7 /2../5)
+    if (insn.opcode == 0xF7 and insn.op_size == .dword and insn.op0_kind == .mem and insn.has_modrm and
+        insn.modrm_reg >= 2 and insn.modrm_reg <= 5)
+    {
+        if (!e.leaGuestMem(10, insn)) return false;
+        if (!emitNullGuard(e, d, 4, stubs, stub_count)) return false;
+        e.b(&.{ 0x41, 0xF7 });
+        e.modrm(0, insn.modrm_reg, 2);
+        if (insn.modrm_reg >= 4) return true; // MUL/IMUL only read memory
+        return emitSmcGuard(e, d, 4, stubs, stub_count);
+    }
+    // 32-bit IMUL r32, m32, imm (69, 6B)
+    if ((insn.opcode == 0x69 or insn.opcode == 0x6B) and insn.op_size == .dword and insn.op0_kind == .reg and insn.op1_kind == .mem) {
+        const hd = g2h(insn.op0_reg);
+        if (!e.leaGuestMem(10, insn)) return false;
+        if (!emitNullGuard(e, d, 4, stubs, stub_count)) return false;
+        e.rex(false, hd >= 8, false, true);
+        e.b1(@truncate(insn.opcode));
+        e.modrm(0, @truncate(hd), 2);
+        if (insn.opcode == 0x6B) e.b1(@truncate(insn.imm)) else e.u32le(insn.imm);
+        return true;
+    }
+
+    // 32-bit guarded DIV / IDIV r/m32 (F7 /6, /7) — guards div-by-0 & quotient overflow -> fallback
+    if (insn.opcode == 0xF7 and insn.op_size == .dword and insn.has_modrm and (insn.modrm_reg == 6 or insn.modrm_reg == 7)) {
+        if (stub_count.* + 4 > MAX_STUBS) return false;
+        if (insn.op0_kind == .reg) {
+            e.movRegReg32(11, g2h(insn.op0_reg));
+        } else if (insn.op0_kind == .mem) {
+            if (!e.leaGuestMem(10, insn)) return false;
+            if (!emitNullGuard(e, d, 4, stubs, stub_count)) return false;
+            e.b(&.{ 0x45, 0x8B, 0x1A }); // mov r11d, [r10]
+        } else return false;
+        const preserve = d.flags_live_before;
+        if (preserve) e.b1(0x9C);
+        // test r11d, r11d; jz fallback
+        e.b(&.{ 0x45, 0x85, 0xDB });
+        const jz0 = e.jccRel32Placeholder(0x4);
+        stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = jz0, .eip = d.eip, .popfq = preserve };
+        stub_count.* += 1;
+        if (insn.modrm_reg == 6) {
+            // Unsigned DIV: overflow iff edx >= r11d
+            e.b(&.{ 0x44, 0x39, 0xDA }); // cmp edx, r11d
+            const jae0 = e.jccRel32Placeholder(0x3);
+            stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = jae0, .eip = d.eip, .popfq = preserve };
+            stub_count.* += 1;
+            if (preserve) e.b1(0x9D);
+            e.b(&.{ 0x41, 0xF7, 0xF3 }); // div r11d
+        } else {
+            // Signed IDIV: fast-path when edx:eax is sign-extended 32-bit int and not (INT_MIN / -1)
+            e.b(&.{ 0x41, 0x89, 0xC2 }); // mov r10d, eax
+            e.b(&.{ 0x41, 0xC1, 0xFA, 31 }); // sar r10d, 31
+            e.b(&.{ 0x41, 0x39, 0xD2 }); // cmp r10d, edx
+            const jne0 = e.jccRel32Placeholder(0x5);
+            stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = jne0, .eip = d.eip, .popfq = preserve };
+            stub_count.* += 1;
+            // if (eax == 0x80000000 && r11d == -1) goto fallback
+            e.b(&.{ 0x3D, 0x00, 0x00, 0x00, 0x80 }); // cmp eax, 0x80000000
+            e.b(&.{ 0x75, 0x0A }); // jne +10 (skip cmp r11d,-1 [4B] + je rel32 [6B])
+            e.b(&.{ 0x41, 0x83, 0xFB, 0xFF }); // cmp r11d, -1
+            const je1 = e.jccRel32Placeholder(0x4);
+            stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = je1, .eip = d.eip, .popfq = preserve };
+            stub_count.* += 1;
+            if (preserve) e.b1(0x9D);
+            e.b(&.{ 0x41, 0xF7, 0xFB }); // idiv r11d
+        }
+        return true;
+    }
+
+    // 32-bit SHLD / SHRD (0F A4/A5/AC/AD)
+    if ((insn.opcode == 0x0FA4 or insn.opcode == 0x0FA5 or insn.opcode == 0x0FAC or insn.opcode == 0x0FAD) and
+        insn.op_size == .dword and insn.op1_kind == .reg)
+    {
+        const hs = g2h(insn.op1_reg);
+        const has_imm = insn.opcode == 0x0FA4 or insn.opcode == 0x0FAC;
+        if (insn.op0_kind == .reg) {
+            const hd = g2h(insn.op0_reg);
+            e.rex(false, hs >= 8, false, hd >= 8);
+            e.b(&.{ 0x0F, @truncate(insn.opcode) });
+            e.modrm(3, @truncate(hs), @truncate(hd));
+            if (has_imm) e.b1(@truncate(insn.imm));
+            return true;
+        }
+        if (insn.op0_kind == .mem) {
+            if (!e.leaGuestMem(10, insn)) return false;
+            if (!emitNullGuard(e, d, 4, stubs, stub_count)) return false;
+            e.rex(false, hs >= 8, false, true);
+            e.b(&.{ 0x0F, @truncate(insn.opcode) });
+            e.modrm(0, @truncate(hs), 2);
+            if (has_imm) e.b1(@truncate(insn.imm));
+            return emitSmcGuard(e, d, 4, stubs, stub_count);
+        }
+    }
+
+    // 32-bit BSF / BSR (0F BC, 0F BD)
+    if ((insn.opcode == 0x0FBC or insn.opcode == 0x0FBD) and insn.op_size == .dword and insn.op0_kind == .reg) {
+        const hd = g2h(insn.op0_reg);
+        if (insn.op1_kind == .reg) {
+            const hs = g2h(insn.op1_reg);
+            e.rex(false, hd >= 8, false, hs >= 8);
+            e.b(&.{ 0x0F, @truncate(insn.opcode) });
+            e.modrm(3, @truncate(hd), @truncate(hs));
+            return true;
+        }
+        if (insn.op1_kind == .mem) {
+            if (!e.leaGuestMem(10, insn)) return false;
+            if (!emitNullGuard(e, d, 4, stubs, stub_count)) return false;
+            e.rex(false, hd >= 8, false, true);
+            e.b(&.{ 0x0F, @truncate(insn.opcode) });
+            e.modrm(0, @truncate(hd), 2);
+            return true;
+        }
+    }
+
+    // 32-bit BT / BTS / BTR / BTC r32 (0F A3/AB/B3/BB reg, 0F BA imm8)
+    if (insn.op_size == .dword and insn.op0_kind == .reg) {
+        if ((insn.opcode == 0x0FA3 or insn.opcode == 0x0FAB or insn.opcode == 0x0FB3 or insn.opcode == 0x0FBB) and insn.op1_kind == .reg) {
+            const hd = g2h(insn.op0_reg);
+            const hs = g2h(insn.op1_reg);
+            e.rex(false, hs >= 8, false, hd >= 8);
+            e.b(&.{ 0x0F, @truncate(insn.opcode) });
+            e.modrm(3, @truncate(hs), @truncate(hd));
+            return true;
+        }
+        if (insn.opcode == 0x0FBA and insn.has_modrm and insn.modrm_reg >= 4) {
+            const hd = g2h(insn.op0_reg);
+            e.rex(false, false, false, hd >= 8);
+            e.b(&.{ 0x0F, 0xBA });
+            e.modrm(3, insn.modrm_reg, @truncate(hd));
+            e.b1(@truncate(insn.imm));
+            return true;
+        }
+    }
+
+    // --- 16-bit ALU / CMP / TEST / INC / DEC / SHIFT / MOV imm16 (operand_size_override) ---
+    if (insn.op_size == .word and insn.operand_size_override) {
+        if (insn.opcode >= 0xB8 and insn.opcode <= 0xBF) {
+            const hd = g2h(insn.op0_reg);
+            e.b1(0x66);
+            e.rex(false, false, false, hd >= 8);
+            e.b1(0xB8 + @as(u8, hd & 7));
+            e.u16le(@truncate(insn.imm));
+            return true;
+        }
+        if (insn.opcode >= 0x40 and insn.opcode <= 0x4F) {
+            const hd = g2h(insn.op0_reg);
+            e.b1(0x66);
+            e.rex(false, false, false, hd >= 8);
+            e.b1(0xFF);
+            e.modrm(3, if (insn.opcode < 0x48) 0 else 1, @truncate(hd));
+            return true;
+        }
+        // 16-bit ALU reg-reg
         if (insn.op0_kind == .reg and insn.op1_kind == .reg) {
+            const grp16: ?u3 = switch (insn.opcode) {
+                0x01, 0x03 => 0,
+                0x09, 0x0B => 1,
+                0x11, 0x13 => 2,
+                0x19, 0x1B => 3,
+                0x21, 0x23 => 4,
+                0x29, 0x2B => 5,
+                0x31, 0x33 => 6,
+                0x39, 0x3B => 7,
+                else => null,
+            };
+            if (grp16) |grp| {
+                const hd = g2h(insn.op0_reg);
+                const hs = g2h(insn.op1_reg);
+                e.b1(0x66);
+                e.rex(false, hd >= 8, false, hs >= 8);
+                e.b1(aluGrpOpcodeRegRm(grp));
+                e.modrm(3, @truncate(hd), @truncate(hs));
+                return true;
+            }
+            if (insn.opcode == 0x85) {
+                const hd = g2h(insn.op0_reg);
+                const hs = g2h(insn.op1_reg);
+                e.b1(0x66);
+                e.rex(false, hs >= 8, false, hd >= 8);
+                e.b1(0x85);
+                e.modrm(3, @truncate(hs), @truncate(hd));
+                return true;
+            }
+        }
+        // 16-bit ALU r16, m16
+        if (insn.op0_kind == .reg and insn.op1_kind == .mem and
+            (insn.opcode == 0x03 or insn.opcode == 0x0B or insn.opcode == 0x13 or insn.opcode == 0x1B or
+                insn.opcode == 0x23 or insn.opcode == 0x2B or insn.opcode == 0x33 or insn.opcode == 0x3B))
+        {
+            const hd = g2h(insn.op0_reg);
+            if (!e.leaGuestMem(10, insn)) return false;
+            if (!emitNullGuard(e, d, 2, stubs, stub_count)) return false;
+            e.b1(0x66);
+            e.rex(false, hd >= 8, false, true);
+            e.b1(@truncate(insn.opcode));
+            e.modrm(0, @truncate(hd), 2);
+            return true;
+        }
+        // 16-bit ALU m16, r16
+        if (insn.op0_kind == .mem and insn.op1_kind == .reg and
+            (insn.opcode == 0x01 or insn.opcode == 0x09 or insn.opcode == 0x11 or insn.opcode == 0x19 or
+                insn.opcode == 0x21 or insn.opcode == 0x29 or insn.opcode == 0x31 or insn.opcode == 0x39))
+        {
+            const hs = g2h(insn.op1_reg);
+            if (!e.leaGuestMem(10, insn)) return false;
+            if (!emitNullGuard(e, d, 2, stubs, stub_count)) return false;
+            e.b1(0x66);
+            e.rex(false, hs >= 8, false, true);
+            e.b1(@truncate(insn.opcode));
+            e.modrm(0, @truncate(hs), 2);
+            if (insn.opcode == 0x39) return true;
+            return emitSmcGuard(e, d, 2, stubs, stub_count);
+        }
+        // 16-bit ALU r/m16, imm16/imm8 (05..3D, 81, 83)
+        if (insn.op0_kind == .reg) {
+            const grp16i: ?u3 = switch (insn.opcode) {
+                0x05 => 0,
+                0x0D => 1,
+                0x15 => 2,
+                0x1D => 3,
+                0x25 => 4,
+                0x2D => 5,
+                0x35 => 6,
+                0x3D => 7,
+                0x81, 0x83 => if (insn.has_modrm) insn.modrm_reg else null,
+                else => null,
+            };
+            if (grp16i) |grp| {
+                const hd = g2h(insn.op0_reg);
+                e.b1(0x66);
+                e.rex(false, false, false, hd >= 8);
+                e.b1(0x81);
+                e.modrm(3, grp, @truncate(hd));
+                e.u16le(@truncate(insn.imm));
+                return true;
+            }
+            if ((insn.opcode == 0xC1 or insn.opcode == 0xD1 or insn.opcode == 0xD3) and insn.has_modrm and
+                insn.modrm_reg != 2 and insn.modrm_reg != 3)
+            {
+                const hd = g2h(insn.op0_reg);
+                e.b1(0x66);
+                e.rex(false, false, false, hd >= 8);
+                e.b1(@truncate(insn.opcode));
+                e.modrm(3, insn.modrm_reg, @truncate(hd));
+                if (insn.opcode == 0xC1) e.b1(@truncate(insn.imm));
+                return true;
+            }
+            if ((insn.opcode == 0xA9 or (insn.opcode == 0xF7 and insn.has_modrm and insn.modrm_reg <= 1))) {
+                const hd = g2h(insn.op0_reg);
+                e.b1(0x66);
+                e.rex(false, false, false, hd >= 8);
+                e.b1(0xF7);
+                e.modrm(3, 0, @truncate(hd));
+                e.u16le(@truncate(insn.imm));
+                return true;
+            }
+            if (insn.opcode == 0xF7 and insn.has_modrm and insn.modrm_reg >= 2 and insn.modrm_reg <= 5) {
+                const hd = g2h(insn.op0_reg);
+                e.b1(0x66);
+                e.rex(false, false, false, hd >= 8);
+                e.b1(0xF7);
+                e.modrm(3, insn.modrm_reg, @truncate(hd));
+                return true;
+            }
+        }
+        if ((insn.opcode == 0x81 or insn.opcode == 0x83) and insn.has_modrm and insn.op0_kind == .mem) {
+            if (!e.leaGuestMem(10, insn)) return false;
+            if (!emitNullGuard(e, d, 2, stubs, stub_count)) return false;
+            e.b(&.{ 0x66, 0x41, 0x81 });
+            e.modrm(0, insn.modrm_reg, 2);
+            e.u16le(@truncate(insn.imm));
+            if (insn.modrm_reg == 7) return true;
+            return emitSmcGuard(e, d, 2, stubs, stub_count);
+        }
+    }
+
+    // --- Full SSE / SSE2 Floating-Point & SIMD (1:1 native XMM0..XMM7!) ---
+    // Scalar & packed moves: MOVSS (F3 0F 10/11), MOVSD (F2 0F 10/11), MOVUPS/MOVAPS/MOVUPD/MOVAPD/MOVDQU/MOVDQA/MOVNT*
+    if ((insn.opcode == 0x0F10 or insn.opcode == 0x0F28) and insn.op0_kind == .reg) {
+        if (insn.rep and !insn.repne and !insn.operand_size_override and insn.opcode == 0x0F10) {
+            // MOVSS xmm, xmm/m32
+            if (insn.op1_kind == .reg) {
+                e.b(&.{ 0xF3, 0x0F, 0x10 });
+                e.modrm(3, insn.op0_reg, insn.op1_reg);
+                return true;
+            }
+            if (insn.op1_kind == .mem) {
+                if (!e.leaGuestMem(10, insn)) return false;
+                if (!emitNullGuard(e, d, 4, stubs, stub_count)) return false;
+                e.b(&.{ 0xF3, 0x41, 0x0F, 0x10 });
+                e.modrm(0, insn.op0_reg, 2);
+                return true;
+            }
+        }
+        if (insn.repne and !insn.rep and !insn.operand_size_override and insn.opcode == 0x0F10) {
+            // MOVSD xmm, xmm/m64
+            if (insn.op1_kind == .reg) {
+                e.b(&.{ 0xF2, 0x0F, 0x10 });
+                e.modrm(3, insn.op0_reg, insn.op1_reg);
+                return true;
+            }
+            if (insn.op1_kind == .mem) {
+                if (!e.leaGuestMem(10, insn)) return false;
+                if (!emitNullGuard(e, d, 8, stubs, stub_count)) return false;
+                e.b(&.{ 0xF2, 0x41, 0x0F, 0x10 });
+                e.modrm(0, insn.op0_reg, 2);
+                return true;
+            }
+        }
+        if (!insn.rep and !insn.repne) {
+            // MOVUPS / MOVUPD / MOVAPS / MOVAPD (emit MOVUPS for unaligned safety!)
+            if (insn.op1_kind == .reg) {
+                e.b(&.{ 0x0F, 0x10 });
+                e.modrm(3, insn.op0_reg, insn.op1_reg);
+                return true;
+            }
+            if (insn.op1_kind == .mem) {
+                if (!e.leaGuestMem(10, insn)) return false;
+                if (!emitNullGuard(e, d, 16, stubs, stub_count)) return false;
+                e.b(&.{ 0x41, 0x0F, 0x10 });
+                e.modrm(0, insn.op0_reg, 2);
+                return true;
+            }
+        }
+    }
+    if ((insn.opcode == 0x0F11 or insn.opcode == 0x0F29 or insn.opcode == 0x0F2B) and insn.op1_kind == .reg) {
+        if (insn.rep and !insn.repne and !insn.operand_size_override and insn.opcode == 0x0F11) {
+            // MOVSS xmm/m32, xmm
+            if (insn.op0_kind == .reg) {
+                e.b(&.{ 0xF3, 0x0F, 0x11 });
+                e.modrm(3, insn.op1_reg, insn.op0_reg);
+                return true;
+            }
+            if (insn.op0_kind == .mem) {
+                if (!e.leaGuestMem(10, insn)) return false;
+                if (!emitNullGuard(e, d, 4, stubs, stub_count)) return false;
+                e.b(&.{ 0xF3, 0x41, 0x0F, 0x11 });
+                e.modrm(0, insn.op1_reg, 2);
+                return emitSmcGuard(e, d, 4, stubs, stub_count);
+            }
+        }
+        if (insn.repne and !insn.rep and !insn.operand_size_override and insn.opcode == 0x0F11) {
+            // MOVSD xmm/m64, xmm
+            if (insn.op0_kind == .reg) {
+                e.b(&.{ 0xF2, 0x0F, 0x11 });
+                e.modrm(3, insn.op1_reg, insn.op0_reg);
+                return true;
+            }
+            if (insn.op0_kind == .mem) {
+                if (!e.leaGuestMem(10, insn)) return false;
+                if (!emitNullGuard(e, d, 8, stubs, stub_count)) return false;
+                e.b(&.{ 0xF2, 0x41, 0x0F, 0x11 });
+                e.modrm(0, insn.op1_reg, 2);
+                return emitSmcGuard(e, d, 8, stubs, stub_count);
+            }
+        }
+        if (!insn.rep and !insn.repne) {
+            // MOVUPS / MOVUPD / MOVAPS / MOVAPD / MOVNTPS / MOVNTPD
+            if (insn.op0_kind == .reg) {
+                e.b(&.{ 0x0F, 0x11 });
+                e.modrm(3, insn.op1_reg, insn.op0_reg);
+                return true;
+            }
+            if (insn.op0_kind == .mem) {
+                if (!e.leaGuestMem(10, insn)) return false;
+                if (!emitNullGuard(e, d, 16, stubs, stub_count)) return false;
+                e.b(&.{ 0x41, 0x0F, 0x11 });
+                e.modrm(0, insn.op1_reg, 2);
+                return emitSmcGuard(e, d, 16, stubs, stub_count);
+            }
+        }
+    }
+    // MOVDQU / MOVDQA / MOVNTDQ (0F 6F, 0F 7F, 66 0F E7)
+    if (insn.opcode == 0x0F6F and (insn.rep or insn.operand_size_override) and !insn.repne and insn.op0_kind == .reg) {
+        if (insn.op1_kind == .reg) {
             e.b(&.{ 0x0F, 0x10 });
             e.modrm(3, insn.op0_reg, insn.op1_reg);
             return true;
         }
+        if (insn.op1_kind == .mem) {
+            if (!e.leaGuestMem(10, insn)) return false;
+            if (!emitNullGuard(e, d, 16, stubs, stub_count)) return false;
+            e.b(&.{ 0x41, 0x0F, 0x10 });
+            e.modrm(0, insn.op0_reg, 2);
+            return true;
+        }
     }
-    // MOVUPS / MOVAPS / MOVDQU / MOVDQA 128-bit store
-    if (((insn.opcode == 0x0F11 or insn.opcode == 0x0F29) and !insn.rep and !insn.repne and !insn.operand_size_override) or
-        (insn.opcode == 0x0F7F and (insn.rep or insn.operand_size_override) and !insn.repne))
+    if ((insn.opcode == 0x0F7F and (insn.rep or insn.operand_size_override) and !insn.repne) or
+        (insn.opcode == 0x0FE7 and insn.operand_size_override and !insn.rep and !insn.repne))
     {
         if (insn.op0_kind == .mem and insn.op1_kind == .reg) {
             if (!e.leaGuestMem(10, insn)) return false;
             if (!emitNullGuard(e, d, 16, stubs, stub_count)) return false;
-            e.b(&.{ 0x41, 0x0F, 0x11 }); // movups [r10], xmm
+            e.b(&.{ 0x41, 0x0F, 0x11 });
             e.modrm(0, insn.op1_reg, 2);
             return emitSmcGuard(e, d, 16, stubs, stub_count);
         }
     }
-    // MOVSD / MOVQ 64-bit load/store
-    if (((insn.opcode == 0x0F10 and insn.repne and !insn.rep and !insn.operand_size_override) or
-        (insn.opcode == 0x0F7E and insn.rep and !insn.repne and !insn.operand_size_override)) and
-        insn.op0_kind == .reg and insn.op1_kind == .mem)
-    {
-        if (!e.leaGuestMem(10, insn)) return false;
-        if (!emitNullGuard(e, d, 8, stubs, stub_count)) return false;
-        e.b(&.{ 0xF2, 0x41, 0x0F, 0x10 }); // movsd xmm, [r10] (zero-extends upper 64 bits!)
-        e.modrm(0, insn.op0_reg, 2);
-        return true;
+    // MOVQ (F3 0F 7E load, 66 0F D6 store)
+    if (insn.opcode == 0x0F7E and insn.rep and !insn.repne and !insn.operand_size_override and insn.op0_kind == .reg) {
+        if (insn.op1_kind == .reg) {
+            e.b(&.{ 0xF3, 0x0F, 0x7E });
+            e.modrm(3, insn.op0_reg, insn.op1_reg);
+            return true;
+        }
+        if (insn.op1_kind == .mem) {
+            if (!e.leaGuestMem(10, insn)) return false;
+            if (!emitNullGuard(e, d, 8, stubs, stub_count)) return false;
+            e.b(&.{ 0xF3, 0x41, 0x0F, 0x7E });
+            e.modrm(0, insn.op0_reg, 2);
+            return true;
+        }
     }
-    if (((insn.opcode == 0x0F11 and insn.repne and !insn.rep and !insn.operand_size_override) or
-        (insn.opcode == 0x0FD6 and insn.operand_size_override and !insn.rep and !insn.repne)) and
-        insn.op0_kind == .mem and insn.op1_kind == .reg)
-    {
+    if (insn.opcode == 0x0FD6 and insn.operand_size_override and !insn.rep and !insn.repne and insn.op1_kind == .reg) {
+        if (insn.op0_kind == .reg) {
+            e.b(&.{ 0x66, 0x0F, 0xD6 });
+            e.modrm(3, insn.op1_reg, insn.op0_reg);
+            return true;
+        }
+        if (insn.op0_kind == .mem) {
+            if (!e.leaGuestMem(10, insn)) return false;
+            if (!emitNullGuard(e, d, 8, stubs, stub_count)) return false;
+            e.b(&.{ 0x66, 0x41, 0x0F, 0xD6 });
+            e.modrm(0, insn.op1_reg, 2);
+            return emitSmcGuard(e, d, 8, stubs, stub_count);
+        }
+    }
+    // MOVLPS/MOVLPD/MOVHLPS (0F 12/13), MOVHPS/MOVHPD/MOVLHPS (0F 16/17)
+    if ((insn.opcode == 0x0F12 or insn.opcode == 0x0F16) and !insn.rep and !insn.repne and insn.op0_kind == .reg) {
+        if (insn.op1_kind == .reg and !insn.operand_size_override) {
+            e.b(&.{ 0x0F, @truncate(insn.opcode) });
+            e.modrm(3, insn.op0_reg, insn.op1_reg);
+            return true;
+        }
+        if (insn.op1_kind == .mem) {
+            if (!e.leaGuestMem(10, insn)) return false;
+            if (!emitNullGuard(e, d, 8, stubs, stub_count)) return false;
+            if (insn.operand_size_override) e.b1(0x66);
+            e.b(&.{ 0x41, 0x0F, @truncate(insn.opcode) });
+            e.modrm(0, insn.op0_reg, 2);
+            return true;
+        }
+    }
+    if ((insn.opcode == 0x0F13 or insn.opcode == 0x0F17) and !insn.rep and !insn.repne and insn.op0_kind == .mem and insn.op1_kind == .reg) {
         if (!e.leaGuestMem(10, insn)) return false;
         if (!emitNullGuard(e, d, 8, stubs, stub_count)) return false;
-        e.b(&.{ 0xF2, 0x41, 0x0F, 0x11 }); // movsd [r10], xmm
+        if (insn.operand_size_override) e.b1(0x66);
+        e.b(&.{ 0x41, 0x0F, @truncate(insn.opcode) });
         e.modrm(0, insn.op1_reg, 2);
         return emitSmcGuard(e, d, 8, stubs, stub_count);
     }
-    // 66-prefixed SSE2 integer ops
+
+    // SSE / SSE2 FP arithmetic, logic, compares, conversions, shuffles (0F 14/15/2E/2F/51..5F/C2/C6/E6)
+    if (insn.op0_kind == .reg and (insn.op1_kind == .reg or insn.op1_kind == .mem)) {
+        const is_sse_fp = switch (insn.opcode) {
+            0x0F14, 0x0F15, 0x0F2E, 0x0F2F, 0x0F51, 0x0F52, 0x0F53, 0x0F54, 0x0F55, 0x0F56, 0x0F57, 0x0F58, 0x0F59, 0x0F5A, 0x0F5B, 0x0F5C, 0x0F5D, 0x0F5E, 0x0F5F, 0x0FC2, 0x0FC6 => true,
+            0x0FE6 => insn.rep or insn.repne or insn.operand_size_override,
+            else => false,
+        };
+        if (is_sse_fp) {
+            const pfx: ?u8 = if (insn.rep) 0xF3 else if (insn.repne) 0xF2 else if (insn.operand_size_override) 0x66 else null;
+            const has_imm8 = insn.opcode == 0x0FC2 or insn.opcode == 0x0FC6;
+            const is_scalar_f32 = (pfx == 0xF3 and insn.opcode != 0x0F5B and insn.opcode != 0x0FE6);
+            const is_scalar_f64 = (pfx == 0xF2 and insn.opcode != 0x0FE6) or
+                (pfx == 0x66 and (insn.opcode == 0x0F2E or insn.opcode == 0x0F2F));
+            const mem_sz: u32 = if (is_scalar_f32 or (pfx == null and (insn.opcode == 0x0F2E or insn.opcode == 0x0F2F)))
+                4
+            else if (is_scalar_f64 or (insn.opcode == 0x0F5A and pfx == null) or (insn.opcode == 0x0FE6 and pfx == 0xF3))
+                8
+            else
+                16;
+            if (insn.op1_kind == .reg) {
+                if (pfx) |p| e.b1(p);
+                e.b(&.{ 0x0F, @truncate(insn.opcode) });
+                e.modrm(3, insn.op0_reg, insn.op1_reg);
+                if (has_imm8) e.b1(@truncate(insn.imm));
+                return true;
+            } else {
+                if (!e.leaGuestMem(10, insn)) return false;
+                if (!emitNullGuard(e, d, mem_sz, stubs, stub_count)) return false;
+                if (mem_sz == 16) {
+                    // Load into host scratch XMM15 via unaligned MOVUPS to prevent host #GP on unaligned guest pointers.
+                    e.b(&.{ 0x45, 0x0F, 0x10, 0x3A }); // movups xmm15, [r10]
+                    if (pfx) |p| e.b1(p);
+                    e.b(&.{ 0x41, 0x0F, @truncate(insn.opcode) }); // REX.B=1 -> rm=7 is xmm15
+                    e.modrm(3, insn.op0_reg, 7);
+                    if (has_imm8) e.b1(@truncate(insn.imm));
+                    return true;
+                }
+                if (pfx) |p| e.b1(p);
+                e.b(&.{ 0x41, 0x0F, @truncate(insn.opcode) });
+                e.modrm(0, insn.op0_reg, 2);
+                if (has_imm8) e.b1(@truncate(insn.imm));
+                return true;
+            }
+        }
+    }
+
+    // CVTSI2SS / CVTSI2SD (F3/F2 0F 2A xmm, r/m32)
+    if (insn.opcode == 0x0F2A and (insn.rep or insn.repne) and !insn.operand_size_override and insn.op0_kind == .reg) {
+        const pfx: u8 = if (insn.rep) 0xF3 else 0xF2;
+        if (insn.op1_kind == .reg) {
+            const hs = g2h(insn.op1_reg);
+            e.b1(pfx);
+            e.rex(false, false, false, hs >= 8);
+            e.b(&.{ 0x0F, 0x2A });
+            e.modrm(3, insn.op0_reg, @truncate(hs));
+            return true;
+        }
+        if (insn.op1_kind == .mem) {
+            if (!e.leaGuestMem(10, insn)) return false;
+            if (!emitNullGuard(e, d, 4, stubs, stub_count)) return false;
+            e.b(&.{ pfx, 0x41, 0x0F, 0x2A });
+            e.modrm(0, insn.op0_reg, 2);
+            return true;
+        }
+    }
+
+    // CVTTSS2SI / CVTTSD2SI / CVTSS2SI / CVTSD2SI (F3/F2 0F 2C/2D r32, xmm/m32/m64)
+    if ((insn.opcode == 0x0F2C or insn.opcode == 0x0F2D) and (insn.rep or insn.repne) and !insn.operand_size_override and insn.op0_kind == .reg) {
+        const pfx: u8 = if (insn.rep) 0xF3 else 0xF2;
+        const hd = g2h(insn.op0_reg);
+        if (insn.op1_kind == .reg) {
+            e.b1(pfx);
+            e.rex(false, hd >= 8, false, false);
+            e.b(&.{ 0x0F, @truncate(insn.opcode) });
+            e.modrm(3, @truncate(hd), insn.op1_reg);
+            return true;
+        }
+        if (insn.op1_kind == .mem) {
+            const sz: u32 = if (insn.rep) 4 else 8;
+            if (!e.leaGuestMem(10, insn)) return false;
+            if (!emitNullGuard(e, d, sz, stubs, stub_count)) return false;
+            e.b1(pfx);
+            e.rex(false, hd >= 8, false, true);
+            e.b(&.{ 0x0F, @truncate(insn.opcode) });
+            e.modrm(0, @truncate(hd), 2);
+            return true;
+        }
+    }
+
+    // 66-prefixed SSE2 integer ops (reg-reg and reg-mem via XMM15 scratch)
     if (insn.operand_size_override and !insn.rep and !insn.repne) {
         if (insn.opcode == 0x0F6E and insn.op0_kind == .reg) {
             if (insn.op1_kind == .mem) {
@@ -967,10 +1607,11 @@ fn emitInsn(
                 return true;
             }
         }
-        if (insn.opcode == 0x0F72 and insn.has_modrm and insn.op0_kind == .reg and
-            (insn.modrm_reg == 2 or insn.modrm_reg == 4 or insn.modrm_reg == 6))
+        // PSLL/PSRL/PSRA imm8 (66 0F 71/72/73)
+        if ((insn.opcode == 0x0F71 or insn.opcode == 0x0F72 or insn.opcode == 0x0F73) and insn.has_modrm and insn.op0_kind == .reg and
+            (insn.modrm_reg == 2 or insn.modrm_reg == 3 or insn.modrm_reg == 4 or insn.modrm_reg == 6 or insn.modrm_reg == 7))
         {
-            e.b(&.{ 0x66, 0x0F, 0x72 });
+            e.b(&.{ 0x66, 0x0F, @truncate(insn.opcode) });
             e.modrm(3, insn.modrm_reg, insn.op0_reg);
             e.b1(@truncate(insn.imm));
             return true;
@@ -981,13 +1622,120 @@ fn emitInsn(
             e.b1(@truncate(insn.imm));
             return true;
         }
-        if (insn.op0_kind == .reg and insn.op1_kind == .reg and
-            (insn.opcode == 0x0FEF or insn.opcode == 0x0FEB or insn.opcode == 0x0FDB or
-                insn.opcode == 0x0F60 or insn.opcode == 0x0F61 or insn.opcode == 0x0FFE or insn.opcode == 0x0FFA))
-        {
-            e.b(&.{ 0x66, 0x0F, @truncate(insn.opcode) });
-            e.modrm(3, insn.op0_reg, insn.op1_reg);
-            return true;
+        // Packed integer binary SSE2 ops (reg-reg and reg-mem via XMM15)
+        if (insn.op0_kind == .reg and (insn.op1_kind == .reg or insn.op1_kind == .mem)) {
+            const is_sse2_int = switch (insn.opcode) {
+                0x0F60...0x0F69, 0x0F6C, 0x0F6D, 0x0F74...0x0F76, 0x0FD1...0x0FD5, 0x0FD8...0x0FE5, 0x0FE8...0x0FF6, 0x0FF8...0x0FFE => true,
+                else => false,
+            };
+            if (is_sse2_int) {
+                if (insn.op1_kind == .reg) {
+                    e.b(&.{ 0x66, 0x0F, @truncate(insn.opcode) });
+                    e.modrm(3, insn.op0_reg, insn.op1_reg);
+                    return true;
+                } else {
+                    if (!e.leaGuestMem(10, insn)) return false;
+                    if (!emitNullGuard(e, d, 16, stubs, stub_count)) return false;
+                    e.b(&.{ 0x45, 0x0F, 0x10, 0x3A }); // movups xmm15, [r10]
+                    e.b(&.{ 0x66, 0x41, 0x0F, @truncate(insn.opcode) });
+                    e.modrm(3, insn.op0_reg, 7);
+                    return true;
+                }
+            }
+        }
+    }
+    // PSHUFLW (F2 0F 70) / PSHUFHW (F3 0F 70)
+    if (insn.opcode == 0x0F70 and (insn.rep or insn.repne) and !insn.operand_size_override and
+        insn.op0_kind == .reg and insn.op1_kind == .reg)
+    {
+        e.b(&.{ if (insn.rep) @as(u8, 0xF3) else 0xF2, 0x0F, 0x70 });
+        e.modrm(3, insn.op0_reg, insn.op1_reg);
+        e.b1(@truncate(insn.imm));
+        return true;
+    }
+
+    // --- Hardware 80-bit x87 FPU (0x9B, 0xD8..0xDF; guarded by block-entry fpu_unmasked check!) ---
+    if (insn.opcode == 0x9B) {
+        // WAIT/FWAIT: no-op when all x87 exceptions are masked (verified by block-entry guard).
+        return true;
+    }
+    if (insn.opcode >= 0xD8 and insn.opcode <= 0xDF and insn.has_modrm) {
+        const op8: u8 = @truncate(insn.opcode);
+        if (insn.op0_kind == .reg) {
+            const mrm: u8 = 0xC0 | (@as(u8, insn.modrm_reg) << 3) | insn.op0_reg;
+            const ok_reg = switch (op8) {
+                0xD8, 0xDC, 0xDD, 0xDE => true,
+                0xD9 => (mrm <= 0xD0) or (mrm == 0xE0) or (mrm == 0xE1) or (mrm == 0xE4) or (mrm == 0xE5) or (mrm >= 0xE8 and mrm <= 0xEE) or (mrm >= 0xF0),
+                0xDA => (mrm <= 0xDF) or (mrm == 0xE9),
+                0xDB => (mrm <= 0xDF) or (mrm == 0xE2) or (mrm == 0xE3) or (mrm >= 0xE8 and mrm <= 0xF7),
+                0xDF => (mrm == 0xE0) or (mrm >= 0xE8 and mrm <= 0xF7),
+                else => false,
+            };
+            if (ok_reg) {
+                e.b(&.{ op8, mrm });
+                return true;
+            }
+        } else if (insn.op0_kind == .mem) {
+            // FLDCW m16 (D9 /5): load safely and verify all 6 exceptions remain masked!
+            if (op8 == 0xD9 and insn.modrm_reg == 5) {
+                if (stub_count.* + 1 > MAX_STUBS) return false;
+                if (!e.leaGuestMem(10, insn)) return false;
+                if (!emitNullGuard(e, d, 2, stubs, stub_count)) return false;
+                const preserve = d.flags_live_before;
+                if (preserve) e.b1(0x9C);
+                e.b(&.{ 0x45, 0x0F, 0xB7, 0x1A }); // movzx r11d, word ptr [r10]
+                e.b(&.{ 0x45, 0x89, 0xDE }); // mov r14d, r11d
+                e.b(&.{ 0x41, 0x83, 0xE6, 0x3F }); // and r14d, 0x3F
+                e.b(&.{ 0x41, 0x83, 0xFE, 0x3F }); // cmp r14d, 0x3F
+                const jne_unm = e.jccRel32Placeholder(0x5); // jne fallback (guest unmasks x87 exceptions)
+                stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = jne_unm, .eip = d.eip, .popfq = preserve };
+                stub_count.* += 1;
+                if (preserve) e.b1(0x9D);
+                e.b(&.{ 0x66, 0x44, 0x89, 0x1C, 0x24 }); // mov word ptr [rsp], r11w
+                e.b(&.{ 0xD9, 0x2C, 0x24 }); // fldcw word ptr [rsp]
+                return true;
+            }
+            const x87_mem: ?struct { sz: u32, is_write: bool } = switch (op8) {
+                0xD8 => .{ .sz = 4, .is_write = false },
+                0xD9 => switch (insn.modrm_reg) {
+                    0 => .{ .sz = 4, .is_write = false },
+                    2, 3 => .{ .sz = 4, .is_write = true },
+                    7 => .{ .sz = 2, .is_write = true }, // FNSTCW m16
+                    else => null,
+                },
+                0xDA => .{ .sz = 4, .is_write = false },
+                0xDB => switch (insn.modrm_reg) {
+                    0 => .{ .sz = 4, .is_write = false },
+                    2, 3 => .{ .sz = 4, .is_write = true },
+                    5 => .{ .sz = 10, .is_write = false },
+                    7 => .{ .sz = 10, .is_write = true },
+                    else => null,
+                },
+                0xDC => .{ .sz = 8, .is_write = false },
+                0xDD => switch (insn.modrm_reg) {
+                    0 => .{ .sz = 8, .is_write = false },
+                    2, 3 => .{ .sz = 8, .is_write = true },
+                    7 => .{ .sz = 2, .is_write = true }, // FNSTSW m16
+                    else => null,
+                },
+                0xDE => .{ .sz = 2, .is_write = false },
+                0xDF => switch (insn.modrm_reg) {
+                    0 => .{ .sz = 2, .is_write = false },
+                    2, 3 => .{ .sz = 2, .is_write = true },
+                    5 => .{ .sz = 8, .is_write = false },
+                    7 => .{ .sz = 8, .is_write = true },
+                    else => null,
+                },
+                else => null,
+            };
+            if (x87_mem) |info| {
+                if (!e.leaGuestMem(10, insn)) return false;
+                if (!emitNullGuard(e, d, info.sz, stubs, stub_count)) return false;
+                e.b(&.{ 0x41, op8 });
+                e.modrm(0, insn.modrm_reg, 2);
+                if (info.is_write) return emitSmcGuard(e, d, info.sz, stubs, stub_count);
+                return true;
+            }
         }
     }
 
@@ -1029,6 +1777,29 @@ pub fn compileBlock(jit: *NativeJit, cpu: *const Cpu, start_eip: u32) ?usize {
 
     var stubs: [MAX_STUBS]ColdStub = undefined;
     var stub_count: usize = 0;
+
+    // If this block executes hardware x87 FPU instructions, guard against
+    // unmasked x87 exceptions (e.g. Delphi's CW=0x1332) so SEH dispatch stays
+    // exact in `fpu.zig`.
+    var has_x87 = false;
+    for (insns) |*d| {
+        if ((d.insn.opcode >= 0xD8 and d.insn.opcode <= 0xDF) or d.insn.opcode == 0x9B) {
+            has_x87 = true;
+            break;
+        }
+    }
+    if (has_x87) {
+        const preserve = insns[0].flags_live_before;
+        if (preserve) e.b1(0x9C);
+        e.rex(false, false, false, true);
+        e.b1(0x83);
+        e.r13Mem(7, OFF_FPU_UNMASKED);
+        e.b1(0x00);
+        const jne_unm = e.jccRel32Placeholder(0x5);
+        stubs[stub_count] = .{ .kind = .fallback, .branch_off = jne_unm, .eip = start_eip, .popfq = preserve };
+        stub_count += 1;
+        if (preserve) e.b1(0x9D);
+    }
 
     // Whole-block contiguous SSE2 fill loop -> bulk AVX2/ERMS `@memset` exit.
     var bulk_emitted = false;

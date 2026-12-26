@@ -115,18 +115,21 @@ pub fn run(comptime Callbacks: type, cpu: *Cpu) bool {
         // W^X: switch slab to RX before executing compiled code.
         if (!jit.setWritable(false)) return false;
 
-        // Sync CPU state -> JitState and enter native code!
+        // Sync CPU state -> JitState (including 80-bit x87 + XMM0..7 via FXSAVE area).
+        const orig_cw = cpu.fpu.control_word;
+        const prev_used = cpu.fpu.used;
         jit.state.gprs = cpu.gprs().*;
         jit.state.eflags = cpu.flags.toEflags();
-        jit.state.xmm = cpu.xmm;
         jit.state.fs_base = cpu.fs_base;
+        jit.state.fpu_unmasked = @intFromBool((orig_cw & 0x3F) != 0x3F);
+        state.syncCpuToFxSave(&jit.state.fxsave, cpu);
 
         jit.trampoline(&jit.state, entry_code);
 
         // Sync JitState -> CPU state.
         cpu.gprs().* = jit.state.gprs;
         cpu.flags.fromEflags(jit.state.eflags);
-        cpu.xmm = jit.state.xmm;
+        state.syncFxSaveToCpu(&jit.state.fxsave, cpu, orig_cw, prev_used);
         next_eip = jit.state.next_eip;
 
         const reason: ExitReason = @fromBackingInt(@intCast(jit.state.exit_reason));

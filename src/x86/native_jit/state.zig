@@ -3,6 +3,9 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const runtime = @import("../../runtime.zig");
+const cpu_mod = @import("../cpu.zig");
+
+const Cpu = cpu_mod.Cpu;
 
 pub const supported = builtin.cpu.arch == .x86_64 and builtin.os.tag == .linux;
 
@@ -41,6 +44,31 @@ pub const ExitReason = enum(u32) {
     sse_copy_loop = 13,
 };
 
+pub const FxSaveArea = extern struct {
+    fcw: u16 = 0x037F,
+    fsw: u16 = 0,
+    ftw: u8 = 0,
+    _rsv0: u8 = 0,
+    fop: u16 = 0,
+    fip: u64 = 0,
+    fdp: u64 = 0,
+    mxcsr: u32 = 0x1F80,
+    mxcsr_mask: u32 = 0xFFFF,
+    st_space: [8][16]u8 = @splat(@splat(0)),
+    xmm: [8]u128 = @splat(0),
+    xmm_hi: [8]u128 = @splat(0),
+    _pad: [96]u8 = @splat(0),
+};
+
+comptime {
+    if (supported) {
+        std.debug.assert(@sizeOf(FxSaveArea) == 512);
+        std.debug.assert(@offsetOf(FxSaveArea, "mxcsr") == 0x18);
+        std.debug.assert(@offsetOf(FxSaveArea, "st_space") == 0x20);
+        std.debug.assert(@offsetOf(FxSaveArea, "xmm") == 0xA0);
+    }
+}
+
 pub const JitState = extern struct {
     gprs: [8]u32 = @splat(0),
     eflags: u32 = 0x202,
@@ -54,12 +82,18 @@ pub const JitState = extern struct {
     aux1: u32 = 0,
     aux2: u32 = 0,
     aux3: u32 = 0,
-    xmm: [8]u128 align(16) = @splat(0),
+    host_mxcsr: u32 = 0x1F80,
+    fpu_unmasked: u32 = 0,
+    fxsave: FxSaveArea align(16) = .{},
     table: [TABLE_SIZE]TableEntry = @splat(.{}),
     /// Exact 4 KiB page presence table covering all 4 GiB (zero SMC aliasing,
     /// zero `.text`/`.bss` collisions; demand-paged by the OS).
     wcode_bytes: [1048576]u8 = @splat(0),
 };
+
+comptime {
+    if (supported) std.debug.assert(@offsetOf(JitState, "fxsave") % 16 == 0);
+}
 
 pub const OFF_GPRS: i32 = @offsetOf(JitState, "gprs");
 pub const OFF_EFLAGS: i32 = @offsetOf(JitState, "eflags");
@@ -73,9 +107,41 @@ pub const OFF_FS_BASE: i32 = @offsetOf(JitState, "fs_base");
 pub const OFF_AUX1: i32 = @offsetOf(JitState, "aux1");
 pub const OFF_AUX2: i32 = @offsetOf(JitState, "aux2");
 pub const OFF_AUX3: i32 = @offsetOf(JitState, "aux3");
-pub const OFF_XMM: i32 = @offsetOf(JitState, "xmm");
+pub const OFF_HOST_MXCSR: i32 = @offsetOf(JitState, "host_mxcsr");
+pub const OFF_FPU_UNMASKED: i32 = @offsetOf(JitState, "fpu_unmasked");
+pub const OFF_FXSAVE: i32 = @offsetOf(JitState, "fxsave");
 pub const OFF_WCODE_BYTES: i32 = @offsetOf(JitState, "wcode_bytes");
 pub const OFF_TABLE: i32 = @offsetOf(JitState, "table");
+
+pub inline fn syncCpuToFxSave(fx: *FxSaveArea, cpu: *const Cpu) void {
+    fx.fcw = cpu.fpu.control_word | 0x3F;
+    fx.fsw = (cpu.fpu.status_word & ~@as(u16, 0x3800)) | (@as(u16, cpu.fpu.top) << 11);
+    fx.ftw = cpu.fpu.used;
+    fx.mxcsr = 0x1F80;
+    if (cpu.fpu.used != 0) {
+        const top = cpu.fpu.top;
+        for (0..8) |k| {
+            const phys: u3 = top +% @as(u3, @intCast(k));
+            std.mem.writeInt(u80, fx.st_space[k][0..10], cpu.fpu.stack[phys], .little);
+        }
+    }
+    fx.xmm = cpu.xmm;
+}
+
+pub inline fn syncFxSaveToCpu(fx: *const FxSaveArea, cpu: *Cpu, orig_cw: u16, prev_used: u8) void {
+    cpu.fpu.control_word = if ((orig_cw & 0x3F) == 0x3F) fx.fcw else orig_cw;
+    const new_top: u3 = @truncate((fx.fsw >> 11) & 7);
+    cpu.fpu.top = new_top;
+    cpu.fpu.status_word = fx.fsw & ~@as(u16, 0x3800);
+    cpu.fpu.used = fx.ftw;
+    if (fx.ftw != 0 or prev_used != 0) {
+        for (0..8) |k| {
+            const phys: u3 = new_top +% @as(u3, @intCast(k));
+            cpu.fpu.stack[phys] = std.mem.readInt(u80, fx.st_space[k][0..10], .little);
+        }
+    }
+    cpu.xmm = fx.xmm;
+}
 
 pub const CompiledBlock = struct {
     start_eip: u32 = 0,
@@ -118,6 +184,10 @@ pub const NativeJit = struct {
         };
         const jit: *NativeJit = @ptrCast(jit_bytes.ptr);
         jit.state.eflags = 0x202;
+        jit.state.host_mxcsr = 0x1F80;
+        jit.state.fxsave.fcw = 0x037F;
+        jit.state.fxsave.mxcsr = 0x1F80;
+        jit.state.fxsave.mxcsr_mask = 0xFFFF;
         jit.state.table = @splat(.{});
         jit.slab = slab;
         jit.pos = 0;
