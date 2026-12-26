@@ -217,7 +217,12 @@ pub const NativeJit = struct {
             .{ .READ = true, .WRITE = true }
         else
             .{ .READ = true, .EXEC = true };
-        std.posix.mprotect(self.slab, prot) catch return false;
+        if (comptime builtin.os.tag == .linux) {
+            const rc = std.os.linux.mprotect(self.slab.ptr, self.slab.len, prot);
+            if (@as(isize, @bitCast(rc)) < 0) return false;
+        } else {
+            if (std.c.mprotect(@ptrCast(self.slab.ptr), self.slab.len, prot) != 0) return false;
+        }
         self.writable = want_write;
         return true;
     }
