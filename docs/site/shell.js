@@ -303,15 +303,45 @@ function bindIcons() {
     }
   });
 
+  let dragDepth = 0;
+  document.addEventListener("dragenter", (ev) => {
+    if (!ev.dataTransfer?.types.includes("Files")) return;
+    dragDepth++;
+    area.classList.add("drop-target");
+  });
+  document.addEventListener("dragleave", () => {
+    if (--dragDepth <= 0) {
+      dragDepth = 0;
+      area.classList.remove("drop-target");
+    }
+  });
   document.addEventListener("dragover", (ev) => {
     if (!ev.dataTransfer?.types.includes("Files")) return;
     ev.preventDefault();
     ev.dataTransfer.dropEffect = "copy";
   });
-  document.addEventListener("drop", (ev) => {
+  document.addEventListener("drop", async (ev) => {
+    dragDepth = 0;
+    area.classList.remove("drop-target");
     if (!ev.dataTransfer?.files.length) return;
     ev.preventDefault();
-    addFiles([...ev.dataTransfer.files]);
+    const inFiles = Boolean(ev.target.closest?.("#win-files"));
+    const added = await addFiles([...ev.dataTransfer.files], { open: inFiles });
+    const runnable = added.map(programForFile).filter(Boolean);
+    if (!inFiles && runnable.length) {
+      const rect = area.getBoundingClientRect();
+      const baseX = Math.max(0, Math.floor((ev.clientX - rect.left - 4) / pitch));
+      const baseY = Math.max(0, Math.floor((ev.clientY - rect.top - 4) / CELL));
+      runnable.forEach((program, i) => spots.set(program.id, { x: baseX, y: baseY + i }));
+      drawIcons();
+      const dropped = runnable.map((p) => icons.find((i) => i.id === p.id)).filter(Boolean);
+      if (dropped.length) {
+        choose(dropped);
+        focusIcon(dropped[0]);
+      }
+    } else if (!inFiles && added.length) {
+      openFiles();
+    }
   });
   fileEvents.addEventListener("change", drawIcons);
   new ResizeObserver(() => {
@@ -445,7 +475,7 @@ function bindTaskbar() {
     const off = sound.muted || sound.volume === 0;
     const pct = Math.round(sound.volume * 100);
     const text = off ? "Sound is off" : `Volume ${pct}%`;
-    speaker.replaceChildren(image(glyph(off ? "mute" : "speaker")));
+    speaker.replaceChildren(image(icon16(off ? "mute" : "speaker")));
     speaker.dataset.tooltip = text;
   };
   volFlyout.addEventListener("win2k:change", (ev) => {
@@ -460,7 +490,7 @@ function bindTaskbar() {
   const unlockAudio = () => sound.wake();
   window.addEventListener("pointerdown", unlockAudio, { passive: true });
   window.addEventListener("keydown", unlockAudio, { passive: true });
-  const keys = h("button.win2k-tray-icon.tray-btn.wide", { "aria-label": hasInput() ? "Keyboard and mouse input is ready" : "No keyboard and mouse input", onclick: aboutInput }, inputIcon());
+  const keys = h("button.win2k-tray-icon.tray-btn", { "aria-label": hasInput() ? "Keyboard and mouse input is ready" : "No keyboard and mouse input", onclick: aboutInput }, inputIcon());
   keys.dataset.tooltip = hasInput() ? "Keyboard and mouse reach your programs" : "Programs get no input yet";
   const load = h("button.win2k-tray-icon.tray-btn", { "aria-label": "Task Manager", onclick: () => openTaskManager() }, image(icon16("taskmgr")));
   const drawLoad = () => {

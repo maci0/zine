@@ -33,22 +33,32 @@ document.body.append(picker);
 export const pickFiles = () => picker.click();
 
 /** Adds files of the visitor; a ZIP archive is unpacked. */
-export async function addFiles(list) {
-  if (!list.length) return;
+export async function addFiles(list, { open = true } = {}) {
+  if (!list.length) return [];
+  const added = [];
   const problems = [];
   for (const file of list) {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (/\.zip$/i.test(file.name)) {
-        for (const [member, data] of await unzip(bytes)) files.set(`/drive_c/${member}`, data);
-      } else files.set(`/drive_c/${file.name}`, bytes);
+        for (const [member, data] of await unzip(bytes)) {
+          const path = `/drive_c/${member}`;
+          files.set(path, data);
+          added.push(path);
+        }
+      } else {
+        const path = `/drive_c/${file.name}`;
+        files.set(path, bytes);
+        added.push(path);
+      }
     } catch (err) {
       problems.push(`${file.name}: ${err?.message ?? err}`);
     }
   }
   changed();
-  openFiles();
+  if (open) openFiles();
   if (problems.length) messageBox({ title: "Add files", icon: "warning", text: problems.join("\n"), owner: findWindow("files") });
+  return added;
 }
 
 export function removeFile(path) {

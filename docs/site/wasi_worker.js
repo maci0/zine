@@ -628,7 +628,7 @@ if (typeof self !== "undefined" && typeof self.postMessage === "function") {
           self.postMessage({ type: "resolution", w, h });
         },
         onFrame(w, h, rgba) {
-          self.postMessage({ type: "frame", w, h, buffer: rgba.buffer }, [rgba.buffer]);
+          self.postMessage({ type: "frame", w, h, rgba: true, buffer: rgba.buffer }, [rgba.buffer]);
         },
         onTitle(title) {
           self.postMessage({ type: "title", title });

@@ -6,7 +6,7 @@
 import * as terminal from "./console.js";
 import { menuBar } from "./menu.js";
 import { unzip } from "./unzip.js";
-import { byId, clamp, coarse, glyph, h, image, plural, prefs } from "./ui.js";
+import { byId, clamp, coarse, glyph, h, icon16, image, plural, prefs } from "./ui.js";
 import { area, createWindow, isSmall, messageBox } from "./wm.js";
 
 const SITE = "site/";
@@ -368,7 +368,7 @@ export class Guest {
   /* --- Frames --- */
 
   /* Frames arrive as RGBA from the worker (unchanged frames are skipped off-thread). */
-  paint(buffer, w, height) {
+  paint(buffer, w, height, rgba) {
     this.setSize(w, height);
     this.frames++;
     this.count();
@@ -376,6 +376,13 @@ export class Guest {
     this.still = 0;
     this.drawn = true;
     if (!this.note.hidden) this.note.hidden = true;
+    if (!rgba) {
+      const u32 = new Uint32Array(buffer);
+      for (let i = 0; i < u32.length; i++) {
+        const p = u32[i];
+        u32[i] = (p & 0xff00ff00) | ((p >>> 16) & 0xff) | ((p & 0xff) << 16);
+      }
+    }
     this.context.putImageData(new ImageData(new Uint8ClampedArray(buffer), w, height), 0, 0);
   }
 
@@ -553,7 +560,7 @@ export class Guest {
       if (settings.trace) Object.assign(env, { ZINE_TRACE: "1", ZINE_LOG_LEVEL: "warn" });
       setStatus(`Running ${program.label}`);
       ensureAudio();
-      this.worker = new Worker(`${SITE}wasi_worker.js`);
+      this.worker = new Worker(`${SITE}wasi_worker.js?v=2`);
       if (hasInput()) this.view = new Int32Array(new SharedArrayBuffer(4096));
       this.syncHidden();
       this.started = performance.now();
@@ -580,7 +587,7 @@ export class Guest {
         this.setTitle(msg.title);
         break;
       case "frame":
-        this.paint(msg.buffer, msg.w, msg.h);
+        this.paint(msg.buffer, msg.w, msg.h, msg.rgba);
         break;
       case "audioFormat":
         this.rate = msg.rate || 44100;
@@ -694,7 +701,7 @@ export function reloadForInput() {
   location.reload();
 }
 
-export const inputIcon = () => image(glyph(hasInput() ? "keys" : "nokeys"));
+export const inputIcon = () => image(icon16(hasInput() ? "keyboard" : "warning"));
 
 document.addEventListener("visibilitychange", () => {
   for (const guest of guests) guest.syncHidden();
