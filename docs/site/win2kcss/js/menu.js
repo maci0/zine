@@ -96,6 +96,12 @@ function collapse(trigger) {
   trigger.setAttribute("aria-expanded", "false");
 }
 
+/** Focuses an item and closes the submenus beside it. @param {HTMLElement | undefined} item */
+function focusItem(item) {
+  collapseInside(item?.closest(".win2k-menu"));
+  item?.focus();
+}
+
 /** @param {HTMLElement} trigger @param {"first" | "last" | "none"} [focus] */
 function expand(trigger, focus = "none") {
   const menu = menuOf(trigger);
@@ -155,11 +161,12 @@ function behave(root, { signal, button, open, close, onEdge }) {
       const parent = triggerOf(menu);
       const nested = parent?.closest(".win2k-menu") != null;
       const { key } = event;
+      clearTimeout(timer); // the keyboard overrules a resting pointer
 
-      if (key === "ArrowDown") items[(at + 1) % items.length]?.focus();
-      else if (key === "ArrowUp") items.at(at - 1)?.focus();
-      else if (key === "Home") items[0]?.focus();
-      else if (key === "End") items.at(-1)?.focus();
+      if (key === "ArrowDown") focusItem(items[(at + 1) % items.length]);
+      else if (key === "ArrowUp") focusItem(items.at(at - 1));
+      else if (key === "Home") focusItem(items[0]);
+      else if (key === "End") focusItem(items.at(-1));
       else if (key === "ArrowRight" && item.matches(TRIGGER)) expand(item, "first");
       else if ((key === "ArrowLeft" || key === "Escape") && nested && parent) {
         collapse(parent);
@@ -174,7 +181,7 @@ function behave(root, { signal, button, open, close, onEdge }) {
       else if (key.length === 1 && key !== " ") {
         const after = [...items.slice(at + 1), ...items.slice(0, at + 1)];
         const hits = after.filter((other) => accessKey(other) === key.toLowerCase());
-        hits[0]?.focus();
+        focusItem(hits[0]);
         if (hits.length === 1) hits[0]?.click();
       } else return;
       event.preventDefault();

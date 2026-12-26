@@ -147,6 +147,9 @@ function change(win, name, outline) {
 export function draggable(win, { signal, outline } = {}) {
   const bar = titlebar(win);
   if (!bar) return;
+  // A finger on the title bar drags the window; elsewhere it scrolls the page.
+  bar.style.touchAction = "none";
+  signal?.addEventListener("abort", () => bar.style.removeProperty("touch-action"));
   bar.addEventListener(
     "pointerdown",
     (event) => {
@@ -228,8 +231,13 @@ export function zoomTitle(from, to) {
   bar.animate(frames, { duration, easing: "steps(10, end)" }).onfinish = () => bar.remove();
 }
 
-/** @param {HTMLElement} win */
-export const isMaximized = (win) => normal.has(win);
+/**
+ * Whether the window fills its area.
+ * @param {HTMLElement} win
+ */
+export function isMaximized(win) {
+  return normal.has(win);
+}
 
 /**
  * Fills the area with the window, or puts it back. The maximize button changes
@@ -264,7 +272,7 @@ export function toggleMaximize(win, on = !isMaximized(win)) {
  * Moves or sizes a window via keyboard (system menu Move/Size): arrow keys adjust,
  * Enter commits, Escape cancels.
  * @param {HTMLElement} win @param {"move" | "size"} mode @param {Pick<DragOptions, "outline">} [options]
- * @returns {Promise<void>} Settles when done.
+ * @returns {Promise<void>} A promise that settles when done.
  */
 export function moveWithKeys(win, mode, { outline } = {}) {
   return new Promise((resolve) => {
