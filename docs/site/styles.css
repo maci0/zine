@@ -132,6 +132,15 @@ samp {
   touch-action: manipulation;
 }
 
+.drop-target::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border: 2px dashed var(--sys-hilight, #fff);
+  pointer-events: none;
+  z-index: 9999;
+}
+
 .skip-link {
   position: fixed;
   z-index: 9;
