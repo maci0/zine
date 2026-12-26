@@ -2397,7 +2397,7 @@ fn emitExtendedInsn(cache: *BlockCache, d: *const DecodedInsn, eip_off: u32, acc
             else
                 .movups_load;
             const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
-            _ = cache.emit(.{ .tag = .sse_mov_ext, .a = insn.op0_reg | (insn.mem_base << 4), .b = idx_enc, .c = @backingInt(sub), .imm = insn.mem_disp }, eip_off);
+            _ = cache.emit(.{ .tag = .sse_mov_ext, .a = insn.op0_reg | (@as(u8, insn.mem_base) << 4), .b = idx_enc, .c = @backingInt(sub), .imm = insn.mem_disp }, eip_off);
             return acc_in;
         }
     }
@@ -2423,7 +2423,7 @@ fn emitExtendedInsn(cache: *BlockCache, d: *const DecodedInsn, eip_off: u32, acc
             else
                 .movups_store;
             const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
-            _ = cache.emit(.{ .tag = .sse_mov_ext, .a = insn.op1_reg | (insn.mem_base << 4), .b = idx_enc, .c = @backingInt(sub), .imm = insn.mem_disp }, eip_off);
+            _ = cache.emit(.{ .tag = .sse_mov_ext, .a = insn.op1_reg | (@as(u8, insn.mem_base) << 4), .b = idx_enc, .c = @backingInt(sub), .imm = insn.mem_disp }, eip_off);
             return acc_in;
         }
     }
@@ -2437,7 +2437,7 @@ fn emitExtendedInsn(cache: *BlockCache, d: *const DecodedInsn, eip_off: u32, acc
         }
         if (insn.op1_kind == .mem and isFlatMem(insn)) {
             const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
-            _ = cache.emit(.{ .tag = .sse_ucomis, .a = insn.op0_reg | (insn.mem_base << 4), .b = idx_enc, .c = is_f64 | 2, .imm = insn.mem_disp }, eip_off);
+            _ = cache.emit(.{ .tag = .sse_ucomis, .a = insn.op0_reg | (@as(u8, insn.mem_base) << 4), .b = idx_enc, .c = is_f64 | 2, .imm = insn.mem_disp }, eip_off);
             return acc_in;
         }
     }
@@ -2469,7 +2469,7 @@ fn emitExtendedInsn(cache: *BlockCache, d: *const DecodedInsn, eip_off: u32, acc
             }
             if (insn.op1_kind == .mem and isFlatMem(insn)) {
                 const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
-                _ = cache.emit(.{ .tag = .sse_fp_mem, .a = insn.op0_reg | (insn.mem_base << 4), .b = idx_enc, .c = k | (variant << 4), .imm = insn.mem_disp }, eip_off);
+                _ = cache.emit(.{ .tag = .sse_fp_mem, .a = insn.op0_reg | (@as(u8, insn.mem_base) << 4), .b = idx_enc, .c = k | (variant << 4), .imm = insn.mem_disp }, eip_off);
                 return acc_in;
             }
         }
@@ -2499,7 +2499,7 @@ fn emitExtendedInsn(cache: *BlockCache, d: *const DecodedInsn, eip_off: u32, acc
             }
             if (insn.op1_kind == .mem and isFlatMem(insn)) {
                 const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
-                _ = cache.emit(.{ .tag = .sse_cvt, .a = insn.op0_reg | (insn.mem_base << 4), .b = idx_enc, .c = @backingInt(if (insn.rep) fp_ops.SseCvtSub.cvtsi2ss_m else fp_ops.SseCvtSub.cvtsi2sd_m), .imm = insn.mem_disp }, eip_off);
+                _ = cache.emit(.{ .tag = .sse_cvt, .a = insn.op0_reg | (@as(u8, insn.mem_base) << 4), .b = idx_enc, .c = @backingInt(if (insn.rep) fp_ops.SseCvtSub.cvtsi2ss_m else fp_ops.SseCvtSub.cvtsi2sd_m), .imm = insn.mem_disp }, eip_off);
                 return acc_in;
             }
         }
@@ -2510,7 +2510,7 @@ fn emitExtendedInsn(cache: *BlockCache, d: *const DecodedInsn, eip_off: u32, acc
             }
             if (insn.op1_kind == .mem and isFlatMem(insn)) {
                 const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
-                _ = cache.emit(.{ .tag = .sse_cvt, .a = insn.op0_reg | (insn.mem_base << 4), .b = idx_enc, .c = @backingInt(if (insn.rep) fp_ops.SseCvtSub.cvttss2si_m else fp_ops.SseCvtSub.cvttsd2si_m), .imm = insn.mem_disp }, eip_off);
+                _ = cache.emit(.{ .tag = .sse_cvt, .a = insn.op0_reg | (@as(u8, insn.mem_base) << 4), .b = idx_enc, .c = @backingInt(if (insn.rep) fp_ops.SseCvtSub.cvttss2si_m else fp_ops.SseCvtSub.cvttsd2si_m), .imm = insn.mem_disp }, eip_off);
                 return @as(?u3, null);
             }
         }
@@ -2522,7 +2522,7 @@ fn emitExtendedInsn(cache: *BlockCache, d: *const DecodedInsn, eip_off: u32, acc
                 }
                 if (insn.op1_kind == .mem and isFlatMem(insn)) {
                     const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
-                    _ = cache.emit(.{ .tag = .sse_cvt, .a = insn.op0_reg | (insn.mem_base << 4), .b = idx_enc, .c = @backingInt(fp_ops.SseCvtSub.cvtss2sd_m), .imm = insn.mem_disp }, eip_off);
+                    _ = cache.emit(.{ .tag = .sse_cvt, .a = insn.op0_reg | (@as(u8, insn.mem_base) << 4), .b = idx_enc, .c = @backingInt(fp_ops.SseCvtSub.cvtss2sd_m), .imm = insn.mem_disp }, eip_off);
                     return acc_in;
                 }
             }
@@ -2533,7 +2533,7 @@ fn emitExtendedInsn(cache: *BlockCache, d: *const DecodedInsn, eip_off: u32, acc
                 }
                 if (insn.op1_kind == .mem and isFlatMem(insn)) {
                     const idx_enc: u8 = if (insn.mem_index == 0xF) 0xFF else @as(u8, @intCast(insn.mem_index)) | (@as(u8, insn.mem_scale) << 4);
-                    _ = cache.emit(.{ .tag = .sse_cvt, .a = insn.op0_reg | (insn.mem_base << 4), .b = idx_enc, .c = @backingInt(fp_ops.SseCvtSub.cvtsd2ss_m), .imm = insn.mem_disp }, eip_off);
+                    _ = cache.emit(.{ .tag = .sse_cvt, .a = insn.op0_reg | (@as(u8, insn.mem_base) << 4), .b = idx_enc, .c = @backingInt(fp_ops.SseCvtSub.cvtsd2ss_m), .imm = insn.mem_disp }, eip_off);
                     return acc_in;
                 }
             }

@@ -171,8 +171,7 @@ pub inline fn execAluExt(cpu: *Cpu, r: *[8]u32, op: Op) u32 {
             r[2] = @truncate(prod >> 32);
             if (op.b != 0) {
                 const ovf = r[2] != 0;
-                cpu.flags.setCF(ovf);
-                cpu.flags.setOF(ovf);
+                cpu.flags.forceCarryOverflow(ovf, ovf);
             }
             return r[0];
         },
@@ -183,27 +182,26 @@ pub inline fn execAluExt(cpu: *Cpu, r: *[8]u32, op: Op) u32 {
             r[2] = @truncate(@as(u64, @bitCast(prod)) >> 32);
             if (op.b != 0) {
                 const ovf = prod != @as(i64, lo);
-                cpu.flags.setCF(ovf);
-                cpu.flags.setOF(ovf);
+                cpu.flags.forceCarryOverflow(ovf, ovf);
             }
             return r[0];
         },
         .bt_ri => {
             const bit: u5 = @truncate(@as(u32, @bitCast(op.imm)));
-            cpu.flags.setCF(((r[d_idx] >> bit) & 1) != 0);
+            cpu.flags.assignFlags(flags_mod.FLAG_CF, ((r[d_idx] >> bit) & 1) != 0);
             return r[d_idx];
         },
         .bt_rr => {
             const bit: u5 = @truncate(r[s_idx]);
-            cpu.flags.setCF(((r[d_idx] >> bit) & 1) != 0);
+            cpu.flags.assignFlags(flags_mod.FLAG_CF, ((r[d_idx] >> bit) & 1) != 0);
             return r[d_idx];
         },
         .bsf_rr => {
             const src = r[s_idx];
             if (src == 0) {
-                cpu.flags.setZF(true);
+                cpu.flags.assignFlags(flags_mod.FLAG_ZF, true);
             } else {
-                cpu.flags.setZF(false);
+                cpu.flags.assignFlags(flags_mod.FLAG_ZF, false);
                 r[d_idx] = @ctz(src);
             }
             return r[d_idx];
@@ -211,9 +209,9 @@ pub inline fn execAluExt(cpu: *Cpu, r: *[8]u32, op: Op) u32 {
         .bsr_rr => {
             const src = r[s_idx];
             if (src == 0) {
-                cpu.flags.setZF(true);
+                cpu.flags.assignFlags(flags_mod.FLAG_ZF, true);
             } else {
-                cpu.flags.setZF(false);
+                cpu.flags.assignFlags(flags_mod.FLAG_ZF, false);
                 r[d_idx] = 31 - @clz(src);
             }
             return r[d_idx];
@@ -240,8 +238,7 @@ pub inline fn execAluExt(cpu: *Cpu, r: *[8]u32, op: Op) u32 {
             const lo: i32 = @truncate(prod);
             r[d_idx] = @bitCast(lo);
             const ovf = prod != @as(i64, lo);
-            cpu.flags.setCF(ovf);
-            cpu.flags.setOF(ovf);
+            cpu.flags.forceCarryOverflow(ovf, ovf);
             return r[d_idx];
         },
         .imul_rri_f => {
@@ -250,8 +247,7 @@ pub inline fn execAluExt(cpu: *Cpu, r: *[8]u32, op: Op) u32 {
             const lo: i32 = @truncate(prod);
             r[d_idx] = @bitCast(lo);
             const ovf = prod != @as(i64, lo);
-            cpu.flags.setCF(ovf);
-            cpu.flags.setOF(ovf);
+            cpu.flags.forceCarryOverflow(ovf, ovf);
             return r[d_idx];
         },
     }
