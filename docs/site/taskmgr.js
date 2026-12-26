@@ -125,7 +125,7 @@ function build() {
   const win = createWindow({
     id: "tasks",
     title: "Task Manager",
-    icon: "exe",
+    icon: "taskmgr",
     width: 396,
     height: 400,
     minWidth: 300,

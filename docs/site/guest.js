@@ -367,33 +367,16 @@ export class Guest {
 
   /* --- Frames --- */
 
-  /* The guest's surface is BGRA and ImageData is RGBA. A frame like the last one is not drawn. */
+  /* Frames arrive as RGBA from the worker (unchanged frames are skipped off-thread). */
   paint(buffer, w, height) {
     this.setSize(w, height);
-    const frame = new Uint32Array(buffer);
     this.frames++;
     this.count();
-    if (this.drawn) {
-      const { last } = this;
-      let i = 0;
-      while (i < frame.length && frame[i] === last[i]) i++;
-      if (i === frame.length) {
-        this.still++;
-        if (this.still >= STILL_FRAMES) this.slowDown();
-        return;
-      }
-    }
     if (this.resting) this.wake();
     this.still = 0;
-    this.last = frame;
     this.drawn = true;
     if (!this.note.hidden) this.note.hidden = true;
-    const { out } = this;
-    for (let i = 0; i < frame.length; i++) {
-      const p = frame[i];
-      out[i] = (p & 0xff00ff00) | ((p >>> 16) & 0xff) | ((p & 0xff) << 16);
-    }
-    this.context.putImageData(this.pixels, 0, 0);
+    this.context.putImageData(new ImageData(new Uint8ClampedArray(buffer), w, height), 0, 0);
   }
 
   slowDown() {

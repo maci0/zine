@@ -119,6 +119,9 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
   // Arguments of the latest frame not posted yet, because the tab is hidden or
   // the previous frame went out under 14 ms ago.
   let heldFrame = null;
+  let lastPixels = null;
+  let lastW = 0;
+  let lastH = 0;
 
   function presentFrame(ptr, width, height) {
     const now = performance.now();
@@ -129,7 +132,27 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
     heldFrame = null;
     lastFramePost = now;
     refreshMem();
-    uiCallbacks.onFrame(width, height, u8.slice(ptr, ptr + width * height * 4));
+    const count = width * height;
+    const src = (ptr & 3) === 0
+      ? new Uint32Array(memory.buffer, ptr, count)
+      : new Uint32Array(u8.slice(ptr, ptr + count * 4).buffer);
+    if (lastPixels && lastW === width && lastH === height) {
+      let i = 0;
+      while (i < count && src[i] === lastPixels[i]) i++;
+      if (i === count) return;
+    }
+    if (!lastPixels || lastPixels.length !== count) {
+      lastPixels = new Uint32Array(count);
+      lastW = width;
+      lastH = height;
+    }
+    lastPixels.set(src);
+    const rgba = new Uint32Array(count);
+    for (let i = 0; i < count; i++) {
+      const p = src[i];
+      rgba[i] = (p & 0xff00ff00) | ((p >>> 16) & 0xff) | ((p & 0xff) << 16);
+    }
+    uiCallbacks.onFrame(width, height, new Uint8Array(rgba.buffer));
   }
 
   function refreshMem() {

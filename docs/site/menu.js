@@ -6,7 +6,6 @@
 import { accessKey, clamp, h, image, plainLabel, reducedMotion } from "./ui.js";
 import { menuLabel } from "./win2kcss/js/menu.js";
 
-const SUBMENU_DELAY = 250;
 const open = []; // the open chain, outermost first
 let restore = null; // where the focus goes when the chain closes
 let onClosed = null;
@@ -107,11 +106,8 @@ function build(source, at) {
     row.addEventListener("pointerenter", (ev) => {
       if (ev.pointerType !== "mouse") return;
       row.focus({ preventScroll: true });
-      clearTimeout(menu.timer);
-      menu.timer = setTimeout(() => {
-        if (item.items) openSub(item, level, row, false);
-        else closeFrom(level + 1);
-      }, SUBMENU_DELAY);
+      if (item.items) openSub(item, level, row, false);
+      else closeFrom(level + 1);
     });
     row.item = item;
     list.append(row);

@@ -11,7 +11,6 @@ import { startShell } from "./shell.js";
 import { byId, installTooltips, prefs } from "./ui.js";
 import { activeWindow, area, events, isSmall, messageBox } from "./wm.js";
 
-const SPLASH = 700; // milliseconds, less with any input
 const ISOLATION_WAIT = 2500;
 
 let touched = false; // the visitor did something, so nothing opens or reloads by itself
@@ -37,19 +36,34 @@ const session = {
       // Without storage the page never reloads by itself.
     }
   },
+  clear: (key) => {
+    try {
+      sessionStorage.removeItem(key);
+    } catch {
+      // Ignore storage errors.
+    }
+  },
 };
 
 /*
  * GitHub Pages sends no isolation headers, so coi-sw.js adds them, from the
  * second load on. Reloads once for that, and only while the page is untouched.
+ * Clearing the marker once isolated lets a later hard reload (which bypasses
+ * the service worker) re-isolate automatically without looping on failure.
  * Resolves when programs can start.
  */
 async function isolate() {
-  if (window.crossOriginIsolated || !("serviceWorker" in navigator)) return;
+  if (window.crossOriginIsolated) {
+    session.clear("zine_coi_reloaded");
+    return;
+  }
+  if (!("serviceWorker" in navigator)) return;
   try {
     const registration = await navigator.serviceWorker.register("./coi-sw.js");
     if (session.get("zine_coi_reloaded") === "1") return;
-    await Promise.race([navigator.serviceWorker.ready, new Promise((done) => setTimeout(done, ISOLATION_WAIT))]);
+    if (!registration.active) {
+      await Promise.race([navigator.serviceWorker.ready, new Promise((done) => setTimeout(done, ISOLATION_WAIT))]);
+    }
     if (!registration.active || touched) return;
     session.set("zine_coi_reloaded");
     location.reload();
@@ -169,8 +183,7 @@ async function begin() {
   const demo = location.hash === "#demo";
   const welcome = !routed && prefs.get("welcome", "1") === "1" ? openWelcome("start") : null;
   await isolate();
-  const splash = byId("splash");
-  if (splash) setTimeout(() => splash.remove(), Math.max(0, SPLASH - performance.now()));
+  byId("splash")?.remove();
   session.set("zine_booted");
   const front = welcome ?? (demo ? openWelcome("programs") : null);
   if (front?.isOpen && !isSmall() && area.clientWidth > 700 && !navigator.connection?.saveData && guests.size === 0) openMinesweeper(front);

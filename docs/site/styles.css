@@ -364,19 +364,6 @@ a:active {
   max-height: 100vh;
 }
 
-.menu.slide {
-  animation: menu-slide 150ms steps(8) both;
-}
-
-@keyframes menu-slide {
-  from {
-    clip-path: inset(var(--from-top, 0) 0 var(--from-bottom, 100%) 0);
-  }
-  to {
-    clip-path: inset(0);
-  }
-}
-
 .menu-banner {
   position: static;
   flex: none;
