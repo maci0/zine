@@ -562,14 +562,16 @@ pub noinline fn execStrcpyBisdLoop(
     const base_reg: u3 = @truncate(op.a);
     const idx_reg: u3 = @truncate(op.a >> 4);
     const val_reg: u2 = @truncate(op.b);
-    const base_v = r[base_reg];
+    const is_mov8 = (op.b & 0x80) != 0;
+    const dst_base_v = r[base_reg];
+    const src_base_v: u32 = if (op.c == 0xF) 0 else r[@as(u3, @truncate(op.c))];
     const disp_dst: u32 = @bitCast(op.imm);
     var i = r[idx_reg];
     var val32 = r[val_reg];
     var ch: u8 = @truncate(val32);
     done: while (true) {
-        const dst_addr = base_v +% i +% disp_dst;
-        const src_addr = base_v +% i +% disp_src;
+        const dst_addr = dst_base_v +% i +% disp_dst;
+        const src_addr = src_base_v +% i +% disp_src;
         const dst_rem = 4096 - (dst_addr & 0xFFF);
         const src_rem = 4096 - (src_addr & 0xFFF);
         const chunk = @min(dst_rem, src_rem);
@@ -591,24 +593,28 @@ pub noinline fn execStrcpyBisdLoop(
                 dst_p[k] = ch;
                 if (c0 == 0) {
                     i +%= k + 1;
+                    ch = 0;
                     break :done;
                 }
                 const c1 = src_p[k + 1];
                 dst_p[k + 1] = c0;
                 if (c1 == 0) {
                     i +%= k + 2;
+                    ch = 0;
                     break :done;
                 }
                 const c2 = src_p[k + 2];
                 dst_p[k + 2] = c1;
                 if (c2 == 0) {
                     i +%= k + 3;
+                    ch = 0;
                     break :done;
                 }
                 const c3 = src_p[k + 3];
                 dst_p[k + 3] = c2;
                 if (c3 == 0) {
                     i +%= k + 4;
+                    ch = 0;
                     break :done;
                 }
                 ch = c3;
@@ -622,7 +628,7 @@ pub noinline fn execStrcpyBisdLoop(
                     break :done;
                 }
             }
-            val32 = ch;
+            val32 = if (is_mov8) ((val32 & 0xFFFF_FF00) | ch) else ch;
             i +%= chunk;
         } else {
             Mem.write8(cpu, mem_ptr, mem_base, mem_limit, writable_tail, dst_addr, ch);
@@ -633,13 +639,13 @@ pub noinline fn execStrcpyBisdLoop(
                 if (handleCodeWrite(cache, op_idx, dst_addr, 1)) |re| return re;
             }
             ch = Mem.read8(mem_ptr, mem_base, mem_limit, src_addr);
-            val32 = ch;
+            val32 = if (is_mov8) ((val32 & 0xFFFF_FF00) | ch) else ch;
             i +%= 1;
             if (ch == 0) break :done;
         }
     }
-    r[val_reg] = 0;
     r[idx_reg] = i;
+    r[val_reg] = if (is_mov8) ((val32 & 0xFFFF_FF00) | ch) else ch;
     cpu.flags.update(.logic, .byte, 0, 0, 0);
     return null;
 }

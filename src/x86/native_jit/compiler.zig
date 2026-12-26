@@ -619,13 +619,13 @@ fn emitInsn(
             return emitSmcGuard(e, d, 4, stubs, stub_count);
         }
         if (insn.opcode == 0xFF and insn.has_modrm and insn.modrm_reg == 6 and insn.op0_kind == .mem) {
-            // PUSH m32
+            // PUSH m32 (use r15d across the second emitNullGuard, since LAHF/SAHF clobbers r11d/r14d)
             if (!e.leaGuestMem(10, insn)) return false;
             if (!emitNullGuard(e, d, 4, stubs, stub_count)) return false;
-            e.b(&.{ 0x45, 0x8B, 0x1A }); // mov r11d, [r10]
+            e.b(&.{ 0x45, 0x8B, 0x3A }); // mov r15d, [r10]
             e.b(&.{ 0x45, 0x8D, 0x50, 0xFC }); // lea r10d, [r8 - 4]
             if (!emitNullGuard(e, d, 4, stubs, stub_count)) return false;
-            e.b(&.{ 0x45, 0x89, 0x1A }); // mov [r10], r11d
+            e.b(&.{ 0x45, 0x89, 0x3A }); // mov [r10], r15d
             e.b(&.{ 0x45, 0x89, 0xD0 });
             return emitSmcGuard(e, d, 4, stubs, stub_count);
         }

@@ -619,36 +619,46 @@ pub fn translateBlock(cache: *BlockCache, cpu: *const Cpu, start_eip: u32) ?u16 
         // === 1. FUSED TERMINATOR SUPERINSTRUCTIONS (last 2-5 instructions of block) ===
 
         // Whole-block 5-insn tight `strcpy` loop:
-        // `mov [rB+rI+d1], rLo; movzx rLo32, byte [rB+rI+d2]; inc rI; test rLo, rLo; jne start_eip`
+        // `mov [rBd+rI+d1], rLo; movzx/mov rLo, byte [(rBs+)rI+d2]; inc/add rI,1; test rLo, rLo; jne start_eip`
         if (idx == 0 and rem == 5) {
             const d1 = &insns[1];
             const d2 = &insns[2];
             const d3 = &insns[3];
             const d4 = &insns[4];
+            const dst_ok = insn.opcode == 0x88 and insn.op0_kind == .mem and insn.op1_kind == .reg and insn.op1_reg < 4 and
+                isBisdMem(insn) and insn.mem_scale == 0;
+            const src_is_movzx = d1.insn.opcode == 0x0FB6 and !d1.insn.operand_size_override and d1.insn.op0_kind == .reg;
+            const src_is_mov8 = d1.insn.opcode == 0x8A and d1.insn.op0_kind == .reg;
+            const src_mem_ok = d1.insn.op1_kind == .mem and d1.insn.mem_scale == 0 and
+                ((isBisdMem(&d1.insn) and d1.insn.mem_index == insn.mem_index) or
+                    (isIsdMem(&d1.insn) and d1.insn.mem_index == insn.mem_index) or
+                    (isBdMem(&d1.insn) and d1.insn.mem_base == insn.mem_index));
+            const inc_ok = (d2.insn.opcode >= 0x40 and d2.insn.opcode <= 0x47 and d2.insn.op_size == .dword and d2.insn.op0_reg == insn.mem_index) or
+                (regImmAlu32(&d2.insn) == @as(?u3, 0) and d2.insn.op0_reg == insn.mem_index and d2.insn.imm == 1);
             if (isJcc(&d4.insn) == @as(?u4, 0x5) and (d4.next_eip +% d4.insn.imm) == start_eip and
-                insn.opcode == 0x88 and insn.op0_kind == .mem and insn.op1_kind == .reg and insn.op1_reg < 4 and
-                isBisdMem(insn) and insn.mem_scale == 0 and
-                d1.insn.opcode == 0x0FB6 and !d1.insn.operand_size_override and d1.insn.op0_kind == .reg and
-                d1.insn.op1_kind == .mem and isBisdMem(&d1.insn) and d1.insn.mem_scale == 0 and
-                d1.insn.op0_reg == insn.op1_reg and d1.insn.mem_base == insn.mem_base and d1.insn.mem_index == insn.mem_index and
-                d2.insn.opcode >= 0x40 and d2.insn.opcode <= 0x47 and d2.insn.op_size == .dword and
-                d2.insn.op0_reg == insn.mem_index and d2.insn.op0_reg != insn.mem_base and d2.insn.op0_reg != insn.op1_reg and
+                dst_ok and (src_is_movzx or src_is_mov8) and src_mem_ok and
+                d1.insn.op0_reg == insn.op1_reg and inc_ok and
+                d2.insn.op0_reg != insn.mem_base and d2.insn.op0_reg != insn.op1_reg and
                 d3.insn.opcode == 0x84 and d3.insn.op0_kind == .reg and d3.insn.op1_kind == .reg and
                 d3.insn.op0_reg == insn.op1_reg and d3.insn.op1_reg == insn.op1_reg)
             {
-                const fall = d4.next_eip;
-                const base_reg: u8 = @intCast(insn.mem_base);
-                const idx_reg: u8 = @intCast(insn.mem_index);
-                _ = cache.emit(.{
-                    .tag = .strcpy_bisd_loop,
-                    .a = base_reg | (idx_reg << 4),
-                    .b = insn.op1_reg,
-                    .imm = insn.mem_disp,
-                }, d.next_eip);
-                _ = cache.emit(.{ .tag = .halt, .imm = d1.insn.mem_disp }, fall);
-                emitPatchJump(cache, fall, fall);
-                idx += 5;
-                break;
+                const src_base: u8 = if (isBisdMem(&d1.insn)) @intCast(d1.insn.mem_base) else 0xF;
+                if (src_base == 0xF or src_base != insn.mem_index) {
+                    const fall = d4.next_eip;
+                    const base_reg: u8 = @intCast(insn.mem_base);
+                    const idx_reg: u8 = @intCast(insn.mem_index);
+                    _ = cache.emit(.{
+                        .tag = .strcpy_bisd_loop,
+                        .a = base_reg | (idx_reg << 4),
+                        .b = insn.op1_reg | (if (src_is_mov8) @as(u8, 0x80) else 0),
+                        .c = src_base,
+                        .imm = insn.mem_disp,
+                    }, d.next_eip);
+                    _ = cache.emit(.{ .tag = .halt, .imm = d1.insn.mem_disp }, fall);
+                    emitPatchJump(cache, fall, fall);
+                    idx += 5;
+                    break;
+                }
             }
         }
 
