@@ -322,7 +322,13 @@ pub fn run(comptime Callbacks: type, cpu: *Cpu) bool {
                 cpu.eip = insn_eip +% insn.length;
                 Callbacks.executeInsn(cpu, &insn);
                 next_eip = cpu.eip;
-                if (jit.block_count > 0) jit.stub_epoch +%= 1;
+                // Only bump validation epoch if fallback could have written guest memory.
+                const read_only = insn.opcode == 0xFC or insn.opcode == 0xFD or
+                    (insn.op0_kind != .mem and insn.opcode != 0xA4 and insn.opcode != 0xA5 and
+                        insn.opcode != 0xAA and insn.opcode != 0xAB and insn.opcode != 0xC8 and
+                        insn.opcode != 0xE8 and (insn.opcode < 0x50 or insn.opcode > 0x57) and
+                        insn.opcode != 0x68 and insn.opcode != 0x6A);
+                if (!read_only and jit.block_count > 0) jit.stub_epoch +%= 1;
             },
             .smc_write => {
                 _ = jit.checkSmcOverlap(jit.state.smc_addr, jit.state.smc_size);

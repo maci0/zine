@@ -620,6 +620,16 @@ fn emitInsn(
             e.movReg32(4, 9);
             return emitSmcGuardAt(e, 4, d.next_eip, false, fmode.*, stubs, stub_count);
         }
+        if (insn.opcode == 0xFF and insn.has_modrm and insn.modrm_reg == 6 and insn.op0_kind == .mem) {
+            if (!e.computeGuestEa(9, insn)) return false;
+            if (!emitBoundsGuard(e, d, 4, false, fmode.*, stubs, stub_count)) return false;
+            e.ldr32Reg(13, 20, 10);
+            e.subImm32(9, 4, 4, false);
+            if (!emitBoundsGuard(e, d, 4, true, fmode.*, stubs, stub_count)) return false;
+            e.str32Reg(13, 20, 10);
+            e.movReg32(4, 9);
+            return emitSmcGuardAt(e, 4, d.next_eip, false, fmode.*, stubs, stub_count);
+        }
         if (insn.opcode >= 0x58 and insn.opcode <= 0x5F) {
             e.movReg32(9, 4);
             if (!emitBoundsGuard(e, d, 4, false, fmode.*, stubs, stub_count)) return false;
@@ -658,6 +668,39 @@ fn emitInsn(
             e.movImm32(12, insn.imm);
             e.str32Reg(12, 20, 10);
             return emitSmcGuardAt(e, 4, d.next_eip, false, fmode.*, stubs, stub_count);
+        }
+    }
+    if (insn.opcode == 0xC7 and insn.has_modrm and insn.modrm_reg == 0 and insn.op_size == .word) {
+        if (insn.op0_kind == .reg) {
+            e.movImm32(12, insn.imm & 0xFFFF);
+            e.bfm32(insn.op0_reg, 12, 0, 15);
+            return true;
+        }
+        if (insn.op0_kind == .mem) {
+            if (!e.computeGuestEa(9, insn)) return false;
+            if (!emitBoundsGuard(e, d, 2, true, fmode.*, stubs, stub_count)) return false;
+            e.movImm32(12, insn.imm & 0xFFFF);
+            e.strhReg(12, 20, 10);
+            return emitSmcGuardAt(e, 2, d.next_eip, false, fmode.*, stubs, stub_count);
+        }
+    }
+    if ((insn.opcode == 0x89 or insn.opcode == 0x8B) and insn.op_size == .word) {
+        if (insn.op0_kind == .reg and insn.op1_kind == .reg) {
+            e.bfm32(insn.op0_reg, insn.op1_reg, 0, 15);
+            return true;
+        }
+        if (insn.op0_kind == .reg and insn.op1_kind == .mem) {
+            if (!e.computeGuestEa(9, insn)) return false;
+            if (!emitBoundsGuard(e, d, 2, false, fmode.*, stubs, stub_count)) return false;
+            e.ldrhReg(12, 20, 10);
+            e.bfm32(insn.op0_reg, 12, 0, 15);
+            return true;
+        }
+        if (insn.op0_kind == .mem and insn.op1_kind == .reg) {
+            if (!e.computeGuestEa(9, insn)) return false;
+            if (!emitBoundsGuard(e, d, 2, true, fmode.*, stubs, stub_count)) return false;
+            e.strhReg(insn.op1_reg, 20, 10);
+            return emitSmcGuardAt(e, 2, d.next_eip, false, fmode.*, stubs, stub_count);
         }
     }
     if (insn.opcode == 0xC6 and insn.has_modrm and insn.modrm_reg == 0) {
@@ -791,6 +834,102 @@ fn emitInsn(
         const grp: u3 = @truncate(insn.opcode >> 3);
         const set_f = d.flags_live_after or grp == 7;
         return emitAlu32(e, grp, insn.op0_reg, 12, set_f, fmode);
+    }
+
+    // --- 8-bit ALU & CMP (80 /0,1,4,5,6,7; 00/02/08/0A/20/22/28/2A/30/32/38/3A; 04/0C/24/2C/34/3C) ---
+    {
+        const alu8_info: ?struct { grp: u3, is_imm: bool, dst_is_mem: bool, src_is_mem: bool } = blk: {
+            if ((insn.opcode == 0x80 or insn.opcode == 0x82) and insn.has_modrm and insn.modrm_reg != 2 and insn.modrm_reg != 3) {
+                if (insn.op0_kind == .reg) break :blk .{ .grp = insn.modrm_reg, .is_imm = true, .dst_is_mem = false, .src_is_mem = false };
+                if (insn.op0_kind == .mem and insn.modrm_reg == 7) break :blk .{ .grp = 7, .is_imm = true, .dst_is_mem = true, .src_is_mem = false };
+            }
+            if (insn.opcode == 0x04 or insn.opcode == 0x0C or insn.opcode == 0x24 or insn.opcode == 0x2C or insn.opcode == 0x34 or insn.opcode == 0x3C) {
+                break :blk .{ .grp = @truncate(insn.opcode >> 3), .is_imm = true, .dst_is_mem = false, .src_is_mem = false };
+            }
+            if (insn.opcode == 0x00 or insn.opcode == 0x02 or insn.opcode == 0x08 or insn.opcode == 0x0A or
+                insn.opcode == 0x20 or insn.opcode == 0x22 or insn.opcode == 0x28 or insn.opcode == 0x2A or
+                insn.opcode == 0x30 or insn.opcode == 0x32 or insn.opcode == 0x38 or insn.opcode == 0x3A)
+            {
+                const grp: u3 = @truncate(insn.opcode >> 3);
+                if (insn.op0_kind == .reg and insn.op1_kind == .reg) break :blk .{ .grp = grp, .is_imm = false, .dst_is_mem = false, .src_is_mem = false };
+                if (insn.op0_kind == .reg and insn.op1_kind == .mem) break :blk .{ .grp = grp, .is_imm = false, .dst_is_mem = false, .src_is_mem = true };
+                if (insn.op0_kind == .mem and insn.op1_kind == .reg and grp == 7) break :blk .{ .grp = 7, .is_imm = false, .dst_is_mem = true, .src_is_mem = false };
+            }
+            break :blk null;
+        };
+        if (alu8_info) |info| {
+            // Load LHS (8-bit zero-extended) into W12 and RHS (8-bit zero-extended) into W13.
+            if (info.dst_is_mem) {
+                if (!e.computeGuestEa(9, insn)) return false;
+                if (!emitBoundsGuard(e, d, 1, false, fmode.*, stubs, stub_count)) return false;
+                e.ldrbReg(12, 20, 10);
+            } else {
+                const dreg: u3 = if (info.is_imm and insn.opcode != 0x80 and insn.opcode != 0x82) 0 else insn.op0_reg;
+                emitReadReg8(e, 12, dreg);
+            }
+            if (info.is_imm) {
+                e.movImm32(13, insn.imm & 0xFF);
+            } else if (info.src_is_mem) {
+                if (!e.computeGuestEa(9, insn)) return false;
+                if (!emitBoundsGuard(e, d, 1, false, fmode.*, stubs, stub_count)) return false;
+                e.ldrbReg(13, 20, 10);
+            } else {
+                emitReadReg8(e, 13, insn.op1_reg);
+            }
+            const set_f = d.flags_live_after or info.grp == 7;
+            switch (info.grp) {
+                0 => { // ADD
+                    e.lslImm32(12, 12, 24);
+                    e.lslImm32(13, 13, 24);
+                    e.addReg32(12, 12, 13, 0, set_f);
+                    if (set_f) fmode.* = .x86_cf;
+                    e.lsrImm32(12, 12, 24);
+                },
+                1 => { // OR
+                    e.orrReg32(12, 12, 13);
+                    if (set_f) {
+                        e.lslImm32(14, 12, 24);
+                        e.tstReg32(14, 14);
+                        fmode.* = .x86_cf;
+                    }
+                },
+                4 => { // AND
+                    e.andReg32(12, 12, 13, false);
+                    if (set_f) {
+                        e.lslImm32(14, 12, 24);
+                        e.tstReg32(14, 14);
+                        fmode.* = .x86_cf;
+                    }
+                },
+                5 => { // SUB
+                    e.lslImm32(12, 12, 24);
+                    e.lslImm32(13, 13, 24);
+                    e.subReg32(12, 12, 13, 0, set_f);
+                    if (set_f) fmode.* = .arm_sub_cf;
+                    e.lsrImm32(12, 12, 24);
+                },
+                6 => { // XOR
+                    e.eorReg32(12, 12, 13);
+                    if (set_f) {
+                        e.lslImm32(14, 12, 24);
+                        e.tstReg32(14, 14);
+                        fmode.* = .x86_cf;
+                    }
+                },
+                7 => { // CMP
+                    e.lslImm32(12, 12, 24);
+                    e.lslImm32(13, 13, 24);
+                    e.cmpReg32(12, 13);
+                    fmode.* = .arm_sub_cf;
+                },
+                else => return false,
+            }
+            if (info.grp != 7) {
+                const dreg: u3 = if (info.is_imm and insn.opcode != 0x80 and insn.opcode != 0x82) 0 else insn.op0_reg;
+                emitWriteReg8(e, dreg, 12);
+            }
+            return true;
+        }
     }
 
     // INC / DEC r32 (40-4F)
