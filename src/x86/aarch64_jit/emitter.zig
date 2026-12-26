@@ -265,11 +265,11 @@ pub const Emitter = struct {
     // --- NZCV system register ---
 
     pub fn mrsNzcv(self: *Emitter, rt: u5) void {
-        self.emit32(0xD53B_4200 | rt);
+        self.emit32(0xD53B_4200 | @as(u32, rt));
     }
 
     pub fn msrNzcv(self: *Emitter, rt: u5) void {
-        self.emit32(0xD51B_4200 | rt);
+        self.emit32(0xD51B_4200 | @as(u32, rt));
     }
 
     /// Flips the ARM64 Carry flag (bit 29 of NZCV) using scratch `X15`.
@@ -455,7 +455,7 @@ pub const Emitter = struct {
 
     pub fn bCondPlaceholder(self: *Emitter, cond: Cond) usize {
         const site = self.pos;
-        self.emit32(0x5400_0000 | @backingInt(cond));
+        self.emit32(0x5400_0000 | @as(u32, @backingInt(cond)));
         return site;
     }
 

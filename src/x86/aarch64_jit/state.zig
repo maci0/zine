@@ -155,12 +155,11 @@ pub const AArch64Jit = struct {
             self.writable = make_writable;
             return true;
         } else if (comptime builtin.cpu.arch == .aarch64 and builtin.os.tag == .linux) {
-            const prot: u32 = if (make_writable)
-                (std.os.linux.PROT.READ | std.os.linux.PROT.WRITE)
+            const prot: std.posix.PROT = if (make_writable)
+                .{ .READ = true, .WRITE = true }
             else
-                (std.os.linux.PROT.READ | std.os.linux.PROT.EXEC);
-            const rc = std.os.linux.mprotect(self.slab.ptr, self.slab.len, prot);
-            if (@as(isize, @bitCast(rc)) < 0) return false;
+                .{ .READ = true, .EXEC = true };
+            std.posix.mprotect(self.slab, prot) catch return false;
             self.writable = make_writable;
             return true;
         }
@@ -170,43 +169,26 @@ pub const AArch64Jit = struct {
     pub fn create(emitTrampolineFn: *const fn (*AArch64Jit) void) ?*AArch64Jit {
         if (comptime !supported) return null;
 
-        const self_bytes = (@sizeOf(AArch64Jit) + 4095) & ~@as(usize, 4095);
-        const self: *AArch64Jit = blk: {
-            if (comptime builtin.os.tag == .linux) {
-                const L = std.os.linux;
-                const raw = L.mmap(null, self_bytes, L.PROT.READ | L.PROT.WRITE, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
-                if (@as(isize, @bitCast(raw)) < 0) return null;
-                break :blk @ptrFromInt(raw);
-            } else {
-                const c = std.c;
-                const raw = c.mmap(null, self_bytes, c.PROT.READ | c.PROT.WRITE, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
-                if (raw == c.MAP_FAILED) return null;
-                break :blk @ptrCast(@alignCast(raw));
-            }
-        };
+        const self_bytes = std.mem.alignForward(usize, @sizeOf(AArch64Jit), 4096);
+        const rw_prot: std.posix.PROT = .{ .READ = true, .WRITE = true };
+        const anon_flags: std.posix.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true };
+        const jit_mem = std.posix.mmap(null, self_bytes, rw_prot, anon_flags, -1, 0) catch return null;
+        const self: *AArch64Jit = @ptrCast(jit_mem.ptr);
 
         const slab: []align(4096) u8 = blk: {
             if (comptime builtin.os.tag == .linux) {
-                const L = std.os.linux;
-                const raw = L.mmap(null, CODE_SLAB_SIZE, L.PROT.READ | L.PROT.WRITE, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
-                if (@as(isize, @bitCast(raw)) < 0) {
-                    _ = L.munmap(@ptrCast(self), self_bytes);
+                break :blk std.posix.mmap(null, CODE_SLAB_SIZE, rw_prot, anon_flags, -1, 0) catch {
+                    std.posix.munmap(jit_mem);
                     return null;
-                }
-                const ptr: [*]align(4096) u8 = @ptrFromInt(raw);
-                break :blk ptr[0..CODE_SLAB_SIZE];
+                };
             } else {
-                const c = std.c;
-                // macOS Apple Silicon requires MAP_JIT (0x0800) with PROT_READ|WRITE|EXEC.
-                var flags: c.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true };
+                var flags: std.posix.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true };
                 flags.JIT = true;
-                const raw = c.mmap(null, CODE_SLAB_SIZE, c.PROT.READ | c.PROT.WRITE | c.PROT.EXEC, flags, -1, 0);
-                if (raw == c.MAP_FAILED) {
-                    _ = c.munmap(@ptrCast(self), self_bytes);
+                const rwx_prot: std.posix.PROT = .{ .READ = true, .WRITE = true, .EXEC = true };
+                break :blk std.posix.mmap(null, CODE_SLAB_SIZE, rwx_prot, flags, -1, 0) catch {
+                    std.posix.munmap(jit_mem);
                     return null;
-                }
-                const ptr: [*]align(4096) u8 = @ptrCast(@alignCast(raw));
-                break :blk ptr[0..CODE_SLAB_SIZE];
+                };
             }
         };
 
@@ -233,14 +215,9 @@ pub const AArch64Jit = struct {
 
     pub fn destroy(self: *AArch64Jit) void {
         if (comptime !supported) return;
-        const self_bytes = (@sizeOf(AArch64Jit) + 4095) & ~@as(usize, 4095);
-        if (comptime builtin.os.tag == .linux) {
-            _ = std.os.linux.munmap(self.slab.ptr, self.slab.len);
-            _ = std.os.linux.munmap(@ptrCast(self), self_bytes);
-        } else {
-            _ = std.c.munmap(self.slab.ptr, self.slab.len);
-            _ = std.c.munmap(@ptrCast(self), self_bytes);
-        }
+        std.posix.munmap(self.slab);
+        const raw: [*]align(4096) u8 = @ptrCast(@alignCast(self));
+        std.posix.munmap(raw[0..std.mem.alignForward(usize, @sizeOf(AArch64Jit), 4096)]);
     }
 
     pub fn reset(self: *AArch64Jit) void {
