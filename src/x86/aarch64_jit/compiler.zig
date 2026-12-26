@@ -362,7 +362,9 @@ fn emitBoundsGuard(
     return true;
 }
 
-/// Emits exact 4 KiB SMC page check on `W9` (does not modify NZCV!).
+/// Emits exact 4 KiB SMC page check on `[W9, W9 + size - 1]` (does not modify NZCV!).
+/// Checking both endpoints instead of over-marking `start_eip - 15` prevents false
+/// SMC hits when the guest stack sits immediately below page-aligned thunk stubs.
 fn emitSmcGuardAt(
     e: *Emitter,
     size: u32,
@@ -372,8 +374,9 @@ fn emitSmcGuardAt(
     stubs: *[MAX_STUBS]ColdStub,
     stub_count: *usize,
 ) bool {
-    if (stub_count.* + 1 > MAX_STUBS) return false;
-    // LSR W11, W9, #12; LDRB W11, [X24, X11]; CBNZ W11, smc (zero NZCV modification!)
+    const need: usize = if (size > 1) 2 else 1;
+    if (stub_count.* + need > MAX_STUBS) return false;
+    // Check start page: LSR W11, W9, #12; LDRB W11, [X24, X11]; CBNZ W11, smc
     e.lsrImm32(11, 9, 12);
     e.ldrbReg(11, 24, 11);
     const br0 = e.cbzPlaceholder(11, true, false);
@@ -385,6 +388,21 @@ fn emitSmcGuardAt(
         .invert_cf_on_exit = fmode == .arm_sub_cf,
     };
     stub_count.* += 1;
+    if (size > 1) {
+        // Check end page `(W9 + size - 1) >> 12` for cross-page stores.
+        e.addImm32(11, 9, @intCast(size - 1), false);
+        e.lsrImm32(11, 11, 12);
+        e.ldrbReg(11, 24, 11);
+        const br1 = e.cbzPlaceholder(11, true, false);
+        stubs[stub_count.*] = .{
+            .kind = if (use_w17) .smc_w17 else .smc,
+            .branch_off = br1,
+            .eip = resume_eip,
+            .size = size,
+            .invert_cf_on_exit = fmode == .arm_sub_cf,
+        };
+        stub_count.* += 1;
+    }
     return true;
 }
 

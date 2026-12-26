@@ -232,7 +232,7 @@ pub const AArch64Jit = struct {
         }
         self.used_slot_count = 0;
         for (self.blocks[0..self.block_count]) |blk| {
-            const first_p = (blk.start_eip -| 15) >> 12;
+            const first_p = blk.start_eip >> 12;
             const last_p = (blk.end_eip -| 1) >> 12;
             var p = first_p;
             while (p <= last_p) : (p += 1) {
@@ -255,7 +255,7 @@ pub const AArch64Jit = struct {
             .slot = slot,
         };
         self.block_count = idx + 1;
-        const first_p = (start_eip -| 15) >> 12;
+        const first_p = start_eip >> 12;
         const last_p = (end_eip -| 1) >> 12;
         var p = first_p;
         while (p <= last_p) : (p += 1) {
