@@ -109,25 +109,15 @@ pub const NativeJit = struct {
         const prot: std.posix.PROT = .{ .READ = true, .WRITE = true };
         const flags: std.posix.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true };
         const slab = std.posix.mmap(null, CODE_SLAB_SIZE, prot, flags, -1, 0) catch return null;
-        const jit = std.heap.page_allocator.create(NativeJit) catch {
+        // Allocate NativeJit via raw anonymous mmap so the 1 MiB `wcode_bytes`
+        // table starts guaranteed OS-zeroed (avoiding ReleaseSafe 0xAA poison
+        // and keeping untouched pages zero-mapped with 0 RSS).
+        const jit_bytes = std.posix.mmap(null, std.mem.alignForward(usize, @sizeOf(NativeJit), 4096), prot, flags, -1, 0) catch {
             std.posix.munmap(slab);
             return null;
         };
-        // `page_allocator.create` returns OS-zeroed anonymous pages; leave the
-        // 1 MiB `wcode_bytes` array untouched so unused pages stay zero-mapped.
-        jit.state.gprs = @splat(0);
+        const jit: *NativeJit = @ptrCast(jit_bytes.ptr);
         jit.state.eflags = 0x202;
-        jit.state.exit_reason = 0;
-        jit.state.next_eip = 0;
-        jit.state.smc_addr = 0;
-        jit.state.smc_size = 0;
-        jit.state.aux0 = 0;
-        jit.state.patch_site = 0;
-        jit.state.fs_base = 0;
-        jit.state.aux1 = 0;
-        jit.state.aux2 = 0;
-        jit.state.aux3 = 0;
-        jit.state.xmm = @splat(0);
         jit.state.table = @splat(.{});
         jit.slab = slab;
         jit.pos = 0;
@@ -146,7 +136,8 @@ pub const NativeJit = struct {
     pub fn destroy(self: *NativeJit) void {
         if (comptime !supported) return;
         std.posix.munmap(self.slab);
-        std.heap.page_allocator.destroy(self);
+        const raw: [*]align(4096) u8 = @ptrCast(@alignCast(self));
+        std.posix.munmap(raw[0..std.mem.alignForward(usize, @sizeOf(NativeJit), 4096)]);
     }
 
     pub fn setWritable(self: *NativeJit, want_write: bool) bool {
