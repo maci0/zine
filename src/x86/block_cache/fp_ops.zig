@@ -942,7 +942,10 @@ pub noinline fn execX87Reg(cpu: *Cpu, r: *[8]u32, op: Op) bool {
         0xDB => {
             if (mreg == 5 or mreg == 6) { // FUCOMI / FCOMI
                 if (cpu.fpu.isEmpty(0) or cpu.fpu.isEmpty(st_i)) return false;
-                sse_mod.compareToFlags(cpu, f80, cpu.fpu.st(0), cpu.fpu.st(st_i));
+                const a = cpu.fpu.st(0);
+                const b = cpu.fpu.st(st_i);
+                cpu.fpu.signalCompare(a, b, mreg == 5);
+                sse_mod.compareToFlags(cpu, f80, a, b);
                 return true;
             }
             return false;
@@ -1000,7 +1003,10 @@ pub noinline fn execX87Reg(cpu: *Cpu, r: *[8]u32, op: Op) bool {
             }
             if (mreg == 5 or mreg == 6) { // FUCOMIP / FCOMIP
                 if (cpu.fpu.isEmpty(0) or cpu.fpu.isEmpty(st_i)) return false;
-                sse_mod.compareToFlags(cpu, f80, cpu.fpu.st(0), cpu.fpu.st(st_i));
+                const a = cpu.fpu.st(0);
+                const b = cpu.fpu.st(st_i);
+                cpu.fpu.signalCompare(a, b, mreg == 5);
+                sse_mod.compareToFlags(cpu, f80, a, b);
                 cpu.fpu.drop();
                 return true;
             }
