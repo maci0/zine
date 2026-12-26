@@ -194,10 +194,10 @@ fn emitSmcGuardAt(
     if (stub_count.* + 1 > MAX_STUBS) return false;
     const preserve = d.flags_live_after;
     if (preserve) e.b1(0x9C); // pushfq
-    // Single 32 KiB chunk lookup covers stores up to 16 B with zero aliasing
-    // because `recordBlock` marks `[start_eip - 15, end_eip - 1]`.
+    // Single exact 4 KiB page lookup covers stores up to 16 B with zero
+    // aliasing because `recordBlock` marks `[start_eip - 15, end_eip - 1]`.
     e.b(&.{ 0x45, 0x89, 0xD3 }); // mov r11d, r10d
-    e.b(&.{ 0x41, 0xC1, 0xEB, 15 }); // shr r11d, 15
+    e.b(&.{ 0x41, 0xC1, 0xEB, 12 }); // shr r11d, 12
     // cmp byte ptr [r13 + r11 + OFF_WCODE_BYTES], 0; jne smc
     e.b(&.{ 0x43, 0x80, 0xBC, 0x1D });
     e.i32le(OFF_WCODE_BYTES);
@@ -1149,9 +1149,9 @@ pub fn compileBlock(jit: *NativeJit, cpu: *const Cpu, start_eip: u32) ?usize {
         const slow0 = e.jccRel32Placeholder(0x2); // jb slow
         e.b(&.{ 0x41, 0x81, 0xFB, 0x00, 0x10, 0x00, 0x00 }); // cmp r11d, 0x1000
         const slow1 = e.jccRel32Placeholder(0x2); // jb slow
-        // SMC chunk check on dst (r10d)
+        // Exact 4 KiB SMC page check on dst (r10d)
         e.b(&.{ 0x45, 0x89, 0xD6 }); // mov r14d, r10d
-        e.b(&.{ 0x41, 0xC1, 0xEE, 15 }); // shr r14d, 15
+        e.b(&.{ 0x41, 0xC1, 0xEE, 12 }); // shr r14d, 12
         // cmp byte ptr [r13 + r14 + OFF_WCODE_BYTES], 0; jne slow
         e.b(&.{ 0x43, 0x80, 0xBC, 0x35 });
         e.i32le(OFF_WCODE_BYTES);
@@ -1215,10 +1215,10 @@ pub fn compileBlock(jit: *NativeJit, cpu: *const Cpu, start_eip: u32) ?usize {
         const disp: u32 = @bitCast(insns[0].insn.mem_disp);
         const lim: u32 = insns[2].insn.imm;
         const imm8: u8 = @truncate(insns[0].insn.imm);
-        const first_c = disp >> 15;
-        const last_c = (disp +% (lim -| 1)) >> 15;
+        const first_p = disp >> 12;
+        const last_p = (disp +% (lim -| 1)) >> 12;
         if (disp >= 4096 and lim > 0 and @as(u64, disp) + lim <= 0x1_0000_0000 and
-            last_c >= first_c and (last_c - first_c) < 8)
+            last_p >= first_p and (last_p - first_p) < 8)
         {
             const ha = g2h(@intCast(insns[0].insn.mem_base));
             const hb = g2h(insns[1].insn.op1_reg);
@@ -1247,13 +1247,13 @@ pub fn compileBlock(jit: *NativeJit, cpu: *const Cpu, start_eip: u32) ?usize {
             slow_brs[slow_n] = e.jccRel32Placeholder(0x2); // jc slow
             slow_n += 1;
 
-            // Check static SMC chunks [first_c .. last_c]
-            var c = first_c;
-            while (c <= last_c) : (c += 1) {
-                // cmp byte ptr [r13 + OFF_WCODE_BYTES + c], 0; jne slow
+            // Check static exact 4 KiB SMC pages [first_p .. last_p]
+            var p = first_p;
+            while (p <= last_p) : (p += 1) {
+                // cmp byte ptr [r13 + OFF_WCODE_BYTES + p], 0; jne slow
                 e.rex(false, false, false, true);
                 e.b1(0x80);
-                e.r13Mem(7, OFF_WCODE_BYTES + @as(i32, @intCast(c)));
+                e.r13Mem(7, OFF_WCODE_BYTES + @as(i32, @intCast(p)));
                 e.b1(0x00);
                 slow_brs[slow_n] = e.jccRel32Placeholder(0x5); // jne slow
                 slow_n += 1;

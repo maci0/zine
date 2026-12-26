@@ -56,8 +56,9 @@ pub const JitState = extern struct {
     aux3: u32 = 0,
     xmm: [8]u128 align(16) = @splat(0),
     table: [TABLE_SIZE]TableEntry = @splat(.{}),
-    /// Exact 32 KiB chunk presence table covering all 4 GiB (zero SMC aliasing).
-    wcode_bytes: [131072]u8 = @splat(0),
+    /// Exact 4 KiB page presence table covering all 4 GiB (zero SMC aliasing,
+    /// zero `.text`/`.bss` collisions; demand-paged by the OS).
+    wcode_bytes: [1048576]u8 = @splat(0),
 };
 
 pub const OFF_GPRS: i32 = @offsetOf(JitState, "gprs");
@@ -112,7 +113,22 @@ pub const NativeJit = struct {
             std.posix.munmap(slab);
             return null;
         };
-        jit.state = .{};
+        // `page_allocator.create` returns OS-zeroed anonymous pages; leave the
+        // 1 MiB `wcode_bytes` array untouched so unused pages stay zero-mapped.
+        jit.state.gprs = @splat(0);
+        jit.state.eflags = 0x202;
+        jit.state.exit_reason = 0;
+        jit.state.next_eip = 0;
+        jit.state.smc_addr = 0;
+        jit.state.smc_size = 0;
+        jit.state.aux0 = 0;
+        jit.state.patch_site = 0;
+        jit.state.fs_base = 0;
+        jit.state.aux1 = 0;
+        jit.state.aux2 = 0;
+        jit.state.aux3 = 0;
+        jit.state.xmm = @splat(0);
+        jit.state.table = @splat(.{});
         jit.slab = slab;
         jit.pos = 0;
         jit.writable = true;
@@ -151,8 +167,16 @@ pub const NativeJit = struct {
             self.state.table[slot] = .{};
         }
         self.used_slot_count = 0;
+        for (self.blocks[0..self.block_count]) |blk| {
+            const first_page = (blk.start_eip -| 15) >> 12;
+            const last_page = (blk.end_eip -| 1) >> 12;
+            var p = first_page;
+            while (p <= last_page) : (p += 1) {
+                self.state.wcode_bytes[p] = 0;
+                if (p == 0xF_FFFF) break;
+            }
+        }
         self.block_count = 0;
-        self.state.wcode_bytes = @splat(0);
         self.generation +%= 1;
         if (self.setWritable(true)) {
             self.pos = 0;
@@ -174,27 +198,27 @@ pub const NativeJit = struct {
             .slot = slot,
         };
         self.block_count = idx + 1;
-        // Mark [start_eip - 15, end_eip - 1] at 32 KiB chunk granularity so a
-        // single table lookup on the store's start address covers stores up to
-        // 16 bytes with zero aliasing across the entire 4 GiB guest space.
-        const first_chunk = (start_eip -| 15) >> 15;
-        const last_chunk = (end_eip -| 1) >> 15;
-        var c = first_chunk;
-        while (c <= last_chunk) : (c += 1) {
-            self.state.wcode_bytes[c] = 1;
-            if (c == 0x1_FFFF) break;
+        // Mark [start_eip - 15, end_eip - 1] at exact 4 KiB page granularity so
+        // one lookup on the store start covers stores up to 16 B with zero
+        // aliasing across the entire 4 GiB guest space.
+        const first_page = (start_eip -| 15) >> 12;
+        const last_page = (end_eip -| 1) >> 12;
+        var p = first_page;
+        while (p <= last_page) : (p += 1) {
+            self.state.wcode_bytes[p] = 1;
+            if (p == 0xF_FFFF) break;
         }
     }
 
     pub fn pageRangeHasCode(self: *const NativeJit, addr: u32, len: u32) bool {
         if (self.block_count == 0 or len == 0) return false;
-        const first_chunk = addr >> 15;
-        const last_chunk = (addr +% (len - 1)) >> 15;
-        if (last_chunk < first_chunk) return true;
-        var c = first_chunk;
-        while (c <= last_chunk) : (c += 1) {
-            if (self.state.wcode_bytes[c] != 0) return true;
-            if (c == 0x1_FFFF) break;
+        const first_page = addr >> 12;
+        const last_page = (addr +% (len - 1)) >> 12;
+        if (last_page < first_page) return true;
+        var p = first_page;
+        while (p <= last_page) : (p += 1) {
+            if (self.state.wcode_bytes[p] != 0) return true;
+            if (p == 0xF_FFFF) break;
         }
         return false;
     }

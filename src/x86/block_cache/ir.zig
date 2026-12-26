@@ -358,8 +358,8 @@ pub const BlockCache = struct {
     link_count: u16,
     wblocks: [MAX_WBLOCKS]WritableBlock,
     wblock_count: u16,
-    /// Exact 32 KiB chunk bitmap covering all 4 GiB (131,072 bits = 16 KiB, zero SMC aliasing).
-    wcode_pages: [2048]u64,
+    /// Exact 4 KiB page bitmap covering all 4 GiB (1,048,576 bits = 128 KiB, zero SMC aliasing).
+    wcode_pages: [16384]u64,
     stub_epoch: u32,
     mem_tag: MemTag,
 
@@ -381,8 +381,16 @@ pub const BlockCache = struct {
         self.used_slot_count = 0;
         self.op_count = 0;
         self.link_count = 0;
+        for (self.wblocks[0..self.wblock_count]) |wb| {
+            const first_page = wb.start_eip >> 12;
+            const last_page = (wb.end_eip -| 1) >> 12;
+            var p = first_page;
+            while (p <= last_page) : (p += 1) {
+                self.wcode_pages[p >> 6] = 0;
+                if (p == 0xF_FFFF) break;
+            }
+        }
         self.wblock_count = 0;
-        self.wcode_pages = @splat(0);
     }
 
     pub inline fn hashSlot(eip: u32) u16 {
@@ -415,29 +423,29 @@ pub const BlockCache = struct {
         };
         self.wblock_count = idx + 1;
         // Mark every 4KB page touched by `[start_eip, end_eip - 1]`.
-        const first_chunk = start_eip >> 15;
-        const last_chunk = (end_eip -| 1) >> 15;
-        var c = first_chunk;
-        while (c <= last_chunk) : (c += 1) {
-            self.wcode_pages[c >> 6] |= @as(u64, 1) << @truncate(c);
-            if (c == 0x1_FFFF) break;
+        const first_page = start_eip >> 12;
+        const last_page = (end_eip -| 1) >> 12;
+        var p = first_page;
+        while (p <= last_page) : (p += 1) {
+            self.wcode_pages[p >> 6] |= @as(u64, 1) << @truncate(p);
+            if (p == 0xF_FFFF) break;
         }
         return idx;
     }
 
     pub inline fn pageHasCode(self: *const BlockCache, addr: u32) bool {
-        const c = addr >> 15;
-        return (self.wcode_pages[c >> 6] & (@as(u64, 1) << @truncate(c))) != 0;
+        const p = addr >> 12;
+        return (self.wcode_pages[p >> 6] & (@as(u64, 1) << @truncate(p))) != 0;
     }
 
     pub inline fn pageHasCodeSpan(self: *const BlockCache, addr: u32, comptime size: u32) bool {
-        const c0 = addr >> 15;
-        if ((self.wcode_pages[c0 >> 6] & (@as(u64, 1) << @truncate(c0))) != 0) return true;
+        const p0 = addr >> 12;
+        if ((self.wcode_pages[p0 >> 6] & (@as(u64, 1) << @truncate(p0))) != 0) return true;
         if (comptime size > 1) {
-            const c1 = (addr +% (size - 1)) >> 15;
-            if (c1 != c0) {
+            const p1 = (addr +% (size - 1)) >> 12;
+            if (p1 != p0) {
                 @branchHint(.unlikely);
-                return (self.wcode_pages[c1 >> 6] & (@as(u64, 1) << @truncate(c1))) != 0;
+                return (self.wcode_pages[p1 >> 6] & (@as(u64, 1) << @truncate(p1))) != 0;
             }
         }
         return false;
@@ -445,13 +453,13 @@ pub const BlockCache = struct {
 
     pub fn pageRangeHasCode(self: *const BlockCache, addr: u32, len: u32) bool {
         if (self.wblock_count == 0 or len == 0) return false;
-        const first_chunk = addr >> 15;
-        const last_chunk = (addr +% (len - 1)) >> 15;
-        if (last_chunk < first_chunk) return true; // wrapped 32-bit space
-        var c = first_chunk;
-        while (c <= last_chunk) : (c += 1) {
-            if ((self.wcode_pages[c >> 6] & (@as(u64, 1) << @truncate(c))) != 0) return true;
-            if (c == 0x1_FFFF) break;
+        const first_page = addr >> 12;
+        const last_page = (addr +% (len - 1)) >> 12;
+        if (last_page < first_page) return true; // wrapped 32-bit space
+        var p = first_page;
+        while (p <= last_page) : (p += 1) {
+            if ((self.wcode_pages[p >> 6] & (@as(u64, 1) << @truncate(p))) != 0) return true;
+            if (p == 0xF_FFFF) break;
         }
         return false;
     }
