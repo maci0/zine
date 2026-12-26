@@ -255,7 +255,10 @@ pub fn run(comptime Callbacks: type, cpu: *Cpu) bool {
         jit.state.fs_base = cpu.fs_base;
         jit.state.mem_base = mem_base;
         jit.state.mem_limit = mem_limit;
+        const primary_w = cpu.memory.primaryWritableRange();
         jit.state.writable_tail = cpu.memory.writableTailStart();
+        jit.state.w0_start = primary_w.start;
+        jit.state.w0_len = primary_w.len;
         jit.state.mem_ptr = mem_ptr;
         jit.state.xmm = cpu.xmm;
 

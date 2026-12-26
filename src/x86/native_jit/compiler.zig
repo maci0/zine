@@ -36,7 +36,7 @@ const ColdStub = struct {
     patch_site_off: usize = 0, // for patch_jmp/patch_jcc: offset of rel32 to patch
     eip: u32,
     size: u32 = 0,
-    popfq: bool = false,
+    restore_flags: enum(u2) { none, r14, popfq } = .none,
 };
 
 const MAX_STUBS = 256;
@@ -97,7 +97,10 @@ fn insnIsIncDec(insn: *const Instruction) bool {
 fn insnPreservesFlags(insn: *const Instruction) bool {
     return switch (insn.opcode) {
         0x88...0x8B, 0xB0...0xBF, 0xA0...0xA3, 0xC6, 0xC7 => true, // MOV
-        0x8D, 0x90, 0x98, 0x99, 0x50...0x5F, 0x68, 0x6A, 0x86, 0x87, 0x91...0x97, 0xC9 => true,
+        0x8D, 0x8F, 0x90, 0x98, 0x99, 0x50...0x5F, 0x68, 0x6A, 0x86, 0x87, 0x91...0x97, 0xC9 => true,
+        0xE8, 0xE9, 0xEB => true, // CALL / JMP rel
+        0xA4, 0xA5, 0xAA, 0xAB => !insn.rep and !insn.repne, // unprefixed MOVS/STOS
+        0xFF => insn.has_modrm and (insn.modrm_reg == 2 or insn.modrm_reg == 4 or insn.modrm_reg == 6), // CALL/JMP/PUSH
         0x0FB6, 0x0FB7, 0x0FBE, 0x0FBF, 0x0FC8...0x0FCF, 0x0F18...0x0F1F => true,
         0xF6, 0xF7 => insn.has_modrm and insn.modrm_reg == 2, // NOT
         // Pure SSE data/FP/integer ops (excluding UCOMI/COMI 0F 2E/2F)
@@ -111,37 +114,101 @@ fn insnPreservesFlags(insn: *const Instruction) bool {
     };
 }
 
-fn peekTargetKillsFlags(cpu: *const Cpu, start_eip: u32) bool {
-    var eip = start_eip;
-    for (0..6) |_| {
-        const code = cpu.memory.readArray(16, eip) orelse return false;
-        const insn = decoder.decode(code);
-        if (insn.length == 0) return false;
-        if (insnKillsAllFlags(&insn)) return true;
-        if (insnReadsFlags(&insn)) return false;
-        if (insnPreservesFlags(&insn)) {
-            eip +%= insn.length;
-            continue;
-        }
+const FlagUse = struct { other: bool, cf: bool };
+
+fn jccFlagUse(cc: u4) FlagUse {
+    return switch (cc >> 1) {
+        1 => .{ .other = false, .cf = true }, // B / AE
+        3 => .{ .other = true, .cf = true }, // BE / A
+        else => .{ .other = true, .cf = false }, // O/NO/E/NE/S/NS/P/NP/L/GE/LE/G
+    };
+}
+
+fn stepForwardFlagUse(insn: *const Instruction, other_killed: *bool, cf_killed: *bool, need_other: *bool, need_cf: *bool) bool {
+    if (insnKillsAllFlags(insn)) {
+        other_killed.* = true;
+        cf_killed.* = true;
+        return false; // both resolved
+    }
+    if ((insn.opcode >= 0x70 and insn.opcode <= 0x7F) or
+        (insn.opcode >= 0x0F80 and insn.opcode <= 0x0F8F) or
+        (insn.opcode >= 0x0F90 and insn.opcode <= 0x0F9F) or
+        (insn.opcode >= 0x0F40 and insn.opcode <= 0x0F4F))
+    {
+        const u = jccFlagUse(@truncate(insn.opcode));
+        if (u.other and !other_killed.*) need_other.* = true;
+        if (u.cf and !cf_killed.*) need_cf.* = true;
+        return insn.opcode >= 0x0F40 and insn.opcode <= 0x0F9F and !(insn.opcode >= 0x0F80 and insn.opcode <= 0x0F8F);
+    }
+    if (insnIsIncDec(insn)) {
+        other_killed.* = true;
+        return true;
+    }
+    if (insn.opcode == 0x10 or insn.opcode == 0x11 or insn.opcode == 0x12 or insn.opcode == 0x13 or
+        insn.opcode == 0x14 or insn.opcode == 0x15 or insn.opcode == 0x18 or insn.opcode == 0x19 or
+        insn.opcode == 0x1A or insn.opcode == 0x1B or insn.opcode == 0x1C or insn.opcode == 0x1D or
+        ((insn.opcode == 0x80 or insn.opcode == 0x81 or insn.opcode == 0x82 or insn.opcode == 0x83) and
+            insn.has_modrm and (insn.modrm_reg == 2 or insn.modrm_reg == 3)))
+    {
+        if (!cf_killed.*) need_cf.* = true;
+        other_killed.* = true;
+        cf_killed.* = true;
         return false;
     }
+    if (insn.opcode == 0x0FAF or insn.opcode == 0x69 or insn.opcode == 0x6B) {
+        cf_killed.* = true;
+        return true;
+    }
+    if (insnPreservesFlags(insn)) {
+        return !isBlockTerminator(insn);
+    }
+    if (!other_killed.*) need_other.* = true;
+    if (!cf_killed.*) need_cf.* = true;
     return false;
 }
 
-fn blockHeaderKillsFlags(insns: []const DecodedInsn) bool {
-    for (insns) |*d| {
-        const insn = &d.insn;
-        if (insnKillsAllFlags(insn)) return true;
-        if (insnReadsFlags(insn)) return false;
-        if (insnPreservesFlags(insn) or insnIsIncDec(insn)) continue;
-        return false;
+fn peekTargetFlagUse(cpu: *const Cpu, start_eip: u32) FlagUse {
+    var other_killed = false;
+    var cf_killed = false;
+    var need_other = false;
+    var need_cf = false;
+    var eip = start_eip;
+    for (0..16) |_| {
+        const code = cpu.memory.readArray(16, eip) orelse break;
+        const insn = decoder.decode(code);
+        if (insn.length == 0) break;
+        if (!stepForwardFlagUse(&insn, &other_killed, &cf_killed, &need_other, &need_cf)) {
+            if (other_killed and cf_killed) break;
+            if (!other_killed) need_other = true;
+            if (!cf_killed) need_cf = true;
+            break;
+        }
+        eip +%= insn.length;
     }
-    return false;
+    if (!other_killed) need_other = true;
+    if (!cf_killed) need_cf = true;
+    return .{ .other = need_other, .cf = need_cf };
+}
+
+fn blockHeaderFlagUse(insns: []const DecodedInsn) FlagUse {
+    var other_killed = false;
+    var cf_killed = false;
+    var need_other = false;
+    var need_cf = false;
+    for (insns) |*d| {
+        if (!stepForwardFlagUse(&d.insn, &other_killed, &cf_killed, &need_other, &need_cf)) break;
+    }
+    // For a self-loop header, any flag NOT read before being killed on the loop
+    // body is only live if it can survive out the exit edge (handled by `fall_use`).
+    return .{
+        .other = need_other or !other_killed,
+        .cf = need_cf or !cf_killed,
+    };
 }
 
 /// Backward two-bit flag liveness (`other_live` = ZF/SF/OF/PF/AF, `cf_live` = CF).
 /// Allows `DEC`/`INC` loops (e.g. `dec ecx; jnz`) and cross-block flag kills
-/// to drop `PUSHFQ`/`POPFQ` (~40 cycles on Xeon) from null/SMC guards.
+/// to drop flag saves from null/SMC guards and block-header checks.
 fn computeFlagLiveness(cpu: *const Cpu, start_eip: u32, insns: []DecodedInsn) void {
     const last = &insns[insns.len - 1];
     var other_live = true;
@@ -150,21 +217,31 @@ fn computeFlagLiveness(cpu: *const Cpu, start_eip: u32, insns: []DecodedInsn) vo
     if (isJcc(&last.insn)) |_| {
         const target = last.next_eip +% last.insn.imm;
         const fall = last.next_eip;
-        const taken_kills = if (target == start_eip) blockHeaderKillsFlags(insns) else peekTargetKillsFlags(cpu, target);
-        const fall_kills = peekTargetKillsFlags(cpu, fall);
-        if (taken_kills and fall_kills) {
-            other_live = false;
-            cf_live = false;
+        const fall_use = peekTargetFlagUse(cpu, fall);
+        if (target == start_eip) {
+            // Self-loop: a flag bit is live at loop exit iff `fall_use` reads it OR
+            // the loop body reads it before killing it (evaluated directly on `insns`).
+            var other_killed = false;
+            var cf_killed = false;
+            var body_other = false;
+            var body_cf = false;
+            for (insns) |*d| {
+                if (!stepForwardFlagUse(&d.insn, &other_killed, &cf_killed, &body_other, &body_cf)) break;
+            }
+            other_live = fall_use.other or body_other;
+            cf_live = fall_use.cf or body_cf;
+        } else {
+            const taken_use = peekTargetFlagUse(cpu, target);
+            other_live = taken_use.other or fall_use.other;
+            cf_live = taken_use.cf or fall_use.cf;
         }
     } else if ((last.insn.opcode == 0xE8 or last.insn.opcode == 0xE9 or last.insn.opcode == 0xEB) and
         last.insn.op0_kind == .rel and !last.insn.operand_size_override)
     {
         const target = last.next_eip +% last.insn.imm;
-        const kills = if (target == start_eip) blockHeaderKillsFlags(insns) else peekTargetKillsFlags(cpu, target);
-        if (kills) {
-            other_live = false;
-            cf_live = false;
-        }
+        const use = if (target == start_eip) blockHeaderFlagUse(insns) else peekTargetFlagUse(cpu, target);
+        other_live = use.other;
+        cf_live = use.cf;
     }
 
     var i = insns.len;
@@ -193,15 +270,9 @@ fn computeFlagLiveness(cpu: *const Cpu, start_eip: u32, insns: []DecodedInsn) vo
             (insn.opcode >= 0x0F90 and insn.opcode <= 0x0F9F) or
             (insn.opcode >= 0x0F40 and insn.opcode <= 0x0F4F))
         {
-            const cc: u4 = @truncate(insn.opcode);
-            switch (cc >> 1) {
-                1 => cf_live = true, // B / AE
-                3 => {
-                    cf_live = true;
-                    other_live = true;
-                },
-                else => other_live = true,
-            }
+            const u = jccFlagUse(@truncate(insn.opcode));
+            if (u.other) other_live = true;
+            if (u.cf) cf_live = true;
         } else if (insnReadsFlags(insn)) {
             other_live = true;
             cf_live = true;
@@ -278,21 +349,21 @@ fn aluGrpOpcodeRmReg(grp: u3) u8 {
 fn emitNullGuard(e: *Emitter, d: *const DecodedInsn, size: u32, stubs: *[MAX_STUBS]ColdStub, stub_count: *usize) bool {
     if (stub_count.* + 2 > MAX_STUBS) return false;
     const preserve = d.flags_live_before;
-    if (preserve) e.b1(0x9C); // pushfq
+    if (preserve) e.emitSaveFlagsR14();
     // cmp r10d, 0x1000
     e.b(&.{ 0x41, 0x81, 0xFA, 0x00, 0x10, 0x00, 0x00 });
     const jb_site = e.jccRel32Placeholder(0x2); // jb
-    stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = jb_site, .eip = d.eip, .popfq = preserve };
+    stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = jb_site, .eip = d.eip, .restore_flags = if (preserve) .r14 else .none };
     stub_count.* += 1;
     if (size > 4) {
         // cmp r10d, 0x1_0000_0000 - size; ja fallback
         e.b(&.{ 0x41, 0x81, 0xFA });
         e.u32le(@intCast(@as(u64, 0x1_0000_0000) - size));
         const ja_site = e.jccRel32Placeholder(0x7); // ja
-        stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = ja_site, .eip = d.eip, .popfq = preserve };
+        stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = ja_site, .eip = d.eip, .restore_flags = if (preserve) .r14 else .none };
         stub_count.* += 1;
     }
-    if (preserve) e.b1(0x9D); // popfq
+    if (preserve) e.emitRestoreFlagsR14(false);
     return true;
 }
 
@@ -311,7 +382,7 @@ fn emitSmcGuardAt(
 ) bool {
     if (stub_count.* + 1 > MAX_STUBS) return false;
     const preserve = d.flags_live_after;
-    if (preserve) e.b1(0x9C); // pushfq
+    if (preserve) e.emitSaveFlagsR14();
     // Single exact 4 KiB page lookup covers stores up to 16 B with zero
     // aliasing because `recordBlock` marks `[start_eip - 15, end_eip - 1]`.
     e.b(&.{ 0x45, 0x89, 0xD3 }); // mov r11d, r10d
@@ -326,10 +397,10 @@ fn emitSmcGuardAt(
         .branch_off = jne0,
         .eip = resume_eip,
         .size = size,
-        .popfq = preserve,
+        .restore_flags = if (preserve) .r14 else .none,
     };
     stub_count.* += 1;
-    if (preserve) e.b1(0x9D); // popfq
+    if (preserve) e.emitRestoreFlagsR14(false);
     return true;
 }
 
@@ -1191,27 +1262,28 @@ fn emitInsn(
     // 32-bit guarded DIV / IDIV r/m32 (F7 /6, /7) — guards div-by-0 & quotient overflow -> fallback
     if (insn.opcode == 0xF7 and insn.op_size == .dword and insn.has_modrm and (insn.modrm_reg == 6 or insn.modrm_reg == 7)) {
         if (stub_count.* + 4 > MAX_STUBS) return false;
-        if (insn.op0_kind == .reg) {
-            e.movRegReg32(11, g2h(insn.op0_reg));
-        } else if (insn.op0_kind == .mem) {
+        const preserve = d.flags_live_before;
+        if (insn.op0_kind == .mem) {
             if (!e.leaGuestMem(10, insn)) return false;
             if (!emitNullGuard(e, d, 4, stubs, stub_count)) return false;
+            if (preserve) e.emitSaveFlagsR14();
             e.b(&.{ 0x45, 0x8B, 0x1A }); // mov r11d, [r10]
+        } else if (insn.op0_kind == .reg) {
+            if (preserve) e.emitSaveFlagsR14();
+            e.movRegReg32(11, g2h(insn.op0_reg));
         } else return false;
-        const preserve = d.flags_live_before;
-        if (preserve) e.b1(0x9C);
         // test r11d, r11d; jz fallback
         e.b(&.{ 0x45, 0x85, 0xDB });
         const jz0 = e.jccRel32Placeholder(0x4);
-        stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = jz0, .eip = d.eip, .popfq = preserve };
+        stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = jz0, .eip = d.eip, .restore_flags = if (preserve) .r14 else .none };
         stub_count.* += 1;
         if (insn.modrm_reg == 6) {
             // Unsigned DIV: overflow iff edx >= r11d
             e.b(&.{ 0x44, 0x39, 0xDA }); // cmp edx, r11d
             const jae0 = e.jccRel32Placeholder(0x3);
-            stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = jae0, .eip = d.eip, .popfq = preserve };
+            stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = jae0, .eip = d.eip, .restore_flags = if (preserve) .r14 else .none };
             stub_count.* += 1;
-            if (preserve) e.b1(0x9D);
+            if (preserve) e.emitRestoreFlagsR14(true);
             e.b(&.{ 0x41, 0xF7, 0xF3 }); // div r11d
         } else {
             // Signed IDIV: fast-path when edx:eax is sign-extended 32-bit int and not (INT_MIN / -1)
@@ -1219,16 +1291,16 @@ fn emitInsn(
             e.b(&.{ 0x41, 0xC1, 0xFA, 31 }); // sar r10d, 31
             e.b(&.{ 0x41, 0x39, 0xD2 }); // cmp r10d, edx
             const jne0 = e.jccRel32Placeholder(0x5);
-            stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = jne0, .eip = d.eip, .popfq = preserve };
+            stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = jne0, .eip = d.eip, .restore_flags = if (preserve) .r14 else .none };
             stub_count.* += 1;
             // if (eax == 0x80000000 && r11d == -1) goto fallback
             e.b(&.{ 0x3D, 0x00, 0x00, 0x00, 0x80 }); // cmp eax, 0x80000000
             e.b(&.{ 0x75, 0x0A }); // jne +10 (skip cmp r11d,-1 [4B] + je rel32 [6B])
             e.b(&.{ 0x41, 0x83, 0xFB, 0xFF }); // cmp r11d, -1
             const je1 = e.jccRel32Placeholder(0x4);
-            stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = je1, .eip = d.eip, .popfq = preserve };
+            stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = je1, .eip = d.eip, .restore_flags = if (preserve) .r14 else .none };
             stub_count.* += 1;
-            if (preserve) e.b1(0x9D);
+            if (preserve) e.emitRestoreFlagsR14(true);
             e.b(&.{ 0x41, 0xF7, 0xFB }); // idiv r11d
         }
         return true;
@@ -1823,7 +1895,7 @@ fn emitInsn(
                 e.b(&.{ 0x41, 0x83, 0xE6, 0x3F }); // and r14d, 0x3F
                 e.b(&.{ 0x41, 0x83, 0xFE, 0x3F }); // cmp r14d, 0x3F
                 const jne_unm = e.jccRel32Placeholder(0x5); // jne fallback (guest unmasks x87 exceptions)
-                stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = jne_unm, .eip = d.eip, .popfq = preserve };
+                stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = jne_unm, .eip = d.eip, .restore_flags = if (preserve) .popfq else .none };
                 stub_count.* += 1;
                 if (preserve) e.b1(0x9D);
                 e.b(&.{ 0x66, 0x44, 0x89, 0x1C, 0x24 }); // mov word ptr [rsp], r11w
@@ -1915,26 +1987,30 @@ pub fn compileBlock(jit: *NativeJit, cpu: *const Cpu, start_eip: u32) ?usize {
 
     // If this block executes hardware x87 FPU instructions, guard against
     // unmasked x87 exceptions (e.g. Delphi's CW=0x1332) so SEH dispatch stays
-    // exact in `fpu.zig`.
+    // exact in `fpu.zig`. Self-loops without `FLDCW` jump past this check.
     var has_x87 = false;
+    var has_fldcw = false;
     for (insns) |*d| {
         if ((d.insn.opcode >= 0xD8 and d.insn.opcode <= 0xDF) or d.insn.opcode == 0x9B) {
             has_x87 = true;
-            break;
+            if (d.insn.opcode == 0xD9 and d.insn.op0_kind == .mem and d.insn.modrm_reg == 5) {
+                has_fldcw = true;
+            }
         }
     }
     if (has_x87) {
         const preserve = insns[0].flags_live_before;
-        if (preserve) e.b1(0x9C);
+        if (preserve) e.emitSaveFlagsR14();
         e.rex(false, false, false, true);
         e.b1(0x83);
         e.r13Mem(7, OFF_FPU_UNMASKED);
         e.b1(0x00);
         const jne_unm = e.jccRel32Placeholder(0x5);
-        stubs[stub_count] = .{ .kind = .fallback, .branch_off = jne_unm, .eip = start_eip, .popfq = preserve };
+        stubs[stub_count] = .{ .kind = .fallback, .branch_off = jne_unm, .eip = start_eip, .restore_flags = if (preserve) .r14 else .none };
         stub_count += 1;
-        if (preserve) e.b1(0x9D);
+        if (preserve) e.emitRestoreFlagsR14(false);
     }
+    const self_loop_addr = if (has_x87 and !has_fldcw) e.curAddr() else block_start_addr;
 
     // Whole-block contiguous SSE2 fill loop -> bulk AVX2/ERMS `@memset` exit.
     var bulk_emitted = false;
@@ -2204,7 +2280,7 @@ pub fn compileBlock(jit: *NativeJit, cpu: *const Cpu, start_eip: u32) ?usize {
         for (insns) |*d| {
             const saved_pos = e.pos;
             const saved_stubs = stub_count;
-            if (!emitInsn(jit, &e, d, start_eip, block_start_addr, &stubs, &stub_count)) {
+            if (!emitInsn(jit, &e, d, start_eip, self_loop_addr, &stubs, &stub_count)) {
                 // Rewind any partial emission / stubs from this instruction before exiting.
                 e.pos = saved_pos;
                 stub_count = saved_stubs;
@@ -2230,7 +2306,7 @@ pub fn compileBlock(jit: *NativeJit, cpu: *const Cpu, start_eip: u32) ?usize {
     }
 
     if (!ended) {
-        _ = emitBranchTo(jit, &e, null, start_eip, block_start_addr, end_eip, &stubs, &stub_count);
+        _ = emitBranchTo(jit, &e, null, start_eip, self_loop_addr, end_eip, &stubs, &stub_count);
     }
 
     // Emit cold stubs at the end of the block (never pollute hot instruction cache!).
@@ -2238,13 +2314,21 @@ pub fn compileBlock(jit: *NativeJit, cpu: *const Cpu, start_eip: u32) ?usize {
         e.patchRel32Here(st.branch_off);
         switch (st.kind) {
             .fallback => {
-                if (st.popfq) e.b1(0x9D);
+                switch (st.restore_flags) {
+                    .none => {},
+                    .r14 => e.emitRestoreFlagsR14(false),
+                    .popfq => e.b1(0x9D),
+                }
                 e.movImm32(14, @backingInt(ExitReason.fallback));
                 e.movImm32(15, st.eip);
                 e.jmpRel32To(jit.epilogue_addr);
             },
             .smc, .smc_r15 => {
-                if (st.popfq) e.b1(0x9D);
+                switch (st.restore_flags) {
+                    .none => {},
+                    .r14 => e.emitRestoreFlagsR14(false),
+                    .popfq => e.b1(0x9D),
+                }
                 e.movStoreState32(OFF_SMC_ADDR, 10);
                 e.movStoreStateImm32(OFF_SMC_SIZE, st.size);
                 e.movImm32(14, @backingInt(ExitReason.smc_write));

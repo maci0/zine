@@ -332,3 +332,75 @@ test "native_jit: differential test on hardware x87 FPU, SSE2 FP, DIV/IDIV, SHRD
     try testing.expectEqual(cpu_step.fpu.used, cpu_jit.fpu.used);
     try testing.expectEqualSlices(u8, buf_step[0x1000..0x1020], buf_jit[0x1000..0x1020]);
 }
+
+test "native_jit: LAHF/SETO/SAHF guards preserve OF, CF, SF, ZF across memory ops and RET" {
+    if (comptime !supported) return;
+    const x86_execute = @import("../execute.zig");
+
+    const prot: std.posix.PROT = .{ .READ = true, .WRITE = true };
+    const map_flags: std.posix.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .@"32BIT" = true };
+    const buf_jit = std.posix.mmap(null, 8192, prot, map_flags, -1, 0) catch return;
+    defer std.posix.munmap(buf_jit);
+    const buf_step = std.posix.mmap(null, 8192, prot, map_flags, -1, 0) catch return;
+    defer std.posix.munmap(buf_step);
+
+    const base_jit: u32 = @intCast(@intFromPtr(buf_jit.ptr));
+    const base_step: u32 = @intCast(@intFromPtr(buf_step.ptr));
+
+    // Set OF=1, SF=1, CF=0 via (0x7FFF_FFFF + 1), run guarded store+load+CALL/RET,
+    // then test JO/JNO/JB/JS/JZ; repeat with CF=1, OF=0 via (0xFFFF_FFFF + 2).
+    const program = [_]u8{
+        0xB8, 0xFF, 0xFF, 0xFF, 0x7F, // mov eax, 0x7FFFFFFF
+        0x83, 0xC0, 0x01, // add eax, 1 -> OF=1, SF=1, ZF=0, CF=0
+        0x89, 0x45, 0x00, // mov [ebp+0], eax (live flags across null+SMC guard!)
+        0x8B, 0x5D, 0x00, // mov ebx, [ebp+0] (live flags across null guard!)
+        0xE8, 0x1D, 0x00, 0x00, 0x00, // call helper (preserves flags across CALL+RET!)
+        0x0F, 0x90, 0xC1, // seto cl (expect 1)
+        0x0F, 0x98, 0xC5, // sets ch (expect 1)
+        0x0F, 0x92, 0xC2, // setc dl (expect 0)
+        0xB8, 0xFF, 0xFF, 0xFF, 0xFF, // mov eax, 0xFFFFFFFF
+        0x83, 0xC0, 0x02, // add eax, 2 -> OF=0, SF=0, ZF=0, CF=1
+        0x89, 0x45, 0x04, // mov [ebp+4], eax (live flags!)
+        0xE8, 0x04, 0x00, 0x00, 0x00, // call helper
+        0x0F, 0x92, 0xC6, // setc dh (expect 1)
+        0xF4, // hlt
+        // helper:
+        0xC3, // ret (indirect dispatch must preserve OF/CF/SF/ZF!)
+    };
+
+    @memset(buf_jit, 0);
+    @memset(buf_step, 0);
+    @memcpy(buf_jit[0..program.len], &program);
+    @memcpy(buf_step[0..program.len], &program);
+
+    var cpu_jit = Cpu{
+        .memory = .{ .base = buf_jit, .base_addr = base_jit, .native_linear = true },
+        .eip = base_jit,
+        .esp = base_jit + 0x1F00,
+        .ebp = base_jit + 0x1000,
+    };
+    var cpu_step = Cpu{
+        .memory = .{ .base = buf_step, .base_addr = base_step, .native_linear = true },
+        .eip = base_step,
+        .esp = base_step + 0x1F00,
+        .ebp = base_step + 0x1000,
+    };
+
+    const TestCb = struct {
+        pub fn executeInsn(c: *Cpu, insn: *const Instruction) void {
+            x86_execute.executeInsnForTest(c, insn);
+        }
+        pub fn dispatchNativeCall(_: *Cpu) void {}
+    };
+
+    try testing.expect(run(TestCb, &cpu_jit));
+    var dcache: x86_execute.DecodeCache = .{};
+    while (!cpu_step.halted) x86_execute.step(&cpu_step, &dcache);
+
+    try testing.expectEqual(cpu_step.eax, cpu_jit.eax);
+    try testing.expectEqual(cpu_step.ebx, cpu_jit.ebx);
+    try testing.expectEqual(cpu_step.ecx, cpu_jit.ecx);
+    try testing.expectEqual(cpu_step.edx, cpu_jit.edx);
+    try testing.expectEqual(@as(u32, 0x0101), cpu_jit.ecx & 0xFFFF);
+    try testing.expectEqual(@as(u32, 0x0100), cpu_jit.edx & 0xFFFF);
+}

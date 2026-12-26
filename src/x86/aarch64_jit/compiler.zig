@@ -82,23 +82,159 @@ fn insnKillsAllFlags(insn: *const Instruction) bool {
 fn insnPreservesFlags(insn: *const Instruction) bool {
     return switch (insn.opcode) {
         0x88...0x8B, 0xB0...0xBF, 0xA0...0xA3, 0xC6, 0xC7 => true,
-        0x8D, 0x90, 0x98, 0x99, 0x50...0x5F, 0x68, 0x6A, 0x86, 0x87, 0x91...0x97, 0xC9 => true,
+        0x8D, 0x8F, 0x90, 0x98, 0x99, 0x50...0x5F, 0x68, 0x6A, 0x86, 0x87, 0x91...0x97, 0xC9 => true,
+        0xE8, 0xE9, 0xEB => true,
+        0xFF => insn.has_modrm and (insn.modrm_reg == 2 or insn.modrm_reg == 4 or insn.modrm_reg == 6),
         0x0FB6, 0x0FB7, 0x0FBE, 0x0FBF, 0x0FC8...0x0FCF, 0x0F18...0x0F1F => true,
         0x0F10...0x0F17, 0x0F28...0x0F2D, 0x0F51...0x0F76, 0x0F7E, 0x0F7F, 0x0FD1...0x0FFE => true,
         else => false,
     };
 }
 
-fn computeFlagLiveness(insns: []DecodedInsn) void {
-    var live = true;
+fn insnIsIncDec(insn: *const Instruction) bool {
+    return insn.opcode >= 0x40 and insn.opcode <= 0x4F;
+}
+
+const FlagUse = struct { other: bool, cf: bool };
+
+fn jccFlagUse(cc: u4) FlagUse {
+    return switch (cc >> 1) {
+        1 => .{ .other = false, .cf = true },
+        3 => .{ .other = true, .cf = true },
+        else => .{ .other = true, .cf = false },
+    };
+}
+
+fn stepForwardFlagUse(insn: *const Instruction, other_killed: *bool, cf_killed: *bool, need_other: *bool, need_cf: *bool) bool {
+    if (insnKillsAllFlags(insn)) {
+        other_killed.* = true;
+        cf_killed.* = true;
+        return false;
+    }
+    if ((insn.opcode >= 0x70 and insn.opcode <= 0x7F) or
+        (insn.opcode >= 0x0F80 and insn.opcode <= 0x0F8F) or
+        (insn.opcode >= 0x0F90 and insn.opcode <= 0x0F9F) or
+        (insn.opcode >= 0x0F40 and insn.opcode <= 0x0F4F))
+    {
+        const u = jccFlagUse(@truncate(insn.opcode));
+        if (u.other and !other_killed.*) need_other.* = true;
+        if (u.cf and !cf_killed.*) need_cf.* = true;
+        return insn.opcode >= 0x0F40 and insn.opcode <= 0x0F9F and !(insn.opcode >= 0x0F80 and insn.opcode <= 0x0F8F);
+    }
+    if (insnIsIncDec(insn)) {
+        other_killed.* = true;
+        return true;
+    }
+    if (insn.opcode == 0x10 or insn.opcode == 0x11 or insn.opcode == 0x12 or insn.opcode == 0x13 or
+        insn.opcode == 0x14 or insn.opcode == 0x15 or insn.opcode == 0x18 or insn.opcode == 0x19 or
+        insn.opcode == 0x1A or insn.opcode == 0x1B or insn.opcode == 0x1C or insn.opcode == 0x1D or
+        ((insn.opcode == 0x80 or insn.opcode == 0x81 or insn.opcode == 0x82 or insn.opcode == 0x83) and
+            insn.has_modrm and (insn.modrm_reg == 2 or insn.modrm_reg == 3)))
+    {
+        if (!cf_killed.*) need_cf.* = true;
+        other_killed.* = true;
+        cf_killed.* = true;
+        return false;
+    }
+    if (insn.opcode == 0x0FAF or insn.opcode == 0x69 or insn.opcode == 0x6B) {
+        cf_killed.* = true;
+        return true;
+    }
+    if (insnPreservesFlags(insn)) return !isBlockTerminator(insn);
+    if (!other_killed.*) need_other.* = true;
+    if (!cf_killed.*) need_cf.* = true;
+    return false;
+}
+
+fn peekTargetFlagUse(cpu: *const Cpu, start_eip: u32) FlagUse {
+    var other_killed = false;
+    var cf_killed = false;
+    var need_other = false;
+    var need_cf = false;
+    var eip = start_eip;
+    for (0..16) |_| {
+        const code = cpu.memory.readArray(16, eip) orelse break;
+        const insn = decoder.decode(code);
+        if (insn.length == 0) break;
+        if (!stepForwardFlagUse(&insn, &other_killed, &cf_killed, &need_other, &need_cf)) {
+            if (other_killed and cf_killed) break;
+            if (!other_killed) need_other = true;
+            if (!cf_killed) need_cf = true;
+            break;
+        }
+        eip +%= insn.length;
+    }
+    if (!other_killed) need_other = true;
+    if (!cf_killed) need_cf = true;
+    return .{ .other = need_other, .cf = need_cf };
+}
+
+fn computeFlagLiveness(cpu: *const Cpu, start_eip: u32, insns: []DecodedInsn) void {
+    const last = &insns[insns.len - 1];
+    var other_live = true;
+    var cf_live = true;
+
+    if (isJcc(&last.insn)) |_| {
+        const target = last.next_eip +% last.insn.imm;
+        const fall = last.next_eip;
+        const fall_use = peekTargetFlagUse(cpu, fall);
+        if (target == start_eip) {
+            var other_killed = false;
+            var cf_killed = false;
+            var body_other = false;
+            var body_cf = false;
+            for (insns) |*d| {
+                if (!stepForwardFlagUse(&d.insn, &other_killed, &cf_killed, &body_other, &body_cf)) break;
+            }
+            other_live = fall_use.other or body_other;
+            cf_live = fall_use.cf or body_cf;
+        } else {
+            const taken_use = peekTargetFlagUse(cpu, target);
+            other_live = taken_use.other or fall_use.other;
+            cf_live = taken_use.cf or fall_use.cf;
+        }
+    } else if ((last.insn.opcode == 0xE8 or last.insn.opcode == 0xE9 or last.insn.opcode == 0xEB) and
+        last.insn.op0_kind == .rel and !last.insn.operand_size_override)
+    {
+        const target = last.next_eip +% last.insn.imm;
+        const use = peekTargetFlagUse(cpu, target);
+        other_live = use.other;
+        cf_live = use.cf;
+    }
+
     var i = insns.len;
     while (i > 0) {
         i -= 1;
-        insns[i].flags_live_after = live;
-        if (insnKillsAllFlags(&insns[i].insn)) live = false;
-        if (insnReadsFlags(&insns[i].insn)) live = true;
-        if (!insnPreservesFlags(&insns[i].insn) and !insnKillsAllFlags(&insns[i].insn)) live = true;
-        insns[i].flags_live_before = live;
+        const insn = &insns[i].insn;
+        insns[i].flags_live_after = other_live or cf_live;
+        if (insnKillsAllFlags(insn)) {
+            other_live = false;
+            cf_live = false;
+        } else if (insn.opcode == 0x10 or insn.opcode == 0x11 or insn.opcode == 0x12 or insn.opcode == 0x13 or
+            insn.opcode == 0x14 or insn.opcode == 0x15 or insn.opcode == 0x18 or insn.opcode == 0x19 or
+            insn.opcode == 0x1A or insn.opcode == 0x1B or insn.opcode == 0x1C or insn.opcode == 0x1D or
+            ((insn.opcode == 0x80 or insn.opcode == 0x81 or insn.opcode == 0x82 or insn.opcode == 0x83) and
+                insn.has_modrm and (insn.modrm_reg == 2 or insn.modrm_reg == 3)))
+        {
+            other_live = false;
+            cf_live = true;
+        } else if (insnIsIncDec(insn)) {
+            other_live = false;
+        } else if (insn.opcode == 0x0FAF or insn.opcode == 0x69 or insn.opcode == 0x6B) {
+            cf_live = false;
+        } else if ((insn.opcode >= 0x70 and insn.opcode <= 0x7F) or
+            (insn.opcode >= 0x0F80 and insn.opcode <= 0x0F8F) or
+            (insn.opcode >= 0x0F90 and insn.opcode <= 0x0F9F) or
+            (insn.opcode >= 0x0F40 and insn.opcode <= 0x0F4F))
+        {
+            const u = jccFlagUse(@truncate(insn.opcode));
+            if (u.other) other_live = true;
+            if (u.cf) cf_live = true;
+        } else if (insnReadsFlags(insn) or !insnPreservesFlags(insn)) {
+            other_live = true;
+            cf_live = true;
+        }
+        insns[i].flags_live_before = other_live or cf_live;
     }
 }
 
@@ -193,9 +329,16 @@ fn emitBoundsGuard(
     stub_count.* += 1;
 
     if (is_write) {
-        // if (W9 < W23) -> fallback (write-protected / PE section check in GuestMemory)
+        // Fast path 1: addr >= writable_tail (heap / stack above PE image).
         e.cmpReg32(9, 23);
+        const write_ok = e.bCondPlaceholder(.cs);
+        // Fast path 2: addr in primaryWritableRange (PE `.data`/`.bss`: [W27, W27 + w0_len)).
+        e.subReg32(11, 9, 27, 0, false);
+        e.ldr32Off(12, 19, state.OFF_W0_LEN);
+        e.subImm32(12, 12, @intCast(size), true);
         const br1 = e.bCondPlaceholder(.cc);
+        e.cmpReg32(11, 12);
+        const br2 = e.bCondPlaceholder(.hi);
         stubs[stub_count.*] = .{
             .kind = .fallback,
             .branch_off = br1,
@@ -204,6 +347,15 @@ fn emitBoundsGuard(
             .invert_cf_on_exit = fmode == .arm_sub_cf,
         };
         stub_count.* += 1;
+        stubs[stub_count.*] = .{
+            .kind = .fallback,
+            .branch_off = br2,
+            .eip = d.eip,
+            .restore_nzcv = preserve,
+            .invert_cf_on_exit = fmode == .arm_sub_cf,
+        };
+        stub_count.* += 1;
+        e.patchBranchHere(write_ok);
     }
 
     if (preserve) e.msrNzcv(15);
@@ -937,20 +1089,164 @@ fn emitInsn(
         }
     }
 
+    // UCOMISS / UCOMISD (0F 2E / 66 0F 2E) -> hardware FCMP + NaN fallback
+    if ((insn.opcode == 0x0F2E or insn.opcode == 0x0F2F) and !insn.rep and !insn.repne and
+        insn.op0_kind == .reg and (insn.op1_kind == .reg or insn.op1_kind == .mem))
+    {
+        if (stub_count.* + 1 > MAX_STUBS) return false;
+        const is_sd = insn.operand_size_override;
+        var src_v: u5 = insn.op1_reg;
+        if (insn.op1_kind == .mem) {
+            if (!e.computeGuestEa(9, insn)) return false;
+            if (!emitBoundsGuard(e, d, if (is_sd) 8 else 4, false, fmode.*, stubs, stub_count)) return false;
+            src_v = 16;
+            if (is_sd) e.ldrDReg(16, 20, 10) else e.ldrSReg(16, 20, 10);
+        }
+        e.fpScalarCmp(if (is_sd) 1 else 0, insn.op0_reg, src_v);
+        const vs_nan = e.bCondPlaceholder(.vs); // unordered (NaN) -> fallback for exact PF=ZF=CF=1
+        stubs[stub_count.*] = .{ .kind = .fallback, .branch_off = vs_nan, .eip = d.eip };
+        stub_count.* += 1;
+        fmode.* = .arm_sub_cf; // ARM FCMP ordered flags match x86 C=!CF, Z=ZF!
+        return true;
+    }
+
+    // SSE2 integer MOVD (66 0F 6E/7E), MOVQ (F3 0F 7E, 66 0F D6), PUNPCKL* (66 0F 60/61/62),
+    // PADDB/W/D + PSUBB/W/D (66 0F FC..FE / F8..FA), PSRAD/PSRLD/PSLLD imm8 (66 0F 72), PSHUFD (66 0F 70)
+    if (insn.opcode == 0x0F7E and insn.rep and !insn.repne and !insn.operand_size_override and insn.op0_kind == .reg) {
+        if (insn.op1_kind == .reg) {
+            e.fpScalarMov(1, insn.op0_reg, insn.op1_reg); // MOVQ xmm, xmm (zero-ext upper 64)
+            return true;
+        }
+        if (insn.op1_kind == .mem) {
+            if (!e.computeGuestEa(9, insn)) return false;
+            if (!emitBoundsGuard(e, d, 8, false, fmode.*, stubs, stub_count)) return false;
+            e.ldrDReg(insn.op0_reg, 20, 10);
+            return true;
+        }
+    }
+    if (insn.opcode == 0x0FD6 and insn.operand_size_override and !insn.rep and !insn.repne and insn.op1_kind == .reg) {
+        if (insn.op0_kind == .mem) {
+            if (!e.computeGuestEa(9, insn)) return false;
+            if (!emitBoundsGuard(e, d, 8, true, fmode.*, stubs, stub_count)) return false;
+            e.strDReg(insn.op1_reg, 20, 10);
+            return emitSmcGuardAt(e, 8, d.next_eip, false, fmode.*, stubs, stub_count);
+        }
+    }
+    if (insn.operand_size_override and !insn.rep and !insn.repne) {
+        if (insn.opcode == 0x0F6E and insn.op0_kind == .reg) {
+            if (insn.op1_kind == .reg) {
+                e.fmovSFromW(insn.op0_reg, insn.op1_reg);
+                return true;
+            }
+            if (insn.op1_kind == .mem) {
+                if (!e.computeGuestEa(9, insn)) return false;
+                if (!emitBoundsGuard(e, d, 4, false, fmode.*, stubs, stub_count)) return false;
+                e.ldrSReg(insn.op0_reg, 20, 10);
+                return true;
+            }
+        }
+        if (insn.opcode == 0x0F7E and insn.op1_kind == .reg) {
+            if (insn.op0_kind == .reg) {
+                e.fmovWFromS(insn.op0_reg, insn.op1_reg);
+                return true;
+            }
+            if (insn.op0_kind == .mem) {
+                if (!e.computeGuestEa(9, insn)) return false;
+                if (!emitBoundsGuard(e, d, 4, true, fmode.*, stubs, stub_count)) return false;
+                e.strSReg(insn.op1_reg, 20, 10);
+                return emitSmcGuardAt(e, 4, d.next_eip, false, fmode.*, stubs, stub_count);
+            }
+        }
+        if ((insn.opcode == 0x0F60 or insn.opcode == 0x0F61 or insn.opcode == 0x0F62 or
+            insn.opcode == 0x0F68 or insn.opcode == 0x0F69 or insn.opcode == 0x0F6A) and
+            insn.op0_kind == .reg and (insn.op1_kind == .reg or insn.op1_kind == .mem))
+        {
+            var src_v: u5 = insn.op1_reg;
+            if (insn.op1_kind == .mem) {
+                if (!e.computeGuestEa(9, insn)) return false;
+                if (!emitBoundsGuard(e, d, 16, false, fmode.*, stubs, stub_count)) return false;
+                src_v = 16;
+                e.ldrQReg(16, 20, 10);
+            }
+            const sz: u2 = @intCast((insn.opcode - 0x0F60) & 3);
+            if (insn.opcode >= 0x0F68) {
+                e.vecZip2(sz, insn.op0_reg, insn.op0_reg, src_v);
+            } else {
+                e.vecZip1(sz, insn.op0_reg, insn.op0_reg, src_v);
+            }
+            return true;
+        }
+        if ((insn.opcode == 0x0FFC or insn.opcode == 0x0FFD or insn.opcode == 0x0FFE or
+            insn.opcode == 0x0FF8 or insn.opcode == 0x0FF9 or insn.opcode == 0x0FFA) and
+            insn.op0_kind == .reg and (insn.op1_kind == .reg or insn.op1_kind == .mem))
+        {
+            var src_v: u5 = insn.op1_reg;
+            if (insn.op1_kind == .mem) {
+                if (!e.computeGuestEa(9, insn)) return false;
+                if (!emitBoundsGuard(e, d, 16, false, fmode.*, stubs, stub_count)) return false;
+                src_v = 16;
+                e.ldrQReg(16, 20, 10);
+            }
+            const is_sub = insn.opcode <= 0x0FFA;
+            const sz: u2 = @intCast(if (is_sub) (insn.opcode - 0x0FF8) else (insn.opcode - 0x0FFC));
+            e.vecIntAddSub(is_sub, sz, insn.op0_reg, insn.op0_reg, src_v);
+            return true;
+        }
+        if (insn.opcode == 0x0F72 and insn.has_modrm and insn.op0_kind == .reg and
+            (insn.modrm_reg == 2 or insn.modrm_reg == 4 or insn.modrm_reg == 6))
+        {
+            const imm8: u8 = @truncate(insn.imm);
+            if (imm8 == 0) return true;
+            if (imm8 < 32) {
+                const shift: u5 = @intCast(imm8);
+                if (insn.modrm_reg == 2) e.vecShift4S(.ushr, insn.op0_reg, insn.op0_reg, shift) else if (insn.modrm_reg == 4) e.vecShift4S(.sshr, insn.op0_reg, insn.op0_reg, shift) else e.vecShift4S(.shl, insn.op0_reg, insn.op0_reg, shift);
+                return true;
+            }
+            if (insn.modrm_reg == 4) {
+                e.vecShift4S(.sshr, insn.op0_reg, insn.op0_reg, 31);
+                return true;
+            }
+            e.vecBitwise16B(0, insn.op0_reg, insn.op0_reg, insn.op0_reg); // zero
+            return true;
+        }
+        if (insn.opcode == 0x0F70 and insn.op0_kind == .reg and insn.op1_kind == .reg) {
+            const imm8: u8 = @truncate(insn.imm);
+            e.vecMov16B(16, insn.op1_reg);
+            inline for (0..4) |lane| {
+                e.vecInsLaneS(insn.op0_reg, @intCast(lane), 16, @truncate(imm8 >> (lane * 2)));
+            }
+            return true;
+        }
+    }
+
     // CVTSI2SS/SD (0F 2A), CVTTSS2SI/SD (0F 2C), CVTSS2SD/SD2SS (0F 5A)
     if (insn.op0_kind == .reg and (insn.rep or insn.repne) and !insn.operand_size_override) {
         const is_sd = insn.repne;
-        if (insn.opcode == 0x0F2A and insn.op1_kind == .reg) {
-            e.scvtf32(if (is_sd) 1 else 0, 17, insn.op1_reg);
+        if (insn.opcode == 0x0F2A and (insn.op1_kind == .reg or insn.op1_kind == .mem)) {
+            var src_r: u5 = insn.op1_reg;
+            if (insn.op1_kind == .mem) {
+                if (!e.computeGuestEa(9, insn)) return false;
+                if (!emitBoundsGuard(e, d, 4, false, fmode.*, stubs, stub_count)) return false;
+                e.ldr32Reg(12, 20, 10);
+                src_r = 12;
+            }
+            e.scvtf32(if (is_sd) 1 else 0, 17, src_r);
             e.vecInsLow(is_sd, insn.op0_reg, 17);
             return true;
         }
-        if (insn.opcode == 0x0F5A and insn.op1_kind == .reg) {
+        if (insn.opcode == 0x0F5A and (insn.op1_kind == .reg or insn.op1_kind == .mem)) {
+            var src_v: u5 = insn.op1_reg;
+            if (insn.op1_kind == .mem) {
+                if (!e.computeGuestEa(9, insn)) return false;
+                if (!emitBoundsGuard(e, d, if (is_sd) 8 else 4, false, fmode.*, stubs, stub_count)) return false;
+                src_v = 16;
+                if (is_sd) e.ldrDReg(16, 20, 10) else e.ldrSReg(16, 20, 10);
+            }
             if (insn.rep) {
-                e.fcvtS2D(17, insn.op1_reg);
+                e.fcvtS2D(17, src_v);
                 e.vecInsLow(true, insn.op0_reg, 17);
             } else {
-                e.fcvtD2S(17, insn.op1_reg);
+                e.fcvtD2S(17, src_v);
                 e.vecInsLow(false, insn.op0_reg, 17);
             }
             return true;
@@ -1038,7 +1334,7 @@ pub fn compileBlock(jit: *AArch64Jit, cpu: *const Cpu, start_eip: u32) ?usize {
     const end_eip = cur_eip;
     const code_len = end_eip -% start_eip;
     const insns = decoded[0..count];
-    computeFlagLiveness(insns);
+    computeFlagLiveness(cpu, start_eip, insns);
 
     const start_pos = (jit.pos + 15) & ~@as(usize, 15);
     var e = Emitter{ .buf = jit.slab, .pos = start_pos };

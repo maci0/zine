@@ -433,6 +433,50 @@ pub const Emitter = struct {
         self.emit32(base | (@as(u32, vn) << 5) | vd);
     }
 
+    /// `FMOV Sd, Wn` (zero-extends low 32 bits into 128-bit `Vd`).
+    pub fn fmovSFromW(self: *Emitter, vd: u5, rn: u5) void {
+        self.emit32(0x1E27_0000 | (@as(u32, rn) << 5) | vd);
+    }
+
+    /// `FMOV Wd, Sn`.
+    pub fn fmovWFromS(self: *Emitter, rd: u5, vn: u5) void {
+        self.emit32(0x1E26_0000 | (@as(u32, vn) << 5) | rd);
+    }
+
+    /// `ZIP1 Vd.<T>, Vn.<T>, Vm.<T>` (`size`: 0=16B, 1=8H, 2=4S).
+    pub fn vecZip1(self: *Emitter, size: u2, vd: u5, vn: u5, vm: u5) void {
+        self.emit32(0x4E00_3800 | (@as(u32, size) << 22) | (@as(u32, vm) << 16) | (@as(u32, vn) << 5) | vd);
+    }
+
+    /// `ZIP2 Vd.<T>, Vn.<T>, Vm.<T>` (`size`: 0=16B, 1=8H, 2=4S).
+    pub fn vecZip2(self: *Emitter, size: u2, vd: u5, vn: u5, vm: u5) void {
+        self.emit32(0x4E00_7800 | (@as(u32, size) << 22) | (@as(u32, vm) << 16) | (@as(u32, vn) << 5) | vd);
+    }
+
+    /// `ADD`/`SUB Vd.<T>, Vn.<T>, Vm.<T>` (`size`: 0=16B, 1=8H, 2=4S).
+    pub fn vecIntAddSub(self: *Emitter, is_sub: bool, size: u2, vd: u5, vn: u5, vm: u5) void {
+        const base: u32 = if (is_sub) 0x6E20_8400 else 0x4E20_8400;
+        self.emit32(base | (@as(u32, size) << 22) | (@as(u32, vm) << 16) | (@as(u32, vn) << 5) | vd);
+    }
+
+    /// `SSHR`/`USHR`/`SHL Vd.4S, Vn.4S, #shift` (`shift` in 1..31).
+    pub fn vecShift4S(self: *Emitter, kind: enum { sshr, ushr, shl }, vd: u5, vn: u5, shift: u5) void {
+        const enc: u32 = switch (kind) {
+            .sshr => 0x4F00_0400 | (@as(u32, 64 - @as(u32, shift)) << 16),
+            .ushr => 0x6F00_0400 | (@as(u32, 64 - @as(u32, shift)) << 16),
+            .shl => 0x4F00_5400 | (@as(u32, 32 + @as(u32, shift)) << 16),
+        };
+        self.emit32(enc | (@as(u32, vn) << 5) | vd);
+    }
+
+    /// `INS Vd.S[dst_lane], Vn.S[src_lane]` (4-lane 32-bit shuffle building block).
+    pub fn vecInsLaneS(self: *Emitter, vd: u5, dst_lane: u2, vn: u5, src_lane: u2) void {
+        // imm5 = (dst_lane << 3) | 0b00100; imm4 = src_lane << 2
+        const imm5: u32 = (@as(u32, dst_lane) << 3) | 4;
+        const imm4: u32 = @as(u32, src_lane) << 2;
+        self.emit32(0x6E00_0400 | (imm5 << 16) | (imm4 << 11) | (@as(u32, vn) << 5) | vd);
+    }
+
     // --- Branches & Patching ---
 
     pub fn bTo(self: *Emitter, target_addr: usize) void {
@@ -634,6 +678,7 @@ pub fn emitTrampolineAndEpilogue(self: *AArch64Jit) void {
     e.ldr32Off(21, 19, state.OFF_MEM_LIMIT);
     e.ldr32Off(22, 19, state.OFF_MEM_BASE);
     e.ldr32Off(23, 19, state.OFF_WRITABLE_TAIL);
+    e.ldr32Off(27, 19, state.OFF_W0_START);
     e.ldr32Off(28, 19, state.OFF_FS_BASE);
 
     // Load guest XMM0..7 -> V0..V7

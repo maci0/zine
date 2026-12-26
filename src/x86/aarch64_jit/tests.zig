@@ -17,13 +17,17 @@ test "aarch64_jit: ARM64 encoder emits exact machine words" {
     e.subReg32(2, 3, 4, 0, true); // subs w2, w3, w4 -> 0x6B040062
     e.mul32(5, 6, 7); // mul w5, w6, w7 -> 0x1B077CC5
     e.rev32(0, 1); // rev w0, w1 -> 0x5AC00820
+    e.vecZip1(0, 0, 1, 2); // zip1 v0.16b, v1.16b, v2.16b -> 0x4E023820
+    e.vecIntAddSub(false, 2, 0, 1, 2); // add v0.4s, v1.4s, v2.4s -> 0x4EA28420
     e.ret(); // ret -> 0xD65F03C0
 
     try testing.expectEqual(@as(u32, 0x1100_A820), std.mem.readInt(u32, buf[0..4], .little));
     try testing.expectEqual(@as(u32, 0x6B04_0062), std.mem.readInt(u32, buf[4..8], .little));
     try testing.expectEqual(@as(u32, 0x1B07_7CC5), std.mem.readInt(u32, buf[8..12], .little));
     try testing.expectEqual(@as(u32, 0x5AC0_0820), std.mem.readInt(u32, buf[12..16], .little));
-    try testing.expectEqual(@as(u32, 0xD65F_03C0), std.mem.readInt(u32, buf[16..20], .little));
+    try testing.expectEqual(@as(u32, 0x4E02_3820), std.mem.readInt(u32, buf[16..20], .little));
+    try testing.expectEqual(@as(u32, 0x4EA2_8420), std.mem.readInt(u32, buf[20..24], .little));
+    try testing.expectEqual(@as(u32, 0xD65F_03C0), std.mem.readInt(u32, buf[24..28], .little));
 }
 
 test "aarch64_jit: differential execution against single-step on ALU, loops, CALL/RET, SMC, and SSE2 FP" {

@@ -564,56 +564,20 @@ inline fn stepTerminator(cpu: *Cpu, regs: *[8]u32, term: Op) bool {
 }
 
 /// Zero-BTB-mispredict unrolled pure-register ALU self-loop engine.
-/// Hoists the loop terminator dispatch outside `while (true)` and gives every
-/// body slot its own host `br_table` PC (~100% BTB hit rate on WASM, x86, ARM64).
+/// Keeps a single compact unrolled body with `ops` copied into locals so
+/// WASM/x86/ARM64 register allocators keep loop state in registers (~100% BTB hit rate).
 pub noinline fn execHotAluLoop(loop: *const HotLoopBlock, r: *[8]u32, cpu: *Cpu) void {
-    @setEvalBranchQuota(100000);
+    @setEvalBranchQuota(40000);
     var regs: [8]u32 = r.*;
     var acc: u32 = 0;
+    const ops = loop.ops;
     const term = loop.term;
 
-    switch (term.tag) {
-        .mov_dec_jnz_loop => {
-            const dst_r: u3 = @truncate(term.a);
-            const src_r: u3 = @truncate(term.b);
-            const cnt_r: u3 = @truncate(term.b >> 4);
-            while (true) {
-                inline for (0..MAX_HOT_LOOP_OPS) |slot| {
-                    if (!stepAluOp(&regs, &acc, loop.ops[slot])) break;
-                }
-                regs[dst_r] = regs[src_r];
-                const old = regs[cnt_r];
-                const v = old -% 1;
-                regs[cnt_r] = v;
-                if (v == 0) {
-                    cpu.flags.updateIncDec(.dec, .dword, 0, old);
-                    break;
-                }
-            }
-        },
-        .dec_jnz_loop => {
-            const cnt_r: u3 = @truncate(term.a);
-            while (true) {
-                inline for (0..MAX_HOT_LOOP_OPS) |slot| {
-                    if (!stepAluOp(&regs, &acc, loop.ops[slot])) break;
-                }
-                const old = regs[cnt_r];
-                const v = old -% 1;
-                regs[cnt_r] = v;
-                if (v == 0) {
-                    cpu.flags.updateIncDec(.dec, .dword, 0, old);
-                    break;
-                }
-            }
-        },
-        else => {
-            while (true) {
-                inline for (0..MAX_HOT_LOOP_OPS) |slot| {
-                    if (!stepAluOp(&regs, &acc, loop.ops[slot])) break;
-                }
-                if (!stepTerminator(cpu, &regs, term)) break;
-            }
-        },
+    while (true) {
+        inline for (0..MAX_HOT_LOOP_OPS) |slot| {
+            if (!stepAluOp(&regs, &acc, ops[slot])) break;
+        }
+        if (!stepTerminator(cpu, &regs, term)) break;
     }
 
     r.* = regs;

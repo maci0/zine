@@ -279,9 +279,35 @@ pub const Emitter = struct {
         std.mem.writeInt(i32, self.buf[site_off..][0..4], rel, .little);
     }
 
+    /// Saves `SF, ZF, AF, PF, CF, OF` into `r14d` (~2 cycles, zero stack traffic,
+    /// zero `popfq` serialization stall). Preserves all guest GPRs, `r10`, `r15`,
+    /// and hardware `DF`; clobbers only `r14d` and `r11d`.
+    pub fn emitSaveFlagsR14(self: *Emitter) void {
+        self.b(&.{
+            0x41, 0x89, 0xC3, // mov r11d, eax
+            0x9F, // lahf (ah = SF:ZF:0:AF:0:PF:1:CF)
+            0x0F, 0x90, 0xC0, // seto al (al = OF)
+            0x41, 0x89, 0xC6, // mov r14d, eax
+            0x44, 0x89, 0xD8, // mov eax, r11d
+        });
+    }
+
+    /// Restores `OF, SF, ZF, AF, PF, CF` from `r14d` (~3 cycles, non-serializing).
+    /// `use_r10_scratch`: use `r10d` instead of `r11d` when `r11` holds a live value
+    /// (e.g., the target code pointer in `emitIndirectDispatch`).
+    pub fn emitRestoreFlagsR14(self: *Emitter, comptime use_r10_scratch: bool) void {
+        self.b(&.{
+            0x41, 0x80, 0xC6, 0x7F, // add r14b, 0x7F (OF=1 iff r14b==1; preserves r14[15:8])
+            0x41, 0x89, if (use_r10_scratch) 0xC2 else 0xC3, // mov r10d/r11d, eax
+            0x44, 0x89, 0xF0, // mov eax, r14d
+            0x9E, // sahf (restores SF, ZF, AF, PF, CF; leaves OF untouched!)
+            0x44, 0x89, if (use_r10_scratch) 0xD0 else 0xD8, // mov eax, r10d/r11d
+        });
+    }
+
     /// Emits inline flag-preserving hash-table dispatch for `r15d` (guest target EIP).
     pub fn emitIndirectDispatch(self: *Emitter, epilogue_addr: usize) void {
-        self.b1(0x9C); // pushfq
+        self.emitSaveFlagsR14();
         self.b(&.{ 0x45, 0x89, 0xFA }); // mov r10d, r15d
         self.b(&.{ 0x45, 0x69, 0xD2 }); // imul r10d, r10d, 0x9E3779B1
         self.u32le(0x9E37_79B1);
@@ -289,19 +315,20 @@ pub const Emitter = struct {
         self.b(&.{ 0x41, 0x81, 0xE2 }); // and r10d, 0xFFF0
         self.u32le(@as(u32, TABLE_MASK) << 4);
         // cmp dword ptr [r13 + r10 + OFF_TABLE], r15d
-        // REX: W=0, R=1 (r15), X=1 (r10), B=1 (r13) -> 0x47
         self.b(&.{ 0x47, 0x39, 0xBC, 0x15 });
         self.i32le(OFF_TABLE);
-        // jne +17 (skip mov r11 [8B] + test r11,r11 [3B] + jz +4 [2B] + popfq [1B] + jmp r11 [3B] = 17B)
-        self.b(&.{ 0x75, 0x11 });
+        const jne_miss = self.jccRel32Placeholder(0x5); // jne miss
         // mov r11, qword ptr [r13 + r10 + OFF_TABLE + 8]
-        // REX: W=1, R=1 (r11), X=1 (r10), B=1 (r13) -> 0x4F; 8B; mod=10,reg=3,rm=4 -> 0x9C; sib=0x15
         self.b(&.{ 0x4F, 0x8B, 0x9C, 0x15 });
         self.i32le(OFF_TABLE + 8);
-        self.b(&.{ 0x4D, 0x85, 0xDB, 0x74, 0x04 }); // test r11, r11; jz miss
-        self.b(&.{ 0x9D, 0x41, 0xFF, 0xE3 }); // popfq; jmp r11
-        // miss: popfq; mov r14d, ExitReason.dispatch; jmp epilogue
-        self.b1(0x9D);
+        self.b(&.{ 0x4D, 0x85, 0xDB }); // test r11, r11
+        const jz_miss = self.jccRel32Placeholder(0x4); // jz miss
+        self.emitRestoreFlagsR14(true); // r11 holds target code; r10 is dead!
+        self.b(&.{ 0x41, 0xFF, 0xE3 }); // jmp r11
+        // miss: restore flags, mov r14d, ExitReason.dispatch; jmp epilogue
+        self.patchRel32Here(jne_miss);
+        self.patchRel32Here(jz_miss);
+        self.emitRestoreFlagsR14(false);
         self.movImm32(14, @backingInt(ExitReason.dispatch));
         self.jmpRel32To(epilogue_addr);
     }

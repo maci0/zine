@@ -2,6 +2,7 @@
 //! x87 FPU execution helpers for the Tier 1 basic-block bytecode engine.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const cpu_mod = @import("../cpu.zig");
 const flags_mod = @import("../flags.zig");
 const sse_mod = @import("../sse.zig");
@@ -864,7 +865,12 @@ pub noinline fn execX87Reg(cpu: *Cpu, r: *[8]u32, op: Op) bool {
     if ((cw & 0x0C3F) != 0x003F) return false; // non-RN or unmasked exceptions
     const prec = cw & 0x0300;
     const is_f64 = prec == 0x0200;
-    if (!is_f64 and prec != 0x0300) return false;
+    if (comptime builtin.cpu.arch.isWasm()) {
+        // Avoid software f80 compiler_rt calls on WebAssembly (and wasm64 __ltxf2 ABI mismatch).
+        if (!is_f64) return false;
+    } else {
+        if (!is_f64 and prec != 0x0300) return false;
+    }
 
     const op8: u8 = 0xD8 + (op.a & 7);
     const mreg: u3 = @truncate(op.a >> 3);
@@ -881,7 +887,9 @@ pub noinline fn execX87Reg(cpu: *Cpu, r: *[8]u32, op: Op) bool {
             if ((cpu.fpu.status_word & 0x20) == 0) return false; // let fpu.zig set sticky PE on first inexact op
             const a80 = cpu.fpu.st(0);
             const b80 = cpu.fpu.st(st_i);
-            const res: f80 = if (is_f64)
+            const res: f80 = if (comptime builtin.cpu.arch.isWasm())
+                x87ArithFast(f64, mreg, @floatCast(a80), @floatCast(b80)) orelse return false
+            else if (is_f64)
                 x87ArithFast(f64, mreg, @floatCast(a80), @floatCast(b80)) orelse return false
             else
                 x87ArithFast(f80, mreg, a80, b80) orelse return false;
@@ -922,9 +930,15 @@ pub noinline fn execX87Reg(cpu: *Cpu, r: *[8]u32, op: Op) bool {
             if (mreg == 7 and st_i == 2) { // FSQRT
                 if (cpu.fpu.isEmpty(0) or (cpu.fpu.status_word & 0x20) == 0) return false;
                 const a80 = cpu.fpu.st(0);
-                if (a80 < 0 or !std.math.isFinite(a80)) return false;
-                const res: f80 = if (is_f64) @sqrt(@as(f64, @floatCast(a80))) else @sqrt(a80);
-                cpu.fpu.setSt(0, res);
+                if (comptime builtin.cpu.arch.isWasm()) {
+                    const a64: f64 = @floatCast(a80);
+                    if (a64 < 0 or !std.math.isFinite(a64)) return false;
+                    cpu.fpu.setSt(0, @floatCast(@sqrt(a64)));
+                } else {
+                    if (a80 < 0 or !std.math.isFinite(a80)) return false;
+                    const res: f80 = if (is_f64) @sqrt(@as(f64, @floatCast(a80))) else @sqrt(a80);
+                    cpu.fpu.setSt(0, res);
+                }
                 return true;
             }
             return false;
@@ -941,6 +955,7 @@ pub noinline fn execX87Reg(cpu: *Cpu, r: *[8]u32, op: Op) bool {
         },
         0xDB => {
             if (mreg == 5 or mreg == 6) { // FUCOMI / FCOMI
+                if (comptime builtin.cpu.arch.isWasm()) return false;
                 if (cpu.fpu.isEmpty(0) or cpu.fpu.isEmpty(st_i)) return false;
                 const a = cpu.fpu.st(0);
                 const b = cpu.fpu.st(st_i);
@@ -972,7 +987,9 @@ pub noinline fn execX87Reg(cpu: *Cpu, r: *[8]u32, op: Op) bool {
                 7 => 6,
                 else => return false,
             };
-            const res: f80 = if (is_f64)
+            const res: f80 = if (comptime builtin.cpu.arch.isWasm())
+                x87ArithFast(f64, mapped_grp, @floatCast(a80), @floatCast(b80)) orelse return false
+            else if (is_f64)
                 x87ArithFast(f64, mapped_grp, @floatCast(a80), @floatCast(b80)) orelse return false
             else
                 x87ArithFast(f80, mapped_grp, a80, b80) orelse return false;
@@ -1002,6 +1019,7 @@ pub noinline fn execX87Reg(cpu: *Cpu, r: *[8]u32, op: Op) bool {
                 return true;
             }
             if (mreg == 5 or mreg == 6) { // FUCOMIP / FCOMIP
+                if (comptime builtin.cpu.arch.isWasm()) return false;
                 if (cpu.fpu.isEmpty(0) or cpu.fpu.isEmpty(st_i)) return false;
                 const a = cpu.fpu.st(0);
                 const b = cpu.fpu.st(st_i);
@@ -1042,7 +1060,11 @@ pub noinline fn execX87Mem(
     if ((cw & 0x0C3F) != 0x003F) return .fallback;
     const prec = cw & 0x0300;
     const is_f64 = prec == 0x0200;
-    if (!is_f64 and prec != 0x0300) return .fallback;
+    if (comptime builtin.cpu.arch.isWasm()) {
+        if (!is_f64) return .fallback;
+    } else {
+        if (!is_f64 and prec != 0x0300) return .fallback;
+    }
 
     const op8: u8 = 0xD8 + (op.a & 7);
     const mreg: u3 = @truncate(op.a >> 3);
@@ -1063,7 +1085,9 @@ pub noinline fn execX87Mem(
             }
             if ((cpu.fpu.status_word & 0x20) == 0) return .fallback;
             const a80 = cpu.fpu.st(0);
-            const res: f80 = if (is_f64)
+            const res: f80 = if (comptime builtin.cpu.arch.isWasm())
+                x87ArithFast(f64, mreg, @floatCast(a80), mval_f64) orelse return .fallback
+            else if (is_f64)
                 x87ArithFast(f64, mreg, @floatCast(a80), mval_f64) orelse return .fallback
             else
                 x87ArithFast(f80, mreg, a80, @floatCast(mval_f64)) orelse return .fallback;
