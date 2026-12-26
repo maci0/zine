@@ -26,6 +26,7 @@ comptime {
     _ = @import("x86/decode_cache.zig");
     _ = @import("x86/block_cache/tests.zig");
     _ = @import("x86/native_jit/tests.zig");
+    _ = @import("x86/aarch64_jit/tests.zig");
     _ = @import("x86/exception.zig");
     _ = @import("x86/execute.zig");
     _ = @import("x86/sse.zig");

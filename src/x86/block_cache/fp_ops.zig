@@ -878,6 +878,7 @@ pub noinline fn execX87Reg(cpu: *Cpu, r: *[8]u32, op: Op) bool {
                 if (mreg == 3) cpu.fpu.drop();
                 return true;
             }
+            if ((cpu.fpu.status_word & 0x20) == 0) return false; // let fpu.zig set sticky PE on first inexact op
             const a80 = cpu.fpu.st(0);
             const b80 = cpu.fpu.st(st_i);
             const res: f80 = if (is_f64)
@@ -919,7 +920,7 @@ pub noinline fn execX87Reg(cpu: *Cpu, r: *[8]u32, op: Op) bool {
                 return true;
             }
             if (mreg == 7 and st_i == 2) { // FSQRT
-                if (cpu.fpu.isEmpty(0)) return false;
+                if (cpu.fpu.isEmpty(0) or (cpu.fpu.status_word & 0x20) == 0) return false;
                 const a80 = cpu.fpu.st(0);
                 if (a80 < 0 or !std.math.isFinite(a80)) return false;
                 const res: f80 = if (is_f64) @sqrt(@as(f64, @floatCast(a80))) else @sqrt(a80);
@@ -955,7 +956,7 @@ pub noinline fn execX87Reg(cpu: *Cpu, r: *[8]u32, op: Op) bool {
                 return true;
             }
             if (mreg == 2 or mreg == 3) return false;
-            if (cpu.fpu.isEmpty(0) or cpu.fpu.isEmpty(st_i)) return false;
+            if (cpu.fpu.isEmpty(0) or cpu.fpu.isEmpty(st_i) or (cpu.fpu.status_word & 0x20) == 0) return false;
             const a80 = cpu.fpu.st(st_i);
             const b80 = cpu.fpu.st(0);
             // Note: in DC/DE, /4 is FSUBR (ST(0)-ST(i)) and /5 is FSUB (ST(i)-ST(0)), /6 FDIVR, /7 FDIV!
@@ -1054,6 +1055,7 @@ pub noinline fn execX87Mem(
                 if (mreg == 3) cpu.fpu.drop();
                 return .ok;
             }
+            if ((cpu.fpu.status_word & 0x20) == 0) return .fallback;
             const a80 = cpu.fpu.st(0);
             const res: f80 = if (is_f64)
                 x87ArithFast(f64, mreg, @floatCast(a80), mval_f64) orelse return .fallback
@@ -1072,7 +1074,7 @@ pub noinline fn execX87Mem(
                 return .ok;
             }
             if (mreg == 2 or mreg == 3) {
-                if (cpu.fpu.isEmpty(0)) return .fallback;
+                if (cpu.fpu.isEmpty(0) or (cpu.fpu.status_word & 0x20) == 0) return .fallback;
                 const f: f32 = @floatCast(cpu.fpu.st(0));
                 Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, @bitCast(f));
                 if (mreg == 3) cpu.fpu.drop();
@@ -1094,7 +1096,7 @@ pub noinline fn execX87Mem(
                 return .ok;
             }
             if (mreg == 2 or mreg == 3) {
-                if (cpu.fpu.isEmpty(0)) return .fallback;
+                if (cpu.fpu.isEmpty(0) or (cpu.fpu.status_word & 0x20) == 0) return .fallback;
                 const d: f64 = @floatCast(cpu.fpu.st(0));
                 Mem.write64(cpu, mem_ptr, mem_base, mem_limit, writable_tail, w0_start, w0_len, addr, @bitCast(d));
                 if (mreg == 3) cpu.fpu.drop();
@@ -1115,7 +1117,7 @@ pub noinline fn execX87Mem(
                 return .ok;
             }
             if (mreg == 2 or mreg == 3) {
-                if (cpu.fpu.isEmpty(0)) return .fallback;
+                if (cpu.fpu.isEmpty(0) or (cpu.fpu.status_word & 0x20) == 0) return .fallback;
                 const v: f64 = @floatCast(cpu.fpu.st(0));
                 if (!std.math.isFinite(v) or v < -2147483648.0 or v >= 2147483648.0) return .fallback;
                 // Round-to-nearest-even matches RN control word.
