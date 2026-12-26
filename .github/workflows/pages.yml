@@ -90,29 +90,29 @@ jobs:
           # - 2048.gb (Zlib License, Sanqui/2048-gb)
           # - tobu.gb (MIT License, Tangram Games / SimonLarsen/tobutobugirl)
           # - libbet.gb (Zlib License, pinobatch/libbet)
-          curl -fsSL \
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 \
             "https://raw.githubusercontent.com/gbdev/database/d345ef2a03a97ede6977c7130e7055e065afa87d/entries/2048gb/2048.gb" \
             -o _site/site/2048.gb
           echo "3ea2376b15b34bd26b10e6b31d2753bf8b086098dbdb5ee84d9c0f03d66d3d7f  _site/site/2048.gb" | sha256sum -c -
 
-          curl -fsSL \
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 \
             "https://raw.githubusercontent.com/gbdev/database/d345ef2a03a97ede6977c7130e7055e065afa87d/entries/tobutobugirl/tobu.gb" \
             -o _site/site/tobu.gb
           echo "5d3871cae77db2287807e8914fd21f76203e73aa3fec20955489d45cb4571d8f  _site/site/tobu.gb" | sha256sum -c -
 
-          curl -fsSL \
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 \
             "https://raw.githubusercontent.com/gbdev/database/d345ef2a03a97ede6977c7130e7055e065afa87d/entries/libbet/libbet.gb" \
             -o _site/site/libbet.gb
           echo "079d161bf2bff4f3baec01339b4f6f02ff6f966c69456885a165b97aac11fa12  _site/site/libbet.gb" | sha256sum -c -
 
           # Holiday Island Launcher (maci0/holidaydecomp v0.32.0, pinned SHA-256)
-          curl -fsSL \
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 \
             "https://github.com/maci0/holidaydecomp/releases/download/v0.32.0/HolidayIslandLauncher.exe" \
             -o _site/site/HolidayIslandLauncher.exe
           echo "46f1ec317b4c63017476f284298e7cc58c3c62de51b3f378590b24e661aceaa2  _site/site/HolidayIslandLauncher.exe" | sha256sum -c -
 
           # SkiFree 32-bit (Chris Pirih freeware, pinned SHA-256)
-          curl -fsSL "https://ski.ihoc.net/ski32.zip" -o _gb_build/ski32.zip
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 "https://ski.ihoc.net/ski32.zip" -o _gb_build/ski32.zip
           echo "74b39af5a3d7d1e96db70d4946326d0d88a51b34cb9eb86f316efcc0d44133d3  _gb_build/ski32.zip" | sha256sum -c -
           unzip -o -j _gb_build/ski32.zip ski32.exe -d _site/site
           echo "3572d3757638bc1ae388c3d007ba59ba1f370911901e2a35d2f1297e8cf0ff35  _site/site/ski32.exe" | sha256sum -c -
