@@ -175,6 +175,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "OpenMutexA", kernel32_sync.OpenMutexA);
     try environment.addBuiltinExportComptime(m, "GetVolumeInformationA", stub_args8);
     try environment.addBuiltinExportComptime(m, "GetShortPathNameA", kernel32_path.GetShortPathNameA);
+    try environment.addBuiltinExportComptime(m, "GetLongPathNameA", kernel32_path.GetShortPathNameA);
     try environment.addBuiltinExportComptime(m, "GetProfileIntA", kernel32_profile.GetProfileIntA);
     try environment.addBuiltinExportComptime(m, "GetPrivateProfileSectionA", kernel32_profile.GetPrivateProfileSectionA);
     try environment.addBuiltinExportComptime(m, "FlushInstructionCache", kernel32_mem.FlushInstructionCache);

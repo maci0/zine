@@ -105,11 +105,11 @@ jobs:
             -o _site/site/libbet.gb
           echo "079d161bf2bff4f3baec01339b4f6f02ff6f966c69456885a165b97aac11fa12  _site/site/libbet.gb" | sha256sum -c -
 
-          # Holiday Island Launcher (maci0/holidaydecomp v0.32.0, pinned SHA-256)
+          # Holiday Island Launcher (maci0/holidaydecomp v0.33.0, pinned SHA-256)
           curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 \
-            "https://github.com/maci0/holidaydecomp/releases/download/v0.32.0/HolidayIslandLauncher.exe" \
+            "https://github.com/maci0/holidaydecomp/releases/download/v0.33.0/HolidayIslandLauncher.exe" \
             -o _site/site/HolidayIslandLauncher.exe
-          echo "46f1ec317b4c63017476f284298e7cc58c3c62de51b3f378590b24e661aceaa2  _site/site/HolidayIslandLauncher.exe" | sha256sum -c -
+          echo "2dedaf86227ec92209fce28bb47f78b6885c45474b75d9b9d7087d3b9a837cc6  _site/site/HolidayIslandLauncher.exe" | sha256sum -c -
 
           # SkiFree 32-bit (Chris Pirih freeware, pinned SHA-256)
           curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 "https://ski.ihoc.net/ski32.zip" -o _gb_build/ski32.zip

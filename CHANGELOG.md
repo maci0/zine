@@ -15,6 +15,10 @@ changes take the next minor version.
 
 ### Unreleased
 
+#### Fixed
+
+- Win32: exported `kernel32.dll::GetLongPathNameA` and allowed 1-byte alignment on `user32.dll` rectangle utilities (`IntersectRect`, `UnionRect`, `SubtractRect`, `InflateRect`, `OffsetRect`, `CopyRect`, `EqualRect`, `SetRectEmpty`, `IsRectEmpty`, `PtInRect`) for packed Delphi records.
+
 ### 0.23.0 (2026-12-26)
 
 #### Added

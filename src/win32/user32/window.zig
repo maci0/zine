@@ -1675,52 +1675,52 @@ pub fn stub_HideCaret(hWnd: usize) callconv(w32cc.WINAPI) i32 {
 
 // --- Rect Utilities (faithful Win32 implementations) ---
 
-pub fn stub_CopyRect(lprcDst: *user32.RECT, lprcSrc: *const user32.RECT) callconv(w32cc.WINAPI) i32 {
+pub fn stub_CopyRect(lprcDst: *align(1) user32.RECT, lprcSrc: *align(1) const user32.RECT) callconv(w32cc.WINAPI) i32 {
     lprcDst.* = lprcSrc.*;
     return 1;
 }
 
-pub fn stub_PtInRect(lprc: *const user32.RECT, ptX: i32, ptY: i32) callconv(w32cc.WINAPI) i32 {
+pub fn stub_PtInRect(lprc: *align(1) const user32.RECT, ptX: i32, ptY: i32) callconv(w32cc.WINAPI) i32 {
     // Win32: returns TRUE if point is inside rect (left <= x < right, top <= y < bottom)
     if (ptX >= lprc.left and ptX < lprc.right and ptY >= lprc.top and ptY < lprc.bottom) return 1;
     return 0;
 }
 
-pub fn stub_OffsetRect(lprc: *user32.RECT, dx: i32, dy: i32) callconv(w32cc.WINAPI) i32 {
+pub fn stub_OffsetRect(lprc: *align(1) user32.RECT, dx: i32, dy: i32) callconv(w32cc.WINAPI) i32 {
     lprc.* = .{ .left = lprc.left +% dx, .top = lprc.top +% dy, .right = lprc.right +% dx, .bottom = lprc.bottom +% dy };
     return 1;
 }
 
-pub fn stub_SetRectEmpty(lprc: *user32.RECT) callconv(w32cc.WINAPI) i32 {
+pub fn stub_SetRectEmpty(lprc: *align(1) user32.RECT) callconv(w32cc.WINAPI) i32 {
     lprc.* = std.mem.zeroes(user32.RECT);
     return 1;
 }
 
-pub fn stub_IsRectEmpty(lprc: *const user32.RECT) callconv(w32cc.WINAPI) i32 {
+pub fn stub_IsRectEmpty(lprc: *align(1) const user32.RECT) callconv(w32cc.WINAPI) i32 {
     // Win32: empty if width <= 0 or height <= 0
     if (lprc.right <= lprc.left or lprc.bottom <= lprc.top) return 1;
     return 0;
 }
 
-pub fn EqualRect(lprc1: *const user32.RECT, lprc2: *const user32.RECT) callconv(w32cc.WINAPI) i32 {
+pub fn EqualRect(lprc1: *align(1) const user32.RECT, lprc2: *align(1) const user32.RECT) callconv(w32cc.WINAPI) i32 {
     if (lprc1.left == lprc2.left and lprc1.top == lprc2.top and
         lprc1.right == lprc2.right and lprc1.bottom == lprc2.bottom) return 1;
     return 0;
 }
 
-pub fn InflateRect(lprc: *user32.RECT, dx: i32, dy: i32) callconv(w32cc.WINAPI) i32 {
+pub fn InflateRect(lprc: *align(1) user32.RECT, dx: i32, dy: i32) callconv(w32cc.WINAPI) i32 {
     lprc.* = .{ .left = lprc.left -% dx, .top = lprc.top -% dy, .right = lprc.right +% dx, .bottom = lprc.bottom +% dy };
     return 1;
 }
 
 /// Stores a rectangle, all zero when it is empty, and returns whether it is not.
-fn storeRect(dst: *user32.RECT, rect: user32.RECT) i32 {
+fn storeRect(dst: *align(1) user32.RECT, rect: user32.RECT) i32 {
     const empty = stub_IsRectEmpty(&rect) != 0;
     dst.* = if (empty) std.mem.zeroes(user32.RECT) else rect;
     return @intFromBool(!empty);
 }
 
-pub fn IntersectRect(lprcDst: *user32.RECT, lprcSrc1: *const user32.RECT, lprcSrc2: *const user32.RECT) callconv(w32cc.WINAPI) i32 {
+pub fn IntersectRect(lprcDst: *align(1) user32.RECT, lprcSrc1: *align(1) const user32.RECT, lprcSrc2: *align(1) const user32.RECT) callconv(w32cc.WINAPI) i32 {
     const a = lprcSrc1.*;
     const b = lprcSrc2.*;
     // Two rectangles can meet only in one that is not empty itself.
@@ -1729,7 +1729,7 @@ pub fn IntersectRect(lprcDst: *user32.RECT, lprcSrc1: *const user32.RECT, lprcSr
 }
 
 /// An empty rectangle adds nothing to the other.
-pub fn stub_UnionRect(lprcDst: *user32.RECT, lprcSrc1: *const user32.RECT, lprcSrc2: *const user32.RECT) callconv(w32cc.WINAPI) i32 {
+pub fn stub_UnionRect(lprcDst: *align(1) user32.RECT, lprcSrc1: *align(1) const user32.RECT, lprcSrc2: *align(1) const user32.RECT) callconv(w32cc.WINAPI) i32 {
     const a = lprcSrc1.*;
     const b = lprcSrc2.*;
     if (stub_IsRectEmpty(&a) != 0) return storeRect(lprcDst, b);
@@ -1739,7 +1739,7 @@ pub fn stub_UnionRect(lprcDst: *user32.RECT, lprcSrc1: *const user32.RECT, lprcS
 
 /// Cuts the second rectangle off the first where it covers a whole side: only
 /// then the rest is a rectangle.
-pub fn stub_SubtractRect(lprcDst: *user32.RECT, lprcSrc1: *const user32.RECT, lprcSrc2: *const user32.RECT) callconv(w32cc.WINAPI) i32 {
+pub fn stub_SubtractRect(lprcDst: *align(1) user32.RECT, lprcSrc1: *align(1) const user32.RECT, lprcSrc2: *align(1) const user32.RECT) callconv(w32cc.WINAPI) i32 {
     var rest = lprcSrc1.*;
     var cut: user32.RECT = undefined;
     if (IntersectRect(&cut, lprcSrc1, lprcSrc2) != 0) {

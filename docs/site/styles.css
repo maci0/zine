@@ -141,6 +141,18 @@ samp {
   z-index: 9999;
 }
 
+.desktop-hint {
+  position: absolute;
+  right: 12px;
+  bottom: 8px;
+  margin: 0;
+  color: rgba(255, 255, 255, 0.85);
+  text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.55);
+  font-size: 11px;
+  pointer-events: none;
+  user-select: none;
+}
+
 .skip-link {
   position: fixed;
   z-index: 9;
