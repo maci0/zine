@@ -147,10 +147,18 @@ const NAMED_KEYS = {
   NumpadEnter: 0x0d,
   ShiftLeft: 0x10,
   ShiftRight: 0x10,
+  ControlLeft: 0x11,
+  ControlRight: 0x11,
+  AltLeft: 0x12,
+  AltRight: 0x12,
   Space: 0x20,
   Backspace: 0x08,
   Tab: 0x09,
   Escape: 0x1b,
+  Comma: 0xbc,
+  Period: 0xbe,
+  Minus: 0xbd,
+  Equal: 0xbb,
 };
 
 function virtualKey(ev) {
@@ -209,7 +217,7 @@ export class Guest {
     this.title = program.label;
     this.width = 0;
     this.height = 0;
-    this.scale = 0; // 0 picks the largest whole scale that fits
+    this.scale = program.scale ?? 0; // 0 picks the largest whole scale that fits
     this.fps = 0;
     this.frames = 0;
     this.history = [];

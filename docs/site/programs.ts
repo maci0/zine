@@ -102,6 +102,8 @@ SELECT sqlite_version() AS sqlite, count(*) AS n FROM release;
 const VK = {
   escape: 0x1b,
   enter: 0x0d,
+  tab: 0x09,
+  ctrl: 0x11,
   space: 0x20,
   left: 0x25,
   right: 0x27,
@@ -162,6 +164,29 @@ export const PROGRAMS: any[] = [
       ],
       // The board is 16 pixels a column between a 12 and an 8 pixel edge.
       state: (width) => (width - 20) / 16,
+    },
+  },
+  {
+    id: "doom",
+    label: "DOOM",
+    icon: "doom",
+    blurb: "1993 DOOM Shareware (Win32 + waveOut)",
+    group: "Games",
+    window: true,
+    size: [320, 200],
+    scale: 2,
+    tab: true,
+    assets: { "doom.exe": "doom.exe", "doom1.wad": "doom1.wad" },
+    args: ["doom.exe"],
+    menu: {
+      label: "&Game",
+      items: [
+        ["&Menu / Pause", "Esc", VK.escape],
+        ["&Map", "Tab", VK.tab],
+        null,
+        ["&Fire (Ctrl / Click)", "Ctrl", VK.ctrl],
+        ["&Use / Open (Space)", "Space", VK.space],
+      ],
     },
   },
   {

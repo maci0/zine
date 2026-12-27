@@ -1054,6 +1054,7 @@ export function startShell() {
     "tcc",
     "sqlite",
     "mines",
+    "doom",
     "skifree",
     "game-2048",
     "tobu",

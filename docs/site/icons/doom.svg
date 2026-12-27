@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" shape-rendering="crispEdges">
+<title>DOOM</title>
+<path fill="#000" d="M8 2h16v2h2v3h2v13h-2v5h-2v3h-4v2h-8v-2H8v-3H6v-5H4V7h2V4h2z"/>
+<path fill="#384c20" d="M8 3h16v2h2v3h1v11h-2v5h-2v3h-3v2h-8v-2H9v-3H7v-5H5V8h1V5h2z"/>
+<path fill="#547030" d="M9 4h14v2h2v3h1v9h-2v4h-2v3h-2v2h-8v-2h-2v-3H8v-4H6V9h1V6h2z"/>
+<path fill="#7c9c48" d="M10 5h12v2h2v3h-2V8h-3V6h-6v2h-3v2H8V7h2z"/>
+<path fill="#a4c468" d="M12 5h8v2h-8z"/>
+<path fill="#141c10" d="M8 10h16v2h1v5h-2v2H9v-2H7v-5h1z"/>
+<path fill="#183848" d="M9 11h14v6H9z"/>
+<path fill="#306880" d="M10 12h12v4H10z"/>
+<path fill="#70b8c8" d="M10 12h5v2h-5zm7 0h3v1h-3z"/>
+<path fill="#e03000" d="M12 14h2v2h-2zm6 0h2v2h-2z"/>
+<path fill="#ffc820" d="M12 14h1v1h-1zm6 0h1v1h-1z"/>
+<path fill="#243018" d="M10 20h12v5H10z"/>
+<path fill="#6c7468" d="M11 21h2v3h-2zm4 0h2v3h-2zm4 0h2v3h-2z"/>
+<path fill="#c02800" d="M5 19h2v5H5zm20 0h2v5h-2z"/>
+<path fill="#ff8800" d="M6 21h1v2H6zm19 0h1v2h-1z"/>
+</svg>

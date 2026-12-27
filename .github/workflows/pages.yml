@@ -80,6 +80,22 @@ jobs:
             -Wl,--subsystem,windows -Wl,--entry,WinMainCRTStartup \
             -o _site/site/gbemu.exe
 
+          # PureDOOM + DOOM Shareware v1.9 WAD (Daivuk/PureDOOM pinned commit + SHA-256)
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 \
+            "https://raw.githubusercontent.com/Daivuk/PureDOOM/355cfbd16fac119718879239336ee2ea408886bd/PureDOOM.h" \
+            -o _gb_build/PureDOOM.h
+          echo "ec16ce721436bf3fa4c338320afedd56a93c0b563a94ebf283718503c71ca780  _gb_build/PureDOOM.h" | sha256sum -c -
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 \
+            "https://raw.githubusercontent.com/Daivuk/PureDOOM/355cfbd16fac119718879239336ee2ea408886bd/doom1.wad" \
+            -o _site/site/doom1.wad
+          echo "1d7d43be501e67d927e415e0b8f3e29c3bf33075e859721816f652a526cac771  _site/site/doom1.wad" | sha256sum -c -
+          zig cc -target x86-windows-gnu -O2 -fno-builtin -Wno-parentheses -Wno-deprecated-non-prototype \
+            -DZINE_BUILD_DOOM -I_gb_build -c docs/site/doom.c -o _gb_build/doom.obj
+          zig cc -target x86-windows-gnu -nostdlib _gb_build/doom.obj \
+            -lwinmm -lgdi32 -luser32 -lkernel32 \
+            -Wl,--subsystem,windows -Wl,--entry,WinMainCRTStartup \
+            -o _site/site/doom.exe
+
           # Minesweeper and Win32 graphical demos (MIT, in-repo)
           zig cc -target x86-windows-gnu -Os -fno-builtin -c docs/site/mines.c -o _gb_build/mines.obj
           zig cc -target x86-windows-gnu -nostdlib _gb_build/mines.obj \
