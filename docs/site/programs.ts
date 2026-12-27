@@ -346,13 +346,14 @@ export const programById = (id) => PROGRAMS.find((p) => p.id === id);
 const baseName = (path) => path.slice(path.lastIndexOf("/") + 1);
 
 /** What a file added by the visitor runs as, or null for a plain file. */
-export function programForFile(path) {
+export function programForFile(path: string) {
   const guest = path.replace("/drive_c/", "");
+  const dosPath = `C:\\${guest.replaceAll("/", "\\")}`;
   const own = { id: `file:${path}`, label: baseName(guest), user: true, tab: true, path };
   if (/\.exe$/i.test(guest)) return { ...own, icon: "exe", args: [guest] };
+  if (/\.bat$|\.cmd$/i.test(guest)) return { ...own, icon: "console", args: [guest] };
   if (/\.gbc?$/i.test(guest)) {
     const { pad, keys, menu, window, size } = programById("tobu");
-    const dosPath = `C:\\${guest.replaceAll("/", "\\")}`;
     return {
       ...own,
       icon: "gb",
@@ -365,5 +366,44 @@ export function programForFile(path) {
       args: ["gbemu.exe", dosPath],
     };
   }
+  if (/\.wad$/i.test(guest)) {
+    const { window, size, scale, menu } = programById("doom");
+    const isIwad = /^(doom1?|doom2|doomu|plutonia|tnt)\.wad$/i.test(baseName(guest));
+    return {
+      ...own,
+      icon: "doom",
+      window,
+      size,
+      scale,
+      menu,
+      assets: isIwad ? { "doom.exe": "doom.exe" } : { "doom.exe": "doom.exe", "doom1.wad": "doom1.wad" },
+      args: isIwad ? ["doom.exe"] : ["doom.exe", "-file", dosPath],
+    };
+  }
+  if (/\.c$/i.test(guest)) {
+    return {
+      ...own,
+      icon: "tcc",
+      zips: ["tcc-0.9.27-win32-bin.zip"],
+      args: ["tcc/tcc.exe", "-run", dosPath],
+    };
+  }
+  if (/\.sql$/i.test(guest)) {
+    return {
+      ...own,
+      icon: "sqlite",
+      zips: ["sqlite-shell-win32-x86-3071700.zip"],
+      args: ["sqlite3.exe", "-batch", "-init", dosPath, ":memory:", ".exit"],
+    };
+  }
   return null;
+}
+
+/** Desktop icon descriptor for any file added by the visitor (runnable or plain data). */
+export function desktopFileItem(path: string) {
+  const runnable = programForFile(path);
+  if (runnable) return runnable;
+  const guest = path.replace("/drive_c/", "");
+  const icon = /\.dll$/i.test(guest) ? "dll" : "document";
+  return { id: `file:${path}`, label: baseName(guest), icon, user: true, data: true, path, blurb: "File in C:\\" };
 }

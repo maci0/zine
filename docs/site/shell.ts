@@ -17,7 +17,7 @@ import {
 import { guestEvents, guests, hasInput, inputIcon, reloadForInput, sound } from "./guest.js";
 import { openHelp, openWelcome } from "./help.js";
 import { closeMenus, menuIsOpen, openMenu } from "./menu.js";
-import { PROGRAMS, programForFile } from "./programs.js";
+import { desktopFileItem, PROGRAMS, programForFile } from "./programs.js";
 import { startSaver } from "./saver.js";
 import { openTaskManager } from "./taskmgr.js";
 import {
@@ -62,6 +62,7 @@ const DOCS = [
 
 const layer = byId("icons");
 const spots = new Map(); // icon id to the cell it was dragged to
+const desktopFiles = new Set<string>(); // non-runnable files explicitly dropped on the desktop
 let icons = [];
 let order = "";
 
@@ -75,7 +76,10 @@ const SYSTEM = [
 ];
 
 function iconList() {
-  const own = [...files.keys()].sort().map(programForFile).filter(Boolean);
+  const own = [...files.keys()]
+    .sort()
+    .filter((path) => programForFile(path) || desktopFiles.has(path))
+    .map(desktopFileItem);
   const programs = [...PROGRAMS, ...own].map((program) => ({
     id: program.id,
     label: program.label,
@@ -166,7 +170,7 @@ function iconMenu(icon, at) {
 function programProperties(program) {
   const bytes = program.user && files.get(program.path);
   const rows = [
-    ["Command", h("code", { text: `zine ${program.args.join(" ")}` })],
+    ...(program.args ? [["Command", h("code", { text: `zine ${program.args.join(" ")}` })]] : []),
     ["Uses", program.user ? `Your file, ${fileSize(bytes.length)}` : program.blurb],
     [
       "Files",
@@ -414,22 +418,28 @@ function bindIcons() {
     ev.preventDefault();
     const inFiles = Boolean((ev.target as Element | null)?.closest?.("#win-files"));
     const added = await addFiles([...ev.dataTransfer.files], { open: inFiles });
-    const runnable = added.map(programForFile).filter(Boolean);
-    if (!inFiles && runnable.length) {
-      const rect = area.getBoundingClientRect();
-      const baseX = Math.max(0, Math.floor((ev.clientX - rect.left - 4) / pitch));
-      const baseY = Math.max(0, Math.floor((ev.clientY - rect.top - 4) / CELL));
-      runnable.forEach((program, i) => {
-        spots.set(program.id, { x: baseX, y: baseY + i });
-      });
-      drawIcons();
-      const dropped = runnable.map((p) => icons.find((i) => i.id === p.id)).filter(Boolean);
-      if (dropped.length) {
-        choose(dropped);
-        focusIcon(dropped[0]);
+    if (!inFiles && added.length) {
+      const showAll = added.length <= 8;
+      const items = (showAll ? added : added.filter(programForFile)).map(desktopFileItem);
+      if (items.length) {
+        if (showAll) {
+          for (const path of added) desktopFiles.add(path);
+        }
+        const rect = area.getBoundingClientRect();
+        const baseX = Math.max(0, Math.floor((ev.clientX - rect.left - 4) / pitch));
+        const baseY = Math.max(0, Math.floor((ev.clientY - rect.top - 4) / CELL));
+        items.forEach((item, i) => {
+          spots.set(item.id, { x: baseX, y: baseY + i });
+        });
+        drawIcons();
+        const dropped = items.map((p) => icons.find((i) => i.id === p.id)).filter(Boolean);
+        if (dropped.length) {
+          choose(dropped);
+          focusIcon(dropped[0]);
+        }
+      } else {
+        openFiles();
       }
-    } else if (!inFiles && added.length) {
-      openFiles();
     }
   });
   fileEvents.addEventListener("change", drawIcons);
