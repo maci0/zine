@@ -30,18 +30,33 @@ pub inline fn blockCacheIndex(eip: u32) usize {
 pub const MAX_JIT_BLOCK_BYTES: usize = 256;
 
 /// Direct-mapped guest EIP -> compiled block index; revalidates source x86
-/// bytes on every hit (handles self-modifying code and remaps, like `decode_cache.zig`).
+/// bytes on every hit via a 128-bit dual hash (handles SMC and remaps with
+/// 32-byte slots = 128 KiB total instead of 256-byte inline copies = 1.1 MiB).
 pub const BlockIndex = struct {
     allocator: std.mem.Allocator,
     slots: []Slot,
 
     const Slot = struct {
+        hash0: u64 = 0,
+        hash1: u64 = 0,
         eip: u32 = EMPTY_KEY,
         block_id: u32 = 0,
         /// Bytes the block was compiled from; 0 when they were too many to keep.
         len: u16 = 0,
-        code: [MAX_JIT_BLOCK_BYTES]u8 = undefined,
     };
+
+    const Hash128 = struct { h0: u64, h1: u64 };
+
+    fn hashCode128(bytes: []const u8) Hash128 {
+        var h0: u64 = 0xcbf29ce484222325;
+        var h1: u64 = 0x9e3779b97f4a7c15 ^ @as(u64, bytes.len);
+        for (bytes) |b| {
+            h0 ^= b;
+            h0 *%= 0x100000001b3;
+            h1 = std.math.rotl(u64, h1 ^ b, 13) *% 0xbf58476d1ce4e5b9;
+        }
+        return .{ .h0 = h0, .h1 = h1 };
+    }
 
     pub fn init(allocator: std.mem.Allocator) !BlockIndex {
         const self: BlockIndex = .{ .allocator = allocator, .slots = try allocator.alloc(Slot, BLOCK_CACHE_SLOTS) };
@@ -59,8 +74,9 @@ pub const BlockIndex = struct {
     /// bytes changed since the block was compiled.
     pub fn lookup(self: *const BlockIndex, eip: u32, current: []const u8) ?u32 {
         const slot = &self.slots[blockCacheIndex(eip)];
-        if (slot.eip != eip or slot.len == 0) return null;
-        if (!std.mem.startsWith(u8, current, slot.code[0..slot.len])) return null;
+        if (slot.eip != eip or slot.len == 0 or current.len < slot.len) return null;
+        const h = hashCode128(current[0..slot.len]);
+        if (h.h0 != slot.hash0 or h.h1 != slot.hash1) return null;
         return slot.block_id;
     }
 
@@ -70,8 +86,16 @@ pub const BlockIndex = struct {
         const slot = &self.slots[blockCacheIndex(eip)];
         slot.eip = eip;
         slot.block_id = block_id;
-        slot.len = if (code.len <= MAX_JIT_BLOCK_BYTES) @intCast(code.len) else 0;
-        @memcpy(slot.code[0..slot.len], code[0..slot.len]);
+        if (code.len == 0 or code.len > MAX_JIT_BLOCK_BYTES) {
+            slot.len = 0;
+            slot.hash0 = 0;
+            slot.hash1 = 0;
+            return;
+        }
+        slot.len = @intCast(code.len);
+        const h = hashCode128(code);
+        slot.hash0 = h.h0;
+        slot.hash1 = h.h1;
     }
 
     /// Drop the slot for `eip`. Used when the surrounding cache is flushed.
@@ -1461,6 +1485,7 @@ test "block index: blocks beyond the scan window are not indexable" {
     var index = try BlockIndex.init(std.testing.allocator);
     defer index.deinit();
 
+    try std.testing.expectEqual(@as(usize, 32), @sizeOf(BlockIndex.Slot));
     const oversized = @as([(MAX_JIT_BLOCK_BYTES + 1)]u8, @splat(0x90));
     index.store(0x401000, &oversized, 5);
     try std.testing.expect(index.lookup(0x401000, &oversized) == null);

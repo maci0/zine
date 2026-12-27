@@ -3,6 +3,7 @@
 const std = @import("std");
 const cpu_mod = @import("../cpu.zig");
 const decoder = @import("../decoder.zig");
+const thunks = @import("../thunks.zig");
 const state = @import("state.zig");
 const emitter = @import("emitter.zig");
 
@@ -167,13 +168,28 @@ fn stepForwardFlagUse(insn: *const Instruction, other_killed: *bool, cf_killed: 
     return false;
 }
 
-fn peekTargetFlagUse(cpu: *const Cpu, start_eip: u32) FlagUse {
+const MappedRange = struct { start: u32, end: u32 };
+
+/// Guaranteed-mapped address range around `origin_eip` for speculative reads
+/// under `native_linear` (where `readArray` dereferences guest VAs directly).
+fn speculativeReadRange(cpu: *const Cpu, origin_eip: u32) MappedRange {
+    const base_end64: u64 = @min(@as(u64, cpu.memory.base_addr) + cpu.memory.base.len, 0xFFFF_FFF0);
+    if (cpu.memory.base.len >= 16 and origin_eip >= cpu.memory.base_addr and @as(u64, origin_eip) + 16 <= base_end64) {
+        return .{ .start = cpu.memory.base_addr, .end = @intCast(base_end64) };
+    }
+    const page_start = origin_eip & ~@as(u32, 0xFFF);
+    return .{ .start = page_start, .end = @intCast(@min(@as(u64, page_start) + 4096, 0xFFFF_FFF0)) };
+}
+
+fn peekTargetFlagUse(cpu: *const Cpu, origin_eip: u32, start_eip: u32) FlagUse {
     var other_killed = false;
     var cf_killed = false;
     var need_other = false;
     var need_cf = false;
+    const range = speculativeReadRange(cpu, origin_eip);
     var eip = start_eip;
     for (0..16) |_| {
+        if (eip < range.start or @as(u64, eip) + 16 > range.end) break;
         const code = cpu.memory.readArray(16, eip) orelse break;
         const insn = decoder.decode(code);
         if (insn.length == 0) break;
@@ -217,7 +233,7 @@ fn computeFlagLiveness(cpu: *const Cpu, start_eip: u32, insns: []DecodedInsn) vo
     if (isJcc(&last.insn)) |_| {
         const target = last.next_eip +% last.insn.imm;
         const fall = last.next_eip;
-        const fall_use = peekTargetFlagUse(cpu, fall);
+        const fall_use = peekTargetFlagUse(cpu, start_eip, fall);
         if (target == start_eip) {
             // Self-loop: a flag bit is live at loop exit iff `fall_use` reads it OR
             // the loop body reads it before killing it (evaluated directly on `insns`).
@@ -231,7 +247,7 @@ fn computeFlagLiveness(cpu: *const Cpu, start_eip: u32, insns: []DecodedInsn) vo
             other_live = fall_use.other or body_other;
             cf_live = fall_use.cf or body_cf;
         } else {
-            const taken_use = peekTargetFlagUse(cpu, target);
+            const taken_use = peekTargetFlagUse(cpu, start_eip, target);
             other_live = taken_use.other or fall_use.other;
             cf_live = taken_use.cf or fall_use.cf;
         }
@@ -239,7 +255,7 @@ fn computeFlagLiveness(cpu: *const Cpu, start_eip: u32, insns: []DecodedInsn) vo
         last.insn.op0_kind == .rel and !last.insn.operand_size_override)
     {
         const target = last.next_eip +% last.insn.imm;
-        const use = if (target == start_eip) blockHeaderFlagUse(insns) else peekTargetFlagUse(cpu, target);
+        const use = if (target == start_eip) blockHeaderFlagUse(insns) else peekTargetFlagUse(cpu, start_eip, target);
         other_live = use.other;
         cf_live = use.cf;
     }
@@ -1949,6 +1965,96 @@ fn emitInsn(
     return false;
 }
 
+const MAX_BATCH_BLOCKS = 16;
+const MAX_BATCH_PATCHES = 32;
+
+const PendingPatch = struct {
+    site_off: usize,
+    target_eip: u32,
+};
+
+const BatchCtx = struct {
+    queue: [MAX_BATCH_BLOCKS]u32 = undefined,
+    q_tail: usize = 0,
+    patches: [MAX_BATCH_PATCHES]PendingPatch = undefined,
+    patch_count: usize = 0,
+
+    fn enqueue(self: *BatchCtx, eip: u32) void {
+        if (self.q_tail >= MAX_BATCH_BLOCKS) return;
+        for (self.queue[0..self.q_tail]) |existing| {
+            if (existing == eip) return;
+        }
+        self.queue[self.q_tail] = eip;
+        self.q_tail += 1;
+    }
+
+    fn recordPatch(self: *BatchCtx, site_off: usize, target_eip: u32) void {
+        if (self.patch_count >= MAX_BATCH_PATCHES) return;
+        self.patches[self.patch_count] = .{ .site_off = site_off, .target_eip = target_eip };
+        self.patch_count += 1;
+    }
+};
+
+const SpecBounds = struct {
+    start: u32,
+    end: u32,
+    require_ro: bool,
+};
+
+/// Compiles `root_eip` and up to `MAX_BATCH_BLOCKS - 1` statically reachable
+/// neighbor blocks in a single W^X writable window, then backpatches all
+/// intra-batch branch sites before the caller switches the slab back to RX.
+pub fn compileBatch(jit: *NativeJit, cpu: *const Cpu, root_eip: u32) ?usize {
+    if (jit.pos > CODE_SLAB_SIZE - 32768 or jit.block_count >= MAX_BLOCKS - 2) {
+        jit.reset();
+    }
+    if (!jit.setWritable(true)) return null;
+
+    var batch: BatchCtx = .{};
+    batch.enqueue(root_eip);
+    const root_code = compileBlockInternal(jit, cpu, root_eip, &batch, true, null) orelse return null;
+    const gen = jit.generation;
+
+    // Under `native_linear`, `readArray` trusts pointers directly; bound
+    // speculative targets strictly to the guaranteed-mapped backing slice
+    // (or `root_eip`'s own 4 KiB page when outside `memory.base`) so untaken
+    // branches / noreturn CALLs can never fault on unmapped pages.
+    const range = speculativeReadRange(cpu, root_eip);
+    const root_ro = cpu.memory.pe_image_end != 0 and cpu.memory.isWriteProtected(root_eip);
+    const spec_bounds: SpecBounds = .{ .start = range.start, .end = range.end, .require_ro = root_ro };
+
+    var q_idx: usize = 1;
+    while (q_idx < batch.q_tail) : (q_idx += 1) {
+        if (jit.generation != gen) break;
+        if (jit.pos > CODE_SLAB_SIZE - 32768 or jit.block_count >= MAX_BLOCKS - 2) break;
+        const eip = batch.queue[q_idx];
+        if (eip < range.start or @as(u64, eip) + 16 > range.end) continue;
+        if (eip < 0x10000 or thunks.isNativeImport(eip)) continue;
+        if (root_ro and !cpu.memory.isWriteProtected(eip)) continue;
+        // Skip already-compiled targets and occupied slots to avoid speculative eviction.
+        if (jit.state.table[NativeJit.hashSlot(eip)].eip != EMPTY_EIP) continue;
+        const probe = cpu.memory.readArray(16, eip) orelse continue;
+        if ((probe[0] == 0 and probe[1] == 0) or probe[0] == 0xCC) continue;
+        _ = compileBlockInternal(jit, cpu, eip, &batch, false, spec_bounds);
+    }
+
+    // Backpatch all intra-batch branches while the slab is still writable (0 extra mprotect).
+    if (jit.generation == gen) {
+        const slab_start = @intFromPtr(jit.slab.ptr);
+        for (batch.patches[0..batch.patch_count]) |p| {
+            const tentry = jit.state.table[NativeJit.hashSlot(p.target_eip)];
+            if (tentry.eip == p.target_eip and tentry.code != 0 and p.site_off + 4 <= jit.slab.len) {
+                const site_addr = slab_start + p.site_off;
+                const rel: i32 = @intCast(@as(i64, @intCast(tentry.code)) - @as(i64, @intCast(site_addr + 4)));
+                const dst_ptr: *align(1) i32 = @ptrFromInt(site_addr);
+                dst_ptr.* = rel;
+            }
+        }
+    }
+
+    return root_code;
+}
+
 /// Compiles a guest basic block starting at `start_eip` into `jit`'s W^X slab
 /// and returns its native entry pointer, or `null` if unmapped / zero-length.
 pub fn compileBlock(jit: *NativeJit, cpu: *const Cpu, start_eip: u32) ?usize {
@@ -1956,12 +2062,26 @@ pub fn compileBlock(jit: *NativeJit, cpu: *const Cpu, start_eip: u32) ?usize {
         jit.reset();
     }
     if (!jit.setWritable(true)) return null;
+    return compileBlockInternal(jit, cpu, start_eip, null, true, null);
+}
 
+fn compileBlockInternal(
+    jit: *NativeJit,
+    cpu: *const Cpu,
+    start_eip: u32,
+    batch: ?*BatchCtx,
+    allow_reset: bool,
+    spec_bounds: ?SpecBounds,
+) ?usize {
     var decoded: [MAX_BLOCK_INSNS]DecodedInsn = undefined;
     var count: usize = 0;
     var cur_eip = start_eip;
 
     while (count < MAX_BLOCK_INSNS) {
+        if (spec_bounds) |sb| {
+            if (cur_eip < sb.start or @as(u64, cur_eip) + 16 > sb.end) break;
+            if (sb.require_ro and !cpu.memory.isWriteProtected(cur_eip)) break;
+        }
         const code = cpu.memory.readArray(16, cur_eip) orelse break;
         const insn = decoder.decode(code);
         if (insn.length == 0) break;
@@ -2347,8 +2467,24 @@ pub fn compileBlock(jit: *NativeJit, cpu: *const Cpu, start_eip: u32) ?usize {
     }
 
     if (e.overflow) {
-        jit.reset();
+        if (allow_reset) jit.reset();
         return null;
+    }
+
+    if (batch) |b| {
+        for (stubs[0..stub_count]) |st| {
+            if (st.kind == .patch_jmp or st.kind == .patch_jcc) {
+                if (!thunks.isNativeImport(st.eip)) {
+                    b.recordPatch(st.patch_site_off, st.eip);
+                    b.enqueue(st.eip);
+                }
+            }
+        }
+        // Pre-compile the return site of a direct CALL rel32 so RET hits the table inline.
+        const last = &insns[insns.len - 1];
+        if (last.insn.opcode == 0xE8 and last.insn.op0_kind == .rel and !last.insn.operand_size_override) {
+            b.enqueue(last.next_eip);
+        }
     }
 
     jit.pos = e.pos;

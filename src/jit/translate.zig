@@ -116,16 +116,18 @@ pub fn emitLeave(body: *Body) !void {
 pub fn emitCheckAddress(body: *Body, op_size: OpSize, access: Access) !void {
     const memory = body.memory orelse return;
     const base = memory.base_addr;
-    // A write is checked against the memory above the image and, below, each
-    // writable section; without protected sections the whole mapping counts.
+    // A write checks `[writableTailStart(), last]` in one compare (covering
+    // trailing `.data`/`.bss`, stack, and heap), plus only any disjoint
+    // writable PE sections below that tail.
     const above_image = access == .write and memory.pe_image_end != 0;
-    const start = if (above_image) memory.pe_image_end else base;
+    const start = if (above_image) @max(base, memory.writableTailStart()) else base;
     const last = base +% @as(u32, @intCast(memory.base.len)) -% op_size.bits() / 8;
     try body.localTee(LOCAL_ADDR);
     try body.opConst(.i32_sub, @bitCast(start));
     try body.opConst(.i32_gt_u, @bitCast(last -% start));
     // More sections than a linker emits writable are left to the interpreter.
     if (above_image) for (memory.writable_sections[0..@min(memory.writable_section_count, 4)]) |section| {
+        if (section[0] >= start) continue;
         try body.localGet(LOCAL_ADDR);
         try body.opConst(.i32_sub, @bitCast(section[0]));
         try body.opConst(.i32_ge_u, @bitCast(section[1] - section[0]));
@@ -730,4 +732,37 @@ test "logic ops clear CF and OF to zero" {
     // Both stored values must be literal 0, not "whatever the stack held".
     try expectConstAt(body.bytes.items, 0, &.{0});
     try expectConstAt(body.bytes.items, 1, &.{0});
+}
+
+test "emitCheckAddress folds contiguous trailing writable PE section into one range check" {
+    var backing: [256]u8 = @splat(0);
+    var mem_tail: cpu_mod.GuestMemory = .{
+        .base = &backing,
+        .base_addr = 0x500000,
+        .pe_image_end = 0x500060,
+    };
+    try std.testing.expect(mem_tail.addWritableSection(0x500040, 0x500060));
+
+    var mem_disjoint: cpu_mod.GuestMemory = .{
+        .base = &backing,
+        .base_addr = 0x500000,
+        .pe_image_end = 0x500060,
+    };
+    try std.testing.expect(mem_disjoint.addWritableSection(0x500020, 0x500030));
+
+    var b_tail: Body = .init(std.testing.allocator);
+    defer b_tail.deinit();
+    b_tail.depth = 1;
+    b_tail.memory = &mem_tail;
+    try emitCheckAddress(&b_tail, .dword, .write);
+
+    var b_disjoint: Body = .init(std.testing.allocator);
+    defer b_disjoint.deinit();
+    b_disjoint.depth = 1;
+    b_disjoint.memory = &mem_disjoint;
+    try emitCheckAddress(&b_disjoint, .dword, .write);
+
+    // Trailing writable section is folded into `[writableTailStart(), last]`,
+    // emitting strictly fewer WASM bytes than a disjoint writable section.
+    try std.testing.expect(b_tail.bytes.items.len < b_disjoint.bytes.items.len);
 }

@@ -8,10 +8,10 @@ const runtime = @import("../../runtime.zig");
 pub const supported = builtin.cpu.arch == .aarch64 and (builtin.os.tag == .linux or builtin.os.tag == .macos);
 
 pub const CODE_SLAB_SIZE: usize = 4 * 1024 * 1024;
-pub const TABLE_BITS = 12;
+pub const TABLE_BITS = 13;
 pub const TABLE_SIZE: usize = 1 << TABLE_BITS;
 pub const TABLE_MASK: usize = TABLE_SIZE - 1;
-pub const MAX_BLOCKS = 4096;
+pub const MAX_BLOCKS = 8192;
 pub const MAX_BLOCK_INSNS = 64;
 pub const EMPTY_EIP: u32 = 0xFFFF_FFFF;
 pub const RO_BLOCK_IDX: u16 = 0xFFFF;
@@ -156,7 +156,7 @@ pub const AArch64Jit = struct {
     last_pe_end: u32,
 
     pub fn hashSlot(eip: u32) u16 {
-        return @intCast(((eip *% 0x9E37_79B1) >> 20) & TABLE_MASK);
+        return @intCast(((eip *% 0x9E37_79B1) >> (32 - TABLE_BITS)) & TABLE_MASK);
     }
 
     pub fn setWritable(self: *AArch64Jit, make_writable: bool) bool {
