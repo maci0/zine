@@ -42,6 +42,8 @@ import {
 import { calendar } from "./win2kcss/js/calendar.js";
 import { combo } from "./win2kcss/js/combo.js";
 import { clock as startClock } from "./win2kcss/js/desktop.js";
+import { type SaverKind, screenSaver } from "./win2kcss/js/screensaver.js";
+import { taskbar as wireTaskbar } from "./win2kcss/js/taskbar.js";
 import { volume as wireVolume } from "./win2kcss/js/volume.js";
 import { area, createWindow, deactivateAll, events, findWindow, isSmall, messageBox, windows } from "./wm.js";
 
@@ -688,7 +690,11 @@ function bindTaskbar() {
   });
   byId("tray").append(load, speaker, volFlyout, keys, clockBtn, calFlyout);
 
-  byId("taskbar").addEventListener("contextmenu", (ev) => {
+  const bar = byId("taskbar");
+  let autoHide = prefs.get("autohide", "") === "1";
+  const barCtrl = wireTaskbar(bar, { autohide: autoHide, resizable: true, maxRows: 3 });
+
+  bar.addEventListener("contextmenu", (ev) => {
     if (ev.target.closest(".task")) return;
     ev.preventDefault();
     const open = windows.filter((w) => !w.isMin && !w.opts.dialog);
@@ -698,6 +704,16 @@ function bindTaskbar() {
         { label: "Tile windows &horizontally", disabled: !open.length || isSmall(), run: () => tile(open, true) },
         { label: "Tile windows v&ertically", disabled: !open.length || isSmall(), run: () => tile(open, false) },
         { label: "&Minimize all windows", disabled: !open.length, run: showDesktop },
+        null,
+        {
+          label: "Auto-&hide taskbar",
+          checked: autoHide,
+          run: () => {
+            autoHide = !autoHide;
+            prefs.set("autohide", autoHide ? "1" : "");
+            barCtrl.setAutoHide(autoHide);
+          },
+        },
         null,
         { label: "&Task Manager", run: () => openTaskManager() },
       ],
@@ -948,14 +964,24 @@ function openDisplay() {
     paper: prefs.get("paper", "zine"),
     color: prefs.get("color", COLORS[0][0]),
     saver: prefs.get("saver", "0"),
+    saverKind: prefs.get("saverKind", "blocks"),
     fulldrag: prefs.get("fulldrag", ""),
     animate: prefs.get("animate", ""),
   };
   const preview = h("span.monitor-screen");
+  const saverCanvas = h("canvas.monitor-screen.night", { width: 114, height: 84 });
+  const saverAbort = new AbortController();
+  const isWin2kSaver = (k: string): k is SaverKind => k === "starfield" || k === "marquee" || k === "pipes";
+  const saverCtrl = screenSaver(saverCanvas, {
+    kind: isWin2kSaver(draft.saverKind) ? draft.saverKind : "none",
+    text: "Zine Win32",
+    signal: saverAbort.signal,
+  });
   const draw = () => {
     color.disabled = draft.paper === "tile";
     preview.dataset.paper = draft.paper;
     preview.style.backgroundColor = draft.color;
+    saverCtrl.setKind(isWin2kSaver(draft.saverKind) ? draft.saverKind : "none");
   };
   const set = (key) => (value) => {
     draft[key] = value;
@@ -986,13 +1012,28 @@ function openDisplay() {
       h(
         "div.sheet-page",
         null,
-        h("div.monitor", { "aria-hidden": "true" }, h("span.monitor-screen.night")),
+        h("div.monitor", { "aria-hidden": "true" }, saverCanvas),
         h(
           "div.settings",
           null,
           ...field(
+            "display-saver-kind",
+            "Screen saver:",
+            select(
+              [
+                ["blocks", "Falling blocks"],
+                ["starfield", "Starfield"],
+                ["marquee", "3D Marquee"],
+                ["pipes", "3D Pipes"],
+              ],
+              draft.saverKind,
+              set("saverKind"),
+              { id: "display-saver-kind" },
+            ),
+          ),
+          ...field(
             "display-saver",
-            "Falling blocks:",
+            "Wait:",
             select(
               [
                 ["0", "Never"],
@@ -1005,7 +1046,14 @@ function openDisplay() {
             ),
           ),
           h("span"),
-          h("div", null, h("button.win2k-button.btn", { text: "Preview", onclick: () => startSaver() })),
+          h(
+            "div",
+            null,
+            h("button.win2k-button.btn", {
+              text: "Preview",
+              onclick: () => (isWin2kSaver(draft.saverKind) ? saverCtrl.preview() : startSaver()),
+            }),
+          ),
         ),
       ),
     ],
@@ -1020,7 +1068,10 @@ function openDisplay() {
       ),
     ],
   ];
-  const { list, holder } = tabs("Display", pages);
+  const { list, holder } = tabs("Display", pages, (idx) => {
+    if (idx === 1 && isWin2kSaver(draft.saverKind)) saverCtrl.start();
+    else saverCtrl.stop();
+  });
   const save = () => {
     for (const [key, value] of Object.entries(draft)) prefs.set(key, value);
     applyDisplay();
@@ -1031,6 +1082,7 @@ function openDisplay() {
     icon: "display",
     dialog: true,
     width: 360,
+    onClose: () => saverAbort.abort(),
     body: h(
       "div.dialog-body",
       null,

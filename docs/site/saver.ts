@@ -1,5 +1,6 @@
 /* The screen saver: blocks fall out of a night sky and build a Z, somewhere else each time. */
 import { h, prefs, reducedMotion } from "./ui.js";
+import { type SaverKind, screenSaver } from "./win2kcss/js/screensaver.js";
 
 const PIXEL = 3; // screen pixels per pixel of the picture
 const BLOCK = 14;
@@ -11,7 +12,12 @@ const CHECK = 5000;
 let running = false;
 let lastInput = performance.now();
 
-export function startSaver() {
+export function startSaver(kind = prefs.get("saverKind", "blocks")) {
+  if (kind === "starfield" || kind === "marquee" || kind === "pipes") {
+    const canvas = h("canvas", { width: 114, height: 84 });
+    screenSaver(canvas, { kind: kind as SaverKind, text: "Zine Win32" }).preview();
+    return;
+  }
   if (running) return;
   running = true;
   const canvas = h("canvas", { width: Math.ceil(innerWidth / PIXEL), height: Math.ceil(innerHeight / PIXEL) });
