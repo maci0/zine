@@ -347,6 +347,9 @@ fn wasiSleep(ns: u64) void {
 /// so each value comes from exactly one step of the stream and the values
 /// a run sees depend only on the order of draws.
 var seeded_rng: ?std.Random.DefaultPrng = null;
+/// Lock-free gate for the common unseeded path so `guestRandomBytes` and
+/// `seededMode` avoid acquiring `guest_rng_mutex` when no seed is installed.
+var has_guest_seed: std.atomic.Value(bool) = .init(false);
 var guest_rng_mutex: Mutex = .{};
 
 /// Starts the seeded guest stream at `seed`. Every later guest draw comes
@@ -355,6 +358,7 @@ pub fn installGuestSeed(seed: u64) void {
     guest_rng_mutex.lock();
     defer guest_rng_mutex.unlock();
     seeded_rng = std.Random.DefaultPrng.init(seed);
+    has_guest_seed.store(true, .release);
 }
 
 /// Returns guest draws to the host's secure randomness.
@@ -362,13 +366,12 @@ pub fn clearGuestSeed() void {
     guest_rng_mutex.lock();
     defer guest_rng_mutex.unlock();
     seeded_rng = null;
+    has_guest_seed.store(false, .release);
 }
 
 /// Whether guest draws come from the seeded stream.
 pub fn seededMode() bool {
-    guest_rng_mutex.lock();
-    defer guest_rng_mutex.unlock();
-    return seeded_rng != null;
+    return has_guest_seed.load(.acquire);
 }
 
 /// Seed for a child emulator process spawned under a seeded run, or null
@@ -377,6 +380,7 @@ pub fn seededMode() bool {
 /// two siblings share it. Given the parent seed verbatim, siblings would replay
 /// identical UUIDs/nonces.
 pub fn nextChildGuestSeed() ?u64 {
+    if (!has_guest_seed.load(.acquire)) return null;
     guest_rng_mutex.lock();
     defer guest_rng_mutex.unlock();
     const prng = &(seeded_rng orelse return null);
@@ -395,11 +399,13 @@ pub fn nextChildGuestSeed() ?u64 {
 /// Callers must not report success on false: the buffer may be partly filled or
 /// untouched.
 pub fn guestRandomBytes(buf: []u8) bool {
-    guest_rng_mutex.lock();
-    defer guest_rng_mutex.unlock();
-    if (seeded_rng) |*prng| {
-        prng.random().bytes(buf);
-        return true;
+    if (has_guest_seed.load(.acquire)) {
+        guest_rng_mutex.lock();
+        defer guest_rng_mutex.unlock();
+        if (seeded_rng) |*prng| {
+            prng.random().bytes(buf);
+            return true;
+        }
     }
     // No portable secure-RNG value in this Zig (std.crypto.random is gone):
     // a raw getrandom syscall on Linux. The loop resumes after EINTR/short
@@ -871,4 +877,30 @@ test "blocked waiters park instead of spinning" {
     b.join();
     // Spinning would burn the whole 200ms block (less under host load).
     for (ctx.cpu_ns) |cpu_ns| try testing.expect(cpu_ns < 20 * std.time.ns_per_ms);
+}
+
+test "guestRandomBytes lock-free unseeded fast path transitions cleanly with seeded mode" {
+    clearGuestSeed();
+    defer clearGuestSeed();
+    try testing.expect(!seededMode());
+    try testing.expect(nextChildGuestSeed() == null);
+    var unseeded: [16]u8 = @splat(0);
+    try testing.expect(guestRandomBytes(&unseeded));
+
+    installGuestSeed(0x1234_5678_9ABC_DEF0);
+    try testing.expect(seededMode());
+    var draw_a: [16]u8 = undefined;
+    try testing.expect(guestRandomBytes(&draw_a));
+    const child_a = nextChildGuestSeed().?;
+
+    installGuestSeed(0x1234_5678_9ABC_DEF0);
+    var draw_b: [16]u8 = undefined;
+    try testing.expect(guestRandomBytes(&draw_b));
+    const child_b = nextChildGuestSeed().?;
+    try testing.expectEqualSlices(u8, &draw_a, &draw_b);
+    try testing.expectEqual(child_a, child_b);
+
+    clearGuestSeed();
+    try testing.expect(!seededMode());
+    try testing.expect(nextChildGuestSeed() == null);
 }

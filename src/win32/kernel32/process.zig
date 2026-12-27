@@ -617,28 +617,64 @@ fn setEnvironmentVariable(name: []const u8, new_value: ?[]const u8) i32 {
     return if (msvcrt.setEnvVar(name, new_value)) 1 else fail(ERROR_NOT_ENOUGH_MEMORY);
 }
 
-/// Look up an environment variable by narrow name as a caller-owned copy in
-/// both branches (override values are duped under the lock; the inherited
-/// fallback slices process-lifetime host storage and is duped here too), so
-/// every caller frees unconditionally and no live table slice escapes its
-/// lock. A tombstone means the guest deleted the name: it must not fall
-/// through to the inherited value. Null when absent (or allocation fails).
-pub fn getEnvValue(name: []const u8) ?[]const u8 {
-    // First check overridden vars under the lock and dupe the value out: a
+/// Result of a zero-alloc-fast-path environment lookup.
+/// `.borrowed` aliases either immutable process-lifetime storage (`global_envp`,
+/// `win_defaults`) or the caller's `stack_buf`; `.owned` is heap-allocated only
+/// when a guest override exceeds `stack_buf.len`.
+const EnvLookup = union(enum) {
+    none,
+    borrowed: []const u8,
+    owned: []const u8,
+
+    fn slice(self: EnvLookup) ?[]const u8 {
+        return switch (self) {
+            .none => null,
+            .borrowed => |s| s,
+            .owned => |s| s,
+        };
+    }
+
+    fn deinit(self: EnvLookup) void {
+        switch (self) {
+            .owned => |s| std.heap.page_allocator.free(s),
+            .none, .borrowed => {},
+        }
+    }
+};
+
+/// Standard Windows environment defaults when unset on Linux/macOS/WASI.
+const win_env_defaults = [_]struct { []const u8, []const u8 }{
+    .{ "APPDATA", "C:\\AppData" },
+    .{ "LOCALAPPDATA", "C:\\AppData" },
+    .{ "USERPROFILE", "C:\\Users\\User" },
+    .{ "HOMEDRIVE", "C:" },
+    .{ "HOMEPATH", "\\Users\\User" },
+    .{ "SystemRoot", "C:\\WINDOWS" },
+    .{ "WINDIR", "C:\\WINDOWS" },
+    .{ "TEMP", "C:\\TEMP" },
+    .{ "TMP", "C:\\TEMP" },
+};
+
+/// Look up an environment variable by narrow name without heap allocation on
+/// the common path: immutable host/default entries are returned `.borrowed`,
+/// and guest overrides copy into `stack_buf` under `env_vars_mutex` (falling
+/// back to `.owned` only when the value exceeds `stack_buf.len`).
+fn getEnvValueInto(name: []const u8, stack_buf: []u8) EnvLookup {
+    // First check overridden vars under the lock and copy the value out: a
     // concurrent putenv frees the old value in place, so the live slice
     // cannot escape the lock.
-    const override: union(enum) { none, tombstone, value: []const u8 } = blk: {
+    const override: union(enum) { none, tombstone, result: EnvLookup } = blk: {
         msvcrt.env_vars_mutex.lock();
         defer msvcrt.env_vars_mutex.unlock();
         for (msvcrt.msvcrt_env_vars.items) |v| {
             if (!text_utils.eqlIgnoreCaseName(v.key, name)) continue;
             if (v.deleted) break :blk .tombstone;
-            // dupe failed: report null (unset) instead of falling through
-            // to the host block, which would hand back the stale host
-            // value for a guest-overridden name. Name the failure so an
-            // operator can tell OOM from unset.
+            if (v.val.len <= stack_buf.len) {
+                @memcpy(stack_buf[0..v.val.len], v.val);
+                break :blk .{ .result = .{ .borrowed = stack_buf[0..v.val.len] } };
+            }
             if (std.heap.page_allocator.dupe(u8, v.val)) |vd| {
-                break :blk .{ .value = vd };
+                break :blk .{ .result = .{ .owned = vd } };
             } else |dupe_err| {
                 log.warn("getEnvValue: copying guest override '{s}' failed: {t} (treated as unset)", .{ name, dupe_err });
                 break :blk .tombstone;
@@ -647,14 +683,14 @@ pub fn getEnvValue(name: []const u8) ?[]const u8 {
         break :blk .none;
     };
     switch (override) {
-        .value => |v| return v,
-        .tombstone => return null,
+        .result => |res| return res,
+        .tombstone => return .none,
         .none => {},
     }
-    // Then check global_envp (entries are HOST pointers, no translation).
+    // Then check global_envp (entries are process-lifetime HOST pointers).
     // Operator `ZINE_*` entries in the inherited host block are emulator
     // settings, never guest variables; a guest-set override above still wins.
-    if (std.ascii.startsWithIgnoreCase(name, "ZINE_")) return null;
+    if (std.ascii.startsWithIgnoreCase(name, "ZINE_")) return .none;
     var env_i: usize = 0;
     while (msvcrt.global_envp[env_i]) |e_ptr| : (env_i += 1) {
         const e_str = trace.host_c_span(@intFromPtr(e_ptr));
@@ -665,27 +701,29 @@ pub fn getEnvValue(name: []const u8) ?[]const u8 {
         // match a longer host name whose next byte merely folds alike.
         const eq = std.mem.findScalar(u8, e_str, '=') orelse continue;
         if (!text_utils.eqlIgnoreCaseName(e_str[0..eq], name)) continue;
-        const inherited = e_str[eq + 1 ..];
-        return std.heap.page_allocator.dupe(u8, inherited) catch null;
+        return .{ .borrowed = e_str[eq + 1 ..] };
     }
-    // Standard Windows environment defaults when unset on Linux/macOS/WASI.
-    const win_defaults = [_]struct { []const u8, []const u8 }{
-        .{ "APPDATA", "C:\\AppData" },
-        .{ "LOCALAPPDATA", "C:\\AppData" },
-        .{ "USERPROFILE", "C:\\Users\\User" },
-        .{ "HOMEDRIVE", "C:" },
-        .{ "HOMEPATH", "\\Users\\User" },
-        .{ "SystemRoot", "C:\\WINDOWS" },
-        .{ "WINDIR", "C:\\WINDOWS" },
-        .{ "TEMP", "C:\\TEMP" },
-        .{ "TMP", "C:\\TEMP" },
-    };
-    for (win_defaults) |entry| {
+    for (win_env_defaults) |entry| {
         if (text_utils.eqlIgnoreCaseName(entry[0], name)) {
-            return std.heap.page_allocator.dupe(u8, entry[1]) catch null;
+            return .{ .borrowed = entry[1] };
         }
     }
-    return null;
+    return .none;
+}
+
+/// Look up an environment variable by narrow name as a caller-owned copy in
+/// both branches (override values are duped under the lock; the inherited
+/// fallback slices process-lifetime host storage and is duped here too), so
+/// every caller frees unconditionally and no live table slice escapes its
+/// lock. A tombstone means the guest deleted the name: it must not fall
+/// through to the inherited value. Null when absent (or allocation fails).
+pub fn getEnvValue(name: []const u8) ?[]const u8 {
+    const lookup = getEnvValueInto(name, &.{});
+    return switch (lookup) {
+        .none => null,
+        .owned => |s| s,
+        .borrowed => |s| std.heap.page_allocator.dupe(u8, s) catch null,
+    };
 }
 
 /// Test view of `getEnvValue`: copies the value into `out`, frees the owned
@@ -713,8 +751,10 @@ pub fn GetEnvironmentVariableW(lpName: usize, lpBuffer: usize, nSize: u32) callc
 /// required incl. NUL when it does not fit. 0 when the variable is unset.
 fn copyEnvValue(comptime Unit: type, name: []const u8, lpBuffer: usize, nSize: u32) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetEnvironmentVariable('{s}')\n", .{name});
-    const value = getEnvValue(name) orelse return fail(ERROR_ENVVAR_NOT_FOUND);
-    defer std.heap.page_allocator.free(value);
+    var stack_buf: [2048]u8 = undefined;
+    const lookup = getEnvValueInto(name, &stack_buf);
+    defer lookup.deinit();
+    const value = lookup.slice() orelse return fail(ERROR_ENVVAR_NOT_FOUND);
     // The length of an empty value reads as a failure unless the last error
     // says otherwise.
     if (value.len == 0) kernel32_error.SetLastError(0);
@@ -2383,12 +2423,14 @@ pub fn GetComputerNameW(lpBuffer: usize, nSize: *u32) callconv(w32cc.WINAPI) i32
 /// overrides, then the inherited block; an unknown name stays literal),
 /// appending to `out`. An unterminated `%` stays literal, as does `%%`.
 fn expandEnvironmentInto(alloc: std.mem.Allocator, src: []const u8, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
+    var stack_buf: [2048]u8 = undefined;
     var rest = src;
     while (std.mem.findScalar(u8, rest, '%')) |at| {
         const len = std.mem.findScalar(u8, rest[at + 1 ..], '%') orelse break;
         const end = at + len + 2;
-        const value = if (len == 0) null else getEnvValue(rest[at + 1 ..][0..len]);
-        defer if (value) |v| std.heap.page_allocator.free(v);
+        const lookup: EnvLookup = if (len == 0) .none else getEnvValueInto(rest[at + 1 ..][0..len], &stack_buf);
+        defer lookup.deinit();
+        const value = lookup.slice();
         try out.appendSlice(alloc, rest[0..if (value == null) end else at]);
         if (value) |v| try out.appendSlice(alloc, v);
         rest = rest[end..];
@@ -2402,6 +2444,10 @@ fn expandEnvironmentInto(alloc: std.mem.Allocator, src: []const u8, out: *std.Ar
 fn copyExpanded(comptime Unit: type, source: ?[]const u8, lpDst: usize, nSize: u32) u32 {
     const src = source orelse return fail(ERROR_INVALID_PARAMETER);
     if (trace.enable_tracing) trace.print("KERNEL32: ExpandEnvironmentStrings('{s}')\n", .{src});
+    if (std.mem.findScalar(u8, src, '%') == null) {
+        _ = kernel32_path.copyAnsiString(Unit, src, lpDst, nSize);
+        return @intCast(src.len + 1);
+    }
     var expanded: std.ArrayList(u8) = .empty;
     defer expanded.deinit(std.heap.page_allocator);
     expandEnvironmentInto(std.heap.page_allocator, src, &expanded) catch return fail(ERROR_NOT_ENOUGH_MEMORY);
@@ -3708,4 +3754,48 @@ test "environment override table is bounded" {
 
     const first = std.mem.printSentinel(&name_buf, "Z0", .{}, 0) catch unreachable;
     try std.testing.expectEqual(@as(i32, 1), SetEnvironmentVariableA(@intFromPtr(first.ptr), @intFromPtr(&val_buf)));
+}
+
+test "getEnvValueInto borrows defaults and stack-copies small overrides, heap-falling back above stack_buf" {
+    const saved_vars = msvcrt.msvcrt_env_vars;
+    var empty_envp: [1]?[*:0]const u8 = .{null};
+    const saved_envp = msvcrt.global_envp;
+    msvcrt.global_envp = &empty_envp;
+    msvcrt.msvcrt_env_vars = .empty;
+    defer {
+        for (msvcrt.msvcrt_env_vars.items) |entry| {
+            if (entry.key.len > 0) std.heap.page_allocator.free(entry.key);
+            if (entry.val.len > 0) std.heap.page_allocator.free(entry.val);
+        }
+        msvcrt.msvcrt_env_vars.deinit(std.heap.page_allocator);
+        msvcrt.msvcrt_env_vars = saved_vars;
+        msvcrt.global_envp = saved_envp;
+    }
+
+    var small_buf: [16]u8 = undefined;
+    // Built-in default is returned `.borrowed` (no heap allocation).
+    const def = getEnvValueInto("WINDIR", &small_buf);
+    defer def.deinit();
+    try std.testing.expect(def == .borrowed);
+    try std.testing.expectEqualStrings("C:\\WINDOWS", def.slice().?);
+
+    // Small guest override copies into `small_buf` as `.borrowed`.
+    try std.testing.expectEqual(@as(i32, 1), SetEnvironmentVariableA(@intFromPtr("SMALL_K"), @intFromPtr("hello")));
+    const small = getEnvValueInto("small_k", &small_buf);
+    defer small.deinit();
+    try std.testing.expect(small == .borrowed);
+    try std.testing.expectEqualStrings("hello", small.slice().?);
+
+    // Override larger than `small_buf` falls back cleanly to `.owned`.
+    const big_val = "0123456789abcdef0123456789";
+    try std.testing.expectEqual(@as(i32, 1), SetEnvironmentVariableA(@intFromPtr("BIG_K"), @intFromPtr(big_val)));
+    const big = getEnvValueInto("BIG_K", &small_buf);
+    defer big.deinit();
+    try std.testing.expect(big == .owned);
+    try std.testing.expectEqualStrings(big_val, big.slice().?);
+
+    // Literal ExpandEnvironmentStringsA without '%' takes the zero-alloc path.
+    var out: [32]u8 = undefined;
+    try std.testing.expectEqual(@as(u32, 10), ExpandEnvironmentStringsA(@intFromPtr("plain.txt"), @intFromPtr(&out), out.len));
+    try std.testing.expectEqualStrings("plain.txt", out[0..9]);
 }

@@ -25,6 +25,8 @@ pub const O_CREAT = posix_fs.O_CREAT;
 pub const O_EXCL = posix_fs.O_EXCL;
 pub const O_TRUNC = posix_fs.O_TRUNC;
 pub const O_APPEND = posix_fs.O_APPEND;
+pub const fsWriteGen = posix_fs.fsWriteGen;
+pub const bumpFsWriteGen = posix_fs.bumpFsWriteGen;
 
 /// Open a file given a Win32 path. Returns a file descriptor or -1.
 /// Handles Win32→POSIX conversion and case-insensitive fallback.
@@ -50,9 +52,11 @@ pub fn writeAllToFile(file: std.Io.File, bytes: []const u8) error{WriteFailed}!v
             if (signed <= 0) return error.WriteFailed;
             off += rc;
         }
+        bumpFsWriteGen();
         return;
     }
     file.writeStreamingAll(runtime.io(), bytes) catch return error.WriteFailed;
+    bumpFsWriteGen();
 }
 
 /// Raw sequential read. Mirrors writeAllToFile: uses a direct syscall on
@@ -88,6 +92,7 @@ pub fn readFromFile(file: std.Io.File, buf: []u8) error{ReadFailed}!usize {
 }
 
 pub fn closeFile(file: std.Io.File) void {
+    bumpFsWriteGen();
     if (comptime builtin.target.os.tag == .linux) {
         _ = std.os.linux.close(file.handle);
         return;
@@ -96,19 +101,66 @@ pub fn closeFile(file: std.Io.File) void {
     file.close(runtime.io());
 }
 
+/// Outcome of closing a file descriptor directly via `close(2)`, distinguishing
+/// an invalid descriptor (`EBADF`) from an I/O writeback error without a prior
+/// `statx` syscall.
+pub const CloseResult = enum {
+    ok,
+    bad_fd,
+    io_error,
+};
+
+pub fn closeFileDetailed(file: std.Io.File) CloseResult {
+    if (comptime builtin.target.os.tag == .linux) {
+        const rc = std.os.linux.close(file.handle);
+        if (@as(isize, @bitCast(rc)) >= 0) {
+            bumpFsWriteGen();
+            return .ok;
+        }
+        if (std.os.linux.errno(rc) == .BADF) return .bad_fd;
+        bumpFsWriteGen();
+        return .io_error;
+    }
+    if (comptime builtin.target.os.tag == .macos) {
+        if (std.c.close(file.handle) == 0) {
+            bumpFsWriteGen();
+            return .ok;
+        }
+        if (std.posix.errno(-1) == .BADF) return .bad_fd;
+        bumpFsWriteGen();
+        return .io_error;
+    }
+    if (comptime builtin.target.os.tag == .wasi) {
+        if (wasm.closeDuplicate(file.handle)) {
+            bumpFsWriteGen();
+            return .ok;
+        }
+        if (statFileRaw(file) == null) return .bad_fd;
+        file.close(runtime.io());
+        bumpFsWriteGen();
+        return .ok;
+    }
+    if (statFileRaw(file) == null) return .bad_fd;
+    file.close(runtime.io());
+    bumpFsWriteGen();
+    return .ok;
+}
+
 /// Close whose failure the caller must see: a writer that already created
 /// or truncated its destination reports `false` here instead of success
 /// when the close drops buffered data (delayed writeback, NFS error).
 /// Linux releases the fd even on error, so the caller must not retry the close.
 pub fn closeFileChecked(file: std.Io.File) bool {
-    if (comptime builtin.target.os.tag == .linux) {
-        const rc = std.os.linux.close(file.handle);
-        return @as(isize, @bitCast(rc)) >= 0;
-    }
-    if (comptime builtin.target.os.tag == .macos) return std.c.close(file.handle) == 0;
-    if (comptime builtin.target.os.tag == .wasi) if (wasm.closeDuplicate(file.handle)) return true;
-    file.close(runtime.io());
-    return true;
+    return closeFileDetailed(file) == .ok;
+}
+
+/// Raw host stat of an open file descriptor without virtual-clock masking.
+/// Used by host-side read caches (e.g. INI cache) that key on real host inode/mtime.
+pub fn statFileRaw(file: std.Io.File) ?std.Io.File.Stat {
+    return if (comptime builtin.target.os.tag == .linux)
+        posix_fs.fstatFdLinux(file.handle)
+    else
+        file.stat(runtime.io()) catch null;
 }
 
 /// Guest-visible stat with simulated timestamps under a virtual clock.
@@ -129,10 +181,7 @@ pub fn guestStat(stat_in: std.Io.File.Stat) std.Io.File.Stat {
 }
 
 pub fn statFile(file: std.Io.File) ?std.Io.File.Stat {
-    const raw = if (comptime builtin.target.os.tag == .linux)
-        posix_fs.fstatFdLinux(file.handle)
-    else
-        file.stat(runtime.io()) catch null;
+    const raw = statFileRaw(file);
     return if (raw) |s| guestStat(s) else null;
 }
 
@@ -141,9 +190,11 @@ pub fn setLength(file: std.Io.File, len: u64) error{TruncFailed}!void {
     if (comptime builtin.target.os.tag == .linux) {
         const rc = std.os.linux.ftruncate(file.handle, @intCast(len));
         if (@as(isize, @bitCast(rc)) < 0) return error.TruncFailed;
+        bumpFsWriteGen();
         return;
     }
     file.setLength(runtime.io(), len) catch return error.TruncFailed;
+    bumpFsWriteGen();
 }
 
 /// Sequential positional read at the CURRENT file position; raw pread on
@@ -190,6 +241,17 @@ test "readPositional reports read errors" {
     try std.testing.expectError(error.ReadFailed, readPositional(fileFromFd(-1), &buf, 0));
 }
 
+test "closeFileDetailed distinguishes valid and invalid descriptors" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(runtime.io(), .{ .sub_path = "close.bin", .data = "ok" });
+    const file = try tmp.dir.openFile(runtime.io(), "close.bin", .{});
+    const gen_before = fsWriteGen();
+    try std.testing.expectEqual(CloseResult.ok, closeFileDetailed(file));
+    try std.testing.expect(fsWriteGen() != gen_before);
+    try std.testing.expectEqual(CloseResult.bad_fd, closeFileDetailed(fileFromFd(-1)));
+}
+
 /// Raw pwrite on Linux; std.Io elsewhere (see readPositional).
 pub fn writePositional(file: std.Io.File, bytes: []const u8, offset: u64) error{WriteFailed}!void {
     if (comptime builtin.target.os.tag == .linux) {
@@ -201,9 +263,11 @@ pub fn writePositional(file: std.Io.File, bytes: []const u8, offset: u64) error{
             if (signed <= 0) return error.WriteFailed;
             off += rc;
         }
+        bumpFsWriteGen();
         return;
     }
     file.writePositionalAll(runtime.io(), bytes, offset) catch return error.WriteFailed;
+    bumpFsWriteGen();
 }
 
 /// Raw Dir close on Linux (see closeFile).

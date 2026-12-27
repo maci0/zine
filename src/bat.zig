@@ -63,6 +63,11 @@ pub const EnvMap = std.HashMap([]const u8, []const u8, CaseInsensitiveNameContex
 pub const BatEnv = struct {
     allocator: std.mem.Allocator,
     env: EnvMap,
+    /// Arena owning variable keys and values inserted via `setVariable`;
+    /// lazily initialized so struct-literal callers (fuzz harness, tests) work.
+    arena: ?std.heap.ArenaAllocator = null,
+    /// Reusable scratch buffer for line expansions in `runScript`.
+    expand_buf: std.ArrayList(u8) = .empty,
     /// How many CALLs led to the script that runs now.
     call_depth: u8 = 0,
 
@@ -71,18 +76,30 @@ pub const BatEnv = struct {
         var self = BatEnv{
             .allocator = allocator,
             .env = EnvMap.init(allocator),
+            .arena = std.heap.ArenaAllocator.init(allocator),
         };
         errdefer self.deinit();
-        // Load initial env
-        var it = runtime.environ().createMap(allocator) catch |e| {
-            log.err("bat: failed to load environment: {}", .{e});
-            return e;
-        };
-        defer it.deinit();
 
-        var env_it = it.iterator();
-        while (env_it.next()) |entry| {
-            try self.setVariable(entry.key_ptr.*, entry.value_ptr.*);
+        const env_block = runtime.environ().block;
+        if (comptime @TypeOf(env_block) == std.process.Environ.PosixBlock) {
+            // Walk the host POSIX envp directly without an intermediate Environ.Map.
+            try self.env.ensureTotalCapacity(@intCast(@min(env_block.slice.len +| 1, std.math.maxInt(u32))));
+            for (env_block.slice) |entry_opt| {
+                const entry = std.mem.span(entry_opt orelse continue);
+                const eq = std.mem.findScalar(u8, entry, '=') orelse continue;
+                try self.setVariable(entry[0..eq], entry[eq + 1 ..]);
+            }
+        } else {
+            var it = runtime.environ().createMap(allocator) catch |e| {
+                log.err("bat: failed to load environment: {}", .{e});
+                return e;
+            };
+            defer it.deinit();
+
+            var env_it = it.iterator();
+            while (env_it.next()) |entry| {
+                try self.setVariable(entry.key_ptr.*, entry.value_ptr.*);
+            }
         }
 
         // Default MSVC environment expectations
@@ -92,12 +109,9 @@ pub const BatEnv = struct {
 
     /// Frees all resources associated with the batch environment.
     pub fn deinit(self: *BatEnv) void {
-        var it = self.env.iterator();
-        while (it.next()) |entry| {
-            self.allocator.free(entry.key_ptr.*);
-            self.allocator.free(entry.value_ptr.*);
-        }
+        self.expand_buf.deinit(self.allocator);
         self.env.deinit();
+        if (self.arena) |*arena| arena.deinit();
     }
 
     fn setVariable(self: *BatEnv, name: []const u8, value: []const u8) !void {
@@ -105,50 +119,49 @@ pub const BatEnv = struct {
             self.removeVariable(name);
             return;
         }
-        const value_copy = try self.allocator.dupe(u8, value);
-        errdefer self.allocator.free(value_copy);
+        if (self.arena == null) self.arena = std.heap.ArenaAllocator.init(self.allocator);
+        const arena_alloc = self.arena.?.allocator();
+        const value_copy = try arena_alloc.dupe(u8, value);
         // One entry per variable however it was cased when set: reuse the
         // existing key (matched case-insensitively by EnvMap) instead of
         // leaving a second, differently-cased entry for buildEnvp to emit twice.
         if (self.env.getEntry(name)) |entry| {
-            self.allocator.free(entry.value_ptr.*);
             entry.value_ptr.* = value_copy;
             return;
         }
-        const key_copy = try self.allocator.dupe(u8, name);
-        errdefer self.allocator.free(key_copy);
+        const key_copy = try arena_alloc.dupe(u8, name);
         try self.env.put(key_copy, value_copy);
     }
 
-    /// Removes a variable, freeing its owned key and value. Matching is
-    /// folded like expansion, so `set Path=` removes a `PATH` entry.
+    /// Removes a variable. Matching is folded like expansion, so `set Path=`
+    /// removes a `PATH` entry. Backing bytes are released with `self.arena`.
     fn removeVariable(self: *BatEnv, name: []const u8) void {
-        if (self.env.fetchRemove(name)) |kv| {
-            self.allocator.free(kv.key);
-            self.allocator.free(kv.value);
-        }
+        _ = self.env.remove(name);
     }
 
-    fn expand(self: *BatEnv, input: []const u8, args: [][]const u8, current_bat_dir: []const u8) ![]const u8 {
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(self.allocator);
-        try out.ensureTotalCapacity(self.allocator, input.len);
+    /// Expands `%...%` references in `input`. Returns `input` unchanged (zero
+    /// allocations/copies) when it contains no `%`; otherwise writes into
+    /// `self.expand_buf` and returns its slice (valid until the next expansion).
+    fn expandIntoBuf(self: *BatEnv, input: []const u8, args: [][]const u8, current_bat_dir: []const u8) error{OutOfMemory}![]const u8 {
+        if (std.mem.findScalar(u8, input, '%') == null) return input;
+        self.expand_buf.clearRetainingCapacity();
+        try self.expand_buf.ensureTotalCapacity(self.allocator, input.len);
 
         var i: usize = 0;
         while (i < input.len) {
             const pct = std.mem.findScalarPos(u8, input, i, '%') orelse {
-                try out.appendSlice(self.allocator, input[i..]);
+                try self.expand_buf.appendSlice(self.allocator, input[i..]);
                 break;
             };
             if (pct > i) {
-                try out.appendSlice(self.allocator, input[i..pct]);
+                try self.expand_buf.appendSlice(self.allocator, input[i..pct]);
                 i = pct;
             }
             if (i + 1 < input.len and input[i + 1] == '*') {
                 for (args, 0..) |arg, arg_idx| {
                     if (arg_idx == 0) continue;
-                    if (arg_idx > 1) try out.append(self.allocator, ' ');
-                    try out.appendSlice(self.allocator, arg);
+                    if (arg_idx > 1) try self.expand_buf.append(self.allocator, ' ');
+                    try self.expand_buf.appendSlice(self.allocator, arg);
                 }
                 i += 2;
                 continue;
@@ -157,15 +170,15 @@ pub const BatEnv = struct {
             if (i + 1 < input.len and input[i + 1] >= '0' and input[i + 1] <= '9') {
                 const arg_idx = input[i + 1] - '0';
                 if (arg_idx < args.len) {
-                    try out.appendSlice(self.allocator, args[arg_idx]);
+                    try self.expand_buf.appendSlice(self.allocator, args[arg_idx]);
                 }
                 i += 2;
                 continue;
             }
 
             if (i + 5 <= input.len and std.mem.eql(u8, input[i .. i + 5], "%~dp0")) {
-                try out.appendSlice(self.allocator, current_bat_dir);
-                try out.append(self.allocator, '\\');
+                try self.expand_buf.appendSlice(self.allocator, current_bat_dir);
+                try self.expand_buf.append(self.allocator, '\\');
                 i += 5;
                 continue;
             }
@@ -173,17 +186,22 @@ pub const BatEnv = struct {
             if (std.mem.findScalarPos(u8, input, i + 1, '%')) |end_idx| {
                 const var_name = input[i + 1 .. end_idx];
                 if (self.env.get(var_name)) |val| {
-                    try out.appendSlice(self.allocator, val);
+                    try self.expand_buf.appendSlice(self.allocator, val);
                 }
                 // Windows batch expands undefined variables to empty string
                 i = end_idx + 1;
                 continue;
             }
-            try out.append(self.allocator, input[i]);
+            try self.expand_buf.append(self.allocator, input[i]);
             i += 1;
         }
 
-        return try out.toOwnedSlice(self.allocator);
+        return self.expand_buf.items;
+    }
+
+    fn expand(self: *BatEnv, input: []const u8, args: [][]const u8, current_bat_dir: []const u8) ![]const u8 {
+        const expanded = try self.expandIntoBuf(input, args, current_bat_dir);
+        return try self.allocator.dupe(u8, expanded);
     }
 
     /// Concrete error set for mutually recursive `parseFile` / `runScript`.
@@ -262,10 +280,7 @@ pub const BatEnv = struct {
             // A label, or the "::" old scripts write comments with.
             if (line[0] == ':') continue;
 
-            const expanded = try self.expand(line, args, script_dir);
-            defer self.allocator.free(expanded);
-
-            var cmd_line = expanded;
+            var cmd_line = try self.expandIntoBuf(line, args, script_dir);
 
             // Handle "if" conditions
             if (std.ascii.startsWithIgnoreCase(cmd_line, "if ")) {
@@ -316,15 +331,13 @@ pub const BatEnv = struct {
                 var host_buf: [1024]u8 = undefined;
                 const host_len = path_utils.toHostPath(call_target, &host_buf);
                 if (host_len == 0) continue;
-                const unix_target = try self.allocator.dupe(u8, host_buf[0..host_len]);
-                defer self.allocator.free(unix_target);
 
                 // cmd.exe runs the called script but launches the calling
                 // script's own final command, so the result is not what this
                 // run executes. It is still owned here, and a CALL inside a
                 // loop would otherwise leak the called script's argv on every
                 // pass.
-                if (try self.parseFile(unix_target, &[_][]const u8{})) |argv| {
+                if (try self.parseFile(host_buf[0..host_len], &[_][]const u8{})) |argv| {
                     for (argv) |arg| self.allocator.free(arg);
                     self.allocator.free(argv);
                 }
@@ -360,6 +373,13 @@ pub const BatEnv = struct {
     /// environment block setup.
     pub fn buildEnvp(self: *BatEnv) !?[*]?[*:0]u8 {
         var envp_list: std.ArrayList(?[*:0]u8) = .empty;
+        errdefer {
+            for (envp_list.items) |item| {
+                if (item) |ptr| self.allocator.free(std.mem.span(ptr));
+            }
+            envp_list.deinit(self.allocator);
+        }
+        try envp_list.ensureTotalCapacity(self.allocator, self.env.count() + 1);
         var it = self.env.iterator();
         while (it.next()) |entry| {
             const strZ = try self.allocator.printSentinel("{s}={s}", .{ entry.key_ptr.*, entry.value_ptr.* }, 0);
@@ -447,7 +467,7 @@ test "expand: %* with no extra args" {
 test "expand: environment variable" {
     var bat = testBatEnv();
     defer bat.deinit();
-    try bat.env.put(try testing.allocator.dupe(u8, "FOO"), try testing.allocator.dupe(u8, "bar"));
+    try bat.setVariable("FOO", "bar");
 
     const result = try bat.expand("value=%FOO%", &.{}, "C:\\bat");
     defer testing.allocator.free(result);
@@ -457,7 +477,7 @@ test "expand: environment variable" {
 test "expand: env var case insensitive" {
     var bat = testBatEnv();
     defer bat.deinit();
-    try bat.env.put(try testing.allocator.dupe(u8, "MyVar"), try testing.allocator.dupe(u8, "hello"));
+    try bat.setVariable("MyVar", "hello");
 
     const result = try bat.expand("%myvar%", &.{}, "C:\\bat");
     defer testing.allocator.free(result);
@@ -658,4 +678,18 @@ test "runScript: a script that calls itself ends" {
     defer env.deinit();
     env.call_depth = max_call_depth;
     try testing.expectError(error.BatchRecursion, env.runScript("call self.bat", "C:\\", &.{}));
+}
+
+test "expandIntoBuf: literal lines without percent perform zero allocations" {
+    var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    var env = BatEnv{
+        .allocator = failing.allocator(),
+        .env = EnvMap.init(failing.allocator()),
+    };
+    defer env.deinit();
+    const input = "cl.exe /nologo /O2 main.c";
+    const expanded = try env.expandIntoBuf(input, &.{}, "C:\\bat");
+    try testing.expectEqual(input.ptr, expanded.ptr);
+    try testing.expectEqualStrings(input, expanded);
+    try testing.expectEqual(@as(usize, 0), failing.alloc_index);
 }
