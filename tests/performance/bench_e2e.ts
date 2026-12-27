@@ -1,8 +1,10 @@
 #!/usr/bin/env bun
 /** Reproducible end-to-end, startup, memory, binary-size, and CPU-profile harness for Zine. */
 
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
-import { delimiter, dirname, extname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpus, totalmem } from "node:os";
+import { basename, delimiter, dirname, extname, join, resolve } from "node:path";
+import { collapsePerfScript, detectCapabilities, parsePerfStatCsv } from "./profile_linux.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 const FIXTURES_DIR = join(REPO_ROOT, ".scratch", "fixtures");
@@ -360,8 +362,8 @@ void mainCRTStartup(void) {
 }
 `;
 
-// Retain IO_BENCH_C reference for parity with the original harness.
-void IO_BENCH_C;
+// IO_BENCH_C is compiled into io_bench.exe (and io_bench_profile.exe) below.
+const IO_BENCH_ROUNDS_MACRO = "IO_ROUNDS";
 
 type Metrics = Record<string, number>;
 
@@ -374,6 +376,7 @@ type SummaryStats =
       p90: number;
       p95: number;
       p99: number;
+      p999?: number;
       max: number;
       mean: number;
       stdev: number;
@@ -495,6 +498,10 @@ async function compileFixtures(): Promise<Record<string, string>> {
     ["-DGDI_FRAMES=1200"],
     ["-lkernel32", "-luser32", "-lgdi32"],
   );
+  fixtures.io_bench = await buildC("io_bench", IO_BENCH_C, null, [], ["-lkernel32"]);
+  const ioProfileSrc = IO_BENCH_C.replace("i < 200;", "i < 1200;").replace("j < 2000;", "j < 20000;");
+  fixtures.io_bench_profile = await buildC("io_bench_profile", ioProfileSrc, null, [], ["-lkernel32"]);
+  void IO_BENCH_ROUNDS_MACRO;
   return fixtures;
 }
 
@@ -529,6 +536,117 @@ function parseTimeL(stderrText: string): Metrics {
   return out;
 }
 
+/** Parse Linux GNU `/usr/bin/time -v` output. */
+function parseTimeV(stderrText: string): Metrics {
+  const out: Metrics = {};
+  const patterns: Array<[string, RegExp, number]> = [
+    ["user_s", /User time \(seconds\):\s+([0-9.]+)/, 1],
+    ["sys_s", /System time \(seconds\):\s+([0-9.]+)/, 1],
+    ["max_rss_bytes", /Maximum resident set size \(kbytes\):\s+(\d+)/, 1024],
+    ["page_faults", /Major \(requiring I\/O\) page faults:\s+(\d+)/, 1],
+    ["page_reclaims", /Minor \(reclaiming a frame\) page faults:\s+(\d+)/, 1],
+    ["voluntary_csw", /Voluntary context switches:\s+(\d+)/, 1],
+    ["involuntary_csw", /Involuntary context switches:\s+(\d+)/, 1],
+  ];
+  for (const [key, pat, scale] of patterns) {
+    const mm = pat.exec(stderrText);
+    if (mm) {
+      out[key] = Number.parseFloat(mm[1]!) * scale;
+    }
+  }
+  return out;
+}
+
+interface CounterProbe {
+  mode: "darwin_time_l" | "linux_perf_time_v" | "linux_time_v" | "fallback";
+  perfPrefix: string[];
+  perfEvents: string | null;
+  perfHwPmu: boolean;
+  timePath: string | null;
+  note: string;
+}
+
+let cachedCounterProbe: CounterProbe | null = null;
+
+function getCounterProbe(): CounterProbe {
+  if (cachedCounterProbe) return cachedCounterProbe;
+  if (process.platform === "darwin") {
+    cachedCounterProbe = {
+      mode: "darwin_time_l",
+      perfPrefix: [],
+      perfEvents: null,
+      perfHwPmu: true,
+      timePath: "/usr/bin/time",
+      note: "macOS /usr/bin/time -l hardware counters (instructions retired, cycles, RSS, footprint, page faults)",
+    };
+    return cachedCounterProbe;
+  }
+  const timePath = existsSync("/usr/bin/time") ? "/usr/bin/time" : Bun.which("time");
+  const perfPath = Bun.which("perf");
+  const sudoPath = Bun.which("sudo");
+  const canSudo = sudoPath !== null && Bun.spawnSync({ cmd: [sudoPath, "-n", "true"], stdout: "ignore", stderr: "ignore" }).exitCode === 0;
+  if (process.platform === "linux" && perfPath) {
+    const prefixes = canSudo ? [[perfPath], [sudoPath!, "-n", perfPath]] : [[perfPath]];
+    for (const prefix of prefixes) {
+      const hw = Bun.spawnSync({
+        cmd: [...prefix, "stat", "-x,", "-e", "instructions,cycles", "--", "true"],
+        stdout: "ignore",
+        stderr: "pipe",
+      });
+      const parsed = parsePerfStatCsv(hw.stderr.toString("utf8"));
+      if (hw.exitCode === 0 && parsed.instructions && parsed.instructions > 0) {
+        cachedCounterProbe = {
+          mode: "linux_perf_time_v",
+          perfPrefix: prefix,
+          perfEvents: "instructions,cycles,cache-references,cache-misses,branches,branch-misses,page-faults,context-switches",
+          perfHwPmu: true,
+          timePath,
+          note: "Linux perf stat hardware PMU counters + GNU /usr/bin/time -v (true child peak RSS, faults, csw)",
+        };
+        return cachedCounterProbe;
+      }
+    }
+    for (const prefix of prefixes) {
+      const sw = Bun.spawnSync({
+        cmd: [...prefix, "stat", "-x,", "-e", "task-clock,page-faults,context-switches", "--", "true"],
+        stdout: "ignore",
+        stderr: "pipe",
+      });
+      if (sw.exitCode === 0) {
+        cachedCounterProbe = {
+          mode: "linux_perf_time_v",
+          perfPrefix: prefix,
+          perfEvents: "task-clock,page-faults,minor-faults,major-faults,context-switches,cpu-migrations",
+          perfHwPmu: false,
+          timePath,
+          note: "Linux perf stat software counters (vPMU hardware counters unsupported in VM) + GNU /usr/bin/time -v",
+        };
+        return cachedCounterProbe;
+      }
+    }
+  }
+  if (process.platform === "linux" && timePath) {
+    cachedCounterProbe = {
+      mode: "linux_time_v",
+      perfPrefix: [],
+      perfEvents: null,
+      perfHwPmu: false,
+      timePath,
+      note: "Linux GNU /usr/bin/time -v (perf stat unavailable/unpermitted)",
+    };
+    return cachedCounterProbe;
+  }
+  cachedCounterProbe = {
+    mode: "fallback",
+    perfPrefix: [],
+    perfEvents: null,
+    perfHwPmu: false,
+    timePath: null,
+    note: "Wall clock + Bun resourceUsage fallback",
+  };
+  return cachedCounterProbe;
+}
+
 function summarize(values: number[]): SummaryStats {
   if (values.length === 0) {
     return { n: 0 };
@@ -548,7 +666,7 @@ function summarize(values: number[]): SummaryStats {
   const q3 = pct(0.75);
   const mean = s.reduce((acc, v) => acc + v, 0) / n;
   const stdev = n > 1 ? Math.sqrt(s.reduce((acc, v) => acc + (v - mean) ** 2, 0) / (n - 1)) : 0.0;
-  return {
+  const res: SummaryStats = {
     n,
     min: roundTo(s[0]!, 4),
     p50: roundTo(pct(0.5), 4),
@@ -560,6 +678,10 @@ function summarize(values: number[]): SummaryStats {
     stdev: roundTo(stdev, 4),
     iqr: roundTo(q3 - q1, 4),
   };
+  if (n >= 200) {
+    res.p999 = roundTo(pct(0.999), 4);
+  }
+  return res;
 }
 
 function runOnce(
@@ -572,9 +694,45 @@ function runOnce(
   for (const k of ["ZINE_VIRTUAL_CLOCK_NS", "ZINE_CLOCK_STEP_NS", "ZINE_TRACE", "ZINE_TRACE_INSN", "ZINE_PROFILE"]) {
     delete env[k];
   }
+  const probe = getCounterProbe();
+  let runCmd = cmd;
+  let perfOutFile: string | null = null;
+  let timeOutFile: string | null = null;
+  if (probe.mode === "darwin_time_l") {
+    runCmd = [probe.timePath!, "-l", ...cmd];
+  } else if (probe.mode === "linux_perf_time_v") {
+    perfOutFile = join(cwd, `.perf_stat_${process.pid}_${Math.random().toString(36).slice(2)}.csv`);
+    writeFileSync(perfOutFile, "");
+    if (probe.timePath) {
+      timeOutFile = join(cwd, `.time_v_${process.pid}_${Math.random().toString(36).slice(2)}.txt`);
+      writeFileSync(timeOutFile, "");
+      runCmd = [
+        ...probe.perfPrefix,
+        "stat",
+        "-x,",
+        "-o",
+        perfOutFile,
+        "-e",
+        probe.perfEvents!,
+        "--",
+        probe.timePath,
+        "-v",
+        "-o",
+        timeOutFile,
+        ...cmd,
+      ];
+    } else {
+      runCmd = [...probe.perfPrefix, "stat", "-x,", "-o", perfOutFile, "-e", probe.perfEvents!, "--", ...cmd];
+    }
+  } else if (probe.mode === "linux_time_v") {
+    timeOutFile = join(cwd, `.time_v_${process.pid}_${Math.random().toString(36).slice(2)}.txt`);
+    writeFileSync(timeOutFile, "");
+    runCmd = [probe.timePath!, "-v", "-o", timeOutFile, ...cmd];
+  }
+
   const t0 = Bun.nanoseconds();
   const proc = Bun.spawnSync({
-    cmd: ["/usr/bin/time", "-l", ...cmd],
+    cmd: runCmd,
     cwd,
     env,
     stdout: "pipe",
@@ -584,13 +742,48 @@ function runOnce(
   const elapsedMs = (Bun.nanoseconds() - t0) / 1e6;
   const stdout = proc.stdout.toString("utf8");
   const stderr = proc.stderr.toString("utf8");
+  let perfText = "";
+  let timeText = "";
+  if (perfOutFile && existsSync(perfOutFile)) {
+    perfText = readFileSync(perfOutFile, "utf8");
+    rmSync(perfOutFile, { force: true });
+  }
+  if (timeOutFile && existsSync(timeOutFile)) {
+    timeText = readFileSync(timeOutFile, "utf8");
+    rmSync(timeOutFile, { force: true });
+  }
+
   if (proc.exitCode !== 0) {
     throw new Error(`Command failed (${proc.exitCode}): ${cmd.join(" ")}\nstdout:\n${stdout}\nstderr:\n${stderr}`);
   }
   if (expectSubstr !== null && !stdout.includes(expectSubstr)) {
     throw new Error(`Validation failed: expected ${JSON.stringify(expectSubstr)} in stdout:\n${stdout}`);
   }
-  const metrics = parseTimeL(stderr);
+  let metrics: Metrics = {};
+  if (probe.mode === "darwin_time_l") {
+    metrics = parseTimeL(stderr);
+  } else {
+    if (timeText) {
+      metrics = { ...metrics, ...parseTimeV(timeText) };
+    }
+    if (perfText) {
+      const ps = parsePerfStatCsv(perfText);
+      if (ps.instructions) metrics.instructions_retired = ps.instructions;
+      if (ps.cycles) metrics.cycles_elapsed = ps.cycles;
+      if (ps.ipc) metrics.ipc = ps.ipc;
+      if (ps["cache-references"]) metrics.cache_references = ps["cache-references"];
+      if (ps["cache-misses"]) metrics.cache_misses = ps["cache-misses"];
+      if (ps.cache_miss_rate_pct !== undefined) metrics.cache_miss_rate_pct = ps.cache_miss_rate_pct;
+      if (ps.branches) metrics.branches = ps.branches;
+      if (ps["branch-misses"]) metrics.branch_misses = ps["branch-misses"];
+      if (ps.branch_miss_rate_pct !== undefined) metrics.branch_miss_rate_pct = ps.branch_miss_rate_pct;
+      if (ps["page-faults"] && metrics.page_reclaims === undefined) metrics.page_reclaims = ps["page-faults"];
+      if (ps["context-switches"] && metrics.voluntary_csw === undefined) metrics.voluntary_csw = ps["context-switches"];
+    }
+    if (metrics.max_rss_bytes === undefined && proc.resourceUsage) {
+      metrics.max_rss_bytes = proc.resourceUsage.maxRSS;
+    }
+  }
   metrics.wall_ms = roundTo(elapsedMs, 4);
   return { metrics, stdout };
 }
@@ -674,12 +867,40 @@ function machoSegmentSizes(binPath: string): Record<string, number> {
   return segs;
 }
 
+function elfSectionSizes(binPath: string): Record<string, number> {
+  const readelf = Bun.which("readelf");
+  if (!readelf) return {};
+  const proc = Bun.spawnSync({
+    cmd: [readelf, "-SW", binPath],
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (proc.exitCode !== 0) return {};
+  const secs: Record<string, number> = {};
+  for (const line of proc.stdout.toString("utf8").split(/\r?\n/)) {
+    // `[ 1] .text PROGBITS 0000000070001000 001000 123456 00 AX ...`
+    const m = /^\s*\[\s*\d+\]\s+(\S+)\s+\S+\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+([0-9a-fA-F]+)/.exec(line);
+    if (m) {
+      const name = m[1]!;
+      const sz = Number.parseInt(m[2]!, 16);
+      if (sz > 0 && (name.startsWith(".") || name === "LOAD")) {
+        secs[name] = (secs[name] ?? 0) + sz;
+      }
+    }
+  }
+  return secs;
+}
+
 async function collectBinaryInfo(prefix: string): Promise<Record<string, Record<string, unknown>>> {
   const info: Record<string, Record<string, unknown>> = {};
   const bins: Record<string, string> = {
+    zine_x86_64: join(prefix, "bin", "zine.x86_64"),
+    zine_x86: join(prefix, "bin", "zine.x86"),
+    zine_aarch64_linux: join(prefix, "bin", "zine.aarch64-linux"),
     zine_aarch64: join(prefix, "bin", "zine.aarch64"),
     zine_wasm32: join(prefix, "bin", "zine.wasm32.wasm"),
     zine_wasm32_browser: join(prefix, "bin", "zine.wasm32-browser.wasm"),
+    zine_wasm64: join(prefix, "bin", "zine.wasm64.wasm"),
   };
   for (const [name, binPath] of Object.entries(bins)) {
     if (!existsSync(binPath)) {
@@ -691,12 +912,40 @@ async function collectBinaryInfo(prefix: string): Promise<Record<string, Record<
     };
     if (extname(binPath) === ".wasm") {
       entry.sections = await wasmSectionSizes(binPath);
-    } else {
+    } else if (process.platform === "darwin") {
       entry.segments = machoSegmentSizes(binPath);
+    } else {
+      entry.sections = elfSectionSizes(binPath);
     }
     info[name] = entry;
   }
   return info;
+}
+
+function detectNativeBinary(prefix: string, explicitArch: string | null): { path: string; archTag: string } {
+  const binDir = join(prefix, "bin");
+  if (explicitArch) {
+    const candidate = join(binDir, `zine.${explicitArch}`);
+    if (existsSync(candidate)) {
+      return { path: candidate, archTag: explicitArch.replaceAll("-", "_") };
+    }
+    throw new Error(`Requested native binary not found: ${candidate}`);
+  }
+  const order =
+    process.platform === "darwin"
+      ? process.arch === "arm64"
+        ? ["zine.aarch64", "zine.x86_64"]
+        : ["zine.x86_64", "zine.aarch64"]
+      : process.arch === "arm64"
+        ? ["zine.aarch64-linux", "zine.aarch64"]
+        : ["zine.x86_64", "zine.x86"];
+  for (const file of order) {
+    const p = join(binDir, file);
+    if (existsSync(p)) {
+      return { path: p, archTag: basename(file).replace(/^zine\./, "").replaceAll("-", "_") };
+    }
+  }
+  throw new Error(`No native zine binary found in ${binDir} (checked: ${order.join(", ")})`);
 }
 
 function measureWorkload(
@@ -745,6 +994,12 @@ function measureWorkload(
     "instructions_retired",
     "cycles_elapsed",
     "ipc",
+    "cache_references",
+    "cache_misses",
+    "cache_miss_rate_pct",
+    "branches",
+    "branch_misses",
+    "branch_miss_rate_pct",
     "voluntary_csw",
     "involuntary_csw",
   ];
@@ -927,24 +1182,139 @@ async function profileWithSample(
   };
 }
 
-function hostMetadata(): Record<string, unknown> {
+/** Launch workload under Linux `perf record -F 999 -g` (auto-selecting `cpu-clock` if vPMU is absent) and fold stacks. */
+async function profileWithPerf(
+  cmd: string[],
+  cwd: string,
+  outFolded: string,
+  rawOut: string,
+  freq = 999,
+): Promise<ProfileResult | null> {
+  const caps = detectCapabilities(cwd);
+  if (!caps.perf_path || !caps.perf_record_ok) return null;
+  const perfData = `${rawOut}.perf.data`;
+  const evArgs = caps.perf_record_event && caps.perf_record_event !== "cycles" ? ["-e", caps.perf_record_event] : [];
+  let callGraph = "dwarf,16384";
+  let rec = Bun.spawnSync({
+    cmd: [...caps.perf_prefix, "record", ...evArgs, "-F", String(freq), "-g", "--call-graph", callGraph, "-o", perfData, "--", ...cmd],
+    cwd,
+    stdout: "ignore",
+    stderr: "pipe",
+    timeout: 120_000,
+  });
+  if (rec.exitCode !== 0) {
+    callGraph = "fp";
+    rec = Bun.spawnSync({
+      cmd: [...caps.perf_prefix, "record", ...evArgs, "-F", String(freq), "-g", "-o", perfData, "--", ...cmd],
+      cwd,
+      stdout: "ignore",
+      stderr: "pipe",
+      timeout: 120_000,
+    });
+  }
+  if (rec.exitCode !== 0 || !existsSync(perfData)) {
+    return null;
+  }
+  const script = Bun.spawnSync({
+    cmd: [...caps.perf_prefix, "script", "-i", perfData],
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 120_000,
+  });
+  Bun.spawnSync(caps.perf_prefix.length > 1 ? ["sudo", "-n", "rm", "-f", perfData] : ["rm", "-f", perfData]);
+  if (script.exitCode !== 0) return null;
+  const scriptText = script.stdout.toString("utf8");
+  await Bun.write(rawOut, scriptText);
+  const { folded, totalSamples } = collapsePerfScript(scriptText);
+  const sortedKeys = Object.keys(folded).sort();
+  await Bun.write(outFolded, sortedKeys.map((k) => `${k} ${folded[k]}\n`).join(""));
+
+  const selfByFn: Record<string, number> = {};
+  const inclByFn: Record<string, number> = {};
+  for (const [stackStr, cnt] of Object.entries(folded)) {
+    const frames = stackStr.split(";");
+    const leaf = frames[frames.length - 1]!;
+    selfByFn[leaf] = (selfByFn[leaf] ?? 0) + cnt;
+    for (const f of new Set(frames)) {
+      inclByFn[f] = (inclByFn[f] ?? 0) + cnt;
+    }
+  }
+  const topSelf = Object.entries(selfByFn)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 15);
+  const topIncl = Object.entries(inclByFn)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 15);
+
+  return {
+    profiler: `Linux perf record -e ${caps.perf_record_event ?? "cycles"} -F ${freq} --call-graph ${callGraph}`,
+    total_samples: totalSamples,
+    folded_path: outFolded,
+    top_self: topSelf.map(([k, v]) => ({
+      fn: k,
+      samples: v,
+      pct: totalSamples ? roundTo((100.0 * v) / totalSamples, 2) : 0.0,
+    })),
+    top_inclusive: topIncl.map(([k, v]) => ({
+      fn: k,
+      samples: v,
+      pct: totalSamples ? roundTo((100.0 * v) / totalSamples, 2) : 0.0,
+    })),
+  };
+}
+
+function hostMetadata(tmpDir: string): Record<string, unknown> {
   function cmdOut(c: string[]): string {
     const proc = Bun.spawnSync({ cmd: c, stdout: "pipe", stderr: "pipe" });
     return proc.stdout.toString("utf8").trim();
   }
   const wasmtimePath = Bun.which("wasmtime");
+  const probe = getCounterProbe();
+  let cpuModel = cpus()[0]?.model ?? "unknown";
+  let ncpu = cpus().length;
+  let ramBytes = totalmem();
+  let ebpfAvailable = false;
+  let ebpfNote = "";
+  let linuxCaps: Record<string, unknown> | null = null;
+
+  if (process.platform === "darwin") {
+    cpuModel = cmdOut(["sysctl", "-n", "machdep.cpu.brand_string"]) || cpuModel;
+    ncpu = Number.parseInt(cmdOut(["sysctl", "-n", "hw.ncpu"]) || String(ncpu), 10);
+    ramBytes = Number.parseInt(cmdOut(["sysctl", "-n", "hw.memsize"]) || String(ramBytes), 10);
+    ebpfNote =
+      "Linux eBPF (bpftrace/BCC/libbpf) unavailable on macOS Darwin; using native macOS /usr/bin/time -l hardware counters and /usr/bin/sample CPU sampling.";
+  } else if (process.platform === "linux") {
+    try {
+      const cpuinfo = readFileSync("/proc/cpuinfo", "utf8");
+      const mm = /^model name\s*:\s*(.+)$/m.exec(cpuinfo);
+      if (mm) cpuModel = mm[1]!.trim();
+    } catch {
+      // keep os.cpus() model
+    }
+    const caps = detectCapabilities(tmpDir);
+    linuxCaps = caps as unknown as Record<string, unknown>;
+    ebpfAvailable = caps.bpftrace_ok;
+    ebpfNote = caps.bpftrace_ok
+      ? `Linux bpftrace (${caps.bpftrace_version ?? "available"}) and ${probe.note}`
+      : `${probe.note}. Gaps: ${caps.gaps.join("; ")}`;
+  }
+
   return {
     git_rev: cmdOut(["git", "rev-parse", "HEAD"]),
     git_short: cmdOut(["git", "rev-parse", "--short", "HEAD"]),
     os: cmdOut(["uname", "-srm"]),
-    cpu: cmdOut(["sysctl", "-n", "machdep.cpu.brand_string"]),
-    ncpu: Number.parseInt(cmdOut(["sysctl", "-n", "hw.ncpu"]) || "0", 10),
-    ram_bytes: Number.parseInt(cmdOut(["sysctl", "-n", "hw.memsize"]) || "0", 10),
+    platform: process.platform,
+    arch: process.arch,
+    cpu: cpuModel,
+    ncpu,
+    ram_bytes: ramBytes,
     zig: cmdOut(["zig", "version"]),
     wasmtime: wasmtimePath ? cmdOut(["wasmtime", "--version"]) : null,
-    ebpf_available: false,
-    ebpf_note:
-      "Linux eBPF (bpftrace/BCC/libbpf) unavailable on macOS Darwin; using native macOS /usr/bin/time -l hardware counters (instructions retired, cycles, RSS, footprint, page faults) and /usr/bin/sample CPU sampling.",
+    counters: probe.note,
+    ebpf_available: ebpfAvailable,
+    ebpf_note: ebpfNote,
+    linux_capabilities: linuxCaps,
     timestamp_utc: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
   };
 }
@@ -1046,9 +1416,13 @@ async function runSuite(
   profileBin: string | null,
   profileDir: string | null,
   baselinePrefix: string | null,
+  explicitArch: string | null,
 ): Promise<void> {
   const fixtures = await compileFixtures();
-  const zineNative = join(prefix, "bin", "zine.aarch64");
+  const nativeInfo = detectNativeBinary(prefix, explicitArch);
+  const zineNative = nativeInfo.path;
+  const archTag = nativeInfo.archTag;
+  const supportsInterpToggle = archTag === "x86_64" || archTag === "x86";
   const zineWasm = join(prefix, "bin", "zine.wasm32.wasm");
   const wasmtime = Bun.which("wasmtime");
 
@@ -1060,7 +1434,7 @@ async function runSuite(
     // 1. Native startup (minimal ExitProcess)
     workloads.push(
       measureWorkload(
-        "startup_native_aarch64",
+        `startup_native_${archTag}`,
         [zineNative, "--quiet", "--no-gui", "--", fixtures.minimal_exit!],
         workDir,
         warmup,
@@ -1108,10 +1482,10 @@ async function runSuite(
       );
     }
 
-    // 3. Deterministic fixed-work x86 interpreter benchmark (native aarch64)
+    // 3. Deterministic fixed-work x86 benchmark (native)
     workloads.push(
       measureWorkload(
-        "cpubench_fixed_native_aarch64",
+        `cpubench_fixed_native_${archTag}`,
         [zineNative, "--quiet", "--no-gui", "--", fixtures.cpubench_fixed!],
         workDir,
         warmup,
@@ -1119,6 +1493,20 @@ async function runSuite(
         "CHECKSUM ",
       ),
     );
+
+    // 3b. On x86/x86_64 Linux, also measure explicit `--interpret` (exercises block_cache / native_jit)
+    if (supportsInterpToggle) {
+      workloads.push(
+        measureWorkload(
+          `cpubench_fixed_interp_${archTag}`,
+          [zineNative, "--quiet", "--no-gui", "--interpret", "--", fixtures.cpubench_fixed!],
+          workDir,
+          warmup,
+          runs,
+          "CHECKSUM ",
+        ),
+      );
+    }
 
     // 4. Deterministic fixed-work x86 interpreter benchmark (wasm32 Wasmtime)
     if (wasmtime && cwasmPath !== null) {
@@ -1143,10 +1531,10 @@ async function runSuite(
       );
     }
 
-    // 5. Repo's cpubench_win32 throughput rates (native aarch64)
+    // 5. Repo's cpubench_win32 throughput rates (native)
     workloads.push(
       measureWorkload(
-        "cpubench_rates_native_aarch64",
+        `cpubench_rates_native_${archTag}`,
         [zineNative, "--quiet", "--no-gui", "--", fixtures.cpubench_win32!],
         workDir,
         Math.max(1, Math.floor(warmup / 2)),
@@ -1156,10 +1544,10 @@ async function runSuite(
       ),
     );
 
-    // 6. Win32 GDI StretchDIBits/SetDIBitsToDevice/BitBlt/PatBlt (native aarch64)
+    // 6. Win32 GDI StretchDIBits/SetDIBitsToDevice/BitBlt/PatBlt (native)
     workloads.push(
       measureWorkload(
-        "gdi_bench_native_aarch64",
+        `gdi_bench_native_${archTag}`,
         [zineNative, "--quiet", "--no-gui", "--", fixtures.gdi_bench!],
         workDir,
         warmup,
@@ -1191,7 +1579,19 @@ async function runSuite(
       );
     }
 
-    // 8. Startup with 200 PATH directories (DLL search + filesystem probe)
+    // 8. Win32 File I/O + env + lstrcmpiA benchmark (native)
+    workloads.push(
+      measureWorkload(
+        `io_bench_native_${archTag}`,
+        [zineNative, "--quiet", "--no-gui", "--", fixtures.io_bench!],
+        workDir,
+        warmup,
+        runs,
+        "IO_OK",
+      ),
+    );
+
+    // 9. Startup with 200 PATH directories (DLL search + filesystem probe)
     const pathDirs: string[] = [];
     for (let i = 0; i < 200; i++) {
       const d = join(workDir, "path_sweep", `dir_${String(i).padStart(3, "0")}`);
@@ -1222,30 +1622,43 @@ async function runSuite(
     const profiles: Record<string, ProfileResult> = {};
     if (profileBin && profileDir) {
       mkdirSync(profileDir, { recursive: true });
-      profiles.cpubench_fixed = await profileWithSample(
-        [profileBin, "--quiet", "--no-gui", "--", fixtures.cpubench_fixed_profile!],
-        workDir,
-        join(profileDir, "cpubench_fixed.folded"),
-        join(profileDir, "cpubench_fixed.sample.txt"),
-        5,
-      );
-      profiles.gdi_bench = await profileWithSample(
-        [profileBin, "--quiet", "--no-gui", "--", fixtures.gdi_bench_profile!],
-        workDir,
-        join(profileDir, "gdi_bench.folded"),
-        join(profileDir, "gdi_bench.sample.txt"),
-        5,
-      );
+      const runProf = async (key: string, cmd: string[]): Promise<void> => {
+        const foldedPath = join(profileDir, `${key}.folded`);
+        if (process.platform === "darwin") {
+          profiles[key] = await profileWithSample(cmd, workDir, foldedPath, join(profileDir, `${key}.sample.txt`), 5);
+        } else {
+          const res = await profileWithPerf(cmd, workDir, foldedPath, join(profileDir, `${key}.perf.txt`), 999);
+          if (res) profiles[key] = res;
+        }
+      };
+      await runProf("cpubench_fixed", [profileBin, "--quiet", "--no-gui", "--", fixtures.cpubench_fixed_profile!]);
+      if (supportsInterpToggle) {
+        await runProf("cpubench_fixed_interp", [
+          profileBin,
+          "--quiet",
+          "--no-gui",
+          "--interpret",
+          "--",
+          fixtures.cpubench_fixed_profile!,
+        ]);
+      }
+      await runProf("gdi_bench", [profileBin, "--quiet", "--no-gui", "--", fixtures.gdi_bench_profile!]);
+      await runProf("io_bench", [profileBin, "--quiet", "--no-gui", "--", fixtures.io_bench_profile!]);
     }
 
     const abComparisons: AbPairResult[] = [];
     if (baselinePrefix) {
-      const baseNative = join(baselinePrefix, "bin", "zine.aarch64");
+      let baseNative: string | null = null;
+      try {
+        baseNative = detectNativeBinary(baselinePrefix, explicitArch).path;
+      } catch {
+        baseNative = null;
+      }
       const baseWasm = join(baselinePrefix, "bin", "zine.wasm32.wasm");
-      if (existsSync(baseNative)) {
+      if (baseNative && existsSync(baseNative)) {
         abComparisons.push(
           measureAlternatingAB(
-            "startup_native_aarch64",
+            `startup_native_${archTag}`,
             [baseNative, "--quiet", "--no-gui", "--", fixtures.minimal_exit!],
             [zineNative, "--quiet", "--no-gui", "--", fixtures.minimal_exit!],
             workDir,
@@ -1255,7 +1668,7 @@ async function runSuite(
         );
         abComparisons.push(
           measureAlternatingAB(
-            "cpubench_fixed_native_aarch64",
+            `cpubench_fixed_native_${archTag}`,
             [baseNative, "--quiet", "--no-gui", "--", fixtures.cpubench_fixed!],
             [zineNative, "--quiet", "--no-gui", "--", fixtures.cpubench_fixed!],
             workDir,
@@ -1264,15 +1677,39 @@ async function runSuite(
             "CHECKSUM ",
           ),
         );
+        if (supportsInterpToggle) {
+          abComparisons.push(
+            measureAlternatingAB(
+              `cpubench_fixed_interp_${archTag}`,
+              [baseNative, "--quiet", "--no-gui", "--interpret", "--", fixtures.cpubench_fixed!],
+              [zineNative, "--quiet", "--no-gui", "--interpret", "--", fixtures.cpubench_fixed!],
+              workDir,
+              warmup,
+              runs,
+              "CHECKSUM ",
+            ),
+          );
+        }
         abComparisons.push(
           measureAlternatingAB(
-            "gdi_bench_native_aarch64",
+            `gdi_bench_native_${archTag}`,
             [baseNative, "--quiet", "--no-gui", "--", fixtures.gdi_bench!],
             [zineNative, "--quiet", "--no-gui", "--", fixtures.gdi_bench!],
             workDir,
             warmup,
             runs,
             "GDI_OK",
+          ),
+        );
+        abComparisons.push(
+          measureAlternatingAB(
+            `io_bench_native_${archTag}`,
+            [baseNative, "--quiet", "--no-gui", "--", fixtures.io_bench!],
+            [zineNative, "--quiet", "--no-gui", "--", fixtures.io_bench!],
+            workDir,
+            warmup,
+            runs,
+            "IO_OK",
           ),
         );
       }
@@ -1375,7 +1812,7 @@ async function runSuite(
     }
 
     const report = {
-      meta: hostMetadata(),
+      meta: hostMetadata(workDir),
       binaries: await collectBinaryInfo(prefix),
       wasmtime_compile_ms: wasmCompileMs,
       workloads,
@@ -1415,19 +1852,20 @@ async function runSuite(
 
 function printUsage(stream: "stdout" | "stderr" = "stdout"): void {
   const text =
-    "usage: bench_e2e.ts [-h] --prefix PREFIX --out OUT [--runs RUNS] [--warmup WARMUP]\n" +
+    "usage: bench_e2e.ts [-h] --prefix PREFIX --out OUT [--arch ARCH] [--runs RUNS] [--warmup WARMUP]\n" +
     "                    [--baseline-prefix BASELINE_PREFIX]\n" +
     "                    [--profile-bin PROFILE_BIN] [--profile-dir PROFILE_DIR]\n\n" +
     "Reproducible end-to-end, startup, memory, binary-size, and CPU-profile harness for Zine.\n\n" +
     "options:\n" +
     "  -h, --help                         show this help message and exit\n" +
-    "  --prefix PREFIX                    Install prefix containing bin/zine.aarch64 etc.\n" +
+    "  --prefix PREFIX                    Install prefix containing bin/zine.<arch> etc.\n" +
     "  --out OUT                          Output JSON path\n" +
+    "  --arch ARCH                        Explicit native target suffix (x86_64, x86, aarch64-linux, aarch64)\n" +
     "  --runs RUNS                        Warm samples per workload (default: 7)\n" +
     "  --warmup WARMUP                    Warmup runs per workload (default: 2)\n" +
     "  --baseline-prefix BASELINE_PREFIX  Optional baseline prefix for alternating A/B trials\n" +
-    "  --profile-bin PROFILE_BIN          Unstripped safe binary for macOS `sample` profiling\n" +
-    "  --profile-dir PROFILE_DIR          Directory for folded stacks and raw sample output\n";
+    "  --profile-bin PROFILE_BIN          Unstripped safe binary for Linux `perf record` / macOS `sample`\n" +
+    "  --profile-dir PROFILE_DIR          Directory for folded stacks and raw profile output\n";
   if (stream === "stdout") {
     process.stdout.write(text);
   } else {
@@ -1453,6 +1891,7 @@ async function main(): Promise<void> {
   let profileBin: string | null = null;
   let profileDir: string | null = null;
   let baselinePrefix: string | null = null;
+  let explicitArch: string | null = null;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -1504,6 +1943,9 @@ async function main(): Promise<void> {
       case "--baseline-prefix":
         baselinePrefix = nextVal();
         break;
+      case "--arch":
+        explicitArch = nextVal();
+        break;
       default:
         console.error(`bench_e2e.ts: error: unrecognized arguments: ${arg}`);
         printUsage("stderr");
@@ -1528,6 +1970,7 @@ async function main(): Promise<void> {
     profileBin !== null ? resolve(profileBin) : null,
     profileDir !== null ? resolve(profileDir) : null,
     baselinePrefix !== null ? resolve(baselinePrefix) : null,
+    explicitArch,
   );
 }
 

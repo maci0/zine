@@ -1,0 +1,12 @@
+# Sortie Compose manifest for Zine build, CI, and benchmark VMs.
+# Validate: sortie config --file sortie.yaml
+# Launch:   sortie compose up (or: sortie run -d --keep --setup=./scripts/sortie-setup.sh --name zine-perf shell)
+services:
+  zine-perf:
+    profile: shell
+    backend: grok
+    setup:
+      - ./scripts/sortie-setup.sh
+    labels:
+      project: zine
+      role: perf-ci
