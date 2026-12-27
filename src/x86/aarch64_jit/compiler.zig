@@ -1514,19 +1514,21 @@ pub fn compileBatch(jit: *AArch64Jit, cpu: *const Cpu, root_eip: u32) ?usize {
     const batch_start_pos = (jit.pos + 15) & ~@as(usize, 15);
     var batch: BatchCtx = .{};
     batch.enqueue(root_eip);
-    const root_code = compileBlockInternal(jit, cpu, root_eip, &batch, true, false) orelse return null;
+    const root_code = compileBlockInternal(jit, cpu, root_eip, &batch, true, false, false) orelse return null;
     const gen = jit.generation;
+    const root_ro = cpu.memory.pe_image_end != 0 and cpu.memory.isWriteProtected(root_eip);
 
     var q_idx: usize = 1;
     while (q_idx < batch.q_tail) : (q_idx += 1) {
         if (jit.generation != gen) break;
         if (jit.pos > CODE_SLAB_SIZE - 32768 or jit.block_count >= MAX_BLOCKS - 2) break;
         const eip = batch.queue[q_idx];
+        if (root_ro and !cpu.memory.isWriteProtected(eip)) continue;
         // Skip already-compiled targets and occupied slots to avoid speculative eviction.
         if (jit.state.table[AArch64Jit.hashSlot(eip)].eip != EMPTY_EIP) continue;
         const probe = cpu.memory.readArray(16, eip) orelse continue;
-        if (probe[0] == 0 and probe[1] == 0) continue;
-        _ = compileBlockInternal(jit, cpu, eip, &batch, false, false);
+        if ((probe[0] == 0 and probe[1] == 0) or probe[0] == 0xCC) continue;
+        _ = compileBlockInternal(jit, cpu, eip, &batch, false, false, root_ro);
     }
 
     if (jit.generation == gen) {
@@ -1566,7 +1568,7 @@ pub fn compileBlock(jit: *AArch64Jit, cpu: *const Cpu, start_eip: u32) ?usize {
         jit.reset();
     }
     if (!jit.setWritable(true)) return null;
-    return compileBlockInternal(jit, cpu, start_eip, null, true, true);
+    return compileBlockInternal(jit, cpu, start_eip, null, true, true, false);
 }
 
 fn compileBlockInternal(
@@ -1576,12 +1578,14 @@ fn compileBlockInternal(
     batch: ?*BatchCtx,
     allow_reset: bool,
     flush_icache: bool,
+    require_ro: bool,
 ) ?usize {
     var decoded: [MAX_BLOCK_INSNS]DecodedInsn = undefined;
     var count: usize = 0;
     var cur_eip = start_eip;
 
     while (count < MAX_BLOCK_INSNS) {
+        if (require_ro and !cpu.memory.isWriteProtected(cur_eip)) break;
         const code = cpu.memory.readArray(16, cur_eip) orelse break;
         const insn = decoder.decode(code);
         if (insn.length == 0) break;
