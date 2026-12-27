@@ -219,14 +219,31 @@ fn findInDir(dir: std.Io.Dir, dir_path: []const u8, base: []const u8, kind: ?std
 /// once for a whole import table: most imports name a built-in DLL no
 /// directory holds, and proving that costs a scan of every search path. Valid
 /// only for the walk that built it, before the guest code it loads can run.
+///
+/// Keyed by NFD-folded lowercase `.dll` name in a hash set (prompt §5.1) so
+/// `mayHold` resolves in O(1) instead of scanning all directory entries per
+/// imported DLL.
 pub const DllIndex = struct {
     allocator: std.mem.Allocator,
-    /// NUL-terminated names, back to back.
-    names: std.ArrayList(u8) = .empty,
+    /// Owned NFD-folded lowercase `.dll` names (including stems stripped of a
+    /// trailing `.exe`/`.dll` suffix when the stem still ends in `.dll`).
+    stems: std.StringHashMapUnmanaged(void) = .empty,
     state: enum { unbuilt, ready, unusable } = .unbuilt,
 
     pub fn deinit(self: *DllIndex) void {
-        self.names.deinit(self.allocator);
+        var it = self.stems.keyIterator();
+        while (it.next()) |k| self.allocator.free(k.*);
+        self.stems.deinit(self.allocator);
+    }
+
+    fn recordStem(self: *DllIndex, raw_name: []const u8) error{ OutOfMemory, NameTooLong }!void {
+        var stack_buf: [256]u8 = undefined;
+        const folded = try foldKeyScratch(self.allocator, raw_name, &stack_buf);
+        defer if (folded.heap) |b| self.allocator.free(b);
+        if (self.stems.contains(folded.key)) return;
+        const owned = try self.allocator.dupe(u8, folded.key);
+        errdefer self.allocator.free(owned);
+        try self.stems.put(self.allocator, owned, {});
     }
 
     /// False only when no search path holds `name`. Tracing logs every
@@ -238,11 +255,10 @@ pub const DllIndex = struct {
             self.state = if (self.build(registry)) .ready else |_| .unusable;
         }
         if (self.state == .unusable) return true;
-        var it = std.mem.tokenizeScalar(u8, self.names.items, 0);
-        while (it.next()) |entry| {
-            if (nameMatchesModuleCi(entry, name)) return true;
-        }
-        return false;
+        var stack_buf: [256]u8 = undefined;
+        const folded = foldKeyScratch(self.allocator, name, &stack_buf) catch return true;
+        defer if (folded.heap) |b| self.allocator.free(b);
+        return self.stems.contains(folded.key);
     }
 
     /// Reads the directories `loadModule` would search, or fails when one of
@@ -252,33 +268,50 @@ pub const DllIndex = struct {
         defer registry.mutex.unlock();
         for (registry.search_paths.items) |path| {
             if (path.len == 0) return error.Unreadable;
-            try self.addDir(path);
+            // Only scan the parent directory for case-variant spellings (e.g.
+            // BIN vs Bin) when `path` itself is absent: avoids an extra
+            // open+getdents64 on `/usr`, `/`, etc. for every existing PATH dir.
+            if (try self.addDir(path)) continue;
             const parent = std.fs.path.dirname(path) orelse continue;
             var buf: [std.fs.max_path_bytes]u8 = undefined;
             const real_dir = findDirEntryCiLinux(parent, std.fs.path.basename(path), &buf) orelse continue;
-            if (!std.mem.eql(u8, path, real_dir)) try self.addDir(real_dir);
+            if (!std.mem.eql(u8, path, real_dir)) _ = try self.addDir(real_dir);
         }
     }
 
-    fn addDir(self: *DllIndex, path: []const u8) !void {
-        const fd = openDirLinux(path) catch |err| return if (err == error.Absent) {} else err;
+    /// Scans `path` and inserts matching `.dll` stems. Returns true when the
+    /// directory existed and was scanned, false when it was absent.
+    fn addDir(self: *DllIndex, path: []const u8) !bool {
+        const fd = openDirLinux(path) catch |err| return if (err == error.Absent) false else err;
         defer _ = std.os.linux.close(fd);
         const Collector = struct {
             index: *DllIndex,
             failed: *bool,
             fn add(collector: @This(), name: []const u8) error{Stop}!?[]const u8 {
-                if (std.ascii.findIgnoreCase(name, ".dll") == null) return null;
-                const index = collector.index;
-                index.names.print(index.allocator, "{s}\x00", .{name}) catch {
-                    collector.failed.* = true;
-                    return error.Stop;
-                };
+                if (std.ascii.endsWithIgnoreCase(name, ".dll")) {
+                    collector.index.recordStem(name) catch {
+                        collector.failed.* = true;
+                        return error.Stop;
+                    };
+                    if (name.len > 4 and std.ascii.endsWithIgnoreCase(name[0 .. name.len - 4], ".dll")) {
+                        collector.index.recordStem(name[0 .. name.len - 4]) catch {
+                            collector.failed.* = true;
+                            return error.Stop;
+                        };
+                    }
+                } else if (name.len > 8 and std.ascii.endsWithIgnoreCase(name, ".dll.exe")) {
+                    collector.index.recordStem(name[0 .. name.len - 4]) catch {
+                        collector.failed.* = true;
+                        return error.Stop;
+                    };
+                }
                 return null;
             }
         };
         var failed = false;
         _ = path_utils.scanDirFdCi(fd, Collector{ .index = self, .failed = &failed }, Collector.add);
         if (failed) return error.OutOfMemory;
+        return true;
     }
 };
 
@@ -293,6 +326,10 @@ pub const Registry = struct {
     load_order: std.ArrayList(*Module),
     /// List of directories to search for DLLs.
     search_paths: std.ArrayList([]const u8),
+    /// Folded, slash-normalized keys for `search_paths` (prompt §5.1 hash set):
+    /// keeps `addSearchPath` O(1) per entry instead of O(N^2) `pathsEqualCi`
+    /// scans with 8 KiB stack copies per compare on large PATH lists.
+    search_path_set: std.StringHashMapUnmanaged(void) = .empty,
     /// Serializes `modules`, `load_order`, and `search_paths`: guest threads
     /// call `LoadLibrary` concurrently while other guest threads call
     /// `GetModuleHandle`/`GetProcAddress`, and an unlocked map insert
@@ -330,6 +367,10 @@ pub const Registry = struct {
             self.allocator.free(path);
         }
         self.search_paths.deinit(self.allocator);
+
+        var sp_it = self.search_path_set.keyIterator();
+        while (sp_it.next()) |k| self.allocator.free(k.*);
+        self.search_path_set.deinit(self.allocator);
     }
 
     /// Adds a directory to the search path list. Re-adding a path already
@@ -340,9 +381,25 @@ pub const Registry = struct {
     pub fn addSearchPath(self: *Registry, path: []const u8) !void {
         self.mutex.lock();
         defer self.mutex.unlock();
-        for (self.search_paths.items) |existing| {
-            if (pathsEqualCi(existing, path)) return;
+        if (path.len <= std.fs.max_path_bytes) {
+            var norm_buf: [std.fs.max_path_bytes]u8 = undefined;
+            for (path, 0..) |c, i| norm_buf[i] = if (c == '\\') '/' else c;
+            var fold_stack: [512]u8 = undefined;
+            const folded = try foldKeyScratch(self.allocator, norm_buf[0..path.len], &fold_stack);
+            defer if (folded.heap) |b| self.allocator.free(b);
+            if (self.search_path_set.contains(folded.key)) return;
+            const owned_key = try self.allocator.dupe(u8, folded.key);
+            errdefer self.allocator.free(owned_key);
+            const owned_path = try self.allocator.dupe(u8, path);
+            errdefer self.allocator.free(owned_path);
+            try self.search_path_set.put(self.allocator, owned_key, {});
+            errdefer _ = self.search_path_set.remove(owned_key);
+            try self.search_paths.append(self.allocator, owned_path);
+            return;
         }
+        // Over-long paths never matched `pathsEqualCi` (which returns false
+        // above `max_path_bytes`); preserve that behavior without allocating a
+        // giant folded key.
         try self.search_paths.append(self.allocator, try self.allocator.dupe(u8, path));
     }
 
@@ -405,9 +462,21 @@ pub const Registry = struct {
             defer self.mutex.unlock();
             for (self.search_paths.items) |path| {
                 trace.print("Searching for {s} in {s}", .{ name, path });
-                // Check exact match first
-                const full_path_exact = try self.allocator.print("{s}/{s}", .{ path, name });
-                defer self.allocator.free(full_path_exact);
+                // Check exact match first using a stack buffer to avoid per-miss
+                // heap allocation across large PATH lists.
+                var exact_stack: [std.fs.max_path_bytes]u8 = undefined;
+                var exact_heap: ?[]u8 = null;
+                defer if (exact_heap) |h| self.allocator.free(h);
+                const full_path_exact: []const u8 = if (path.len + 1 + name.len <= exact_stack.len) blk: {
+                    @memcpy(exact_stack[0..path.len], path);
+                    exact_stack[path.len] = '/';
+                    @memcpy(exact_stack[path.len + 1 ..][0..name.len], name);
+                    break :blk exact_stack[0 .. path.len + 1 + name.len];
+                } else blk: {
+                    const h = try self.allocator.print("{s}/{s}", .{ path, name });
+                    exact_heap = h;
+                    break :blk h;
+                };
 
                 if (fileExists(full_path_exact)) {
                     file_path = try self.allocator.dupe(u8, full_path_exact);
@@ -736,10 +805,13 @@ test "registry: addSearchPath ignores a path already present" {
     try reg.addSearchPath(".");
     try reg.addSearchPath("bin");
     try reg.addSearchPath("BIN");
-    // "." and "bin" are distinct; "BIN" is the same directory as "bin".
-    try testing.expectEqual(@as(usize, 2), reg.search_paths.items.len);
+    try reg.addSearchPath("C:\\Games\\Caf\u{00E9}");
+    try reg.addSearchPath("c:/games/CAFE\u{0301}");
+    // "." and "bin" and "C:\Games\Café" are distinct; case/slash/NFD twins dedup.
+    try testing.expectEqual(@as(usize, 3), reg.search_paths.items.len);
     try testing.expectEqualStrings(".", reg.search_paths.items[0]);
     try testing.expectEqualStrings("bin", reg.search_paths.items[1]);
+    try testing.expectEqualStrings("C:\\Games\\Caf\u{00E9}", reg.search_paths.items[2]);
 }
 
 test "registry: fold-key scratch size is triple-plus-one for ordinary names" {

@@ -407,30 +407,37 @@ pub fn getWindowText(hWnd: usize, dst: usize, max: i32, wide: bool) i32 {
     return if (wide) window.getWindowText(hWnd, dst, max, window.copyTextW) else window.getWindowText(hWnd, dst, max, window.copyTextA);
 }
 
+/// Snapshot of the renderer's edit buffer fetched only by `handleEditMsg` arms
+/// that actually inspect text (avoids unconditional heap copy on every Edit
+/// message such as EM_GETSEL, EM_CANUNDO, EM_GETCHARFORMAT, or unhandled msgs).
+const EditTextSnapshot = struct {
+    bytes: []const u8,
+    cp_len: i32,
+
+    fn fetch() EditTextSnapshot {
+        const bytes = renderer.copyEditText(runtime.gpa());
+        return .{ .bytes = bytes, .cp_len = @intCast(text_utils.utf8CodepointCount(bytes)) };
+    }
+
+    fn deinit(self: EditTextSnapshot) void {
+        if (self.bytes.len > 0) runtime.gpa().free(self.bytes);
+    }
+};
+
 /// Shared EDIT / RichEdit wndproc. RichEdit is an EDIT superset: the classic
 /// EM_* (0x00B0+) work identically, plus the RichEdit 2.0 messages at
 /// WM_USER + n (per the MSVC6 richedit.h). The text itself lives in the
 /// renderer's shared edit buffer, synced to the frontend textarea.
 fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize, wide: bool) ?isize {
-    // EM_* selection/length indexes are in code points (the CP1252 byte
-    // count of a guest string, and the code-point count of the UTF-8 edit
-    // buffer, agree one-to-one); byte offsets are used only inside the
-    // buffer itself. See text_utils.byteOffsetOfCodepoint.
-    const text = renderer.copyEditText(runtime.gpa());
-    defer if (text.len > 0) runtime.gpa().free(text);
-    const text_len: i32 = @intCast(text_utils.utf8CodepointCount(text));
     const WM_USER: u32 = 0x0400;
 
     switch (Msg) {
         0x0102 => { // WM_CHAR: insert character at the caret
             renderer.editInsertChar(if (wide) @as(u16, @truncate(wParam)) else ansi.byteToCodepoint(@truncate(wParam)));
-            const new_len: i32 = blk: {
-                const owned = renderer.copyEditText(runtime.gpa());
-                defer if (owned.len > 0) runtime.gpa().free(owned);
-                break :blk @intCast(text_utils.utf8CodepointCount(owned));
-            };
-            user32.setEditSelStart(new_len);
-            user32.setEditSelEnd(new_len);
+            const snap = EditTextSnapshot.fetch();
+            defer snap.deinit();
+            user32.setEditSelStart(snap.cp_len);
+            user32.setEditSelEnd(snap.cp_len);
             return 1;
         },
         0x000C => { // WM_SETTEXT with no string: empties the control
@@ -453,7 +460,9 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize, wide: bool) ?isize {
             return if (start | end > 0xFFFF) -1 else @as(i32, @bitCast(end << 16 | start));
         },
         0x00B1 => { // EM_SETSEL: wParam=start, lParam=end (-1 = end of text)
-            editSetSel(editClampSel(@as(i32, @bitCast(@as(u32, @intCast(wParam)))), text_len), editClampSel(@as(i32, @bitCast(@as(u32, @intCast(lParam)))), text_len));
+            const snap = EditTextSnapshot.fetch();
+            defer snap.deinit();
+            editSetSelWithText(editClampSel(@as(i32, @bitCast(@as(u32, @intCast(wParam)))), snap.cp_len), editClampSel(@as(i32, @bitCast(@as(u32, @intCast(lParam)))), snap.cp_len), snap.bytes);
             return 1;
         },
         0x00C2 => { // EM_REPLACESEL: replace [sel_start, sel_end) (code points) with lParam string
@@ -462,11 +471,13 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize, wide: bool) ?isize {
             // never sliced as bytes.
             const str = user32.dupGuestText(runtime.gpa(), @bitCast(lParam), wide) orelse return 1;
             defer runtime.gpa().free(str);
+            const snap = EditTextSnapshot.fetch();
+            defer snap.deinit();
             const s_cp = @max(user32.getEditSelStart(), 0);
-            const e_cp = @min(@max(user32.getEditSelEnd(), s_cp), text_len);
-            const head_len = text_utils.byteOffsetOfCodepoint(text, @intCast(s_cp));
-            const tail_start = text_utils.byteOffsetOfCodepoint(text, @intCast(e_cp));
-            const joined = std.mem.concat(runtime.gpa(), u8, &.{ text[0..head_len], str, text[tail_start..] }) catch return 1;
+            const e_cp = @min(@max(user32.getEditSelEnd(), s_cp), snap.cp_len);
+            const head_len = text_utils.byteOffsetOfCodepoint(snap.bytes, @intCast(s_cp));
+            const tail_start = text_utils.byteOffsetOfCodepoint(snap.bytes, @intCast(e_cp));
+            const joined = std.mem.concat(runtime.gpa(), u8, &.{ snap.bytes[0..head_len], str, snap.bytes[tail_start..] }) catch return 1;
             defer runtime.gpa().free(joined);
             renderer.setEditTextFromSlice(joined);
             renderer.replaceEditSelection(str);
@@ -480,7 +491,9 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize, wide: bool) ?isize {
         0x00CF => return 1, // EM_SETREADONLY: accepted
         0x00D5 => return 0x7FFFFFFE, // EM_GETLIMITTEXT
         0x0301 => { // WM_COPY: selection → clipboard (CF_TEXT)
-            const selection = editRange(text, text_len, user32.getEditSelStart(), user32.getEditSelEnd());
+            const snap = EditTextSnapshot.fetch();
+            defer snap.deinit();
+            const selection = editRange(snap.bytes, snap.cp_len, user32.getEditSelStart(), user32.getEditSelEnd());
             if (selection.len > 0) renderer.setClipboard(selection);
             return 1;
         },
@@ -497,9 +510,11 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize, wide: bool) ?isize {
                 const cr: [*]const u8 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))));
                 const cp_min = @as(*align(1) const i32, @ptrCast(cr + 0)).*;
                 const cp_max = @as(*align(1) const i32, @ptrCast(cr + 4)).*;
-                const start = editClampSel(cp_min, text_len);
-                const end = editClampSel(cp_max, text_len);
-                editSetSel(start, end);
+                const snap = EditTextSnapshot.fetch();
+                defer snap.deinit();
+                const start = editClampSel(cp_min, snap.cp_len);
+                const end = editClampSel(cp_max, snap.cp_len);
+                editSetSelWithText(start, end, snap.bytes);
                 return start;
             }
             return 0;
@@ -523,7 +538,11 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize, wide: bool) ?isize {
             return 1;
         },
         // EM_GETSELTEXT: copy selected text to lParam
-        WM_USER + 62 => return copyRangeToGuest(editRange(text, text_len, user32.getEditSelStart(), user32.getEditSelEnd()), @bitCast(lParam), wide),
+        WM_USER + 62 => {
+            const snap = EditTextSnapshot.fetch();
+            defer snap.deinit();
+            return copyRangeToGuest(editRange(snap.bytes, snap.cp_len, user32.getEditSelStart(), user32.getEditSelEnd()), @bitCast(lParam), wide);
+        },
         WM_USER + 67 => return 1, // EM_SETBKGNDCOLOR: accepted
         WM_USER + 68 => return 1, // EM_SETCHARFORMAT: accepted
         WM_USER + 75 => { // EM_GETTEXTRANGE: lParam = TEXTRANGEA* {CHARRANGE chrg; LPSTR lpstrText}
@@ -532,7 +551,9 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize, wide: bool) ?isize {
                 const cp_min = @as(*align(1) const i32, @ptrCast(tr + 0)).*;
                 const cp_max = @as(*align(1) const i32, @ptrCast(tr + 4)).*;
                 const dst_ptr = @as(*align(1) const u32, @ptrCast(tr + 8)).*;
-                return copyRangeToGuest(editRange(text, text_len, cp_min, cp_max), dst_ptr, wide);
+                const snap = EditTextSnapshot.fetch();
+                defer snap.deinit();
+                return copyRangeToGuest(editRange(snap.bytes, snap.cp_len, cp_min, cp_max), dst_ptr, wide);
             }
             return 0;
         },
@@ -543,8 +564,10 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize, wide: bool) ?isize {
                 const gt: [*]const u8 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))));
                 const cb = @as(*align(1) const u32, @ptrCast(gt + 0)).*;
                 if (cb == 0) return 0;
+                const snap = EditTextSnapshot.fetch();
+                defer snap.deinit();
                 var cp_buf: [16384]u8 = undefined;
-                const ansi_text = ansi.fromUtf8(text, &cp_buf);
+                const ansi_text = ansi.fromUtf8(snap.bytes, &cp_buf);
                 // The codepage field is not honored yet; this always hands
                 // back CP1252 bytes (one per code point), so a plain byte
                 // cut at cb-1 cannot split a character. The bound stays a
@@ -565,13 +588,16 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize, wide: bool) ?isize {
             if (lParam != 0) {
                 const gl: [*]const u8 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))));
                 const flags = @as(*align(1) const u32, @ptrCast(gl + 0)).*;
-                // GTL_NUMCHARS (8) counts code points; GTL_NUMBYTES (16)
-                // counts bytes. "cafe" with an accented e is 4 chars and
-                // 5 bytes in UTF-8.
-                if ((flags & 8) != 0) return text_len;
                 if ((flags & 16) != 0) return @intCast(renderer.editTextLen());
+                if ((flags & 8) != 0) {
+                    const snap = EditTextSnapshot.fetch();
+                    defer snap.deinit();
+                    return snap.cp_len;
+                }
             }
-            return text_len + 1;
+            const snap = EditTextSnapshot.fetch();
+            defer snap.deinit();
+            return snap.cp_len + 1;
         },
         else => return null,
     }
@@ -603,12 +629,10 @@ fn editClampSel(pos: i32, text_len: i32) i32 {
     return @min(pos, text_len);
 }
 
-/// Apply a guest-side selection change: update state + sync to the frontend.
-fn editSetSel(start: i32, end: i32) void {
+/// Apply a guest-side selection change using an already-fetched text snapshot.
+fn editSetSelWithText(start: i32, end: i32, text: []const u8) void {
     user32.setEditSelStart(start);
     user32.setEditSelEnd(end);
-    const text = renderer.copyEditText(runtime.gpa());
-    defer if (text.len > 0) runtime.gpa().free(text);
     renderer.setEditSelectionUtf16(start, end, text);
 }
 
@@ -3062,4 +3086,46 @@ test "list view items are selected and found by their state" {
     try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1032, 0, 0)); // LVM_GETSELECTEDCOUNT
     try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x102B, std.math.maxInt(usize), lp));
     try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x1032, 0, 0));
+}
+
+test "handleEditMsg handles non-text and text-reading EM_* messages without regressing selection" {
+    const saved_start = user32.getEditSelStart();
+    const saved_end = user32.getEditSelEnd();
+    const saved_text = renderer.edit_text_data;
+    const saved_cap = renderer.edit_text_data_cap;
+    defer {
+        renderer.edit_text_mutex.lock();
+        defer renderer.edit_text_mutex.unlock();
+        renderer.edit_text_data = saved_text;
+        renderer.edit_text_data_cap = saved_cap;
+    }
+    defer {
+        user32.setEditSelStart(saved_start);
+        user32.setEditSelEnd(saved_end);
+    }
+    runtime.init(std.Options.debug_io, testing.allocator, .empty);
+    const previous_allocator = renderer.swapAllocatorForTest(testing.allocator);
+    defer renderer.restoreAllocatorForTest(previous_allocator);
+    defer renderer.clearEditText(testing.allocator);
+
+    renderer.setEditTextFromSlice("caf\u{00E9}");
+    try testing.expectEqual(@as(?isize, 1), handleEditMsg(0x00B1, 1, 3, false)); // EM_SETSEL
+    var gl_chars = [_]u32{ 8, 0 }; // GTL_NUMCHARS
+    try testing.expectEqual(@as(?isize, 4), handleEditMsg(0x0400 + 95, 0, @bitCast(@intFromPtr(&gl_chars)), false));
+
+    // Non-text EM_* arms and unhandled messages must not call copyEditText (0 allocs).
+    var no_alloc = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    runtime.init(std.Options.debug_io, no_alloc.allocator(), .empty);
+    defer runtime.init(std.Options.debug_io, testing.allocator, .empty);
+    try testing.expectEqual(@as(?isize, 0x7FFFFFFE), handleEditMsg(0x00D5, 0, 0, false)); // EM_GETLIMITTEXT
+    try testing.expectEqual(@as(?isize, 0), handleEditMsg(0x00C6, 0, 0, false)); // EM_CANUNDO
+    try testing.expectEqual(@as(?isize, null), handleEditMsg(0x0200, 0, 0, false)); // WM_MOUSEMOVE unhandled
+    var s: u32 = 0;
+    var e: u32 = 0;
+    try testing.expectEqual(@as(?isize, (3 << 16) | 1), handleEditMsg(0x00B0, @intFromPtr(&s), @bitCast(@intFromPtr(&e)), false));
+    try testing.expectEqual(@as(u32, 1), s);
+    try testing.expectEqual(@as(u32, 3), e);
+    var gl_bytes = [_]u32{ 16, 0 }; // GTL_NUMBYTES
+    try testing.expectEqual(@as(?isize, 5), handleEditMsg(0x0400 + 95, 0, @bitCast(@intFromPtr(&gl_bytes)), false));
+    try testing.expectEqual(@as(usize, 0), no_alloc.alloc_index);
 }

@@ -467,14 +467,25 @@ pub fn jumpToGuest(eip: u32, esp: u32, ebp: u32) void {
 /// GetLastError. One entry per host thread that can run guest code, sized like
 /// the TLS table in sync.zig, with an overflow entry whose writes drop (never
 /// another thread's slot).
-const MAX_LAST_ERROR_THREADS = @import("../thread_limits.zig").MAX_GUEST_THREADS + 1;
+const thread_limits = @import("../thread_limits.zig");
+const MAX_LAST_ERROR_THREADS = thread_limits.MAX_GUEST_THREADS + 1;
 
 var last_error_mutex: runtime.Mutex = .{};
 const LastErrorEntry = struct { thread_id: u64, value: u32 };
 var last_error_threads: [MAX_LAST_ERROR_THREADS]LastErrorEntry = @splat(.{ .thread_id = 0, .value = 0 });
 var last_error_overflow: u32 = 0;
+/// Set while slot 0 holds a value written on the single-thread fast path
+/// (with thread_id == 0). The first multithreaded access stamps slot 0 with
+/// `thread_limits.main_thread_id` so the main thread keeps its error code.
+var last_error_single_used: bool = false;
 
 fn lastErrorSlot() *u32 {
+    if (last_error_single_used) {
+        if (last_error_threads[0].thread_id == 0) {
+            last_error_threads[0].thread_id = thread_limits.main_thread_id.load(.acquire);
+        }
+        last_error_single_used = false;
+    }
     const tid = runtime.currentThreadId();
     for (&last_error_threads) |*e| {
         if (e.thread_id == tid) return &e.value;
@@ -492,9 +503,20 @@ fn lastErrorSlot() *u32 {
 /// at zero instead of inheriting a dead thread's error (same hazard the TLS
 /// release in sync.zig guards). Called from the guest thread exit path.
 pub fn releaseLastErrorForCurrentThread() void {
+    if (thread_limits.isSingleThreaded() and last_error_threads[0].thread_id == 0) {
+        last_error_threads[0].value = 0;
+        last_error_single_used = false;
+        return;
+    }
     const tid = runtime.currentThreadId();
     last_error_mutex.lock();
     defer last_error_mutex.unlock();
+    if (last_error_single_used) {
+        if (last_error_threads[0].thread_id == 0) {
+            last_error_threads[0].thread_id = thread_limits.main_thread_id.load(.acquire);
+        }
+        last_error_single_used = false;
+    }
     for (&last_error_threads) |*e| {
         if (e.thread_id == tid) {
             e.* = .{ .thread_id = 0, .value = 0 };
@@ -506,6 +528,11 @@ pub fn releaseLastErrorForCurrentThread() void {
 /// Sets the last-error code for the calling thread.
 /// Implementation status: Partially implemented
 pub fn SetLastError(dwErrCode: u32) callconv(w32cc.WINAPI) void {
+    if (thread_limits.isSingleThreaded() and last_error_threads[0].thread_id == 0) {
+        last_error_threads[0].value = dwErrCode;
+        last_error_single_used = true;
+        return;
+    }
     last_error_mutex.lock();
     defer last_error_mutex.unlock();
     lastErrorSlot().* = dwErrCode;
@@ -528,6 +555,9 @@ pub fn failOnes(code: u32) u32 {
 /// Retrieves the calling thread's last-error code value.
 /// Implementation status: Partially implemented
 pub fn GetLastError() callconv(w32cc.WINAPI) u32 {
+    if (thread_limits.isSingleThreaded() and last_error_threads[0].thread_id == 0) {
+        return last_error_threads[0].value;
+    }
     last_error_mutex.lock();
     defer last_error_mutex.unlock();
     return lastErrorSlot().*;
@@ -668,4 +698,47 @@ test "SetErrorMode returns the previous mode" {
     defer _ = SetErrorMode(saved);
     try std.testing.expectEqual(1, SetErrorMode(0x8000));
     try std.testing.expectEqual(0x8000, SetErrorMode(0));
+}
+
+test "GetLastError/SetLastError preserve main thread value across single-to-multi transition" {
+    const saved_threads = last_error_threads;
+    const saved_used = last_error_single_used;
+    const saved_spawned = thread_limits.threads_ever_spawned.load(.acquire);
+    const saved_main = thread_limits.main_thread_id.load(.acquire);
+    defer {
+        last_error_threads = saved_threads;
+        last_error_single_used = saved_used;
+        thread_limits.threads_ever_spawned.store(saved_spawned, .release);
+        thread_limits.main_thread_id.store(saved_main, .release);
+    }
+
+    last_error_threads = @splat(.{ .thread_id = 0, .value = 0 });
+    last_error_single_used = false;
+    thread_limits.threads_ever_spawned.store(false, .release);
+    thread_limits.main_thread_id.store(0, .release);
+
+    // Single-threaded fast path writes slot 0 without stamping thread_id.
+    SetLastError(1234);
+    try std.testing.expectEqual(@as(u32, 1234), GetLastError());
+    try std.testing.expectEqual(@as(u64, 0), last_error_threads[0].thread_id);
+
+    // Transition to multithreaded mode: main thread keeps 1234, worker gets its own slot.
+    thread_limits.markMultithreaded();
+    if (comptime platform.is_native) {
+        const Worker = struct {
+            seen_before: u32 = 99,
+            seen_after: u32 = 0,
+            fn run(self: *@This()) void {
+                self.seen_before = GetLastError();
+                SetLastError(5678);
+                self.seen_after = GetLastError();
+                releaseLastErrorForCurrentThread();
+            }
+        };
+        var w: Worker = .{};
+        (try std.Thread.spawn(.{}, Worker.run, .{&w})).join();
+        try std.testing.expectEqual(@as(u32, 0), w.seen_before);
+        try std.testing.expectEqual(@as(u32, 5678), w.seen_after);
+    }
+    try std.testing.expectEqual(@as(u32, 1234), GetLastError());
 }

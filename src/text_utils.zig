@@ -203,16 +203,18 @@ pub fn isPureAscii(s: []const u8) bool {
 /// to the deciding difference is ASCII (ASCII bytes decompose to
 /// themselves and fold to lowercase, so a differing ASCII pair settles the
 /// folded comparison too), `null` when a non-ASCII byte appears first and
-/// the full folded path must decide. Lengths differing with no deciding
-/// pair also yields `null`: the longer side's tail may carry a combining
-/// mark the folded path would absorb.
+/// the full folded path must decide. When lengths differ after a matching
+/// ASCII prefix, an ASCII next byte (`< 0x80`) cannot be a combining mark
+/// and settles `false` immediately, avoiding a double scan in `eqlIgnoreCase`.
 fn eqlAsciiFold(a: []const u8, b: []const u8) ?bool {
     const n = @min(a.len, b.len);
     for (a[0..n], b[0..n]) |ca, cb| {
         if (ca >= 0x80 or cb >= 0x80) return null;
         if (std.ascii.toLower(ca) != std.ascii.toLower(cb)) return false;
     }
-    return if (a.len == b.len) true else null;
+    if (a.len == b.len) return true;
+    const longer = if (a.len > b.len) a else b;
+    return if (longer[n] < 0x80) false else null;
 }
 
 /// Case-insensitive comparison for a name the host filesystem holds as
@@ -726,9 +728,13 @@ test "eqlAsciiFold settles ASCII pairs and defers non-ASCII" {
     try testing.expectEqual(@as(?bool, true), eqlAsciiFold("Kernel32.DLL", "kernel32.dll"));
     try testing.expectEqual(@as(?bool, false), eqlAsciiFold("Kernel32.DLL", "user32.dll"));
     try testing.expectEqual(@as(?bool, false), eqlAsciiFold("abcX", "abd"));
-    try testing.expectEqual(@as(?bool, null), eqlAsciiFold("readme.txt", "readme.tx"));
-    try testing.expectEqual(@as(?bool, null), eqlAsciiFold("abcX", "abc"));
+    try testing.expectEqual(@as(?bool, false), eqlAsciiFold("readme.txt", "readme.tx"));
+    try testing.expectEqual(@as(?bool, false), eqlAsciiFold("abcX", "abc"));
+    try testing.expectEqual(@as(?bool, false), eqlAsciiFold("PATH", "PATHEXT"));
     try testing.expectEqual(@as(?bool, null), eqlAsciiFold("cafe", "cafe\u{0301}"));
     try testing.expectEqual(@as(?bool, null), eqlAsciiFold("caf\xC3\xA9", "caf\xC3\xA9"));
     try testing.expectEqual(@as(?bool, true), eqlAsciiFold("", ""));
+    try testing.expect(!eqlIgnoreCaseName("readme.txt", "readme.tx"));
+    try testing.expect(!eqlIgnoreCaseName("cafe", "cafe\u{0301}"));
+    try testing.expect(eqlIgnoreCaseName("caf\u{00E9}", "cafe\u{0301}"));
 }

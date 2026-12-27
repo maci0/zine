@@ -51,20 +51,31 @@ pub fn guestEnvEntryHidden(entry: []const u8) bool {
     return true;
 }
 
+const thread_limits = @import("../thread_limits.zig");
+const MAX_ERRNO_THREADS = thread_limits.MAX_GUEST_THREADS + 1;
 /// The thread owning each slot of `Globals.errnos`, 0 when free. errno is
 /// per-thread in MSVCRT, like kernel32's last error: with one process-wide slot
 /// thread A's failure could overwrite thread B's before B read it.
 var errno_owners: [MAX_ERRNO_THREADS]u64 = @splat(0);
-const MAX_ERRNO_THREADS = @import("../thread_limits.zig").MAX_GUEST_THREADS + 1;
+/// Set while slot 0 holds a value written on the single-thread fast path.
+var errno_single_used: bool = false;
 /// Guards slot assignment; a value is its owner's alone.
 var errno_mutex = runtime.Mutex{};
 
 /// The calling thread's errno, where the guest reads and clears it. Threads
 /// past the table share the slot behind it, never another thread's.
 pub fn errnoSlot() *align(1) i32 {
+    if (thread_limits.isSingleThreaded() and errno_owners[0] == 0) {
+        errno_single_used = true;
+        return &liveGlobals().errnos[0];
+    }
     const owner = runtime.currentThreadId();
     errno_mutex.lock();
     defer errno_mutex.unlock();
+    if (errno_single_used) {
+        if (errno_owners[0] == 0) errno_owners[0] = thread_limits.main_thread_id.load(.acquire);
+        errno_single_used = false;
+    }
     const slot = std.mem.findScalar(u64, &errno_owners, owner) orelse std.mem.findScalar(u64, &errno_owners, 0) orelse errno_owners.len;
     if (slot < errno_owners.len) errno_owners[slot] = owner;
     return &liveGlobals().errnos[slot];
@@ -78,6 +89,11 @@ pub fn setErrno(v: i32) void {
 /// Clears the calling thread's entry so a recycled host thread id starts
 /// at zero. Called from the guest thread exit path (process.zig).
 pub fn releaseErrnoForCurrentThread() void {
+    if (thread_limits.isSingleThreaded() and errno_owners[0] == 0) {
+        liveGlobals().errnos[0] = 0;
+        errno_single_used = false;
+        return;
+    }
     setErrno(0);
     errno_mutex.lock();
     defer errno_mutex.unlock();
@@ -421,4 +437,48 @@ test "deleting an overridden variable does not bring the inherited one back" {
     try std.testing.expect(setEnvVar("inherited", null));
     try std.testing.expect(getenv(@intFromPtr("INHERITED")) == null);
     try std.testing.expectEqual(@as(usize, 1), msvcrt_env_vars.items.len);
+}
+
+test "errno preserves main thread value across single-to-multi transition" {
+    const saved_owners = errno_owners;
+    const saved_used = errno_single_used;
+    const saved_errnos = liveGlobals().errnos;
+    const saved_spawned = thread_limits.threads_ever_spawned.load(.acquire);
+    const saved_main = thread_limits.main_thread_id.load(.acquire);
+    defer {
+        errno_owners = saved_owners;
+        errno_single_used = saved_used;
+        liveGlobals().errnos = saved_errnos;
+        thread_limits.threads_ever_spawned.store(saved_spawned, .release);
+        thread_limits.main_thread_id.store(saved_main, .release);
+    }
+
+    errno_owners = @splat(0);
+    errno_single_used = false;
+    liveGlobals().errnos = @splat(0);
+    thread_limits.threads_ever_spawned.store(false, .release);
+    thread_limits.main_thread_id.store(0, .release);
+
+    setErrno(13);
+    try std.testing.expectEqual(@as(i32, 13), getErrno());
+    try std.testing.expectEqual(@as(u64, 0), errno_owners[0]);
+
+    thread_limits.markMultithreaded();
+    if (comptime @import("../../platform.zig").is_native) {
+        const Worker = struct {
+            before: i32 = -1,
+            after: i32 = 0,
+            fn run(self: *@This()) void {
+                self.before = getErrno();
+                setErrno(22);
+                self.after = getErrno();
+                releaseErrnoForCurrentThread();
+            }
+        };
+        var w: Worker = .{};
+        (try std.Thread.spawn(.{}, Worker.run, .{&w})).join();
+        try std.testing.expectEqual(@as(i32, 0), w.before);
+        try std.testing.expectEqual(@as(i32, 22), w.after);
+    }
+    try std.testing.expectEqual(@as(i32, 13), getErrno());
 }
