@@ -15,49 +15,88 @@ const std = @import("std");
 /// RT_ICON past that budget before any allocation for it.
 pub const max_desktop_icon_bytes: usize = 64 * 1024;
 
+/// Maximum `.rsrc` section read when extracting a desktop icon by partial file
+/// I/O. Bounds heap use on huge resource sections while covering ordinary PEs.
+pub const max_rsrc_section_bytes: usize = 4 * 1024 * 1024;
+
+/// File range of the PE section containing the `.rsrc` directory.
+pub const RsrcLocation = struct {
+    section_file_offset: u64,
+    rsrc_offset_in_section: u32,
+    read_len: u32,
+    rsrc_rva: u32,
+};
+
+/// Parses PE DOS/COFF/Optional/section headers from `header_bytes` and locates
+/// the section containing the resource directory without reading the full file.
+pub fn locateResourceSection(header_bytes: []const u8) ?RsrcLocation {
+    if (header_bytes.len < 64) return null;
+    if (header_bytes[0] != 'M' or header_bytes[1] != 'Z') return null;
+
+    const pe_offset = std.mem.readInt(u32, header_bytes[0x3C..0x40], .little);
+    if (@as(u64, pe_offset) + 4 > header_bytes.len) return null;
+    if (header_bytes[pe_offset] != 'P' or header_bytes[pe_offset + 1] != 'E' or
+        header_bytes[pe_offset + 2] != 0 or header_bytes[pe_offset + 3] != 0) return null;
+
+    const coff_start = std.math.add(u32, pe_offset, 4) catch return null;
+    if (@as(u64, coff_start) + 20 > header_bytes.len) return null;
+    const num_sections = std.mem.readInt(u16, header_bytes[coff_start + 2 ..][0..2], .little);
+    const optional_header_size = std.mem.readInt(u16, header_bytes[coff_start + 16 ..][0..2], .little);
+
+    const opt_start = std.math.add(u32, coff_start, 20) catch return null;
+    if (@as(u64, opt_start) + optional_header_size > header_bytes.len) return null;
+
+    // Data directories start at offset 96 in PE32 optional header; resource table is index 2.
+    const rsrc_rva_offset = @as(u64, opt_start) + 96 + 2 * 8;
+    if (rsrc_rva_offset + 8 > header_bytes.len) return null;
+    const rsrc_off_usize: usize = @intCast(rsrc_rva_offset);
+    const rsrc_rva = std.mem.readInt(u32, header_bytes[rsrc_off_usize..][0..4], .little);
+    const rsrc_size = std.mem.readInt(u32, header_bytes[rsrc_off_usize + 4 ..][0..4], .little);
+    if (rsrc_rva == 0 or rsrc_size == 0) return null;
+
+    const section_start: u64 = @as(u64, opt_start) + optional_header_size;
+    for (0..num_sections) |i| {
+        const s_u64 = section_start + @as(u64, i) * 40;
+        if (s_u64 + 40 > header_bytes.len) break;
+        const s: usize = @intCast(s_u64);
+        const s_vsize = std.mem.readInt(u32, header_bytes[s + 8 ..][0..4], .little);
+        const s_rva = std.mem.readInt(u32, header_bytes[s + 12 ..][0..4], .little);
+        const s_raw_size = std.mem.readInt(u32, header_bytes[s + 16 ..][0..4], .little);
+        const s_raw = std.mem.readInt(u32, header_bytes[s + 20 ..][0..4], .little);
+        if (rsrc_rva >= s_rva and @as(u64, rsrc_rva) - s_rva < s_vsize) {
+            const delta: u32 = rsrc_rva - s_rva;
+            const rsrc_file_offset = std.math.add(u32, s_raw, delta) catch return null;
+            if (rsrc_file_offset == 0) return null;
+            const span = @max(s_raw_size, std.math.add(u32, delta, rsrc_size) catch rsrc_size);
+            if (span == 0) return null;
+            return .{
+                .section_file_offset = s_raw,
+                .rsrc_offset_in_section = delta,
+                .read_len = span,
+                .rsrc_rva = rsrc_rva,
+            };
+        }
+    }
+    return null;
+}
+
+/// Extracts the first icon group from an already-read `.rsrc` section slice.
+pub fn extractIconBase64FromRsrc(
+    allocator: std.mem.Allocator,
+    rsrc_section: []const u8,
+    rsrc_offset_in_section: u32,
+    rsrc_rva: u32,
+) ?[]const u8 {
+    return parseResourceDirForIcon(allocator, rsrc_section, rsrc_offset_in_section, rsrc_rva);
+}
+
 /// Parse PE data in memory and extract the first icon group as a base64-encoded .ICO file.
 /// Returns null for any malformed or icon-less image; callers ignore null.
 pub fn extractIconBase64(allocator: std.mem.Allocator, data: []const u8) ?[]const u8 {
-    if (data.len < 64) return null;
-    if (data[0] != 'M' or data[1] != 'Z') return null;
-
-    const pe_offset = std.mem.readInt(u32, data[0x3C..0x40], .little);
-    if (@as(u64, pe_offset) + 4 > data.len) return null;
-    if (data[pe_offset] != 'P' or data[pe_offset + 1] != 'E' or data[pe_offset + 2] != 0 or data[pe_offset + 3] != 0) return null;
-
-    const coff_start = std.math.add(u32, pe_offset, 4) catch return null;
-    if (@as(u64, coff_start) + 20 > data.len) return null;
-    const num_sections = std.mem.readInt(u16, data[coff_start + 2 ..][0..2], .little);
-    const optional_header_size = std.mem.readInt(u16, data[coff_start + 16 ..][0..2], .little);
-
-    const opt_start = coff_start + 20;
-    if (opt_start + optional_header_size > data.len) return null;
-
-    // Data directories start at offset 96 in PE32 optional header; resource table is index 2.
-    const rsrc_rva_offset = opt_start + 96 + 2 * 8;
-    if (rsrc_rva_offset + 8 > data.len) return null;
-    const rsrc_rva = std.mem.readInt(u32, data[rsrc_rva_offset..][0..4], .little);
-    const rsrc_size = std.mem.readInt(u32, data[rsrc_rva_offset + 4 ..][0..4], .little);
-    if (rsrc_rva == 0 or rsrc_size == 0) return null;
-
-    const section_start = opt_start + optional_header_size;
-    var rsrc_file_offset: u32 = 0;
-
-    for (0..num_sections) |i| {
-        const s = section_start + i * 40;
-        if (@as(u64, s) + 40 > data.len) break;
-        const s_rva = std.mem.readInt(u32, data[s + 12 ..][0..4], .little);
-        const s_size = std.mem.readInt(u32, data[s + 8 ..][0..4], .little);
-        const s_raw = std.mem.readInt(u32, data[s + 20 ..][0..4], .little);
-        if (rsrc_rva >= s_rva and @as(u64, rsrc_rva) - s_rva < s_size) {
-            rsrc_file_offset = std.math.add(u32, s_raw, rsrc_rva - s_rva) catch return null;
-            break;
-        }
-    }
-    if (rsrc_file_offset == 0) return null;
-
+    const loc = locateResourceSection(data) orelse return null;
+    const rsrc_file_offset = std.math.add(u32, @intCast(loc.section_file_offset), loc.rsrc_offset_in_section) catch return null;
     // Parse the resource directory tree to find RT_GROUP_ICON (type 14)
-    return parseResourceDirForIcon(allocator, data, rsrc_file_offset, rsrc_rva);
+    return parseResourceDirForIcon(allocator, data, rsrc_file_offset, loc.rsrc_rva);
 }
 
 fn parseResourceDirForIcon(allocator: std.mem.Allocator, data: []const u8, rsrc_offset: u32, rsrc_rva: u32) ?[]const u8 {
@@ -100,19 +139,35 @@ fn parseResourceDirForIcon(allocator: std.mem.Allocator, data: []const u8, rsrc_
     // .ICO is 22 header bytes plus this payload, so charge both here.
     if (@as(u64, icon_data.len) + 22 > max_desktop_icon_bytes) return null;
 
-    // One-image .ICO: ICONDIR, then the ICONDIRENTRY, whose first 8 bytes
-    // (width through bit count) are the group entry's.
-    const ico_bytes = allocator.alloc(u8, 22 + icon_data.len) catch return null;
-    defer allocator.free(ico_bytes);
-    ico_bytes[0..6].* = .{ 0, 0, 1, 0, 1, 0 };
-    ico_bytes[6..14].* = group_data[6..14].*;
-    std.mem.writeInt(u32, ico_bytes[14..18], @intCast(icon_data.len), .little);
-    std.mem.writeInt(u32, ico_bytes[18..22], 22, .little); // data offset
-    @memcpy(ico_bytes[22..], icon_data);
+    // One-image .ICO: ICONDIR (6B) + ICONDIRENTRY (16B) + payload, streamed
+    // directly into base64 without allocating an intermediate ICO copy.
+    return encodeIcoBase64(allocator, group_data[6..14], icon_data);
+}
+
+/// Encodes a 22-byte single-image ICO header plus `icon_data` directly into one
+/// base64 allocation (21 bytes of header = 28 base64 chars, then 1 bridge byte
+/// paired with up to 2 payload bytes, then the rest of `icon_data`).
+pub fn encodeIcoBase64(allocator: std.mem.Allocator, group_entry_8: *const [8]u8, icon_data: []const u8) ?[]const u8 {
+    if (@as(u64, icon_data.len) + 22 > max_desktop_icon_bytes) return null;
+    var hdr: [22]u8 = undefined;
+    hdr[0..6].* = .{ 0, 0, 1, 0, 1, 0 };
+    hdr[6..14].* = group_entry_8.*;
+    std.mem.writeInt(u32, hdr[14..18], @intCast(icon_data.len), .little);
+    std.mem.writeInt(u32, hdr[18..22], 22, .little); // data offset
 
     const b64_encoder = std.base64.standard.Encoder;
-    const b64_buf = allocator.alloc(u8, b64_encoder.calcSize(ico_bytes.len)) catch return null;
-    _ = b64_encoder.encode(b64_buf, ico_bytes);
+    const b64_buf = allocator.alloc(u8, b64_encoder.calcSize(22 + icon_data.len)) catch return null;
+    _ = b64_encoder.encode(b64_buf[0..28], hdr[0..21]);
+    if (icon_data.len == 0) {
+        _ = b64_encoder.encode(b64_buf[28..32], hdr[21..22]);
+    } else if (icon_data.len == 1) {
+        const pair = [2]u8{ hdr[21], icon_data[0] };
+        _ = b64_encoder.encode(b64_buf[28..32], &pair);
+    } else {
+        const triple = [3]u8{ hdr[21], icon_data[0], icon_data[1] };
+        _ = b64_encoder.encode(b64_buf[28..32], &triple);
+        _ = b64_encoder.encode(b64_buf[32..], icon_data[2..]);
+    }
     return b64_buf;
 }
 

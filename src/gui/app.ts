@@ -861,6 +861,7 @@ let audioBitsPerSample = 16;
 const audioVolume = van.state(1.0);
 const audioMuted = van.state(false);
 const AUDIO_RING_SIZE = 131072;
+const AUDIO_RING_MASK = AUDIO_RING_SIZE - 1;
 const audioRing = new Float32Array(AUDIO_RING_SIZE);
 let audioRingW = 0;
 let audioRingR = 0;
@@ -880,23 +881,27 @@ function setupAudio(sampleRate, channels, bitsPerSample) {
   audioGainNode.gain.value = audioMuted.val ? 0.0 : audioVolume.val;
   audioProcessor = audioCtx.createScriptProcessor(4096, 0, channels);
   audioIdleCallbacks = 0;
+  const outputs = new Array(channels);
   audioProcessor.onaudioprocess = (e) => {
-    const nch = e.outputBuffer.numberOfChannels;
-    const outputs = Array.from({ length: nch }, (_, ch) => e.outputBuffer.getChannelData(ch));
+    const buf = e.outputBuffer;
+    const nch = buf.numberOfChannels;
+    for (let ch = 0; ch < nch; ch++) outputs[ch] = buf.getChannelData(ch);
     const len = outputs[0].length;
-    const avail = (audioRingW - audioRingR + AUDIO_RING_SIZE) % AUDIO_RING_SIZE;
+    const avail = (audioRingW - audioRingR) & AUDIO_RING_MASK;
     if (avail < len * nch) {
-      for (const output of outputs) output.fill(0);
+      for (let ch = 0; ch < nch; ch++) outputs[ch].fill(0);
       if (++audioIdleCallbacks === AUDIO_IDLE_LIMIT) e.target.context.suspend().catch(() => {});
       return;
     }
     audioIdleCallbacks = 0;
+    let r = audioRingR;
     for (let i = 0; i < len; i++) {
       for (let ch = 0; ch < nch; ch++) {
-        outputs[ch][i] = audioRing[audioRingR];
-        audioRingR = (audioRingR + 1) % AUDIO_RING_SIZE;
+        outputs[ch][i] = audioRing[r];
+        r = (r + 1) & AUDIO_RING_MASK;
       }
     }
+    audioRingR = r;
   };
   audioProcessor.connect(audioGainNode);
   audioGainNode.connect(audioCtx.destination);
@@ -904,19 +909,19 @@ function setupAudio(sampleRate, channels, bitsPerSample) {
 }
 function handleAudioData(data) {
   if (!audioCtx) return;
+  let w = audioRingW;
   if (audioBitsPerSample === 16) {
-    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    const count = Math.floor(data.byteLength / 2);
-    for (let i = 0; i < count; i++) {
-      audioRing[audioRingW] = view.getInt16(i * 2, true) / 32768.0;
-      audioRingW = (audioRingW + 1) % AUDIO_RING_SIZE;
+    for (let i = 0; i + 1 < data.byteLength; i += 2) {
+      audioRing[w] = (((data[i] | (data[i + 1] << 8)) << 16) >> 16) / 32768;
+      w = (w + 1) & AUDIO_RING_MASK;
     }
   } else if (audioBitsPerSample === 8) {
     for (let i = 0; i < data.byteLength; i++) {
-      audioRing[audioRingW] = (data[i] - 128) / 128.0;
-      audioRingW = (audioRingW + 1) % AUDIO_RING_SIZE;
+      audioRing[w] = (data[i] - 128) / 128;
+      w = (w + 1) & AUDIO_RING_MASK;
     }
   }
+  audioRingW = w;
   if (audioIdleCallbacks >= AUDIO_IDLE_LIMIT) {
     audioIdleCallbacks = 0;
     audioCtx.resume();
@@ -2907,11 +2912,10 @@ function connect() {
       if (view.length >= 4 && view[0] === 0x41 && view[1] === 0x55 && view[2] === 0x44 && view[3] === 0x00) {
         handleAudioData(view.subarray(4));
       } else if (view.length >= 12 && view[0] === 0x46 && view[1] === 0x52 && view[2] === 0x4d && view[3] === 0x00) {
-        const dv = new DataView(event.data);
-        const x = dv.getUint16(4, true);
-        const y = dv.getUint16(6, true);
-        const w = dv.getUint16(8, true);
-        const h = dv.getUint16(10, true);
+        const x = view[4] | (view[5] << 8);
+        const y = view[6] | (view[7] << 8);
+        const w = view[8] | (view[9] << 8);
+        const h = view[10] | (view[11] << 8);
         if (w > 0 && h > 0 && x + w <= currentRenderWidth && y + h <= currentRenderHeight && view.length === 12 + w * h * 4) {
           revealWindow();
           queueFrame(event.data, x, y, w, h);
