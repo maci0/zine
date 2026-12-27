@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 780" width="1240" height="780" role="img" aria-label="Zine End-to-End Speedup, Retired Instructions, and Binary Sizes">
+  <title>Zine End-to-End Speedup, Retired Instructions, and Binary Sizes</title>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; fill: #0f172a; }
+    .mono { font-family: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace; }
+    .muted { fill: #475569; }
+    .sub { fill: #64748b; }
+    .frame:hover rect { stroke: #0f172a; stroke-width: 1.2; }
+  </style>
+  <rect x="0" y="0" width="1240" height="780" fill="#ffffff"/>
+
+  <text x="32" y="38" font-size="22" font-weight="700">End-to-End Workload Gains &amp; Binary Size Reduction</text>
+  <text x="32" y="60" font-size="13" class="muted">Baseline (5cfe67f1) vs Optimized (cf64066c) on Intel(R) Xeon(R) Processor (Linux 6.12.120+ x86_64).</text>
+  <rect x="32" y="84" width="580" height="380" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="48" y="110" font-size="14.5" font-weight="700">A. Speedup Factor (higher is better)</text>
+  <rect x="372" y="98" width="12" height="10" fill="#0ea5e9"/>
+  <text x="390" y="107" font-size="11" class="muted">Wall time</text>
+  <rect x="462" y="98" width="12" height="10" fill="#0d9488"/>
+  <text x="480" y="107" font-size="11" class="muted">Insns retired</text>
+  <line x1="300.2" y1="126" x2="300.2" y2="444" stroke="#475569" stroke-dasharray="3 3" stroke-width="1"/>
+  <text x="300.2" y="458" font-size="10" text-anchor="middle" class="sub">1.0x</text>
+  <text x="207" y="147.0" font-size="11.5" text-anchor="end">Startup (x86_64)</text>
+  <rect x="217" y="132.0" width="92.7" height="12" rx="2" fill="#0ea5e9"/>
+  <text x="315.7" y="142.0" font-size="10.5" font-weight="600">1.11x</text>
+  <rect x="217" y="147.0" width="83.2" height="12" rx="2" fill="#0d9488"/>
+  <text x="306.2" y="157.0" font-size="10.5" font-weight="600" fill="#0d9488">1.00x</text>
+  <text x="207" y="181.4" font-size="11.5" text-anchor="end">Startup (wasm32)</text>
+  <rect x="217" y="166.4" width="89.6" height="12" rx="2" fill="#0ea5e9"/>
+  <text x="312.6" y="176.4" font-size="10.5" font-weight="600">1.08x</text>
+  <rect x="217" y="181.4" width="83.2" height="12" rx="2" fill="#0d9488"/>
+  <text x="306.2" y="191.4" font-size="10.5" font-weight="600" fill="#0d9488">1.00x</text>
+  <text x="207" y="215.9" font-size="11.5" text-anchor="end">CPU Fixed (x86_64)</text>
+  <rect x="217" y="200.9" width="92.2" height="12" rx="2" fill="#0ea5e9"/>
+  <text x="315.2" y="210.9" font-size="10.5" font-weight="600">1.11x</text>
+  <rect x="217" y="215.9" width="83.2" height="12" rx="2" fill="#0d9488"/>
+  <text x="306.2" y="225.9" font-size="10.5" font-weight="600" fill="#0d9488">1.00x</text>
+  <text x="207" y="250.3" font-size="11.5" text-anchor="end">CPU Interp (x86_64)</text>
+  <rect x="217" y="235.3" width="96.2" height="12" rx="2" fill="#0ea5e9"/>
+  <text x="319.2" y="245.3" font-size="10.5" font-weight="600">1.16x</text>
+  <rect x="217" y="250.3" width="83.2" height="12" rx="2" fill="#0d9488"/>
+  <text x="306.2" y="260.3" font-size="10.5" font-weight="600" fill="#0d9488">1.00x</text>
+  <text x="207" y="284.8" font-size="11.5" text-anchor="end">CPU Fixed (wasm32)</text>
+  <rect x="217" y="269.8" width="87.9" height="12" rx="2" fill="#0ea5e9"/>
+  <text x="310.9" y="279.8" font-size="10.5" font-weight="600">1.06x</text>
+  <rect x="217" y="284.8" width="83.2" height="12" rx="2" fill="#0d9488"/>
+  <text x="306.2" y="294.8" font-size="10.5" font-weight="600" fill="#0d9488">1.00x</text>
+  <text x="207" y="319.2" font-size="11.5" text-anchor="end">GDI Blit (x86_64)</text>
+  <rect x="217" y="304.2" width="84.5" height="12" rx="2" fill="#0ea5e9"/>
+  <text x="307.5" y="314.2" font-size="10.5" font-weight="600">1.01x</text>
+  <rect x="217" y="319.2" width="83.2" height="12" rx="2" fill="#0d9488"/>
+  <text x="306.2" y="329.2" font-size="10.5" font-weight="600" fill="#0d9488">1.00x</text>
+  <text x="207" y="353.7" font-size="11.5" text-anchor="end">GDI Blit (wasm32)</text>
+  <rect x="217" y="338.7" width="83.8" height="12" rx="2" fill="#0ea5e9"/>
+  <text x="306.8" y="348.7" font-size="10.5" font-weight="600">1.01x</text>
+  <rect x="217" y="353.7" width="83.2" height="12" rx="2" fill="#0d9488"/>
+  <text x="306.2" y="363.7" font-size="10.5" font-weight="600" fill="#0d9488">1.00x</text>
+  <text x="207" y="388.1" font-size="11.5" text-anchor="end">Win32 I/O (x86_64)</text>
+  <rect x="217" y="373.1" width="101.6" height="12" rx="2" fill="#0ea5e9"/>
+  <text x="324.6" y="383.1" font-size="10.5" font-weight="600">1.22x</text>
+  <rect x="217" y="388.1" width="83.2" height="12" rx="2" fill="#0d9488"/>
+  <text x="306.2" y="398.1" font-size="10.5" font-weight="600" fill="#0d9488">1.00x</text>
+  <text x="207" y="422.6" font-size="11.5" text-anchor="end">Startup PATH=200</text>
+  <rect x="217" y="407.6" width="213.6" height="12" rx="2" fill="#0ea5e9"/>
+  <text x="436.6" y="417.6" font-size="10.5" font-weight="600">2.57x</text>
+  <rect x="217" y="422.6" width="83.2" height="12" rx="2" fill="#0d9488"/>
+  <text x="306.2" y="432.6" font-size="10.5" font-weight="600" fill="#0d9488">1.00x</text>
+  <rect x="632" y="84" width="576" height="380" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="648" y="110" font-size="14.5" font-weight="700">B. Retired Instructions (Millions, lower is better)</text>
+  <rect x="1022" y="98" width="12" height="10" fill="#ef4444"/>
+  <text x="1040" y="107" font-size="11" class="muted">Baseline</text>
+  <rect x="1106" y="98" width="12" height="10" fill="#0ea5e9"/>
+  <text x="1124" y="107" font-size="11" class="muted">Optimized</text>
+  <text x="807" y="147.0" font-size="11.5" text-anchor="end">Startup (x86_64)</text>
+  <rect x="817" y="132.0" width="2.0" height="12" rx="2" fill="#ef4444" opacity="0.85"/>
+  <text x="825.0" y="142.0" font-size="10.5" class="muted">0.0M</text>
+  <rect x="817" y="147.0" width="2.0" height="12" rx="2" fill="#0ea5e9"/>
+  <text x="825.0" y="157.0" font-size="10.5" font-weight="600">0.0M (-0.0%)</text>
+  <text x="807" y="181.4" font-size="11.5" text-anchor="end">Startup (wasm32)</text>
+  <rect x="817" y="166.4" width="2.0" height="12" rx="2" fill="#ef4444" opacity="0.85"/>
+  <text x="825.0" y="176.4" font-size="10.5" class="muted">0.0M</text>
+  <rect x="817" y="181.4" width="2.0" height="12" rx="2" fill="#0ea5e9"/>
+  <text x="825.0" y="191.4" font-size="10.5" font-weight="600">0.0M (-0.0%)</text>
+  <text x="807" y="215.9" font-size="11.5" text-anchor="end">CPU Fixed (x86_64)</text>
+  <rect x="817" y="200.9" width="2.0" height="12" rx="2" fill="#ef4444" opacity="0.85"/>
+  <text x="825.0" y="210.9" font-size="10.5" class="muted">0.0M</text>
+  <rect x="817" y="215.9" width="2.0" height="12" rx="2" fill="#0ea5e9"/>
+  <text x="825.0" y="225.9" font-size="10.5" font-weight="600">0.0M (-0.0%)</text>
+  <text x="807" y="250.3" font-size="11.5" text-anchor="end">CPU Interp (x86_64)</text>
+  <rect x="817" y="235.3" width="2.0" height="12" rx="2" fill="#ef4444" opacity="0.85"/>
+  <text x="825.0" y="245.3" font-size="10.5" class="muted">0.0M</text>
+  <rect x="817" y="250.3" width="2.0" height="12" rx="2" fill="#0ea5e9"/>
+  <text x="825.0" y="260.3" font-size="10.5" font-weight="600">0.0M (-0.0%)</text>
+  <text x="807" y="284.8" font-size="11.5" text-anchor="end">CPU Fixed (wasm32)</text>
+  <rect x="817" y="269.8" width="2.0" height="12" rx="2" fill="#ef4444" opacity="0.85"/>
+  <text x="825.0" y="279.8" font-size="10.5" class="muted">0.0M</text>
+  <rect x="817" y="284.8" width="2.0" height="12" rx="2" fill="#0ea5e9"/>
+  <text x="825.0" y="294.8" font-size="10.5" font-weight="600">0.0M (-0.0%)</text>
+  <text x="807" y="319.2" font-size="11.5" text-anchor="end">GDI Blit (x86_64)</text>
+  <rect x="817" y="304.2" width="2.0" height="12" rx="2" fill="#ef4444" opacity="0.85"/>
+  <text x="825.0" y="314.2" font-size="10.5" class="muted">0.0M</text>
+  <rect x="817" y="319.2" width="2.0" height="12" rx="2" fill="#0ea5e9"/>
+  <text x="825.0" y="329.2" font-size="10.5" font-weight="600">0.0M (-0.0%)</text>
+  <text x="807" y="353.7" font-size="11.5" text-anchor="end">GDI Blit (wasm32)</text>
+  <rect x="817" y="338.7" width="2.0" height="12" rx="2" fill="#ef4444" opacity="0.85"/>
+  <text x="825.0" y="348.7" font-size="10.5" class="muted">0.0M</text>
+  <rect x="817" y="353.7" width="2.0" height="12" rx="2" fill="#0ea5e9"/>
+  <text x="825.0" y="363.7" font-size="10.5" font-weight="600">0.0M (-0.0%)</text>
+  <text x="807" y="388.1" font-size="11.5" text-anchor="end">Win32 I/O (x86_64)</text>
+  <rect x="817" y="373.1" width="2.0" height="12" rx="2" fill="#ef4444" opacity="0.85"/>
+  <text x="825.0" y="383.1" font-size="10.5" class="muted">0.0M</text>
+  <rect x="817" y="388.1" width="2.0" height="12" rx="2" fill="#0ea5e9"/>
+  <text x="825.0" y="398.1" font-size="10.5" font-weight="600">0.0M (-0.0%)</text>
+  <text x="807" y="422.6" font-size="11.5" text-anchor="end">Startup PATH=200</text>
+  <rect x="817" y="407.6" width="2.0" height="12" rx="2" fill="#ef4444" opacity="0.85"/>
+  <text x="825.0" y="417.6" font-size="10.5" class="muted">0.0M</text>
+  <rect x="817" y="422.6" width="2.0" height="12" rx="2" fill="#0ea5e9"/>
+  <text x="825.0" y="432.6" font-size="10.5" font-weight="600">0.0M (-0.0%)</text>
+  <rect x="32" y="486" width="1176" height="262" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="48" y="512" font-size="14.5" font-weight="700">C. Shipped Binary Sizes (ReleaseSafe, stripped)</text>
+  <text x="328" y="558.0" font-size="12.5" font-weight="600" text-anchor="end">zine.x86_64 (Linux x86_64)</text>
+  <rect x="342" y="536.0" width="539.3" height="16" rx="3" fill="#ef4444" opacity="0.85"/>
+  <text x="891.3" y="548.0" font-size="11.5" class="muted">5.80 MiB (6,084,200 B)</text>
+  <rect x="342" y="556.0" width="550.0" height="16" rx="3" fill="#0ea5e9"/>
+  <text x="902.0" y="568.0" font-size="11.5" font-weight="700" fill="#0d9488">5.92 MiB (+118 KiB, 2.0%)</text>
+  <text x="328" y="624.0" font-size="12.5" font-weight="600" text-anchor="end">zine.x86 (Linux x86)</text>
+  <rect x="342" y="602.0" width="539.8" height="16" rx="3" fill="#ef4444" opacity="0.85"/>
+  <text x="891.8" y="614.0" font-size="11.5" class="muted">5.81 MiB (6,090,392 B)</text>
+  <rect x="342" y="622.0" width="530.0" height="16" rx="3" fill="#0ea5e9"/>
+  <text x="882.0" y="634.0" font-size="11.5" font-weight="700" fill="#0d9488">5.70 MiB (-108 KiB, -1.8%)</text>
+  <text x="328" y="690.0" font-size="12.5" font-weight="600" text-anchor="end">zine.wasm32.wasm (WASI CLI)</text>
+  <rect x="342" y="668.0" width="339.4" height="16" rx="3" fill="#ef4444" opacity="0.85"/>
+  <text x="691.4" y="680.0" font-size="11.5" class="muted">3.65 MiB (3,829,376 B)</text>
+  <rect x="342" y="688.0" width="341.4" height="16" rx="3" fill="#0ea5e9"/>
+  <text x="693.4" y="700.0" font-size="11.5" font-weight="700" fill="#0d9488">3.67 MiB (+22 KiB, 0.6%)</text>
+</svg>

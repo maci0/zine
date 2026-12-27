@@ -1,0 +1,816 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 816" width="1200" height="816" role="img" aria-label="CPU Flamegraph (Baseline): io_bench">
+  <title>CPU Flamegraph (Baseline): io_bench</title>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; fill: #0f172a; }
+    .mono { font-family: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace; }
+    .muted { fill: #475569; }
+    .sub { fill: #64748b; }
+    .frame:hover rect { stroke: #0f172a; stroke-width: 1.2; }
+  </style>
+  <rect x="0" y="0" width="1200" height="816" fill="#ffffff"/>
+
+  <text x="20" y="30" font-size="18" font-weight="700">CPU Flamegraph (Baseline): io_bench</text>
+  <text x="20" y="50" font-size="12" class="muted">Linux perf record / bpftrace on baseline 5cfe67f1 (21 samples)</text>
+  <g class="frame">
+    <title>all (21 samples, 100.00%)</title>
+    <rect x="20.00" y="771" width="1159.40" height="17.5" rx="2" fill="#e2e8f0" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="784" font-size="10.5" class="mono">all</text>
+  </g>
+  <g class="frame">
+    <title>_start (1 samples, 4.76%)</title>
+    <rect x="20.00" y="752" width="54.64" height="17.5" rx="2" fill="rgb(237,119,59)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="765" font-size="10.5" class="mono">_start</text>
+  </g>
+  <g class="frame">
+    <title>_dl_start (1 samples, 4.76%)</title>
+    <rect x="20.00" y="733" width="54.64" height="17.5" rx="2" fill="rgb(225,134,80)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="746" font-size="10.5" class="mono">_dl_st..</text>
+  </g>
+  <g class="frame">
+    <title>_dl_start_final (1 samples, 4.76%)</title>
+    <rect x="20.00" y="714" width="54.64" height="17.5" rx="2" fill="rgb(214,133,99)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="727" font-size="10.5" class="mono">_dl_st..</text>
+  </g>
+  <g class="frame">
+    <title>_dl_sysdep_start (1 samples, 4.76%)</title>
+    <rect x="20.00" y="695" width="54.64" height="17.5" rx="2" fill="rgb(214,106,82)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="708" font-size="10.5" class="mono">_dl_sy..</text>
+  </g>
+  <g class="frame">
+    <title>dl_main (1 samples, 4.76%)</title>
+    <rect x="20.00" y="676" width="54.64" height="17.5" rx="2" fill="rgb(251,202,66)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="689" font-size="10.5" class="mono">dl_main</text>
+  </g>
+  <g class="frame">
+    <title>_dl_relocate_object (1 samples, 4.76%)</title>
+    <rect x="20.00" y="657" width="54.64" height="17.5" rx="2" fill="rgb(249,171,83)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="670" font-size="10.5" class="mono">_dl_re..</text>
+  </g>
+  <g class="frame">
+    <title>_dl_protect_relro (1 samples, 4.76%)</title>
+    <rect x="20.00" y="638" width="54.64" height="17.5" rx="2" fill="rgb(248,179,100)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="651" font-size="10.5" class="mono">_dl_pr..</text>
+  </g>
+  <g class="frame">
+    <title>__GI_mprotect (1 samples, 4.76%)</title>
+    <rect x="20.00" y="619" width="54.64" height="17.5" rx="2" fill="rgb(237,206,53)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="632" font-size="10.5" class="mono">__GI_m..</text>
+  </g>
+  <g class="frame">
+    <title>entry_SYSCALL_64_after_hwframe (1 samples, 4.76%)</title>
+    <rect x="20.00" y="600" width="54.64" height="17.5" rx="2" fill="rgb(243,104,78)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="613" font-size="10.5" class="mono">entry_..</text>
+  </g>
+  <g class="frame">
+    <title>do_syscall_64 (1 samples, 4.76%)</title>
+    <rect x="20.00" y="581" width="54.64" height="17.5" rx="2" fill="rgb(219,162,76)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="594" font-size="10.5" class="mono">do_sys..</text>
+  </g>
+  <g class="frame">
+    <title>x64_sys_call (1 samples, 4.76%)</title>
+    <rect x="20.00" y="562" width="54.64" height="17.5" rx="2" fill="rgb(224,181,90)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="575" font-size="10.5" class="mono">x64_sy..</text>
+  </g>
+  <g class="frame">
+    <title>__x64_sys_mprotect (1 samples, 4.76%)</title>
+    <rect x="20.00" y="543" width="54.64" height="17.5" rx="2" fill="rgb(249,143,84)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="556" font-size="10.5" class="mono">__x64_..</text>
+  </g>
+  <g class="frame">
+    <title>do_mprotect_pkey (1 samples, 4.76%)</title>
+    <rect x="20.00" y="524" width="54.64" height="17.5" rx="2" fill="rgb(249,118,91)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="537" font-size="10.5" class="mono">do_mpr..</text>
+  </g>
+  <g class="frame">
+    <title>mprotect_fixup (1 samples, 4.76%)</title>
+    <rect x="20.00" y="505" width="54.64" height="17.5" rx="2" fill="rgb(235,142,98)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="518" font-size="10.5" class="mono">mprote..</text>
+  </g>
+  <g class="frame">
+    <title>vma_modify_flags (1 samples, 4.76%)</title>
+    <rect x="20.00" y="486" width="54.64" height="17.5" rx="2" fill="rgb(215,204,88)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="499" font-size="10.5" class="mono">vma_mo..</text>
+  </g>
+  <g class="frame">
+    <title>vma_modify (1 samples, 4.76%)</title>
+    <rect x="20.00" y="467" width="54.64" height="17.5" rx="2" fill="rgb(237,122,68)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="480" font-size="10.5" class="mono">vma_mo..</text>
+  </g>
+  <g class="frame">
+    <title>__split_vma (1 samples, 4.76%)</title>
+    <rect x="20.00" y="448" width="54.64" height="17.5" rx="2" fill="rgb(234,183,61)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="461" font-size="10.5" class="mono">__spli..</text>
+  </g>
+  <g class="frame">
+    <title>vma_complete (1 samples, 4.76%)</title>
+    <rect x="20.00" y="429" width="54.64" height="17.5" rx="2" fill="rgb(232,99,76)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="442" font-size="10.5" class="mono">vma_co..</text>
+  </g>
+  <g class="frame">
+    <title>mas_store_prealloc (1 samples, 4.76%)</title>
+    <rect x="20.00" y="410" width="54.64" height="17.5" rx="2" fill="rgb(215,131,53)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="423" font-size="10.5" class="mono">mas_st..</text>
+  </g>
+  <g class="frame">
+    <title>mas_wr_store_entry (1 samples, 4.76%)</title>
+    <rect x="20.00" y="391" width="54.64" height="17.5" rx="2" fill="rgb(247,165,68)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="404" font-size="10.5" class="mono">mas_wr..</text>
+  </g>
+  <g class="frame">
+    <title>mas_pop_node (1 samples, 4.76%)</title>
+    <rect x="20.00" y="372" width="54.64" height="17.5" rx="2" fill="rgb(246,183,70)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="385" font-size="10.5" class="mono">mas_po..</text>
+  </g>
+  <g class="frame">
+    <title>[unknown] (20 samples, 95.24%)</title>
+    <rect x="75.24" y="752" width="1104.16" height="17.5" rx="2" fill="rgb(235,119,91)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="765" font-size="10.5" class="mono">[unknown]</text>
+  </g>
+  <g class="frame">
+    <title>__libc_start_main_impl (3 samples, 14.29%)</title>
+    <rect x="75.24" y="733" width="165.11" height="17.5" rx="2" fill="rgb(231,124,94)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="746" font-size="10.5" class="mono">__libc_start_main_impl</text>
+  </g>
+  <g class="frame">
+    <title>__libc_start_call_main (3 samples, 14.29%)</title>
+    <rect x="75.24" y="714" width="165.11" height="17.5" rx="2" fill="rgb(243,165,51)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="727" font-size="10.5" class="mono">__libc_start_call_main</text>
+  </g>
+  <g class="frame">
+    <title>[unknown] (3 samples, 14.29%)</title>
+    <rect x="75.24" y="695" width="165.11" height="17.5" rx="2" fill="rgb(235,119,91)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="708" font-size="10.5" class="mono">[unknown]</text>
+  </g>
+  <g class="frame">
+    <title>[unknown] (3 samples, 14.29%)</title>
+    <rect x="75.24" y="676" width="165.11" height="17.5" rx="2" fill="rgb(235,119,91)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="689" font-size="10.5" class="mono">[unknown]</text>
+  </g>
+  <g class="frame">
+    <title>[unknown] (3 samples, 14.29%)</title>
+    <rect x="75.24" y="657" width="165.11" height="17.5" rx="2" fill="rgb(235,119,91)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="670" font-size="10.5" class="mono">[unknown]</text>
+  </g>
+  <g class="frame">
+    <title>[unknown] (2 samples, 9.52%)</title>
+    <rect x="75.24" y="638" width="109.88" height="17.5" rx="2" fill="rgb(235,119,91)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="651" font-size="10.5" class="mono">[unknown]</text>
+  </g>
+  <g class="frame">
+    <title>[unknown] (1 samples, 4.76%)</title>
+    <rect x="75.24" y="619" width="54.64" height="17.5" rx="2" fill="rgb(235,119,91)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="632" font-size="10.5" class="mono">[unkno..</text>
+  </g>
+  <g class="frame">
+    <title>[unknown] (1 samples, 4.76%)</title>
+    <rect x="75.24" y="600" width="54.64" height="17.5" rx="2" fill="rgb(235,119,91)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="613" font-size="10.5" class="mono">[unkno..</text>
+  </g>
+  <g class="frame">
+    <title>[unknown] (1 samples, 4.76%)</title>
+    <rect x="75.24" y="581" width="54.64" height="17.5" rx="2" fill="rgb(235,119,91)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="594" font-size="10.5" class="mono">[unkno..</text>
+  </g>
+  <g class="frame">
+    <title>[unknown] (1 samples, 4.76%)</title>
+    <rect x="75.24" y="562" width="54.64" height="17.5" rx="2" fill="rgb(235,119,91)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="575" font-size="10.5" class="mono">[unkno..</text>
+  </g>
+  <g class="frame">
+    <title>[unknown] (1 samples, 4.76%)</title>
+    <rect x="75.24" y="543" width="54.64" height="17.5" rx="2" fill="rgb(235,119,91)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="556" font-size="10.5" class="mono">[unkno..</text>
+  </g>
+  <g class="frame">
+    <title>[unknown] (1 samples, 4.76%)</title>
+    <rect x="75.24" y="524" width="54.64" height="17.5" rx="2" fill="rgb(235,119,91)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="537" font-size="10.5" class="mono">[unkno..</text>
+  </g>
+  <g class="frame">
+    <title>[unknown] (1 samples, 4.76%)</title>
+    <rect x="75.24" y="505" width="54.64" height="17.5" rx="2" fill="rgb(235,119,91)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="518" font-size="10.5" class="mono">[unkno..</text>
+  </g>
+  <g class="frame">
+    <title>___dlopen (1 samples, 4.76%)</title>
+    <rect x="75.24" y="486" width="54.64" height="17.5" rx="2" fill="rgb(241,133,86)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="499" font-size="10.5" class="mono">___dlo..</text>
+  </g>
+  <g class="frame">
+    <title>dlopen_implementation (1 samples, 4.76%)</title>
+    <rect x="75.24" y="467" width="54.64" height="17.5" rx="2" fill="rgb(239,178,90)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="480" font-size="10.5" class="mono">dlopen..</text>
+  </g>
+  <g class="frame">
+    <title>_dlerror_run (1 samples, 4.76%)</title>
+    <rect x="75.24" y="448" width="54.64" height="17.5" rx="2" fill="rgb(231,198,80)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="461" font-size="10.5" class="mono">_dlerr..</text>
+  </g>
+  <g class="frame">
+    <title>_dl_catch_error (1 samples, 4.76%)</title>
+    <rect x="75.24" y="429" width="54.64" height="17.5" rx="2" fill="rgb(227,172,63)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="442" font-size="10.5" class="mono">_dl_ca..</text>
+  </g>
+  <g class="frame">
+    <title>__GI__dl_catch_exception (1 samples, 4.76%)</title>
+    <rect x="75.24" y="410" width="54.64" height="17.5" rx="2" fill="rgb(242,194,95)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="423" font-size="10.5" class="mono">__GI__..</text>
+  </g>
+  <g class="frame">
+    <title>dlopen_doit (1 samples, 4.76%)</title>
+    <rect x="75.24" y="391" width="54.64" height="17.5" rx="2" fill="rgb(233,197,75)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="404" font-size="10.5" class="mono">dlopen..</text>
+  </g>
+  <g class="frame">
+    <title>_dl_open (1 samples, 4.76%)</title>
+    <rect x="75.24" y="372" width="54.64" height="17.5" rx="2" fill="rgb(224,186,50)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="385" font-size="10.5" class="mono">_dl_op..</text>
+  </g>
+  <g class="frame">
+    <title>__GI__dl_catch_exception (1 samples, 4.76%)</title>
+    <rect x="75.24" y="353" width="54.64" height="17.5" rx="2" fill="rgb(242,194,95)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="366" font-size="10.5" class="mono">__GI__..</text>
+  </g>
+  <g class="frame">
+    <title>dl_open_worker (1 samples, 4.76%)</title>
+    <rect x="75.24" y="334" width="54.64" height="17.5" rx="2" fill="rgb(238,101,61)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="347" font-size="10.5" class="mono">dl_ope..</text>
+  </g>
+  <g class="frame">
+    <title>__GI__dl_catch_exception (1 samples, 4.76%)</title>
+    <rect x="75.24" y="315" width="54.64" height="17.5" rx="2" fill="rgb(242,194,95)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="328" font-size="10.5" class="mono">__GI__..</text>
+  </g>
+  <g class="frame">
+    <title>dl_open_worker_begin (1 samples, 4.76%)</title>
+    <rect x="75.24" y="296" width="54.64" height="17.5" rx="2" fill="rgb(219,132,71)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="309" font-size="10.5" class="mono">dl_ope..</text>
+  </g>
+  <g class="frame">
+    <title>_dl_map_object (1 samples, 4.76%)</title>
+    <rect x="75.24" y="277" width="54.64" height="17.5" rx="2" fill="rgb(214,170,88)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="290" font-size="10.5" class="mono">_dl_ma..</text>
+  </g>
+  <g class="frame">
+    <title>_dl_map_object_from_fd (1 samples, 4.76%)</title>
+    <rect x="75.24" y="258" width="54.64" height="17.5" rx="2" fill="rgb(242,134,87)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="271" font-size="10.5" class="mono">_dl_ma..</text>
+  </g>
+  <g class="frame">
+    <title>elf_get_dynamic_info (1 samples, 4.76%)</title>
+    <rect x="75.24" y="239" width="54.64" height="17.5" rx="2" fill="rgb(245,156,72)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="252" font-size="10.5" class="mono">elf_ge..</text>
+  </g>
+  <g class="frame">
+    <title>asm_exc_page_fault (1 samples, 4.76%)</title>
+    <rect x="75.24" y="220" width="54.64" height="17.5" rx="2" fill="rgb(224,151,83)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="233" font-size="10.5" class="mono">asm_ex..</text>
+  </g>
+  <g class="frame">
+    <title>exc_page_fault (1 samples, 4.76%)</title>
+    <rect x="75.24" y="201" width="54.64" height="17.5" rx="2" fill="rgb(220,97,71)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="214" font-size="10.5" class="mono">exc_pa..</text>
+  </g>
+  <g class="frame">
+    <title>do_user_addr_fault (1 samples, 4.76%)</title>
+    <rect x="75.24" y="182" width="54.64" height="17.5" rx="2" fill="rgb(235,182,97)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="195" font-size="10.5" class="mono">do_use..</text>
+  </g>
+  <g class="frame">
+    <title>handle_mm_fault (1 samples, 4.76%)</title>
+    <rect x="75.24" y="163" width="54.64" height="17.5" rx="2" fill="rgb(241,102,71)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="176" font-size="10.5" class="mono">handle..</text>
+  </g>
+  <g class="frame">
+    <title>__handle_mm_fault (1 samples, 4.76%)</title>
+    <rect x="75.24" y="144" width="54.64" height="17.5" rx="2" fill="rgb(217,104,84)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="157" font-size="10.5" class="mono">__hand..</text>
+  </g>
+  <g class="frame">
+    <title>handle_pte_fault (1 samples, 4.76%)</title>
+    <rect x="75.24" y="125" width="54.64" height="17.5" rx="2" fill="rgb(242,199,79)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="138" font-size="10.5" class="mono">handle..</text>
+  </g>
+  <g class="frame">
+    <title>do_wp_page (1 samples, 4.76%)</title>
+    <rect x="75.24" y="106" width="54.64" height="17.5" rx="2" fill="rgb(246,209,102)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="119" font-size="10.5" class="mono">do_wp_..</text>
+  </g>
+  <g class="frame">
+    <title>wp_page_copy (1 samples, 4.76%)</title>
+    <rect x="75.24" y="87" width="54.64" height="17.5" rx="2" fill="rgb(235,131,86)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="100" font-size="10.5" class="mono">wp_pag..</text>
+  </g>
+  <g class="frame">
+    <title>_raw_spin_lock (1 samples, 4.76%)</title>
+    <rect x="75.24" y="68" width="54.64" height="17.5" rx="2" fill="rgb(219,204,65)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="79.24" y="81" font-size="10.5" class="mono">_raw_s..</text>
+  </g>
+  <g class="frame">
+    <title>sudo_dso_load_v1 (1 samples, 4.76%)</title>
+    <rect x="130.48" y="619" width="54.64" height="17.5" rx="2" fill="rgb(248,140,72)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="632" font-size="10.5" class="mono">sudo_d..</text>
+  </g>
+  <g class="frame">
+    <title>___dlopen (1 samples, 4.76%)</title>
+    <rect x="130.48" y="600" width="54.64" height="17.5" rx="2" fill="rgb(241,133,86)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="613" font-size="10.5" class="mono">___dlo..</text>
+  </g>
+  <g class="frame">
+    <title>dlopen_implementation (1 samples, 4.76%)</title>
+    <rect x="130.48" y="581" width="54.64" height="17.5" rx="2" fill="rgb(239,178,90)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="594" font-size="10.5" class="mono">dlopen..</text>
+  </g>
+  <g class="frame">
+    <title>_dlerror_run (1 samples, 4.76%)</title>
+    <rect x="130.48" y="562" width="54.64" height="17.5" rx="2" fill="rgb(231,198,80)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="575" font-size="10.5" class="mono">_dlerr..</text>
+  </g>
+  <g class="frame">
+    <title>_dl_catch_error (1 samples, 4.76%)</title>
+    <rect x="130.48" y="543" width="54.64" height="17.5" rx="2" fill="rgb(227,172,63)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="556" font-size="10.5" class="mono">_dl_ca..</text>
+  </g>
+  <g class="frame">
+    <title>__GI__dl_catch_exception (1 samples, 4.76%)</title>
+    <rect x="130.48" y="524" width="54.64" height="17.5" rx="2" fill="rgb(242,194,95)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="537" font-size="10.5" class="mono">__GI__..</text>
+  </g>
+  <g class="frame">
+    <title>dlopen_doit (1 samples, 4.76%)</title>
+    <rect x="130.48" y="505" width="54.64" height="17.5" rx="2" fill="rgb(233,197,75)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="518" font-size="10.5" class="mono">dlopen..</text>
+  </g>
+  <g class="frame">
+    <title>_dl_open (1 samples, 4.76%)</title>
+    <rect x="130.48" y="486" width="54.64" height="17.5" rx="2" fill="rgb(224,186,50)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="499" font-size="10.5" class="mono">_dl_op..</text>
+  </g>
+  <g class="frame">
+    <title>__GI__dl_catch_exception (1 samples, 4.76%)</title>
+    <rect x="130.48" y="467" width="54.64" height="17.5" rx="2" fill="rgb(242,194,95)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="480" font-size="10.5" class="mono">__GI__..</text>
+  </g>
+  <g class="frame">
+    <title>dl_open_worker (1 samples, 4.76%)</title>
+    <rect x="130.48" y="448" width="54.64" height="17.5" rx="2" fill="rgb(238,101,61)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="461" font-size="10.5" class="mono">dl_ope..</text>
+  </g>
+  <g class="frame">
+    <title>__GI__dl_catch_exception (1 samples, 4.76%)</title>
+    <rect x="130.48" y="429" width="54.64" height="17.5" rx="2" fill="rgb(242,194,95)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="442" font-size="10.5" class="mono">__GI__..</text>
+  </g>
+  <g class="frame">
+    <title>dl_open_worker_begin (1 samples, 4.76%)</title>
+    <rect x="130.48" y="410" width="54.64" height="17.5" rx="2" fill="rgb(219,132,71)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="423" font-size="10.5" class="mono">dl_ope..</text>
+  </g>
+  <g class="frame">
+    <title>_dl_open_relocate_one_object (1 samples, 4.76%)</title>
+    <rect x="130.48" y="391" width="54.64" height="17.5" rx="2" fill="rgb(232,204,101)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="404" font-size="10.5" class="mono">_dl_op..</text>
+  </g>
+  <g class="frame">
+    <title>_dl_relocate_object (1 samples, 4.76%)</title>
+    <rect x="130.48" y="372" width="54.64" height="17.5" rx="2" fill="rgb(249,171,83)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="385" font-size="10.5" class="mono">_dl_re..</text>
+  </g>
+  <g class="frame">
+    <title>elf_dynamic_do_Rela (1 samples, 4.76%)</title>
+    <rect x="130.48" y="353" width="54.64" height="17.5" rx="2" fill="rgb(218,115,89)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="366" font-size="10.5" class="mono">elf_dy..</text>
+  </g>
+  <g class="frame">
+    <title>elf_machine_rela (1 samples, 4.76%)</title>
+    <rect x="130.48" y="334" width="54.64" height="17.5" rx="2" fill="rgb(215,196,65)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="347" font-size="10.5" class="mono">elf_ma..</text>
+  </g>
+  <g class="frame">
+    <title>resolve_map (1 samples, 4.76%)</title>
+    <rect x="130.48" y="315" width="54.64" height="17.5" rx="2" fill="rgb(241,99,52)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="328" font-size="10.5" class="mono">resolv..</text>
+  </g>
+  <g class="frame">
+    <title>_dl_lookup_symbol_x (1 samples, 4.76%)</title>
+    <rect x="130.48" y="296" width="54.64" height="17.5" rx="2" fill="rgb(235,158,94)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="309" font-size="10.5" class="mono">_dl_lo..</text>
+  </g>
+  <g class="frame">
+    <title>do_lookup_x (1 samples, 4.76%)</title>
+    <rect x="130.48" y="277" width="54.64" height="17.5" rx="2" fill="rgb(221,181,88)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="290" font-size="10.5" class="mono">do_loo..</text>
+  </g>
+  <g class="frame">
+    <title>check_match (1 samples, 4.76%)</title>
+    <rect x="130.48" y="258" width="54.64" height="17.5" rx="2" fill="rgb(215,196,57)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="134.48" y="271" font-size="10.5" class="mono">check_..</text>
+  </g>
+  <g class="frame">
+    <title>sudo_debug_fork_v1 (1 samples, 4.76%)</title>
+    <rect x="185.71" y="638" width="54.64" height="17.5" rx="2" fill="rgb(224,116,96)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="189.71" y="651" font-size="10.5" class="mono">sudo_d..</text>
+  </g>
+  <g class="frame">
+    <title>__libc_fork (1 samples, 4.76%)</title>
+    <rect x="185.71" y="619" width="54.64" height="17.5" rx="2" fill="rgb(218,118,90)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="189.71" y="632" font-size="10.5" class="mono">__libc..</text>
+  </g>
+  <g class="frame">
+    <title>__GI__Fork (1 samples, 4.76%)</title>
+    <rect x="185.71" y="600" width="54.64" height="17.5" rx="2" fill="rgb(220,206,70)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="189.71" y="613" font-size="10.5" class="mono">__GI__..</text>
+  </g>
+  <g class="frame">
+    <title>arch_fork (1 samples, 4.76%)</title>
+    <rect x="185.71" y="581" width="54.64" height="17.5" rx="2" fill="rgb(242,156,63)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="189.71" y="594" font-size="10.5" class="mono">arch_f..</text>
+  </g>
+  <g class="frame">
+    <title>entry_SYSCALL_64_after_hwframe (1 samples, 4.76%)</title>
+    <rect x="185.71" y="562" width="54.64" height="17.5" rx="2" fill="rgb(243,104,78)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="189.71" y="575" font-size="10.5" class="mono">entry_..</text>
+  </g>
+  <g class="frame">
+    <title>do_syscall_64 (1 samples, 4.76%)</title>
+    <rect x="185.71" y="543" width="54.64" height="17.5" rx="2" fill="rgb(219,162,76)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="189.71" y="556" font-size="10.5" class="mono">do_sys..</text>
+  </g>
+  <g class="frame">
+    <title>x64_sys_call (1 samples, 4.76%)</title>
+    <rect x="185.71" y="524" width="54.64" height="17.5" rx="2" fill="rgb(224,181,90)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="189.71" y="537" font-size="10.5" class="mono">x64_sy..</text>
+  </g>
+  <g class="frame">
+    <title>__x64_sys_clone (1 samples, 4.76%)</title>
+    <rect x="185.71" y="505" width="54.64" height="17.5" rx="2" fill="rgb(239,206,67)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="189.71" y="518" font-size="10.5" class="mono">__x64_..</text>
+  </g>
+  <g class="frame">
+    <title>__do_sys_clone (1 samples, 4.76%)</title>
+    <rect x="185.71" y="486" width="54.64" height="17.5" rx="2" fill="rgb(227,101,57)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="189.71" y="499" font-size="10.5" class="mono">__do_s..</text>
+  </g>
+  <g class="frame">
+    <title>kernel_clone (1 samples, 4.76%)</title>
+    <rect x="185.71" y="467" width="54.64" height="17.5" rx="2" fill="rgb(249,158,60)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="189.71" y="480" font-size="10.5" class="mono">kernel..</text>
+  </g>
+  <g class="frame">
+    <title>copy_process (1 samples, 4.76%)</title>
+    <rect x="185.71" y="448" width="54.64" height="17.5" rx="2" fill="rgb(217,191,88)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="189.71" y="461" font-size="10.5" class="mono">copy_p..</text>
+  </g>
+  <g class="frame">
+    <title>dup_mm.constprop.0 (1 samples, 4.76%)</title>
+    <rect x="185.71" y="429" width="54.64" height="17.5" rx="2" fill="rgb(222,122,51)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="189.71" y="442" font-size="10.5" class="mono">dup_mm..</text>
+  </g>
+  <g class="frame">
+    <title>dup_mmap (1 samples, 4.76%)</title>
+    <rect x="185.71" y="410" width="54.64" height="17.5" rx="2" fill="rgb(244,146,61)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="189.71" y="423" font-size="10.5" class="mono">dup_mm..</text>
+  </g>
+  <g class="frame">
+    <title>[unknown] (7 samples, 33.33%)</title>
+    <rect x="240.95" y="733" width="386.07" height="17.5" rx="2" fill="rgb(235,119,91)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="244.95" y="746" font-size="10.5" class="mono">[unknown]</text>
+  </g>
+  <g class="frame">
+    <title>[unknown] (7 samples, 33.33%)</title>
+    <rect x="240.95" y="714" width="386.07" height="17.5" rx="2" fill="rgb(235,119,91)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="244.95" y="727" font-size="10.5" class="mono">[unknown]</text>
+  </g>
+  <g class="frame">
+    <title>[unknown] (5 samples, 23.81%)</title>
+    <rect x="240.95" y="695" width="275.59" height="17.5" rx="2" fill="rgb(235,119,91)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="244.95" y="708" font-size="10.5" class="mono">[unknown]</text>
+  </g>
+  <g class="frame">
+    <title>[unknown] (2 samples, 9.52%)</title>
+    <rect x="240.95" y="676" width="109.88" height="17.5" rx="2" fill="rgb(235,119,91)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="244.95" y="689" font-size="10.5" class="mono">[unknown]</text>
+  </g>
+  <g class="frame">
+    <title>[unknown] (1 samples, 4.76%)</title>
+    <rect x="240.95" y="657" width="54.64" height="17.5" rx="2" fill="rgb(235,119,91)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="244.95" y="670" font-size="10.5" class="mono">[unkno..</text>
+  </g>
+  <g class="frame">
+    <title>entry_SYSCALL_64_after_hwframe (2 samples, 9.52%)</title>
+    <rect x="351.43" y="676" width="109.88" height="17.5" rx="2" fill="rgb(243,104,78)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="355.43" y="689" font-size="10.5" class="mono">entry_SYSCALL_6..</text>
+  </g>
+  <g class="frame">
+    <title>do_syscall_64 (2 samples, 9.52%)</title>
+    <rect x="351.43" y="657" width="109.88" height="17.5" rx="2" fill="rgb(219,162,76)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="355.43" y="670" font-size="10.5" class="mono">do_syscall_64</text>
+  </g>
+  <g class="frame">
+    <title>x64_sys_call (2 samples, 9.52%)</title>
+    <rect x="351.43" y="638" width="109.88" height="17.5" rx="2" fill="rgb(224,181,90)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="355.43" y="651" font-size="10.5" class="mono">x64_sys_call</text>
+  </g>
+  <g class="frame">
+    <title>__x64_sys_close (1 samples, 4.76%)</title>
+    <rect x="351.43" y="619" width="54.64" height="17.5" rx="2" fill="rgb(235,155,61)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="355.43" y="632" font-size="10.5" class="mono">__x64_..</text>
+  </g>
+  <g class="frame">
+    <title>__fput_sync (1 samples, 4.76%)</title>
+    <rect x="351.43" y="600" width="54.64" height="17.5" rx="2" fill="rgb(220,155,89)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="355.43" y="613" font-size="10.5" class="mono">__fput..</text>
+  </g>
+  <g class="frame">
+    <title>__fput (1 samples, 4.76%)</title>
+    <rect x="351.43" y="581" width="54.64" height="17.5" rx="2" fill="rgb(214,116,61)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="355.43" y="594" font-size="10.5" class="mono">__fput</text>
+  </g>
+  <g class="frame">
+    <title>ext4_release_dir (1 samples, 4.76%)</title>
+    <rect x="351.43" y="562" width="54.64" height="17.5" rx="2" fill="rgb(230,99,79)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="355.43" y="575" font-size="10.5" class="mono">ext4_r..</text>
+  </g>
+  <g class="frame">
+    <title>free_rb_tree_fname (1 samples, 4.76%)</title>
+    <rect x="351.43" y="543" width="54.64" height="17.5" rx="2" fill="rgb(215,171,55)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="355.43" y="556" font-size="10.5" class="mono">free_r..</text>
+  </g>
+  <g class="frame">
+    <title>kfree (1 samples, 4.76%)</title>
+    <rect x="351.43" y="524" width="54.64" height="17.5" rx="2" fill="rgb(231,101,95)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="355.43" y="537" font-size="10.5" class="mono">kfree</text>
+  </g>
+  <g class="frame">
+    <title>__x64_sys_getdents64 (1 samples, 4.76%)</title>
+    <rect x="406.67" y="619" width="54.64" height="17.5" rx="2" fill="rgb(232,206,54)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="410.67" y="632" font-size="10.5" class="mono">__x64_..</text>
+  </g>
+  <g class="frame">
+    <title>iterate_dir (1 samples, 4.76%)</title>
+    <rect x="406.67" y="600" width="54.64" height="17.5" rx="2" fill="rgb(227,207,84)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="410.67" y="613" font-size="10.5" class="mono">iterat..</text>
+  </g>
+  <g class="frame">
+    <title>ext4_readdir (1 samples, 4.76%)</title>
+    <rect x="406.67" y="581" width="54.64" height="17.5" rx="2" fill="rgb(248,163,68)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="410.67" y="594" font-size="10.5" class="mono">ext4_r..</text>
+  </g>
+  <g class="frame">
+    <title>ext4_dx_readdir (1 samples, 4.76%)</title>
+    <rect x="406.67" y="562" width="54.64" height="17.5" rx="2" fill="rgb(237,160,81)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="410.67" y="575" font-size="10.5" class="mono">ext4_d..</text>
+  </g>
+  <g class="frame">
+    <title>ext4_htree_fill_tree (1 samples, 4.76%)</title>
+    <rect x="406.67" y="543" width="54.64" height="17.5" rx="2" fill="rgb(240,108,103)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="410.67" y="556" font-size="10.5" class="mono">ext4_h..</text>
+  </g>
+  <g class="frame">
+    <title>htree_dirblock_to_tree (1 samples, 4.76%)</title>
+    <rect x="406.67" y="524" width="54.64" height="17.5" rx="2" fill="rgb(215,109,60)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="410.67" y="537" font-size="10.5" class="mono">htree_..</text>
+  </g>
+  <g class="frame">
+    <title>ext4fs_dirhash (1 samples, 4.76%)</title>
+    <rect x="406.67" y="505" width="54.64" height="17.5" rx="2" fill="rgb(216,146,67)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="410.67" y="518" font-size="10.5" class="mono">ext4fs..</text>
+  </g>
+  <g class="frame">
+    <title>__ext4fs_dirhash (1 samples, 4.76%)</title>
+    <rect x="406.67" y="486" width="54.64" height="17.5" rx="2" fill="rgb(249,198,62)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="410.67" y="499" font-size="10.5" class="mono">__ext4..</text>
+  </g>
+  <g class="frame">
+    <title>half_md4_transform.isra.0 (1 samples, 4.76%)</title>
+    <rect x="406.67" y="467" width="54.64" height="17.5" rx="2" fill="rgb(221,130,59)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="410.67" y="480" font-size="10.5" class="mono">half_m..</text>
+  </g>
+  <g class="frame">
+    <title>entry_SYSCALL_64_after_hwframe (1 samples, 4.76%)</title>
+    <rect x="517.14" y="695" width="54.64" height="17.5" rx="2" fill="rgb(243,104,78)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="521.14" y="708" font-size="10.5" class="mono">entry_..</text>
+  </g>
+  <g class="frame">
+    <title>do_syscall_64 (1 samples, 4.76%)</title>
+    <rect x="517.14" y="676" width="54.64" height="17.5" rx="2" fill="rgb(219,162,76)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="521.14" y="689" font-size="10.5" class="mono">do_sys..</text>
+  </g>
+  <g class="frame">
+    <title>x64_sys_call (1 samples, 4.76%)</title>
+    <rect x="517.14" y="657" width="54.64" height="17.5" rx="2" fill="rgb(224,181,90)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="521.14" y="670" font-size="10.5" class="mono">x64_sy..</text>
+  </g>
+  <g class="frame">
+    <title>__x64_sys_getdents64 (1 samples, 4.76%)</title>
+    <rect x="517.14" y="638" width="54.64" height="17.5" rx="2" fill="rgb(232,206,54)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="521.14" y="651" font-size="10.5" class="mono">__x64_..</text>
+  </g>
+  <g class="frame">
+    <title>iterate_dir (1 samples, 4.76%)</title>
+    <rect x="517.14" y="619" width="54.64" height="17.5" rx="2" fill="rgb(227,207,84)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="521.14" y="632" font-size="10.5" class="mono">iterat..</text>
+  </g>
+  <g class="frame">
+    <title>ext4_readdir (1 samples, 4.76%)</title>
+    <rect x="517.14" y="600" width="54.64" height="17.5" rx="2" fill="rgb(248,163,68)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="521.14" y="613" font-size="10.5" class="mono">ext4_r..</text>
+  </g>
+  <g class="frame">
+    <title>ext4_dx_readdir (1 samples, 4.76%)</title>
+    <rect x="517.14" y="581" width="54.64" height="17.5" rx="2" fill="rgb(237,160,81)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="521.14" y="594" font-size="10.5" class="mono">ext4_d..</text>
+  </g>
+  <g class="frame">
+    <title>free_rb_tree_fname (1 samples, 4.76%)</title>
+    <rect x="517.14" y="562" width="54.64" height="17.5" rx="2" fill="rgb(215,171,55)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="521.14" y="575" font-size="10.5" class="mono">free_r..</text>
+  </g>
+  <g class="frame">
+    <title>kfree (1 samples, 4.76%)</title>
+    <rect x="517.14" y="543" width="54.64" height="17.5" rx="2" fill="rgb(231,101,95)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="521.14" y="556" font-size="10.5" class="mono">kfree</text>
+  </g>
+  <g class="frame">
+    <title>asm_exc_general_protection (6 samples, 28.57%)</title>
+    <rect x="627.62" y="733" width="330.83" height="17.5" rx="2" fill="rgb(231,212,71)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="631.62" y="746" font-size="10.5" class="mono">asm_exc_general_protection</text>
+  </g>
+  <g class="frame">
+    <title>exc_general_protection (6 samples, 28.57%)</title>
+    <rect x="627.62" y="714" width="330.83" height="17.5" rx="2" fill="rgb(214,96,86)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="631.62" y="727" font-size="10.5" class="mono">exc_general_protection</text>
+  </g>
+  <g class="frame">
+    <title>fixup_umip_exception (1 samples, 4.76%)</title>
+    <rect x="627.62" y="695" width="54.64" height="17.5" rx="2" fill="rgb(235,100,55)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="631.62" y="708" font-size="10.5" class="mono">fixup_..</text>
+  </g>
+  <g class="frame">
+    <title>insn_fetch_from_user (1 samples, 4.76%)</title>
+    <rect x="627.62" y="676" width="54.64" height="17.5" rx="2" fill="rgb(231,162,90)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="631.62" y="689" font-size="10.5" class="mono">insn_f..</text>
+  </g>
+  <g class="frame">
+    <title>force_sig (1 samples, 4.76%)</title>
+    <rect x="682.86" y="695" width="54.64" height="17.5" rx="2" fill="rgb(233,173,73)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="686.86" y="708" font-size="10.5" class="mono">force_..</text>
+  </g>
+  <g class="frame">
+    <title>force_sig_info_to_task (1 samples, 4.76%)</title>
+    <rect x="682.86" y="676" width="54.64" height="17.5" rx="2" fill="rgb(215,151,68)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="686.86" y="689" font-size="10.5" class="mono">force_..</text>
+  </g>
+  <g class="frame">
+    <title>_raw_spin_unlock_irqrestore (1 samples, 4.76%)</title>
+    <rect x="682.86" y="657" width="54.64" height="17.5" rx="2" fill="rgb(234,171,92)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="686.86" y="670" font-size="10.5" class="mono">_raw_s..</text>
+  </g>
+  <g class="frame">
+    <title>irqentry_exit (1 samples, 4.76%)</title>
+    <rect x="738.10" y="695" width="54.64" height="17.5" rx="2" fill="rgb(219,166,68)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="742.10" y="708" font-size="10.5" class="mono">irqent..</text>
+  </g>
+  <g class="frame">
+    <title>irqentry_exit_to_user_mode (1 samples, 4.76%)</title>
+    <rect x="738.10" y="676" width="54.64" height="17.5" rx="2" fill="rgb(252,137,76)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="742.10" y="689" font-size="10.5" class="mono">irqent..</text>
+  </g>
+  <g class="frame">
+    <title>arch_do_signal_or_restart (1 samples, 4.76%)</title>
+    <rect x="738.10" y="657" width="54.64" height="17.5" rx="2" fill="rgb(247,214,75)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="742.10" y="670" font-size="10.5" class="mono">arch_d..</text>
+  </g>
+  <g class="frame">
+    <title>handle_signal (1 samples, 4.76%)</title>
+    <rect x="738.10" y="638" width="54.64" height="17.5" rx="2" fill="rgb(218,171,63)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="742.10" y="651" font-size="10.5" class="mono">handle..</text>
+  </g>
+  <g class="frame">
+    <title>x64_setup_rt_frame (1 samples, 4.76%)</title>
+    <rect x="738.10" y="619" width="54.64" height="17.5" rx="2" fill="rgb(242,132,61)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="742.10" y="632" font-size="10.5" class="mono">x64_se..</text>
+  </g>
+  <g class="frame">
+    <title>get_sigframe (1 samples, 4.76%)</title>
+    <rect x="738.10" y="600" width="54.64" height="17.5" rx="2" fill="rgb(247,171,80)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="742.10" y="613" font-size="10.5" class="mono">get_si..</text>
+  </g>
+  <g class="frame">
+    <title>copy_fpstate_to_sigframe (1 samples, 4.76%)</title>
+    <rect x="738.10" y="581" width="54.64" height="17.5" rx="2" fill="rgb(250,200,91)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="742.10" y="594" font-size="10.5" class="mono">copy_f..</text>
+  </g>
+  <g class="frame">
+    <title>__put_user_nocheck_8 (1 samples, 4.76%)</title>
+    <rect x="738.10" y="562" width="54.64" height="17.5" rx="2" fill="rgb(247,137,100)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="742.10" y="575" font-size="10.5" class="mono">__put_..</text>
+  </g>
+  <g class="frame">
+    <title>entry_SYSCALL_64_after_hwframe (3 samples, 14.29%)</title>
+    <rect x="959.05" y="733" width="165.11" height="17.5" rx="2" fill="rgb(243,104,78)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="963.05" y="746" font-size="10.5" class="mono">entry_SYSCALL_64_after_h..</text>
+  </g>
+  <g class="frame">
+    <title>do_syscall_64 (3 samples, 14.29%)</title>
+    <rect x="959.05" y="714" width="165.11" height="17.5" rx="2" fill="rgb(219,162,76)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="963.05" y="727" font-size="10.5" class="mono">do_syscall_64</text>
+  </g>
+  <g class="frame">
+    <title>x64_sys_call (3 samples, 14.29%)</title>
+    <rect x="959.05" y="695" width="165.11" height="17.5" rx="2" fill="rgb(224,181,90)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="963.05" y="708" font-size="10.5" class="mono">x64_sys_call</text>
+  </g>
+  <g class="frame">
+    <title>__x64_sys_munmap (1 samples, 4.76%)</title>
+    <rect x="959.05" y="676" width="54.64" height="17.5" rx="2" fill="rgb(238,110,97)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="963.05" y="689" font-size="10.5" class="mono">__x64_..</text>
+  </g>
+  <g class="frame">
+    <title>__vm_munmap (1 samples, 4.76%)</title>
+    <rect x="959.05" y="657" width="54.64" height="17.5" rx="2" fill="rgb(221,159,95)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="963.05" y="670" font-size="10.5" class="mono">__vm_m..</text>
+  </g>
+  <g class="frame">
+    <title>do_vmi_munmap (1 samples, 4.76%)</title>
+    <rect x="959.05" y="638" width="54.64" height="17.5" rx="2" fill="rgb(226,174,97)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="963.05" y="651" font-size="10.5" class="mono">do_vmi..</text>
+  </g>
+  <g class="frame">
+    <title>do_vmi_align_munmap (1 samples, 4.76%)</title>
+    <rect x="959.05" y="619" width="54.64" height="17.5" rx="2" fill="rgb(252,123,84)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="963.05" y="632" font-size="10.5" class="mono">do_vmi..</text>
+  </g>
+  <g class="frame">
+    <title>mas_store_gfp (1 samples, 4.76%)</title>
+    <rect x="959.05" y="600" width="54.64" height="17.5" rx="2" fill="rgb(219,161,89)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="963.05" y="613" font-size="10.5" class="mono">mas_st..</text>
+  </g>
+  <g class="frame">
+    <title>mas_node_count_gfp (1 samples, 4.76%)</title>
+    <rect x="959.05" y="581" width="54.64" height="17.5" rx="2" fill="rgb(228,156,63)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="963.05" y="594" font-size="10.5" class="mono">mas_no..</text>
+  </g>
+  <g class="frame">
+    <title>mas_alloc_nodes (1 samples, 4.76%)</title>
+    <rect x="959.05" y="562" width="54.64" height="17.5" rx="2" fill="rgb(241,198,53)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="963.05" y="575" font-size="10.5" class="mono">mas_al..</text>
+  </g>
+  <g class="frame">
+    <title>kmem_cache_alloc_bulk_noprof (1 samples, 4.76%)</title>
+    <rect x="959.05" y="543" width="54.64" height="17.5" rx="2" fill="rgb(236,176,83)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="963.05" y="556" font-size="10.5" class="mono">kmem_c..</text>
+  </g>
+  <g class="frame">
+    <title>__kmem_cache_alloc_bulk (1 samples, 4.76%)</title>
+    <rect x="959.05" y="524" width="54.64" height="17.5" rx="2" fill="rgb(237,195,59)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="963.05" y="537" font-size="10.5" class="mono">__kmem..</text>
+  </g>
+  <g class="frame">
+    <title>___slab_alloc (1 samples, 4.76%)</title>
+    <rect x="959.05" y="505" width="54.64" height="17.5" rx="2" fill="rgb(247,191,101)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="963.05" y="518" font-size="10.5" class="mono">___sla..</text>
+  </g>
+  <g class="frame">
+    <title>get_partial_node.part.0 (1 samples, 4.76%)</title>
+    <rect x="959.05" y="486" width="54.64" height="17.5" rx="2" fill="rgb(227,197,68)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="963.05" y="499" font-size="10.5" class="mono">get_pa..</text>
+  </g>
+  <g class="frame">
+    <title>_raw_spin_unlock_irqrestore (1 samples, 4.76%)</title>
+    <rect x="959.05" y="467" width="54.64" height="17.5" rx="2" fill="rgb(234,171,92)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="963.05" y="480" font-size="10.5" class="mono">_raw_s..</text>
+  </g>
+  <g class="frame">
+    <title>__x64_sys_rt_sigreturn (2 samples, 9.52%)</title>
+    <rect x="1014.29" y="676" width="109.88" height="17.5" rx="2" fill="rgb(213,148,53)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="1018.29" y="689" font-size="10.5" class="mono">__x64_sys_rt_si..</text>
+  </g>
+  <g class="frame">
+    <title>restore_sigcontext (2 samples, 9.52%)</title>
+    <rect x="1014.29" y="657" width="109.88" height="17.5" rx="2" fill="rgb(248,162,97)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="1018.29" y="670" font-size="10.5" class="mono">restore_sigcont..</text>
+  </g>
+  <g class="frame">
+    <title>fpu__restore_sig (2 samples, 9.52%)</title>
+    <rect x="1014.29" y="638" width="109.88" height="17.5" rx="2" fill="rgb(230,117,72)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="1018.29" y="651" font-size="10.5" class="mono">fpu__restore_sig</text>
+  </g>
+  <g class="frame">
+    <title>__fpu_restore_sig (2 samples, 9.52%)</title>
+    <rect x="1014.29" y="619" width="109.88" height="17.5" rx="2" fill="rgb(225,171,77)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="1018.29" y="632" font-size="10.5" class="mono">__fpu_restore_s..</text>
+  </g>
+  <g class="frame">
+    <title>restore_fpregs_from_user (2 samples, 9.52%)</title>
+    <rect x="1014.29" y="600" width="109.88" height="17.5" rx="2" fill="rgb(231,114,94)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="1018.29" y="613" font-size="10.5" class="mono">restore_fpregs_..</text>
+  </g>
+  <g class="frame">
+    <title>__restore_fpregs_from_user (2 samples, 9.52%)</title>
+    <rect x="1014.29" y="581" width="109.88" height="17.5" rx="2" fill="rgb(240,183,71)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="1018.29" y="594" font-size="10.5" class="mono">__restore_fpreg..</text>
+  </g>
+  <text x="20" y="808" font-size="10.5" class="sub">Hover any frame for sample counts and percentage. Bottom-up call stacks (root at bottom, hot leaf at top).</text>
+</svg>

@@ -1,0 +1,15 @@
+[unknown] 1
+[unknown];[unknown];[unknown] 1
+[unknown];[unknown];[unknown];[unknown] 1
+[unknown];[unknown];[unknown];[unknown];[unknown];entry_SYSCALL_64_after_hwframe;do_syscall_64;x64_sys_call;__x64_sys_close;__fput_sync;__fput;ext4_release_dir;free_rb_tree_fname;kfree 1
+[unknown];[unknown];[unknown];[unknown];[unknown];entry_SYSCALL_64_after_hwframe;do_syscall_64;x64_sys_call;__x64_sys_close;__fput_sync;__fput;ext4_release_dir;free_rb_tree_fname;kfree;__slab_free 1
+[unknown];[unknown];[unknown];entry_SYSCALL_64_after_hwframe;do_syscall_64;x64_sys_call;__x64_sys_getdents64;iterate_dir;ext4_readdir;ext4_dx_readdir;call_filldir;filldir64 1
+[unknown];__libc_start_main_impl;__libc_start_call_main;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];___dlopen;dlopen_implementation;_dlerror_run;_dl_catch_error;__GI__dl_catch_exception;dlopen_doit;_dl_open;__GI__dl_catch_exception;dl_open_worker;__GI__dl_catch_exception;dl_open_worker_begin;_dl_open_relocate_one_object;_dl_relocate_object;elf_dynamic_do_Rela;elf_machine_rela;resolve_map;_dl_lookup_symbol_x;do_lookup_x 1
+[unknown];__libc_start_main_impl;__libc_start_call_main;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];__GI_getaddrinfo;gaih_inet;get_nss_addresses;__GI___resolv_context_put 1
+[unknown];__libc_start_main_impl;__libc_start_call_main;[unknown];[unknown];[unknown];[unknown];sudo_dso_load_v1;___dlopen;dlopen_implementation;_dlerror_run;_dl_catch_error;__GI__dl_catch_exception;dlopen_doit;_dl_open;__GI__dl_catch_exception;dl_open_worker;__GI__dl_catch_exception;dl_open_worker_begin;_dl_map_object;_dl_map_object_from_fd;_dl_map_segments;__mmap64;__mmap64;entry_SYSCALL_64_after_hwframe;do_syscall_64;x64_sys_call;__x64_sys_mmap;ksys_mmap_pgoff;vm_mmap_pgoff;do_mmap;mmap_region;__mmap_region 1
+[unknown];__libc_start_main_impl;__libc_start_call_main;[unknown];[unknown];[unknown];sudo_ev_add_v2;__GI___libc_malloc;tcache_get;tcache_get_n;asm_exc_page_fault;exc_page_fault;do_user_addr_fault;handle_mm_fault;__handle_mm_fault;handle_pte_fault;do_wp_page;__folio_throttle_swaprate 1
+[unknown];asm_exc_general_protection;exc_general_protection 2
+[unknown];asm_exc_general_protection;exc_general_protection;fixup_umip_exception;insn_decode_from_regs;insn_get_length;insn_get_immediate;insn_get_displacement;insn_get_modrm;insn_get_opcode;insn_get_prefixes 1
+[unknown];asm_exc_general_protection;exc_general_protection;irqentry_exit;irqentry_exit_to_user_mode 1
+[unknown];entry_SYSCALL_64_after_hwframe;do_syscall_64;x64_sys_call;__x64_sys_rt_sigreturn;restore_sigcontext;fpu__restore_sig;__fpu_restore_sig;restore_fpregs_from_user;__restore_fpregs_from_user 2
+_start;_dl_start;_dl_start_final;_dl_sysdep_start;dl_main;_dl_relocate_object;elf_dynamic_do_Rela;elf_machine_rela_relative;asm_exc_page_fault;exc_page_fault;do_user_addr_fault;handle_mm_fault;__handle_mm_fault;handle_pte_fault;do_fault;do_read_fault;filemap_map_pages;next_uptodate_folio 1

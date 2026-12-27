@@ -1,0 +1,2124 @@
+{
+  "meta": {
+    "git_rev": "cf64066ca5280ce8484e226eb636d239fc36d691",
+    "git_short": "cf64066c",
+    "os": "Linux 6.12.120+ x86_64",
+    "platform": "linux",
+    "arch": "x64",
+    "cpu": "Intel(R) Xeon(R) Processor",
+    "ncpu": 4,
+    "ram_bytes": 16780632064,
+    "zig": "0.17.1",
+    "wasmtime": "wasmtime 52.0.1 (f2806c6e8 2026-12-22)",
+    "counters": "Linux perf stat software counters (vPMU hardware counters unsupported in VM) + GNU /usr/bin/time -v",
+    "ebpf_available": true,
+    "ebpf_note": "Linux bpftrace (bpftrace v0.20.2) and Linux perf stat software counters (vPMU hardware counters unsupported in VM) + GNU /usr/bin/time -v",
+    "linux_capabilities": {
+      "platform": "linux",
+      "arch": "x64",
+      "kernel": "Linux 6.12.120+ x86_64",
+      "perf_event_paranoid": 2,
+      "kptr_restrict": 0,
+      "kallsyms_readable": false,
+      "perf_path": "/usr/local/bin/perf",
+      "perf_prefix": [
+        "/usr/local/bin/perf"
+      ],
+      "perf_version": "perf version 6.8.12",
+      "perf_stat_ok": true,
+      "perf_hw_pmu_ok": false,
+      "perf_stat_error": "hardware PMU counters unavailable (<not supported> in VM); using software perf events",
+      "perf_record_ok": true,
+      "perf_record_event": "cpu-clock",
+      "perf_record_error": null,
+      "bpftrace_path": "/usr/bin/bpftrace",
+      "bpftrace_prefix": [
+        "/usr/bin/sudo",
+        "-n",
+        "/usr/bin/bpftrace"
+      ],
+      "bpftrace_version": "bpftrace v0.20.2",
+      "bpftrace_ok": true,
+      "bpftrace_error": null,
+      "bcc_tools": [],
+      "strace_path": "/usr/bin/strace",
+      "strace_version": "strace -- version 6.8",
+      "valgrind_path": "/usr/bin/valgrind",
+      "gnu_time_path": "/usr/bin/time",
+      "gaps": [
+        "vPMU hardware counters (instructions/cycles/cache-misses) unavailable in VM; using perf SW events + optional callgrind Ir",
+        "BCC tools not installed",
+        "kernel symbols restricted (kptr_restrict=0); stacks will be user-space only"
+      ]
+    },
+    "timestamp_utc": "2026-12-27T12:38:36Z"
+  },
+  "binaries": {
+    "zine_x86_64": {
+      "path": "/tmp/baselines/wave2/bin/zine.x86_64",
+      "bytes": 6205032,
+      "sections": {
+        ".rodata": 1176280,
+        ".eh_frame_hdr": 34092,
+        ".eh_frame": 220984,
+        ".text": 4291859,
+        ".tbss": 262964,
+        ".relro_padding": 2408,
+        ".data": 480240,
+        ".bss": 2692080,
+        ".comment": 19,
+        ".shstrtab": 95
+      }
+    },
+    "zine_x86": {
+      "path": "/tmp/baselines/wave2/bin/zine.x86",
+      "bytes": 5979864,
+      "sections": {
+        ".rodata": 836144,
+        ".eh_frame_hdr": 33748,
+        ".eh_frame": 177396,
+        ".text": 4481999,
+        ".tbss": 262916,
+        ".data": 449704,
+        ".bss": 2336872,
+        ".comment": 19,
+        ".shstrtab": 75
+      }
+    },
+    "zine_wasm32": {
+      "path": "/tmp/baselines/wave2/bin/zine.wasm32.wasm",
+      "bytes": 3852168,
+      "sections": {
+        "type": 832,
+        "import": 1235,
+        "function": 4508,
+        "table": 7,
+        "memory": 7,
+        "global": 9,
+        "export": 60,
+        "element": 6360,
+        "code": 3260904,
+        "data": 578209
+      }
+    }
+  },
+  "wasmtime_compile_ms": 1595.17,
+  "workloads": [
+    {
+      "name": "startup_native_x86_64",
+      "cmd": [
+        "/tmp/baselines/wave2/bin/zine.x86_64",
+        "--quiet",
+        "--no-gui",
+        "--",
+        "/tmp/work/integration/.scratch/fixtures/minimal_exit.exe"
+      ],
+      "warmup": 2,
+      "runs": 7,
+      "checksums": [],
+      "cold": {
+        "user_s": 0,
+        "sys_s": 0,
+        "max_rss_bytes": 2662400,
+        "page_faults": 0,
+        "page_reclaims": 206,
+        "voluntary_csw": 1,
+        "involuntary_csw": 0,
+        "wall_ms": 7.3385
+      },
+      "warm_summary": {
+        "wall_ms": {
+          "n": 7,
+          "min": 6.3636,
+          "p50": 6.6128,
+          "p90": 6.9214,
+          "p95": 6.9333,
+          "p99": 6.9428,
+          "max": 6.9452,
+          "mean": 6.645,
+          "stdev": 0.2296,
+          "iqr": 0.3426
+        },
+        "user_s": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "sys_s": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "max_rss_bytes": {
+          "n": 7,
+          "min": 2662400,
+          "p50": 2662400,
+          "p90": 2662400,
+          "p95": 2662400,
+          "p99": 2662400,
+          "max": 2662400,
+          "mean": 2662400,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "page_reclaims": {
+          "n": 7,
+          "min": 205,
+          "p50": 206,
+          "p90": 206,
+          "p95": 206,
+          "p99": 206,
+          "max": 206,
+          "mean": 205.7143,
+          "stdev": 0.488,
+          "iqr": 0.5
+        },
+        "page_faults": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "voluntary_csw": {
+          "n": 7,
+          "min": 1,
+          "p50": 1,
+          "p90": 1,
+          "p95": 1,
+          "p99": 1,
+          "max": 1,
+          "mean": 1,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "involuntary_csw": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        }
+      },
+      "warm_samples": [
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2662400,
+          "page_faults": 0,
+          "page_reclaims": 205,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 6.9452
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2662400,
+          "page_faults": 0,
+          "page_reclaims": 206,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 6.6128
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2662400,
+          "page_faults": 0,
+          "page_reclaims": 206,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 6.7338
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2662400,
+          "page_faults": 0,
+          "page_reclaims": 206,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 6.9056
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2662400,
+          "page_faults": 0,
+          "page_reclaims": 206,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 6.3943
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2662400,
+          "page_faults": 0,
+          "page_reclaims": 205,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 6.3636
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2662400,
+          "page_faults": 0,
+          "page_reclaims": 206,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 6.5599
+        }
+      ],
+      "rates_summary": {}
+    },
+    {
+      "name": "startup_wasm32_wasmtime",
+      "cmd": [
+        "/usr/local/bin/wasmtime",
+        "--allow-precompiled",
+        "--dir",
+        "/tmp/work/integration/.scratch/fixtures::/fixtures",
+        "/tmp/work/integration/.scratch/zine-bench-dUZlgI/zine.wasm32.cwasm",
+        "--quiet",
+        "--",
+        "/fixtures/minimal_exit.exe"
+      ],
+      "warmup": 2,
+      "runs": 7,
+      "checksums": [],
+      "cold": {
+        "user_s": 0,
+        "sys_s": 0.01,
+        "max_rss_bytes": 38895616,
+        "page_faults": 0,
+        "page_reclaims": 5238,
+        "voluntary_csw": 9,
+        "involuntary_csw": 0,
+        "wall_ms": 44.6252
+      },
+      "warm_summary": {
+        "wall_ms": {
+          "n": 7,
+          "min": 17.0433,
+          "p50": 19.2522,
+          "p90": 19.6224,
+          "p95": 19.8238,
+          "p99": 19.9849,
+          "max": 20.0252,
+          "mean": 18.8782,
+          "stdev": 0.9468,
+          "iqr": 0.7081
+        },
+        "user_s": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "sys_s": {
+          "n": 7,
+          "min": 0,
+          "p50": 0.01,
+          "p90": 0.01,
+          "p95": 0.01,
+          "p99": 0.01,
+          "max": 0.01,
+          "mean": 0.0071,
+          "stdev": 0.0049,
+          "iqr": 0.005
+        },
+        "max_rss_bytes": {
+          "n": 7,
+          "min": 38608896,
+          "p50": 38924288,
+          "p90": 39104512,
+          "p95": 39141376,
+          "p99": 39170867.2,
+          "max": 39178240,
+          "mean": 38903222.8571,
+          "stdev": 209062.298,
+          "iqr": 276480
+        },
+        "page_reclaims": {
+          "n": 7,
+          "min": 5233,
+          "p50": 5235,
+          "p90": 5237.8,
+          "p95": 5238.4,
+          "p99": 5238.88,
+          "max": 5239,
+          "mean": 5235.5714,
+          "stdev": 2.2254,
+          "iqr": 3
+        },
+        "page_faults": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "voluntary_csw": {
+          "n": 7,
+          "min": 9,
+          "p50": 11,
+          "p90": 13.4,
+          "p95": 13.7,
+          "p99": 13.94,
+          "max": 14,
+          "mean": 11.4286,
+          "stdev": 1.7182,
+          "iqr": 2
+        },
+        "involuntary_csw": {
+          "n": 7,
+          "min": 0,
+          "p50": 1,
+          "p90": 1,
+          "p95": 1,
+          "p99": 1,
+          "max": 1,
+          "mean": 0.5714,
+          "stdev": 0.5345,
+          "iqr": 1
+        }
+      },
+      "warm_samples": [
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 39026688,
+          "page_faults": 0,
+          "page_reclaims": 5237,
+          "voluntary_csw": 9,
+          "involuntary_csw": 1,
+          "wall_ms": 19.2677
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0.01,
+          "max_rss_bytes": 38871040,
+          "page_faults": 0,
+          "page_reclaims": 5235,
+          "voluntary_csw": 11,
+          "involuntary_csw": 1,
+          "wall_ms": 19.3538
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0.01,
+          "max_rss_bytes": 38658048,
+          "page_faults": 0,
+          "page_reclaims": 5233,
+          "voluntary_csw": 12,
+          "involuntary_csw": 1,
+          "wall_ms": 19.2522
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0.01,
+          "max_rss_bytes": 38608896,
+          "page_faults": 0,
+          "page_reclaims": 5233,
+          "voluntary_csw": 14,
+          "involuntary_csw": 0,
+          "wall_ms": 18.4866
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0.01,
+          "max_rss_bytes": 39178240,
+          "page_faults": 0,
+          "page_reclaims": 5239,
+          "voluntary_csw": 11,
+          "involuntary_csw": 0,
+          "wall_ms": 20.0252
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 39055360,
+          "page_faults": 0,
+          "page_reclaims": 5237,
+          "voluntary_csw": 10,
+          "involuntary_csw": 1,
+          "wall_ms": 18.7187
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0.01,
+          "max_rss_bytes": 38924288,
+          "page_faults": 0,
+          "page_reclaims": 5235,
+          "voluntary_csw": 13,
+          "involuntary_csw": 0,
+          "wall_ms": 17.0433
+        }
+      ],
+      "rates_summary": {}
+    },
+    {
+      "name": "cpubench_fixed_native_x86_64",
+      "cmd": [
+        "/tmp/baselines/wave2/bin/zine.x86_64",
+        "--quiet",
+        "--no-gui",
+        "--",
+        "/tmp/work/integration/.scratch/fixtures/cpubench_fixed.exe"
+      ],
+      "warmup": 2,
+      "runs": 7,
+      "checksums": [
+        "0x755a2411"
+      ],
+      "cold": {
+        "user_s": 0,
+        "sys_s": 0,
+        "max_rss_bytes": 2793472,
+        "page_faults": 0,
+        "page_reclaims": 228,
+        "voluntary_csw": 1,
+        "involuntary_csw": 0,
+        "wall_ms": 7.176
+      },
+      "warm_summary": {
+        "wall_ms": {
+          "n": 7,
+          "min": 6.7413,
+          "p50": 6.9001,
+          "p90": 7.1388,
+          "p95": 7.1412,
+          "p99": 7.143,
+          "max": 7.1435,
+          "mean": 6.9453,
+          "stdev": 0.1584,
+          "iqr": 0.2378
+        },
+        "user_s": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "sys_s": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "max_rss_bytes": {
+          "n": 7,
+          "min": 2793472,
+          "p50": 2793472,
+          "p90": 2793472,
+          "p95": 2793472,
+          "p99": 2793472,
+          "max": 2793472,
+          "mean": 2793472,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "page_reclaims": {
+          "n": 7,
+          "min": 228,
+          "p50": 228,
+          "p90": 229,
+          "p95": 229,
+          "p99": 229,
+          "max": 229,
+          "mean": 228.2857,
+          "stdev": 0.488,
+          "iqr": 0.5
+        },
+        "page_faults": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "voluntary_csw": {
+          "n": 7,
+          "min": 1,
+          "p50": 1,
+          "p90": 1,
+          "p95": 1,
+          "p99": 1,
+          "max": 1,
+          "mean": 1,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "involuntary_csw": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        }
+      },
+      "warm_samples": [
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2793472,
+          "page_faults": 0,
+          "page_reclaims": 228,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 7.0184
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2793472,
+          "page_faults": 0,
+          "page_reclaims": 229,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 6.9001
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2793472,
+          "page_faults": 0,
+          "page_reclaims": 229,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 7.1357
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2793472,
+          "page_faults": 0,
+          "page_reclaims": 228,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 6.7974
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2793472,
+          "page_faults": 0,
+          "page_reclaims": 228,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 6.7413
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2793472,
+          "page_faults": 0,
+          "page_reclaims": 228,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 7.1435
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2793472,
+          "page_faults": 0,
+          "page_reclaims": 228,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 6.881
+        }
+      ],
+      "rates_summary": {}
+    },
+    {
+      "name": "cpubench_fixed_interp_x86_64",
+      "cmd": [
+        "/tmp/baselines/wave2/bin/zine.x86_64",
+        "--quiet",
+        "--no-gui",
+        "--interpret",
+        "--",
+        "/tmp/work/integration/.scratch/fixtures/cpubench_fixed.exe"
+      ],
+      "warmup": 2,
+      "runs": 7,
+      "checksums": [
+        "0x755a2411"
+      ],
+      "cold": {
+        "user_s": 0,
+        "sys_s": 0,
+        "max_rss_bytes": 3579904,
+        "page_faults": 0,
+        "page_reclaims": 288,
+        "voluntary_csw": 1,
+        "involuntary_csw": 0,
+        "wall_ms": 7.2703
+      },
+      "warm_summary": {
+        "wall_ms": {
+          "n": 7,
+          "min": 6.8571,
+          "p50": 6.9853,
+          "p90": 7.0321,
+          "p95": 7.0451,
+          "p99": 7.0555,
+          "max": 7.0581,
+          "mean": 6.9744,
+          "stdev": 0.0636,
+          "iqr": 0.0538
+        },
+        "user_s": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "sys_s": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "max_rss_bytes": {
+          "n": 7,
+          "min": 3579904,
+          "p50": 3579904,
+          "p90": 3579904,
+          "p95": 3579904,
+          "p99": 3579904,
+          "max": 3579904,
+          "mean": 3579904,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "page_reclaims": {
+          "n": 7,
+          "min": 287,
+          "p50": 288,
+          "p90": 289,
+          "p95": 289,
+          "p99": 289,
+          "max": 289,
+          "mean": 288.1429,
+          "stdev": 0.6901,
+          "iqr": 0.5
+        },
+        "page_faults": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "voluntary_csw": {
+          "n": 7,
+          "min": 1,
+          "p50": 1,
+          "p90": 1,
+          "p95": 1,
+          "p99": 1,
+          "max": 1,
+          "mean": 1,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "involuntary_csw": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        }
+      },
+      "warm_samples": [
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 3579904,
+          "page_faults": 0,
+          "page_reclaims": 289,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 7.0147
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 3579904,
+          "page_faults": 0,
+          "page_reclaims": 288,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 6.8571
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 3579904,
+          "page_faults": 0,
+          "page_reclaims": 288,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 6.9993
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 3579904,
+          "page_faults": 0,
+          "page_reclaims": 289,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 6.9853
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 3579904,
+          "page_faults": 0,
+          "page_reclaims": 287,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 7.0581
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 3579904,
+          "page_faults": 0,
+          "page_reclaims": 288,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 6.9637
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 3579904,
+          "page_faults": 0,
+          "page_reclaims": 288,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 6.9426
+        }
+      ],
+      "rates_summary": {}
+    },
+    {
+      "name": "cpubench_fixed_wasm32_wasmtime",
+      "cmd": [
+        "/usr/local/bin/wasmtime",
+        "--allow-precompiled",
+        "--dir",
+        "/tmp/work/integration/.scratch/fixtures::/fixtures",
+        "/tmp/work/integration/.scratch/zine-bench-dUZlgI/zine.wasm32.cwasm",
+        "--quiet",
+        "--",
+        "/fixtures/cpubench_fixed.exe"
+      ],
+      "warmup": 1,
+      "runs": 3,
+      "checksums": [
+        "0x755a2411"
+      ],
+      "cold": {
+        "user_s": 0,
+        "sys_s": 0.01,
+        "max_rss_bytes": 39890944,
+        "page_faults": 0,
+        "page_reclaims": 5291,
+        "voluntary_csw": 9,
+        "involuntary_csw": 0,
+        "wall_ms": 22.4961
+      },
+      "warm_summary": {
+        "wall_ms": {
+          "n": 3,
+          "min": 21.6656,
+          "p50": 22.0401,
+          "p90": 23.9146,
+          "p95": 24.1489,
+          "p99": 24.3363,
+          "max": 24.3832,
+          "mean": 22.6963,
+          "stdev": 1.4728,
+          "iqr": 1.3588
+        },
+        "user_s": {
+          "n": 3,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "sys_s": {
+          "n": 3,
+          "min": 0,
+          "p50": 0.01,
+          "p90": 0.01,
+          "p95": 0.01,
+          "p99": 0.01,
+          "max": 0.01,
+          "mean": 0.0067,
+          "stdev": 0.0058,
+          "iqr": 0.005
+        },
+        "max_rss_bytes": {
+          "n": 3,
+          "min": 39620608,
+          "p50": 39690240,
+          "p90": 39850803.2,
+          "p95": 39870873.6,
+          "p99": 39886929.92,
+          "max": 39890944,
+          "mean": 39733930.6667,
+          "stdev": 140363.9697,
+          "iqr": 135168
+        },
+        "page_reclaims": {
+          "n": 3,
+          "min": 5284,
+          "p50": 5285,
+          "p90": 5289,
+          "p95": 5289.5,
+          "p99": 5289.9,
+          "max": 5290,
+          "mean": 5286.3333,
+          "stdev": 3.2146,
+          "iqr": 3
+        },
+        "page_faults": {
+          "n": 3,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "voluntary_csw": {
+          "n": 3,
+          "min": 11,
+          "p50": 12,
+          "p90": 12.8,
+          "p95": 12.9,
+          "p99": 12.98,
+          "max": 13,
+          "mean": 12,
+          "stdev": 1,
+          "iqr": 1
+        },
+        "involuntary_csw": {
+          "n": 3,
+          "min": 0,
+          "p50": 1,
+          "p90": 1.8,
+          "p95": 1.9,
+          "p99": 1.98,
+          "max": 2,
+          "mean": 1,
+          "stdev": 1,
+          "iqr": 1
+        }
+      },
+      "warm_samples": [
+        {
+          "user_s": 0,
+          "sys_s": 0.01,
+          "max_rss_bytes": 39890944,
+          "page_faults": 0,
+          "page_reclaims": 5290,
+          "voluntary_csw": 13,
+          "involuntary_csw": 2,
+          "wall_ms": 24.3832
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 39690240,
+          "page_faults": 0,
+          "page_reclaims": 5285,
+          "voluntary_csw": 11,
+          "involuntary_csw": 1,
+          "wall_ms": 22.0401
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0.01,
+          "max_rss_bytes": 39620608,
+          "page_faults": 0,
+          "page_reclaims": 5284,
+          "voluntary_csw": 12,
+          "involuntary_csw": 0,
+          "wall_ms": 21.6656
+        }
+      ],
+      "rates_summary": {}
+    },
+    {
+      "name": "cpubench_rates_native_x86_64",
+      "cmd": [
+        "/tmp/baselines/wave2/bin/zine.x86_64",
+        "--quiet",
+        "--no-gui",
+        "--",
+        "/tmp/work/integration/.scratch/fixtures/cpubench_win32.exe"
+      ],
+      "warmup": 1,
+      "runs": 3,
+      "checksums": [],
+      "cold": {
+        "user_s": 0.63,
+        "sys_s": 0.16,
+        "max_rss_bytes": 2924544,
+        "page_faults": 0,
+        "page_reclaims": 229,
+        "voluntary_csw": 1,
+        "involuntary_csw": 1,
+        "wall_ms": 807.5329
+      },
+      "warm_summary": {
+        "wall_ms": {
+          "n": 3,
+          "min": 809.4649,
+          "p50": 809.4787,
+          "p90": 809.5046,
+          "p95": 809.5079,
+          "p99": 809.5105,
+          "max": 809.5111,
+          "mean": 809.4849,
+          "stdev": 0.0237,
+          "iqr": 0.0231
+        },
+        "user_s": {
+          "n": 3,
+          "min": 0.62,
+          "p50": 0.62,
+          "p90": 0.628,
+          "p95": 0.629,
+          "p99": 0.6298,
+          "max": 0.63,
+          "mean": 0.6233,
+          "stdev": 0.0058,
+          "iqr": 0.005
+        },
+        "sys_s": {
+          "n": 3,
+          "min": 0.16,
+          "p50": 0.17,
+          "p90": 0.17,
+          "p95": 0.17,
+          "p99": 0.17,
+          "max": 0.17,
+          "mean": 0.1667,
+          "stdev": 0.0058,
+          "iqr": 0.005
+        },
+        "max_rss_bytes": {
+          "n": 3,
+          "min": 2924544,
+          "p50": 2924544,
+          "p90": 2924544,
+          "p95": 2924544,
+          "p99": 2924544,
+          "max": 2924544,
+          "mean": 2924544,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "page_reclaims": {
+          "n": 3,
+          "min": 229,
+          "p50": 229,
+          "p90": 229,
+          "p95": 229,
+          "p99": 229,
+          "max": 229,
+          "mean": 229,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "page_faults": {
+          "n": 3,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "voluntary_csw": {
+          "n": 3,
+          "min": 1,
+          "p50": 1,
+          "p90": 1,
+          "p95": 1,
+          "p99": 1,
+          "max": 1,
+          "mean": 1,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "involuntary_csw": {
+          "n": 3,
+          "min": 3,
+          "p50": 4,
+          "p90": 6.4,
+          "p95": 6.7,
+          "p99": 6.94,
+          "max": 7,
+          "mean": 4.6667,
+          "stdev": 2.0817,
+          "iqr": 2
+        }
+      },
+      "warm_samples": [
+        {
+          "user_s": 0.63,
+          "sys_s": 0.16,
+          "max_rss_bytes": 2924544,
+          "page_faults": 0,
+          "page_reclaims": 229,
+          "voluntary_csw": 1,
+          "involuntary_csw": 4,
+          "wall_ms": 809.5111
+        },
+        {
+          "user_s": 0.62,
+          "sys_s": 0.17,
+          "max_rss_bytes": 2924544,
+          "page_faults": 0,
+          "page_reclaims": 229,
+          "voluntary_csw": 1,
+          "involuntary_csw": 3,
+          "wall_ms": 809.4787
+        },
+        {
+          "user_s": 0.62,
+          "sys_s": 0.17,
+          "max_rss_bytes": 2924544,
+          "page_faults": 0,
+          "page_reclaims": 229,
+          "voluntary_csw": 1,
+          "involuntary_csw": 7,
+          "wall_ms": 809.4649
+        }
+      ],
+      "rates_summary": {
+        "integer_kops_s": {
+          "n": 3,
+          "min": 230800,
+          "p50": 261635,
+          "p90": 262719,
+          "p95": 262854.5,
+          "p99": 262962.9,
+          "max": 262990,
+          "mean": 251808.3333,
+          "stdev": 18206.3604,
+          "iqr": 16095
+        },
+        "memory_kb_s": {
+          "n": 3,
+          "min": 20267520,
+          "p50": 20497440,
+          "p90": 20573472,
+          "p95": 20582976,
+          "p99": 20590579.2,
+          "max": 20592480,
+          "mean": 20452480,
+          "stdev": 167080.225,
+          "iqr": 162480
+        },
+        "string_kops_s": {
+          "n": 3,
+          "min": 57697,
+          "p50": 58350,
+          "p90": 58962,
+          "p95": 59038.5,
+          "p99": 59099.7,
+          "max": 59115,
+          "mean": 58387.3333,
+          "stdev": 709.7368,
+          "iqr": 709
+        },
+        "sieve_iter_s": {
+          "n": 3,
+          "min": 69240,
+          "p50": 70175,
+          "p90": 70291,
+          "p95": 70305.5,
+          "p99": 70317.1,
+          "max": 70320,
+          "mean": 69911.6667,
+          "stdev": 586.1811,
+          "iqr": 540
+        }
+      }
+    },
+    {
+      "name": "gdi_bench_native_x86_64",
+      "cmd": [
+        "/tmp/baselines/wave2/bin/zine.x86_64",
+        "--quiet",
+        "--no-gui",
+        "--",
+        "/tmp/work/integration/.scratch/fixtures/gdi_bench.exe"
+      ],
+      "warmup": 2,
+      "runs": 7,
+      "checksums": [],
+      "cold": {
+        "user_s": 0,
+        "sys_s": 0,
+        "max_rss_bytes": 4890624,
+        "page_faults": 0,
+        "page_reclaims": 683,
+        "voluntary_csw": 1,
+        "involuntary_csw": 1,
+        "wall_ms": 17.0339
+      },
+      "warm_summary": {
+        "wall_ms": {
+          "n": 7,
+          "min": 13.9905,
+          "p50": 14.5074,
+          "p90": 14.8396,
+          "p95": 14.9787,
+          "p99": 15.09,
+          "max": 15.1178,
+          "mean": 14.4924,
+          "stdev": 0.3592,
+          "iqr": 0.3258
+        },
+        "user_s": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "sys_s": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "max_rss_bytes": {
+          "n": 7,
+          "min": 4890624,
+          "p50": 4890624,
+          "p90": 4890624,
+          "p95": 4890624,
+          "p99": 4890624,
+          "max": 4890624,
+          "mean": 4890624,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "page_reclaims": {
+          "n": 7,
+          "min": 682,
+          "p50": 682,
+          "p90": 683,
+          "p95": 683,
+          "p99": 683,
+          "max": 683,
+          "mean": 682.2857,
+          "stdev": 0.488,
+          "iqr": 0.5
+        },
+        "page_faults": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "voluntary_csw": {
+          "n": 7,
+          "min": 1,
+          "p50": 1,
+          "p90": 1,
+          "p95": 1,
+          "p99": 1,
+          "max": 1,
+          "mean": 1,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "involuntary_csw": {
+          "n": 7,
+          "min": 0,
+          "p50": 1,
+          "p90": 1.4,
+          "p95": 1.7,
+          "p99": 1.94,
+          "max": 2,
+          "mean": 0.7143,
+          "stdev": 0.7559,
+          "iqr": 1
+        }
+      },
+      "warm_samples": [
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 4890624,
+          "page_faults": 0,
+          "page_reclaims": 683,
+          "voluntary_csw": 1,
+          "involuntary_csw": 1,
+          "wall_ms": 14.5873
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 4890624,
+          "page_faults": 0,
+          "page_reclaims": 682,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 14.5074
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 4890624,
+          "page_faults": 0,
+          "page_reclaims": 683,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 15.1178
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 4890624,
+          "page_faults": 0,
+          "page_reclaims": 682,
+          "voluntary_csw": 1,
+          "involuntary_csw": 1,
+          "wall_ms": 14.6541
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 4890624,
+          "page_faults": 0,
+          "page_reclaims": 682,
+          "voluntary_csw": 1,
+          "involuntary_csw": 2,
+          "wall_ms": 14.3885
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 4890624,
+          "page_faults": 0,
+          "page_reclaims": 682,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 13.9905
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 4890624,
+          "page_faults": 0,
+          "page_reclaims": 682,
+          "voluntary_csw": 1,
+          "involuntary_csw": 1,
+          "wall_ms": 14.2013
+        }
+      ],
+      "rates_summary": {}
+    },
+    {
+      "name": "gdi_bench_wasm32_wasmtime",
+      "cmd": [
+        "/usr/local/bin/wasmtime",
+        "--allow-precompiled",
+        "--dir",
+        "/tmp/work/integration/.scratch/fixtures::/fixtures",
+        "/tmp/work/integration/.scratch/zine-bench-dUZlgI/zine.wasm32.cwasm",
+        "--quiet",
+        "--",
+        "/fixtures/gdi_bench.exe"
+      ],
+      "warmup": 1,
+      "runs": 3,
+      "checksums": [],
+      "cold": {
+        "user_s": 0.01,
+        "sys_s": 0.01,
+        "max_rss_bytes": 42663936,
+        "page_faults": 0,
+        "page_reclaims": 5815,
+        "voluntary_csw": 15,
+        "involuntary_csw": 2,
+        "wall_ms": 37.8205
+      },
+      "warm_summary": {
+        "wall_ms": {
+          "n": 3,
+          "min": 35.736,
+          "p50": 36.3105,
+          "p90": 37.9016,
+          "p95": 38.1005,
+          "p99": 38.2596,
+          "max": 38.2994,
+          "mean": 36.782,
+          "stdev": 1.3452,
+          "iqr": 1.2817
+        },
+        "user_s": {
+          "n": 3,
+          "min": 0.01,
+          "p50": 0.01,
+          "p90": 0.01,
+          "p95": 0.01,
+          "p99": 0.01,
+          "max": 0.01,
+          "mean": 0.01,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "sys_s": {
+          "n": 3,
+          "min": 0.01,
+          "p50": 0.01,
+          "p90": 0.018,
+          "p95": 0.019,
+          "p99": 0.0198,
+          "max": 0.02,
+          "mean": 0.0133,
+          "stdev": 0.0058,
+          "iqr": 0.005
+        },
+        "max_rss_bytes": {
+          "n": 3,
+          "min": 42504192,
+          "p50": 42655744,
+          "p90": 42668851.2,
+          "p95": 42670489.6,
+          "p99": 42671800.32,
+          "max": 42672128,
+          "mean": 42610688,
+          "stdev": 92591.3461,
+          "iqr": 83968
+        },
+        "page_reclaims": {
+          "n": 3,
+          "min": 5812,
+          "p50": 5814,
+          "p90": 5814.8,
+          "p95": 5814.9,
+          "p99": 5814.98,
+          "max": 5815,
+          "mean": 5813.6667,
+          "stdev": 1.5275,
+          "iqr": 1.5
+        },
+        "page_faults": {
+          "n": 3,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "voluntary_csw": {
+          "n": 3,
+          "min": 9,
+          "p50": 11,
+          "p90": 13.4,
+          "p95": 13.7,
+          "p99": 13.94,
+          "max": 14,
+          "mean": 11.3333,
+          "stdev": 2.5166,
+          "iqr": 2.5
+        },
+        "involuntary_csw": {
+          "n": 3,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        }
+      },
+      "warm_samples": [
+        {
+          "user_s": 0.01,
+          "sys_s": 0.02,
+          "max_rss_bytes": 42672128,
+          "page_faults": 0,
+          "page_reclaims": 5815,
+          "voluntary_csw": 11,
+          "involuntary_csw": 0,
+          "wall_ms": 38.2994
+        },
+        {
+          "user_s": 0.01,
+          "sys_s": 0.01,
+          "max_rss_bytes": 42655744,
+          "page_faults": 0,
+          "page_reclaims": 5814,
+          "voluntary_csw": 14,
+          "involuntary_csw": 0,
+          "wall_ms": 36.3105
+        },
+        {
+          "user_s": 0.01,
+          "sys_s": 0.01,
+          "max_rss_bytes": 42504192,
+          "page_faults": 0,
+          "page_reclaims": 5812,
+          "voluntary_csw": 9,
+          "involuntary_csw": 0,
+          "wall_ms": 35.736
+        }
+      ],
+      "rates_summary": {}
+    },
+    {
+      "name": "io_bench_native_x86_64",
+      "cmd": [
+        "/tmp/baselines/wave2/bin/zine.x86_64",
+        "--quiet",
+        "--no-gui",
+        "--",
+        "/tmp/work/integration/.scratch/fixtures/io_bench.exe"
+      ],
+      "warmup": 2,
+      "runs": 7,
+      "checksums": [],
+      "cold": {
+        "user_s": 0,
+        "sys_s": 0.01,
+        "max_rss_bytes": 2924544,
+        "page_faults": 0,
+        "page_reclaims": 215,
+        "voluntary_csw": 1,
+        "involuntary_csw": 1,
+        "wall_ms": 17.4246
+      },
+      "warm_summary": {
+        "wall_ms": {
+          "n": 7,
+          "min": 15.9268,
+          "p50": 16.1776,
+          "p90": 16.5692,
+          "p95": 16.5935,
+          "p99": 16.613,
+          "max": 16.6179,
+          "mean": 16.2518,
+          "stdev": 0.2496,
+          "iqr": 0.2987
+        },
+        "user_s": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "sys_s": {
+          "n": 7,
+          "min": 0,
+          "p50": 0.01,
+          "p90": 0.01,
+          "p95": 0.01,
+          "p99": 0.01,
+          "max": 0.01,
+          "mean": 0.0071,
+          "stdev": 0.0049,
+          "iqr": 0.005
+        },
+        "max_rss_bytes": {
+          "n": 7,
+          "min": 2924544,
+          "p50": 2924544,
+          "p90": 2976972.8,
+          "p95": 3016294.4,
+          "p99": 3047751.68,
+          "max": 3055616,
+          "mean": 2943268.5714,
+          "stdev": 49540.5594,
+          "iqr": 0
+        },
+        "page_reclaims": {
+          "n": 7,
+          "min": 216,
+          "p50": 216,
+          "p90": 216.4,
+          "p95": 216.7,
+          "p99": 216.94,
+          "max": 217,
+          "mean": 216.1429,
+          "stdev": 0.378,
+          "iqr": 0
+        },
+        "page_faults": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "voluntary_csw": {
+          "n": 7,
+          "min": 1,
+          "p50": 1,
+          "p90": 1,
+          "p95": 1,
+          "p99": 1,
+          "max": 1,
+          "mean": 1,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "involuntary_csw": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 1,
+          "p95": 1,
+          "p99": 1,
+          "max": 1,
+          "mean": 0.4286,
+          "stdev": 0.5345,
+          "iqr": 1
+        }
+      },
+      "warm_samples": [
+        {
+          "user_s": 0,
+          "sys_s": 0.01,
+          "max_rss_bytes": 2924544,
+          "page_faults": 0,
+          "page_reclaims": 216,
+          "voluntary_csw": 1,
+          "involuntary_csw": 1,
+          "wall_ms": 16.2821
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0.01,
+          "max_rss_bytes": 2924544,
+          "page_faults": 0,
+          "page_reclaims": 216,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 16.5367
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0.01,
+          "max_rss_bytes": 2924544,
+          "page_faults": 0,
+          "page_reclaims": 216,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 16.1776
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2924544,
+          "page_faults": 0,
+          "page_reclaims": 216,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 15.9268
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0.01,
+          "max_rss_bytes": 2924544,
+          "page_faults": 0,
+          "page_reclaims": 216,
+          "voluntary_csw": 1,
+          "involuntary_csw": 1,
+          "wall_ms": 16.0521
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2924544,
+          "page_faults": 0,
+          "page_reclaims": 216,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 16.6179
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0.01,
+          "max_rss_bytes": 3055616,
+          "page_faults": 0,
+          "page_reclaims": 217,
+          "voluntary_csw": 1,
+          "involuntary_csw": 1,
+          "wall_ms": 16.1692
+        }
+      ],
+      "rates_summary": {}
+    },
+    {
+      "name": "startup_native_path200",
+      "cmd": [
+        "/tmp/baselines/wave2/bin/zine.x86_64",
+        "--quiet",
+        "--no-gui",
+        "--",
+        "/tmp/work/integration/.scratch/fixtures/minimal_exit.exe"
+      ],
+      "warmup": 2,
+      "runs": 7,
+      "checksums": [],
+      "cold": {
+        "user_s": 0,
+        "sys_s": 0,
+        "max_rss_bytes": 2924544,
+        "page_faults": 0,
+        "page_reclaims": 248,
+        "voluntary_csw": 1,
+        "involuntary_csw": 0,
+        "wall_ms": 7.2948
+      },
+      "warm_summary": {
+        "wall_ms": {
+          "n": 7,
+          "min": 7.0115,
+          "p50": 7.3014,
+          "p90": 7.6947,
+          "p95": 7.7158,
+          "p99": 7.7328,
+          "max": 7.737,
+          "mean": 7.3457,
+          "stdev": 0.2707,
+          "iqr": 0.3515
+        },
+        "user_s": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "sys_s": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "max_rss_bytes": {
+          "n": 7,
+          "min": 2924544,
+          "p50": 2924544,
+          "p90": 2924544,
+          "p95": 2924544,
+          "p99": 2924544,
+          "max": 2924544,
+          "mean": 2924544,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "page_reclaims": {
+          "n": 7,
+          "min": 248,
+          "p50": 248,
+          "p90": 249,
+          "p95": 249,
+          "p99": 249,
+          "max": 249,
+          "mean": 248.2857,
+          "stdev": 0.488,
+          "iqr": 0.5
+        },
+        "page_faults": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "voluntary_csw": {
+          "n": 7,
+          "min": 1,
+          "p50": 1,
+          "p90": 1,
+          "p95": 1,
+          "p99": 1,
+          "max": 1,
+          "mean": 1,
+          "stdev": 0,
+          "iqr": 0
+        },
+        "involuntary_csw": {
+          "n": 7,
+          "min": 0,
+          "p50": 0,
+          "p90": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "mean": 0,
+          "stdev": 0,
+          "iqr": 0
+        }
+      },
+      "warm_samples": [
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2924544,
+          "page_faults": 0,
+          "page_reclaims": 248,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 7.3014
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2924544,
+          "page_faults": 0,
+          "page_reclaims": 248,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 7.0115
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2924544,
+          "page_faults": 0,
+          "page_reclaims": 249,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 7.2182
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2924544,
+          "page_faults": 0,
+          "page_reclaims": 248,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 7.737
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2924544,
+          "page_faults": 0,
+          "page_reclaims": 248,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 7.6665
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2924544,
+          "page_faults": 0,
+          "page_reclaims": 249,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 7.3701
+        },
+        {
+          "user_s": 0,
+          "sys_s": 0,
+          "max_rss_bytes": 2924544,
+          "page_faults": 0,
+          "page_reclaims": 248,
+          "voluntary_csw": 1,
+          "involuntary_csw": 0,
+          "wall_ms": 7.1153
+        }
+      ],
+      "rates_summary": {}
+    }
+  ],
+  "ab_comparisons": [
+    {
+      "name": "startup_native_x86_64",
+      "pairs": 7,
+      "baseline_p50_wall_ms": 7.079,
+      "optimized_p50_wall_ms": 6.3553,
+      "wall_speedup": 1.1139,
+      "baseline_p50_insns": 0,
+      "optimized_p50_insns": 0,
+      "insns_reduction_pct": 0,
+      "baseline_p50_rss_bytes": 3776512,
+      "optimized_p50_rss_bytes": 2662400,
+      "rss_reduction_pct": 29.5,
+      "paired_wall_ratio_p50": 1.1326,
+      "paired_wall_ratio_iqr": 0.0368,
+      "checksums_match": true
+    },
+    {
+      "name": "cpubench_fixed_native_x86_64",
+      "pairs": 7,
+      "baseline_p50_wall_ms": 8.4688,
+      "optimized_p50_wall_ms": 7.649,
+      "wall_speedup": 1.1072,
+      "baseline_p50_insns": 0,
+      "optimized_p50_insns": 0,
+      "insns_reduction_pct": 0,
+      "baseline_p50_rss_bytes": 3776512,
+      "optimized_p50_rss_bytes": 2793472,
+      "rss_reduction_pct": 26.03,
+      "paired_wall_ratio_p50": 1.0792,
+      "paired_wall_ratio_iqr": 0.0576,
+      "checksums_match": true
+    },
+    {
+      "name": "cpubench_fixed_interp_x86_64",
+      "pairs": 7,
+      "baseline_p50_wall_ms": 8.5657,
+      "optimized_p50_wall_ms": 7.4087,
+      "wall_speedup": 1.1562,
+      "baseline_p50_insns": 0,
+      "optimized_p50_insns": 0,
+      "insns_reduction_pct": 0,
+      "baseline_p50_rss_bytes": 4362240,
+      "optimized_p50_rss_bytes": 3579904,
+      "rss_reduction_pct": 17.93,
+      "paired_wall_ratio_p50": 1.1376,
+      "paired_wall_ratio_iqr": 0.0151,
+      "checksums_match": true
+    },
+    {
+      "name": "gdi_bench_native_x86_64",
+      "pairs": 7,
+      "baseline_p50_wall_ms": 14.5436,
+      "optimized_p50_wall_ms": 14.3327,
+      "wall_speedup": 1.0147,
+      "baseline_p50_insns": 0,
+      "optimized_p50_insns": 0,
+      "insns_reduction_pct": 0,
+      "baseline_p50_rss_bytes": 5480448,
+      "optimized_p50_rss_bytes": 4890624,
+      "rss_reduction_pct": 10.76,
+      "paired_wall_ratio_p50": 1.0239,
+      "paired_wall_ratio_iqr": 0.0323,
+      "checksums_match": true
+    },
+    {
+      "name": "io_bench_native_x86_64",
+      "pairs": 7,
+      "baseline_p50_wall_ms": 20.2857,
+      "optimized_p50_wall_ms": 16.6124,
+      "wall_speedup": 1.2211,
+      "baseline_p50_insns": 0,
+      "optimized_p50_insns": 0,
+      "insns_reduction_pct": 0,
+      "baseline_p50_rss_bytes": 3907584,
+      "optimized_p50_rss_bytes": 2924544,
+      "rss_reduction_pct": 25.16,
+      "paired_wall_ratio_p50": 1.2195,
+      "paired_wall_ratio_iqr": 0.0334,
+      "checksums_match": true
+    },
+    {
+      "name": "startup_wasm32_wasmtime",
+      "pairs": 5,
+      "baseline_p50_wall_ms": 20.2239,
+      "optimized_p50_wall_ms": 18.7933,
+      "wall_speedup": 1.0761,
+      "baseline_p50_insns": 0,
+      "optimized_p50_insns": 0,
+      "insns_reduction_pct": 0,
+      "baseline_p50_rss_bytes": 39993344,
+      "optimized_p50_rss_bytes": 38887424,
+      "rss_reduction_pct": 2.77,
+      "paired_wall_ratio_p50": 1.0624,
+      "paired_wall_ratio_iqr": 0.0926,
+      "checksums_match": true
+    },
+    {
+      "name": "cpubench_fixed_wasm32_wasmtime",
+      "pairs": 5,
+      "baseline_p50_wall_ms": 24.396,
+      "optimized_p50_wall_ms": 23.109,
+      "wall_speedup": 1.0557,
+      "baseline_p50_insns": 0,
+      "optimized_p50_insns": 0,
+      "insns_reduction_pct": 0,
+      "baseline_p50_rss_bytes": 40448000,
+      "optimized_p50_rss_bytes": 39641088,
+      "rss_reduction_pct": 1.99,
+      "paired_wall_ratio_p50": 1.0604,
+      "paired_wall_ratio_iqr": 0.0161,
+      "checksums_match": true
+    },
+    {
+      "name": "gdi_bench_wasm32_wasmtime",
+      "pairs": 5,
+      "baseline_p50_wall_ms": 34.7129,
+      "optimized_p50_wall_ms": 34.4801,
+      "wall_speedup": 1.0068,
+      "baseline_p50_insns": 0,
+      "optimized_p50_insns": 0,
+      "insns_reduction_pct": 0,
+      "baseline_p50_rss_bytes": 42934272,
+      "optimized_p50_rss_bytes": 42631168,
+      "rss_reduction_pct": 0.71,
+      "paired_wall_ratio_p50": 0.986,
+      "paired_wall_ratio_iqr": 0.0155,
+      "checksums_match": true
+    }
+  ],
+  "profiles": {}
+}
