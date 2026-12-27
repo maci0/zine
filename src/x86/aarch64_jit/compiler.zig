@@ -42,6 +42,7 @@ const DecodedInsn = struct {
     insn: Instruction,
     flags_live_before: bool = true,
     flags_live_after: bool = true,
+    cf_live_after: bool = true,
 };
 
 fn isBlockTerminator(insn: *const Instruction) bool {
@@ -207,6 +208,7 @@ fn computeFlagLiveness(cpu: *const Cpu, start_eip: u32, insns: []DecodedInsn) vo
         i -= 1;
         const insn = &insns[i].insn;
         insns[i].flags_live_after = other_live or cf_live;
+        insns[i].cf_live_after = cf_live;
         if (insnKillsAllFlags(insn)) {
             other_live = false;
             cf_live = false;
@@ -957,7 +959,13 @@ fn emitInsn(
             if (is_inc) e.addImm32(insn.op0_reg, insn.op0_reg, 1, false) else e.subImm32(insn.op0_reg, insn.op0_reg, 1, false);
             return true;
         }
-        // Preserve CF when flags are live! Save old C bit in X15, perform ADDS/SUBS, splice old C back.
+        if (!d.cf_live_after) {
+            // CF is dead: emit 1-insn ADDS/SUBS without MRS/MSR NZCV stalls.
+            if (is_inc) e.addImm32(insn.op0_reg, insn.op0_reg, 1, true) else e.subImm32(insn.op0_reg, insn.op0_reg, 1, true);
+            fmode.* = .x86_cf;
+            return true;
+        }
+        // CF is live: preserve bit 29 across ADDS/SUBS via BFI (BFM).
         if (fmode.* == .arm_sub_cf) {
             e.invertCarry();
             fmode.* = .x86_cf;
@@ -965,14 +973,8 @@ fn emitInsn(
         e.mrsNzcv(15);
         if (is_inc) e.addImm32(insn.op0_reg, insn.op0_reg, 1, true) else e.subImm32(insn.op0_reg, insn.op0_reg, 1, true);
         e.mrsNzcv(14);
-        // Replace bit 29 of X14 with bit 29 of X15 (BFXIL / mask+orr via 32-bit scratch)
-        e.lsrImm64(15, 15, 29);
-        e.movImm32(13, 1);
-        e.andReg32(15, 15, 13, false); // W15 = old_cf (0 or 1)
-        e.movImm32(13, 0xDFFF_FFFF);
-        e.andReg32(14, 14, 13, false); // clear bit 29 in W14
-        e.lslImm32(15, 15, 29);
-        e.orrReg32(14, 14, 15);
+        e.lsrImm32(15, 15, 29);
+        e.bfm32(14, 15, 3, 0);
         e.msrNzcv(14);
         fmode.* = .x86_cf;
         return true;
@@ -1583,8 +1585,11 @@ pub fn compileBlock(jit: *AArch64Jit, cpu: *const Cpu, start_eip: u32) ?usize {
         jit.used_slots[jit.used_slot_count] = slot;
         jit.used_slot_count += 1;
     }
-    jit.state.table[slot] = .{ .eip = start_eip, .code = block_start_addr };
-    const bytes = cpu.memory.readSlice(start_eip, code_len) orelse &.{};
-    jit.recordBlock(start_eip, end_eip, hashCode(bytes), slot);
+    const is_ro = cpu.memory.isReadOnlyRange(start_eip, code_len);
+    const block_idx: u16 = if (is_ro) state.RO_BLOCK_IDX else blk: {
+        const bytes = cpu.memory.readSlice(start_eip, code_len) orelse &.{};
+        break :blk jit.recordBlock(start_eip, end_eip, hashCode(bytes), slot);
+    };
+    jit.state.table[slot] = .{ .eip = start_eip, .block_idx = block_idx, .code = block_start_addr };
     return block_start_addr;
 }

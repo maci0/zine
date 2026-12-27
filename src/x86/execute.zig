@@ -272,8 +272,9 @@ fn dispatchNativeCall(cpu: *Cpu) void {
     const import_info = thunks.getImportInfo(target_addr);
     if (import_info.helper) |helper| return helper.run(cpu, ret_addr);
     // A cdecl stub may be variadic, with more arguments than its fixed ones.
-    const args = thunks.readArguments(cpu, if (import_info.conv == .cdecl) 64 else import_info.param_bytes);
-    const call = thunks.callStub(import_info.call_addr, import_info.typed_call, import_info.conv, import_info.param_bytes, args, cpu.ecx);
+    var args: [16]u32 = undefined;
+    thunks.readArgumentsInto(cpu, if (import_info.conv == .cdecl) 64 else import_info.param_bytes, &args);
+    const call = thunks.callStub(import_info.call_addr, import_info.typed_call, import_info.conv, import_info.param_bytes, &args, cpu.ecx);
     call.value.store(cpu);
     cpu.eip = ret_addr;
 

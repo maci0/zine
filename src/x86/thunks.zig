@@ -181,7 +181,7 @@ pub fn dispatch(cpu: *Cpu) void {
         return;
     }
 
-    if (thunk_entries[thunk_id]) |entry| {
+    if (thunk_entries[thunk_id]) |*entry| {
         profiler.tickThunk(thunk_id);
 
         if (trace.enable_tracing) {
@@ -196,7 +196,11 @@ pub fn dispatch(cpu: *Cpu) void {
             seh_state.seh_current_guest_ebp = cpu.ebp;
         }
 
-        entry.handler(cpu);
+        if (entry.handler == &dispatchNativeThunk) {
+            dispatchNativeThunkEntry(cpu, thunk_id, entry);
+        } else {
+            entry.handler(cpu);
+        }
 
         // On WASM, a host-side _except_handler3 that accepted sets a redirect:
         // apply it to this CPU instead of resuming at the import's return
@@ -315,24 +319,32 @@ pub const StubResult = struct {
 /// guest's return address and `ecx` is the guest's ECX, which a thiscall stub
 /// takes as its first parameter.
 /// `param_bytes` counts every stub parameter, `this` included.
-pub fn callStub(addr: usize, typed_call: ?TypedCall, conv: Convention, param_bytes: u32, stack: [16]u32, ecx: u32) StubResult {
+pub fn callStub(addr: usize, typed_call: ?TypedCall, conv: Convention, param_bytes: u32, stack: *const [16]u32, ecx: u32) StubResult {
     return switch (conv) {
-        .cdecl => .{ .value = if (typed_call) |call| call(&stack) else .{ .eax = callNative(16, .c, addr, stack) }, .pop = 0 },
-        .stdcall => .{ .value = if (typed_call) |call| call(&stack) else .{ .eax = callNativeByArity(addr, param_bytes, stack) }, .pop = param_bytes },
+        .cdecl => .{ .value = if (typed_call) |call| call(stack) else .{ .eax = callNative(16, .c, addr, stack) }, .pop = 0 },
+        .stdcall => .{ .value = if (typed_call) |call| call(stack) else .{ .eax = callNativeByArityPtr(addr, param_bytes, stack) }, .pop = param_bytes },
         .thiscall => blk: {
             var args: [16]u32 = undefined;
             args[0] = ecx;
             @memcpy(args[1..], stack[0..15]);
-            break :blk .{ .value = if (typed_call) |call| call(&args) else .{ .eax = callNativeByArity(addr, param_bytes, args) }, .pop = param_bytes -| 4 };
+            break :blk .{ .value = if (typed_call) |call| call(&args) else .{ .eax = callNativeByArityPtr(addr, param_bytes, &args) }, .pop = param_bytes -| 4 };
         },
     };
+}
+
+/// Fills `out` with the stub's arguments and zeros any trailing slots.
+/// Reads only `param_bytes` because the guest stack may end right after them.
+pub fn readArgumentsInto(cpu: *const Cpu, param_bytes: u32, out: *[16]u32) void {
+    const count = @min(param_bytes / 4, 16);
+    if (count > 0) _ = cpu.memory.readDwords(cpu.esp, out[0..count]);
+    if (count < 16) @memset(out[count..], 0);
 }
 
 /// The stub's arguments, zeros above them. The guest's stack may end right
 /// after the last one.
 pub fn readArguments(cpu: *const Cpu, param_bytes: u32) [16]u32 {
-    var args: [16]u32 = @splat(0);
-    _ = cpu.memory.readDwords(cpu.esp, args[0..@min(param_bytes / 4, 16)]);
+    var args: [16]u32 = undefined;
+    readArgumentsInto(cpu, param_bytes, &args);
     return args;
 }
 
@@ -431,13 +443,14 @@ fn registerHelper(name: []const u8) ?RegisterHelper {
 /// Generic handler for native thunks on WASM.
 /// Called when INT 0xFE fires for a thunk registered via registerNativeThunk.
 fn dispatchNativeThunk(cpu: *Cpu) void {
-    // The thunk_id was already consumed by dispatch(). To find which thunk this
-    // is, read it back from the code stream. dispatch() advanced EIP past the
-    // 4-byte thunk_id, so it's at EIP-4.
     const thunk_id = cpu.memory.read32(cpu.eip -% 4);
-
     if (thunk_id >= MAX_THUNKS) return;
-    const entry = thunk_entries[thunk_id] orelse return;
+    if (thunk_entries[thunk_id]) |*entry| {
+        dispatchNativeThunkEntry(cpu, thunk_id, entry);
+    }
+}
+
+fn dispatchNativeThunkEntry(cpu: *Cpu, thunk_id: u32, entry: *const ThunkEntry) void {
     const target_addr = entry.native_addr;
 
     // The CALL instruction pushed a return address.
@@ -453,14 +466,15 @@ fn dispatchNativeThunk(cpu: *Cpu) void {
     if (entry.helper) |helper| return helper.run(cpu, ret_addr);
 
     if (comptime platform.is_native) {
-        var args = readArguments(cpu, entry.native_param_bytes);
+        var args: [16]u32 = undefined;
+        readArgumentsInto(cpu, entry.native_param_bytes, &args);
 
         if (entry.native_va_fixed > 0) {
             const va_idx = entry.native_va_fixed;
             args[va_idx] = cpu.esp +% @as(u32, va_idx * 4);
         }
 
-        const result = callStub(target_addr, entry.typed_call, entry.native_conv, entry.native_param_bytes, args, cpu.ecx);
+        const result = callStub(target_addr, entry.typed_call, entry.native_conv, entry.native_param_bytes, &args, cpu.ecx);
         result.value.store(cpu);
         cpu.esp +%= result.pop;
     } else {
@@ -490,8 +504,8 @@ fn dispatchNativeThunk(cpu: *Cpu) void {
 const NativeWord = if (platform.is_x86_64) usize else u32;
 
 /// Calls the WINAPI function at `addr` with `param_bytes` (0, 4, 8, ... 64) of
-/// arguments.
-pub fn callNativeByArity(addr: usize, param_bytes: u32, args: [16]u32) u32 {
+/// arguments passed by pointer.
+pub fn callNativeByArityPtr(addr: usize, param_bytes: u32, args: *const [16]u32) u32 {
     inline for (0..17) |n| {
         if (param_bytes == n * 4) return callNative(n, @import("../calling_convention.zig").WINAPI, addr, args);
     }
@@ -500,9 +514,15 @@ pub fn callNativeByArity(addr: usize, param_bytes: u32, args: [16]u32) u32 {
     return callNative(16, .c, addr, args);
 }
 
+/// Calls the WINAPI function at `addr` with `param_bytes` (0, 4, 8, ... 64) of
+/// arguments.
+pub fn callNativeByArity(addr: usize, param_bytes: u32, args: [16]u32) u32 {
+    return callNativeByArityPtr(addr, param_bytes, &args);
+}
+
 /// Calls the function at `addr` with the first `n` arguments. A cdecl function
 /// may be given more than it takes.
-fn callNative(comptime n: usize, comptime cc: std.lang.CallingConvention, addr: usize, args: [16]u32) u32 {
+fn callNative(comptime n: usize, comptime cc: std.lang.CallingConvention, addr: usize, args: *const [16]u32) u32 {
     const Fn = @Fn(&@as([n]type, @splat(NativeWord)), &@as([n]std.lang.Type.Fn.ParamAttributes, @splat(.{})), NativeWord, .{ .@"callconv" = cc });
     var call_args: std.meta.ArgsTuple(Fn) = undefined;
     inline for (0..n) |i| call_args[i] = args[i];
@@ -994,4 +1014,41 @@ test "thunks: a stub takes its arguments from the very top of the stack" {
     dispatch(&cpu);
     try testing.expectEqual(@as(u32, 42), cpu.eax);
     try testing.expectEqual(base + 4096, cpu.esp);
+}
+
+test "thunks: readArgumentsInto and pointer-based callStub zero-pad tail and preserve conventions" {
+    var mem: [256]u8 = @splat(0);
+    var cpu = Cpu{ .memory = cpu_mod.GuestMemory{ .base = &mem }, .esp = 128 };
+    cpu.memory.write32(128, 11);
+    cpu.memory.write32(132, 22);
+
+    var args: [16]u32 = @splat(0xDEAD_BEEF);
+    readArgumentsInto(&cpu, 8, &args);
+    try testing.expectEqual(@as(u32, 11), args[0]);
+    try testing.expectEqual(@as(u32, 22), args[1]);
+    for (args[2..]) |v| try testing.expectEqual(@as(u32, 0), v);
+
+    if (comptime !platform.is_native) return;
+    const stdcall_fn = struct {
+        fn f(a: u32, b: u32) callconv(@import("../calling_convention.zig").WINAPI) u32 {
+            return a * 100 + b;
+        }
+    }.f;
+    const cdecl_fn = struct {
+        fn f(a: u32, b: u32) callconv(.c) u32 {
+            return a + b * 10;
+        }
+    }.f;
+
+    const r_std = callStub(@intFromPtr(&stdcall_fn), null, .stdcall, 8, &args, 0);
+    try testing.expectEqual(@as(u32, 1122), r_std.value.eax);
+    try testing.expectEqual(@as(u32, 8), r_std.pop);
+
+    const r_cdecl = callStub(@intFromPtr(&cdecl_fn), null, .cdecl, 8, &args, 0);
+    try testing.expectEqual(@as(u32, 231), r_cdecl.value.eax);
+    try testing.expectEqual(@as(u32, 0), r_cdecl.pop);
+
+    const r_this = callStub(@intFromPtr(&testThiscall), null, .thiscall, 12, &args, 7);
+    try testing.expectEqual(@as(u32, 7 * 100 + 11 * 10 + 22), r_this.value.eax);
+    try testing.expectEqual(@as(u32, 8), r_this.pop);
 }

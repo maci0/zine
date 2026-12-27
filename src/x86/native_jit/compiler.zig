@@ -2357,8 +2357,8 @@ pub fn compileBlock(jit: *NativeJit, cpu: *const Cpu, start_eip: u32) ?usize {
         jit.used_slots[jit.used_slot_count] = slot;
         jit.used_slot_count += 1;
     }
-    jit.state.table[slot] = .{ .eip = start_eip, .code = block_start_addr };
     const bytes = cpu.memory.readSlice(start_eip, code_len) orelse &.{};
-    jit.recordBlock(start_eip, end_eip, hashCode(bytes), slot);
+    const block_idx = jit.recordBlock(start_eip, end_eip, hashCode(bytes), slot);
+    jit.state.table[slot] = .{ .eip = start_eip, .block_idx = block_idx, .code = block_start_addr };
     return block_start_addr;
 }
