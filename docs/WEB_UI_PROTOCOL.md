@@ -84,7 +84,7 @@ HTML shell and the digested, precompressed files) are served without that check.
 Each text message is one JSON object with a string `type` that says what it is. The
 server pushes three kinds of frame:
 
-- Binary, `width * height * 4` bytes of BGRA: one screen frame.
+- Binary, 12-byte `FRM\0` header (`FRM\0` plus little-endian `u16` `x`, `y`, `w`, `h`) then `w * h * 4` bytes of RGBA: one screen update rectangle.
 - Binary, 4-byte `AUD\0` prefix then PCM: one audio buffer.
 - Text, JSON: window chrome and state.
 
