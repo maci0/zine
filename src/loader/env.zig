@@ -315,8 +315,12 @@ pub const BuiltinByHandle = struct { module: *BuiltinModule, dll_name: []const u
 /// The Win32 environment, managing module registration and import resolution.
 pub const Environment = struct {
     /// Explicit error set for lazy builtin DLL registrars (avoids `anyerror` in
-    /// the loader trust boundary).
-    pub const RegisterError = std.mem.Allocator.Error || ErrorSetOf(platform.mmap) || ErrorSetOf(platform.mprotect) || error{ExportTableTooLarge};
+    /// the loader trust boundary; avoids forcing Linux `mmap`/`mprotect` analysis
+    /// in `x86-windows` stub DLL builds).
+    pub const RegisterError = if (@import("builtin").target.os.tag == .windows)
+        std.mem.Allocator.Error || error{ExportTableTooLarge}
+    else
+        std.mem.Allocator.Error || ErrorSetOf(platform.mmap) || ErrorSetOf(platform.mprotect) || error{ExportTableTooLarge};
 
     /// Deferred builtin DLL entry: `dll_name` MUST be lowercase and sorted
     /// lexicographically across the slice passed to `setLazyRegistrars`.
