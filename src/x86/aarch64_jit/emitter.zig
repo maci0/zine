@@ -627,12 +627,12 @@ pub const Emitter = struct {
 
     /// Emits flag-preserving inline hash-table dispatch for guest EIP in `W17`.
     pub fn emitIndirectDispatch(self: *Emitter) void {
-        comptime std.debug.assert(state.TABLE_BITS == 12);
+        comptime std.debug.assert(state.TABLE_BITS >= 1 and state.TABLE_BITS <= 16);
         self.mrsNzcv(15);
-        // W9 = (W17 * 0x9E37_79B1) >> 20 (already in 0..4095, zero-extended to X9)
+        // W9 = (W17 * 0x9E37_79B1) >> (32 - TABLE_BITS) (in 0..TABLE_MASK, zero-extended to X9)
         self.movImm32(10, 0x9E37_79B1);
         self.mul32(9, 17, 10);
-        self.lsrImm32(9, 9, 20);
+        self.lsrImm32(9, 9, 32 - state.TABLE_BITS);
         // X11 = &table[slot] (16-byte TableEntry -> X9 << 4)
         self.addReg64(11, 25, 9, 4);
         self.ldr32Off(12, 11, 0); // entry.eip

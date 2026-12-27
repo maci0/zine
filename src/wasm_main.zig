@@ -679,8 +679,7 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
                 if (block_index.lookup(eip, code)) |cached| {
                     block_id = cached;
                 } else if (refused_index.lookup(eip, code) == null) {
-                    if (jit.compile(eip, code)) |wasm_bin| {
-                        defer allocator.free(wasm_bin);
+                    if (jit.compileBorrowed(eip, code)) |wasm_bin| {
                         const block_len = jit.block_len;
                         // The window may cut an instruction starting this close
                         // to its end short, so such a block is not run. Nor is an

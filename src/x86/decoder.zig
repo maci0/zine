@@ -87,6 +87,146 @@ pub const Instruction = struct {
 /// run longer than this must stop rather than wrap the length.
 pub const max_insn_len: u8 = 15;
 
+const SizeOverride = enum(u2) { none, byte, word };
+
+const OpForm = enum(u3) {
+    none,
+    modrm_rm_reg,
+    modrm_reg_rm,
+    modrm_rm_only,
+    modrm_0f7e,
+    modrm_0fd6,
+    low_reg,
+    acc_reg,
+};
+
+const ImmForm = enum(u4) {
+    none,
+    imm_size_op1,
+    imm_size,
+    imm_size_grp3,
+    imm8,
+    simm8,
+    simm8_op0,
+    imm16,
+    imm_one,
+    enter,
+    rel8,
+    rel_size,
+    moffs_load,
+    moffs_store,
+};
+
+/// Packed 2-byte descriptor for a 1-byte or `0x0F`-prefixed 2-byte opcode.
+/// Both 256-entry tables occupy 1 KiB total in L1d.
+const OpcodeDesc = packed struct(u16) {
+    size_override: SizeOverride = .none,
+    op_form: OpForm = .none,
+    imm_form: ImmForm = .none,
+    _pad: u7 = 0,
+};
+
+const PrefixKind = enum(u4) {
+    none = 0,
+    lock,
+    repne,
+    rep,
+    seg_es,
+    seg_cs,
+    seg_ss,
+    seg_ds,
+    seg_fs,
+    seg_gs,
+    op_size,
+    addr16,
+};
+
+const prefix_table: [256]PrefixKind = blk: {
+    var t: [256]PrefixKind = @splat(.none);
+    t[0xF0] = .lock;
+    t[0xF2] = .repne;
+    t[0xF3] = .rep;
+    t[0x26] = .seg_es;
+    t[0x2E] = .seg_cs;
+    t[0x36] = .seg_ss;
+    t[0x3E] = .seg_ds;
+    t[0x64] = .seg_fs;
+    t[0x65] = .seg_gs;
+    t[0x66] = .op_size;
+    t[0x67] = .addr16;
+    break :blk t;
+};
+
+fn buildOpcodeDesc(opcode: u16) OpcodeDesc {
+    var d: OpcodeDesc = .{};
+    d.size_override = switch (opcode) {
+        0x00, 0x02, 0x04, 0x08, 0x0A, 0x0C, 0x10, 0x12, 0x14, 0x18, 0x1A, 0x1C => .byte,
+        0x20, 0x22, 0x24, 0x28, 0x2A, 0x2C, 0x30, 0x32, 0x34, 0x38, 0x3A, 0x3C => .byte,
+        0x80, 0x82, 0xC0, 0xD0, 0xD2, 0xF6, 0xFE => .byte,
+        0x84, 0x86, 0x88, 0x8A, 0xA0, 0xA2, 0xA8, 0xB0...0xB7, 0xC6 => .byte,
+        0xE4, 0xE6 => .byte,
+        0x0F90...0x0F9F, 0x0FB0, 0x0FC0, 0x0FB6, 0x0FBE => .byte,
+        0x8C, 0x8E, 0x0FB7, 0x0FBF => .word,
+        else => .none,
+    };
+    d.op_form = switch (opcode) {
+        0x00, 0x01, 0x08, 0x09, 0x10, 0x11, 0x18, 0x19, 0x20, 0x21, 0x28, 0x29, 0x30, 0x31, 0x38, 0x39 => .modrm_rm_reg,
+        0x84...0x89, 0x8C => .modrm_rm_reg,
+        0x0FA3, 0x0FAB, 0x0FB3, 0x0FBB => .modrm_rm_reg,
+        0x0FA4, 0x0FA5, 0x0FAC, 0x0FAD => .modrm_rm_reg,
+        0x0FB0, 0x0FB1, 0x0FC0, 0x0FC1 => .modrm_rm_reg,
+        0x0F11, 0x0F13, 0x0F17, 0x0F29, 0x0F2B, 0x0F7F, 0x0FC3, 0x0FE7 => .modrm_rm_reg,
+        0x0F7E => .modrm_0f7e,
+        0x0FD6 => .modrm_0fd6,
+        0x02, 0x03, 0x0A, 0x0B, 0x12, 0x13, 0x1A, 0x1B, 0x22, 0x23, 0x2A, 0x2B, 0x32, 0x33, 0x3A, 0x3B => .modrm_reg_rm,
+        0x62, 0x69, 0x6B, 0x8A, 0x8B, 0x8D, 0x8E, 0xC4, 0xC5 => .modrm_reg_rm,
+        0x0F02, 0x0F03, 0x0FB2, 0x0FB4, 0x0FB5, 0x0F40...0x0F4F, 0x0FAF => .modrm_reg_rm,
+        0x0FB6, 0x0FB7, 0x0FBE, 0x0FBF, 0x0FBC, 0x0FBD => .modrm_reg_rm,
+        0x0F10, 0x0F12, 0x0F14...0x0F16, 0x0F28, 0x0F2A, 0x0F2C...0x0F2F => .modrm_reg_rm,
+        0x0F50...0x0F70, 0x0F74...0x0F76, 0x0FC2, 0x0FC4...0x0FC6, 0x0FD0...0x0FD5, 0x0FD7...0x0FE6, 0x0FE8...0x0FFE => .modrm_reg_rm,
+        0x80...0x83, 0xC0, 0xC1, 0xD0...0xD3, 0xF6, 0xF7, 0xFE, 0xFF => .modrm_rm_only,
+        0x8F, 0xC6, 0xC7, 0xD8...0xDF => .modrm_rm_only,
+        0x0F18...0x0F1F, 0x0F71...0x0F73, 0x0F90...0x0F9F, 0x0FAE, 0x0FBA, 0x0FC7 => .modrm_rm_only,
+        0x40...0x5F, 0x91...0x97, 0xB0...0xBF, 0x0FC8...0x0FCF => .low_reg,
+        0x04, 0x05, 0x0C, 0x0D, 0x14, 0x15, 0x1C, 0x1D, 0x24, 0x25, 0x2C, 0x2D, 0x34, 0x35, 0x3C, 0x3D => .acc_reg,
+        0xA0...0xA3, 0xA8, 0xA9 => .acc_reg,
+        else => .none,
+    };
+    d.imm_form = switch (opcode) {
+        0x04, 0x05, 0x0C, 0x0D, 0x14, 0x15, 0x1C, 0x1D, 0x24, 0x25, 0x2C, 0x2D, 0x34, 0x35, 0x3C, 0x3D => .imm_size_op1,
+        0x68, 0xA8, 0xA9, 0xB0...0xBF => .imm_size_op1,
+        0x69, 0x81, 0xC7 => .imm_size,
+        0xF6, 0xF7 => .imm_size_grp3,
+        0x80, 0x82, 0xC0, 0xC1, 0xC6, 0xCD, 0xD4, 0xD5, 0xE4...0xE7 => .imm8,
+        0x0F70...0x0F73, 0x0FA4, 0x0FAC, 0x0FBA, 0x0FC2, 0x0FC4...0x0FC6 => .imm8,
+        0x6B, 0x83 => .simm8,
+        0x6A => .simm8_op0,
+        0xC2 => .imm16,
+        0xD0, 0xD1 => .imm_one,
+        0xC8 => .enter,
+        0x70...0x7F, 0xE0...0xE3, 0xEB => .rel8,
+        0xE8, 0xE9, 0x0F80...0x0F8F => .rel_size,
+        0xA0, 0xA1 => .moffs_load,
+        0xA2, 0xA3 => .moffs_store,
+        else => .none,
+    };
+    return d;
+}
+
+const opcode_table_1: [256]OpcodeDesc = blk: {
+    @setEvalBranchQuota(10000);
+    var t: [256]OpcodeDesc = undefined;
+    for (0..256) |op| t[op] = buildOpcodeDesc(@intCast(op));
+    break :blk t;
+};
+
+const opcode_table_2: [256]OpcodeDesc = blk: {
+    @setEvalBranchQuota(10000);
+    var t: [256]OpcodeDesc = undefined;
+    for (0..256) |op| t[op] = buildOpcodeDesc(0x0F00 | @as(u16, @intCast(op)));
+    break :blk t;
+};
+
 /// Decode one x86 instruction starting at `bytes`.
 /// Returns the decoded instruction with its length.
 pub fn decode(bytes: []const u8) Instruction {
@@ -97,19 +237,21 @@ pub fn decode(bytes: []const u8) Instruction {
     // opcode instead: a guest can place an arbitrary run of 0x66 bytes in a
     // section, and consuming all of them overflows the `u8` length.
     while (pos < bytes.len and pos < max_insn_len) {
-        switch (bytes[pos]) {
-            0xF0 => insn.lock = true,
-            0xF2 => insn.repne = true,
-            0xF3 => insn.rep = true,
-            0x26 => insn.seg_override = .es,
-            0x2E => insn.seg_override = .cs,
-            0x36 => insn.seg_override = .ss,
-            0x3E => insn.seg_override = .ds,
-            0x64 => insn.seg_override = .fs,
-            0x65 => insn.seg_override = .gs,
-            0x66 => insn.operand_size_override = true,
-            0x67 => insn.address16 = true,
-            else => break,
+        const pk = prefix_table[bytes[pos]];
+        if (pk == .none) break;
+        switch (pk) {
+            .none => unreachable,
+            .lock => insn.lock = true,
+            .repne => insn.repne = true,
+            .rep => insn.rep = true,
+            .seg_es => insn.seg_override = .es,
+            .seg_cs => insn.seg_override = .cs,
+            .seg_ss => insn.seg_override = .ss,
+            .seg_ds => insn.seg_override = .ds,
+            .seg_fs => insn.seg_override = .fs,
+            .seg_gs => insn.seg_override = .gs,
+            .op_size => insn.operand_size_override = true,
+            .addr16 => insn.address16 = true,
         }
         pos += 1;
     }
@@ -125,7 +267,7 @@ pub fn decode(bytes: []const u8) Instruction {
     var opcode_byte = bytes[pos];
     pos += 1;
 
-    if (opcode_byte == 0x0F) {
+    const desc: OpcodeDesc = if (opcode_byte == 0x0F) blk: {
         // Two-byte opcode
         if (pos >= bytes.len) {
             insn.length = @intCast(pos);
@@ -134,133 +276,71 @@ pub fn decode(bytes: []const u8) Instruction {
         opcode_byte = bytes[pos];
         pos += 1;
         insn.opcode = 0x0F00 | @as(u16, opcode_byte);
-    } else {
+        break :blk opcode_table_2[opcode_byte];
+    } else blk: {
         insn.opcode = opcode_byte;
-    }
+        break :blk opcode_table_1[opcode_byte];
+    };
 
     // Operand size, where the opcode fixes it. For MOVZX/MOVSX it is the
     // source's; the destination follows `operand_size_override`.
-    switch (insn.opcode) {
-        // ADD, OR, ADC, SBB
-        0x00, 0x02, 0x04, 0x08, 0x0A, 0x0C, 0x10, 0x12, 0x14, 0x18, 0x1A, 0x1C => insn.op_size = .byte,
-        // AND, SUB, XOR, CMP
-        0x20, 0x22, 0x24, 0x28, 0x2A, 0x2C, 0x30, 0x32, 0x34, 0x38, 0x3A, 0x3C => insn.op_size = .byte,
-        // Groups 1-4
-        0x80, 0x82, 0xC0, 0xD0, 0xD2, 0xF6, 0xFE => insn.op_size = .byte,
-        // TEST, XCHG, MOV
-        0x84, 0x86, 0x88, 0x8A, 0xA0, 0xA2, 0xA8, 0xB0...0xB7, 0xC6 => insn.op_size = .byte,
-        // IN/OUT imm8
-        0xE4, 0xE6 => insn.op_size = .byte,
-        // SETcc, CMPXCHG, XADD
-        0x0F90...0x0F9F, 0x0FB0, 0x0FC0 => insn.op_size = .byte,
-        // MOVZX/MOVSX r, r/m8
-        0x0FB6, 0x0FBE => insn.op_size = .byte,
-        // MOV to/from Sreg
-        0x8C, 0x8E => insn.op_size = .word,
-        // MOVZX/MOVSX r, r/m16
-        0x0FB7, 0x0FBF => insn.op_size = .word,
-        else => {},
+    switch (desc.size_override) {
+        .none => {},
+        .byte => insn.op_size = .byte,
+        .word => insn.op_size = .word,
     }
 
-    // Register and memory operands. Opcodes with none (NOP, RET, string ops,
-    // PUSHFD, segment PUSH/POP, IN/OUT DX, ...) and unrecognized ones record
-    // only their length.
-    switch (insn.opcode) {
-        // ALU
-        0x00, 0x01, 0x08, 0x09, 0x10, 0x11, 0x18, 0x19, 0x20, 0x21, 0x28, 0x29, 0x30, 0x31, 0x38, 0x39 => pos = decodeModRM(bytes, pos, &insn, .rm_reg),
-        // TEST, XCHG, MOV, MOV r/m16, Sreg
-        0x84...0x89, 0x8C => pos = decodeModRM(bytes, pos, &insn, .rm_reg),
-        // BT, BTS, BTR, BTC
-        0x0FA3, 0x0FAB, 0x0FB3, 0x0FBB => pos = decodeModRM(bytes, pos, &insn, .rm_reg),
-        // SHLD, SHRD
-        0x0FA4, 0x0FA5, 0x0FAC, 0x0FAD => pos = decodeModRM(bytes, pos, &insn, .rm_reg),
-        // CMPXCHG, XADD
-        0x0FB0, 0x0FB1, 0x0FC0, 0x0FC1 => pos = decodeModRM(bytes, pos, &insn, .rm_reg),
-        // SSE/MMX stores
-        0x0F11, 0x0F13, 0x0F17, 0x0F29, 0x0F2B, 0x0F7F, 0x0FC3, 0x0FE7 => pos = decodeModRM(bytes, pos, &insn, .rm_reg),
-
-        // MOVD r/m32, xmm and MOVQ xmm, xmm/m64 (F3)
-        0x0F7E => pos = decodeModRM(bytes, pos, &insn, if (insn.rep) .reg_rm else .rm_reg),
-        // MOVQ xmm/m64, xmm; MOVDQ2Q (F2) and MOVQ2DQ (F3) load a register
-        0x0FD6 => pos = decodeModRM(bytes, pos, &insn, if (insn.rep or insn.repne) .reg_rm else .rm_reg),
-
-        // ALU
-        0x02, 0x03, 0x0A, 0x0B, 0x12, 0x13, 0x1A, 0x1B, 0x22, 0x23, 0x2A, 0x2B, 0x32, 0x33, 0x3A, 0x3B => pos = decodeModRM(bytes, pos, &insn, .reg_rm),
-        // BOUND, IMUL, MOV, LEA, MOV Sreg, r/m16, LES, LDS
-        0x62, 0x69, 0x6B, 0x8A, 0x8B, 0x8D, 0x8E, 0xC4, 0xC5 => pos = decodeModRM(bytes, pos, &insn, .reg_rm),
-        // LAR, LSL, LSS, LFS, LGS, CMOVcc, IMUL
-        0x0F02, 0x0F03, 0x0FB2, 0x0FB4, 0x0FB5, 0x0F40...0x0F4F, 0x0FAF => pos = decodeModRM(bytes, pos, &insn, .reg_rm),
-        // MOVZX, MOVSX, BSF, BSR
-        0x0FB6, 0x0FB7, 0x0FBE, 0x0FBF, 0x0FBC, 0x0FBD => pos = decodeModRM(bytes, pos, &insn, .reg_rm),
-        // SSE moves, conversions, compares
-        0x0F10, 0x0F12, 0x0F14...0x0F16, 0x0F28, 0x0F2A, 0x0F2C...0x0F2F => pos = decodeModRM(bytes, pos, &insn, .reg_rm),
-        // SSE/MMX arithmetic, shuffles
-        0x0F50...0x0F70, 0x0F74...0x0F76, 0x0FC2, 0x0FC4...0x0FC6, 0x0FD0...0x0FD5, 0x0FD7...0x0FE6, 0x0FE8...0x0FFE => pos = decodeModRM(bytes, pos, &insn, .reg_rm),
-
-        // Groups 1-5
-        0x80...0x83, 0xC0, 0xC1, 0xD0...0xD3, 0xF6, 0xF7, 0xFE, 0xFF => pos = decodeModRM(bytes, pos, &insn, .rm_only),
-        // POP, MOV r/m, imm, x87
-        0x8F, 0xC6, 0xC7, 0xD8...0xDF => pos = decodeModRM(bytes, pos, &insn, .rm_only),
-        // NOP, PSxx imm8, SETcc, Group 15, BTx imm8, CMPXCHG8B
-        0x0F18...0x0F1F, 0x0F71...0x0F73, 0x0F90...0x0F9F, 0x0FAE, 0x0FBA, 0x0FC7 => pos = decodeModRM(bytes, pos, &insn, .rm_only),
-
-        // Register in the opcode's low bits: INC, DEC, PUSH, POP, XCHG EAX,
-        // MOV r, imm and BSWAP.
-        0x40...0x5F, 0x91...0x97, 0xB0...0xBF, 0x0FC8...0x0FCF => {
+    // Register and memory operands.
+    switch (desc.op_form) {
+        .none => {},
+        .modrm_rm_reg => pos = decodeModRM(bytes, pos, &insn, .rm_reg),
+        .modrm_reg_rm => pos = decodeModRM(bytes, pos, &insn, .reg_rm),
+        .modrm_rm_only => pos = decodeModRM(bytes, pos, &insn, .rm_only),
+        .modrm_0f7e => pos = decodeModRM(bytes, pos, &insn, if (insn.rep) .reg_rm else .rm_reg),
+        .modrm_0fd6 => pos = decodeModRM(bytes, pos, &insn, if (insn.rep or insn.repne) .reg_rm else .rm_reg),
+        .low_reg => {
             insn.op0_kind = .reg;
             insn.op0_reg = @truncate(insn.opcode);
         },
-        // AL/EAX is operand 0 of ALU and TEST with an immediate and, in both
-        // directions, of MOV with a memory offset.
-        0x04, 0x05, 0x0C, 0x0D, 0x14, 0x15, 0x1C, 0x1D, 0x24, 0x25, 0x2C, 0x2D, 0x34, 0x35, 0x3C, 0x3D => insn.op0_kind = .reg,
-        0xA0...0xA3, 0xA8, 0xA9 => insn.op0_kind = .reg,
-        else => {},
+        .acc_reg => insn.op0_kind = .reg,
     }
 
     // Immediates, relative targets and memory offsets.
-    switch (insn.opcode) {
-        // ALU
-        0x04, 0x05, 0x0C, 0x0D, 0x14, 0x15, 0x1C, 0x1D, 0x24, 0x25, 0x2C, 0x2D, 0x34, 0x35, 0x3C, 0x3D => if (readImm(bytes, &pos, insn.op_size, &insn)) {
+    switch (desc.imm_form) {
+        .none => {},
+        .imm_size_op1 => if (readImm(bytes, &pos, insn.op_size, &insn)) {
             insn.op1_kind = .imm;
         },
-        // PUSH, TEST, MOV
-        0x68, 0xA8, 0xA9, 0xB0...0xBF => if (readImm(bytes, &pos, insn.op_size, &insn)) {
-            insn.op1_kind = .imm;
-        },
-        0x69, 0x81, 0xC7 => _ = readImm(bytes, &pos, insn.op_size, &insn),
-        // Group 3: only the TEST forms carry an immediate.
-        0xF6, 0xF7 => if (insn.has_modrm and insn.modrm_reg <= 1) {
+        .imm_size => _ = readImm(bytes, &pos, insn.op_size, &insn),
+        .imm_size_grp3 => if (insn.has_modrm and insn.modrm_reg <= 1) {
             _ = readImm(bytes, &pos, insn.op_size, &insn);
         },
-        // Groups 1-2, MOV, INT, AAM/AAD, IN/OUT
-        0x80, 0x82, 0xC0, 0xC1, 0xC6, 0xCD, 0xD4, 0xD5, 0xE4...0xE7 => _ = readImm(bytes, &pos, .byte, &insn),
-        // shuffles, SHLD/SHRD, BTx, CMPxx
-        0x0F70...0x0F73, 0x0FA4, 0x0FAC, 0x0FBA, 0x0FC2, 0x0FC4...0x0FC6 => _ = readImm(bytes, &pos, .byte, &insn),
-        0x6B, 0x83 => _ = readSignedImm(bytes, &pos, .byte, &insn),
-        0x6A => if (readSignedImm(bytes, &pos, .byte, &insn)) {
+        .imm8 => _ = readImm(bytes, &pos, .byte, &insn),
+        .simm8 => _ = readSignedImm(bytes, &pos, .byte, &insn),
+        .simm8_op0 => if (readSignedImm(bytes, &pos, .byte, &insn)) {
             insn.op0_kind = .imm;
         },
-        0xC2 => _ = readImm(bytes, &pos, .word, &insn), // RET imm16
-        0xD0, 0xD1 => insn.imm = 1, // shift by one
-        // ENTER imm16, imm8
-        0xC8 => if (pos + 2 < bytes.len) {
+        .imm16 => _ = readImm(bytes, &pos, .word, &insn),
+        .imm_one => insn.imm = 1,
+        .enter => if (pos + 2 < bytes.len) {
             _ = readImm(bytes, &pos, .word, &insn);
             insn.imm |= @as(u32, bytes[pos]) << 16;
             pos += 1;
         },
-        0x70...0x7F, 0xE0...0xE3, 0xEB => if (readSignedImm(bytes, &pos, .byte, &insn)) {
+        .rel8 => if (readSignedImm(bytes, &pos, .byte, &insn)) {
             insn.op0_kind = .rel;
         },
-        0xE8, 0xE9, 0x0F80...0x0F8F => if (readSignedImm(bytes, &pos, insn.op_size, &insn)) {
+        .rel_size => if (readSignedImm(bytes, &pos, insn.op_size, &insn)) {
             insn.op0_kind = .rel;
         },
-        // MOV AL/EAX, moffs keeps the offset in operand 0; the store form
-        // names AL/EAX there and the offset in operand 1.
-        0xA0...0xA3 => if (readDisp(bytes, &pos, &insn)) {
+        .moffs_load => if (readDisp(bytes, &pos, &insn)) {
             insn.mem_seg = insn.seg_override orelse .ds;
-            if (insn.opcode < 0xA2) insn.op0_kind = .mem else insn.op1_kind = .mem;
+            insn.op0_kind = .mem;
         },
-        else => {},
+        .moffs_store => if (readDisp(bytes, &pos, &insn)) {
+            insn.mem_seg = insn.seg_override orelse .ds;
+            insn.op1_kind = .mem;
+        },
     }
 
     // The prefix walk stops at `max_insn_len`, but the opcode byte and its
@@ -365,28 +445,63 @@ fn decodeModRM(bytes: []const u8, start_pos: usize, insn: *Instruction, dir: Mod
 /// Read a full displacement, 2 bytes under a 67 prefix and 4 otherwise, into
 /// `insn.mem_disp` and advance `pos` past it; false, changing nothing, when
 /// `bytes` ends first.
-fn readDisp(bytes: []const u8, pos: *usize, insn: *Instruction) bool {
-    const len: usize = if (insn.address16) 2 else 4;
-    if (pos.* + len > bytes.len) return false;
-    insn.mem_disp = std.mem.readVarInt(i32, bytes[pos.*..][0..len], .little);
-    pos.* += len;
+inline fn readDisp(bytes: []const u8, pos: *usize, insn: *Instruction) bool {
+    const p = pos.*;
+    if (insn.address16) {
+        if (p + 2 > bytes.len) return false;
+        insn.mem_disp = std.mem.readInt(i16, bytes[p..][0..2], .little);
+        pos.* = p + 2;
+        return true;
+    }
+    if (p + 4 > bytes.len) return false;
+    insn.mem_disp = std.mem.readInt(i32, bytes[p..][0..4], .little);
+    pos.* = p + 4;
     return true;
 }
 
 /// Read a zero-extended immediate of `size` into `insn.imm`, as `readDisp`.
-fn readImm(bytes: []const u8, pos: *usize, size: OpSize, insn: *Instruction) bool {
-    const len = size.bits() / 8;
-    if (pos.* + len > bytes.len) return false;
-    insn.imm = std.mem.readVarInt(u32, bytes[pos.*..][0..len], .little);
-    pos.* += len;
+inline fn readImm(bytes: []const u8, pos: *usize, size: OpSize, insn: *Instruction) bool {
+    const p = pos.*;
+    switch (size) {
+        .byte => {
+            if (p >= bytes.len) return false;
+            insn.imm = bytes[p];
+            pos.* = p + 1;
+        },
+        .word => {
+            if (p + 2 > bytes.len) return false;
+            insn.imm = std.mem.readInt(u16, bytes[p..][0..2], .little);
+            pos.* = p + 2;
+        },
+        .dword => {
+            if (p + 4 > bytes.len) return false;
+            insn.imm = std.mem.readInt(u32, bytes[p..][0..4], .little);
+            pos.* = p + 4;
+        },
+    }
     return true;
 }
 
 /// `readImm`, sign-extended from `size` to 32 bits.
-fn readSignedImm(bytes: []const u8, pos: *usize, size: OpSize, insn: *Instruction) bool {
-    if (!readImm(bytes, pos, size, insn)) return false;
-    const unused: u5 = @intCast(32 - size.bits());
-    insn.imm = @bitCast(@as(i32, @bitCast(insn.imm << unused)) >> unused);
+inline fn readSignedImm(bytes: []const u8, pos: *usize, size: OpSize, insn: *Instruction) bool {
+    const p = pos.*;
+    switch (size) {
+        .byte => {
+            if (p >= bytes.len) return false;
+            insn.imm = @bitCast(@as(i32, @as(i8, @bitCast(bytes[p]))));
+            pos.* = p + 1;
+        },
+        .word => {
+            if (p + 2 > bytes.len) return false;
+            insn.imm = @bitCast(@as(i32, std.mem.readInt(i16, bytes[p..][0..2], .little)));
+            pos.* = p + 2;
+        },
+        .dword => {
+            if (p + 4 > bytes.len) return false;
+            insn.imm = std.mem.readInt(u32, bytes[p..][0..4], .little);
+            pos.* = p + 4;
+        },
+    }
     return true;
 }
 
@@ -562,4 +677,31 @@ test "decode: MOVZX (0F B6)" {
     try testing.expectEqual(@as(u3, 0), insn.op0_reg); // EAX
     try testing.expectEqual(OpKind.reg, insn.op1_kind);
     try testing.expectEqual(@as(u3, 1), insn.op1_reg); // CL (reg index)
+}
+
+test "decode: packed opcode tables stay L1-resident and handle all 512 opcodes and truncations" {
+    try testing.expectEqual(@as(usize, 2), @sizeOf(OpcodeDesc));
+    try testing.expectEqual(@as(usize, 512), @sizeOf(@TypeOf(opcode_table_1)));
+    try testing.expectEqual(@as(usize, 512), @sizeOf(@TypeOf(opcode_table_2)));
+
+    // Verify 16-bit signed displacement and 16-bit signed immediate decoding under 0x67 / 0x66.
+    const disp16 = decode(&.{ 0x67, 0x8B, 0x06, 0xFE, 0xFF }); // mov eax, [0xFFFE]
+    try testing.expectEqual(@as(u8, 5), disp16.length);
+    try testing.expectEqual(@as(i32, -2), disp16.mem_disp);
+    const rel16 = decode(&.{ 0x66, 0xE9, 0xFC, 0xFF }); // jmp rel16 (-4)
+    try testing.expectEqual(@as(u8, 4), rel16.length);
+    try testing.expectEqual(@as(u32, @bitCast(@as(i32, -4))), rel16.imm);
+    try testing.expectEqual(OpKind.rel, rel16.op0_kind);
+
+    // Exhaustive sanity sweep over every 1-byte and 0x0F 2-byte opcode at lengths 1..8.
+    for (0..256) |op| {
+        const b1 = [_]u8{ @intCast(op), 0xC0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66 };
+        const b2 = [_]u8{ 0x0F, @intCast(op), 0xC0, 0x11, 0x22, 0x33, 0x44, 0x55 };
+        for (1..b1.len + 1) |len| {
+            const d1 = decode(b1[0..len]);
+            try testing.expect(d1.length <= len and d1.length <= max_insn_len);
+            const d2 = decode(b2[0..len]);
+            try testing.expect(d2.length <= len and d2.length <= max_insn_len);
+        }
+    }
 }

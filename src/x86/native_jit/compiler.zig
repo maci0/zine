@@ -3,6 +3,7 @@
 const std = @import("std");
 const cpu_mod = @import("../cpu.zig");
 const decoder = @import("../decoder.zig");
+const thunks = @import("../thunks.zig");
 const state = @import("state.zig");
 const emitter = @import("emitter.zig");
 
@@ -1949,6 +1950,80 @@ fn emitInsn(
     return false;
 }
 
+const MAX_BATCH_BLOCKS = 16;
+const MAX_BATCH_PATCHES = 32;
+
+const PendingPatch = struct {
+    site_off: usize,
+    target_eip: u32,
+};
+
+const BatchCtx = struct {
+    queue: [MAX_BATCH_BLOCKS]u32 = undefined,
+    q_tail: usize = 0,
+    patches: [MAX_BATCH_PATCHES]PendingPatch = undefined,
+    patch_count: usize = 0,
+
+    fn enqueue(self: *BatchCtx, eip: u32) void {
+        if (self.q_tail >= MAX_BATCH_BLOCKS) return;
+        for (self.queue[0..self.q_tail]) |existing| {
+            if (existing == eip) return;
+        }
+        self.queue[self.q_tail] = eip;
+        self.q_tail += 1;
+    }
+
+    fn recordPatch(self: *BatchCtx, site_off: usize, target_eip: u32) void {
+        if (self.patch_count >= MAX_BATCH_PATCHES) return;
+        self.patches[self.patch_count] = .{ .site_off = site_off, .target_eip = target_eip };
+        self.patch_count += 1;
+    }
+};
+
+/// Compiles `root_eip` and up to `MAX_BATCH_BLOCKS - 1` statically reachable
+/// neighbor blocks in a single W^X writable window, then backpatches all
+/// intra-batch branch sites before the caller switches the slab back to RX.
+pub fn compileBatch(jit: *NativeJit, cpu: *const Cpu, root_eip: u32) ?usize {
+    if (jit.pos > CODE_SLAB_SIZE - 32768 or jit.block_count >= MAX_BLOCKS - 2) {
+        jit.reset();
+    }
+    if (!jit.setWritable(true)) return null;
+
+    var batch: BatchCtx = .{};
+    batch.enqueue(root_eip);
+    const root_code = compileBlockInternal(jit, cpu, root_eip, &batch, true) orelse return null;
+    const gen = jit.generation;
+
+    var q_idx: usize = 1;
+    while (q_idx < batch.q_tail) : (q_idx += 1) {
+        if (jit.generation != gen) break;
+        if (jit.pos > CODE_SLAB_SIZE - 32768 or jit.block_count >= MAX_BLOCKS - 2) break;
+        const eip = batch.queue[q_idx];
+        if (eip < 0x10000 or thunks.isNativeImport(eip)) continue;
+        // Skip already-compiled targets and occupied slots to avoid speculative eviction.
+        if (jit.state.table[NativeJit.hashSlot(eip)].eip != EMPTY_EIP) continue;
+        const probe = cpu.memory.readArray(16, eip) orelse continue;
+        if (probe[0] == 0 and probe[1] == 0) continue;
+        _ = compileBlockInternal(jit, cpu, eip, &batch, false);
+    }
+
+    // Backpatch all intra-batch branches while the slab is still writable (0 extra mprotect).
+    if (jit.generation == gen) {
+        const slab_start = @intFromPtr(jit.slab.ptr);
+        for (batch.patches[0..batch.patch_count]) |p| {
+            const tentry = jit.state.table[NativeJit.hashSlot(p.target_eip)];
+            if (tentry.eip == p.target_eip and tentry.code != 0 and p.site_off + 4 <= jit.slab.len) {
+                const site_addr = slab_start + p.site_off;
+                const rel: i32 = @intCast(@as(i64, @intCast(tentry.code)) - @as(i64, @intCast(site_addr + 4)));
+                const dst_ptr: *align(1) i32 = @ptrFromInt(site_addr);
+                dst_ptr.* = rel;
+            }
+        }
+    }
+
+    return root_code;
+}
+
 /// Compiles a guest basic block starting at `start_eip` into `jit`'s W^X slab
 /// and returns its native entry pointer, or `null` if unmapped / zero-length.
 pub fn compileBlock(jit: *NativeJit, cpu: *const Cpu, start_eip: u32) ?usize {
@@ -1956,7 +2031,10 @@ pub fn compileBlock(jit: *NativeJit, cpu: *const Cpu, start_eip: u32) ?usize {
         jit.reset();
     }
     if (!jit.setWritable(true)) return null;
+    return compileBlockInternal(jit, cpu, start_eip, null, true);
+}
 
+fn compileBlockInternal(jit: *NativeJit, cpu: *const Cpu, start_eip: u32, batch: ?*BatchCtx, allow_reset: bool) ?usize {
     var decoded: [MAX_BLOCK_INSNS]DecodedInsn = undefined;
     var count: usize = 0;
     var cur_eip = start_eip;
@@ -2347,8 +2425,24 @@ pub fn compileBlock(jit: *NativeJit, cpu: *const Cpu, start_eip: u32) ?usize {
     }
 
     if (e.overflow) {
-        jit.reset();
+        if (allow_reset) jit.reset();
         return null;
+    }
+
+    if (batch) |b| {
+        for (stubs[0..stub_count]) |st| {
+            if (st.kind == .patch_jmp or st.kind == .patch_jcc) {
+                if (!thunks.isNativeImport(st.eip)) {
+                    b.recordPatch(st.patch_site_off, st.eip);
+                    b.enqueue(st.eip);
+                }
+            }
+        }
+        // Pre-compile the return site of a direct CALL rel32 so RET hits the table inline.
+        const last = &insns[insns.len - 1];
+        if (last.insn.opcode == 0xE8 and last.insn.op0_kind == .rel and !last.insn.operand_size_override) {
+            b.enqueue(last.next_eip);
+        }
     }
 
     jit.pos = e.pos;

@@ -97,7 +97,7 @@ pub fn run(comptime Callbacks: type, cpu: *Cpu) bool {
             }
         }
         if (entry_code == 0) {
-            entry_code = compiler.compileBlock(jit, cpu, next_eip) orelse {
+            entry_code = compiler.compileBatch(jit, cpu, next_eip) orelse {
                 cpu.eip = next_eip;
                 if (cpu.memory.readArray(16, next_eip)) |code| {
                     log.err("x86: zero-length instruction at 0x{X} (byte 0x{X:0>2})", .{ next_eip, code[0] });
@@ -145,7 +145,7 @@ pub fn run(comptime Callbacks: type, cpu: *Cpu) bool {
                         if (validateBlocksIfNeeded(jit, cpu, tslot)) target_code = jit.state.table[tslot].code;
                     }
                     if (target_code == 0) {
-                        target_code = compiler.compileBlock(jit, cpu, next_eip) orelse 0;
+                        target_code = compiler.compileBatch(jit, cpu, next_eip) orelse 0;
                     }
                     if (target_code != 0 and jit.generation == gen_before and patch_site != 0) {
                         const slab_start = @intFromPtr(jit.slab.ptr);

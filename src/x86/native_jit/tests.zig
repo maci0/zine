@@ -442,3 +442,57 @@ test "native_jit: TableEntry O(1) block_idx layout and stub_epoch revalidation" 
     try testing.expectEqual(@as(u16, 1), jit.block_count);
     try testing.expectEqual(base, jit.blocks[entry.block_idx].start_eip);
 }
+
+test "native_jit: compileBatch links multi-block CFG in one W^X window" {
+    if (comptime !supported) return;
+    const state = @import("state.zig");
+    const compiler = @import("compiler.zig");
+
+    const prot: std.posix.PROT = .{ .READ = true, .WRITE = true };
+    const map_flags: std.posix.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .@"32BIT" = true };
+    const buf = std.posix.mmap(null, 8192, prot, map_flags, -1, 0) catch return;
+    defer std.posix.munmap(buf);
+
+    const base: u32 = @intCast(@intFromPtr(buf.ptr));
+    @memset(buf, 0);
+    // 0: mov eax, 10; call +12 (helper at 22); cmp eax, 20; je +5 (done at 20); mov eax, 99; 20: hlt; 22: add eax, 10; ret
+    const prog = [_]u8{
+        0xB8, 0x0A, 0x00, 0x00, 0x00, // 0: mov eax, 10
+        0xE8, 0x0C, 0x00, 0x00, 0x00, // 5: call 22 (next=10, +12=22)
+        0x83, 0xF8, 0x14, // 10: cmp eax, 20
+        0x74, 0x05, // 13: je 20 (next=15, +5=20)
+        0xB8, 0x63, 0x00, 0x00, 0x00, // 15: mov eax, 99
+        0xF4, // 20: hlt
+        0x90, // 21: nop
+        0x83, 0xC0, 0x0A, // 22: add eax, 10
+        0xC3, // 25: ret
+    };
+    @memcpy(buf[0..prog.len], &prog);
+
+    const jit = state.NativeJit.create() orelse return;
+    defer jit.destroy();
+
+    const cpu = Cpu{
+        .memory = .{ .base = buf, .base_addr = base, .native_linear = true },
+        .eip = base,
+        .esp = base + 0x1F00,
+    };
+    const mprotect_before = jit.mprotect_count;
+    const entry_code = compiler.compileBatch(jit, &cpu, base) orelse return error.TestUnexpectedResult;
+    try testing.expect(entry_code != 0);
+    // Slab started writable, so compiling the entire multi-block CFG did zero mprotects
+    // and pre-compiled entry (0), helper (22), return site (10), taken (20), fallthrough (15).
+    try testing.expectEqual(mprotect_before, jit.mprotect_count);
+    try testing.expect(jit.block_count >= 4);
+    try testing.expect(jit.writable);
+
+    // Executing the batch-compiled program runs to HLT with a single RW->RX mprotect!
+    var run_cpu = cpu;
+    try testing.expect(jit.setWritable(false));
+    try testing.expectEqual(mprotect_before + 1, jit.mprotect_count);
+    jit.state.gprs = run_cpu.gprs().*;
+    jit.state.eflags = run_cpu.flags.toEflags();
+    jit.trampoline(&jit.state, entry_code);
+    try testing.expectEqual(@as(u32, 20), jit.state.gprs[0]);
+    try testing.expectEqual(@backingInt(state.ExitReason.halt), jit.state.exit_reason);
+}
