@@ -520,7 +520,7 @@ fn validateBlocks(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator) u32 {
             if (cpu.memory.readSlice(eip, 256)) |code| {
                 const block_len = scanBlock(code);
                 if (block_len > 0) {
-                    if (jit.compile(eip, code[0..block_len])) |wasm_bin| {
+                    if (jit.compileBorrowed(eip, code[0..block_len])) |wasm_bin| {
                         blocks_compiled += 1;
                         if (blocks_compiled <= 10) {
                             log.info("JIT: compiled block at EIP=0x{X} ({d} x86 bytes -> {d} WASM bytes)", .{
@@ -529,7 +529,6 @@ fn validateBlocks(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator) u32 {
                         } else if (blocks_compiled == 11) {
                             log.info("JIT: (suppressing further compilation logs)", .{});
                         }
-                        allocator.free(wasm_bin);
                     } else |jit_err| {
                         // One verdict is enough: without the mark, a loop over
                         // an untranslated opcode would retry and warn each pass.

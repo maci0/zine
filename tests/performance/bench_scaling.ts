@@ -746,9 +746,14 @@ fn benchJitCompile(out: *std.ArrayList(u8), gpa: std.mem.Allocator) !void {
                     jit.module.deinit();
                     jit.module = @import("jit/emitter.zig").WasmModule.init(alloc);
                 }
-                const wasm_bytes = try jit.compile(@intCast(0x401000 + b * 32), &block);
-                acc +%= wasm_bytes.len;
-                alloc.free(wasm_bytes);
+                if (comptime @hasDecl(jit_compiler.JitCompiler, "compileBorrowed")) {
+                    const wasm_bytes = try jit.compileBorrowed(@intCast(0x401000 + b * 32), &block);
+                    acc +%= wasm_bytes.len;
+                } else {
+                    const wasm_bytes = try jit.compile(@intCast(0x401000 + b * 32), &block);
+                    acc +%= wasm_bytes.len;
+                    alloc.free(wasm_bytes);
+                }
             }
             const dt = nowNs() - t0;
             if (r > 0) {
