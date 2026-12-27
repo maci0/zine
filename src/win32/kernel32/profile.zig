@@ -5,7 +5,9 @@ const log = @import("../../log.zig");
 const w32cc = @import("../../calling_convention.zig");
 const text_utils = @import("../../text_utils.zig");
 const ansi = @import("../../ansi.zig");
+const path_utils = @import("../../path_utils.zig");
 const host_io = @import("../host_io.zig");
+const posix_fs = @import("../posix_fs.zig");
 const fail = @import("error.zig").fail;
 const ansiArg = @import("path.zig").ansiArg;
 const wideArg = @import("path.zig").wideArg;
@@ -21,9 +23,97 @@ const ERROR_INVALID_PARAMETER = 87;
 /// while it is held.
 var ini_buf_mutex = runtime.Mutex{};
 const tmp_path_max: usize = 1024;
+const ini_max_bytes: usize = 64 * 1024 * 1024;
 var ini_first_buf: [16384]u8 = undefined;
 /// Holds the file last read. A larger one replaces it with a larger buffer.
 var ini_content: []u8 = &ini_first_buf;
+
+/// Cached metadata for `ini_content`, validated by raw host `stat` (bypassing
+/// `guestStat` virtual-clock masking) and `posix_fs.fsWriteGen()`.
+const IniCacheMeta = struct {
+    valid: bool = false,
+    host_path_buf: [tmp_path_max]u8 = undefined,
+    host_path_len: usize = 0,
+    inode: std.Io.File.INode = 0,
+    mtime_ns: i96 = 0,
+    size: u64 = 0,
+    write_gen: u32 = 0,
+    content_len: usize = 0,
+};
+var ini_cache: IniCacheMeta = .{};
+
+/// Section offset index over `stripUtf8Bom(ini_content[0..content_len])`,
+/// built once per cache miss so repeated lookups jump straight to matching
+/// section bodies without rescanning preceding sections.
+const IniSection = struct {
+    name_start: usize,
+    name_len: usize,
+    body_start: usize,
+    body_end: usize,
+    /// ASCII-folded FNV-1a hash, or null if non-ASCII (NFC/NFD fallback).
+    ascii_hash: ?u32,
+};
+var ini_sections_inline: [64]IniSection = undefined;
+var ini_sections_overflow: std.ArrayList(IniSection) = .empty;
+var ini_section_count: usize = 0;
+var ini_sections_complete: bool = false;
+
+fn asciiFoldHash(s: []const u8) ?u32 {
+    var h: u32 = 2166136261;
+    for (s) |b| {
+        if (b >= 0x80) return null;
+        h = (h ^ std.ascii.toLower(b)) *% 16777619;
+    }
+    return h;
+}
+
+fn sectionEntryPtr(idx: usize) *IniSection {
+    if (idx < ini_sections_inline.len) return &ini_sections_inline[idx];
+    return &ini_sections_overflow.items[idx - ini_sections_inline.len];
+}
+
+fn appendSectionLocked(entry: IniSection) ?usize {
+    const idx = ini_section_count;
+    if (idx < ini_sections_inline.len) {
+        ini_sections_inline[idx] = entry;
+        ini_section_count += 1;
+        return idx;
+    }
+    ini_sections_overflow.append(std.heap.page_allocator, entry) catch return null;
+    ini_section_count += 1;
+    return idx;
+}
+
+fn invalidateIniCacheLocked() void {
+    ini_cache.valid = false;
+    ini_section_count = 0;
+    ini_sections_complete = false;
+    ini_sections_overflow.clearRetainingCapacity();
+}
+
+fn buildIniSectionIndexLocked(raw_content: []const u8) void {
+    const text = stripUtf8Bom(raw_content);
+    ini_section_count = 0;
+    ini_sections_overflow.clearRetainingCapacity();
+    var pos: usize = 0;
+    var open_idx: ?usize = null;
+    while (nextIniLine(text, &pos)) |line| {
+        const sec_name = line.section() orelse continue;
+        if (open_idx) |prev| sectionEntryPtr(prev).body_end = line.start;
+        const name_start = @intFromPtr(sec_name.ptr) - @intFromPtr(text.ptr);
+        open_idx = appendSectionLocked(.{
+            .name_start = name_start,
+            .name_len = sec_name.len,
+            .body_start = pos,
+            .body_end = text.len,
+            .ascii_hash = asciiFoldHash(sec_name),
+        }) orelse {
+            ini_sections_complete = false;
+            return;
+        };
+    }
+    ini_sections_complete = true;
+}
 
 /// The file of the *Profile* functions, and of the *PrivateProfile* ones
 /// that name none.
@@ -92,21 +182,97 @@ pub fn lookupIniValue(content_in: []const u8, section_name: []const u8, key_name
     return null;
 }
 
+/// Indexed lookup over `ini_content` under `ini_buf_mutex`. Preserves exact
+/// `lookupIniValue` semantics (BOM stripping, duplicate section headers,
+/// Unicode NFC/NFD folding) while scanning only matching section bodies.
+fn lookupIniValueIndexedLocked(content_in: []const u8, section_name: []const u8, key_name: []const u8) ?[]const u8 {
+    if (!ini_sections_complete) return lookupIniValue(content_in, section_name, key_name);
+    const text = stripUtf8Bom(content_in);
+    const query_hash = asciiFoldHash(section_name);
+    for (0..ini_section_count) |idx| {
+        const sec = sectionEntryPtr(idx);
+        if (query_hash != null and sec.ascii_hash != null and query_hash.? != sec.ascii_hash.?) continue;
+        if (!text_utils.eqlIgnoreCaseName(text[sec.name_start..][0..sec.name_len], section_name)) continue;
+        const body = text[sec.body_start..sec.body_end];
+        var pos: usize = 0;
+        while (nextIniLine(body, &pos)) |line| {
+            if (line.valueOf(key_name)) |value| return value;
+        }
+    }
+    return null;
+}
+
 /// Reads the whole INI file at `path`, or null when it cannot be opened. The
 /// caller holds `ini_buf_mutex`, which the bytes stay valid under.
-/// `host_io.open` converts the path and resolves its case.
+/// Reuses the cached buffer and section index when raw host stat and
+/// `fsWriteGen` match, and pre-sizes `ini_content` from `fstat.size` on miss.
 fn readIniFileLocked(path: []const u8) !?[]const u8 {
-    const fd = host_io.open(path, host_io.O_RDONLY, 0);
-    if (fd < 0) return null;
-    const file = host_io.fileFromFd(@intCast(fd));
-    defer file.close(runtime.io());
+    var host_buf: [tmp_path_max]u8 = undefined;
+    const host_len = path_utils.toHostPath(path, &host_buf);
+    if (host_len == 0) return null;
+    const host_path = host_buf[0..host_len];
+
+    const gen_before = posix_fs.fsWriteGen();
+    if (ini_cache.valid and ini_cache.host_path_len == host_path.len and
+        std.mem.eql(u8, ini_cache.host_path_buf[0..ini_cache.host_path_len], host_path) and
+        ini_cache.write_gen == gen_before)
+    {
+        switch (posix_fs.statDetailed(host_path)) {
+            .ok => |st| {
+                if (st.inode == ini_cache.inode and st.mtime.nanoseconds == ini_cache.mtime_ns and st.size == ini_cache.size) {
+                    return ini_content[0..ini_cache.content_len];
+                }
+            },
+            .file_not_found, .path_not_found => {
+                invalidateIniCacheLocked();
+                return null;
+            },
+        }
+    }
+
+    invalidateIniCacheLocked();
+    const fd = switch (posix_fs.openDetailed(host_path, posix_fs.O_RDONLY)) {
+        .fd => |v| v,
+        else => return null,
+    };
+    const file = host_io.fileFromFd(fd);
+    defer posix_fs.fsClose(file);
+
+    const raw_stat = host_io.statFileRaw(file);
+    if (raw_stat) |st| {
+        const capped: usize = @intCast(@min(st.size, ini_max_bytes));
+        // Reserve one extra byte so `len < ini_content.len` terminates on the first read.
+        if (capped >= ini_content.len) {
+            const target = @max(ini_content.len * 2, capped + 1);
+            const larger = try std.heap.page_allocator.alloc(u8, target);
+            if (ini_content.ptr != &ini_first_buf) std.heap.page_allocator.free(ini_content);
+            ini_content = larger;
+        }
+    }
+
+    var len: usize = 0;
     while (true) {
-        const len = try file.readPositionalAll(runtime.io(), ini_content, 0);
-        if (len < ini_content.len) return ini_content[0..len];
-        const larger = try std.heap.page_allocator.alloc(u8, len * 2);
+        len = try host_io.readPositional(file, ini_content, 0);
+        if (len < ini_content.len or ini_content.len >= ini_max_bytes) break;
+        const next_size = @min(ini_content.len * 2, ini_max_bytes);
+        const larger = try std.heap.page_allocator.alloc(u8, next_size);
         if (ini_content.ptr != &ini_first_buf) std.heap.page_allocator.free(ini_content);
         ini_content = larger;
     }
+
+    const slice = ini_content[0..len];
+    buildIniSectionIndexLocked(slice);
+    if (raw_stat) |st| {
+        @memcpy(ini_cache.host_path_buf[0..host_path.len], host_path);
+        ini_cache.host_path_len = host_path.len;
+        ini_cache.inode = st.inode;
+        ini_cache.mtime_ns = st.mtime.nanoseconds;
+        ini_cache.size = st.size;
+        ini_cache.write_gen = gen_before;
+        ini_cache.content_len = len;
+        ini_cache.valid = true;
+    }
+    return slice;
 }
 
 /// `readIniFileLocked` for the lookups. A read fault is not an absent key:
@@ -125,7 +291,7 @@ fn readIniForLookupLocked(file: ?[]const u8) ?[]const u8 {
 fn readIniValueInto(comptime Unit: type, file: ?[]const u8, section: []const u8, key: []const u8, out: []Unit) ?usize {
     ini_buf_mutex.lock();
     defer ini_buf_mutex.unlock();
-    var value = lookupIniValue(readIniForLookupLocked(file) orelse return null, section, key) orelse return null;
+    var value = lookupIniValueIndexedLocked(readIniForLookupLocked(file) orelse return null, section, key) orelse return null;
     if (value.len >= 2 and (value[0] == '"' or value[0] == '\'') and value[value.len - 1] == value[0]) value = value[1 .. value.len - 1];
     const n = @min(value.len, out.len);
     copyUnits(Unit, out[0..n], value[0..n]);
@@ -137,7 +303,9 @@ fn readIniValueInto(comptime Unit: type, file: ?[]const u8, section: []const u8,
 /// its length without the last NUL. A list that does not fit is cut to end in
 /// two NULs, and the length is then `out.len - 2`. Null when the file has no
 /// such section.
-pub fn listIni(comptime Unit: type, content: []const u8, section: ?[]const u8, what: enum { names, lines }, out: []Unit) ?usize {
+pub const IniListKind = enum { names, lines };
+
+pub fn listIni(comptime Unit: type, content: []const u8, section: ?[]const u8, what: IniListKind, out: []Unit) ?usize {
     if (out.len < 2) {
         out[0] = 0;
         return 0;
@@ -208,6 +376,67 @@ pub fn GetPrivateProfileStringA(lpAppName: usize, lpKeyName: usize, lpDefault: u
     return profileString(u8, ansiArg(lpAppName), ansiArg(lpKeyName), trace.c_span(lpDefault), lpReturnedString, nSize, ansiArg(lpFileName));
 }
 
+/// Indexed counterpart of `listIni` operating under `ini_buf_mutex`: enumerates
+/// section names directly from `ini_sections` or jumps straight to the first
+/// matching section body.
+fn listIniIndexedLocked(comptime Unit: type, content: []const u8, section: ?[]const u8, what: IniListKind, out: []Unit) ?usize {
+    if (!ini_sections_complete) return listIni(Unit, content, section, what, out);
+    if (out.len < 2) {
+        out[0] = 0;
+        return 0;
+    }
+    const text = stripUtf8Bom(content);
+    var len: usize = 0;
+    if (section == null) {
+        for (0..ini_section_count) |idx| {
+            const sec = sectionEntryPtr(idx);
+            const name = text[sec.name_start..][0..sec.name_len];
+            const n = @min(name.len, out.len - 1 - len);
+            copyUnits(Unit, out[len..][0..n], name[0..n]);
+            len += n + 1;
+            if (len >= out.len) {
+                out[out.len - 2] = 0;
+                out[out.len - 1] = 0;
+                return out.len - 2;
+            }
+            out[len - 1] = 0;
+        }
+        out[len] = 0;
+        if (len == 0) out[1] = 0;
+        return len;
+    }
+
+    const wanted = section.?;
+    const query_hash = asciiFoldHash(wanted);
+    const matched = for (0..ini_section_count) |idx| {
+        const sec = sectionEntryPtr(idx);
+        if (query_hash != null and sec.ascii_hash != null and query_hash.? != sec.ascii_hash.?) continue;
+        if (text_utils.eqlIgnoreCaseName(text[sec.name_start..][0..sec.name_len], wanted)) break sec;
+    } else return null;
+
+    const body = text[matched.body_start..matched.body_end];
+    var pos: usize = 0;
+    while (nextIniLine(body, &pos)) |line| {
+        if (line.text.len == 0 or line.text[0] == ';') continue;
+        const item = if (what == .lines)
+            line.text
+        else
+            std.mem.trimEnd(u8, line.text[0 .. std.mem.findScalar(u8, line.text, '=') orelse continue], " \t");
+        const n = @min(item.len, out.len - 1 - len);
+        copyUnits(Unit, out[len..][0..n], item[0..n]);
+        len += n + 1;
+        if (len >= out.len) {
+            out[out.len - 2] = 0;
+            out[out.len - 1] = 0;
+            return out.len - 2;
+        }
+        out[len - 1] = 0;
+    }
+    out[len] = 0;
+    if (len == 0) out[1] = 0;
+    return len;
+}
+
 fn profileString(comptime Unit: type, section: ?[]const u8, key: ?[]const u8, default: []const Unit, lpReturnedString: usize, nSize: u32, file: ?[]const u8) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetPrivateProfileString{s}('{s}', '{s}', file='{s}')\n", .{ if (Unit == u8) "A" else "W", section orelse "(null)", key orelse "(null)", file orelse "(null)" });
     if (lpReturnedString == 0 or nSize == 0) return 0;
@@ -216,7 +445,7 @@ fn profileString(comptime Unit: type, section: ?[]const u8, key: ?[]const u8, de
         ini_buf_mutex.lock();
         defer ini_buf_mutex.unlock();
         const content = readIniForLookupLocked(file) orelse return copyDefault(Unit, default, out);
-        return @intCast(listIni(Unit, content, section, .names, out) orelse return copyDefault(Unit, default, out));
+        return @intCast(listIniIndexedLocked(Unit, content, section, .names, out) orelse return copyDefault(Unit, default, out));
     }
     const len = readIniValueInto(Unit, file, section.?, key.?, out[0 .. nSize - 1]) orelse return copyDefault(Unit, default, out);
     out[len] = 0;
@@ -315,7 +544,7 @@ fn profileSection(comptime Unit: type, section_name: ?[]const u8, lpReturnedStri
 
     ini_buf_mutex.lock();
     defer ini_buf_mutex.unlock();
-    return @intCast(listIni(Unit, readIniForLookupLocked(file) orelse return 0, section, .lines, out) orelse return 0);
+    return @intCast(listIniIndexedLocked(Unit, readIniForLookupLocked(file) orelse return 0, section, .lines, out) orelse return 0);
 }
 
 /// Rewrites `content` with the whole `[section]` (header and its key
@@ -426,6 +655,7 @@ fn replaceIniSection(content_in: []const u8, section_name: []const u8, lines: []
 /// is atomic; a failed write removes only the temp and leaves the destination
 /// byte-identical.
 fn rewriteIniFileLocked(label: []const u8, file_path_raw: []const u8, bytes: []const u8) bool {
+    invalidateIniCacheLocked();
     const suffix = ".zine-tmp";
     if (file_path_raw.len + suffix.len > tmp_path_max) return false;
     var tmp_path: [tmp_path_max]u8 = undefined;
@@ -452,7 +682,6 @@ fn rewriteIniFileLocked(label: []const u8, file_path_raw: []const u8, bytes: []c
         _ = host_io.deleteFile(tmp_name);
         return false;
     }
-    const posix_fs = @import("../posix_fs.zig");
     if (posix_fs.moveFileWin32(tmp_name, file_path_raw, true) != .ok) {
         log.err("KERNEL32: {s}: cannot publish '{s}' from temp file", .{ label, file_path_raw });
         _ = host_io.deleteFile(tmp_name);
@@ -632,7 +861,6 @@ test "INI lookup skips a UTF-8 BOM before the first section" {
 }
 
 test "WritePrivateProfileStringA: rerun stores same value once" {
-    const path_utils = @import("../../path_utils.zig");
     var saved_dir: [1024]u8 = undefined;
     @memcpy(saved_dir[0..path_utils.current_directory_len], path_utils.current_directory[0..path_utils.current_directory_len]);
     const saved_len = path_utils.current_directory_len;
@@ -658,7 +886,6 @@ test "WritePrivateProfileStringA: rerun stores same value once" {
 }
 
 test "WritePrivateProfileSectionA: rerun stores each key once" {
-    const path_utils = @import("../../path_utils.zig");
     var saved_dir: [1024]u8 = undefined;
     @memcpy(saved_dir[0..path_utils.current_directory_len], path_utils.current_directory[0..path_utils.current_directory_len]);
     const saved_len = path_utils.current_directory_len;
@@ -746,7 +973,6 @@ pub fn WriteProfileStringW(lpAppName: usize, lpKeyName: usize, lpString: usize) 
 }
 
 test "GetPrivateProfileSectionW returns the wide twin of the ANSI section" {
-    const path_utils = @import("../../path_utils.zig");
     var saved_dir: [1024]u8 = undefined;
     @memcpy(saved_dir[0..path_utils.current_directory_len], path_utils.current_directory[0..path_utils.current_directory_len]);
     const saved_len = path_utils.current_directory_len;
@@ -870,4 +1096,84 @@ test "the profile functions without a file name use WIN.INI" {
     @import("error.zig").SetLastError(0);
     try std.testing.expectEqual(0, WriteProfileStringW(app, key, @intFromPtr(lit("42"))));
     try std.testing.expectEqual(ERROR_WRITE_FAULT, @import("error.zig").GetLastError());
+}
+
+test "INI cache invalidates on guest writes, external writes, and under virtual clock" {
+    if (comptime !@import("../../platform.zig").is_native) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = runtime.io();
+    try tmp.dir.writeFile(io, .{ .sub_path = "cache.ini", .data = "[S1]\nk=v1\n[S2]\nk=v2\n" });
+    var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(io, &dir_buf);
+    var path_buf: [std.Io.Dir.max_path_bytes + 16]u8 = undefined;
+    const path = try std.mem.printSentinel(&path_buf, "{s}/cache.ini", .{dir_buf[0..dir_len]}, 0);
+
+    // Enable virtual clock to verify cache keys on raw host stat, not masked guestStat.
+    var vclock: runtime.VirtualClock = .{ .now_ns = 1_000_000_000, .step_ns = 1_000 };
+    runtime.installVirtualClock(&vclock);
+    defer runtime.useHostClock();
+
+    var out: [32]u8 = undefined;
+    try std.testing.expectEqual(@as(u32, 2), GetPrivateProfileStringA(@intFromPtr("S1"), @intFromPtr("k"), 0, @intFromPtr(&out), out.len, @intFromPtr(path.ptr)));
+    try std.testing.expectEqualStrings("v1", out[0..2]);
+    // Second read hits cache and returns the second section via section index.
+    try std.testing.expectEqual(@as(u32, 2), GetPrivateProfileStringA(@intFromPtr("S2"), @intFromPtr("k"), 0, @intFromPtr(&out), out.len, @intFromPtr(path.ptr)));
+    try std.testing.expectEqualStrings("v2", out[0..2]);
+
+    // Guest write via host_io bumps fsWriteGen and invalidates even with same file size.
+    {
+        const fd = host_io.open(path, host_io.O_WRONLY | host_io.O_TRUNC, 0);
+        try std.testing.expect(fd >= 0);
+        const f = host_io.fileFromFd(fd);
+        defer host_io.closeFile(f);
+        try host_io.writeAllToFile(f, "[S1]\nk=v9\n[S2]\nk=v8\n");
+    }
+    try std.testing.expectEqual(@as(u32, 2), GetPrivateProfileStringA(@intFromPtr("S1"), @intFromPtr("k"), 0, @intFromPtr(&out), out.len, @intFromPtr(path.ptr)));
+    try std.testing.expectEqualStrings("v9", out[0..2]);
+
+    // External host rewrite (different size) invalidates via raw host stat.
+    try tmp.dir.writeFile(io, .{ .sub_path = "cache.ini", .data = "[S1]\nk=updated\n" });
+    try std.testing.expectEqual(@as(u32, 7), GetPrivateProfileStringA(@intFromPtr("S1"), @intFromPtr("k"), 0, @intFromPtr(&out), out.len, @intFromPtr(path.ptr)));
+    try std.testing.expectEqualStrings("updated", out[0..7]);
+}
+
+test "indexed INI lookup and listing match linear scan across >64 sections, duplicates, and Unicode" {
+    var ini: std.ArrayList(u8) = .empty;
+    defer ini.deinit(std.testing.allocator);
+    try ini.appendSlice(std.testing.allocator, "\xEF\xBB\xBF[Dup]\na=1\n");
+    for (0..70) |i| {
+        var line_buf: [64]u8 = undefined;
+        const line = try std.mem.print(&line_buf, "[Sec{d}]\nk=val{d}\n", .{ i, i });
+        try ini.appendSlice(std.testing.allocator, line);
+    }
+    try ini.appendSlice(std.testing.allocator, "[Dup]\nb=2\n[Caf\xC3\xA9]\nbrew=espresso\n");
+
+    ini_buf_mutex.lock();
+    defer ini_buf_mutex.unlock();
+    defer invalidateIniCacheLocked();
+    buildIniSectionIndexLocked(ini.items);
+    try std.testing.expect(ini_sections_complete);
+    try std.testing.expectEqual(@as(usize, 73), ini_section_count);
+
+    // Duplicate section lookup finds keys in both first and second occurrence.
+    try std.testing.expectEqualStrings(lookupIniValue(ini.items, "dup", "a").?, lookupIniValueIndexedLocked(ini.items, "dup", "a").?);
+    try std.testing.expectEqualStrings(lookupIniValue(ini.items, "dup", "b").?, lookupIniValueIndexedLocked(ini.items, "dup", "b").?);
+    // Overflow section (> 64) matches linear scan.
+    try std.testing.expectEqualStrings(lookupIniValue(ini.items, "sec69", "k").?, lookupIniValueIndexedLocked(ini.items, "sec69", "k").?);
+    // Non-ASCII NFD query matches NFC section header.
+    try std.testing.expectEqualStrings("espresso", lookupIniValueIndexedLocked(ini.items, "cafe\u{0301}", "brew").?);
+
+    // Section listing matches linear scan identically for both null section and named section.
+    var lin_buf: [1024]u8 = undefined;
+    var idx_buf: [1024]u8 = undefined;
+    const lin_all = listIni(u8, ini.items, null, .names, &lin_buf).?;
+    const idx_all = listIniIndexedLocked(u8, ini.items, null, .names, &idx_buf).?;
+    try std.testing.expectEqual(lin_all, idx_all);
+    try std.testing.expectEqualSlices(u8, lin_buf[0 .. lin_all + 1], idx_buf[0 .. idx_all + 1]);
+
+    const lin_dup = listIni(u8, ini.items, "Dup", .lines, &lin_buf).?;
+    const idx_dup = listIniIndexedLocked(u8, ini.items, "Dup", .lines, &idx_buf).?;
+    try std.testing.expectEqual(lin_dup, idx_dup);
+    try std.testing.expectEqualSlices(u8, lin_buf[0 .. lin_dup + 1], idx_buf[0 .. idx_dup + 1]);
 }

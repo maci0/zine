@@ -935,33 +935,61 @@ test "tryCaseInsensitiveResolve matches non-ASCII filename casing" {
     try testing.expect(std.mem.endsWith(u8, resolved, "/Café.TXT"));
 }
 
+/// Outcome of a case-insensitive host path lookup.
+pub const CaseResolveResult = union(enum) {
+    /// On-disk path matching the query, written into the caller's buffer.
+    found: []const u8,
+    /// Parent directory exists, final component is absent. Carries the resolved
+    /// parent path joined with the requested final component when it fits in `buf`.
+    missing_file: ?[]const u8,
+    /// An ancestor directory does not exist, or the query is invalid / overflows `buf`.
+    missing_path,
+};
+
 /// Find the file under a different case, scanning each parent directory upward.
-/// Linux has a dedicated path (tryCaseInsensitiveResolveLinux) that resolves
-/// each directory component and rejects a filename longer than NAME_MAX; other
-/// targets take the portable walk below.
+/// Linux has a dedicated path (tryCaseInsensitiveResolveLinuxDetailed) that
+/// resolves each directory component and rejects a filename longer than NAME_MAX;
+/// other targets take the portable walk below.
 pub fn tryCaseInsensitiveResolve(path: []const u8, buf: []u8) ?[]const u8 {
-    if (comptime builtin.target.os.tag == .linux) return tryCaseInsensitiveResolveLinux(path, buf);
-    if (path.len > buf.len) return null;
+    return switch (tryCaseInsensitiveResolveDetailed(path, buf, false)) {
+        .found => |resolved| resolved,
+        .missing_file, .missing_path => null,
+    };
+}
+
+/// Like `tryCaseInsensitiveResolve`, distinguishing a missing leaf file in an
+/// existing parent directory (`.missing_file`) from a missing ancestor directory
+/// (`.missing_path`). When `skip_exact_check` is true, the caller already proved
+/// the exact `path` is absent (e.g., `open`/`statx` returned `ENOENT`), so the
+/// initial `faccessat` probe on `path` is skipped.
+pub fn tryCaseInsensitiveResolveDetailed(path: []const u8, buf: []u8, skip_exact_check: bool) CaseResolveResult {
+    if (comptime builtin.target.os.tag == .linux) return tryCaseInsensitiveResolveLinuxDetailed(path, buf, skip_exact_check);
+    if (path.len == 0 or path.len > buf.len or path[path.len - 1] == '/') return .missing_path;
 
     const last_slash = std.mem.findScalarLast(u8, path, '/');
     const filename = if (last_slash) |slash| path[slash + 1 ..] else path;
-    if (filename.len == 0) return null;
+    if (filename.len == 0) return .missing_path;
 
     var resolved_dir: [1024]u8 = undefined;
     var resolved_dir_len: usize = 0;
 
     const dir: std.Io.Dir = open_dir: {
-        const slash = last_slash orelse break :open_dir openIterableDir(".") orelse return null;
+        const slash = last_slash orelse break :open_dir openIterableDir(".") orelse return .missing_path;
         const dir_path = if (slash == 0) "/" else path[0..slash];
         if (openIterableDir(dir_path)) |d| {
+            if (dir_path.len > resolved_dir.len) {
+                var closing = d;
+                closing.close(runtime.io());
+                return .missing_path;
+            }
             @memcpy(resolved_dir[0..dir_path.len], dir_path);
             resolved_dir_len = dir_path.len;
             break :open_dir d;
         }
         // Recurse on parent directory
-        const resolved = tryCaseInsensitiveResolve(dir_path, &resolved_dir) orelse return null;
+        const resolved = tryCaseInsensitiveResolve(dir_path, &resolved_dir) orelse return .missing_path;
         resolved_dir_len = resolved.len;
-        break :open_dir openIterableDir(resolved) orelse return null;
+        break :open_dir openIterableDir(resolved) orelse return .missing_path;
     };
     defer @constCast(&dir).close(runtime.io());
 
@@ -975,19 +1003,36 @@ pub fn tryCaseInsensitiveResolve(path: []const u8, buf: []u8) ?[]const u8 {
         // in byte length, and filenameEqlIgnoreCase already handles it.
         if (filenameEqlIgnoreCase(entry.name, filename)) {
             if (last_slash != null) {
-                const total = resolved_dir_len + 1 + entry.name.len;
-                if (total > buf.len) return null;
+                const sep: usize = if (resolved_dir_len > 0 and resolved_dir[resolved_dir_len - 1] == '/') 0 else 1;
+                const total = resolved_dir_len + sep + entry.name.len;
+                if (total > buf.len) return .missing_path;
                 @memcpy(buf[0..resolved_dir_len], resolved_dir[0..resolved_dir_len]);
-                buf[resolved_dir_len] = '/';
-                @memcpy(buf[resolved_dir_len + 1 .. total], entry.name);
-                return buf[0..total];
+                if (sep == 1) buf[resolved_dir_len] = '/';
+                @memcpy(buf[resolved_dir_len + sep .. total], entry.name);
+                return .{ .found = buf[0..total] };
             } else {
+                if (entry.name.len > buf.len) return .missing_path;
                 @memcpy(buf[0..entry.name.len], entry.name);
-                return buf[0..entry.name.len];
+                return .{ .found = buf[0..entry.name.len] };
             }
         }
     }
-    return null;
+    if (last_slash != null) {
+        const sep: usize = if (resolved_dir_len > 0 and resolved_dir[resolved_dir_len - 1] == '/') 0 else 1;
+        const total = resolved_dir_len + sep + filename.len;
+        if (total <= buf.len) {
+            @memcpy(buf[0..resolved_dir_len], resolved_dir[0..resolved_dir_len]);
+            if (sep == 1) buf[resolved_dir_len] = '/';
+            @memcpy(buf[resolved_dir_len + sep .. total], filename);
+            return .{ .missing_file = buf[0..total] };
+        }
+        return .{ .missing_file = null };
+    }
+    if (filename.len <= buf.len) {
+        @memcpy(buf[0..filename.len], filename);
+        return .{ .missing_file = buf[0..filename.len] };
+    }
+    return .{ .missing_file = null };
 }
 
 fn openIterableDir(dir_path: []const u8) ?std.Io.Dir {
@@ -1001,19 +1046,19 @@ fn openIterableDir(dir_path: []const u8) ?std.Io.Dir {
     return std.Io.Dir.openDirAbsolute(io, dir_path, options) catch null;
 }
 
-/// Linux native version of `tryCaseInsensitiveResolve` using only raw
+/// Linux native version of `tryCaseInsensitiveResolveDetailed` using only raw
 /// syscalls (open + getdents64). std.Io.Dir iteration goes through
 /// Io.Threaded (TLS), which faults when invoked from a stub running inside
 /// the compat-mode SIGSEGV dispatch handler (FS points at the guest TEB).
-fn tryCaseInsensitiveResolveLinux(path: []const u8, buf: []u8) ?[]const u8 {
+fn tryCaseInsensitiveResolveLinuxDetailed(path: []const u8, buf: []u8, skip_exact_check: bool) CaseResolveResult {
     const linux = std.os.linux;
     var candidate: [std.posix.PATH_MAX]u8 = undefined;
-    if (path.len == 0 or path.len >= candidate.len or path.len > buf.len or path[path.len - 1] == '/') return null;
+    if (path.len == 0 or path.len >= candidate.len or path.len > buf.len or path[path.len - 1] == '/') return .missing_path;
     @memcpy(candidate[0..path.len], path);
     candidate[path.len] = 0;
-    if (linux.faccessat(linux.AT.FDCWD, @ptrCast(&candidate), 0, 0) == 0) {
+    if (!skip_exact_check and linux.faccessat(linux.AT.FDCWD, @ptrCast(&candidate), 0, 0) == 0) {
         @memcpy(buf[0..path.len], path);
-        return buf[0..path.len];
+        return .{ .found = buf[0..path.len] };
     }
 
     // Mostly only the last component is missing, so look for the deepest
@@ -1028,49 +1073,77 @@ fn tryCaseInsensitiveResolveLinux(path: []const u8, buf: []u8) ?[]const u8 {
     @memcpy(buf[0..len], path[0..len]);
 
     // Walk iteratively: long guest paths must not consume one stack frame per component.
+    var prefix_matches_input = true;
     var components = std.mem.tokenizeScalar(u8, path[len..], '/');
     while (components.next()) |component| {
+        const is_last = components.peek() == null;
         @memcpy(candidate[0..len], buf[0..len]);
         if (len > 0 and candidate[len - 1] != '/') {
-            if (len >= candidate.len) return null;
+            if (len >= candidate.len) return .missing_path;
             candidate[len] = '/';
             len += 1;
         }
         const end = len + component.len;
-        if (end >= candidate.len or end > buf.len) return null;
+        if (end >= candidate.len or end > buf.len) return .missing_path;
         @memcpy(candidate[len..end], component);
         candidate[end] = 0;
-        if (linux.faccessat(linux.AT.FDCWD, @ptrCast(&candidate), 0, 0) == 0) {
+        // An unchanged prefix of `path` ending at EOF or `/` already failed
+        // `faccessat` (either at the caller / top check or in the slash loop).
+        const already_tested = prefix_matches_input and end <= path.len and
+            (end == path.len or path[end] == '/') and
+            std.mem.eql(u8, candidate[0..end], path[0..end]);
+        if (!already_tested and linux.faccessat(linux.AT.FDCWD, @ptrCast(&candidate), 0, 0) == 0) {
             @memcpy(buf[0..end], candidate[0..end]);
             len = end;
         } else {
-            const resolved = resolveCaseInsensitiveComponentLinux(candidate[0..end], buf) orelse return null;
-            len = resolved.len;
+            switch (resolveCaseInsensitiveComponentLinux(candidate[0..end], buf)) {
+                .found => |resolved| {
+                    if (prefix_matches_input and (resolved.len != end or !std.mem.eql(u8, resolved, candidate[0..end]))) {
+                        prefix_matches_input = false;
+                    }
+                    len = resolved.len;
+                },
+                .missing_in_dir => {
+                    if (!is_last) return .missing_path;
+                    @memcpy(buf[0..end], candidate[0..end]);
+                    return .{ .missing_file = buf[0..end] };
+                },
+                .missing_dir => return .missing_path,
+            }
         }
     }
-    return buf[0..len];
+    return .{ .found = buf[0..len] };
 }
 
-fn resolveCaseInsensitiveComponentLinux(path: []const u8, buf: []u8) ?[]const u8 {
+const ComponentResolve = union(enum) {
+    found: []const u8,
+    missing_in_dir,
+    missing_dir,
+};
+
+fn resolveCaseInsensitiveComponentLinux(path: []const u8, buf: []u8) ComponentResolve {
     const linux = std.os.linux;
 
     const last_slash = std.mem.findScalarLast(u8, path, '/');
     const filename = if (last_slash) |slash| path[slash + 1 ..] else path;
-    if (filename.len == 0 or filename.len > 255) return null;
+    if (filename.len == 0) return .missing_dir;
 
     // Build the directory path (NUL-terminated).
     const dir_path = if (last_slash) |slash| (if (slash == 0) "/" else path[0..slash]) else ".";
     var dir_buf: [std.posix.PATH_MAX]u8 = undefined;
-    if (dir_path.len >= dir_buf.len) return null;
+    if (dir_path.len >= dir_buf.len) return .missing_dir;
     @memcpy(dir_buf[0..dir_path.len], dir_path);
     dir_buf[dir_path.len] = 0;
 
     const oflags: linux.O = .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true };
     const open_rc = linux.open(@ptrCast(&dir_buf), oflags, 0);
     const fd: isize = @bitCast(open_rc);
-    if (fd < 0) return null;
+    if (fd < 0) {
+        return if (linux.errno(open_rc) == .ACCES) .missing_in_dir else .missing_dir;
+    }
 
     defer _ = linux.close(@intCast(fd));
+    if (filename.len > 255) return .missing_in_dir;
 
     // Copy straight into `buf`: the on-disk name keeps its own byte length
     // (an NFD query and the NFC name on disk differ in length), and an
@@ -1084,11 +1157,12 @@ fn resolveCaseInsensitiveComponentLinux(path: []const u8, buf: []u8) ?[]const u8
         fn matches(self: @This(), name: []const u8) error{Stop}!?[]const u8 {
             if (!filenameEqlIgnoreCase(name, self.filename)) return null;
             if (self.dir_path) |dir| {
-                const total = dir.len + 1 + name.len;
+                const sep: usize = if (dir.len > 0 and dir[dir.len - 1] == '/') 0 else 1;
+                const total = dir.len + sep + name.len;
                 if (total > self.buf.len) return error.Stop;
                 @memcpy(self.buf[0..dir.len], dir);
-                self.buf[dir.len] = '/';
-                @memcpy(self.buf[dir.len + 1 .. total], name);
+                if (sep == 1) self.buf[dir.len] = '/';
+                @memcpy(self.buf[dir.len + sep .. total], name);
                 return self.buf[0..total];
             }
             if (name.len > self.buf.len) return error.Stop;
@@ -1097,7 +1171,8 @@ fn resolveCaseInsensitiveComponentLinux(path: []const u8, buf: []u8) ?[]const u8
         }
     };
     const matcher = Matcher{ .dir_path = if (last_slash == null) null else dir_buf[0..dir_path.len], .filename = filename, .buf = buf };
-    return scanDirFdCi(@intCast(fd), matcher, Matcher.matches);
+    if (scanDirFdCi(@intCast(fd), matcher, Matcher.matches)) |hit| return .{ .found = hit };
+    return .missing_in_dir;
 }
 
 test "case-insensitive resolution includes parent directories" {
@@ -1116,6 +1191,16 @@ test "case-insensitive resolution includes parent directories" {
     try testing.expect(std.mem.endsWith(u8, resolved, "/Data/Nested/A_Geb.dat"));
     var short: [4]u8 = undefined;
     try testing.expect(tryCaseInsensitiveResolve(path, &short) == null);
+
+    // Missing leaf under a differently-cased existing parent resolves the parent
+    // and reports `.missing_file`; a missing intermediate directory reports `.missing_path`.
+    const missing_leaf = try std.mem.print(&query, "{s}/data/nested/new_item.dat", .{absolute[0..length]});
+    switch (tryCaseInsensitiveResolveDetailed(missing_leaf, &output, true)) {
+        .missing_file => |target| try testing.expect(std.mem.endsWith(u8, target.?, "/Data/Nested/new_item.dat")),
+        else => return error.TestUnexpectedResult,
+    }
+    const missing_parent = try std.mem.print(&query, "{s}/data/nope/new_item.dat", .{absolute[0..length]});
+    try testing.expectEqual(CaseResolveResult.missing_path, tryCaseInsensitiveResolveDetailed(missing_parent, &output, true));
 }
 
 test "foldFilenameInPlace folds the final component per code point" {
