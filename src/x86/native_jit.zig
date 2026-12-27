@@ -26,23 +26,24 @@ const hashCode = state.hashCode;
 pub const supported = state.supported;
 
 fn validateBlocksIfNeeded(jit: *NativeJit, cpu: *const Cpu, slot: u16) bool {
-    const eip = jit.state.table[slot].eip;
-    for (jit.blocks[0..jit.block_count]) |*blk| {
-        if (blk.start_eip == eip) {
-            if (blk.validated_epoch == jit.stub_epoch) return true;
-            const len = blk.end_eip -% blk.start_eip;
-            const bytes = cpu.memory.readSlice(blk.start_eip, len) orelse {
-                jit.reset();
-                return false;
-            };
-            if (hashCode(bytes) != blk.code_hash) {
-                jit.reset();
-                return false;
-            }
-            blk.validated_epoch = jit.stub_epoch;
-            return true;
-        }
+    const entry = jit.state.table[slot];
+    if (entry.block_idx == state.RO_BLOCK_IDX) return true;
+    if (entry.block_idx >= jit.block_count) {
+        jit.reset();
+        return false;
     }
+    const blk = &jit.blocks[entry.block_idx];
+    if (blk.validated_epoch == jit.stub_epoch) return true;
+    const len = blk.end_eip -% blk.start_eip;
+    const bytes = cpu.memory.readSlice(blk.start_eip, len) orelse {
+        jit.reset();
+        return false;
+    };
+    if (hashCode(bytes) != blk.code_hash) {
+        jit.reset();
+        return false;
+    }
+    blk.validated_epoch = jit.stub_epoch;
     return true;
 }
 
@@ -60,16 +61,14 @@ pub fn run(comptime Callbacks: type, cpu: *Cpu) bool {
     const mem_ptr = @intFromPtr(cpu.memory.base.ptr);
     const mem_len = cpu.memory.base.len;
     if (jit.last_mem_ptr != mem_ptr or jit.last_mem_len != mem_len or jit.last_base_addr != cpu.memory.base_addr) {
-        if (jit.block_count > 0) jit.reset();
+        if (jit.used_slot_count > 0 or jit.block_count > 0) jit.reset();
         jit.last_mem_ptr = mem_ptr;
         jit.last_mem_len = mem_len;
         jit.last_base_addr = cpu.memory.base_addr;
+    } else if (builtin.is_test and (jit.used_slot_count > 0 or jit.block_count > 0)) {
+        jit.reset();
     } else if (jit.block_count > 0) {
-        if (builtin.is_test) {
-            jit.reset();
-        } else {
-            jit.stub_epoch +%= 1;
-        }
+        jit.stub_epoch +%= 1;
     }
 
     var next_eip: u32 = cpu.eip;

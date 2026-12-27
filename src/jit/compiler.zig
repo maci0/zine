@@ -144,6 +144,19 @@ pub const JitCompiler = struct {
     ///   - Translates straight-line x86 instructions (stops at control flow)
     ///   - On exit: stores CPU state back, sets EIP + status
     pub fn compile(self: *JitCompiler, guest_eip: u32, x86_code: []const u8) ![]u8 {
+        try self.compileModule(guest_eip, x86_code);
+        return self.module.finish();
+    }
+
+    /// Compiles a basic block into the reusable internal output buffer and
+    /// returns a borrowed slice valid until the next `compile*` or `deinit()`.
+    /// Performs zero allocations in steady state once buffers are warmed up.
+    pub fn compileBorrowed(self: *JitCompiler, guest_eip: u32, x86_code: []const u8) ![]const u8 {
+        try self.compileModule(guest_eip, x86_code);
+        return self.module.finishBorrowed();
+    }
+
+    fn compileModule(self: *JitCompiler, guest_eip: u32, x86_code: []const u8) !void {
         var offset: usize = 0;
         self.markCached(guest_eip);
         // isCached() gates a compile attempt, so a mark left behind by a failed
@@ -217,8 +230,6 @@ pub const JitCompiler = struct {
         try self.module.code_section.appendUleb128(1);
         try self.module.code_section.appendUleb128(@as(u32, @intCast(body.bytes.items.len)));
         try self.module.code_section.appendSlice(body.bytes.items);
-
-        return self.module.finish();
     }
 
     /// Returns true if the instruction is control flow (the JIT stops before it,
@@ -1482,4 +1493,36 @@ test "compiler: a failed compile leaves no mark that would suppress a retry" {
 
     // A surviving mark would keep this EIP from being compiled again.
     try std.testing.expect(!compiler.isCached(eip));
+}
+
+test "compiler: compileBorrowed matches compile and performs zero allocations after warmup" {
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = std.math.maxInt(usize) });
+    var compiler = JitCompiler.init(failing.allocator(), 0x1000);
+    defer compiler.deinit();
+
+    const code_a = [_]u8{
+        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+        0x83, 0xC0, 0x05, // add eax, 5
+        0x31, 0xC0, // xor eax, eax
+    };
+    const code_b = [_]u8{
+        0xB9, 0x2A, 0x00, 0x00, 0x00, // mov ecx, 42
+        0x01, 0xC8, // add eax, ecx
+    };
+
+    const owned = try compiler.compile(0x401000, &code_a);
+    defer failing.allocator().free(owned);
+    const borrowed_a = try compiler.compileBorrowed(0x401000, &code_a);
+    try std.testing.expectEqualSlices(u8, owned, borrowed_a);
+
+    // After warmup, lock the FailingAllocator at the current allocation count:
+    // repeated compiles of equal-or-smaller blocks must allocate zero times.
+    failing.fail_index = failing.alloc_index;
+    const out_ptr = borrowed_a.ptr;
+    for (0..8) |i| {
+        const eip: u32 = 0x402000 + @as(u32, @intCast(i * 16));
+        const wasm_bin = try compiler.compileBorrowed(eip, &code_b);
+        try std.testing.expect(wasm_bin.len > 8);
+        try std.testing.expectEqual(out_ptr, wasm_bin.ptr);
+    }
 }

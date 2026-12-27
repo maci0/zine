@@ -1,6 +1,7 @@
 //! Bytecode IR, basic-block cache, exact SMC chunk bitmap, and slab pool.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const runtime = @import("../../runtime.zig");
 const cpu_mod = @import("../cpu.zig");
 
@@ -390,7 +391,10 @@ pub const BlockCache = struct {
     hot_loops: [MAX_HOT_LOOPS]HotLoopBlock,
     hot_loop_count: u16,
     /// Exact 4 KiB page bitmap covering all 4 GiB (1,048,576 bits = 128 KiB, zero SMC aliasing).
+    /// Lazily zeroed on the first `recordWritableBlock` so read-only `.text` workloads never
+    /// fault or touch these 128 KiB.
     wcode_pages: [16384]u64,
+    wcode_pages_initialized: bool,
     stub_epoch: u32,
     mem_tag: MemTag,
 
@@ -401,7 +405,7 @@ pub const BlockCache = struct {
         self.link_count = 0;
         self.wblock_count = 0;
         self.hot_loop_count = 0;
-        self.wcode_pages = @splat(0);
+        self.wcode_pages_initialized = false;
         self.stub_epoch = 0;
         self.mem_tag = .{};
     }
@@ -446,6 +450,10 @@ pub const BlockCache = struct {
     }
 
     pub fn recordWritableBlock(self: *BlockCache, start_eip: u32, end_eip: u32, code_hash: u64, slot: u16) u16 {
+        if (!self.wcode_pages_initialized) {
+            self.wcode_pages = @splat(0);
+            self.wcode_pages_initialized = true;
+        }
         const idx = self.wblock_count;
         self.wblocks[idx] = .{
             .start_eip = start_eip,
@@ -467,11 +475,13 @@ pub const BlockCache = struct {
     }
 
     pub inline fn pageHasCode(self: *const BlockCache, addr: u32) bool {
+        if (self.wblock_count == 0) return false;
         const p = addr >> 12;
         return (self.wcode_pages[p >> 6] & (@as(u64, 1) << @truncate(p))) != 0;
     }
 
     pub inline fn pageHasCodeSpan(self: *const BlockCache, addr: u32, comptime size: u32) bool {
+        if (self.wblock_count == 0) return false;
         const p0 = addr >> 12;
         if ((self.wcode_pages[p0 >> 6] & (@as(u64, 1) << @truncate(p0))) != 0) return true;
         if (comptime size > 1) {
@@ -512,14 +522,41 @@ pub const PoolLease = struct {
     slot: ?usize,
 };
 
+const use_anon_mmap = builtin.os.tag == .linux or builtin.os.tag == .macos;
+const page_align = std.heap.page_size_min;
+
+fn allocCache() ?*BlockCache {
+    if (comptime use_anon_mmap) {
+        const len = std.mem.alignForward(usize, @sizeOf(BlockCache), page_align);
+        const prot: std.posix.PROT = .{ .READ = true, .WRITE = true };
+        const flags: std.posix.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true };
+        const bytes = std.posix.mmap(null, len, prot, flags, -1, 0) catch return null;
+        const ptr: *BlockCache = @ptrCast(bytes.ptr);
+        ptr.initInPlace();
+        return ptr;
+    }
+    const ptr = std.heap.page_allocator.create(BlockCache) catch return null;
+    ptr.initInPlace();
+    return ptr;
+}
+
+fn freeCache(ptr: *BlockCache) void {
+    if (comptime use_anon_mmap) {
+        const len = std.mem.alignForward(usize, @sizeOf(BlockCache), page_align);
+        const raw: [*]align(page_align) u8 = @ptrCast(@alignCast(ptr));
+        std.posix.munmap(raw[0..len]);
+        return;
+    }
+    std.heap.page_allocator.destroy(ptr);
+}
+
 pub fn acquireCache() ?PoolLease {
     pool_mutex.lock();
     defer pool_mutex.unlock();
     for (0..POOL_SIZE) |i| {
         if (!pool_busy[i]) {
             const slab = pool_slabs[i] orelse blk: {
-                const ptr = std.heap.page_allocator.create(BlockCache) catch return null;
-                ptr.initInPlace();
+                const ptr = allocCache() orelse return null;
                 pool_slabs[i] = ptr;
                 break :blk ptr;
             };
@@ -527,8 +564,7 @@ pub fn acquireCache() ?PoolLease {
             return .{ .cache = slab, .slot = i };
         }
     }
-    const temp = std.heap.page_allocator.create(BlockCache) catch return null;
-    temp.initInPlace();
+    const temp = allocCache() orelse return null;
     return .{ .cache = temp, .slot = null };
 }
 
@@ -538,7 +574,7 @@ pub fn releaseCache(lease: PoolLease) void {
         defer pool_mutex.unlock();
         pool_busy[i] = false;
     } else {
-        std.heap.page_allocator.destroy(lease.cache);
+        freeCache(lease.cache);
     }
 }
 

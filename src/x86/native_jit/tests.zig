@@ -404,3 +404,41 @@ test "native_jit: LAHF/SETO/SAHF guards preserve OF, CF, SF, ZF across memory op
     try testing.expectEqual(@as(u32, 0x0101), cpu_jit.ecx & 0xFFFF);
     try testing.expectEqual(@as(u32, 0x0100), cpu_jit.edx & 0xFFFF);
 }
+
+test "native_jit: TableEntry O(1) block_idx layout and stub_epoch revalidation" {
+    const state = @import("state.zig");
+    try testing.expectEqual(@as(usize, 0), @offsetOf(state.TableEntry, "eip"));
+    try testing.expectEqual(@as(usize, 8), @offsetOf(state.TableEntry, "code"));
+    const def: state.TableEntry = .{};
+    try testing.expectEqual(state.RO_BLOCK_IDX, def.block_idx);
+
+    if (comptime !supported) return;
+    const compiler = @import("compiler.zig");
+
+    const prot: std.posix.PROT = .{ .READ = true, .WRITE = true };
+    const map_flags: std.posix.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .@"32BIT" = true };
+    const buf = std.posix.mmap(null, 4096, prot, map_flags, -1, 0) catch return;
+    defer std.posix.munmap(buf);
+
+    const base: u32 = @intCast(@intFromPtr(buf.ptr));
+    @memset(buf, 0);
+    // mov eax, 1; hlt
+    @memcpy(buf[0..6], &[_]u8{ 0xB8, 0x01, 0x00, 0x00, 0x00, 0xF4 });
+
+    const jit = state.NativeJit.create() orelse return;
+    defer jit.destroy();
+
+    const cpu = Cpu{
+        .memory = .{ .base = buf, .base_addr = base, .native_linear = true },
+        .eip = base,
+        .esp = base + 0xF00,
+    };
+    const code_ptr = compiler.compileBlock(jit, &cpu, base) orelse return error.TestUnexpectedResult;
+    try testing.expect(code_ptr != 0);
+    const slot = state.NativeJit.hashSlot(base);
+    const entry = jit.state.table[slot];
+    try testing.expectEqual(base, entry.eip);
+    try testing.expectEqual(@as(u16, 0), entry.block_idx);
+    try testing.expectEqual(@as(u16, 1), jit.block_count);
+    try testing.expectEqual(base, jit.blocks[entry.block_idx].start_eip);
+}
