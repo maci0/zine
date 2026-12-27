@@ -202,7 +202,7 @@ fn mixBuffer(buf: *SoundBufferState, out: [][2]i32) usize {
     // Native 44.1 kHz 16-bit non-resampling fast path: when step == 1.0 frame
     // and sub-frame fraction is 0, interpolation collapses to exact identity
     // ((a * gain + 0x4000) >> 15), or plain addition at unity gain (32768).
-    if (buf.bits_per_sample == 16 and step == (@as(u64, 1) << 32) and ((position >> 17) & 0x7FFF) == 0 and (buf.channels == 1 or buf.channels == 2)) {
+    if (buf.bits_per_sample == 16 and frame_size == buf.channels * 2 and step == (@as(u64, 1) << 32) and ((position >> 17) & 0x7FFF) == 0 and (buf.channels == 1 or buf.channels == 2)) {
         var at: usize = @intCast(position >> 32);
         var done: usize = 0;
         const unity = gain[0] == 32768 and gain[1] == 32768;

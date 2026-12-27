@@ -153,14 +153,16 @@ fn spanLenByte(s: [*:0]const u8, set: []const u8, comptime stop_in_set: bool) us
 fn findSubstringLazy(comptime T: type, haystack: [*]const T, needle: []const T) ?[*]const T {
     if (needle.len == 0) return haystack;
     var p = haystack;
-    var chunk: usize = @max(@as(usize, 64), needle.len * 2);
+    const min_chunk = @max(@as(usize, 64), needle.len +| needle.len);
+    const max_chunk = @max(@as(usize, 65536), min_chunk);
+    var chunk: usize = min_chunk;
     while (true) {
         const avail = boundedLen(T, p, chunk);
         if (avail < needle.len) return null;
         if (std.mem.find(T, p[0..avail], needle)) |idx| return p + idx;
         if (avail < chunk) return null;
         p += avail - (needle.len - 1);
-        chunk = @min(chunk * 2, 65536);
+        chunk = @min(chunk +| chunk, max_chunk);
     }
 }
 
@@ -1874,4 +1876,20 @@ test "strchr, strpbrk, strcspn, strspn, strstr and wcsstr handle alignment, bits
     try std.testing.expectEqual(@intFromPtr(&wide_hay[62]), @intFromPtr(wcsstr(&wide_hay, utf16("needle")).?));
     try std.testing.expect(wcsstr(&wide_hay, utf16("missing")) == null);
     try std.testing.expectEqual(@intFromPtr(&wide_hay[62]), @intFromPtr(wcschr(&wide_hay, 'n').?));
+
+    // Exercise needles >= 64 KiB across multiple chunk iterations.
+    const big_n = 70000;
+    const big_needle = try std.testing.allocator.allocSentinel(u8, big_n, 0);
+    defer std.testing.allocator.free(big_needle);
+    @memset(big_needle, 'b');
+    big_needle[big_n - 1] = 'z';
+
+    const match_off = 150000;
+    const big_hay = try std.testing.allocator.allocSentinel(u8, match_off + big_n + 16, 0);
+    defer std.testing.allocator.free(big_hay);
+    @memset(big_hay, 'b');
+    big_hay[match_off + big_n - 1] = 'z';
+    try std.testing.expectEqual(@intFromPtr(big_hay.ptr + match_off), @intFromPtr(strstr(big_hay.ptr, big_needle.ptr).?));
+    big_hay[match_off + big_n - 1] = 'b';
+    try std.testing.expect(strstr(big_hay.ptr, big_needle.ptr) == null);
 }

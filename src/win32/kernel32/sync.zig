@@ -102,7 +102,8 @@ const CsIndex = struct {
     var slots: [slot_count]?u16 = @splat(null);
 
     inline fn home(addr: usize) usize {
-        return @as(usize, @truncate(@as(u64, @truncate(addr)) *% 0x9E3779B97F4A7C15)) & mask;
+        const shift: u6 = @intCast(64 - @as(u32, @ctz(@as(u32, slot_count))));
+        return @intCast((@as(u64, @truncate(addr)) *% 0x9E3779B97F4A7C15) >> shift);
     }
 
     inline fn names(idx: usize, addr: usize) bool {

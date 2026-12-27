@@ -726,6 +726,15 @@ pub const Environment = struct {
         return self.builtins.get(lower);
     }
 
+    /// Thread-safe lookup of a builtin module by guest handle, synchronizing
+    /// with concurrent lazy DLL materialization under `lazy_mutex`.
+    pub fn getBuiltinByHandle(self: *Environment, handle: usize) ?BuiltinByHandle {
+        if (self.lazy_registrars.len == 0) return self.builtins_by_handle.get(handle);
+        self.lazy_mutex.lock();
+        defer self.lazy_mutex.unlock();
+        return self.builtins_by_handle.get(handle);
+    }
+
     /// Resolves (and lazily materializes) the builtin module for `dll_name`.
     /// Intended for hoisting outside an import descriptor's IAT loop.
     pub fn resolveBuiltinModule(self: *Environment, dll_name: []const u8) ?*const BuiltinModule {
@@ -1070,7 +1079,9 @@ test "lazy builtin registrars materialize once on first lookup and forward API s
 
     // First lookup materializes only alpha.dll; repeated lookups reuse it.
     try testing.expectEqual(@as(usize, 0x1111), env.resolveExport("ALPHA.DLL", "Foo").?.addr);
-    try testing.expect(env.getBuiltinHandle("alpha.dll") != null);
+    const alpha_handle = env.getBuiltinHandle("alpha.dll").?;
+    try testing.expectEqualStrings("alpha.dll", env.getBuiltinByHandle(alpha_handle).?.dll_name);
+    try testing.expect(env.getBuiltinByHandle(0xDEAD) == null);
     try testing.expectEqual(@as(u32, 1), Calls.alpha);
     try testing.expectEqual(@as(u32, 0), Calls.msvcrt);
 

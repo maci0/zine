@@ -400,7 +400,7 @@ pub fn GetProcAddress(hModule: usize, lpProcName_ptr: usize) callconv(w32cc.WINA
         // guest probing one DLL's exports pays per call, and there are
         // dozens of builtin modules. The DLL key feeds only the thunk
         // registration, recovered from the handle index's module.
-        if (genv.builtins_by_handle.get(hModule)) |indexed| {
+        if (genv.getBuiltinByHandle(hModule)) |indexed| {
             if (indexed.module.exports.get(name)) |exp| {
                 const result = loader.importAddress(exp, indexed.dll_name, name);
                 // Cache successful results; names must be duped because
@@ -735,7 +735,7 @@ pub fn moduleFileName(hModule: usize, buf: *[1024]u8) ?[]const u8 {
     const name = if (is_main) "program.exe" else name: {
         const genv = state.global_env orelse return null;
         if (genv.registry.moduleForImageBase(hModule)) |module| break :name module.name;
-        const builtin = genv.builtins_by_handle.get(hModule) orelse return null;
+        const builtin = genv.getBuiltinByHandle(hModule) orelse return null;
         dir = "C:\\WINDOWS\\SYSTEM32\\";
         break :name builtin.dll_name;
     };
