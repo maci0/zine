@@ -975,10 +975,7 @@ function median(values: number[]): number {
 /**
  * Build full 12-row 10^0..10^11 scaling table with M/P/N/A labels and validated complexity fit.
  */
-function fitAndProject(
-  measured: Map<number, MeasuredMetrics>,
-  spec: BenchSpec,
-): [ScalingRow[], FitInfo] {
+function fitAndProject(measured: Map<number, MeasuredMetrics>, spec: BenchSpec): [ScalingRow[], FitInfo] {
   // Use the upper measured decade points (n >= 100) for asymptotic model fitting,
   // holding out the largest measured point to report true out-of-sample error.
   let pts: [number, number][] = Array.from(measured.entries())
@@ -1086,18 +1083,13 @@ function fitAndProject(
     exponent: roundTo(bAll, 4),
     fit_range: [tail[0][0], tail[tail.length - 1][0]],
     holdout_rel_err_pct: holdoutErrPct,
-    assumptions:
-      "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe.",
+    assumptions: "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe.",
   };
 
   return [rows, fitInfo];
 }
 
-async function compileAndRunScaling(
-  sourceDir: string,
-  outJson: string,
-  label: string,
-): Promise<void> {
+async function compileAndRunScaling(sourceDir: string, outJson: string, label: string): Promise<void> {
   const scratchDir = join(REPO_ROOT, ".scratch");
   mkdirSync(scratchDir, { recursive: true });
   const tmp = mkdtempSync(join(scratchDir, "zine-scaling-"));
@@ -1115,10 +1107,7 @@ async function compileAndRunScaling(
         "pub const enable_jit_host = false;\n",
     );
     // Provide minimal web_assets stub module (only referenced if web_ui is imported)
-    await Bun.write(
-      join(srcCopy, "_bench_web_assets.zig"),
-      'pub const index_html = "";\n',
-    );
+    await Bun.write(join(srcCopy, "_bench_web_assets.zig"), 'pub const index_html = "";\n');
 
     const binPath = join(tmp, "bench_scaling");
     const cmd = [
@@ -1152,9 +1141,7 @@ async function compileAndRunScaling(
     });
     if (proc.exitCode !== 0) {
       const stderrText = proc.stderr.toString();
-      throw new Error(
-        `bench_scaling failed with exit code ${proc.exitCode}${stderrText ? `:\n${stderrText}` : ""}`,
-      );
+      throw new Error(`bench_scaling failed with exit code ${proc.exitCode}${stderrText ? `:\n${stderrText}` : ""}`);
     }
 
     const grouped = new Map<string, Map<number, MeasuredMetrics>>();
@@ -1218,9 +1205,7 @@ async function compileAndRunScaling(
     mkdirSync(dirname(outJson), { recursive: true });
     await Bun.write(outJson, JSON.stringify(report, null, 2) + "\n");
 
-    console.log(
-      `Wrote 12-point scaling report (${Object.keys(benchmarks).length} benchmarks) to ${outJson}`,
-    );
+    console.log(`Wrote 12-point scaling report (${Object.keys(benchmarks).length} benchmarks) to ${outJson}`);
     for (const [name, b] of Object.entries(benchmarks)) {
       const mRows = b.rows.filter((r): r is MeasuredOutputRow => r.label === "M");
       const top = mRows[mRows.length - 1];

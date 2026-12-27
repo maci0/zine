@@ -1,50 +1,15 @@
 //! Fuzz harness for the PE import-descriptor walk (`resolveImports`).
 //!
-//! One input is one mapped-image tail: the import directory the harness
-//! plants at the head of a synthetic PE image, laid out as
-//! `[descriptor table][name strings][thunk tables]` in a small page.
-//! The `pe`, `export`, `resource`, and `reloc` targets read headers, exports,
-//! resources, and relocations; this one covers the descriptor/thunk walk that
-//! patches every IAT slot from guest-supplied RVAs.
+//! Maps an 8 KiB synthetic PE (`0x000` headers; `import_dir_rva..` = raw input)
+//! against an `Environment` with one stub (`kernel32.dll` / `ZineStub`, no
+//! `not_implemented` fallback). Runs serially in `fuzz_main.zig` because
+//! `x86/thunks.zig` uses unlocked global tables (reset per input).
 //!
-//! The walk is driven with a real `Environment` whose builtins map holds
-//! exactly one stub export (`kernel32.dll` / `ZineStub`), so a resolved
-//! named import patches its IAT slot with a host thunk id, an unresolved
-//! one zeroes it (or points it at the `builtin/not_implemented` stub when
-//! registered, which this harness leaves unregistered), and an ordinal
-//! import does the same by `@N` decoration. The contract checked across
-//! that trust boundary is pair-wise, before and after the walk:
-//!
-//! - every IAT slot the walk wrote holds either 0 or a value the walk
-//!   itself computed for that slot (the stub's registered entry on x86,
-//!   the compat thunk on x86_64, the truncation elsewhere), never a
-//!   guest-supplied RVA from the thunk table leaking through unwritten;
-//! - a slot the walk never reached (past a terminating null descriptor,
-//!   past an out-of-bounds descriptor/name/thunk break, or past the
-//!   null thunk that ends a table) still holds the sentinel the harness
-//!   pre-filled, so a walk that writes past its stop point or a wrong
-//!   table is caught;
-//! - the walk terminates: a descriptor or thunk table with no terminator
-//!   inside the image stops at the image end instead of looping, so the harness
-//!   returns.
-//!
-//! Termination and bounds are the primary contract: this walk runs at load time
-//! with host privileges, so a malformed PE that caused an out-of-bounds read or
-//! an infinite loop would crash or hang before any guest code runs. The harness
-//! runs serially (named in `fuzz_main.zig`'s serial list alongside `path`):
-//! `resolveImports` registers into the process-global thunk/import tables in
-//! `x86/thunks.zig` with no lock, and a full table aborts the process, so no
-//! second target may register concurrently. The harness resets that table per
-//! input.
-//!
-//! Image layout (offsets are RVAs into an 8 KiB mapped page; the input
-//! supplies everything from `import_dir_rva` on):
-//! - `0x000`: PE headers (DOS + NT + optional header), import directory
-//!   entry pointing at `import_dir_rva`.
-//! - `import_dir_rva ..`: the fuzz input, verbatim. Seeds lay out one
-//!   descriptor, `"kernel32.dll\0"`, a hint/name entry for `ZineStub`,
-//!   an ILT/INT pair and an IAT slot; mutations reach the OOB descriptor,
-//!   unterminated name, ordinal, and missing-terminator shapes.
+//! Contracts checked:
+//! - Every written IAT slot holds 0 or the walk's computed stub/thunk address,
+//!   never an unmodified guest RVA.
+//! - Unreached slots (past null/OOB descriptor or null thunk) keep their sentinel.
+//! - Walk always terminates at image bounds even without null terminators.
 
 const std = @import("std");
 const pe = @import("../pe.zig");

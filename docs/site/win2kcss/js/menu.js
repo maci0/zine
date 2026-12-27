@@ -5,7 +5,7 @@ const triggerOf = (menu) => menu.previousElementSibling?.matches(TRIGGER) ? menu
 const itemsOf = (menu) => {
   const expanded = menu.getAttribute("data-expanded") === "true";
   return [...menu.querySelectorAll(".win2k-menu-item")].filter((item) => {
-    if (item.closest(".win2k-menu") !== menu || item.hidden)
+    if (item.closest(".win2k-menu") !== menu || item.hidden || item.matches(":disabled"))
       return false;
     if (!expanded && item.hasAttribute("data-rare"))
       return false;
@@ -47,8 +47,8 @@ function slide(menu) {
     { transform: "none", clipPath: "inset(0 -9px -9px 0)" }
   ], duration);
 }
-function collapseInside(container) {
-  if (container instanceof HTMLElement)
+function collapseInside(container, self = true) {
+  if (self && container instanceof HTMLElement)
     delete container.dataset.expanded;
   for (const menu of container?.querySelectorAll(".win2k-menu[data-expanded]") ?? []) {
     if (menu instanceof HTMLElement)
@@ -61,7 +61,7 @@ function collapseInside(container) {
 function revealRare(menu, focusRare = false) {
   if (menu.dataset.expanded === "true")
     return;
-  const firstRare = menu.querySelector("[data-rare]");
+  const firstRare = [...menu.querySelectorAll("[data-rare]")].find((item) => item.closest(".win2k-menu") === menu && !item.hidden && !item.matches(":disabled"));
   menu.dataset.expanded = "true";
   fit(menu);
   if (focusRare && firstRare)
@@ -72,7 +72,7 @@ function collapse(trigger) {
   trigger.setAttribute("aria-expanded", "false");
 }
 function focusItem(item) {
-  collapseInside(item?.closest(".win2k-menu"));
+  collapseInside(item?.closest(".win2k-menu"), false);
   item?.focus();
 }
 function expand(trigger, focus = "none") {
@@ -102,7 +102,9 @@ function check(item) {
   } else if (role === "menuitemradio") {
     const group = item.closest('[role="group"], .win2k-menu');
     for (const other of group?.querySelectorAll('[role="menuitemradio"]') ?? []) {
-      other.setAttribute("aria-checked", String(other === item));
+      if (other.closest('[role="group"], .win2k-menu') === group) {
+        other.setAttribute("aria-checked", String(other === item));
+      }
     }
   }
 }
@@ -217,7 +219,7 @@ function behave(root, {
       else if (item.matches(TRIGGER))
         expand(item);
       else
-        collapseInside(menu);
+        collapseInside(menu, false);
     });
   }, { signal });
   document.addEventListener("pointerdown", (event) => {
@@ -227,6 +229,11 @@ function behave(root, {
       close("stay");
   }, { signal, capture: true });
   window.addEventListener("blur", () => open() && close("stay"), { signal });
+  signal?.addEventListener("abort", () => {
+    clearTimeout(timer);
+    if (open())
+      close("stay");
+  });
 }
 function focusMemory(root, signal) {
   let last = null;
@@ -251,7 +258,9 @@ function prepare(menu) {
   }
 }
 export function menubar(bar, { signal } = {}) {
-  const titles = () => [...bar.querySelectorAll(".win2k-menubar-item")];
+  if (signal?.aborted)
+    return;
+  const titles = () => [...bar.querySelectorAll(".win2k-menubar-item")].filter((title) => !title.hidden && !title.matches(":disabled"));
   const back = focusMemory(bar, signal);
   const open = () => titles().some(isOpen);
   const close = (refocus) => {
@@ -323,6 +332,10 @@ export function menubar(bar, { signal } = {}) {
         close("title");
       else
         back();
+    } else if (key === "Tab") {
+      if (open())
+        close("stay");
+      return;
     } else if (key.length === 1 && key !== " " && !event.altKey) {
       go(titles().find((other) => accessKey(other) === key.toLowerCase()), true);
     } else
@@ -339,7 +352,7 @@ export function menubar(bar, { signal } = {}) {
 }
 export function menuButton(button, { signal } = {}) {
   const menu = menuOf(button);
-  if (!menu)
+  if (!menu || signal?.aborted)
     return;
   prepare(menu);
   button.setAttribute("aria-expanded", "false");
@@ -359,7 +372,11 @@ export function menuButton(button, { signal } = {}) {
       expand(button, event.key === "ArrowDown" ? "first" : "last");
     else if (event.key === "Escape" && isOpen(button))
       close("title");
-    else
+    else if (event.key === "Tab") {
+      if (isOpen(button))
+        close("stay");
+      return;
+    } else
       return;
     event.preventDefault();
     event.stopPropagation();
@@ -367,6 +384,8 @@ export function menuButton(button, { signal } = {}) {
   behave(menu, { signal, button, open: () => isOpen(button), close });
 }
 export function contextMenu(targets, menu, { signal } = {}) {
+  if (signal?.aborted)
+    return;
   const all = [targets].flat();
   const back = focusMemory(menu, signal);
   const close = (refocus) => {
@@ -383,9 +402,11 @@ export function contextMenu(targets, menu, { signal } = {}) {
     target.addEventListener("contextmenu", (event) => {
       event.preventDefault();
       event.stopPropagation();
+      collapseInside(menu);
       let { clientX: x, clientY: y } = event;
-      if (event.button !== 2 && event.pointerType !== "touch") {
-        const box = (document.activeElement ?? target).getBoundingClientRect();
+      if (event.button !== 2 && !(event.button === 0 && event.ctrlKey) && event.pointerType !== "touch") {
+        const from = document.activeElement && target.contains(document.activeElement) ? document.activeElement : target;
+        const box = from.getBoundingClientRect();
         x = box.left + 8;
         y = box.top + 8;
       }

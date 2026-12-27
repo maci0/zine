@@ -547,10 +547,7 @@ function summarize(values: number[]): SummaryStats {
   const q1 = pct(0.25);
   const q3 = pct(0.75);
   const mean = s.reduce((acc, v) => acc + v, 0) / n;
-  const stdev =
-    n > 1
-      ? Math.sqrt(s.reduce((acc, v) => acc + (v - mean) ** 2, 0) / (n - 1))
-      : 0.0;
+  const stdev = n > 1 ? Math.sqrt(s.reduce((acc, v) => acc + (v - mean) ** 2, 0) / (n - 1)) : 0.0;
   return {
     n,
     min: roundTo(s[0]!, 4),
@@ -572,13 +569,7 @@ function runOnce(
   timeout = 120,
 ): { metrics: Metrics; stdout: string } {
   const env: Record<string, string | undefined> = { ...process.env };
-  for (const k of [
-    "ZINE_VIRTUAL_CLOCK_NS",
-    "ZINE_CLOCK_STEP_NS",
-    "ZINE_TRACE",
-    "ZINE_TRACE_INSN",
-    "ZINE_PROFILE",
-  ]) {
+  for (const k of ["ZINE_VIRTUAL_CLOCK_NS", "ZINE_CLOCK_STEP_NS", "ZINE_TRACE", "ZINE_TRACE_INSN", "ZINE_PROFILE"]) {
     delete env[k];
   }
   const t0 = Bun.nanoseconds();
@@ -594,14 +585,10 @@ function runOnce(
   const stdout = proc.stdout.toString("utf8");
   const stderr = proc.stderr.toString("utf8");
   if (proc.exitCode !== 0) {
-    throw new Error(
-      `Command failed (${proc.exitCode}): ${cmd.join(" ")}\nstdout:\n${stdout}\nstderr:\n${stderr}`,
-    );
+    throw new Error(`Command failed (${proc.exitCode}): ${cmd.join(" ")}\nstdout:\n${stdout}\nstderr:\n${stderr}`);
   }
   if (expectSubstr !== null && !stdout.includes(expectSubstr)) {
-    throw new Error(
-      `Validation failed: expected ${JSON.stringify(expectSubstr)} in stdout:\n${stdout}`,
-    );
+    throw new Error(`Validation failed: expected ${JSON.stringify(expectSubstr)} in stdout:\n${stdout}`);
   }
   const metrics = parseTimeL(stderr);
   metrics.wall_ms = roundTo(elapsedMs, 4);
@@ -627,13 +614,7 @@ function parseCpubenchRates(stdout: string): Record<string, number> {
 
 async function wasmSectionSizes(wasmPath: string): Promise<Record<string, number>> {
   const data = await Bun.file(wasmPath).bytes();
-  if (
-    data.length < 8 ||
-    data[0] !== 0x00 ||
-    data[1] !== 0x61 ||
-    data[2] !== 0x73 ||
-    data[3] !== 0x6d
-  ) {
+  if (data.length < 8 || data[0] !== 0x00 || data[1] !== 0x61 || data[2] !== 0x73 || data[3] !== 0x6d) {
     return {};
   }
   const names: Record<number, string> = {
@@ -826,10 +807,7 @@ function parseMacosSampleToFolded(sampleText: string): Record<string, number> {
       inGraph = true;
       continue;
     }
-    if (
-      inGraph &&
-      (line.startsWith("Total number in stack") || line.startsWith("Sort by top of stack"))
-    ) {
+    if (inGraph && (line.startsWith("Total number in stack") || line.startsWith("Sort by top of stack"))) {
       break;
     }
     if (!inGraph) {
@@ -898,29 +876,21 @@ async function profileWithSample(
   });
 
   const timedOut = Symbol("timeout");
-  const result = await Promise.race([
-    proc.exited,
-    Bun.sleep(30_000).then(() => timedOut),
-  ]);
+  const result = await Promise.race([proc.exited, Bun.sleep(30_000).then(() => timedOut)]);
   if (result === timedOut) {
     proc.kill();
     await proc.exited;
   }
 
   if (!existsSync(rawOut)) {
-    throw new Error(
-      `macOS sample produced no output: ${sampleProc.stderr.toString("utf8")}`,
-    );
+    throw new Error(`macOS sample produced no output: ${sampleProc.stderr.toString("utf8")}`);
   }
   const rawBytes = await Bun.file(rawOut).bytes();
   const rawText = new TextDecoder("utf-8", { fatal: false }).decode(rawBytes);
   const folded = parseMacosSampleToFolded(rawText);
   const totalSamples = Object.values(folded).reduce((acc, v) => acc + v, 0);
   const sortedKeys = Object.keys(folded).sort();
-  await Bun.write(
-    outFolded,
-    sortedKeys.map((k) => `${k} ${folded[k]}\n`).join(""),
-  );
+  await Bun.write(outFolded, sortedKeys.map((k) => `${k} ${folded[k]}\n`).join(""));
 
   // Top self and inclusive functions
   const selfByFn: Record<string, number> = {};
@@ -1048,9 +1018,7 @@ function measureAlternatingAB(
   const bRss = p50Of(baseSamples, "max_rss_bytes");
   const oRss = p50Of(optSamples, "max_rss_bytes");
 
-  const chksMatch =
-    baseChks.size === optChks.size &&
-    [...baseChks].every((c) => optChks.has(c));
+  const chksMatch = baseChks.size === optChks.size && [...baseChks].every((c) => optChks.has(c));
 
   return {
     name,
@@ -1428,9 +1396,9 @@ async function runSuite(
       const fp = p50("peak_footprint_bytes") / (1024 * 1024);
       const ins = p50("instructions_retired") / 1e6;
       const ipc = p50("ipc");
-    console.log(
-      `  ${w.name.padEnd(32)}  wall=${wall.toFixed(2).padStart(8)} ms  RSS=${rss.toFixed(1).padStart(6)} MiB  fp=${fp.toFixed(1).padStart(6)} MiB  ins=${ins.toFixed(1).padStart(8)}M  IPC=${ipc.toFixed(2)}`,
-    );
+      console.log(
+        `  ${w.name.padEnd(32)}  wall=${wall.toFixed(2).padStart(8)} ms  RSS=${rss.toFixed(1).padStart(6)} MiB  fp=${fp.toFixed(1).padStart(6)} MiB  ins=${ins.toFixed(1).padStart(8)}M  IPC=${ipc.toFixed(2)}`,
+      );
     }
     if (abComparisons.length > 0) {
       console.log("\nAlternating A/B Verification (baseline vs optimized):");
@@ -1547,9 +1515,7 @@ async function main(): Promise<void> {
   if (prefix === null) missing.push("--prefix");
   if (out === null) missing.push("--out");
   if (missing.length > 0) {
-    console.error(
-      `bench_e2e.ts: error: the following arguments are required: ${missing.join(", ")}`,
-    );
+    console.error(`bench_e2e.ts: error: the following arguments are required: ${missing.join(", ")}`);
     printUsage("stderr");
     process.exit(2);
   }

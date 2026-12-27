@@ -36,11 +36,9 @@ export function place(win, rect) {
   for (const [name, value] of Object.entries(rect))
     style.setProperty(name, `${Math.round(value)}px`);
 }
-function reachable(win, left, top) {
-  const bounds = area(win);
-  const bar = titlebar(win)?.offsetHeight ?? 18;
+function reachable(win, left, top, bounds = area(win), width = win.offsetWidth, bar = titlebar(win)?.offsetHeight ?? 18) {
   return {
-    left: Math.min(Math.max(left, KEEP - win.offsetWidth), bounds.width - KEEP),
+    left: Math.min(Math.max(left, KEEP - width), bounds.width - KEEP),
     top: Math.min(Math.max(top, 0), Math.max(0, bounds.height - bar))
   };
 }
@@ -82,26 +80,33 @@ function change(win, name, outline) {
       frame?.remove();
       if (!rect)
         return;
-      if (!keep)
+      if (!keep) {
+        const z = win.style.zIndex;
         win.style.cssText = before;
-      else {
+        if (z)
+          win.style.zIndex = z;
+      } else {
         place(win, rect);
-        emit(win, name, undefined, true);
+        emit(win, name);
       }
     }
   };
 }
 export function draggable(win, { signal, outline } = {}) {
   const bar = titlebar(win);
-  if (!bar)
+  if (!bar || signal?.aborted)
     return;
   bar.style.touchAction = "none";
   signal?.addEventListener("abort", () => bar.style.removeProperty("touch-action"));
   bar.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || isMaximized(win) || onButton(event))
+    if (event.button !== 0 || isMaximized(win) && !win.classList.contains("win2k-minimized") || onButton(event)) {
       return;
+    }
     const { start, show, end } = change(win, "move", outline);
-    track(bar, event, (dx, dy) => show(reachable(win, start.left + dx, start.top + dy)), end);
+    const bounds = area(win);
+    const width = win.offsetWidth;
+    const barH = bar.offsetHeight || 18;
+    track(bar, event, (dx, dy) => show(reachable(win, start.left + dx, start.top + dy, bounds, width, barH)), end, signal);
   }, { signal });
   bar.addEventListener("dblclick", (event) => {
     if (!onButton(event) && win.querySelector(":scope > .win2k-titlebar :is(.win2k-maximize, .win2k-restore)")) {
@@ -111,13 +116,15 @@ export function draggable(win, { signal, outline } = {}) {
 }
 const onButton = (event) => closest(event, "button, input, select, a") !== null;
 export function resizable(win, { signal, outline } = {}) {
+  if (signal?.aborted)
+    return;
   const handles = EDGES.map((edge) => {
     const handle = el("div", { class: "win2k-resize", "data-edge": edge });
     handle.addEventListener("pointerdown", (event) => {
       if (event.button !== 0 || isMaximized(win))
         return;
       const { start, show, end } = change(win, "resize", outline);
-      track(handle, event, (dx, dy) => show(sized(start, edge, dx, dy)), end);
+      track(handle, event, (dx, dy) => show(sized(start, edge, dx, dy)), end, signal);
     });
     return handle;
   });
@@ -174,7 +181,10 @@ export function toggleMaximize(win, on = !isMaximized(win)) {
     win.style.maxWidth = "none";
     win.style.maxHeight = "none";
   } else {
+    const z = win.style.zIndex;
     win.style.cssText = normal.get(win) ?? "";
+    if (z)
+      win.style.zIndex = z;
     normal.delete(win);
   }
   for (const button of win.querySelectorAll(":scope > .win2k-titlebar :is(.win2k-maximize, .win2k-restore)")) {
@@ -183,9 +193,11 @@ export function toggleMaximize(win, on = !isMaximized(win)) {
     button.setAttribute("aria-label", on ? "Restore" : "Maximize");
   }
   zoomTitle(from, titlebar(win)?.getBoundingClientRect());
-  emit(win, "resize", undefined, true);
+  emit(win, "resize");
 }
-export function moveWithKeys(win, mode, { outline } = {}) {
+export function moveWithKeys(win, mode, { outline, signal } = {}) {
+  if (signal?.aborted)
+    return Promise.resolve();
   return new Promise((resolve) => {
     const { current, show, end } = change(win, mode === "move" ? "move" : "resize", outline);
     const done = new AbortController;
@@ -194,6 +206,7 @@ export function moveWithKeys(win, mode, { outline } = {}) {
       end(keep);
       resolve();
     };
+    signal?.addEventListener("abort", () => finish(false), { signal: done.signal });
     document.addEventListener("keydown", (event) => {
       const step = event.ctrlKey ? 1 : 10;
       const dx = { ArrowLeft: -step, ArrowRight: step }[event.key] ?? 0;

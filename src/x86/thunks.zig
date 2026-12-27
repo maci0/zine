@@ -715,7 +715,9 @@ pub fn registerUnresolvedImport(iat_slot_addr: u32, dll_name: []const u8, func_n
     entry.iat_slot_addr = iat_slot_addr;
     // "DLL::FuncName", cut to what fits.
     var name: std.Io.Writer = .fixed(&entry.name);
-    name.print("{s}::{s}", .{ dll_name, func_name }) catch {};
+    name.print("{s}::{s}", .{ dll_name, func_name }) catch |err| switch (err) {
+        error.WriteFailed => {},
+    };
     entry.name_len = @intCast(name.end);
     unresolved_count += 1;
 }

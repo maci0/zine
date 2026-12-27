@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
+      - 'scripts/build_web.ts'
       - 'src/**'
       - 'tests/scripts/pack_badapple.ts'
       - 'build.zig'
@@ -48,6 +49,7 @@ jobs:
           zig build -Darch=wasm32 -Dbrowser_ui=true -Doptimize=safe
           mkdir -p _site _gb_build
           cp -r docs/. _site/
+          bun scripts/build_web.ts --docs-out _site
           cp zig-out/bin/zine.wasm32.wasm _site/site/zine.wasm32.wasm
 
           # Console Win32 PE demo (MIT, in-repo)

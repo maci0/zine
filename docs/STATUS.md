@@ -1,14 +1,8 @@
 # Zine implementation status
 
-This page records what is implemented and verified in Zine's x86 CPU, PE loader,
-Win32 compatibility layer, and FLTK and web GUIs. See
-[ARCHITECTURE.md](ARCHITECTURE.md) for the design,
-[API_COVERAGE.md](API_COVERAGE.md) for per-DLL coverage, [TODO.md](TODO.md) for
-remaining work, and [CLI_STATUS.md](CLI_STATUS.md) for the MSVC tools.
+Implemented and verified state of Zine's x86 CPU, PE loader, Win32 layer, and FLTK/web GUIs. See [ARCHITECTURE.md](ARCHITECTURE.md), [API_COVERAGE.md](API_COVERAGE.md), [TODO.md](TODO.md), and [CLI_STATUS.md](CLI_STATUS.md).
 
-Last verified: 2026-08-08 (native 158/0, native64 158/0, wasmtime 128/0, FLTK smoke
-20/0). Treat these counts as a dated baseline. They have not been re-measured,
-because the suites need external MSVC binaries under `MSVC_ROOT`.
+Last verified: 2026-08-08 (dated baseline; re-measurement requires external MSVC binaries under `MSVC_ROOT`).
 
 ## Verification state
 
@@ -32,53 +26,18 @@ zig build -Darch=wasm32 -Djit_host=true   # WASM build with JIT host imports →
 zig build -Dhost      # zine-host: native wasmer wrapper (WASI + JIT imports)
 ```
 
-The two wasm32 builds write the same `zig-out/bin/zine.wasm32.wasm`. Rebuild plain
-(`zig build -Darch=wasm32`) before running the wasmtime/wasmer suites, and rebuild
-with `-Djit_host=true` before testing the JIT path via zine-host.
+Both wasm32 builds write `zig-out/bin/zine.wasm32.wasm`: rebuild plain (`zig build -Darch=wasm32`) for wasmtime/wasmer suites, or with `-Djit_host=true` for `zine-host --jit`.
 
 ## JIT x86-to-WASM execution (via zine-host)
 
-The WASM build can JIT-compile x86 basic blocks to WASM and execute them through a
-host runtime instead of the interpreter:
+- `zine-host zine.wasm32.wasm -- --jit ./app.exe` compiles x86 basic blocks to WASM and runs them via the host runtime, alternating per block with the interpreter for control flow and untranslated opcodes.
+- Blocks cache in a 4096-entry direct-mapped table (`eip & 4095`, source bytes revalidated per hit); branch targets differing from `eip + insn_len` mark block entries.
+- State crosses via `JitCpuState` in WASM linear memory (GPRs, EIP, EFLAGS, `fs_base`, `mem_base`).
+- 2026-08-08 slice: `sehtest` (SEH in JIT), `sehnest` (nested SEH), and `regapp` (registry read) passed under `zine-host --jit` (native `--jit` validates compilation only; see `AGENTS.md`).
+- Hot-block counters log at 10/100/1000/10000 hits and print a summary on normal exit.
+- Fixed in that slice: CF/OF calculation in `translateAlu`/`translateGroup1` (ADD/SUB/CMP), FS-relative memory ops via `JitCpuState.fs_base`, and 8/16-bit register masking preserving upper bits (AH/CH/DH/BH at offset 8).
 
-- `zine-host zine.wasm32.wasm -- --jit ./app.exe` runs the app with JIT execution.
-  The interpreter handles control-flow instructions and any untranslated opcodes, so
-  the JIT and the interpreter alternate per basic block.
-- Blocks are compiled when first reached and cached in a 4096-entry direct-mapped
-  table (`eip & 4095`, with the source bytes revalidated on every hit), then run
-  again on later visits, which is how loops become hot blocks.
-- Block entries are found from the interpreter's linear continuation: a branch target
-  that differs from `eip + insn_len` is a block entry.
-- State crosses in `JitCpuState`, which lives in WASM linear memory (GPRs, EIP,
-  EFLAGS, FS base, mem_base).
-- The 2026-08-08 slice verified `sehtest` (SEH caught inside JIT'd code), `sehnest`
-  (nested SEH), and `regapp` (registry read), all green with `--jit`. The `--jit`
-  mode of `tests/test_msvc_cli.sh` runs the native interpreter path with JIT
-  validation only and does not execute compiled blocks (see AGENTS.md), so those
-  results came from the zine-host path above, not from that flag.
-- Hot-block detection counts executions per block, logs live at the 10, 100, 1000, and
-  10000 milestones, and prints a summary at the end of the run if the app returns
-  normally.
-
-That slice also fixed three bugs that silently mis-executed code:
-
-- `translateAlu`/`translateGroup1` never computed CF and OF for ADD/SUB/CMP, so
-  conditional branches on carry or overflow (`jae`/`jb`/`jo` and others) took wrong
-  paths. One skipped a table-init loop and corrupted pioinfo.
-- FS-relative memory operations ignored the segment base, so `mov fs:[0],esp` (SEH
-  frame install) wrote to VA 0. `JitCpuState` now carries `fs_base`.
-- Byte and word register operands loaded the full 32-bit register, so `cmp al, [mem]`
-  compared the whole EAX. Register loads and stores now mask to 8/16 bits and preserve
-  the untouched upper bits (AH/CH/DH/BH via offset 8).
-
-The MSVC suite runs the CLI toolchain end to end (CL/LINK/RC/CVTRES/DUMPBIN/LIB and
-others) plus the GUI app sections below. Startup checks that run the real binary and
-check its output cover the remaining tools (NMAKE, MIDL, MC, UNDNAME, EDITBIN, and the
-rest). The suite drives GUI apps against the web backend. `tests/fltk_smoke.sh`
-verifies the FLTK backend: it compiles and runs the 20 self-exiting GUI apps under Xvfb
-with `zine.x86_64 --fltk` and checks each app's `-check`/`-done` output (20/0 green).
-The interactive dialogs (ChooseColor/ChooseFont/Print/PageSetup/Find) and the context
-menu were verified on FLTK by hand under Xvfb.
+The MSVC suite tests CLI tools end-to-end (`CL`/`LINK`/`RC`/`CVTRES`/`DUMPBIN`/`LIB`, etc.), startup checks (`NMAKE`, `MIDL`, `MC`, `UNDNAME`, `EDITBIN`, etc.), and GUI apps against the web backend. `tests/fltk_smoke.sh` runs 20 self-exiting GUI apps under Xvfb with `zine.x86_64 --fltk` (20/0 green); interactive dialogs (ChooseColor/ChooseFont/Print/PageSetup/Find) and context menus were verified manually under Xvfb.
 
 ## Implemented Windows GUI surface (web and FLTK backends)
 
@@ -243,34 +202,10 @@ and LIB.EXE (which spawns link.exe). That slice fixed two root causes:
 
 ## Known remaining and deferred work
 
-These items are open; [`TODO.md`](TODO.md) has the prioritized list.
+Open items (prioritized in [`TODO.md`](TODO.md)):
 
-- WASM JIT coverage: the JIT executes straight-line blocks end to end (sehtest SEH,
-  sehnest nested SEH, and regapp registry were all green under `zine-host --jit` in the
-  2026-08-08 slice, not re-measured since), but blocks with instructions the translator
-  does not handle yet fall back to the interpreter. The main remaining JIT work is wider
-  instruction coverage and hot-block pre-warming.
-- WASI timer delivery: WASI is single-threaded and has no dispatcher thread, so a timer
-  fires when the guest pumps messages. WASM builds run GUI apps headless (renderer
-  backend `.none`) unless built with `-Dbrowser_ui`, so WM_TIMER delivery through the
-  message loop can be verified on WASI too, and the TIMER suite section is not skipped
-  there.
-- wasmtime text-mode stdio is no longer a gap: `fopen("r")` and `fgets` read back
-  through a byte-at-a-time `host_io` translation, and the STD suite section asserts it
-  in every mode, wasmtime included.
-- DirectX and GDI rendering that is unsupported: textures, lights and materials of
-  Direct3D 3/7 (primitives are drawn in their vertex colors), state blocks and vertices
-  passed one by one (both fail), YUV and compressed DirectDraw surfaces, overlays, pens
-  wider than a pixel or dashed (drawn thin and solid), and pattern or hatched brushes.
-  Setting a texture, light, material, pen or brush succeeds, because guests give up when
-  it fails; reading a light or material back fails. Direct3D 8 draws only what the guest
-  writes into the back buffer or clears, although its draw calls succeed. The interfaces
-  `IDirect3D`, `IDirect3D2` and `IDirect3DTexture` fail with `E_NOINTERFACE`. GDI
-  keeps no clip region, mapping mode or palette, and `GetDeviceCaps` reports 1024x768
-  whatever the mode.
-- Audio and input that is unsupported: the system sounds of `PlaySound`, MIDI (succeeds
-  silently), 3D and ADPCM sound buffers, Miles digital output, mixer, aux, wave-in, MCI
-  and joystick devices (all fail as absent).
-- zine-host CLI toolchain: CL.EXE reaches the C1.DLL spawn under zine-host, but the child
-  spawn fails because of an older spawn/file gap in zine-host that is unrelated to the
-  JIT.
+- **WASM JIT coverage**: straight-line blocks execute end-to-end (`sehtest`, `sehnest`, `regapp` green under `zine-host --jit` on 2026-08-08); unhandled opcodes fall back to the interpreter. Remaining work: wider opcode coverage and hot-block pre-warming.
+- **WASI timers**: single-threaded WASI delivers `WM_TIMER` inline during message pumping (WASM builds run headless `.none` unless `-Dbrowser_ui`; `TIMER` suite runs on WASI too).
+- **DirectX / GDI unsupported**: D3D 3/7 textures, lights, materials (primitives use vertex colors), state blocks, single-vertex calls (fail); YUV/compressed DirectDraw surfaces and overlays; wide/dashed pens (drawn thin/solid) and pattern/hatched brushes (setters succeed so guests continue; light/material getters fail). D3D8 draws only direct back-buffer writes/clears (draw calls succeed). `IDirect3D`, `IDirect3D2`, `IDirect3DTexture` return `E_NOINTERFACE`. GDI omits clip regions, mapping modes, palettes; `GetDeviceCaps` always reports 1024×768.
+- **Audio / input unsupported**: `PlaySound` system sounds, MIDI (no-op success), 3D/ADPCM buffers, Miles digital output, mixer, aux, wave-in, MCI, joystick (fail as absent).
+- **`zine-host` CLI toolchain**: `CL.EXE` fails spawning `C1.DLL` due to a spawn/file gap in `zine-host` (unrelated to JIT).

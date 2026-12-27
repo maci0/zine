@@ -1,6 +1,8 @@
 # Build output
 zig-out/
 .zig-cache/
+/docs/coi-sw.js
+/docs/site/*.js
 
 # Scratch / temp workspace
 .scratch/

@@ -124,7 +124,7 @@ if [[ "$expected_version" == zine\ * ]]; then
             printf '%s --help must not list a web setting: this build has no web server\n' "$expected_version" >&2
             exit 1
         fi
-        for name in ZINE_WEB_HOST ZINE_WEB_PORT; do
+        for name in ZINE_WEB_HOST ZINE_WEB_PORT ZINE_SANDBOX; do
             if ! grep --quiet -- "$name" "$workdir/stdout"; then
                 printf '%s --help must document %s\n' "$expected_version" "$name" >&2
                 exit 1
@@ -252,6 +252,35 @@ if [[ "$expected_version" == zine\ * ]]; then
             fi
             grep -q 'Error: ZINE_WEB_PORT must be' "$workdir/stderr"
         done
+
+        # Sandbox option validation (native builds only).
+        for bad_args in '--sandbox-net' '--sandbox-ro=/tmp' '--sandbox-rw=/tmp'; do
+            status=0
+            timeout 60 "$@" "$bad_args" --no-gui nonexistent.exe >"$workdir/stdout" 2>"$workdir/stderr" || status=$?
+            if [[ "$status" != 2 || -s "$workdir/stdout" ]]; then
+                printf '%s without --sandbox must exit with status 2 (got %s)\n' "$bad_args" "$status" >&2
+                exit 1
+            fi
+            grep -q 'require --sandbox or ZINE_SANDBOX' "$workdir/stderr"
+        done
+        for empty_opt in '--sandbox-ro=' '--sandbox-rw='; do
+            status=0
+            timeout 60 "$@" --sandbox "$empty_opt" --version >"$workdir/stdout" 2>"$workdir/stderr" || status=$?
+            if [[ "$status" != 2 || -s "$workdir/stdout" ]]; then
+                printf '%s with empty path must exit with status 2 (got %s)\n' "$empty_opt" "$status" >&2
+                exit 1
+            fi
+            grep -q 'requires a non-empty path' "$workdir/stderr"
+        done
+        # --sandbox-ro schema must treat `schema` as the path, not the subcommand.
+        status=0
+        timeout 60 "$@" --sandbox --sandbox-ro schema --version >"$workdir/stdout" 2>"$workdir/stderr" || status=$?
+        if [[ "$status" != 0 || -s "$workdir/stderr" ]]; then
+            printf '--sandbox-ro schema --version must print version, not schema (got %s)\n' "$status" >&2
+            cat "$workdir/stderr" >&2
+            exit 1
+        fi
+        check_version "$workdir/stdout"
         for value in 'ZINE_WEB_HOST=127.0.0.1' 'ZINE_WEB_PORT=3000' 'ZINE_WEB_HOST=::1'; do
             status=0
             timeout 60 env "$value" "$@" --version >"$workdir/stdout" 2>"$workdir/stderr" || status=$?

@@ -219,7 +219,9 @@ fn ldtSlotFor(teb_addr: u32) ?usize {
 // Threading
 
 pub fn yield() void {
-    std.Thread.yield() catch {};
+    std.Thread.yield() catch |err| switch (err) {
+        error.SystemCannotYield => {},
+    };
 }
 
 pub const sleep = runtime.hostSleep;

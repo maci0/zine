@@ -2,20 +2,11 @@
 
 ## Build
 
-Use exactly [Zig 0.17.1](https://ziglang.org/download/); the gate enforces it. Builds
-default to safe mode. Use `-Doptimize=debug` for debugging.
+Use Zig 0.17.1 (`build.zig.zon`; enforced by the gate). Builds default to `safe`; use `-Doptimize=debug` for debugging.
 
-Non-debug builds strip debug info. Debug DWARF embeds absolute checkout and toolchain
-paths, and Zig 0.17.1 ignores `BUILD_PATH_PREFIX_MAP` for DWARF, so debug builds differ
-between checkouts. The build compiles the C++ bridge with `-ffile-prefix-map`,
-`-fdebug-prefix-map`, and `-fmacro-prefix-map` for the physical checkout, the symlinked
-`$PWD`, and the toolchain library directory; its object was verified to contain neither
-checkout nor toolchain paths. Shipped `zine-host` objects are also stripped.
+Non-debug builds strip debug info. Debug DWARF embeds absolute checkout/toolchain paths (Zig 0.17.1 ignores `BUILD_PATH_PREFIX_MAP` for DWARF). The C++ bridge uses `-ffile-prefix-map`/`-fdebug-prefix-map`/`-fmacro-prefix-map` for the physical checkout, `$PWD`, and toolchain lib dir; shipped `zine-host` objects are stripped.
 
-The `reproducible` gate step builds the x86, x86_64, wasm32, and wasm64 executables and
-the stub DLLs from two copies at different paths, with a different locale, timezone, and
-`SOURCE_DATE_EPOCH`, and requires byte-identical output. Only the shipped, stripped
-modes guarantee this.
+`reproducible` builds x86, x86_64, wasm32, wasm64, and stub DLLs from two checkout paths with different locale/timezone/`SOURCE_DATE_EPOCH` and requires byte-identical output (guaranteed only in shipped stripped modes).
 
 ```sh
 # Default (32-bit x86 on Linux, host architecture on macOS)
@@ -37,17 +28,13 @@ zig build -Darch=wasm32
 zig build -Dall
 ```
 
-`-Dfltk` links the system FLTK 1.4 libraries on Linux (`x86` and `x86_64`) and macOS
-(`aarch64` and `x86_64`), so install them first. On macOS, the build probes Homebrew (`/opt/homebrew`, `/usr/local`) and MacPorts
-(`/opt/local`):
+`-Dfltk` links system FLTK 1.4 on Linux (`x86`, `x86_64`) and macOS (`aarch64`, `x86_64`). macOS probes Homebrew (`/opt/homebrew`, `/usr/local`) and MacPorts (`/opt/local`):
 
 ```sh
 brew install fltk
 ```
 
-On Linux, the build probes `/usr/local/include/FL` and `/usr/include/FL`.
-Install the FLTK 1.4 development package (`libfltk1.4-dev`), or build FLTK 1.4.5 from
-source into `/usr/local`, and install the X11 dev packages:
+Linux probes `/usr/local/include/FL` and `/usr/include/FL`. Install `libfltk1.4-dev` (or build FLTK 1.4.5 into `/usr/local`) plus X11 dev packages:
 
 ```sh
 sudo apt install libx11-dev libxext-dev libxft-dev \
@@ -55,18 +42,9 @@ sudo apt install libx11-dev libxext-dev libxft-dev \
     libxfixes-dev
 ```
 
-For 32-bit `-Darch=x86 -Dfltk` on a 64-bit Linux host, install the matching
-32-bit packages (`:i386` on Debian/Ubuntu or `lib32-fltk` on Arch).
+For `-Darch=x86 -Dfltk` on 64-bit Linux, install 32-bit equivalents (`:i386` on Debian/Ubuntu, `lib32-fltk` on Arch). CI builds headers from SHA-512-verified `fltk-1.4.5-source.tar.gz` (`.github/workflows/ci.yml`); `-Dfltk` SBOMs record the installed header version.
 
-CI installs the headers from the pinned `fltk-1.4.5-source.tar.gz` after verifying its
-SHA-512 (see `.github/workflows/ci.yml`). An unpinned local install is fine for
-development, but a `-Dfltk` SBOM records the version the installed headers declare.
-
-`-Dhost` (the `zine-host` JIT wrapper) needs the Wasmer C API headers
-(`/usr/include/wasmer.h`) and library (`-lwasmer`) plus a system `cc` on
-`PATH`. These are undeclared system dependencies: no package name or version is pinned.
-The final link uses the host `cc` rather than Zig's linker (see `build.zig`), so the
-byte-identical-rebuild gate above does not cover the installed `zine-host`.
+`-Dhost` (`zine-host` JIT wrapper) requires `/usr/include/wasmer.h`, `-lwasmer`, and a system `cc` on `PATH` (undeclared, unpinned system deps). Because the final link uses host `cc` (`build.zig`), `reproducible` does not cover `zine-host`.
 
 ### Third-party code
 
@@ -86,31 +64,14 @@ exact versions from their headers:
 | FLTK 1.4 (+ X11 libraries on Linux or Cocoa framework on macOS), LGPL-2.0-or-later with a static-linking exception | `-Dfltk` | the exact version the found headers declare (`FL_MAJOR_VERSION`/`FL_MINOR_VERSION`/`FL_PATCH_VERSION`), read at configure; CI pins `1.4.5` |
 | Wasmer C API (`-lwasmer`, `/usr/include/wasmer.h`) plus a system `cc`, MIT | `-Dhost` | the exact version the preflighted header declares (`WASMER_VERSION_MAJOR`/`WASMER_VERSION_MINOR`/`WASMER_VERSION_PATCH`), read at configure; a header without the triple fails configure |
 
-`zig build sbom` writes a CycloneDX 1.5 inventory of the pinned components and zine
-itself to `zig-out/share/zine/sbom/zine.cdx.json`, and every install ships it. A
-`-Dfltk` or `-Dhost` build also lists the system library it links, so the inventory
-matches what the artifact contains.
+`zig build sbom` writes a CycloneDX 1.5 inventory to `zig-out/share/zine/sbom/zine.cdx.json` (shipped with every install; `-Dfltk`/`-Dhost` include their linked system library).
 
-Three checks keep the inventory correct:
+Inventory checks:
+- Build verifies `zig-toml` commit, version, and Zig content hash (`zine:zigContentHash`, a multihash) against `build.zig.zon`.
+- Build verifies vendored `van.min.js` SHA-256 against `build.zig`.
+- `check_sbom` validates CycloneDX schema, `dependsOn` refs, absence of `NOASSERTION` licenses, manifest pins, and `-Dfltk`/`-Dhost` header versions.
 
-- The build compares the `zig-toml` commit, version, and Zig content hash in the
-  inventory with `build.zig.zon` and fails if they differ. The hash is carried as the
-  `zine:zigContentHash` property; it is a multihash, not a SHA-256.
-- The build hashes the vendored `van.min.js` and fails if the digest is not the one
-  recorded in `build.zig`, so the copy that ships is the one that was reviewed.
-- The gate's `check_sbom` step validates the generated document: valid CycloneDX, every
-  `dependsOn` ref resolving, no `NOASSERTION` license, each pin still matching its
-  manifest, and the `-Dfltk`/`-Dhost` system entries naming the exact header versions
-  when those headers are present.
-
-To upgrade a component, edit its pin and the inventory together. Dependabot
-(`.github/dependabot.yml`) watches the SHA-pinned GitHub actions and opens review PRs
-for them; an action bump changes only the pinned SHA.
-
-A moving tag cannot change the toolchain under a commit. CI pins its third-party actions
-by commit SHA, and the gate checks the exact versions of `bun`, Zig, `shellcheck`, and
-`readelf` (binutils). CI installs the last two from SHA-512-verified `.deb` archives, and
-the gate compares them with the `version=` lines of that install step.
+To upgrade a component, update its pin and SBOM entry together. Dependabot (`.github/dependabot.yml`) opens PRs for SHA-pinned GitHub Actions. CI pins actions by SHA and installs `shellcheck`/`binutils` from SHA-512-verified `.deb` archives; the gate enforces exact versions for `bun`, Zig, `shellcheck`, and `readelf`.
 
 ## Usage
 
@@ -135,80 +96,46 @@ zine update             # install it
 zine -o json update -c  # the same report as one JSON document
 ```
 
-The archive must match its line in the release's `SHA256SUMS`. The new binary replaces
-the old one in a single rename, and the old one stays at `<path>.prev`; move it back to
-undo the update. If anything fails, the installed file is untouched. Requests go only to
-GitHub, over HTTPS. Set `GITHUB_TOKEN` if GitHub's rate limit refuses the lookup; it is
-sent only to `api.github.com`.
+The archive must match `SHA256SUMS`. Replacement is an atomic rename; the previous binary stays at `<path>.prev` for rollback, and failures leave the installed file untouched. Requests use HTTPS to GitHub only; `GITHUB_TOKEN` (for rate limits) is sent only to `api.github.com`.
 
-The exit status is `0` when the check or update succeeded or nothing newer exists, `1` on
-failure, and `2` for a usage error. A `-Dfltk` build refuses to update because releases
-have no FLTK window. WASM builds have no `update` command. Run a guest named `update` as
-`zine -- update` or `zine ./update`.
+Exit codes: `0` (success or already current), `1` (failure), `2` (usage error). `-Dfltk` builds refuse to update (releases lack FLTK); WASM builds have no `update` command. Run a guest named `update` as `zine -- update` or `zine ./update`.
 
 ## Runtime diagnostics
 
-Environment variables control native and WASI diagnostics without a rebuild. Startup
-reads the log level, tracing, and profiling settings, and the first diagnostic decides
-whether to use color. Under WASI, pass the variables through the runtime's environment
-options, for example
-`wasmtime run --env ZINE_LOG_LEVEL=warn zig-out/bin/zine.wasm32.wasm --version`.
+Environment variables configure native and WASI runs without rebuilding (under WASI, pass via runtime env flags, e.g. `wasmtime run --env ZINE_LOG_LEVEL=warn zig-out/bin/zine.wasm32.wasm --version`).
 
 | Variable | Values and default |
 |---|---|
 | `ZINE_LOG_LEVEL` | `fatal`, `error` (alias `err`), `warn`, `info`, `trace`; default `trace` |
-| `ZINE_TRACE` | Any value, including empty, enables API tracing; unset disables it |
-| `ZINE_TRACE_INSN` | Any value, including empty, enables API and instruction tracing; unset disables it |
-| `ZINE_PROFILE` | Any value, including empty, enables profiling; unset disables it |
-| `ZINE_WEB_HOST` | IPv4 or IPv6 literal the native web UI binds; default `127.0.0.1` |
-| `ZINE_WEB_PORT` | Native web UI port, 1-65535; default `1995` |
-| `ZINE_VIRTUAL_CLOCK_NS` | Nanoseconds since the Unix epoch that the first guest clock read returns; unset uses the host clock |
-| `ZINE_CLOCK_STEP_NS` | Nanoseconds the virtual clock advances per read, default `1000000`; requires `ZINE_VIRTUAL_CLOCK_NS` |
-| `ZINE_CWD` | Absolute POSIX path used as the guest working directory, at most 1021 bytes; unset uses the current directory (`.` on WASI) |
-| `ZINE_SEED` | Unsigned integer seed (decimal or `0x`-prefixed) for guest-visible randomness (`UuidCreate`); unset keeps host secure randomness |
-| `NO_COLOR` | Any value disables native diagnostic colors; WASI never emits colors |
+| `ZINE_TRACE` | Any value (including empty) enables API tracing; unset disables |
+| `ZINE_TRACE_INSN` | Any value enables API + instruction tracing; unset disables |
+| `ZINE_PROFILE` | Any value enables profiling; unset disables |
+| `ZINE_WEB_HOST` | IPv4/IPv6 literal for native web UI; default `127.0.0.1` |
+| `ZINE_WEB_PORT` | Native web UI port, 1–65535; default `1995` |
+| `ZINE_SANDBOX` | Any value enables `--sandbox` (Linux Landlock / macOS Seatbelt); native-only |
+| `ZINE_VIRTUAL_CLOCK_NS` | Initial guest clock in ns since Unix epoch; unset uses host clock |
+| `ZINE_CLOCK_STEP_NS` | Virtual clock advance per read (ns), default `1000000`; requires `ZINE_VIRTUAL_CLOCK_NS` |
+| `ZINE_CWD` | Absolute POSIX guest working directory (≤1021 bytes); unset uses CWD (`.` on WASI) |
+| `ZINE_SEED` | Unsigned integer seed (decimal or `0x`-hex) for guest RNG (`UuidCreate`, `CryptGenRandom`, `rand`); unset uses host CSPRNG |
+| `NO_COLOR` | Any value disables native diagnostic colors (WASI never emits colors) |
 
-`ZINE_LOG_LEVEL` filters the diagnostics on stderr. Its values are case-sensitive. An
-empty or unknown value exits with status 2 before the guest loads and lists the accepted
-values. The default level, `trace`, does not itself enable API or instruction tracing.
-`zine -q`/`--quiet` sets the level to `warn` and overrides `ZINE_LOG_LEVEL`.
+`ZINE_LOG_LEVEL` is case-sensitive; invalid/empty values exit 2 before guest load. `trace` does not enable API/instruction tracing. `-q`/`--quiet` sets `warn` and overrides `ZINE_LOG_LEVEL`.
 
-Diagnostics hide the account name. The host home directory (`HOME`/`USERPROFILE`) becomes
-`/~/`, also in the matching `Z:\...` form, and environment lookups of `USER`, `USERNAME`,
-`LOGNAME`, and `EMAIL` print `<redacted>`. Other variables (e.g. `PATH`) print verbatim.
+Diagnostics redact `HOME`/`USERPROFILE` to `/~/` (including `Z:\...`) and mask `USER`, `USERNAME`, `LOGNAME`, and `EMAIL` as `<redacted>`; other vars (e.g. `PATH`) print verbatim.
 
-`ZINE_WEB_HOST` and `ZINE_WEB_PORT` are validated at startup, and an empty or malformed
-value exits with status 2. Concurrent runs need distinct ports. The default binds
-loopback. A non-loopback host logs a warning and restricts the accepted WebSocket origins
-to that address.
+Invalid `ZINE_WEB_HOST`/`ZINE_WEB_PORT` exit 2. Concurrent runs need distinct ports. Non-loopback binds log a warning and restrict WebSocket origins to that address.
 
-`ZINE_VIRTUAL_CLOCK_NS` replaces the clocks the guest reads (`GetTickCount`,
-`GetSystemTime`, `QueryPerformanceCounter`, `time`, etc.) with a cursor. It starts at the
-given number of nanoseconds since the Unix epoch and advances by `ZINE_CLOCK_STEP_NS` on
-every read. Guest waits (`Sleep`, `SleepEx`, `WaitForSingleObject`, `select`, Win32
-timers) and polls that wait for the host (`GetMessage`, modal/file dialogs, context menu,
-frame pacing) advance the cursor instead of blocking:
+`ZINE_VIRTUAL_CLOCK_NS` replaces guest clocks (`GetTickCount`, `GetSystemTime`, `QueryPerformanceCounter`, `time`, etc.) with a cursor advancing by `ZINE_CLOCK_STEP_NS` per read; guest waits (`Sleep`, `SleepEx`, `WaitForSingleObject`, `select`, timers) and host-blocking polls (`GetMessage`, dialogs, context menus, frame pacing) advance the cursor instead of sleeping:
 
 ```sh
 ZINE_VIRTUAL_CLOCK_NS=1700000000000000000 ./zig-out/bin/zine.x86_64 drive_c/myapp/app.exe
 ```
 
-Emulator instrumentation (log timestamps, the profiler) stays on the host clock.
-`GetCurrentProcessId` reports a fixed process ID and `GetCurrentThreadId` a per-thread ID
-assigned in creation order. `ZINE_CLOCK_STEP_NS` without `ZINE_VIRTUAL_CLOCK_NS` exits
-with status 2, as does a negative or malformed value. File contents, network results, and
-OS thread interleaving still come from the host.
+Emulator instrumentation (logs, profiler) stays on the host clock. `GetCurrentProcessId` returns a fixed PID and `GetCurrentThreadId` assigns IDs in creation order. Negative/malformed values or `ZINE_CLOCK_STEP_NS` without `ZINE_VIRTUAL_CLOCK_NS` exit 2. File contents, network results, and OS thread interleaving still come from the host.
 
-`ZINE_SEED` seeds the randomness the guest sees (`UuidCreate`, `CryptGenRandom`, `rand`).
-Unset keeps the host's secure randomness, and a malformed value exits with status 2. The
-first line of a seeded run logs both `ZINE_VIRTUAL_CLOCK_NS` and `ZINE_SEED`. Under a
-virtual clock, file timestamps (`GetFileTime`, `FindFirstFile`,
-`GetFileInformationByHandle`) come from the simulated clock and the file index is a
-constant.
+`ZINE_SEED` seeds guest RNG (`UuidCreate`, `CryptGenRandom`, `rand`); malformed values exit 2. Startup logs both `ZINE_VIRTUAL_CLOCK_NS` and `ZINE_SEED`. Under a virtual clock, file timestamps (`GetFileTime`, `FindFirstFile`, `GetFileInformationByHandle`) use the simulated clock and file index is constant.
 
-`ZINE_CWD` sets the guest working directory on WASI and native. It must be an absolute
-POSIX path; an empty or relative value exits with status 2. Native reads it too, so that a
-spawned child keeps the `drive_c/` of its parent.
+`ZINE_CWD` must be an absolute POSIX path (empty/relative exits 2); native also reads it so spawned children inherit the parent's `drive_c/`.
 
 ## Build options
 
@@ -322,62 +249,29 @@ and set their own values when they check log-level validation.
 
 ### Before opening a pull request
 
-Run the gate from the repository root on x86_64 Linux with 32-bit executable support.
-Besides Zig 0.17.1, it needs Bash, Git, ShellCheck, `bun` (pinned in `.bun-version`; it
-runs `check_web`, `check_scripts`, `check_sbom`, and the wasm32 WASI tests), `sed`, `awk`,
-`cmp`, `readelf`, `grep`, `diff`, `find`, `dpkg-query`, and GNU coreutils (including
-`timeout` and `sort`). Zig fetches the pinned TOML dependency on the first build.
+Run `bash tests/check.sh` from the repo root on x86_64 Linux with 32-bit execution support. Required tools: Zig 0.17.1, Bash, Git, ShellCheck, `bun` (`.bun-version`), `sed`, `awk`, `cmp`, `readelf`, `grep`, `diff`, `find`, `dpkg-query`, GNU coreutils (`timeout`, `sort`), and FLTK 1.4 headers (`/usr/local/include/FL`, `/usr/include/FL`, or `brew install fltk`) for `check_cxx` (compile-only, no X11 needed). No Windows fixtures or WASM runtime are required (the out-of-gate `wasm32` CLI suite needs `wasmtime`).
 
-The gate needs no Windows fixtures and no WASM runtime: it runs `test-cli` only on the
-native targets, and the wasm32 CLI suite, outside the gate, needs an unpinned `wasmtime`
-on `PATH`. It does need one system package. The `check_cxx` step compiles
-`src/gui/fltk_bridge.cpp`, so install the FLTK 1.4 development headers
-(`brew install fltk` on macOS; `/usr/local/include/FL` or `/usr/include/FL` on Linux). The
-headers alone are enough, because that step links nothing and needs no X11 runtime.
-
-The gate exports `LC_ALL=C`, `TZ=UTC`, and `SOURCE_DATE_EPOCH` (0 unless already set), so
-its output and the sort order inside it do not follow the developer's locale.
-
-```sh
-bash tests/check.sh
-```
-
-This one command runs the whole gate. It names any missing tool or wrong tool version
-before starting, then runs the CI checks in order and stops at the first failure. Like CI,
-it builds the targets one after another rather than with `-Dall`, which limits peak
-memory. Each step has a name, so you can run one on its own while working;
-`bash tests/check.sh --list` prints them:
+The gate exports `LC_ALL=C`, `TZ=UTC`, and `SOURCE_DATE_EPOCH=0` (if unset), rejects missing/mismatched tools up front, builds targets sequentially to limit memory, and stops on first failure. Run a subset by step name (`--list` prints all names; steps always run in gate order; `.github/workflows/ci.yml` delegates to `tests/check.sh`):
 
 ```sh
 bash tests/check.sh fmt
-bash tests/check.sh check_shell    # every tracked script, not just tests/
-bash tests/check.sh check_c        # warning-free compile of every tracked C source
-bash tests/check.sh check_cxx      # the FLTK bridge, compiled without linking it
+bash tests/check.sh check_shell    # all tracked scripts
+bash tests/check.sh check_c        # warning-free compile of tracked C sources
+bash tests/check.sh check_cxx      # FLTK bridge compile-only check
 bash tests/check.sh build build-x86_64 build-wasm32 build-wasm64
-bash tests/check.sh hardening       # static link and non-executable stack, read from the binaries
-bash tests/check.sh check_web       # every tracked JavaScript file, and every inline script in tracked HTML, parses under Bun's built-in Bun.Transpiler
+bash tests/check.sh hardening      # static link + non-exec stack via readelf
+bash tests/check.sh check_web      # JS + inline HTML script parse via Bun.Transpiler
 bash tests/check.sh dll external-stubs
-bash tests/check.sh reproducible  # two builds of one source tree, byte-identical
+bash tests/check.sh reproducible   # byte-identical rebuilds from two paths
 bash tests/check.sh test
 bash tests/check.sh test-cli test-cli-x86_64
 bash tests/check.sh fuzz
-bash tests/check.sh check_ci       # the gate step list and ci.yml agree
+bash tests/check.sh check_ci       # gate/ci.yml step parity
 ```
 
-Named steps run in gate order, whatever order you pass them in. The `static-analysis` job
-in `.github/workflows/ci.yml` runs each of them through this script, so each command lives
-only here.
+`ZINE_FUZZ_SECONDS` sets per-target fuzz budget (10 locally, 60 in CI). `ZINE_FUZZ_SEED` sets the mutation seed (logged at startup and on failure; malformed seeds exit instead of falling back). Unit tests replay the default seed sweep.
 
-`ZINE_FUZZ_SECONDS` sets the seconds each fuzz target runs (10 locally, 60 in CI).
-`ZINE_FUZZ_SEED` selects the seed of the mutation stream. The driver prints the seed on
-startup, and again with the case index on every failure, so a failing input can be
-regenerated. A malformed seed exits instead of running a different stream. The unit tests
-replay the mutation sweep from the same default seed, so they reproduce the inputs that
-fail in the driver.
-
-For the edit-test loop, use `zig build test -Dtest-filter=<substring>` as above. `-Darch`
-does not change the host target of unit tests. Run `zig fmt src build.zig build.zig.zon`
-to fix formatting, and `zig build --help` to list build steps and options.
+For fast iteration: `zig build test -Dtest-filter=<substring>` (`-Darch` is ignored), `zig fmt src build.zig build.zig.zon`, and `zig build --help`.
 
 ## Architecture
 

@@ -5,21 +5,23 @@
  * server-side header configuration.
  */
 
-self.addEventListener("install", () => {
-  self.skipWaiting();
+const sw: any = self;
+
+sw.addEventListener("install", () => {
+  sw.skipWaiting();
 });
 
-self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
+sw.addEventListener("activate", (event: any) => {
+  event.waitUntil(sw.clients.claim());
 });
 
-self.addEventListener("fetch", (event) => {
+sw.addEventListener("fetch", (event: any) => {
   const req = event.request;
   if (req.cache === "only-if-cached" && req.mode !== "same-origin") {
     return;
   }
   const url = new URL(req.url);
-  if (url.origin !== self.location.origin) {
+  if (url.origin !== sw.location.origin) {
     return;
   }
 
@@ -38,6 +40,6 @@ self.addEventListener("fetch", (event) => {
       })
       .catch((err) => {
         throw err;
-      })
+      }),
   );
 });

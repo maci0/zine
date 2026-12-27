@@ -1,8 +1,13 @@
 export function volume(button, flyout, { signal } = {}) {
   const track = flyout.querySelector('input[type="range"]');
   const mute = flyout.querySelector('input[type="checkbox"]');
-  if (!track)
+  if (!track || signal?.aborted)
     return;
+  const bounds = () => {
+    const min = track.min === "" ? 0 : Number(track.min);
+    const max = track.max === "" ? 100 : Number(track.max);
+    return { min, span: max - min || 100 };
+  };
   const show = (open) => {
     const inside = flyout.contains(document.activeElement);
     flyout.hidden = !open;
@@ -12,7 +17,10 @@ export function volume(button, flyout, { signal } = {}) {
     else if (inside)
       button.focus();
   };
-  const state = () => ({ volume: track.valueAsNumber / (Number(track.max) || 100), muted: mute?.checked ?? false });
+  const state = () => {
+    const { min, span } = bounds();
+    return { volume: (track.valueAsNumber - min) / span, muted: mute?.checked ?? false };
+  };
   const describe = () => {
     const { volume: level, muted } = state();
     track.setAttribute("aria-valuetext", muted ? "Muted" : `${Math.round(level * 100)}%`);
@@ -21,6 +29,11 @@ export function volume(button, flyout, { signal } = {}) {
   flyout.addEventListener("input", () => {
     describe();
     flyout.dispatchEvent(new CustomEvent("win2k:change", { bubbles: true, detail: state() }));
+  }, { signal });
+  flyout.addEventListener("focusout", (event) => {
+    const next = event.relatedTarget;
+    if (!flyout.hidden && !(next instanceof Node && (flyout.contains(next) || button.contains(next))))
+      show(false);
   }, { signal });
   document.addEventListener("pointerdown", (event) => {
     const at = event.target;
@@ -41,8 +54,9 @@ export function volume(button, flyout, { signal } = {}) {
   describe();
   return {
     set: ({ volume: level, muted }) => {
+      const { min, span } = bounds();
       if (level !== undefined)
-        track.valueAsNumber = level * (Number(track.max) || 100);
+        track.valueAsNumber = min + level * span;
       if (muted !== undefined && mute)
         mute.checked = muted;
       describe();

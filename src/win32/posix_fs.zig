@@ -690,7 +690,7 @@ fn tmpFileRealPath(tmp_dir: *testing.TmpDir, name: []const u8, buf: []u8, create
 }
 
 fn expectFileContent(path: []const u8, expected: []const u8) !void {
-    const data = try std.Io.Dir.cwd().readFileAlloc(runtime.io(), path, testing.allocator, .unlimited);
+    const data = try std.Io.Dir.cwd().readFileAlloc(runtime.io(), path, testing.allocator, .limited(64 * 1024));
     defer testing.allocator.free(data);
     try testing.expectEqualStrings(expected, data);
 }

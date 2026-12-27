@@ -55,6 +55,9 @@ pub fn floor(x: f64) callconv(.c) f64 {
 
 /// Implementation status: Fully implemented
 pub fn fmod(x: f64, y: f64) callconv(.c) f64 {
+    if (y == 0.0 or std.math.isInf(x) or std.math.isNan(x) or std.math.isNan(y)) {
+        return std.math.nan(f64);
+    }
     return @rem(x, y);
 }
 

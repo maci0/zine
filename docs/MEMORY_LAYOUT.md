@@ -1,74 +1,44 @@
 # Zine memory layout (GuestMemory: WASI and macOS)
 
-> Status: current. This is the canonical combined-buffer layout for hosts where
-> `platform.uses_guest_memory` is true (`wasm32`/`wasm64` WASI via
-> `src/wasm_main.zig` and `aarch64`/`x86_64` macOS, both through
-> `runner.GuestImage` in `src/runner.zig`). See
-> [memory-and-thunk-dispatch.svg](diagrams/memory-and-thunk-dispatch.svg).
+> Status: current. Canonical combined-buffer layout when `platform.uses_guest_memory` is true (`wasm32`/`wasm64` WASI via `src/wasm_main.zig`, `aarch64`/`x86_64` macOS via `runner.GuestImage` in `src/runner.zig`). See [memory-and-thunk-dispatch.svg](diagrams/memory-and-thunk-dispatch.svg).
 
 ## Overview
 
-A single host buffer backs the guest's 32-bit address space. `GuestMemory`
-translates 32-bit guest addresses into it, so the interpreter behaves the same on
-WASI linear memory and on 64-bit macOS, where `__PAGEZERO` reserves the low 4 GB.
+One host buffer backs the 32-bit guest address space. `GuestMemory` translates 32-bit guest addresses into it, keeping interpreter behavior identical across WASI linear memory and 64-bit macOS (where `__PAGEZERO` reserves the low 4 GB).
 
 ## Memory regions
 
-`GuestImage.prepare` lays the combined buffer out as follows:
+`GuestImage.prepare` lays out:
 
 ```
 [PE Image] [Stack] [Thunks] [Heap]
 ```
 
-A layout whose four regions together exceed the 32-bit limit fails the load with
-`error.ImageTooLarge`.
+Exceeding the 32-bit limit across the four regions fails with `error.ImageTooLarge`.
 
 ### 1. PE image
 
-The image starts at the preferred `ImageBase` of the main executable and holds its
-loaded sections (.text, .data, .rsrc, and so on). Its size is
-`main_module.mapped_memory.len`, the length mapped for the header's `SizeOfImage`.
+Starts at the main PE's preferred `ImageBase`, holding loaded sections (`.text`, `.data`, `.rsrc`, etc.) sized to `main_module.mapped_memory.len` (`SizeOfImage`).
 
 ### 2. Stack
 
-The guest x86 stack follows the image directly, and `ESP` starts at its top. The
-size is the PE header's `SizeOfStackReserve` (`pe.guestStackReserve` in
-`src/pe.zig`), with a floor of 64 KB and a cap of 16 MB; 0 takes the floor. The
-TEB `StackBase` and `StackLimit` name this region, with the top just below the
-thunks and the bottom just above the image, so `_chkstk` fires at the real edge.
+Follows the image; `ESP` starts at the top. Sized from `SizeOfStackReserve` (`pe.guestStackReserve` in `src/pe.zig`): floor 64 KB, cap 16 MB, 0 → floor. TEB `StackBase`/`StackLimit` bound this region (below thunks, above image) so `_chkstk` fires at the real edge.
 
 ### 3. Thunks
 
-The thunk area follows the stack. It holds the generated x86 snippets (`CD FE`,
-which is `INT 0xFE`, then a 4-byte little-endian thunk ID) that take guest calls
-to the host-side Win32 API stubs. Its size is `THUNK_RESERVE_BYTES` in
-`src/x86/thunks.zig`: one 6-byte slot for each `MAX_THUNKS` table entry, rounded
-up to a page, which is 24 KB for the current 4096 entries. The area is pre-filled
-with `0xCC`, and `allocThunkCode` refuses to write past it.
+Follows the stack. Holds 6-byte x86 stubs (`CD FE` = `INT 0xFE` + 4-byte LE thunk ID) dispatching to Win32 stubs. Sized to `THUNK_RESERVE_BYTES` (`src/x86/thunks.zig`): `MAX_THUNKS` × 6 bytes page-rounded (24 KB for 4096 entries), pre-filled with `0xCC`; `allocThunkCode` refuses overflow.
 
 ### 4. Heap
 
-The heap follows the thunks and serves `HeapAlloc`, `malloc`, and the other guest
-allocation functions. The size is the PE header's `SizeOfHeapReserve`
-(`pe.guestHeapReserve` in `src/pe.zig`), with a floor of 128 MB and a cap of
-512 MB; 0 takes the floor. The floor is what LINK.EXE was shown to need when it
-runs as a child. The cap is what the main path once reserved for every program,
-raised from an earlier 32 MB because MSVC `c1.dll` requests compiler arenas of
-50 MB and more. It remains as the ceiling against a forged reserve.
+Follows the thunks; backs `HeapAlloc`, `malloc`, etc. Sized from `SizeOfHeapReserve` (`pe.guestHeapReserve` in `src/pe.zig`): floor 128 MB (required by child `LINK.EXE`), cap 512 MB (raised from 32 MB for MSVC `c1.dll` 50 MB+ arenas; caps forged reserves), 0 → floor.
 
-A child PE that `_spawnvp` runs in process gets its own buffer from the same
-`GuestImage.prepare`, sized from its own header.
+In-process `_spawnvp` child PEs allocate their own buffer via `GuestImage.prepare` from their own headers.
 
 ## Address translation
 
-`GuestMemory` holds a `base` pointer to the host buffer and a `base_addr`, the
-guest virtual address that maps to `base[0]`. `base_addr` is the preferred
-`ImageBase` of the PE that owns the buffer, for the main image and for an
-in-process child alike:
+`GuestMemory` stores host buffer `base` and `base_addr` (the owning PE's preferred `ImageBase`, mapped to `base[0]`):
 
-- `Host Address = Buffer Base + (Guest Virtual Address - base_addr)`
-- `Guest Virtual Address = base_addr + (Host Address - Buffer Base)`
+- `Host = base + (Guest - base_addr)`
+- `Guest = base_addr + (Host - base)`
 
-The interpreter uses this to turn each 32-bit guest pointer into an offset within
-the host buffer, which is WASI linear memory or a 16 KB-aligned `mmap` allocation
-on macOS.
+Each 32-bit guest pointer becomes an offset into WASI linear memory or a 16 KB-aligned `mmap` on macOS.

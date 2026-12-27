@@ -40,14 +40,15 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: false });
 
 class ProcExit extends Error {
-  constructor(code) {
+  code: number;
+  constructor(code: number) {
     super("proc_exit(" + code + ")");
     this.code = code;
   }
 }
 
 function normPath(base, rel) {
-  const raw = rel.startsWith("/") ? rel : (base === "/" ? "/" + rel : base + "/" + rel);
+  const raw = rel.startsWith("/") ? rel : base === "/" ? "/" + rel : base + "/" + rel;
   const parts = [];
   for (const p of raw.split("/")) {
     if (!p || p === ".") continue;
@@ -81,7 +82,15 @@ function childPrefix(dir) {
 
 function createVfs(initialFiles) {
   const files = new Map();
-  const dirs = new Set(["/", "/drive_c", "/drive_c/AppData", "/drive_c/TEMP", "/drive_c/WINDOWS", "/drive_c/Users", "/drive_c/Users/User"]);
+  const dirs = new Set([
+    "/",
+    "/drive_c",
+    "/drive_c/AppData",
+    "/drive_c/TEMP",
+    "/drive_c/WINDOWS",
+    "/drive_c/Users",
+    "/drive_c/Users/User",
+  ]);
 
   function ensureParentDirs(path) {
     const parts = path.split("/").filter(Boolean);
@@ -92,7 +101,7 @@ function createVfs(initialFiles) {
     }
   }
 
-  for (const [rawPath, bytes] of Object.entries(initialFiles || {})) {
+  for (const [rawPath, bytes] of Object.entries<any>(initialFiles || {})) {
     const p = normPath("/", rawPath);
     ensureParentDirs(p);
     // Owned copy: writes go to the stored bytes in place.
@@ -133,9 +142,10 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
     lastFramePost = now;
     refreshMem();
     const count = width * height;
-    const src = (ptr & 3) === 0
-      ? new Uint32Array(memory.buffer, ptr, count)
-      : new Uint32Array(u8.slice(ptr, ptr + count * 4).buffer);
+    const src =
+      (ptr & 3) === 0
+        ? new Uint32Array(memory.buffer, ptr, count)
+        : new Uint32Array(u8.slice(ptr, ptr + count * 4).buffer);
     if (lastPixels && lastW === width && lastH === height) {
       let i = 0;
       while (i < count && src[i] === lastPixels[i]) i++;
@@ -193,7 +203,11 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
   function stringSizes(strings, countPtr, sizePtr) {
     refreshMem();
     view.setUint32(countPtr, strings.length, true);
-    view.setUint32(sizePtr, strings.reduce((sum, s) => sum + s.length, 0), true);
+    view.setUint32(
+      sizePtr,
+      strings.reduce((sum, s) => sum + s.length, 0),
+      true,
+    );
     return ERRNO_SUCCESS;
   }
 
@@ -388,7 +402,8 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
       view.setUint32(nwrittenPtr, total, true);
       return ERRNO_SUCCESS;
     },
-    fd_pwrite: (fd, iovsPtr, iovsLen, offset, nwrittenPtr) => atOffset("fd_write", fd, iovsPtr, iovsLen, offset, nwrittenPtr),
+    fd_pwrite: (fd, iovsPtr, iovsLen, offset, nwrittenPtr) =>
+      atOffset("fd_write", fd, iovsPtr, iovsLen, offset, nwrittenPtr),
     fd_readdir(fd, bufPtr, bufLen, cookieBig, bufUsedPtr) {
       const entry = fds.get(fd);
       if (!entry || (entry.type !== "dir" && entry.type !== "preopen")) return ERRNO_BADF;
@@ -523,9 +538,15 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
       }
       return ERRNO_SUCCESS;
     },
-    path_link() { return ERRNO_NOSYS; },
-    path_symlink() { return ERRNO_NOSYS; },
-    path_readlink() { return ERRNO_NOSYS; },
+    path_link() {
+      return ERRNO_NOSYS;
+    },
+    path_symlink() {
+      return ERRNO_NOSYS;
+    },
+    path_readlink() {
+      return ERRNO_NOSYS;
+    },
   };
 
   /** Stores an event's three arguments at `ptr` and returns its kind. */
@@ -567,7 +588,7 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
       uiCallbacks.onAudio(copy);
     },
     zine_ui_poll_event(outPtr) {
-      if (heldFrame) presentFrame(...heldFrame);
+      if (heldFrame) presentFrame(heldFrame[0], heldFrame[1], heldFrame[2]);
       if (sab) {
         if (Atomics.load(sab, SAB_STOP_FLAG) !== 0) {
           Atomics.store(sab, SAB_STOP_FLAG, 0);
@@ -579,7 +600,7 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
         const slot = SAB_RING_BASE + (r & SAB_RING_MASK) * 4;
         const event = sab.slice(slot, slot + 4);
         Atomics.store(sab, SAB_READ_HEAD, r + 1);
-        return writeEvent(outPtr >>> 0, event);
+        return writeEvent(outPtr >>> 0, event as any);
       }
       const event = uiCallbacks && uiCallbacks.onPollEvent && uiCallbacks.onPollEvent();
       return event ? writeEvent(outPtr >>> 0, event) : EVENT_NONE;
@@ -607,7 +628,7 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
 
   let exitCode = 0;
   try {
-    inst.exports._start();
+    (inst.exports._start as () => void)();
   } catch (err) {
     if (err instanceof ProcExit) {
       exitCode = err.code;
@@ -619,25 +640,26 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
 }
 
 if (typeof self !== "undefined" && typeof self.postMessage === "function") {
-  self.onmessage = async (ev) => {
+  const workerSelf: any = self;
+  workerSelf.onmessage = async (ev: MessageEvent) => {
     const { wasmModule, args, env, files, inputSab } = ev.data;
     const t0 = performance.now();
     try {
       const uiCallbacks = {
-        onResolution(w, h) {
-          self.postMessage({ type: "resolution", w, h });
+        onResolution(w: number, h: number) {
+          workerSelf.postMessage({ type: "resolution", w, h });
         },
-        onFrame(w, h, rgba) {
-          self.postMessage({ type: "frame", w, h, rgba: true, buffer: rgba.buffer }, [rgba.buffer]);
+        onFrame(w: number, h: number, rgba: Uint8ClampedArray) {
+          workerSelf.postMessage({ type: "frame", w, h, rgba: true, buffer: rgba.buffer }, [rgba.buffer]);
         },
-        onTitle(title) {
-          self.postMessage({ type: "title", title });
+        onTitle(title: string) {
+          workerSelf.postMessage({ type: "title", title });
         },
-        onAudioFormat(rate, channels, bits) {
-          self.postMessage({ type: "audioFormat", rate, channels, bits });
+        onAudioFormat(rate: number, channels: number, bits: number) {
+          workerSelf.postMessage({ type: "audioFormat", rate, channels, bits });
         },
-        onAudio(bytes) {
-          self.postMessage({ type: "audio", buffer: bytes.buffer }, [bytes.buffer]);
+        onAudio(bytes: Uint8Array) {
+          workerSelf.postMessage({ type: "audio", buffer: bytes.buffer }, [bytes.buffer]);
         },
       };
       const exitCode = runZineWasi(
@@ -649,7 +671,7 @@ if (typeof self !== "undefined" && typeof self.postMessage === "function") {
           self.postMessage({ type: "output", stream, text });
         },
         uiCallbacks,
-        inputSab || null
+        inputSab || null,
       );
       self.postMessage({
         type: "done",

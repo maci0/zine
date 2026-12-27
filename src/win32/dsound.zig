@@ -479,7 +479,8 @@ pub fn setDsoundVolume(v: i32) void {
 
 /// Sets the DirectSound volume from a linear 0..1 gain.
 pub fn setDsoundVolumeLinear(linear: f32) void {
-    if (linear <= 0.0001) return setDsoundVolume(-10000);
+    if (!std.math.isFinite(linear) or linear <= 0.0001) return setDsoundVolume(-10000);
+    if (linear >= 1.0) return setDsoundVolume(0);
     const db100: i32 = @intFromFloat(@round(@log10(@as(f64, linear)) * 2000.0));
     setDsoundVolume(std.math.clamp(db100, -10000, 0));
 }

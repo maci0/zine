@@ -1,34 +1,15 @@
-//! Fuzz harness for the INI write side behind
-//! `WritePrivateProfileStringA`/`W` in `src/win32/kernel32/profile.zig`
-//! (`upsertIniValue`): one input is one INI file's text plus the
-//! section/key/value a guest asked to store, split at the first three
-//! NULs; without them the fuzzed bytes are the file over a fixed
-//! store, so no-NUL mutations keep reaching the write.
+//! Fuzz harness for `WritePrivateProfileStringA`/`W` (`profile.upsertIniValue`).
+//! Splits input at first three NULs into INI text + section/key/value (no NUL →
+//! fuzzed file with fixed store).
 //!
-//! The read-side harness (`ini.zig`) proves lookups never trap. This
-//! one proves the pair across the persistence boundary the write
-//! crosses: bytes stored by `upsertIniValue` and read back by
-//! `lookupIniValue` (the same loop `GetPrivateProfileStringA` runs)
-//! must agree. Contracts checked, beyond absence of crashes:
-//!
-//! - round trip: storing a value with no line break, no leading
-//!   blank, and no trailing blank/CR (the trims the read side
-//!   applies) under names that survive being written into a header
-//!   or a `key=` line reads back byte-identical for a fresh key, an overwrite,
-//!   and a new section (both sides take the first
-//!   match, so a duplicate key overwrites the line the read returns);
-//! - convergence: storing the same value twice yields the same bytes
-//!   as storing it once (a guest retry cannot stack a line);
-//! - delete: storing null removes the matched line, and the read
-//!   side then misses that value; deleting an absent key is a byte
-//!   no-op;
-//! - capacity: a result that does not fit the caller's window
-//!   returns null and writes nothing (sentinel checked), never a
-//!   truncated file the read side would misparse.
-//!
-//! Values carrying a line break are stored raw (a guest C string can
-//! hold `\n`); the round-trip check excludes them, but the write must still
-//! never trap or overflow.
+//! Contracts checked:
+//! - Round-trip: storing a line-break-free, edge-trimmed value reads back
+//!   byte-identical via `lookupIniValue` (fresh key, overwrite, new section).
+//! - Convergence: storing the same value twice produces identical bytes.
+//! - Delete: storing null removes the matched line (`lookupIniValue` misses);
+//!   deleting an absent key is a byte no-op.
+//! - Capacity: overflow returns null and writes nothing (sentinel-checked).
+//!   Values with `\n` skip round-trip but must not trap or overflow.
 
 const std = @import("std");
 const profile = @import("../win32/kernel32/profile.zig");

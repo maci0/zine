@@ -1,20 +1,30 @@
 import { closest, emit, idOf } from "./dom.js";
 const TYPING = 1000;
-export function typeahead() {
+export function typeahead(textOf = (item) => item.textContent) {
   let typed = "";
   let at = 0;
   return (key, items, from) => {
+    const n = items.length;
+    if (!n)
+      return;
     const now = performance.now();
-    typed = now - at > TYPING ? key : typed + key;
+    const low = key.toLowerCase();
+    typed = now - at > TYPING ? low : typed + low;
     at = now;
     const same = [...typed].every((c) => c === typed[0]);
-    const want = (same ? key : typed).toLowerCase();
-    const start = same ? from + 1 : from;
-    const order = [...items.slice(start), ...items.slice(0, start)];
-    return order.find((item) => item.textContent?.trim().toLowerCase().startsWith(want));
+    const want = same ? low : typed;
+    const start = same ? from >= 0 ? (from + 1) % n : 0 : Math.max(0, from);
+    for (let k = 0;k < n; k++) {
+      const item = items[(start + k) % n];
+      if (textOf(item)?.trim().toLowerCase().startsWith(want))
+        return item;
+    }
+    return;
   };
 }
 export function listbox(box, { signal } = {}) {
+  if (signal?.aborted)
+    return { select: () => {}, selected: () => [] };
   const items = () => [...box.querySelectorAll('[role="option"], tbody > tr')].filter((item) => !item.hidden && item.getAttribute("aria-disabled") !== "true");
   const current = () => items().find((item) => item.id !== "" && item.id === box.getAttribute("aria-activedescendant"));
   const selected = () => items().filter((item) => item.getAttribute("aria-selected") === "true");
@@ -25,11 +35,15 @@ export function listbox(box, { signal } = {}) {
     if (!item)
       return;
     const all = items();
+    const index = all.indexOf(item);
+    if (index < 0)
+      return;
     const before = selected();
     box.setAttribute("aria-activedescendant", idOf(item));
     item.scrollIntoView({ block: "nearest" });
     if (mode === "range" && multiple()) {
-      const ends = [all.indexOf(anchor ?? item), all.indexOf(item)].sort((a, b) => a - b);
+      const a = anchor ? all.indexOf(anchor) : -1;
+      const ends = [a >= 0 ? a : index, index].sort((x, y) => x - y);
       all.forEach((other, i) => {
         other.setAttribute("aria-selected", String(i >= (ends[0] ?? 0) && i <= (ends[1] ?? 0)));
       });
@@ -39,6 +53,8 @@ export function listbox(box, { signal } = {}) {
     } else if (mode !== "none" || !multiple()) {
       for (const other of all)
         other.setAttribute("aria-selected", String(other === item));
+      anchor = item;
+    } else if (!anchor || !all.includes(anchor)) {
       anchor = item;
     }
     const after = selected();
@@ -62,12 +78,14 @@ export function listbox(box, { signal } = {}) {
     const target = event.target;
     return target instanceof Element ? items().find((item) => item.contains(target)) : undefined;
   };
-  const beside = (event, item) => item?.hasAttribute("aria-checked") === true && event.clientX < item.getBoundingClientRect().left;
+  const beside = (event, item) => event.detail > 0 && item?.hasAttribute("aria-checked") === true && event.clientX < item.getBoundingClientRect().left;
   if (!box.hasAttribute("tabindex"))
     box.tabIndex = 0;
   box.addEventListener("click", (event) => {
     const item = hit(event);
     if (closest(event, 'input[type="checkbox"]')) {
+      if (item && !current())
+        box.setAttribute("aria-activedescendant", idOf(item));
       if (event.detail)
         box.focus({ preventScroll: true });
     } else if (beside(event, item))
@@ -85,7 +103,7 @@ export function listbox(box, { signal } = {}) {
       select(selected()[0] ?? items()[0], selected().length ? "none" : "only");
   }, { signal });
   box.addEventListener("keydown", (event) => {
-    if (event.target !== box || event.altKey)
+    if (event.target !== box || event.altKey || event.metaKey && event.key.toLowerCase() !== "a")
       return;
     const all = items();
     const now = current();
@@ -109,7 +127,7 @@ export function listbox(box, { signal } = {}) {
       if (!now)
         return;
       activate(now);
-    } else if (key === "a" && event.ctrlKey && multiple()) {
+    } else if (key.toLowerCase() === "a" && (event.ctrlKey || event.metaKey) && multiple()) {
       anchor = all[0];
       select(all[last], "range");
     } else if (key.length === 1 && !event.ctrlKey && !event.metaKey)
@@ -121,10 +139,15 @@ export function listbox(box, { signal } = {}) {
   return { select, selected };
 }
 export function icons(root, { signal } = {}) {
+  if (signal?.aborted)
+    return;
   const selector = ".win2k-icon, .win2k-thumb";
-  const all = () => [...root.querySelectorAll(selector)];
+  const all = () => [...root.querySelectorAll(selector)].filter((icon) => !icon.hidden && !icon.matches(':disabled, [aria-disabled="true"]') && !icon.closest("[inert]"));
   const find = typeahead();
-  const hit = (event) => closest(event, selector);
+  const hit = (event) => {
+    const icon = closest(event, selector);
+    return icon instanceof HTMLElement && all().includes(icon) ? icon : null;
+  };
   const activate = (icon) => icon && emit(icon, "activate");
   const trackSelection = root.classList.contains("win2k-thumbs");
   const go = (icon) => {
@@ -145,14 +168,16 @@ export function icons(root, { signal } = {}) {
     if (changed)
       emit(root, "change", { item: icon });
   };
-  all().forEach((icon, i) => {
-    icon.tabIndex = i === 0 ? 0 : -1;
+  const list = all();
+  const initial = list.find((icon) => icon.getAttribute("aria-selected") === "true") ?? list[0];
+  for (const icon of list) {
+    icon.tabIndex = icon === initial ? 0 : -1;
     if (icon.classList.contains("win2k-icon")) {
       const { src } = icon.querySelector("img") ?? {};
       if (src)
         icon.style.setProperty("--win2k-icon", `url("${CSS.escape(src)}")`);
     }
-  });
+  }
   root.addEventListener("click", (event) => {
     const icon = hit(event);
     go(icon);

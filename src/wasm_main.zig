@@ -342,6 +342,7 @@ pub fn main(init: std.process.Init) !void {
     stubs_msvcrt.global_argv = app_args.items.ptr;
 
     const cmdline_buf = try allocator.alloc(u8, 4096);
+    errdefer allocator.free(cmdline_buf);
     _ = kernel32_process.writeCommandLine(cmdline_buf, app_args.items);
     stubs_msvcrt.msvcrt_acmdln = @intFromPtr(cmdline_buf.ptr);
     msvcrt_process.publishCommandLine();

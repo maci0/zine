@@ -3,10 +3,10 @@
  * the window or the first scene that the address asks for.
  */
 import { functionNamed, functionProperties, openExplorer, openFind, setData } from "./explorer.js";
+import { start } from "./files.js";
 import { guests, launch } from "./guest.js";
 import { composed, openAbout, openHelp, openWelcome, refreshDownloads } from "./help.js";
 import { programById } from "./programs.js";
-import { start } from "./files.js";
 import { startShell } from "./shell.js";
 import { byId, installTooltips, prefs } from "./ui.js";
 import { activeWindow, area, events, isSmall, messageBox } from "./wm.js";
@@ -15,10 +15,14 @@ const ISOLATION_WAIT = 2500;
 
 let touched = false; // the visitor did something, so nothing opens or reloads by itself
 for (const type of ["pointerdown", "keydown"]) {
-  addEventListener(type, () => {
-    touched = true;
-    byId("splash")?.remove();
-  }, { capture: true, once: true });
+  addEventListener(
+    type,
+    () => {
+      touched = true;
+      byId("splash")?.remove();
+    },
+    { capture: true, once: true },
+  );
 }
 
 const session = {
@@ -81,14 +85,16 @@ async function loadData() {
   const data = await resp.json();
   byId("version-badge").textContent = `v${data.version}`;
   setData(data);
-  for (const el of document.querySelectorAll("[data-total]")) {
-    const value = data.totals[el.dataset.total];
+  for (const el of document.querySelectorAll<HTMLElement>("[data-total]")) {
+    const value = data.totals[el.dataset.total!];
     if (value !== undefined) el.textContent = value.toLocaleString("en-US");
   }
   refreshDownloads();
 }
 const dataReady = loadData();
-dataReady.catch((err) => messageBox({ title: "Zine", icon: "warning", text: `The API list did not load (site/data.json: ${err.message}).` }));
+dataReady.catch((err) =>
+  messageBox({ title: "Zine", icon: "warning", text: `The API list did not load (site/data.json: ${err.message}).` }),
+);
 
 async function withData(run) {
   try {
@@ -148,14 +154,16 @@ function windowOf(path) {
   if (/^(welcome|demo|download)$/.test(path)) return "welcome";
   return path === "about" ? "about" : "help";
 }
-events.addEventListener("close", ({ detail: id }) => {
+events.addEventListener("close", (ev: Event) => {
+  const id = (ev as CustomEvent).detail;
   const path = location.hash.slice(1);
-  if (path && !path.startsWith("run/") && windowOf(path) === id) history.replaceState(null, "", location.pathname + location.search);
+  if (path && !path.startsWith("run/") && windowOf(path) === id)
+    history.replaceState(null, "", location.pathname + location.search);
 });
 
 /* A link to an address of the page opens its window, also when the address is there already. */
 document.addEventListener("click", (ev) => {
-  const link = ev.target.closest?.('a[href^="#"]');
+  const link = (ev.target as Element | null)?.closest?.('a[href^="#"]') as HTMLAnchorElement | null;
   if (!link || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.defaultPrevented) return;
   ev.preventDefault();
   if (location.hash !== link.hash) history.pushState(null, "", link.hash);
@@ -178,7 +186,7 @@ async function begin() {
   addEventListener("load", () =>
     setTimeout(() => {
       if (document.activeElement === document.body) activeWindow()?.focusInside();
-    })
+    }),
   );
   const demo = location.hash === "#demo";
   const welcome = !routed && prefs.get("welcome", "1") === "1" ? openWelcome("start") : null;
@@ -186,6 +194,13 @@ async function begin() {
   byId("splash")?.remove();
   session.set("zine_booted");
   const front = welcome ?? (demo ? openWelcome("programs") : null);
-  if (front?.isOpen && !isSmall() && area.clientWidth > 700 && !navigator.connection?.saveData && guests.size === 0) openMinesweeper(front);
+  if (
+    front?.isOpen &&
+    !isSmall() &&
+    area.clientWidth > 700 &&
+    !(navigator as any).connection?.saveData &&
+    guests.size === 0
+  )
+    openMinesweeper(front);
 }
 begin();

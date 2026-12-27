@@ -2400,7 +2400,9 @@ test "SignalObjectAndWait barrier does not lose wakeups on manual-reset SetEvent
             const ready = ctx.arrived == r + 1;
             _ = ReleaseMutex(ctx.mutex);
             if (ready) break;
-            std.Thread.yield() catch {};
+            std.Thread.yield() catch |err| switch (err) {
+                error.SystemCannotYield => {},
+            };
         }
         // Immediately SetEvent + ResetEvent while worker is parked on ev[r & 1].
         _ = SetEvent(ctx.ev[r & 1]);

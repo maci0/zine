@@ -255,17 +255,25 @@ function renderScalingSweepsSvg(base: ScalingReport, opt: ScalingReport): string
   out.push(`  <circle cx="${lx + 12}" cy="${ly}" r="3.5" fill="${COLORS.baseline}"/>`);
   out.push(`  <text x="${lx + 30}" y="${ly + 4}" font-size="12" class="muted">Baseline (M)</text>`);
 
-  out.push(`  <line x1="${lx + 126}" y1="${ly}" x2="${lx + 150}" y2="${ly}" stroke="${COLORS.baseline}" stroke-width="2" stroke-dasharray="4 3"/>`);
+  out.push(
+    `  <line x1="${lx + 126}" y1="${ly}" x2="${lx + 150}" y2="${ly}" stroke="${COLORS.baseline}" stroke-width="2" stroke-dasharray="4 3"/>`,
+  );
   out.push(`  <text x="${lx + 156}" y="${ly + 4}" font-size="12" class="muted">Baseline (P)</text>`);
 
-  out.push(`  <line x1="${lx + 250}" y1="${ly}" x2="${lx + 274}" y2="${ly}" stroke="${COLORS.optimized}" stroke-width="2.5"/>`);
+  out.push(
+    `  <line x1="${lx + 250}" y1="${ly}" x2="${lx + 274}" y2="${ly}" stroke="${COLORS.optimized}" stroke-width="2.5"/>`,
+  );
   out.push(`  <circle cx="${lx + 262}" cy="${ly}" r="3.5" fill="${COLORS.optimized}"/>`);
   out.push(`  <text x="${lx + 280}" y="${ly + 4}" font-size="12" class="muted">Optimized (M)</text>`);
 
-  out.push(`  <line x1="${lx + 388}" y1="${ly}" x2="${lx + 412}" y2="${ly}" stroke="${COLORS.optimized}" stroke-width="2" stroke-dasharray="4 3"/>`);
+  out.push(
+    `  <line x1="${lx + 388}" y1="${ly}" x2="${lx + 412}" y2="${ly}" stroke="${COLORS.optimized}" stroke-width="2" stroke-dasharray="4 3"/>`,
+  );
   out.push(`  <text x="${lx + 418}" y="${ly + 4}" font-size="12" class="muted">Optimized (P)</text>`);
 
-  out.push(`  <rect x="${lx + 522}" y="${ly - 7}" width="16" height="12" fill="${COLORS.naShade}" stroke="${COLORS.border}"/>`);
+  out.push(
+    `  <rect x="${lx + 522}" y="${ly - 7}" width="16" height="12" fill="${COLORS.naShade}" stroke="${COLORS.border}"/>`,
+  );
   out.push(`  <text x="${lx + 544}" y="${ly + 4}" font-size="12" class="muted">N/A domain bound</text>`);
 
   for (let idx = 0; idx < keys.length; idx++) {
@@ -294,9 +302,7 @@ function renderScalingSweepsSvg(base: ScalingReport, opt: ScalingReport): string
       badgeColor = sp >= 1.05 ? COLORS.accent : COLORS.muted;
     }
 
-    out.push(
-      `  <text x="${px + 12}" y="${py + 21}" font-size="12.5" font-weight="700">${escXml(ob.title)}</text>`,
-    );
+    out.push(`  <text x="${px + 12}" y="${py + 21}" font-size="12.5" font-weight="700">${escXml(ob.title)}</text>`);
     if (badgeText) {
       const bw = Math.max(84, badgeText.length * 6.8 + 14);
       out.push(
@@ -417,9 +423,7 @@ function renderScalingSweepsSvg(base: ScalingReport, opt: ScalingReport): string
 
     // Footer metadata line
     const foot = `unit: ${ob.unit} | opt b=${ob.fit.exponent.toFixed(2)}${bb ? ` (base b=${bb.fit.exponent.toFixed(2)})` : ""}`;
-    out.push(
-      `  <text x="${px + 12}" y="${py + panelH - 12}" font-size="10" class="muted">${escXml(foot)}</text>`,
-    );
+    out.push(`  <text x="${px + 12}" y="${py + panelH - 12}" font-size="10" class="muted">${escXml(foot)}</text>`);
   }
 
   out.push("</svg>\n");
@@ -433,7 +437,9 @@ function renderE2eSummarySvg(base: E2eReport, opt: E2eReport): string {
   const out: string[] = [];
   out.push(svgHeader(width, height, "Zine End-to-End Speedup, Retired Instructions, and Binary Sizes"));
 
-  out.push(`  <text x="32" y="38" font-size="22" font-weight="700">End-to-End Workload Gains &amp; Binary Size Reduction</text>`);
+  out.push(
+    `  <text x="32" y="38" font-size="22" font-weight="700">End-to-End Workload Gains &amp; Binary Size Reduction</text>`,
+  );
   out.push(
     `  <text x="32" y="60" font-size="13" class="muted">Baseline (${escXml(String(base.meta.git_short ?? "baseline"))}) vs Optimized (${escXml(String(opt.meta.git_short ?? "optimized"))}) on ${escXml(String(opt.meta.cpu ?? "host"))} (${escXml(String(opt.meta.os ?? ""))}).</text>`,
   );
@@ -468,8 +474,12 @@ function renderE2eSummarySvg(base: E2eReport, opt: E2eReport): string {
   const paY = 84;
   const paW = 580;
   const paH = 380;
-  out.push(`  <rect x="${paX}" y="${paY}" width="${paW}" height="${paH}" rx="8" fill="${COLORS.panelBg}" stroke="${COLORS.border}"/>`);
-  out.push(`  <text x="${paX + 16}" y="${paY + 26}" font-size="14.5" font-weight="700">A. Speedup Factor (higher is better)</text>`);
+  out.push(
+    `  <rect x="${paX}" y="${paY}" width="${paW}" height="${paH}" rx="8" fill="${COLORS.panelBg}" stroke="${COLORS.border}"/>`,
+  );
+  out.push(
+    `  <text x="${paX + 16}" y="${paY + 26}" font-size="14.5" font-weight="700">A. Speedup Factor (higher is better)</text>`,
+  );
   out.push(`  <rect x="${paX + 340}" y="${paY + 14}" width="12" height="10" fill="${COLORS.optimizedFill}"/>`);
   out.push(`  <text x="${paX + 358}" y="${paY + 23}" font-size="11" class="muted">Wall time</text>`);
   out.push(`  <rect x="${paX + 430}" y="${paY + 14}" width="12" height="10" fill="${COLORS.accent}"/>`);
@@ -482,19 +492,33 @@ function renderE2eSummarySvg(base: E2eReport, opt: E2eReport): string {
 
   // 1.0x reference line
   const x1A = barLeftA + (1.0 / maxSp) * barW_A;
-  out.push(`  <line x1="${x1A.toFixed(1)}" y1="${paY + 42}" x2="${x1A.toFixed(1)}" y2="${paY + paH - 20}" stroke="${COLORS.muted}" stroke-dasharray="3 3" stroke-width="1"/>`);
-  out.push(`  <text x="${x1A.toFixed(1)}" y="${paY + paH - 6}" font-size="10" text-anchor="middle" class="sub">1.0x</text>`);
+  out.push(
+    `  <line x1="${x1A.toFixed(1)}" y1="${paY + 42}" x2="${x1A.toFixed(1)}" y2="${paY + paH - 20}" stroke="${COLORS.muted}" stroke-dasharray="3 3" stroke-width="1"/>`,
+  );
+  out.push(
+    `  <text x="${x1A.toFixed(1)}" y="${paY + paH - 6}" font-size="10" text-anchor="middle" class="sub">1.0x</text>`,
+  );
 
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i]!;
     const ry = paY + 48 + i * rowStepA;
-    out.push(`  <text x="${barLeftA - 10}" y="${(ry + 15).toFixed(1)}" font-size="11.5" text-anchor="end">${escXml(r.label)}</text>`);
+    out.push(
+      `  <text x="${barLeftA - 10}" y="${(ry + 15).toFixed(1)}" font-size="11.5" text-anchor="end">${escXml(r.label)}</text>`,
+    );
     const wWall = Math.max(2, (r.wallSpeedup / maxSp) * barW_A);
     const wIns = Math.max(2, (r.insSpeedup / maxSp) * barW_A);
-    out.push(`  <rect x="${barLeftA}" y="${ry.toFixed(1)}" width="${wWall.toFixed(1)}" height="12" rx="2" fill="${COLORS.optimizedFill}"/>`);
-    out.push(`  <text x="${(barLeftA + wWall + 6).toFixed(1)}" y="${(ry + 10).toFixed(1)}" font-size="10.5" font-weight="600">${r.wallSpeedup.toFixed(2)}x</text>`);
-    out.push(`  <rect x="${barLeftA}" y="${(ry + 15).toFixed(1)}" width="${wIns.toFixed(1)}" height="12" rx="2" fill="${COLORS.accent}"/>`);
-    out.push(`  <text x="${(barLeftA + wIns + 6).toFixed(1)}" y="${(ry + 25).toFixed(1)}" font-size="10.5" font-weight="600" fill="${COLORS.accent}">${r.insSpeedup.toFixed(2)}x</text>`);
+    out.push(
+      `  <rect x="${barLeftA}" y="${ry.toFixed(1)}" width="${wWall.toFixed(1)}" height="12" rx="2" fill="${COLORS.optimizedFill}"/>`,
+    );
+    out.push(
+      `  <text x="${(barLeftA + wWall + 6).toFixed(1)}" y="${(ry + 10).toFixed(1)}" font-size="10.5" font-weight="600">${r.wallSpeedup.toFixed(2)}x</text>`,
+    );
+    out.push(
+      `  <rect x="${barLeftA}" y="${(ry + 15).toFixed(1)}" width="${wIns.toFixed(1)}" height="12" rx="2" fill="${COLORS.accent}"/>`,
+    );
+    out.push(
+      `  <text x="${(barLeftA + wIns + 6).toFixed(1)}" y="${(ry + 25).toFixed(1)}" font-size="10.5" font-weight="600" fill="${COLORS.accent}">${r.insSpeedup.toFixed(2)}x</text>`,
+    );
   }
 
   // Panel B (top-right): Retired instructions before vs after (millions)
@@ -502,8 +526,12 @@ function renderE2eSummarySvg(base: E2eReport, opt: E2eReport): string {
   const pbY = 84;
   const pbW = 576;
   const pbH = 380;
-  out.push(`  <rect x="${pbX}" y="${pbY}" width="${pbW}" height="${pbH}" rx="8" fill="${COLORS.panelBg}" stroke="${COLORS.border}"/>`);
-  out.push(`  <text x="${pbX + 16}" y="${pbY + 26}" font-size="14.5" font-weight="700">B. Retired Instructions (Millions, lower is better)</text>`);
+  out.push(
+    `  <rect x="${pbX}" y="${pbY}" width="${pbW}" height="${pbH}" rx="8" fill="${COLORS.panelBg}" stroke="${COLORS.border}"/>`,
+  );
+  out.push(
+    `  <text x="${pbX + 16}" y="${pbY + 26}" font-size="14.5" font-weight="700">B. Retired Instructions (Millions, lower is better)</text>`,
+  );
   out.push(`  <rect x="${pbX + 390}" y="${pbY + 14}" width="12" height="10" fill="${COLORS.baselineFill}"/>`);
   out.push(`  <text x="${pbX + 408}" y="${pbY + 23}" font-size="11" class="muted">Baseline</text>`);
   out.push(`  <rect x="${pbX + 474}" y="${pbY + 14}" width="12" height="10" fill="${COLORS.optimizedFill}"/>`);
@@ -515,16 +543,26 @@ function renderE2eSummarySvg(base: E2eReport, opt: E2eReport): string {
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i]!;
     const ry = pbY + 48 + i * rowStepA;
-    out.push(`  <text x="${barLeftB - 10}" y="${(ry + 15).toFixed(1)}" font-size="11.5" text-anchor="end">${escXml(r.label)}</text>`);
+    out.push(
+      `  <text x="${barLeftB - 10}" y="${(ry + 15).toFixed(1)}" font-size="11.5" text-anchor="end">${escXml(r.label)}</text>`,
+    );
     const bM = r.baseIns / 1e6;
     const oM = r.optIns / 1e6;
     const wb = Math.max(2, (bM / maxInsM) * barW_B);
     const wo = Math.max(2, (oM / maxInsM) * barW_B);
-    out.push(`  <rect x="${barLeftB}" y="${ry.toFixed(1)}" width="${wb.toFixed(1)}" height="12" rx="2" fill="${COLORS.baselineFill}" opacity="0.85"/>`);
-    out.push(`  <text x="${(barLeftB + wb + 6).toFixed(1)}" y="${(ry + 10).toFixed(1)}" font-size="10.5" class="muted">${bM.toFixed(1)}M</text>`);
-    out.push(`  <rect x="${barLeftB}" y="${(ry + 15).toFixed(1)}" width="${wo.toFixed(1)}" height="12" rx="2" fill="${COLORS.optimizedFill}"/>`);
+    out.push(
+      `  <rect x="${barLeftB}" y="${ry.toFixed(1)}" width="${wb.toFixed(1)}" height="12" rx="2" fill="${COLORS.baselineFill}" opacity="0.85"/>`,
+    );
+    out.push(
+      `  <text x="${(barLeftB + wb + 6).toFixed(1)}" y="${(ry + 10).toFixed(1)}" font-size="10.5" class="muted">${bM.toFixed(1)}M</text>`,
+    );
+    out.push(
+      `  <rect x="${barLeftB}" y="${(ry + 15).toFixed(1)}" width="${wo.toFixed(1)}" height="12" rx="2" fill="${COLORS.optimizedFill}"/>`,
+    );
     const pctDrop = bM > 0 ? ((bM - oM) / bM) * 100 : 0;
-    out.push(`  <text x="${(barLeftB + wo + 6).toFixed(1)}" y="${(ry + 25).toFixed(1)}" font-size="10.5" font-weight="600">${oM.toFixed(1)}M (-${pctDrop.toFixed(1)}%)</text>`);
+    out.push(
+      `  <text x="${(barLeftB + wo + 6).toFixed(1)}" y="${(ry + 25).toFixed(1)}" font-size="10.5" font-weight="600">${oM.toFixed(1)}M (-${pctDrop.toFixed(1)}%)</text>`,
+    );
   }
 
   // Panel C (bottom full-width): Binary sizes before vs after
@@ -532,8 +570,12 @@ function renderE2eSummarySvg(base: E2eReport, opt: E2eReport): string {
   const pcY = 486;
   const pcW = 1176;
   const pcH = 262;
-  out.push(`  <rect x="${pcX}" y="${pcY}" width="${pcW}" height="${pcH}" rx="8" fill="${COLORS.panelBg}" stroke="${COLORS.border}"/>`);
-  out.push(`  <text x="${pcX + 16}" y="${pcY + 26}" font-size="14.5" font-weight="700">C. Shipped Binary Sizes (ReleaseSafe, stripped)</text>`);
+  out.push(
+    `  <rect x="${pcX}" y="${pcY}" width="${pcW}" height="${pcH}" rx="8" fill="${COLORS.panelBg}" stroke="${COLORS.border}"/>`,
+  );
+  out.push(
+    `  <text x="${pcX + 16}" y="${pcY + 26}" font-size="14.5" font-weight="700">C. Shipped Binary Sizes (ReleaseSafe, stripped)</text>`,
+  );
 
   const binEntries = [
     { key: "zine_aarch64", label: "zine.aarch64 (macOS native)" },
@@ -541,7 +583,8 @@ function renderE2eSummarySvg(base: E2eReport, opt: E2eReport): string {
     { key: "zine_wasm32_browser", label: "zine.wasm32-browser.wasm (Browser + JIT host)" },
   ].filter((e) => base.binaries[e.key] && opt.binaries[e.key]);
 
-  const maxBytes = Math.max(1, ...binEntries.flatMap((e) => [base.binaries[e.key]!.bytes, opt.binaries[e.key]!.bytes])) * 1.12;
+  const maxBytes =
+    Math.max(1, ...binEntries.flatMap((e) => [base.binaries[e.key]!.bytes, opt.binaries[e.key]!.bytes])) * 1.12;
   const barLeftC = pcX + 310;
   const barW_C = pcW - 560;
   const rowStepC = (pcH - 64) / Math.max(1, binEntries.length);
@@ -553,13 +596,23 @@ function renderE2eSummarySvg(base: E2eReport, opt: E2eReport): string {
     const deltaB = oB - bB;
     const pct = bB > 0 ? (deltaB / bB) * 100 : 0;
     const ry = pcY + 50 + i * rowStepC;
-    out.push(`  <text x="${barLeftC - 14}" y="${(ry + 22).toFixed(1)}" font-size="12.5" font-weight="600" text-anchor="end">${escXml(e.label)}</text>`);
+    out.push(
+      `  <text x="${barLeftC - 14}" y="${(ry + 22).toFixed(1)}" font-size="12.5" font-weight="600" text-anchor="end">${escXml(e.label)}</text>`,
+    );
     const wb = (bB / maxBytes) * barW_C;
     const wo = (oB / maxBytes) * barW_C;
-    out.push(`  <rect x="${barLeftC}" y="${ry.toFixed(1)}" width="${wb.toFixed(1)}" height="16" rx="3" fill="${COLORS.baselineFill}" opacity="0.85"/>`);
-    out.push(`  <text x="${(barLeftC + wb + 10).toFixed(1)}" y="${(ry + 12).toFixed(1)}" font-size="11.5" class="muted">${fmtBytes(bB)} (${bB.toLocaleString()} B)</text>`);
-    out.push(`  <rect x="${barLeftC}" y="${(ry + 20).toFixed(1)}" width="${wo.toFixed(1)}" height="16" rx="3" fill="${COLORS.optimizedFill}"/>`);
-    out.push(`  <text x="${(barLeftC + wo + 10).toFixed(1)}" y="${(ry + 32).toFixed(1)}" font-size="11.5" font-weight="700" fill="${COLORS.accent}">${fmtBytes(oB)} (${deltaB >= 0 ? "+" : ""}${(deltaB / 1024).toFixed(0)} KiB, ${pct.toFixed(1)}%)</text>`);
+    out.push(
+      `  <rect x="${barLeftC}" y="${ry.toFixed(1)}" width="${wb.toFixed(1)}" height="16" rx="3" fill="${COLORS.baselineFill}" opacity="0.85"/>`,
+    );
+    out.push(
+      `  <text x="${(barLeftC + wb + 10).toFixed(1)}" y="${(ry + 12).toFixed(1)}" font-size="11.5" class="muted">${fmtBytes(bB)} (${bB.toLocaleString()} B)</text>`,
+    );
+    out.push(
+      `  <rect x="${barLeftC}" y="${(ry + 20).toFixed(1)}" width="${wo.toFixed(1)}" height="16" rx="3" fill="${COLORS.optimizedFill}"/>`,
+    );
+    out.push(
+      `  <text x="${(barLeftC + wo + 10).toFixed(1)}" y="${(ry + 32).toFixed(1)}" font-size="11.5" font-weight="700" fill="${COLORS.accent}">${fmtBytes(oB)} (${deltaB >= 0 ? "+" : ""}${(deltaB / 1024).toFixed(0)} KiB, ${pct.toFixed(1)}%)</text>`,
+    );
   }
 
   out.push("</svg>\n");
@@ -577,7 +630,9 @@ function renderMemoryAllocsSvg(
   const height = 560;
   const out: string[] = [];
   out.push(svgHeader(width, height, "Zine Peak RSS, Physical Footprint, and Heap Allocation Reductions"));
-  out.push(`  <text x="32" y="38" font-size="22" font-weight="700">Memory Footprint &amp; Heap Allocation Reductions</text>`);
+  out.push(
+    `  <text x="32" y="38" font-size="22" font-weight="700">Memory Footprint &amp; Heap Allocation Reductions</text>`,
+  );
   out.push(
     `  <text x="32" y="60" font-size="13" class="muted">Process peak RSS (macOS /usr/bin/time -l) and per-operation heap allocation counts (CountingAllocator at top measured scale).</text>`,
   );
@@ -587,8 +642,12 @@ function renderMemoryAllocsSvg(
   const paY = 84;
   const paW = 580;
   const paH = 440;
-  out.push(`  <rect x="${paX}" y="${paY}" width="${paW}" height="${paH}" rx="8" fill="${COLORS.panelBg}" stroke="${COLORS.border}"/>`);
-  out.push(`  <text x="${paX + 16}" y="${paY + 26}" font-size="14.5" font-weight="700">A. Peak Process RSS (MiB, lower is better)</text>`);
+  out.push(
+    `  <rect x="${paX}" y="${paY}" width="${paW}" height="${paH}" rx="8" fill="${COLORS.panelBg}" stroke="${COLORS.border}"/>`,
+  );
+  out.push(
+    `  <text x="${paX + 16}" y="${paY + 26}" font-size="14.5" font-weight="700">A. Peak Process RSS (MiB, lower is better)</text>`,
+  );
   out.push(`  <rect x="${paX + 390}" y="${paY + 14}" width="12" height="10" fill="${COLORS.baselineFill}"/>`);
   out.push(`  <text x="${paX + 408}" y="${paY + 23}" font-size="11" class="muted">Baseline</text>`);
   out.push(`  <rect x="${paX + 474}" y="${paY + 14}" width="12" height="10" fill="${COLORS.optimizedFill}"/>`);
@@ -613,13 +672,23 @@ function renderMemoryAllocsSvg(
   for (let i = 0; i < rssRows.length; i++) {
     const r = rssRows[i]!;
     const ry = paY + 50 + i * stepA;
-    out.push(`  <text x="${barLeftA - 10}" y="${(ry + 17).toFixed(1)}" font-size="11.5" text-anchor="end">${escXml(r.label)}</text>`);
+    out.push(
+      `  <text x="${barLeftA - 10}" y="${(ry + 17).toFixed(1)}" font-size="11.5" text-anchor="end">${escXml(r.label)}</text>`,
+    );
     const wb = Math.max(2, (r.bMiB / maxMiB) * barW_A);
     const wo = Math.max(2, (r.oMiB / maxMiB) * barW_A);
-    out.push(`  <rect x="${barLeftA}" y="${ry.toFixed(1)}" width="${wb.toFixed(1)}" height="13" rx="2" fill="${COLORS.baselineFill}" opacity="0.85"/>`);
-    out.push(`  <text x="${(barLeftA + wb + 6).toFixed(1)}" y="${(ry + 10.5).toFixed(1)}" font-size="10.5" class="muted">${r.bMiB.toFixed(1)} MiB</text>`);
-    out.push(`  <rect x="${barLeftA}" y="${(ry + 16).toFixed(1)}" width="${wo.toFixed(1)}" height="13" rx="2" fill="${COLORS.optimizedFill}"/>`);
-    out.push(`  <text x="${(barLeftA + wo + 6).toFixed(1)}" y="${(ry + 26.5).toFixed(1)}" font-size="10.5" font-weight="700" fill="${COLORS.accent}">${r.oMiB.toFixed(1)} MiB (-${r.pct.toFixed(1)}%)</text>`);
+    out.push(
+      `  <rect x="${barLeftA}" y="${ry.toFixed(1)}" width="${wb.toFixed(1)}" height="13" rx="2" fill="${COLORS.baselineFill}" opacity="0.85"/>`,
+    );
+    out.push(
+      `  <text x="${(barLeftA + wb + 6).toFixed(1)}" y="${(ry + 10.5).toFixed(1)}" font-size="10.5" class="muted">${r.bMiB.toFixed(1)} MiB</text>`,
+    );
+    out.push(
+      `  <rect x="${barLeftA}" y="${(ry + 16).toFixed(1)}" width="${wo.toFixed(1)}" height="13" rx="2" fill="${COLORS.optimizedFill}"/>`,
+    );
+    out.push(
+      `  <text x="${(barLeftA + wo + 6).toFixed(1)}" y="${(ry + 26.5).toFixed(1)}" font-size="10.5" font-weight="700" fill="${COLORS.accent}">${r.oMiB.toFixed(1)} MiB (-${r.pct.toFixed(1)}%)</text>`,
+    );
   }
 
   // Panel B: CountingAllocator Heap Allocations (log10 scale)
@@ -627,8 +696,12 @@ function renderMemoryAllocsSvg(
   const pbY = 84;
   const pbW = 576;
   const pbH = 440;
-  out.push(`  <rect x="${pbX}" y="${pbY}" width="${pbW}" height="${pbH}" rx="8" fill="${COLORS.panelBg}" stroke="${COLORS.border}"/>`);
-  out.push(`  <text x="${pbX + 16}" y="${pbY + 26}" font-size="14.5" font-weight="700">B. Heap Allocation Count at Max Measured Scale (log10)</text>`);
+  out.push(
+    `  <rect x="${pbX}" y="${pbY}" width="${pbW}" height="${pbH}" rx="8" fill="${COLORS.panelBg}" stroke="${COLORS.border}"/>`,
+  );
+  out.push(
+    `  <text x="${pbX + 16}" y="${pbY + 26}" font-size="14.5" font-weight="700">B. Heap Allocation Count at Max Measured Scale (log10)</text>`,
+  );
 
   const allocBenches = ["menu_parser", "dialog_parser", "jit_compile_block", "bat_env_expand", "json_escape"];
   const allocRows = allocBenches
@@ -654,22 +727,36 @@ function renderMemoryAllocsSvg(
 
   for (let e = 0; e <= maxLog; e++) {
     const gx = barLeftB + (e / maxLog) * barW_B;
-    out.push(`  <line x1="${gx.toFixed(1)}" y1="${pbY + 46}" x2="${gx.toFixed(1)}" y2="${pbY + pbH - 28}" stroke="${COLORS.grid}"/>`);
-    out.push(`  <text x="${gx.toFixed(1)}" y="${pbY + pbH - 12}" font-size="10" text-anchor="middle" class="sub">10^${e}</text>`);
+    out.push(
+      `  <line x1="${gx.toFixed(1)}" y1="${pbY + 46}" x2="${gx.toFixed(1)}" y2="${pbY + pbH - 28}" stroke="${COLORS.grid}"/>`,
+    );
+    out.push(
+      `  <text x="${gx.toFixed(1)}" y="${pbY + pbH - 12}" font-size="10" text-anchor="middle" class="sub">10^${e}</text>`,
+    );
   }
 
   for (let i = 0; i < allocRows.length; i++) {
     const r = allocRows[i]!;
     const ry = pbY + 56 + i * stepB;
-    out.push(`  <text x="${barLeftB - 10}" y="${(ry + 20).toFixed(1)}" font-size="11.5" text-anchor="end">${escXml(r.label)}</text>`);
+    out.push(
+      `  <text x="${barLeftB - 10}" y="${(ry + 20).toFixed(1)}" font-size="11.5" text-anchor="end">${escXml(r.label)}</text>`,
+    );
     const wb = r.baseAllocs > 0 ? Math.max(4, (Math.log10(r.baseAllocs) / maxLog) * barW_B) : 2;
     const wo = r.optAllocs > 0 ? Math.max(4, (Math.log10(r.optAllocs) / maxLog) * barW_B) : 2;
-    out.push(`  <rect x="${barLeftB}" y="${ry.toFixed(1)}" width="${wb.toFixed(1)}" height="15" rx="2" fill="${COLORS.baselineFill}" opacity="0.85"/>`);
-    out.push(`  <text x="${(barLeftB + wb + 6).toFixed(1)}" y="${(ry + 11.5).toFixed(1)}" font-size="10.5" class="muted">${r.baseAllocs.toLocaleString()} (${fmtBytes(r.baseBytes)})</text>`);
-    out.push(`  <rect x="${barLeftB}" y="${(ry + 19).toFixed(1)}" width="${wo.toFixed(1)}" height="15" rx="2" fill="${COLORS.optimizedFill}"/>`);
+    out.push(
+      `  <rect x="${barLeftB}" y="${ry.toFixed(1)}" width="${wb.toFixed(1)}" height="15" rx="2" fill="${COLORS.baselineFill}" opacity="0.85"/>`,
+    );
+    out.push(
+      `  <text x="${(barLeftB + wb + 6).toFixed(1)}" y="${(ry + 11.5).toFixed(1)}" font-size="10.5" class="muted">${r.baseAllocs.toLocaleString()} (${fmtBytes(r.baseBytes)})</text>`,
+    );
+    out.push(
+      `  <rect x="${barLeftB}" y="${(ry + 19).toFixed(1)}" width="${wo.toFixed(1)}" height="15" rx="2" fill="${COLORS.optimizedFill}"/>`,
+    );
     const ratio = r.optAllocs > 0 ? r.baseAllocs / r.optAllocs : 0;
     const ratioStr = ratio >= 1.5 ? ` (${ratio >= 10 ? Math.round(ratio) : ratio.toFixed(1)}x fewer)` : "";
-    out.push(`  <text x="${(barLeftB + wo + 6).toFixed(1)}" y="${(ry + 30.5).toFixed(1)}" font-size="10.5" font-weight="700" fill="${COLORS.accent}">${r.optAllocs.toLocaleString()} (${fmtBytes(r.optBytes)})${ratioStr}</text>`);
+    out.push(
+      `  <text x="${(barLeftB + wo + 6).toFixed(1)}" y="${(ry + 30.5).toFixed(1)}" font-size="10.5" font-weight="700" fill="${COLORS.accent}">${r.optAllocs.toLocaleString()} (${fmtBytes(r.optBytes)})${ratioStr}</text>`,
+    );
   }
 
   out.push("</svg>\n");
@@ -682,7 +769,9 @@ function renderLatencyPercentilesSvg(base: E2eReport, opt: E2eReport): string {
   const height = 470;
   const out: string[] = [];
   out.push(svgHeader(width, height, "Zine E2E Wall-Time Latency Percentiles (p50, p95, p99)"));
-  out.push(`  <text x="32" y="38" font-size="22" font-weight="700">End-to-End Wall-Time Latency Distribution (p50 / p95 / p99)</text>`);
+  out.push(
+    `  <text x="32" y="38" font-size="22" font-weight="700">End-to-End Wall-Time Latency Distribution (p50 / p95 / p99)</text>`,
+  );
   out.push(
     `  <text x="32" y="60" font-size="13" class="muted">Filled circle = p50 median; thick bar = p50 to p95; thin whisker = p95 to p99. Warm runs on ${escXml(String(opt.meta.cpu ?? "host"))}.</text>`,
   );
@@ -716,14 +805,20 @@ function renderLatencyPercentilesSvg(base: E2eReport, opt: E2eReport): string {
   const plotW = plotR - plotL;
   const maxMs = Math.max(100, ...rows.flatMap((r) => [r.b99, r.o99])) * 1.1;
 
-  out.push(`  <rect x="${plotL}" y="${plotT}" width="${plotW}" height="${plotB - plotT}" fill="${COLORS.panelBg}" stroke="${COLORS.border}"/>`);
+  out.push(
+    `  <rect x="${plotL}" y="${plotT}" width="${plotW}" height="${plotB - plotT}" fill="${COLORS.panelBg}" stroke="${COLORS.border}"/>`,
+  );
 
   const ticks = 6;
   for (let t = 0; t <= ticks; t++) {
     const val = (maxMs / ticks) * t;
     const gx = plotL + (val / maxMs) * plotW;
-    out.push(`  <line x1="${gx.toFixed(1)}" y1="${plotT}" x2="${gx.toFixed(1)}" y2="${plotB}" stroke="${COLORS.grid}"/>`);
-    out.push(`  <text x="${gx.toFixed(1)}" y="${plotB + 18}" font-size="11" text-anchor="middle" class="sub">${val.toFixed(0)} ms</text>`);
+    out.push(
+      `  <line x1="${gx.toFixed(1)}" y1="${plotT}" x2="${gx.toFixed(1)}" y2="${plotB}" stroke="${COLORS.grid}"/>`,
+    );
+    out.push(
+      `  <text x="${gx.toFixed(1)}" y="${plotB + 18}" font-size="11" text-anchor="middle" class="sub">${val.toFixed(0)} ms</text>`,
+    );
   }
 
   const xOf = (ms: number): number => plotL + (ms / maxMs) * plotW;
@@ -733,17 +828,27 @@ function renderLatencyPercentilesSvg(base: E2eReport, opt: E2eReport): string {
     const r = rows[i]!;
     const cyB = plotT + 22 + i * step;
     const cyO = cyB + 15;
-    out.push(`  <text x="${plotL - 12}" y="${(cyB + 11).toFixed(1)}" font-size="12" font-weight="600" text-anchor="end">${escXml(r.label)}</text>`);
+    out.push(
+      `  <text x="${plotL - 12}" y="${(cyB + 11).toFixed(1)}" font-size="12" font-weight="600" text-anchor="end">${escXml(r.label)}</text>`,
+    );
 
     // Baseline whisker
-    out.push(`  <line x1="${xOf(r.b50).toFixed(1)}" y1="${cyB.toFixed(1)}" x2="${xOf(r.b99).toFixed(1)}" y2="${cyB.toFixed(1)}" stroke="${COLORS.baselineLight}" stroke-width="2"/>`);
-    out.push(`  <line x1="${xOf(r.b50).toFixed(1)}" y1="${cyB.toFixed(1)}" x2="${xOf(r.b95).toFixed(1)}" y2="${cyB.toFixed(1)}" stroke="${COLORS.baseline}" stroke-width="4.5"/>`);
+    out.push(
+      `  <line x1="${xOf(r.b50).toFixed(1)}" y1="${cyB.toFixed(1)}" x2="${xOf(r.b99).toFixed(1)}" y2="${cyB.toFixed(1)}" stroke="${COLORS.baselineLight}" stroke-width="2"/>`,
+    );
+    out.push(
+      `  <line x1="${xOf(r.b50).toFixed(1)}" y1="${cyB.toFixed(1)}" x2="${xOf(r.b95).toFixed(1)}" y2="${cyB.toFixed(1)}" stroke="${COLORS.baseline}" stroke-width="4.5"/>`,
+    );
     out.push(`  <circle cx="${xOf(r.b50).toFixed(1)}" cy="${cyB.toFixed(1)}" r="4.5" fill="${COLORS.baseline}"/>`);
     out.push(`  <circle cx="${xOf(r.b99).toFixed(1)}" cy="${cyB.toFixed(1)}" r="2.5" fill="${COLORS.baseline}"/>`);
 
     // Optimized whisker
-    out.push(`  <line x1="${xOf(r.o50).toFixed(1)}" y1="${cyO.toFixed(1)}" x2="${xOf(r.o99).toFixed(1)}" y2="${cyO.toFixed(1)}" stroke="${COLORS.optimizedLight}" stroke-width="2"/>`);
-    out.push(`  <line x1="${xOf(r.o50).toFixed(1)}" y1="${cyO.toFixed(1)}" x2="${xOf(r.o95).toFixed(1)}" y2="${cyO.toFixed(1)}" stroke="${COLORS.optimized}" stroke-width="4.5"/>`);
+    out.push(
+      `  <line x1="${xOf(r.o50).toFixed(1)}" y1="${cyO.toFixed(1)}" x2="${xOf(r.o99).toFixed(1)}" y2="${cyO.toFixed(1)}" stroke="${COLORS.optimizedLight}" stroke-width="2"/>`,
+    );
+    out.push(
+      `  <line x1="${xOf(r.o50).toFixed(1)}" y1="${cyO.toFixed(1)}" x2="${xOf(r.o95).toFixed(1)}" y2="${cyO.toFixed(1)}" stroke="${COLORS.optimized}" stroke-width="4.5"/>`,
+    );
     out.push(`  <circle cx="${xOf(r.o50).toFixed(1)}" cy="${cyO.toFixed(1)}" r="4.5" fill="${COLORS.optimized}"/>`);
     out.push(`  <circle cx="${xOf(r.o99).toFixed(1)}" cy="${cyO.toFixed(1)}" r="2.5" fill="${COLORS.optimized}"/>`);
 
@@ -838,8 +943,8 @@ function hashColorWarm(name: string): string {
   }
   const u = (h >>> 0) / 0xffffffff;
   const r = Math.round(212 + u * 40);
-  const g = Math.round(96 + ((h >>> 8) & 0xff) / 255 * 118);
-  const b = Math.round(48 + ((h >>> 16) & 0xff) / 255 * 55);
+  const g = Math.round(96 + (((h >>> 8) & 0xff) / 255) * 118);
+  const b = Math.round(48 + (((h >>> 16) & 0xff) / 255) * 55);
   return `rgb(${r},${g},${b})`;
 }
 
@@ -889,12 +994,18 @@ function renderFlamegraphSvg(
   const out: string[] = [];
   out.push(svgHeader(width, height, title));
   out.push(`  <text x="${padX}" y="30" font-size="18" font-weight="700">${escXml(title)}</text>`);
-  out.push(`  <text x="${padX}" y="50" font-size="12" class="muted">${escXml(subtitle)} (${total.toLocaleString()} samples)</text>`);
+  out.push(
+    `  <text x="${padX}" y="50" font-size="12" class="muted">${escXml(subtitle)} (${total.toLocaleString()} samples)</text>`,
+  );
 
   if (diffBase) {
-    out.push(`  <rect x="${width - 310}" y="16" width="14" height="12" fill="rgb(50,134,240)" stroke="${COLORS.border}"/>`);
+    out.push(
+      `  <rect x="${width - 310}" y="16" width="14" height="12" fill="rgb(50,134,240)" stroke="${COLORS.border}"/>`,
+    );
     out.push(`  <text x="${width - 290}" y="26" font-size="11" class="muted">Cooler (reduced share)</text>`);
-    out.push(`  <rect x="${width - 155}" y="16" width="14" height="12" fill="rgb(230,75,68)" stroke="${COLORS.border}"/>`);
+    out.push(
+      `  <rect x="${width - 155}" y="16" width="14" height="12" fill="rgb(230,75,68)" stroke="${COLORS.border}"/>`,
+    );
     out.push(`  <text x="${width - 135}" y="26" font-size="11" class="muted">Hotter (higher share)</text>`);
   }
 
@@ -904,12 +1015,7 @@ function renderFlamegraphSvg(
     if (w < 0.8) return;
     const y = baseBottomY - (depth + 1) * rowH;
     const pct = (node.value / total) * 100;
-    const fill =
-      depth === 0
-        ? "#e2e8f0"
-        : diffBase
-          ? diffColor(node.delta ?? 0)
-          : hashColorWarm(node.name);
+    const fill = depth === 0 ? "#e2e8f0" : diffBase ? diffColor(node.delta ?? 0) : hashColorWarm(node.name);
     const deltaStr =
       diffBase && depth > 0 && typeof node.delta === "number"
         ? `, delta=${node.delta >= 0 ? "+" : ""}${(node.delta * 100).toFixed(2)} pp`
@@ -1728,24 +1834,15 @@ async function main(): Promise<void> {
 
   await Bun.write(join(chartsDir, "scaling_sweeps.svg"), renderScalingSweepsSvg(scBase, scOpt));
   await Bun.write(join(chartsDir, "e2e_summary.svg"), renderE2eSummarySvg(e2eBase, e2eOpt));
-  await Bun.write(
-    join(chartsDir, "memory_allocs.svg"),
-    renderMemoryAllocsSvg(e2eBase, e2eOpt, scBase, scOpt),
-  );
-  await Bun.write(
-    join(chartsDir, "latency_percentiles.svg"),
-    renderLatencyPercentilesSvg(e2eBase, e2eOpt),
-  );
+  await Bun.write(join(chartsDir, "memory_allocs.svg"), renderMemoryAllocsSvg(e2eBase, e2eOpt, scBase, scOpt));
+  await Bun.write(join(chartsDir, "latency_percentiles.svg"), renderLatencyPercentilesSvg(e2eBase, e2eOpt));
 
   // Generate before / after / differential SVG flamegraphs for each profiled workload
   const profileNames = [
     { key: "cpubench_fixed", short: "cpubench", label: "CPU Fixed (x86 ALU + Sieve + REP)" },
     { key: "gdi_bench", short: "gdi", label: "GDI Blit (StretchDIBits + BitBlt + PatBlt)" },
   ];
-  const embeddedProfiles: Record<
-    string,
-    { baseline: Record<string, number>; optimized: Record<string, number> }
-  > = {};
+  const embeddedProfiles: Record<string, { baseline: Record<string, number>; optimized: Record<string, number> }> = {};
 
   for (const prof of profileNames) {
     const baseFoldedPath = join(campaignDir, "profiles", "baseline", `${prof.key}.folded`);

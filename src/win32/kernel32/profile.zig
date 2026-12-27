@@ -652,7 +652,7 @@ test "WritePrivateProfileStringA: rerun stores same value once" {
     const fname = "zine.ini\x00";
     try std.testing.expectEqual(@as(i32, 1), stub_WritePrivateProfileStringA(@intFromPtr("Setup".ptr), @intFromPtr("Old".ptr), @intFromPtr("2".ptr), @intFromPtr(fname.ptr)));
     try std.testing.expectEqual(@as(i32, 1), stub_WritePrivateProfileStringA(@intFromPtr("Setup".ptr), @intFromPtr("Old".ptr), @intFromPtr("2".ptr), @intFromPtr(fname.ptr)));
-    const got = try tmp.dir.readFileAlloc(io, "zine.ini", std.testing.allocator, .unlimited);
+    const got = try tmp.dir.readFileAlloc(io, "zine.ini", std.testing.allocator, .limited(64 * 1024));
     defer std.testing.allocator.free(got);
     try std.testing.expectEqualStrings("[Setup]\nOld=2\n", got);
 }
@@ -681,14 +681,14 @@ test "WritePrivateProfileSectionA: rerun stores each key once" {
     // Second execution of the same section buffer: identical bytes, no
     // duplicate section header or key lines.
     try std.testing.expectEqual(@as(i32, 1), stub_WritePrivateProfileSectionA(@intFromPtr("Setup".ptr), @intFromPtr(section.ptr), @intFromPtr(fname.ptr)));
-    const got = try tmp.dir.readFileAlloc(io, "zine.ini", std.testing.allocator, .unlimited);
+    const got = try tmp.dir.readFileAlloc(io, "zine.ini", std.testing.allocator, .limited(64 * 1024));
     defer std.testing.allocator.free(got);
     try std.testing.expectEqualStrings("[Other]\nx=y\n[Setup]\na=1\nb=2\n", got);
 
     // Re-running with a changed value replaces in place, still once.
     const updated = "a=9\x00b=2\x00\x00";
     try std.testing.expectEqual(@as(i32, 1), stub_WritePrivateProfileSectionA(@intFromPtr("Setup".ptr), @intFromPtr(updated.ptr), @intFromPtr(fname.ptr)));
-    const got2 = try tmp.dir.readFileAlloc(io, "zine.ini", std.testing.allocator, .unlimited);
+    const got2 = try tmp.dir.readFileAlloc(io, "zine.ini", std.testing.allocator, .limited(64 * 1024));
     defer std.testing.allocator.free(got2);
     try std.testing.expectEqualStrings("[Other]\nx=y\n[Setup]\na=9\nb=2\n", got2);
 
@@ -699,7 +699,7 @@ test "WritePrivateProfileSectionA: rerun stores each key once" {
     try std.testing.expectEqual(@as(i32, 1), stub_WritePrivateProfileSectionA(@intFromPtr("Fresh".ptr), @intFromPtr(empty.ptr), @intFromPtr(fname.ptr)));
     try std.testing.expectEqual(@as(i32, 1), stub_WritePrivateProfileSectionA(@intFromPtr("Setup".ptr), 0, @intFromPtr(fname.ptr)));
     try std.testing.expectEqual(@as(i32, 1), stub_WritePrivateProfileSectionA(@intFromPtr("Setup".ptr), 0, @intFromPtr(fname.ptr)));
-    const got3 = try tmp.dir.readFileAlloc(io, "zine.ini", std.testing.allocator, .unlimited);
+    const got3 = try tmp.dir.readFileAlloc(io, "zine.ini", std.testing.allocator, .limited(64 * 1024));
     defer std.testing.allocator.free(got3);
     try std.testing.expectEqualStrings("[Other]\nx=y\n[Fresh]\n", got3);
 }

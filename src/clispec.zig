@@ -156,13 +156,13 @@ pub fn prepare(init: std.process.Init) void {
                 setMode(args.next());
             } else if (std.mem.cutPrefix(u8, arg, "--output=")) |value| {
                 setMode(value);
-            } else if (std.mem.eql(u8, arg, "--argv0")) {
+            } else if (std.mem.eql(u8, arg, "--argv0") or std.mem.eql(u8, arg, "--sandbox-ro") or std.mem.eql(u8, arg, "--sandbox-rw")) {
                 _ = args.next();
             } else if (isOption(arg, "-h", "--help")) {
                 if (!saw_schema) break;
                 runtime.writeCliOut("usage: zine schema [command]\n");
                 std.process.exit(0);
-            } else if (saw_schema and !std.mem.startsWith(u8, arg, "--argv0=")) {
+            } else if (saw_schema and !std.mem.startsWith(u8, arg, "--argv0=") and !std.mem.startsWith(u8, arg, "--sandbox-ro=") and !std.mem.startsWith(u8, arg, "--sandbox-rw=")) {
                 usageError("unknown option.");
             } else if (isOption(arg, "-v", "--version")) {
                 break;

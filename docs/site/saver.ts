@@ -15,14 +15,22 @@ export function startSaver() {
   if (running) return;
   running = true;
   const canvas = h("canvas", { width: Math.ceil(innerWidth / PIXEL), height: Math.ceil(innerHeight / PIXEL) });
-  const layer = h("div.off", { role: "img", "aria-label": "Screen saver. Press any key to return.", tabindex: -1 }, canvas);
+  const layer = h(
+    "div.off",
+    { role: "img", "aria-label": "Screen saver. Press any key to return.", tabindex: -1 },
+    canvas,
+  );
   const before = document.activeElement;
   document.body.append(layer);
   layer.focus();
   const ctx = canvas.getContext("2d");
   const { width, height } = canvas;
   const random = (n) => Math.floor(Math.random() * n);
-  const stars = Array.from({ length: Math.round((width * height) / 900) }, () => [random(width), random(height), random(40)]);
+  const stars = Array.from({ length: Math.round((width * height) / 900) }, () => [
+    random(width),
+    random(height),
+    random(40),
+  ]);
   let blocks = [];
   let clock = 0;
   let until = 0;
@@ -30,7 +38,9 @@ export function startSaver() {
   function build() {
     const left = random(Math.max(1, width - 6 * BLOCK - 4));
     const top = Math.floor(height / 5) + random(Math.max(1, Math.floor(height * 0.8) - 5 * BLOCK - 4));
-    blocks = SHAPE.flatMap((row, y) => [...row].flatMap((c, x) => (c === "X" ? [{ x: left + x * BLOCK, end: top + y * BLOCK, y: 0, wait: 0 }] : [])));
+    blocks = SHAPE.flatMap((row, y) =>
+      [...row].flatMap((c, x) => (c === "X" ? [{ x: left + x * BLOCK, end: top + y * BLOCK, y: 0, wait: 0 }] : [])),
+    );
     // The lowest rows land first.
     blocks.sort((a, b) => b.end - a.end || Math.random() - 0.5);
     blocks.forEach((b, i) => {
@@ -90,16 +100,20 @@ export function startSaver() {
     for (const type of WAKE) removeEventListener(type, stop, true);
     layer.remove();
     running = false;
-    before?.focus();
+    (before as HTMLElement | null)?.focus();
   };
   for (const type of WAKE) addEventListener(type, stop, { capture: true, passive: false });
 }
 
 const WAKE = ["pointermove", "pointerdown", "keydown", "wheel"];
 for (const type of WAKE) {
-  addEventListener(type, () => {
-    lastInput = performance.now();
-  }, { capture: true, passive: true });
+  addEventListener(
+    type,
+    () => {
+      lastInput = performance.now();
+    },
+    { capture: true, passive: true },
+  );
 }
 
 setInterval(() => {

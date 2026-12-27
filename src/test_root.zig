@@ -62,6 +62,7 @@ comptime {
     _ = @import("patch_macos_lowmem.zig");
     _ = @import("fuzz/update.zig");
     _ = @import("config.zig");
+    _ = @import("sandbox.zig");
     _ = @import("trace.zig");
     _ = @import("runtime.zig");
     _ = @import("log.zig");

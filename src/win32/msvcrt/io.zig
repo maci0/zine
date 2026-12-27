@@ -427,7 +427,7 @@ pub fn fflush(f: ?*anyopaque) callconv(.c) i32 {
 
 /// Only a failed write-back is an error. A pipe, a console or a closed
 /// descriptor has nothing to sync, which hosts report with different codes.
-fn syncFile(file: std.Io.File) ?anyerror {
+fn syncFile(file: std.Io.File) ?std.Io.File.SyncError {
     const os = comptime @import("builtin").target.os.tag;
     if (os == .windows) {
         file.sync(runtime.io()) catch |err| return err;
@@ -437,10 +437,13 @@ fn syncFile(file: std.Io.File) ?anyerror {
         const err = if (os == .wasi)
             std.os.wasi.fd_sync(file.handle)
         else
+            // misra-lint: allow raw_handle std.Io.File.sync calls errnoBug on EINVAL/EBADF/EROFS for pipes and consoles
             std.posix.errno(std.posix.system.fsync(file.handle));
         switch (err) {
             .INTR => continue,
-            .IO, .NOSPC, .DQUOT => return error.WriteFailed,
+            .IO => return error.InputOutput,
+            .NOSPC => return error.NoSpaceLeft,
+            .DQUOT => return error.DiskQuota,
             else => return null,
         }
     }
@@ -1030,12 +1033,15 @@ test "_setmode accepts any open descriptor and no closed one" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const file = try tmp.dir.createFile(std.testing.io, "mode", .{});
+    var closed = false;
+    defer if (!closed) file.close(std.testing.io);
     // As _open returns it: no FILE names this descriptor.
     const fd: i32 = @intCast(file.handle);
     _ = setmode(fd, O_TEXT);
     try std.testing.expectEqual(@as(i32, O_TEXT), setmode(fd, O_BINARY));
     try std.testing.expectEqual(@as(i32, O_BINARY), setmode(fd, O_TEXT));
     file.close(std.testing.io);
+    closed = true;
     try std.testing.expectEqual(@as(i32, -1), setmode(fd, O_BINARY));
     try std.testing.expectEqual(@as(i32, 9), state.getErrno());
 }
@@ -1196,6 +1202,7 @@ test "_fdopen reads from where its descriptor stands and refuses a closed one" {
     defer tmp.cleanup();
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "f", .data = "abc" });
     const file = try tmp.dir.openFile(std.testing.io, "f", .{});
+    errdefer file.close(std.testing.io);
     const fd: i32 = @intCast(file.handle);
     var skipped: [1]u8 = undefined;
     _ = try file.readStreaming(std.testing.io, &.{&skipped});

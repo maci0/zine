@@ -1,23 +1,9 @@
-//! Canonical decomposition (NFD) for case-insensitive name comparison.
-//!
-//! `eqlIgnoreCase` in text_utils.zig compares two names code point by code
-//! point after folding. That misses the same name spelled NFC on one side
-//! and NFD on the other ("caf\u{E9}.txt" from a Windows guest against
-//! "cafe\u{301}.txt" stored by a macOS-created file): equal names, different
-//! code points. Decomposing both sides to NFD before folding makes the
-//! spellings meet.
-//!
-//! Coverage is the scripts this codebase already case-folds or names files
-//! in: Latin (Latin-1 Supplement through Latin Extended Additional, plus
-//! U+212B), Greek (including Greek Extended, U+1F00..U+1FFF) and Cyrillic,
-//! the U+2126/U+212A singletons, and Hangul syllables (decomposed
-//! algorithmically). A precomposed character outside those ranges compares
-//! code point for code point, so an NFD spelling of it still misses its NFC
-//! twin; characters in them decompose in one step (no output below itself
-//! decomposes), which the tests pin.
-//!
-//! Decomposition is not composition: nothing here recomposes, so stored
-//! names keep their original bytes and only comparisons see the NFD form.
+//! One-step NFD canonical decomposition for case-insensitive comparisons
+//! (`text_utils.eqlIgnoreCase`), matching NFC guest names against NFD host names
+//! (e.g. macOS). Covers Latin (Latin-1 Supplement..Latin Extended Additional,
+//! U+212B), Greek (incl. U+1F00..U+1FFF), Cyrillic, U+2126/U+212A, and Hangul
+//! syllables (algorithmic); other scripts compare code-point-for-code-point.
+//! Comparison-only: stored names keep their original bytes.
 
 const std = @import("std");
 

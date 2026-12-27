@@ -11,21 +11,12 @@ const unicase = @import("../../unicase.zig");
 const ansi = @import("../../ansi.zig");
 const nfd = @import("../../nfd.zig");
 
-/// Fold a registry identity (key path, value name, module name) to the
-/// uppercase bytes the maps key on, matching registry.zig: an ASCII-only fold
-/// would leave accented bytes distinct by case. Two source encodings meet
-/// here: embedded TOML and a host exe basename are UTF-8, guest A-API
-/// names are CP1252 bytes. Valid UTF-8 folds per code point after
-/// canonical decomposition, so an NFC spelling ("Café") and its NFD twin
-/// ("Cafe" + combining acute) share one key, as they compare equal under
-/// text_utils.eqlIgnoreCase. The key alphabet is uppercase UTF-8, not CP1252:
-/// in CP1252 a decomposed combining mark has no byte and would take '?',
-/// aliasing "café" with "cafè" on one key, and a code point outside CP1252
-/// would likewise collapse onto '?'. Invalid UTF-8 folds per CP1252 byte. The
-/// result never exceeds `dst` and may be shorter than `src`; `dst` must hold
-/// the decomposed form (callers size it by the input length, and decomposition
-/// of a precomposed code point never needs more bytes than the code point
-/// itself took, combining marks included).
+/// Folds a registry identity (key path, value name, module name) to uppercase
+/// NFD UTF-8 (matching `registry.zig` and `text_utils.eqlIgnoreCase`). Valid
+/// UTF-8 (embedded TOML, host exe basename) decomposes and uppercases per code
+/// point; invalid UTF-8 (guest CP1252 A-API names) folds per CP1252 byte.
+/// Uppercase UTF-8 avoids collapsing non-CP1252 marks onto '?'. Output never
+/// exceeds `dst`.
 fn upperIdentity(dst: []u8, src: []const u8) []const u8 {
     if (text_utils.isPureAscii(src)) {
         const n = @min(dst.len, src.len);

@@ -491,13 +491,13 @@ test "SHCreateDirectoryExW creates parents and converges on rerun" {
     try std.testing.expectEqual(0, SHCreateDirectoryExW(0, @intFromPtr(&full), 0));
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(runtime.io(), "SEdeep", .{}));
     var walked = try tmp.dir.openDir(runtime.io(), "Sub/Deep", .{});
-    walked.close(runtime.io());
+    defer walked.close(runtime.io());
     // Rerun: same path, different case spelling: already there, no second dir.
     _ = GetFullPathNameW(@intFromPtr(lit("sub\\dEEp")), full.len, @intFromPtr(&full), 0);
     try std.testing.expectEqual(ERROR_ALREADY_EXISTS, SHCreateDirectoryExW(0, @intFromPtr(&full), 0));
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(runtime.io(), "sub", .{}));
     var walked2 = try tmp.dir.openDir(runtime.io(), "Sub", .{});
-    walked2.close(runtime.io());
+    defer walked2.close(runtime.io());
 }
 
 test "path calls that fail say why, and both twins start in one directory" {

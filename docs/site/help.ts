@@ -2,7 +2,7 @@
 import { pickFiles, start } from "./files.js";
 import { hasInput } from "./guest.js";
 import { PROGRAMS, programById } from "./programs.js";
-import { BLOB, REPO, accessLabel, byId, external, glyph, h, icon32, image, prefs, tabs, tool } from "./ui.js";
+import { accessLabel, BLOB, byId, external, glyph, h, icon32, image, prefs, REPO, tabs, tool } from "./ui.js";
 import { adoptWindow, createWindow, findWindow, isSmall } from "./wm.js";
 
 /* --- Welcome --- */
@@ -30,7 +30,7 @@ function guessPlatform() {
 let welcome = null;
 
 /** Opens the wizard at the page `name`: start, programs, download or finish. */
-export function openWelcome(name = "start", from) {
+export function openWelcome(name = "start", from?: any) {
   welcome ??= buildWelcome();
   welcome.show(name);
   welcome.win.open(from);
@@ -95,7 +95,15 @@ function buildWelcome() {
   });
 
   byId("choices").append(
-    ...PROGRAMS.map((p) => h("button.choice", { "data-run": p.id }, image(icon32(p.icon), 32), h("strong", { text: p.label }), h("span.blurb", { text: p.blurb })))
+    ...PROGRAMS.map((p) =>
+      h(
+        "button.choice",
+        { "data-run": p.id },
+        image(icon32(p.icon), 32),
+        h("strong", { text: p.label }),
+        h("span.blurb", { text: p.blurb }),
+      ),
+    ),
   );
   byId("wizard-add").addEventListener("click", pickFiles);
 
@@ -106,7 +114,13 @@ function buildWelcome() {
   commands.tabIndex = 0;
   const guess = guessPlatform();
   for (const p of PLATFORMS) {
-    const input = h("input", { type: "radio", name: "platform", value: p.id, checked: p.id === guess, onchange: drawCommands });
+    const input = h("input", {
+      type: "radio",
+      name: "platform",
+      value: p.id,
+      checked: p.id === guess,
+      onchange: drawCommands,
+    });
     radios.append(h("label.check", null, input, h("span", { text: p.label })));
   }
   function drawCommands() {
@@ -123,7 +137,7 @@ function buildWelcome() {
           ev.target.textContent = "Copy";
         }, 1500);
       },
-      () => getSelection().selectAllChildren(commands)
+      () => getSelection().selectAllChildren(commands),
     );
   });
   drawCommands();
@@ -163,7 +177,7 @@ export function refreshDownloads() {
 let help = null;
 
 /** Opens Help at the topic with the id `id`. */
-export function openHelp(id = "start", from) {
+export function openHelp(id = "start", from?: any) {
   help ??= buildHelp();
   help.win.open(from);
   help.go(id);
@@ -194,16 +208,25 @@ function buildHelp() {
   const titleOf = (topic) => topic.dataset.title ?? topic.querySelector("h2").textContent;
 
   function drawTree() {
-    const hadFocus = tree.contains(document.activeElement) ? document.activeElement.key : null;
+    const hadFocus = tree.contains(document.activeElement) ? (document.activeElement as any).key : null;
     const rows = [];
     const row = (depth, text, icon, key, props) => {
-      const item = h("div.tree-row.plain", { role: "treeitem", "aria-level": depth + 1, tabindex: -1, style: `--depth:${depth}`, ...props }, image(icon), h("span.tree-label", { text }));
+      const item = h(
+        "div.tree-row.plain",
+        { role: "treeitem", "aria-level": depth + 1, tabindex: -1, style: `--depth:${depth}`, ...props },
+        image(icon),
+        h("span.tree-label", { text }),
+      );
       item.key = key;
       rows.push(item);
     };
     for (const book of books) {
-      row(0, book.name, book.open ? "site/icons/book-16.svg" : "site/icons/help-16.svg", book, { "aria-expanded": String(book.open) });
-      if (book.open) for (const topic of book.topics) row(1, titleOf(topic), "site/icons/document-16.svg", topic, { "aria-selected": String(topic === now) });
+      row(0, book.name, book.open ? "site/icons/book-16.svg" : "site/icons/help-16.svg", book, {
+        "aria-expanded": String(book.open),
+      });
+      if (book.open)
+        for (const topic of book.topics)
+          row(1, titleOf(topic), "site/icons/document-16.svg", topic, { "aria-selected": String(topic === now) });
     }
     tree.replaceChildren(...rows);
     const stop = rows.find((r) => r.key === (hadFocus ?? now)) ?? rows[0];
@@ -241,26 +264,45 @@ function buildHelp() {
   });
 
   /* Index and Search. */
-  const words = topics.flatMap((t) => (t.dataset.keys ?? "").split(",").map((word) => [word.trim(), t.id])).filter(([word]) => word).sort((a, b) => a[0].localeCompare(b[0]));
+  const words = topics
+    .flatMap((t) => (t.dataset.keys ?? "").split(",").map((word) => [word.trim(), t.id]))
+    .filter(([word]) => word)
+    .sort((a, b) => a[0].localeCompare(b[0]));
   const indexList = h("div.index-list");
-  const indexField = h("input.win2k-edit.field", { type: "text", id: "help-index", autocomplete: "off", spellcheck: "false" });
+  const indexField = h("input.win2k-edit.field", {
+    type: "text",
+    id: "help-index",
+    autocomplete: "off",
+    spellcheck: "false",
+  });
   const wordButton = ([word, id]) => h("button.entry", { text: word, tabindex: -1, onclick: () => visit(id) });
   indexList.append(...words.map(wordButton));
   indexField.addEventListener("input", () => {
     const hit = words.findIndex(([word]) => word.toLowerCase().startsWith(indexField.value.trim().toLowerCase()));
     indexList.children[hit]?.scrollIntoView({ block: "nearest" });
-    for (const [i, el] of [...indexList.children].entries()) el.classList.toggle("hit", i === hit && indexField.value !== "");
+    for (const [i, el] of [...indexList.children].entries())
+      el.classList.toggle("hit", i === hit && indexField.value !== "");
   });
   const hits = h("div.hits");
-  const searchField = h("input.win2k-edit.field", { type: "search", id: "help-search", autocomplete: "off", spellcheck: "false" });
+  const searchField = h("input.win2k-edit.field", {
+    type: "search",
+    id: "help-search",
+    autocomplete: "off",
+    spellcheck: "false",
+  });
   const search = () => {
     const q = searchField.value.trim().toLowerCase();
     const found = q ? topics.filter((t) => t.textContent.toLowerCase().includes(q)) : [];
-    hits.replaceChildren(...found.map((t) => h("button.entry", { text: titleOf(t), tabindex: -1, onclick: () => visit(t.id) })));
+    hits.replaceChildren(
+      ...found.map((t) => h("button.entry", { text: titleOf(t), tabindex: -1, onclick: () => visit(t.id) })),
+    );
     if (q && !found.length) hits.append(h("p.lv-empty", { text: "No topic contains that." }));
   };
   searchField.addEventListener("input", search);
-  for (const [field, list] of [[indexField, indexList], [searchField, hits]]) {
+  for (const [field, list] of [
+    [indexField, indexList],
+    [searchField, hits],
+  ]) {
     field.addEventListener("keydown", (ev) => {
       if (ev.key === "ArrowDown") (list.querySelector(".hit") ?? list.querySelector("button"))?.focus();
       else if (ev.key === "Enter") (list.querySelector(".hit") ?? list.querySelector("button"))?.click();
@@ -274,7 +316,14 @@ function buildHelp() {
       (document.activeElement[to] ?? (ev.key === "ArrowUp" ? field : null))?.focus();
     });
   }
-  const column = (id, label, field, list) => h("div.sheet-page", null, h("label", { for: id, text: label }), field, h("div.win2k-sunken.sunken", { style: "flex:1" }, list));
+  const column = (id, label, field, list) =>
+    h(
+      "div.sheet-page",
+      null,
+      h("label", { for: id, text: label }),
+      field,
+      h("div.win2k-sunken.sunken", { style: "flex:1" }, list),
+    );
   const side = tabs("Help", [
     ["Contents", h("div.sheet-page", null, h("div.win2k-sunken.sunken", { style: "flex:1" }, tree))],
     ["Index", column("help-index", "Type the keyword to find:", indexField, indexList)],
@@ -291,7 +340,13 @@ function buildHelp() {
   const hide = tool({ glyph: glyph("pane"), text: "Hide", tip: "Hide", onclick: () => showSide(sidePane.hidden) });
   const back = tool({ glyph: glyph("back"), text: "Back", tip: "Back", onclick: () => step(past, ahead) });
   const forward = tool({ glyph: glyph("forward"), text: "Forward", tip: "Forward", onclick: () => step(ahead, past) });
-  byId("help-tools").append(hide, back, forward, tool({ glyph: glyph("home"), text: "Home", tip: "Home", onclick: () => visit("start") }), tool({ glyph: glyph("print"), text: "Print", tip: "Print", onclick: () => window.print() }));
+  byId("help-tools").append(
+    hide,
+    back,
+    forward,
+    tool({ glyph: glyph("home"), text: "Home", tip: "Home", onclick: () => visit("start") }),
+    tool({ glyph: glyph("print"), text: "Print", tip: "Print", onclick: () => window.print() }),
+  );
 
   function step(from, to) {
     if (!from.length) return;
@@ -324,7 +379,8 @@ function buildHelp() {
     height: 700,
     minWidth: 320,
     minHeight: 220,
-    focus: () => tree.querySelector('[tabindex="0"]')?.getClientRects().length ? tree.querySelector('[tabindex="0"]') : pane,
+    focus: () =>
+      tree.querySelector('[tabindex="0"]')?.getClientRects().length ? tree.querySelector('[tabindex="0"]') : pane,
     place: (box, w, height) => ({ x: (box.w - w) * 0.7, y: (box.h - height) * 0.3 }),
   });
   if (isSmall() || innerWidth < 760) showSide(false);
@@ -355,12 +411,24 @@ export function openAbout() {
             null,
             h("p", { text: `Zine ${version}` }),
             h("p", { text: "Runs Win98 and Win2K programs without Windows or Wine." }),
-            h("p", null, "Copyright (c) 2026 Marcel W. Wysocki and Zine contributors. ", external(`${BLOB}LICENSE`, "MIT License"), "."),
+            h(
+              "p",
+              null,
+              "Copyright (c) 2026 Marcel W. Wysocki and Zine contributors. ",
+              external(`${BLOB}LICENSE`, "MIT License"),
+              ".",
+            ),
             h("p", null, "The demo programs have ", h("a", { href: "#credits", text: "their own licenses" }), "."),
             h("hr.win2k-etched.etched"),
-            h("p", { text: `This page uses WebAssembly, Web Workers and ${hasInput() ? "shared memory" : "no shared memory"}. It is not affiliated with Microsoft.` }),
-            h("div.win2k-buttons.dialog-buttons", null, h("button.win2k-button.win2k-default.btn.default", { text: "OK", onclick: () => win.close() }))
-          )
+            h("p", {
+              text: `This page uses WebAssembly, Web Workers and ${hasInput() ? "shared memory" : "no shared memory"}. It is not affiliated with Microsoft.`,
+            }),
+            h(
+              "div.win2k-buttons.dialog-buttons",
+              null,
+              h("button.win2k-button.win2k-default.btn.default", { text: "OK", onclick: () => win.close() }),
+            ),
+          ),
         ),
       ],
     });

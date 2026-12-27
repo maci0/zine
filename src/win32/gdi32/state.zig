@@ -150,7 +150,7 @@ pub const GdiObject = struct {
     /// Type of the object.
     obj_type: ObjectType,
     /// Object-specific data.
-    data: union {
+    data: union(enum) {
         bitmap: DibInfo,
         brush: BrushData,
         pen: PenData,

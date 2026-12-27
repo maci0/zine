@@ -68,16 +68,13 @@ async function checkDefault(sbomPath: string): Promise<void> {
     }
     for (const target of dep.dependsOn ?? []) {
       if (!known.has(target)) {
-        fail(
-          `dependsOn target ${JSON.stringify(target)} (from ${JSON.stringify(dep.ref)}) is not a component`,
-        );
+        fail(`dependsOn target ${JSON.stringify(target)} (from ${JSON.stringify(dep.ref)}) is not a component`);
       }
     }
   }
 
   const componentNamed = (name: string) => components.find((c) => c.name === name);
-  const propsOf = (comp: SbomComponent) =>
-    new Map((comp.properties ?? []).map((p) => [p.name ?? "", p.value ?? ""]));
+  const propsOf = (comp: SbomComponent) => new Map((comp.properties ?? []).map((p) => [p.name ?? "", p.value ?? ""]));
 
   const zon = await Bun.file("build.zig.zon").text();
 
@@ -133,9 +130,7 @@ async function checkDefault(sbomPath: string): Promise<void> {
   }
 
   const installed = new Set(
-    [...new Bun.Glob("**/*").scanSync("zig-out/share/licenses")].map(
-      (p) => `share/licenses/${p}`,
-    ),
+    [...new Bun.Glob("**/*").scanSync("zig-out/share/licenses")].map((p) => `share/licenses/${p}`),
   );
   if (installed.size > 0) {
     for (const comp of components) {
@@ -159,8 +154,7 @@ async function checkDefault(sbomPath: string): Promise<void> {
 async function checkWasmer(sbomPath: string): Promise<void> {
   const doc = JSON.parse(await Bun.file(sbomPath).text()) as SbomDoc;
   const header = await Bun.file("/usr/include/wasmer.h").text();
-  const define = (name: string) =>
-    header.match(new RegExp(`#define ${name}\\s+([0-9]+)`))?.[1];
+  const define = (name: string) => header.match(new RegExp(`#define ${name}\\s+([0-9]+)`))?.[1];
   const major = define("WASMER_VERSION_MAJOR");
   const minor = define("WASMER_VERSION_MINOR");
   const patch = define("WASMER_VERSION_PATCH");
@@ -190,8 +184,7 @@ async function checkWasmer(sbomPath: string): Promise<void> {
 async function checkFltk(sbomPath: string, headerPath: string): Promise<void> {
   const doc = JSON.parse(await Bun.file(sbomPath).text()) as SbomDoc;
   const header = await Bun.file(headerPath).text();
-  const define = (name: string) =>
-    header.match(new RegExp(`#define ${name}\\s+([0-9]+)`))?.[1];
+  const define = (name: string) => header.match(new RegExp(`#define ${name}\\s+([0-9]+)`))?.[1];
   const major = define("FL_MAJOR_VERSION");
   const minor = define("FL_MINOR_VERSION");
   const patch = define("FL_PATCH_VERSION");
@@ -221,8 +214,6 @@ if (args[0] === "--wasmer" && args[1]) {
 } else if (args[0] && !args[0].startsWith("--")) {
   await checkDefault(args[0]);
 } else {
-  console.error(
-    "Usage: bun tests/scripts/check_sbom.ts <sbom.cdx.json> | --wasmer <sbom> | --fltk <sbom> <header>",
-  );
+  console.error("Usage: bun tests/scripts/check_sbom.ts <sbom.cdx.json> | --wasmer <sbom> | --fltk <sbom> <header>");
   process.exit(2);
 }

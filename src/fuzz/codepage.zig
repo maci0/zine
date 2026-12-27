@@ -1,57 +1,20 @@
-//! Fuzz harness for the Win32 code-page conversion boundary behind
-//! `MultiByteToWideChar`/`WideCharToMultiByte` in
-//! `win32/kernel32/locale.zig`.
+//! Fuzz harness for `MultiByteToWideChar`/`WideCharToMultiByte` (`win32/kernel32/locale.zig`).
 //!
-//! One input is one guest-chosen string in both directions at once: the
-//! first half is read as CP1252/UTF-8 bytes, the second half as
-//! little-endian UTF-16 units. Both split halves also carry a trailing
-//! segment selecting the code page, the declared lengths, and the output
-//! capacities, so mutations reach the `-1` (NUL-terminated) lengths, the
-//! size queries, the too-small-buffer failures, and the invalid code page
-//! rejection. `text_conv` never drives those shapes, because it calls
-//! the `ansi.zig`/`text_utils.zig` helpers directly and stores results
-//! in slices whose returned length is the contract. Here the contract
-//! is Win32's: the size query must agree with the conversion, a short
-//! buffer fails with 0/122 and writes nothing, and a successful
-//! conversion round-trips across the persistence boundary (see below).
+//! Splits `data` at first NUL into multibyte (CP1252/UTF-8) and LE UTF-16 halves
+//! (if no NUL, whole input is multibyte and wide half is derived from it);
+//! trailing bytes select code page (0=CP1252, nonzero=CP_UTF8), lengths
+//! (including `-1`), and capacities. Guest pointers are host pointers on native.
 //!
-//! Layout: `data` splits at the first NUL (when present) into the
-//! multibyte half and the wide half; one extra byte after the split
-//! selects the code page (0 = CP1252, nonzero = CP_UTF8), and the
-//! harness derives the remaining selectors from the bytes themselves.
-//! Without a NUL the whole input is the multibyte half and the wide
-//! half is derived from it, so structureless mutations still reach
-//! both directions. Explicit-length calls use the byte counts the
-//! buffers actually hold; the `-1` calls read the NUL the harness
-//! plants after each half, which is exactly the guest C string the
-//! stub's `trace.c_span` scans.
-//!
-//! Contracts checked, beyond absence of crashes:
-//!
-//! - size query: with a null output pointer the stub returns the exact
-//!   count the buffered call writes, and a repeat query agrees;
-//! - insufficient buffer: a capacity one short of the query, and a
-//!   negative capacity, fail with 0 and last-error 122, writing
-//!   nothing (sentinel-checked);
-//! - success: the returned count equals the query, bytes past the
-//!   written prefix keep their sentinel, and a repeat conversion
-//!   reproduces the first byte-for-byte;
-//! - pair across the trust boundary: multibyte -> wide -> multibyte
-//!   reproduces the convertible text (CP1252: byte-identical except
-//!   the five undefined bytes, which become `?`; UTF-8: the valid
-//!   text, with each invalid byte replaced by U+FFFD), and wide -> multibyte ->
-//!   wide
-//!   reproduces the wide text modulo the documented replacements
-//!   (lone surrogates become U+FFFD/`?`, unmappable code points become
-//!   `?` in CP1252);
-//! - `lpUsedDefaultChar` (CP1252 wide side) is set exactly when the
-//!   output holds a `?` that came from an unmappable or lone-surrogate
-//!   code point, and is always 0 on the UTF-8 side;
-//! - a zero length and an unsupported code page return 0 with
-//!   ERROR_INVALID_PARAMETER and write nothing.
-//!
-//! Guest pointers are host pointers here (`trace.addr` is the identity
-//! on native hosts), as in the locale unit tests.
+//! Contracts checked:
+//! - Size query (null output) equals exact buffered count and is repeatable.
+//! - Short (query - 1) or negative capacity returns 0, `LastError=122`, writes nothing.
+//! - Success count equals query, trailing sentinel is untouched, repeat call is byte-identical.
+//! - Round-trip: MB→W→MB reproduces convertible text (CP1252 undefined bytes → `?`;
+//!   invalid UTF-8 → U+FFFD); W→MB→W reproduces wide text modulo lone-surrogate /
+//!   unmappable replacements (`U+FFFD`/`?`).
+//! - `lpUsedDefaultChar` (CP1252) is set iff an unmappable/lone-surrogate produced `?`;
+//!   always 0 for UTF-8.
+//! - Zero length or unsupported code page returns 0, `ERROR_INVALID_PARAMETER`, writes nothing.
 
 const std = @import("std");
 const locale = @import("../win32/kernel32/locale.zig");

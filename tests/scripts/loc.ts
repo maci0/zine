@@ -53,7 +53,9 @@ export function countLines(path: string, text: string): number {
 
 const args = process.argv.slice(2);
 const rev = args.find((arg) => !arg.startsWith("--"));
-const listed = rev ? git("ls-tree", "-r", "--name-only", rev) : git("ls-files", "--cached", "--others", "--exclude-standard");
+const listed = rev
+  ? git("ls-tree", "-r", "--name-only", rev)
+  : git("ls-files", "--cached", "--others", "--exclude-standard");
 const counts: Record<string, number> = {};
 for (const path of listed.split("\n").sort()) {
   if (!SOURCE.test(path) || EXCLUDED.test(path)) continue;

@@ -101,12 +101,35 @@ for (const svg of [...svgs, ...docsSvgs]) {
 }
 
 const VOID = new Set([
-  "area", "base", "br", "col", "embed", "hr", "img", "input",
-  "link", "meta", "param", "source", "track", "wbr",
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
 ]);
 const OPTIONAL = new Set([
-  "p", "li", "dt", "dd", "tr", "td", "th", "thead", "tbody",
-  "option", "optgroup", "caption", "colgroup",
+  "p",
+  "li",
+  "dt",
+  "dd",
+  "tr",
+  "td",
+  "th",
+  "thead",
+  "tbody",
+  "option",
+  "optgroup",
+  "caption",
+  "colgroup",
 ]);
 
 function checkHtmlBalance(path: string, html: string): void {
@@ -125,11 +148,7 @@ function checkHtmlBalance(path: string, html: string): void {
     if (!isClose) {
       stack.push(tag);
     } else {
-      while (
-        stack.length > 0 &&
-        OPTIONAL.has(stack[stack.length - 1]!) &&
-        stack[stack.length - 1] !== tag
-      ) {
+      while (stack.length > 0 && OPTIONAL.has(stack[stack.length - 1]!) && stack[stack.length - 1] !== tag) {
         stack.pop();
       }
       if (stack.length === 0) {
@@ -207,9 +226,7 @@ function* walkStrings(node: unknown): Generator<string> {
   }
 }
 
-const envDefined = new Set<string>(
-  Object.keys((workflow.env as Record<string, unknown>) ?? {}),
-);
+const envDefined = new Set<string>(Object.keys((workflow.env as Record<string, unknown>) ?? {}));
 const outputsWritten = new Map<string, Set<string>>();
 const stepsById = new Map<string, Record<string, unknown>>();
 const jobs = (workflow.jobs as Record<string, Record<string, unknown>>) ?? {};
@@ -239,20 +256,14 @@ for (const job of Object.values(jobs)) {
 }
 
 for (const text of walkStrings(workflow)) {
-  for (const m of text.matchAll(
-    /\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)\s*\}\}/g,
-  )) {
+  for (const m of text.matchAll(/\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)\s*\}\}/g)) {
     if (!outputsWritten.get(m[1]!)?.has(m[2]!)) {
-      throw new Error(
-        `workflow reads steps.${m[1]!}.outputs.${m[2]!} but that step never writes it`,
-      );
+      throw new Error(`workflow reads steps.${m[1]!}.outputs.${m[2]!} but that step never writes it`);
     }
   }
   for (const m of text.matchAll(/\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g)) {
     if (!envDefined.has(m[1]!)) {
-      throw new Error(
-        `workflow reads env.${m[1]!} but no env: block defines it, so it expands empty`,
-      );
+      throw new Error(`workflow reads env.${m[1]!} but no env: block defines it, so it expands empty`);
     }
   }
 }
@@ -261,9 +272,7 @@ for (const job of Object.values(jobs)) {
   for (const step of (job.steps as Array<Record<string, unknown>>) ?? []) {
     const cond = step.if;
     if (typeof cond === "string" && cond.includes("cache-matched-key")) {
-      for (const m of cond.matchAll(
-        /steps\.([A-Za-z0-9_-]+)\.outputs\.cache-matched-key/g,
-      )) {
+      for (const m of cond.matchAll(/steps\.([A-Za-z0-9_-]+)\.outputs\.cache-matched-key/g)) {
         const cacheStep = stepsById.get(m[1]!) ?? {};
         const withBlock = (cacheStep.with as Record<string, unknown>) ?? {};
         if (!("restore-keys" in withBlock)) {

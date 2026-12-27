@@ -22,20 +22,14 @@ type Row =
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1
-    ? sorted[mid]!
-    : (sorted[mid - 1]! + sorted[mid]!) / 2;
+  return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
 /** Writes `<results>.svg`: medians on a log scale, with their values below. */
 function plotResults(resultsPath: string): void {
   const rows = JSON.parse(readFileSync(resultsPath, "utf8")) as Row[];
-  const scale: "directory_files" | "path_entries" =
-    "directory_files" in rows[0]! ? "directory_files" : "path_entries";
-  const axisLabel =
-    scale === "directory_files"
-      ? "files in one PATH directory"
-      : "PATH entries";
+  const scale: "directory_files" | "path_entries" = "directory_files" in rows[0]! ? "directory_files" : "path_entries";
+  const axisLabel = scale === "directory_files" ? "files in one PATH directory" : "PATH entries";
   const measured: Array<[number, [number, number]]> = [];
   for (const row of rows) {
     if (row.label === "M") {
@@ -52,10 +46,7 @@ function plotResults(resultsPath: string): void {
   const bottom = 260;
   const column = (right - left) / measured.length;
   const xOf = (index: number) => Math.round(left + column * (index + 0.5));
-  const yOf = (ms: number) =>
-    Math.round(
-      bottom - ((Math.log10(ms) - low) / (high - low)) * (bottom - top),
-    );
+  const yOf = (ms: number) => Math.round(bottom - ((Math.log10(ms) - low) / (high - low)) * (bottom - top));
   const text = (x: number, y: number, body: string, css = "") =>
     `<text x="${x}" y="${y}"${css ? ` class="${css}"` : ""}>${Bun.escapeHTML(body)}</text>`;
   const rule = (y: number, x: number, color: string, height = 1) =>
@@ -71,9 +62,7 @@ function plotResults(resultsPath: string): void {
   }
   parts.push(text(16, bottom + 20, "Entries"), rule(bottom + 28, 16, "#808080"));
   measured.forEach(([count], index) => {
-    parts.push(
-      text(xOf(index), bottom + 20, count.toLocaleString("en-US"), "mid"),
-    );
+    parts.push(text(xOf(index), bottom + 20, count.toLocaleString("en-US"), "mid"));
   });
 
   // The curves overlap at most sizes: the baseline marker is a frame around
@@ -84,20 +73,11 @@ function plotResults(resultsPath: string): void {
   ] as const;
   const square = (x: number, y: number, size: number, color: string) =>
     `<path fill="${color}" d="M${x - size / 2} ${y - size / 2}h${size}v${size}h-${size}z"/>`;
-  const marker = (
-    x: number,
-    y: number,
-    { color, size, frame }: (typeof series)[number],
-  ) =>
-    square(x, y, size, color) +
-    (frame ? square(x, y, size - 4, "#FFF") : "");
+  const marker = (x: number, y: number, { color, size, frame }: (typeof series)[number]) =>
+    square(x, y, size, color) + (frame ? square(x, y, size - 4, "#FFF") : "");
   series.forEach((entry, index) => {
-    const points = measured.map(
-      ([, pair], at) => `${xOf(at)},${yOf(pair[index]!)}`,
-    );
-    parts.push(
-      `<polyline points="${points.join(" ")}" fill="none" stroke="${entry.color}" stroke-width="2"/>`,
-    );
+    const points = measured.map(([, pair], at) => `${xOf(at)},${yOf(pair[index]!)}`);
+    parts.push(`<polyline points="${points.join(" ")}" fill="none" stroke="${entry.color}" stroke-width="2"/>`);
   });
   series.forEach((entry, index) => {
     const y = bottom + 48 + index * 24;
@@ -116,9 +96,7 @@ function plotResults(resultsPath: string): void {
   const missing = rows.find((row) => row.label === "N/A");
   if (missing) {
     const from = missing[scale]!.toLocaleString("en-US");
-    parts.push(
-      text(16, bottom + 104, `Not measured from ${from} up: ${missing.reason}`),
-    );
+    parts.push(text(16, bottom + 104, `Not measured from ${from} up: ${missing.reason}`));
   }
 
   const title = `Native guest startup by number of ${axisLabel}`;
@@ -176,22 +154,11 @@ function main(): void {
   const sourcePath = join(output, "main.c");
   writeFileSync(
     sourcePath,
-    "__declspec(dllimport) void __stdcall ExitProcess(unsigned);\n" +
-      "void entry(void) { ExitProcess(0); }\n",
+    "__declspec(dllimport) void __stdcall ExitProcess(unsigned);\n" + "void entry(void) { ExitProcess(0); }\n",
   );
 
   const cc = Bun.spawnSync(
-    [
-      "i686-w64-mingw32-gcc",
-      "-Os",
-      "-s",
-      "-nostdlib",
-      "-Wl,-e,_entry",
-      "main.c",
-      "-lkernel32",
-      "-o",
-      "main.exe",
-    ],
+    ["i686-w64-mingw32-gcc", "-Os", "-s", "-nostdlib", "-Wl,-e,_entry", "main.c", "-lkernel32", "-o", "main.exe"],
     { cwd: output, stdout: "inherit", stderr: "inherit" },
   );
   if (cc.exitCode !== 0) {
@@ -199,9 +166,7 @@ function main(): void {
   }
 
   const rows: Row[] = [];
-  const scale: "directory_files" | "path_entries" = directoryFiles
-    ? "directory_files"
-    : "path_entries";
+  const scale: "directory_files" | "path_entries" = directoryFiles ? "directory_files" : "path_entries";
 
   for (let power = 0; power < 12; power++) {
     const count = 10 ** power;
@@ -221,10 +186,7 @@ function main(): void {
     }
     if (directoryFiles) {
       for (let i = 0; i < count; i++) {
-        writeFileSync(
-          join(dirs[0]!, `fixture-${String(i).padStart(4, "0")}.dat`),
-          "",
-        );
+        writeFileSync(join(dirs[0]!, `fixture-${String(i).padStart(4, "0")}.dat`), "");
       }
     }
     const env = { ...process.env, PATH: dirs.join(delimiter) };
@@ -232,10 +194,13 @@ function main(): void {
     for (let pair = 0; pair < 18; pair++) {
       for (const index of [pair % 2, 1 - (pair % 2)] as const) {
         const start = Bun.nanoseconds();
-        const run = Bun.spawnSync(
-          [binaries[index]!, "--quiet", "--no-gui", "--", "main.exe"],
-          { cwd: output, env, stdout: "pipe", stderr: "pipe", timeout: 10_000 },
-        );
+        const run = Bun.spawnSync([binaries[index]!, "--quiet", "--no-gui", "--", "main.exe"], {
+          cwd: output,
+          env,
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 10_000,
+        });
         if (run.exitCode !== 0) {
           process.stderr.write(run.stderr);
           process.exit(run.exitCode || 1);

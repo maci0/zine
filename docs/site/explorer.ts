@@ -6,6 +6,7 @@
 import { ListView } from "./listview.js";
 import { menuBar, openMenu } from "./menu.js";
 import { BLOB, coarse, external, glyph, h, icon16, icon32, image, plural, select, tabs, tool } from "./ui.js";
+import { splitter as wireSplitter } from "./win2kcss/js/splitter.js";
 import { createWindow, findWindow, isSmall } from "./wm.js";
 
 const STATUSES = ["Fully implemented", "Partially implemented", "Stub", "No-op fallback", "Data export"];
@@ -35,8 +36,8 @@ export function setData(loaded) {
       file,
       line: lineNo,
       target,
-      hay: (`${name}\n${dll.name}\n${target}`).toLowerCase(),
-    }))
+      hay: `${name}\n${dll.name}\n${target}`.toLowerCase(),
+    })),
   );
 }
 
@@ -56,8 +57,16 @@ function sourceLink(fn) {
 }
 
 function bar(counts) {
-  const words = [["full", "fully implemented"], ["partial", "partial"], ["stub", "stub or no-op"], ["data", "data"]];
-  const label = words.filter(([key]) => counts[key]).map(([key, word]) => `${counts[key]} ${word}`).join(", ");
+  const words = [
+    ["full", "fully implemented"],
+    ["partial", "partial"],
+    ["stub", "stub or no-op"],
+    ["data", "data"],
+  ];
+  const label = words
+    .filter(([key]) => counts[key])
+    .map(([key, word]) => `${counts[key]} ${word}`)
+    .join(", ");
   const el = h("span.bar", { role: "img", "aria-label": label, "data-tooltip": label });
   for (const [key] of words) {
     if (!counts[key]) continue;
@@ -74,8 +83,20 @@ const functionColumns = [
   { id: "name", label: "Name", width: 210, cell: (f) => f.name, sort: byText((f) => f.name) },
   { id: "dll", label: "In", width: 90, cell: (f) => f.dll.name, sort: byText((f) => f.dll.name) },
   { id: "kind", label: "Kind", width: 90, cell: (f) => f.kind, sort: byText((f) => f.kind) },
-  { id: "status", label: "Status", width: 146, cell: (f) => statusText(f.status), sort: (a, b) => STATUSES.indexOf(a.status) - STATUSES.indexOf(b.status) },
-  { id: "source", label: "Source", width: 210, cell: sourceLink, sort: (a, b) => a.file.localeCompare(b.file) || a.line - b.line },
+  {
+    id: "status",
+    label: "Status",
+    width: 146,
+    cell: (f) => statusText(f.status),
+    sort: (a, b) => STATUSES.indexOf(a.status) - STATUSES.indexOf(b.status),
+  },
+  {
+    id: "source",
+    label: "Source",
+    width: 210,
+    cell: sourceLink,
+    sort: (a, b) => a.file.localeCompare(b.file) || a.line - b.line,
+  },
 ];
 
 const functionList = (label, columns, extra) =>
@@ -85,7 +106,10 @@ const functionList = (label, columns, extra) =>
     icon: () => icon16("function"),
     sort: { id: "name", desc: false },
     empty: "No function matches.",
-    compact: (f) => ({ text: h("span", null, swatch(statusClass(f.status)), `${f.status}, ${f.kind}`), side: columns.length > 4 ? f.dll.stem : "" }),
+    compact: (f) => ({
+      text: h("span", null, swatch(statusClass(f.status)), `${f.status}, ${f.kind}`),
+      side: columns.length > 4 ? f.dll.stem : "",
+    }),
     onOpen: (f) => functionProperties(f),
     onContext: (f, at) =>
       openMenu(
@@ -96,12 +120,20 @@ const functionList = (label, columns, extra) =>
           null,
           { label: "&Copy link", run: () => copy(linkTo(`#dll/${f.dll.stem}/${f.name}`)) },
         ],
-        { ...at, label: f.name }
+        { ...at, label: f.name },
       ),
     ...extra,
   });
 
-const numeric = (id, label, width) => ({ id, label, width, num: true, desc: true, cell: (d) => number.format(d.counts[id]), sort: (a, b) => a.counts[id] - b.counts[id] });
+const numeric = (id, label, width) => ({
+  id,
+  label,
+  width,
+  num: true,
+  desc: true,
+  cell: (d) => number.format(d.counts[id]),
+  sort: (a, b) => a.counts[id] - b.counts[id],
+});
 
 const dllList = (onOpen, onSelect) =>
   new ListView({
@@ -110,11 +142,24 @@ const dllList = (onOpen, onSelect) =>
       { id: "name", label: "Name", width: 116, cell: (d) => d.name, sort: byText((d) => d.name) },
       { id: "category", label: "Category", width: 100, cell: (d) => d.category, sort: byText((d) => d.category) },
       { ...numeric("total", "Exports", 68) },
-      { id: "share", label: "Coverage", width: 120, desc: true, cell: (d) => bar(d.counts), sort: (a, b) => share(a.counts) - share(b.counts) || a.counts.total - b.counts.total },
+      {
+        id: "share",
+        label: "Coverage",
+        width: 120,
+        desc: true,
+        cell: (d) => bar(d.counts),
+        sort: (a, b) => share(a.counts) - share(b.counts) || a.counts.total - b.counts.total,
+      },
       numeric("full", "Full", 46),
       numeric("partial", "Partial", 54),
       numeric("stub", "Stub", 46),
-      { id: "standalone", label: "Standalone", width: 82, cell: (d) => (d.standalone ? "Yes" : "No"), sort: (a, b) => Number(Boolean(b.standalone)) - Number(Boolean(a.standalone)) },
+      {
+        id: "standalone",
+        label: "Standalone",
+        width: 82,
+        cell: (d) => (d.standalone ? "Yes" : "No"),
+        sort: (a, b) => Number(Boolean(b.standalone)) - Number(Boolean(a.standalone)),
+      },
       { id: "notes", label: "Notes", width: 420, cell: (d) => d.notes, sort: byText((d) => d.notes) },
     ],
     icon: () => icon16("dll"),
@@ -135,7 +180,7 @@ const dllList = (onOpen, onSelect) =>
           null,
           { label: "&Properties", run: () => dllProperties(d) },
         ],
-        { ...at, label: d.name }
+        { ...at, label: d.name },
       ),
   });
 
@@ -153,7 +198,7 @@ function remember(hash) {
 let explorer = null;
 
 /** Opens the Explorer at `place`: { dll: stem }, { category } or the root. */
-export function openExplorer(place = {}, from) {
+export function openExplorer(place: any = {}, from?: any) {
   explorer ??= buildExplorer();
   explorer.win.open(from);
   explorer.go(place);
@@ -171,8 +216,15 @@ function buildExplorer() {
   let place = null;
   let filter = { status: "", kind: "" };
 
-  const dlls = dllList((d) => go({ dll: d.stem }), (d) => note(d.notes));
-  const exports = functionList("Exports", functionColumns.filter((c) => c.id !== "dll"), { onSelect: (f) => note(`${f.file + (f.line ? `:${f.line}` : "")} (${f.target})`) });
+  const dlls = dllList(
+    (d) => go({ dll: d.stem }),
+    (d) => note(d.notes),
+  );
+  const exports = functionList(
+    "Exports",
+    functionColumns.filter((c) => c.id !== "dll"),
+    { onSelect: (f) => note(`${f.file + (f.line ? `:${f.line}` : "")} (${f.target})`) },
+  );
   const views = h("div.pane", { style: "flex:1;min-width:0" }, dlls.el, exports.el);
 
   const title = h("span");
@@ -184,8 +236,13 @@ function buildExplorer() {
 
   /* Tree */
   const tree = h("div.tree", { role: "tree", "aria-label": "Folders" });
-  const treePane = h("div.pane.tree-pane", null, h("div.pane-head", null, "Folders", tool({ tip: "Close", onclick: () => showTree(false) })), h("div.win2k-sunken.sunken", { style: "flex:1" }, tree));
-  const splitter = h("div.splitter", { "aria-hidden": "true" });
+  const treePane = h(
+    "div.pane.tree-pane",
+    null,
+    h("div.pane-head", null, "Folders", tool({ tip: "Close", onclick: () => showTree(false) })),
+    h("div.win2k-sunken.sunken", { style: "flex:1" }, tree),
+  );
+  const splitter = h("div.win2k-splitter");
   const openCats = new Set();
   let rootOpen = true;
 
@@ -199,7 +256,8 @@ function buildExplorer() {
       tabindex: chosen ? 0 : -1,
       style: `--depth:${depth}`,
     });
-    for (const [i, cls] of rails) row.append(h(`span.rail${cls ? `.${cls}` : ""}`, { style: `--i:${i}`, "aria-hidden": "true" }));
+    for (const [i, cls] of rails)
+      row.append(h(`span.rail${cls ? `.${cls}` : ""}`, { style: `--i:${i}`, "aria-hidden": "true" }));
     if (expanded !== undefined) row.append(h("span.tree-box", { "aria-hidden": "true" }));
     row.append(image(icon), h("span.tree-label", { text }));
     row.place = at;
@@ -213,7 +271,11 @@ function buildExplorer() {
         const lastCat = c === categories.length - 1;
         const members = data.dlls.filter((d) => d.category === category).toSorted(byText((d) => d.name));
         const isOpen = openCats.has(category);
-        rows.push(treeRow(1, category, icon16(isOpen ? "folder-open" : "folder"), { category }, isOpen, [[1, lastCat ? "last" : ""]]));
+        rows.push(
+          treeRow(1, category, icon16(isOpen ? "folder-open" : "folder"), { category }, isOpen, [
+            [1, lastCat ? "last" : ""],
+          ]),
+        );
         if (!isOpen) return;
         members.forEach((d, i) => {
           const rails = [[2, i === members.length - 1 ? "last" : ""]];
@@ -261,7 +323,10 @@ function buildExplorer() {
     else if (ev.key === "ArrowLeft" && isOpen === "true") toggle(row.place);
     else if (ev.key === "ArrowLeft") next = rows.findLastIndex((r, i) => i < at && r.ariaLevel < row.ariaLevel);
     else if (ev.key === "Enter") (row.place.dll ? exports : dlls).scroll.focus();
-    else if (/^[a-z0-9]$/i.test(ev.key)) next = [...rows.keys()].map((i) => (at + 1 + i) % rows.length).find((i) => rows[i].textContent.toLowerCase().startsWith(ev.key.toLowerCase()));
+    else if (/^[a-z0-9]$/i.test(ev.key))
+      next = [...rows.keys()]
+        .map((i) => (at + 1 + i) % rows.length)
+        .find((i) => rows[i].textContent.toLowerCase().startsWith(ev.key.toLowerCase()));
     else if (next === undefined) return;
     ev.preventDefault();
     if (next >= 0 && next < rows.length) {
@@ -274,20 +339,14 @@ function buildExplorer() {
     treePane.hidden = splitter.hidden = !on;
     folders.setAttribute("aria-pressed", String(on));
   }
-  let grab = null;
-  splitter.addEventListener("pointerdown", (ev) => {
-    grab = { x: ev.clientX, w: treePane.offsetWidth };
-    splitter.setPointerCapture(ev.pointerId);
-  });
-  splitter.addEventListener("pointermove", (ev) => {
-    if (grab) treePane.style.width = `${Math.max(80, Math.min(panes.offsetWidth - 120, grab.w + ev.clientX - grab.x))}px`;
-  });
-  splitter.addEventListener("pointerup", () => {
-    grab = null;
-  });
 
   /* Address bar and toolbars */
-  const address = h("input.win2k-edit.field", { type: "text", "aria-label": "Address", spellcheck: "false", autocomplete: "off" });
+  const address = h("input.win2k-edit.field", {
+    type: "text",
+    "aria-label": "Address",
+    spellcheck: "false",
+    autocomplete: "off",
+  });
   const goTo = () => {
     const text = address.value.trim().replace(/^.*\\/, "");
     const wanted = text.toLowerCase();
@@ -309,9 +368,16 @@ function buildExplorer() {
   const backTool = tool({ glyph: glyph("back"), text: "Back", tip: "Back", onclick: () => step(back, ahead) });
   const aheadTool = tool({ glyph: glyph("forward"), tip: "Forward", onclick: () => step(ahead, back) });
   const upTool = tool({ glyph: glyph("up"), tip: "Up", onclick: up });
-  const folders = tool({ glyph: glyph("tree"), text: "Folders", tip: "Folders", pressed: "true", onclick: () => showTree(treePane.hidden) });
+  const folders = tool({
+    glyph: glyph("tree"),
+    text: "Folders",
+    tip: "Folders",
+    pressed: "true",
+    onclick: () => showTree(treePane.hidden),
+  });
   const callout = h("p.callout", { hidden: true });
-  const panes = h("div.panes", null, treePane, splitter, views);
+  const panes = h("div.win2k-panes.panes", null, treePane, splitter, views);
+  wireSplitter(splitter);
 
   function up() {
     const dll = place.dll && data.dlls.find((d) => d.stem === place.dll);
@@ -363,7 +429,9 @@ function buildExplorer() {
       dlls.setItems(items);
       const sum = (key) => items.reduce((n, d) => n + d.counts[key], 0);
       note(`${plural(items.length, "DLL")}, ${plural(sum("total"), "export")}`);
-      second.replaceChildren(...counts({ full: sum("full"), partial: sum("partial"), stub: sum("stub"), data: sum("data") }));
+      second.replaceChildren(
+        ...counts({ full: sum("full"), partial: sum("partial"), stub: sum("stub"), data: sum("data") }),
+      );
       third.textContent = `${Math.round((100 * (sum("full") + sum("partial"))) / sum("total"))}% full or partial`;
       remember("#overview");
     }
@@ -371,9 +439,15 @@ function buildExplorer() {
 
   function showExports(dll) {
     const all = functions.filter((f) => f.dll === dll);
-    const items = all.filter((f) => (!filter.status || f.status === filter.status) && (!filter.kind || f.kind === filter.kind));
+    const items = all.filter(
+      (f) => (!filter.status || f.status === filter.status) && (!filter.kind || f.kind === filter.kind),
+    );
     exports.setItems(items);
-    note(items.length === all.length ? plural(all.length, "export") : `${number.format(items.length)} of ${plural(all.length, "export")} (filtered in View)`);
+    note(
+      items.length === all.length
+        ? plural(all.length, "export")
+        : `${number.format(items.length)} of ${plural(all.length, "export")} (filtered in View)`,
+    );
     second.replaceChildren(...counts(dll.counts));
     third.textContent = dll.standalone ? "Also a standalone DLL" : "Embedded only";
   }
@@ -408,10 +482,32 @@ function buildExplorer() {
         label: "&View",
         items: () => [
           { label: "&Folders", checked: !treePane.hidden, run: () => showTree(treePane.hidden) },
-          { label: "&Sort by", items: () => current().columns.map((c) => radio(c.label, current().sortBy.id === c.id, () => current().sortOn(c.id))) },
+          {
+            label: "&Sort by",
+            items: () =>
+              current().columns.map((c) => radio(c.label, current().sortBy.id === c.id, () => current().sortOn(c.id))),
+          },
           null,
-          { label: "S&tatus", disabled: !place.dll, items: place.dll ? [radio("&All", !filter.status, () => setFilter("status", "")), ...STATUSES.map((s) => radio(s, filter.status === s, () => setFilter("status", s)))] : undefined },
-          { label: "&Kind", disabled: !place.dll, items: place.dll ? [radio("&All", !filter.kind, () => setFilter("kind", "")), ...KINDS.map((k) => radio(k, filter.kind === k, () => setFilter("kind", k)))] : undefined },
+          {
+            label: "S&tatus",
+            disabled: !place.dll,
+            items: place.dll
+              ? [
+                  radio("&All", !filter.status, () => setFilter("status", "")),
+                  ...STATUSES.map((s) => radio(s, filter.status === s, () => setFilter("status", s))),
+                ]
+              : undefined,
+          },
+          {
+            label: "&Kind",
+            disabled: !place.dll,
+            items: place.dll
+              ? [
+                  radio("&All", !filter.kind, () => setFilter("kind", "")),
+                  ...KINDS.map((k) => radio(k, filter.kind === k, () => setFilter("kind", k))),
+                ]
+              : undefined,
+          },
         ],
       },
       {
@@ -425,7 +521,10 @@ function buildExplorer() {
           { label: "All fun&ctions", run: () => openFind({}) },
         ],
       },
-      { label: "&Tools", items: () => [{ label: "&Find...", key: "/", run: () => openFind(place.dll ? { dll: place.dll } : {}) }] },
+      {
+        label: "&Tools",
+        items: () => [{ label: "&Find...", key: "/", run: () => openFind(place.dll ? { dll: place.dll } : {}) }],
+      },
       {
         label: "&Help",
         items: () => [
@@ -436,7 +535,7 @@ function buildExplorer() {
         ],
       },
     ],
-    "Explorer"
+    "Explorer",
   );
 
   const win = createWindow({
@@ -452,8 +551,30 @@ function buildExplorer() {
     place: (box, w, height) => ({ x: (box.w - w) * 0.6, y: (box.h - height) * 0.35 }),
     body: [
       menus,
-      h("div.win2k-toolbar.toolbar", { role: "toolbar", "aria-label": "Explorer" }, backTool, aheadTool, upTool, h("span.win2k-separator.tool-sep"), tool({ glyph: icon16("search"), text: "Find", tip: "Find", onclick: () => openFind(place.dll ? { dll: place.dll } : {}) }), folders, h("span.win2k-separator.tool-sep"), tool({ glyph: glyph("props"), tip: "Properties", onclick: properties })),
-      h("div.win2k-toolbar.toolbar.address", null, h("label", { text: "Address", "aria-hidden": "true" }), address, tool({ glyph: glyph("forward"), text: "Go", tip: "Go", onclick: goTo })),
+      h(
+        "div.win2k-toolbar.toolbar",
+        { role: "toolbar", "aria-label": "Explorer" },
+        backTool,
+        aheadTool,
+        upTool,
+        h("span.win2k-separator.tool-sep"),
+        tool({
+          glyph: icon16("search"),
+          text: "Find",
+          tip: "Find",
+          onclick: () => openFind(place.dll ? { dll: place.dll } : {}),
+        }),
+        folders,
+        h("span.win2k-separator.tool-sep"),
+        tool({ glyph: glyph("props"), tip: "Properties", onclick: properties }),
+      ),
+      h(
+        "div.win2k-toolbar.toolbar.address",
+        null,
+        h("label", { text: "Address", "aria-hidden": "true" }),
+        address,
+        tool({ glyph: glyph("forward"), text: "Go", tip: "Go", onclick: goTo }),
+      ),
       callout,
       panes,
       h("div.win2k-statusbar.status", null, title, second, third),
@@ -462,7 +583,7 @@ function buildExplorer() {
   if (isSmall()) showTree(false);
 
   win.el.addEventListener("keydown", (ev) => {
-    if (ev.key === "Backspace" && !ev.target.matches("input")) {
+    if (ev.key === "Backspace" && !(ev.target as Element | null)?.matches("input")) {
       ev.preventDefault();
       if (back.length) step(back, ahead);
       else if (!upTool.disabled) up();
@@ -487,15 +608,31 @@ function addressOf(place) {
 }
 
 const counts = (c) =>
-  [["full", "full"], ["partial", "partial"], ["stub", "stub"], ["data", "data"]]
+  [
+    ["full", "full"],
+    ["partial", "partial"],
+    ["stub", "stub"],
+    ["data", "data"],
+  ]
     .filter(([key]) => c[key])
-    .map(([key, word], i) => h("span", { style: i ? "margin-left:8px" : null }, swatch(`st-${key}`), `${number.format(c[key])} ${word}`));
+    .map(([key, word], i) =>
+      h("span", { style: i ? "margin-left:8px" : null }, swatch(`st-${key}`), `${number.format(c[key])} ${word}`),
+    );
 
 /* Most of a DirectX DLL is behind COM interfaces, which its exports do not show. */
 function comNote(dll) {
   const listed = IN_VTABLES_DOC.has(dll.stem);
   const where = listed ? "docs/DX_VTABLES.md" : dll.exports[0][3];
-  return [image(icon16("info")), h("span", null, `Programs reach most of ${dll.name} through COM interfaces, which are no exports. Their methods are in `, external(BLOB + where, where.replace("docs/", "")), ".")];
+  return [
+    image(icon16("info")),
+    h(
+      "span",
+      null,
+      `Programs reach most of ${dll.name} through COM interfaces, which are no exports. Their methods are in `,
+      external(BLOB + where, where.replace("docs/", "")),
+      ".",
+    ),
+  ];
 }
 
 /* --- Find --- */
@@ -503,15 +640,27 @@ function comNote(dll) {
 let finder = null;
 
 /** Opens the Find window; `wanted` may set q, dll, status and kind. */
-export function openFind(wanted = {}, from) {
+export function openFind(wanted: any = {}, from?: any) {
   finder ??= buildFinder();
   finder.win.open(from);
   finder.set(wanted);
 }
 
 function buildFinder() {
-  const name = h("input.win2k-edit.field", { type: "search", id: "global-search", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: "Example: CreateFile" });
-  const where = select([["", "All DLLs"], ...data.dlls.map((d) => [d.stem, d.name]).sort((a, b) => a[1].localeCompare(b[1]))], "", update, { id: "find-dll" });
+  const name = h("input.win2k-edit.field", {
+    type: "search",
+    id: "global-search",
+    autocomplete: "off",
+    autocapitalize: "off",
+    spellcheck: "false",
+    placeholder: "Example: CreateFile",
+  });
+  const where = select(
+    [["", "All DLLs"], ...data.dlls.map((d) => [d.stem, d.name]).sort((a, b) => a[1].localeCompare(b[1]))],
+    "",
+    update,
+    { id: "find-dll" },
+  );
   const status = select([["", "Any status"], ...STATUSES.map((s) => [s, s])], "", update, { id: "find-status" });
   const kind = select([["", "Any kind"], ...KINDS.map((k) => [k, k])], "", update, { id: "find-kind" });
   const list = functionList("Functions found", functionColumns, {
@@ -524,11 +673,23 @@ function buildFinder() {
 
   function update() {
     const q = name.value.trim().toLowerCase();
-    const items = functions.filter((f) => (!q || f.hay.includes(q)) && (!where.value || f.dll.stem === where.value) && (!status.value || f.status === status.value) && (!kind.value || f.kind === kind.value));
+    const items = functions.filter(
+      (f) =>
+        (!q || f.hay.includes(q)) &&
+        (!where.value || f.dll.stem === where.value) &&
+        (!status.value || f.status === status.value) &&
+        (!kind.value || f.kind === kind.value),
+    );
     list.setItems(items);
     found.textContent = `${plural(items.length, "function")} found`;
     const state = new URLSearchParams();
-    for (const [key, value] of [["q", name.value.trim()], ["dll", where.value], ["status", status.value], ["kind", kind.value]]) if (value) state.set(key, value);
+    for (const [key, value] of [
+      ["q", name.value.trim()],
+      ["dll", where.value],
+      ["status", status.value],
+      ["kind", kind.value],
+    ])
+      if (value) state.set(key, value);
     remember(`#functions${state.size ? `?${state}` : ""}`);
   }
   function set({ q = "", dll = "", status: wantedStatus = "", kind: wantedKind = "" }) {
@@ -567,11 +728,37 @@ function buildFinder() {
       h(
         "div.find-form",
         { role: "search" },
-        h("div.find-fields", null, ...field("global-search", "Named:", name), ...field("find-dll", "Look in:", where), ...field("find-status", "Status:", status), ...field("find-kind", "Kind:", kind)),
-        h("div.find-buttons", null, h("button.win2k-button.btn", { text: "New search", onclick: () => { set({}); name.focus(); } }), h("button.win2k-button.btn", { text: "Browse", onclick: () => openExplorer(where.value ? { dll: where.value } : {}) }))
+        h(
+          "div.find-fields",
+          null,
+          ...field("global-search", "Named:", name),
+          ...field("find-dll", "Look in:", where),
+          ...field("find-status", "Status:", status),
+          ...field("find-kind", "Kind:", kind),
+        ),
+        h(
+          "div.find-buttons",
+          null,
+          h("button.win2k-button.btn", {
+            text: "New search",
+            onclick: () => {
+              set({});
+              name.focus();
+            },
+          }),
+          h("button.win2k-button.btn", {
+            text: "Browse",
+            onclick: () => openExplorer(where.value ? { dll: where.value } : {}),
+          }),
+        ),
       ),
       list.el,
-      h("div.win2k-statusbar.status", null, found, h("span", { text: `${coarse ? "Tap" : "Double-click"} a row for its properties` })),
+      h(
+        "div.win2k-statusbar.status",
+        null,
+        found,
+        h("span", { text: `${coarse ? "Tap" : "Double-click"} a row for its properties` }),
+      ),
     ],
   });
   return { win, set };
@@ -582,12 +769,25 @@ function buildFinder() {
 function sheet({ id, title, icon, body, buttons = [] }) {
   findWindow(id)?.close();
   const close = h("button.win2k-button.win2k-default.btn.default", { text: "Close", onclick: () => win.close() });
-  const win = createWindow({ id, title, icon, dialog: true, width: 380, focus: () => close, body: h("div.dialog-body", null, ...[body].flat(), h("div.win2k-buttons.dialog-buttons", null, ...buttons, close)) });
+  const win = createWindow({
+    id,
+    title,
+    icon,
+    dialog: true,
+    width: 380,
+    focus: () => close,
+    body: h("div.dialog-body", null, ...[body].flat(), h("div.win2k-buttons.dialog-buttons", null, ...buttons, close)),
+  });
   return win.open();
 }
 
 const rule = () => h("hr.win2k-etched.etched");
-const facts = (...rows) => h("dl.facts", null, ...rows.flatMap((row) => (row ? [h("dt", { text: `${row[0]}:` }), h("dd", null, row[1])] : [rule()])));
+const facts = (...rows) =>
+  h(
+    "dl.facts",
+    null,
+    ...rows.flatMap((row) => (row ? [h("dt", { text: `${row[0]}:` }), h("dd", null, row[1])] : [rule()])),
+  );
 const heading = (icon, text) => h("div.facts-head", null, image(icon32(icon), 32), h("strong", { text }));
 
 export function functionProperties(fn) {
@@ -599,15 +799,43 @@ export function functionProperties(fn) {
     id: "function-properties",
     title: `${fn.name} properties`,
     icon: "function",
-    body: [heading("function", fn.name), rule(), facts(["Exported by", show], ["Kind", fn.kind], ["Status", statusText(fn.status)], null, ["Source", source], ["Handler", h("code", { text: fn.target })])],
+    body: [
+      heading("function", fn.name),
+      rule(),
+      facts(
+        ["Exported by", show],
+        ["Kind", fn.kind],
+        ["Status", statusText(fn.status)],
+        null,
+        ["Source", source],
+        ["Handler", h("code", { text: fn.target })],
+      ),
+    ],
     buttons: [h("button.win2k-button.btn", { text: "Copy link", onclick: () => copy(linkTo(address)) })],
   });
 }
 
 function chart(c) {
-  const rows = [["full", "Fully implemented"], ["partial", "Partially implemented"], ["stub", "Stub or no-op"], ["data", "Data export"]];
+  const rows = [
+    ["full", "Fully implemented"],
+    ["partial", "Partially implemented"],
+    ["stub", "Stub or no-op"],
+    ["data", "Data export"],
+  ];
   return [
-    h("dl.facts.numbers", null, ...rows.flatMap(([key, label]) => [h("dt", null, swatch(`st-${key}`), `${label}:`), h("dd.num", { text: number.format(c[key]) }), h("dd.num", { text: c.total ? `${((100 * c[key]) / c.total).toFixed(1)}%` : "" })]), h("hr.win2k-etched.etched"), h("dt", { text: "Exports:" }), h("dd.num", { text: number.format(c.total) }), h("dd")),
+    h(
+      "dl.facts.numbers",
+      null,
+      ...rows.flatMap(([key, label]) => [
+        h("dt", null, swatch(`st-${key}`), `${label}:`),
+        h("dd.num", { text: number.format(c[key]) }),
+        h("dd.num", { text: c.total ? `${((100 * c[key]) / c.total).toFixed(1)}%` : "" }),
+      ]),
+      h("hr.win2k-etched.etched"),
+      h("dt", { text: "Exports:" }),
+      h("dd.num", { text: number.format(c.total) }),
+      h("dd"),
+    ),
     pie(rows.map(([key]) => [c[key], getComputedStyle(document.documentElement).getPropertyValue(`--pie-${key}`)])),
   ];
 }
@@ -660,10 +888,21 @@ export function dllProperties(dll) {
     null,
     heading("dll", dll.name),
     rule(),
-    facts(["Category", dll.category], ["Covers", dll.notes], ["Runs on", dll.wasmOnly ? "WASI only" : "Linux, macOS and WASI"], ["Standalone", dll.standalone ? external(BLOB + dll.standalone, dll.standalone) : "No"], null, ["Module", external(BLOB + dll.module, dll.module)], ["Document", external(`${BLOB}docs/dlls/${dll.stem}.md`, `docs/dlls/${dll.stem}.md`)]),
-    dll.comVtables && h("p.callout", null, ...comNote(dll))
+    facts(
+      ["Category", dll.category],
+      ["Covers", dll.notes],
+      ["Runs on", dll.wasmOnly ? "WASI only" : "Linux, macOS and WASI"],
+      ["Standalone", dll.standalone ? external(BLOB + dll.standalone, dll.standalone) : "No"],
+      null,
+      ["Module", external(BLOB + dll.module, dll.module)],
+      ["Document", external(`${BLOB}docs/dlls/${dll.stem}.md`, `docs/dlls/${dll.stem}.md`)],
+    ),
+    dll.comVtables && h("p.callout", null, ...comNote(dll)),
   );
-  const { list, holder } = tabs(dll.name, [["General", general], ["Coverage", h("div.sheet-page", null, ...chart(dll.counts))]]);
+  const { list, holder } = tabs(dll.name, [
+    ["General", general],
+    ["Coverage", h("div.sheet-page", null, ...chart(dll.counts))],
+  ]);
   sheet({
     id: "dll-properties",
     title: `${dll.name} properties`,
@@ -680,7 +919,14 @@ export function totalProperties() {
     id: "dll-properties",
     title: `${ROOT} properties`,
     icon: "computer",
-    body: [heading("computer", plural(t.dlls, "embedded DLL")), rule(), h("p", { text: `${t.dlls - wasi.length} of them are in every build, ${wasi.join(", ")} in the WASI build only. ${t.standalone} also build as standalone DLLs.` }), ...chart({ ...t, total: t.exports })],
+    body: [
+      heading("computer", plural(t.dlls, "embedded DLL")),
+      rule(),
+      h("p", {
+        text: `${t.dlls - wasi.length} of them are in every build, ${wasi.join(", ")} in the WASI build only. ${t.standalone} also build as standalone DLLs.`,
+      }),
+      ...chart({ ...t, total: t.exports }),
+    ],
   });
 }
 

@@ -152,48 +152,56 @@ export function openMenu(items, at) {
   return el;
 }
 
-document.addEventListener("keydown", (ev) => {
-  if (!open.length) return;
-  const level = open.findIndex((menu) => menu.el.contains(document.activeElement));
-  if (level < 0) {
-    if (ev.key === "Escape") closeMenus(true);
-    return;
-  }
-  const rows = rowsOf(open[level].el);
-  const row = document.activeElement;
-  const at = rows.indexOf(row);
-  const go = (n) => rows[(n + rows.length) % rows.length].focus();
-  let used = true;
-  if (ev.key === "ArrowDown") go(at + 1);
-  else if (ev.key === "ArrowUp") go(at - 1);
-  else if (ev.key === "Home") go(0);
-  else if (ev.key === "End") go(rows.length - 1);
-  else if (ev.key === "Enter" || ev.key === " ") row.click();
-  else if (ev.key === "ArrowRight" && row.item.items) openSub(row.item, level, row, true);
-  else if ((ev.key === "ArrowLeft" || ev.key === "Escape") && level > 0) {
-    open[level].opener.focus();
-    closeFrom(level);
-  } else if (ev.key === "Escape") closeMenus(true);
-  else if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") barStep?.(ev.key === "ArrowRight" ? 1 : -1);
-  else if (ev.key === "Tab") closeMenus(true);
-  else if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey) {
-    const key = ev.key.toLowerCase();
-    const hits = rows.filter((r) => (r.dataset.access || r.textContent.trim()[0]?.toLowerCase()) === key);
-    const next = hits.find((r) => rows.indexOf(r) > at) ?? hits[0];
-    next?.focus();
-    if (hits.length === 1 && next.dataset.access) next.click();
-  } else used = false;
-  if (used) {
-    ev.preventDefault();
-    ev.stopPropagation();
-  }
-}, true);
+document.addEventListener(
+  "keydown",
+  (ev) => {
+    if (!open.length) return;
+    const level = open.findIndex((menu) => menu.el.contains(document.activeElement));
+    if (level < 0) {
+      if (ev.key === "Escape") closeMenus(true);
+      return;
+    }
+    const rows = rowsOf(open[level].el);
+    const row = document.activeElement;
+    const at = rows.indexOf(row);
+    const go = (n) => rows[(n + rows.length) % rows.length].focus();
+    let used = true;
+    if (ev.key === "ArrowDown") go(at + 1);
+    else if (ev.key === "ArrowUp") go(at - 1);
+    else if (ev.key === "Home") go(0);
+    else if (ev.key === "End") go(rows.length - 1);
+    else if (ev.key === "Enter" || ev.key === " ") (row as HTMLElement).click();
+    else if (ev.key === "ArrowRight" && (row as any).item.items) openSub((row as any).item, level, row, true);
+    else if ((ev.key === "ArrowLeft" || ev.key === "Escape") && level > 0) {
+      open[level].opener.focus();
+      closeFrom(level);
+    } else if (ev.key === "Escape") closeMenus(true);
+    else if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") barStep?.(ev.key === "ArrowRight" ? 1 : -1);
+    else if (ev.key === "Tab") closeMenus(true);
+    else if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey) {
+      const key = ev.key.toLowerCase();
+      const hits = rows.filter((r) => (r.dataset.access || r.textContent.trim()[0]?.toLowerCase()) === key);
+      const next = hits.find((r) => rows.indexOf(r) > at) ?? hits[0];
+      next?.focus();
+      if (hits.length === 1 && next.dataset.access) next.click();
+    } else used = false;
+    if (used) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+  },
+  true,
+);
 
-document.addEventListener("pointerdown", (ev) => {
-  if (!open.length || !(ev.target instanceof Element)) return;
-  if (ev.target.closest(".menu") || ev.target.closest("[data-menu-owner]")) return;
-  closeMenus(false);
-}, true);
+document.addEventListener(
+  "pointerdown",
+  (ev) => {
+    if (!open.length || !(ev.target instanceof Element)) return;
+    if (ev.target.closest(".menu") || ev.target.closest("[data-menu-owner]")) return;
+    closeMenus(false);
+  },
+  true,
+);
 addEventListener("resize", () => closeMenus(false));
 addEventListener("blur", () => closeMenus(false));
 
@@ -207,14 +215,18 @@ export function menuBar(menus, label) {
   let current = -1;
 
   const tops = menus.map((menu, i) => {
-    const top = h("button.win2k-menubar-item.menubar-item", {
-      role: "menuitem",
-      tabindex: i === 0 ? 0 : -1,
-      "aria-haspopup": "menu",
-      "aria-expanded": "false",
-      "data-menu-owner": true,
-      "data-access": accessKey(menu.label),
-    }, menuLabel(menu.label));
+    const top = h(
+      "button.win2k-menubar-item.menubar-item",
+      {
+        role: "menuitem",
+        tabindex: i === 0 ? 0 : -1,
+        "aria-haspopup": "menu",
+        "aria-expanded": "false",
+        "data-menu-owner": true,
+        "data-access": accessKey(menu.label),
+      },
+      menuLabel(menu.label),
+    );
     top.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 0) return;
       ev.preventDefault();
@@ -260,7 +272,8 @@ export function menuBar(menus, label) {
   let before = null;
   const outside = () => (bar.contains(document.activeElement) ? before : document.activeElement);
   bar.addEventListener("focusin", (ev) => {
-    if (ev.relatedTarget && !bar.contains(ev.relatedTarget) && !ev.relatedTarget.closest(".menu")) before = ev.relatedTarget;
+    if (ev.relatedTarget && !bar.contains(ev.relatedTarget) && !ev.relatedTarget.closest(".menu"))
+      before = ev.relatedTarget;
   });
 
   bar.addEventListener("keydown", (ev) => {

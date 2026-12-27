@@ -570,8 +570,8 @@ pub fn Ellipse(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callcon
         // x^2/rx^2 + y^2/ry^2 = 1 → x = rx * sqrt(1 - y^2/ry^2)
         const yf: f64 = @floatFromInt(y_off);
         const ratio = 1.0 - (yf * yf) / ry_sq;
-        if (ratio < 0) continue;
-        const x_span: i32 = @intFromFloat(rxf * @sqrt(ratio));
+        if (!(ratio >= 0.0 and ratio <= 1.0)) continue;
+        const x_span: i32 = @intFromFloat(std.math.clamp(rxf * @sqrt(ratio), 0.0, @as(f64, @floatFromInt(std.math.maxInt(i32)))));
         const yy: i32 = @intCast(@as(i64, cy) + y_off);
         if (!brushIsNull(brush.style)) {
             // The fill covers both boundary pixels too; without the +1 the

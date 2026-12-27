@@ -743,7 +743,8 @@ pub fn stub_MapDialogRect(hDlg: usize, lpRect: usize) callconv(w32cc.WINAPI) i32
     const base = @import("../user32.zig");
     const rect: *align(1) w32.RECT = @ptrFromInt(trace.addr(lpRect));
     const scale = struct {
-        fn mul(v: i32, num: i64, den: i64) i32 {
+        fn mul(v: i32, num: i64, comptime den: i64) i32 {
+            comptime std.debug.assert(den > 0);
             // Round half away from zero (MapDialogRect's documented
             // rounding for negative coordinates), in i64 so INT32_MAX
             // units cannot overflow the multiply before the clamp.

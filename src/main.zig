@@ -35,6 +35,7 @@ const path_utils = @import("path_utils.zig");
 const text_utils = @import("text_utils.zig");
 const trace = @import("trace.zig");
 const config = @import("config.zig");
+const sandbox = @import("sandbox.zig");
 const log = @import("log.zig");
 const profiler = @import("profiler.zig");
 const version = @import("version.zig");
@@ -138,6 +139,9 @@ pub fn main(init: std.process.Init) !void {
     var use_interpreter = platform.uses_guest_memory;
     var use_jit = false;
     var no_gui = false;
+    var use_sandbox = config.sandbox_enabled;
+    var sandbox_net = false;
+    var sandbox_extra_rules: std.ArrayList(sandbox.PathRule) = .empty;
 
     if (config.diagnostics.trace) {
         trace.enable_tracing = true;
@@ -179,6 +183,20 @@ pub fn main(init: std.process.Init) !void {
                 renderer.active_backend = .fltk;
             } else if (std.mem.eql(u8, arg, "--no-gui")) {
                 no_gui = true;
+            } else if (std.mem.eql(u8, arg, "--sandbox")) {
+                use_sandbox = true;
+            } else if (std.mem.eql(u8, arg, "--sandbox-net")) {
+                sandbox_net = true;
+            } else if (std.mem.eql(u8, arg, "--sandbox-ro") or std.mem.startsWith(u8, arg, "--sandbox-ro=")) {
+                const value = std.mem.cutPrefix(u8, arg, "--sandbox-ro=") orelse args.next() orelse
+                    clispec.usageError("--sandbox-ro requires a path.");
+                if (value.len == 0) clispec.usageError("--sandbox-ro requires a non-empty path.");
+                try sandbox_extra_rules.append(allocator, .{ .path = value, .access = .read_only, .required = true });
+            } else if (std.mem.eql(u8, arg, "--sandbox-rw") or std.mem.startsWith(u8, arg, "--sandbox-rw=")) {
+                const value = std.mem.cutPrefix(u8, arg, "--sandbox-rw=") orelse args.next() orelse
+                    clispec.usageError("--sandbox-rw requires a path.");
+                if (value.len == 0) clispec.usageError("--sandbox-rw requires a non-empty path.");
+                try sandbox_extra_rules.append(allocator, .{ .path = value, .access = .read_write, .required = true });
             } else if (clispec.isOption(arg, "-h", "--help")) {
                 runtime.writeCliOut(
                     \\Usage: zine [options] [--] <target.exe> [args...]
@@ -199,6 +217,14 @@ pub fn main(init: std.process.Init) !void {
                     \\      --fltk          Use native FLTK GUI instead of web UI
                     \\      --no-gui        Disable GUI (no web server), even for GUI apps
                     \\
+                    \\      --sandbox       Confine process with Linux Landlock or macOS Seatbelt
+                    \\                      (drive_c/ rw, target dir ro, network blocked)
+                    \\      --sandbox-ro <path>
+                    \\                      Allow read-only access to <path> in sandbox (repeatable)
+                    \\      --sandbox-rw <path>
+                    \\                      Allow read-write access to <path> in sandbox (repeatable)
+                    \\      --sandbox-net   Allow guest networking inside the sandbox
+                    \\
                     \\  -h, --help          Show this help message
                     \\  -v, --version       Show version information
                     \\  -o, --output FMT    auto, text, or json. auto stays text on a pipe
@@ -216,6 +242,7 @@ pub fn main(init: std.process.Init) !void {
                     \\  ZINE_LOG_LEVEL      fatal, error, err, warn, info, trace (default: trace)
                     \\  ZINE_WEB_HOST       Web UI bind address, IP literal (default: 127.0.0.1)
                     \\  ZINE_WEB_PORT       Web UI port, 1-65535 (default: 1995)
+                    \\  ZINE_SANDBOX        Set to any value to enable --sandbox
                     \\  ZINE_CWD            Absolute POSIX path used as the guest working
                     \\                      directory (default: the current directory)
                     \\  ZINE_VIRTUAL_CLOCK_NS
@@ -291,6 +318,9 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (no_gui and renderer.active_backend == .fltk) clispec.usageError("--fltk and --no-gui are mutually exclusive.");
+    if (!use_sandbox and (sandbox_net or sandbox_extra_rules.items.len > 0)) {
+        clispec.usageError("--sandbox-ro, --sandbox-rw, and --sandbox-net require --sandbox or ZINE_SANDBOX.");
+    }
     if (use_interpreter and use_jit) {
         log.warn("--interpret is ignored when --jit is specified", .{});
     }
@@ -442,6 +472,36 @@ pub fn main(init: std.process.Init) !void {
         renderer.active_backend = .none;
     }
 
+    // Apply OS sandbox (Linux Landlock / macOS Seatbelt) before renderer.init
+    // spawns any background threads so the kernel confines every thread and
+    // child process created from this point on.
+    var sandbox_label_buf: [32]u8 = undefined;
+    var sandbox_label: []const u8 = "off";
+    if (use_sandbox) {
+        var rules: std.ArrayList(sandbox.PathRule) = .empty;
+        // Virtual C: drive is read-write when present.
+        try rules.append(allocator, .{ .path = "drive_c", .access = .read_write, .required = false });
+        // Target executable's directory is read-only so sibling DLLs and data load.
+        const target_dir = std.fs.path.dirname(target_exe) orelse ".";
+        try rules.append(allocator, .{ .path = target_dir, .access = .read_only, .required = true });
+        try rules.appendSlice(allocator, sandbox_extra_rules.items);
+
+        var self_exe_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const self_exe: ?[]const u8 = if (std.process.executablePath(io, &self_exe_buf)) |n| self_exe_buf[0..n] else |_| null;
+
+        const applied = sandbox.apply(allocator, .{
+            .rules = rules.items,
+            .allow_network = sandbox_net,
+            .allow_tcp_bind_port = if (renderer.active_backend == .web_ui) config.web_server.port else 0,
+            .allow_abstract_unix = renderer.active_backend == .fltk,
+            .self_exe = self_exe,
+        }) catch |err| {
+            log.fatal("sandbox failed: {s}", .{sandbox.errorMessage(err)});
+            clispec.failureExit();
+        };
+        sandbox_label = applied.formatLabel(&sandbox_label_buf);
+    }
+
     // Initialize Web GUI early so allocator is ready before we extract resources like menus.
     if (renderer.active_backend != .none) {
         try renderer.init(allocator);
@@ -477,6 +537,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Build _acmdln string from argv for MSVCRT data export
     const cmdline_buf = try allocator.alloc(u8, 4096);
+    errdefer allocator.free(cmdline_buf);
     _ = @import("win32/kernel32/process.zig").writeCommandLine(cmdline_buf, app_args.items);
     stubs_msvcrt.msvcrt_acmdln = @intFromPtr(cmdline_buf.ptr);
     @import("win32/msvcrt/process.zig").publishCommandLine();
@@ -517,7 +578,7 @@ pub fn main(init: std.process.Init) !void {
     // The settings the run resolved, on one line: an operator reads the active
     // configuration here. The guest working directory is reported for every
     // build, which only the WASI build reads.
-    log.info("zine {s} | exe={s} | mode={s} | optimize={s} | gui={s} | web={s} | trace={s} | profile={s} | log={s} | cwd={s}", .{
+    log.info("zine {s} | exe={s} | mode={s} | optimize={s} | gui={s} | web={s} | trace={s} | profile={s} | log={s} | cwd={s} | sandbox={s}", .{
         version.string,
         exe_name,
         // Native --jit only validates compilation (runWithJit steps the
@@ -530,6 +591,7 @@ pub fn main(init: std.process.Init) !void {
         if (profiler.enabled.load(.acquire)) "on" else "off",
         @tagName(log.getMinLevel()),
         config.guest.cwd() orelse ".",
+        sandbox_label,
     });
 
     if (final_envp) |bat_envp| {
@@ -537,6 +599,7 @@ pub fn main(init: std.process.Init) !void {
     } else {
         const env_map = init.environ_map;
         const c_envp = try allocator.alloc(?[*:0]u8, env_map.count() + 1);
+        errdefer allocator.free(c_envp);
         var it = env_map.iterator();
         var i: usize = 0;
         while (it.next()) |entry| {

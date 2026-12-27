@@ -2,17 +2,48 @@
 import { openConsole, runLine, runVersion } from "./console.js";
 import { openEditor } from "./editor.js";
 import { openExplorer, openFind } from "./explorer.js";
-import { addFiles, bin, fileEvents, files, emptyBin, openBin, openFiles, pickFiles, removeFile, start } from "./files.js";
+import {
+  addFiles,
+  bin,
+  emptyBin,
+  fileEvents,
+  files,
+  openBin,
+  openFiles,
+  pickFiles,
+  removeFile,
+  start,
+} from "./files.js";
 import { guestEvents, guests, hasInput, inputIcon, reloadForInput, sound } from "./guest.js";
 import { openHelp, openWelcome } from "./help.js";
 import { closeMenus, menuIsOpen, openMenu } from "./menu.js";
 import { PROGRAMS, programForFile } from "./programs.js";
 import { startSaver } from "./saver.js";
 import { openTaskManager } from "./taskmgr.js";
-import { BLOB, REPO, byId, checkbox, coarse, cssUrl, fileSize, glyph, h, icon16, icon32, image, plural, prefs, select, tabs, tool } from "./ui.js";
-import { area, createWindow, deactivateAll, events, findWindow, isSmall, messageBox, windows } from "./wm.js";
+import {
+  BLOB,
+  byId,
+  checkbox,
+  coarse,
+  cssUrl,
+  fileSize,
+  glyph,
+  h,
+  icon16,
+  icon32,
+  image,
+  plural,
+  prefs,
+  REPO,
+  select,
+  tabs,
+  tool,
+} from "./ui.js";
+import { calendar } from "./win2kcss/js/calendar.js";
+import { combo } from "./win2kcss/js/combo.js";
 import { clock as startClock } from "./win2kcss/js/desktop.js";
 import { volume as wireVolume } from "./win2kcss/js/volume.js";
+import { area, createWindow, deactivateAll, events, findWindow, isSmall, messageBox, windows } from "./wm.js";
 
 const CELL = 75;
 let pitch = CELL; // the width of a column of icons
@@ -62,7 +93,12 @@ function drawIcons() {
   const chosen = new Set(icons.filter((i) => i.el.getAttribute("aria-selected") === "true").map((i) => i.id));
   const focused = icons.find((i) => i.el === document.activeElement)?.id;
   icons = iconList().map((icon) => {
-    const el = h("button.icon", { role: "option", "aria-selected": String(chosen.has(icon.id)), tabindex: -1 }, h("span.icon-img"), h("span.icon-label", { text: icon.label }));
+    const el = h(
+      "button.icon",
+      { role: "option", "aria-selected": String(chosen.has(icon.id)), tabindex: -1 },
+      h("span.icon-img"),
+      h("span.icon-label", { text: icon.label }),
+    );
     el.style.setProperty("--icon", cssUrl(icon32(icon.icon)));
     return { ...icon, el };
   });
@@ -74,7 +110,11 @@ function drawIcons() {
 
 /* System icons and programs start in columns of their own; phones fill rows. */
 function placeIcons() {
-  pitch = isSmall() ? Math.max(CELL, Math.floor((area.clientWidth - 8) / Math.floor((area.clientWidth - 8) / 84))) : coarse ? 92 : CELL;
+  pitch = isSmall()
+    ? Math.max(CELL, Math.floor((area.clientWidth - 8) / Math.floor((area.clientWidth - 8) / 84)))
+    : coarse
+      ? 92
+      : CELL;
   const down = Math.max(1, Math.floor((area.clientHeight - 4) / CELL));
   const across = Math.max(1, Math.floor((area.clientWidth - 8) / pitch));
   const taken = new Set();
@@ -119,7 +159,7 @@ function iconMenu(icon, at) {
       ...(own ? [null, { label: "&Delete", key: "Del", run: () => removeFile(program.path) }] : []),
       ...(program ? [null, { label: "P&roperties", run: () => programProperties(program) }] : []),
     ],
-    { ...at, label: icon.label, back: icon.el }
+    { ...at, label: icon.label, back: icon.el },
   );
 }
 
@@ -128,7 +168,14 @@ function programProperties(program) {
   const rows = [
     ["Command", h("code", { text: `zine ${program.args.join(" ")}` })],
     ["Uses", program.user ? `Your file, ${fileSize(bytes.length)}` : program.blurb],
-    ["Files", [...Object.keys(program.assets ?? {}), ...(program.zips ?? []), ...(program.user ? [program.path.replace("/drive_c/", "C:\\")] : [])].join(", ")],
+    [
+      "Files",
+      [
+        ...Object.keys(program.assets ?? {}),
+        ...(program.zips ?? []),
+        ...(program.user ? [program.path.replace("/drive_c/", "C:\\")] : []),
+      ].join(", "),
+    ],
   ];
   findWindow("program-properties")?.close();
   const win = createWindow({
@@ -143,7 +190,12 @@ function programProperties(program) {
       h("div.facts-head", null, image(icon32(program.icon), 32), h("strong", { text: program.label })),
       h("hr.win2k-etched.etched"),
       h("dl.facts", null, ...rows.flatMap(([dt, dd]) => [h("dt", { text: `${dt}:` }), h("dd", null, dd)])),
-      h("div.win2k-buttons.dialog-buttons", null, program.user ? null : h("button.win2k-button.btn", { text: "License", onclick: () => openHelp("credits") }), h("button.win2k-button.win2k-default.btn.default", { text: "Close", onclick: () => win.close() }))
+      h(
+        "div.win2k-buttons.dialog-buttons",
+        null,
+        program.user ? null : h("button.win2k-button.btn", { text: "License", onclick: () => openHelp("credits") }),
+        h("button.win2k-button.win2k-default.btn.default", { text: "Close", onclick: () => win.close() }),
+      ),
     ),
   });
   win.open();
@@ -157,15 +209,28 @@ function desktopMenu(at) {
   };
   openMenu(
     [
-      { label: "Arrange &icons", items: [{ label: "By &name", checked: order === "name", radio: true, run: () => arrange("name") }, { label: "By &type", checked: order === "type", radio: true, run: () => arrange("type") }, { label: "&As delivered", checked: order === "", radio: true, run: () => arrange("") }] },
-      { label: "&Line up icons", run: () => { spots.clear(); placeIcons(); } },
+      {
+        label: "Arrange &icons",
+        items: [
+          { label: "By &name", checked: order === "name", radio: true, run: () => arrange("name") },
+          { label: "By &type", checked: order === "type", radio: true, run: () => arrange("type") },
+          { label: "&As delivered", checked: order === "", radio: true, run: () => arrange("") },
+        ],
+      },
+      {
+        label: "&Line up icons",
+        run: () => {
+          spots.clear();
+          placeIcons();
+        },
+      },
       null,
       { label: "&Add files...", icon: icon16("upload"), run: pickFiles },
       { label: "&Command Prompt", icon: icon16("console"), run: () => openConsole() },
       null,
       { label: "P&roperties", run: openDisplay },
     ],
-    { ...at, label: "Desktop" }
+    { ...at, label: "Desktop" },
   );
 }
 
@@ -220,22 +285,39 @@ function bindIcons() {
         rubber.el = h("div.rubber");
         layer.append(rubber.el);
       }
-      const box = { left: Math.min(x, rubber.x), top: Math.min(y, rubber.y), right: Math.max(x, rubber.x), bottom: Math.max(y, rubber.y) };
+      const box = {
+        left: Math.min(x, rubber.x),
+        top: Math.min(y, rubber.y),
+        right: Math.max(x, rubber.x),
+        bottom: Math.max(y, rubber.y),
+      };
       rubber.el.style.cssText = `left:${box.left}px;top:${box.top}px;width:${box.right - box.left}px;height:${box.bottom - box.top}px`;
-      choose(icons.filter(({ el }) => el.offsetLeft < box.right && el.offsetLeft + CELL > box.left && el.offsetTop < box.bottom && el.offsetTop + 60 > box.top));
+      choose(
+        icons.filter(
+          ({ el }) =>
+            el.offsetLeft < box.right &&
+            el.offsetLeft + CELL > box.left &&
+            el.offsetTop < box.bottom &&
+            el.offsetTop + 60 > box.top,
+        ),
+      );
     }
   });
   const drop = (ev) => {
     if (drag?.on) {
       const dx = Math.round((ev.clientX - drag.x) / pitch);
       const dy = Math.round((ev.clientY - drag.y) / CELL);
-      const overBin = document.elementsFromPoint(ev.clientX, ev.clientY).some((el) => icons.find((i) => i.id === "bin").el.contains(el));
+      const overBin = document
+        .elementsFromPoint(ev.clientX, ev.clientY)
+        .some((el) => icons.find((i) => i.id === "bin").el.contains(el));
       for (const { icon, ghost } of drag.ghosts) {
         ghost.remove();
         if (overBin && icon.program?.user) removeFile(icon.program.path);
         else {
           const spot = { x: Math.max(0, icon.spot.x + dx), y: Math.max(0, icon.spot.y + dy) };
-          const other = icons.find((i) => i !== icon && i.spot.x === spot.x && i.spot.y === spot.y && !drag.ghosts.some((g) => g.icon === i));
+          const other = icons.find(
+            (i) => i !== icon && i.spot.x === spot.x && i.spot.y === spot.y && !drag.ghosts.some((g) => g.icon === i),
+          );
           if (!other) spots.set(icon.id, spot);
         }
       }
@@ -285,8 +367,11 @@ function bindIcons() {
     if (way) {
       const [dx, dy] = way;
       // The nearest icon in that direction, one column or row off counting double.
-      const cost = (i) => Math.abs(i.spot.x - icon.spot.x) * (dx ? 1 : 3) + Math.abs(i.spot.y - icon.spot.y) * (dy ? 1 : 3);
-      next = icons.filter((i) => (dx ? (i.spot.x - icon.spot.x) * dx : (i.spot.y - icon.spot.y) * dy) > 0).sort((a, b) => cost(a) - cost(b))[0];
+      const cost = (i) =>
+        Math.abs(i.spot.x - icon.spot.x) * (dx ? 1 : 3) + Math.abs(i.spot.y - icon.spot.y) * (dy ? 1 : 3);
+      next = icons
+        .filter((i) => (dx ? (i.spot.x - icon.spot.x) * dx : (i.spot.y - icon.spot.y) * dy) > 0)
+        .sort((a, b) => cost(a) - cost(b))[0];
     } else if (ev.key === "Home") next = icons[0];
     else if (ev.key === "End") next = icons.at(-1);
     else if (ev.key === "Delete") {
@@ -294,7 +379,9 @@ function bindIcons() {
     } else if (ev.key === "a" && ev.ctrlKey) choose(icons);
     else if (/^[a-z0-9]$/i.test(ev.key) && !ev.ctrlKey && !ev.metaKey) {
       const at = icons.indexOf(icon);
-      next = [...icons.slice(at + 1), ...icons.slice(0, at)].find((i) => i.label.toLowerCase().startsWith(ev.key.toLowerCase()));
+      next = [...icons.slice(at + 1), ...icons.slice(0, at)].find((i) =>
+        i.label.toLowerCase().startsWith(ev.key.toLowerCase()),
+      );
     } else return;
     ev.preventDefault();
     if (next) {
@@ -325,14 +412,16 @@ function bindIcons() {
     area.classList.remove("drop-target");
     if (!ev.dataTransfer?.files.length) return;
     ev.preventDefault();
-    const inFiles = Boolean(ev.target.closest?.("#win-files"));
+    const inFiles = Boolean((ev.target as Element | null)?.closest?.("#win-files"));
     const added = await addFiles([...ev.dataTransfer.files], { open: inFiles });
     const runnable = added.map(programForFile).filter(Boolean);
     if (!inFiles && runnable.length) {
       const rect = area.getBoundingClientRect();
       const baseX = Math.max(0, Math.floor((ev.clientX - rect.left - 4) / pitch));
       const baseY = Math.max(0, Math.floor((ev.clientY - rect.top - 4) / CELL));
-      runnable.forEach((program, i) => spots.set(program.id, { x: baseX, y: baseY + i }));
+      runnable.forEach((program, i) => {
+        spots.set(program.id, { x: baseX, y: baseY + i });
+      });
       drawIcons();
       const dropped = runnable.map((p) => icons.find((i) => i.id === p.id)).filter(Boolean);
       if (dropped.length) {
@@ -363,7 +452,12 @@ function drawTasks() {
   }
   for (const win of shown) {
     if (!win.taskButton) {
-      win.taskButton = h("button.win2k-button.win2k-task.task", { "data-task": true }, image(icon16(win.icon)), h("span.task-name"));
+      win.taskButton = h(
+        "button.win2k-button.win2k-task.task",
+        { "data-task": true },
+        image(icon16(win.icon)),
+        h("span.task-name"),
+      );
       win.taskButton.addEventListener("click", () => {
         if (win.isActive) win.minimize();
         else win.open();
@@ -383,7 +477,8 @@ function drawTasks() {
       btn.setAttribute("aria-label", win.title);
     }
     const front = win.isActive && !win.isMin;
-    if (front && btn.getAttribute("aria-pressed") !== "true" && isSmall()) requestAnimationFrame(() => btn.scrollIntoView({ block: "nearest", inline: "nearest" }));
+    if (front && btn.getAttribute("aria-pressed") !== "true" && isSmall())
+      requestAnimationFrame(() => btn.scrollIntoView({ block: "nearest", inline: "nearest" }));
     btn.setAttribute("aria-pressed", String(front));
   }
 }
@@ -407,7 +502,17 @@ function programMenu() {
   return [
     { label: "&Games", icon: icon16("folder"), icons: 16, items: group("Games") },
     { label: "&Demos", icon: icon16("folder"), icons: 16, items: group("Demos") },
-    { label: "&Your programs", icon: icon16("folder"), icons: 16, items: own.length ? own.map(entry) : [{ label: "(Empty)", disabled: true }, { label: "&Add files...", icon: icon16("upload"), run: pickFiles }] },
+    {
+      label: "&Your programs",
+      icon: icon16("folder"),
+      icons: 16,
+      items: own.length
+        ? own.map(entry)
+        : [
+            { label: "(Empty)", disabled: true },
+            { label: "&Add files...", icon: icon16("upload"), run: pickFiles },
+          ],
+    },
     ...group("Tools"),
     { label: "&Command Prompt", icon: icon16("console"), run: () => openConsole() },
     { label: "Task &Manager", icon: icon16("taskmgr"), run: () => openTaskManager() },
@@ -428,15 +533,38 @@ function toggleStart(focusFirst = true) {
       { label: "&Zine on GitHub", icon: icon32("network"), href: REPO },
       null,
       { label: "&Programs", icon: icon32("exe"), icons: 16, items: programMenu },
-      { label: "&Documents", icon: icon32("document"), icons: 16, items: DOCS.map(([label, path]) => ({ label, icon: icon16("document"), href: BLOB + path })) },
-      { label: "&Settings", icon: icon32("settings"), icons: 16, items: [{ label: "&Display", icon: icon16("display"), run: openDisplay }, { label: "&Welcome", icon: icon16("zine"), run: () => openWelcome("start") }] },
+      {
+        label: "&Documents",
+        icon: icon32("document"),
+        icons: 16,
+        items: DOCS.map(([label, path]) => ({ label, icon: icon16("document"), href: BLOB + path })),
+      },
+      {
+        label: "&Settings",
+        icon: icon32("settings"),
+        icons: 16,
+        items: [
+          { label: "&Display", icon: icon16("display"), run: openDisplay },
+          { label: "&Welcome", icon: icon16("zine"), run: () => openWelcome("start") },
+        ],
+      },
       { label: "S&earch", icon: icon32("search"), run: () => openFind({}) },
       { label: "&Help", icon: icon32("help"), run: () => openHelp("start") },
       { label: "&Run...", icon: icon32("run"), run: openRun },
       null,
       { label: "Sh&ut Down...", icon: icon32("power"), run: openShutDown },
     ],
-    { x: box.left, y: box.top - 1, above: true, icons: 32, banner: true, label: "Start", back: btn, focusFirst, onClosed: () => btn.setAttribute("aria-expanded", "false") }
+    {
+      x: box.left,
+      y: box.top - 1,
+      above: true,
+      icons: 32,
+      banner: true,
+      label: "Start",
+      back: btn,
+      focusFirst,
+      onClosed: () => btn.setAttribute("aria-expanded", "false"),
+    },
   );
 }
 
@@ -446,7 +574,7 @@ function bindTaskbar() {
   byId("quick").append(
     tool({ glyph: icon16("desktop"), tip: "Show desktop", onclick: showDesktop }),
     tool({ glyph: icon16("computer"), tip: "Win32 API", onclick: () => openExplorer() }),
-    tool({ glyph: icon16("console"), tip: "Command Prompt", onclick: () => openConsole() })
+    tool({ glyph: icon16("console"), tip: "Command Prompt", onclick: () => openConsole() }),
   );
 
   const speaker = h("button.win2k-tray-icon.tray-btn", {
@@ -469,7 +597,7 @@ function bindTaskbar() {
     { id: "volume-flyout", role: "dialog", "aria-label": "Volume", hidden: true },
     h("div", { text: "Volume" }),
     h("div.win2k-volume-scale", null, volRange),
-    h("label.win2k-label", null, volMute, "Mute")
+    h("label.win2k-label", null, volMute, "Mute"),
   );
   const drawSpeaker = () => {
     const off = sound.muted || sound.volume === 0;
@@ -490,9 +618,20 @@ function bindTaskbar() {
   const unlockAudio = () => sound.wake();
   window.addEventListener("pointerdown", unlockAudio, { passive: true });
   window.addEventListener("keydown", unlockAudio, { passive: true });
-  const keys = h("button.win2k-tray-icon.tray-btn", { "aria-label": hasInput() ? "Keyboard and mouse input is ready" : "No keyboard and mouse input", onclick: aboutInput }, inputIcon());
+  const keys = h(
+    "button.win2k-tray-icon.tray-btn",
+    {
+      "aria-label": hasInput() ? "Keyboard and mouse input is ready" : "No keyboard and mouse input",
+      onclick: aboutInput,
+    },
+    inputIcon(),
+  );
   keys.dataset.tooltip = hasInput() ? "Keyboard and mouse reach your programs" : "Programs get no input yet";
-  const load = h("button.win2k-tray-icon.tray-btn", { "aria-label": "Task Manager", onclick: () => openTaskManager() }, image(icon16("taskmgr")));
+  const load = h(
+    "button.win2k-tray-icon.tray-btn",
+    { "aria-label": "Task Manager", onclick: () => openTaskManager() },
+    image(icon16("taskmgr")),
+  );
   const drawLoad = () => {
     load.dataset.tooltip = guests.size ? `${plural(guests.size, "program")} running` : "No program is running";
     load.hidden = !guests.size;
@@ -501,7 +640,43 @@ function bindTaskbar() {
   drawLoad();
   const clock = h("time.win2k-clock.clock");
   startClock(clock);
-  byId("tray").append(load, speaker, volFlyout, keys, clock);
+  const calEl = h("div.win2k-calendar");
+  const calFlyout = h(
+    "div.win2k-window.win2k-flyout.clock-flyout",
+    { role: "dialog", "aria-label": "Calendar", hidden: true },
+    calEl,
+  );
+  let calReady = false;
+  const setCalOpen = (open) => {
+    if (open && !calReady) {
+      calendar(calEl);
+      calReady = true;
+    }
+    calFlyout.hidden = !open;
+    clockBtn.setAttribute("aria-expanded", String(open));
+    if (open) calEl.querySelector('[tabindex="0"]')?.focus({ preventScroll: true });
+  };
+  const clockBtn = h(
+    "button.clock-btn",
+    {
+      type: "button",
+      "aria-haspopup": "dialog",
+      "aria-expanded": "false",
+      onclick: () => setCalOpen(calFlyout.hidden),
+    },
+    clock,
+  );
+  addEventListener("pointerdown", (ev) => {
+    if (!calFlyout.hidden && !calFlyout.contains(ev.target) && !clockBtn.contains(ev.target)) setCalOpen(false);
+  });
+  calFlyout.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      ev.stopPropagation();
+      setCalOpen(false);
+      clockBtn.focus();
+    }
+  });
+  byId("tray").append(load, speaker, volFlyout, keys, clockBtn, calFlyout);
 
   byId("taskbar").addEventListener("contextmenu", (ev) => {
     if (ev.target.closest(".task")) return;
@@ -516,7 +691,7 @@ function bindTaskbar() {
         null,
         { label: "&Task Manager", run: () => openTaskManager() },
       ],
-      { x: ev.clientX, y: ev.clientY, above: true, label: "Taskbar" }
+      { x: ev.clientX, y: ev.clientY, above: true, label: "Taskbar" },
     );
   });
   tasks.addEventListener("keydown", (ev) => {
@@ -563,33 +738,68 @@ function aboutInput() {
 /* --- Dialogs --- */
 
 function openRun() {
-  const input = h("input.win2k-edit.field", { type: "text", id: "run-line", autocomplete: "off", spellcheck: "false", list: "run-names", placeholder: "mines" });
-  const names = h("datalist", { id: "run-names" }, ...PROGRAMS.map((p) => new Option(p.label, p.id)), new Option("Version of the emulator", "zine --version"));
+  const existing = findWindow("run");
+  if (existing) return existing.open();
+  const input = h("input.win2k-edit.win2k-combo.field", {
+    type: "text",
+    id: "run-line",
+    autocomplete: "off",
+    spellcheck: "false",
+    list: "run-names",
+    placeholder: "mines",
+  });
+  const names = h(
+    "datalist",
+    { id: "run-names" },
+    ...PROGRAMS.map((p) => new Option(p.label, p.id)),
+    new Option("Version of the emulator", "zine --version"),
+  );
   const go = () => {
     const text = input.value.trim();
     if (!text) return;
     win.close();
-    if (!runLine(text)) messageBox({ title: "Run", icon: "stop", text: `There is no program '${text}' here. The Start menu lists what there is.` });
+    if (!runLine(text))
+      messageBox({
+        title: "Run",
+        icon: "stop",
+        text: `There is no program '${text}' here. The Start menu lists what there is.`,
+      });
   };
-  const win =
-    findWindow("run") ??
-    createWindow({
-      id: "run",
-      title: "Run",
-      icon: "run",
-      dialog: true,
-      width: 347,
-      focus: () => input,
-      place: (box, _w, height) => (isSmall() ? undefined : { x: 4, y: box.h - height - 4 }),
-      body: h(
-        "div.dialog-body",
+  const win = createWindow({
+    id: "run",
+    title: "Run",
+    icon: "run",
+    dialog: true,
+    width: 347,
+    focus: () => input,
+    place: (box, _w, height) => (isSmall() ? undefined : { x: 4, y: box.h - height - 4 }),
+    body: h(
+      "div.dialog-body",
+      null,
+      h(
+        "div.message",
         null,
-        h("div.message", null, image(icon32("run"), 32), h("p", { text: "Type the name of a program, and arguments if it takes any." })),
-        h("div.row", null, h("label", { for: "run-line", text: "Open:" }), input, names),
-        h("div.win2k-buttons.dialog-buttons", null, h("button.win2k-button.win2k-default.btn.default", { text: "OK", onclick: go }), h("button.win2k-button.btn", { text: "Cancel", onclick: () => win.close() }), h("button.win2k-button.btn", { text: "Browse...", onclick: () => { win.close(); openFiles(); } }))
+        image(icon32("run"), 32),
+        h("p", { text: "Type the name of a program, and arguments if it takes any." }),
       ),
-    });
+      h("div.row", null, h("label", { for: "run-line", text: "Open:" }), input, names),
+      h(
+        "div.win2k-buttons.dialog-buttons",
+        null,
+        h("button.win2k-button.win2k-default.btn.default", { text: "OK", onclick: go }),
+        h("button.win2k-button.btn", { text: "Cancel", onclick: () => win.close() }),
+        h("button.win2k-button.btn", {
+          text: "Browse...",
+          onclick: () => {
+            win.close();
+            openFiles();
+          },
+        }),
+      ),
+    ),
+  });
   win.open();
+  combo(input);
 }
 
 function openShutDown() {
@@ -599,7 +809,18 @@ function openShutDown() {
     standby: "Shows a picture until you press a key. Programs keep running.",
   };
   const text = h("p", { id: "shutdown-text", text: says.off });
-  const pick = select([["off", "Shut down"], ["restart", "Restart"], ["standby", "Stand by"]], "off", (value) => { text.textContent = says[value]; }, { "aria-label": "What to do", "aria-describedby": "shutdown-text" });
+  const pick = select(
+    [
+      ["off", "Shut down"],
+      ["restart", "Restart"],
+      ["standby", "Stand by"],
+    ],
+    "off",
+    (value) => {
+      text.textContent = says[value];
+    },
+    { "aria-label": "What to do", "aria-describedby": "shutdown-text" },
+  );
   const dimmer = h("div.dimmer");
   const behind = [area, byId("taskbar")];
   const go = () => {
@@ -624,8 +845,22 @@ function openShutDown() {
     },
     body: [
       h("img.about-banner", { src: "site/art/about-banner.svg", alt: "", width: 413, height: 77 }),
-      h("div.about", null, image(icon32("power"), 32), h("div", null, h("p", { text: "What do you want the computer to do?" }), pick, text)),
-      h("div.dialog-body", null, h("div.win2k-buttons.dialog-buttons", null, h("button.win2k-button.win2k-default.btn.default", { text: "OK", onclick: go }), h("button.win2k-button.btn", { text: "Cancel", onclick: () => win.close() }))),
+      h(
+        "div.about",
+        null,
+        image(icon32("power"), 32),
+        h("div", null, h("p", { text: "What do you want the computer to do?" }), pick, text),
+      ),
+      h(
+        "div.dialog-body",
+        null,
+        h(
+          "div.win2k-buttons.dialog-buttons",
+          null,
+          h("button.win2k-button.win2k-default.btn.default", { text: "OK", onclick: go }),
+          h("button.win2k-button.btn", { text: "Cancel", onclick: () => win.close() }),
+        ),
+      ),
     ],
   });
   document.body.append(dimmer, win.el);
@@ -635,12 +870,25 @@ function openShutDown() {
 
 function shutDown() {
   for (const guest of [...guests]) guest.stop();
-  const again = h("button.win2k-button.win2k-default.btn.default", { text: "Restart", onclick: () => location.reload() });
+  const again = h("button.win2k-button.win2k-default.btn.default", {
+    text: "Restart",
+    onclick: () => location.reload(),
+  });
   const back = h("button.win2k-button.btn", { text: "Back to the desktop", onclick: () => leave() });
   const screen = h(
     "div.off.safe",
     { role: "alertdialog", "aria-modal": "true", "aria-label": "Zine is shut down" },
-    h("div.win2k-window.window.built.active", null, h("div.win2k-titlebar.caption", null, h("span.win2k-titlebar-text.caption-text", { text: "Shut down Zine" })), h("div.dialog-body", null, h("div.message", null, image(icon32("power"), 32), h("p", { text: "It is now safe to close this page." })), h("div.win2k-buttons.dialog-buttons", null, again, back)))
+    h(
+      "div.win2k-window.window.built.active",
+      null,
+      h("div.win2k-titlebar.caption", null, h("span.win2k-titlebar-text.caption-text", { text: "Shut down Zine" })),
+      h(
+        "div.dialog-body",
+        null,
+        h("div.message", null, image(icon32("power"), 32), h("p", { text: "It is now safe to close this page." })),
+        h("div.win2k-buttons.dialog-buttons", null, again, back),
+      ),
+    ),
   );
   const main = [area, byId("taskbar")];
   const leave = () => {
@@ -662,8 +910,18 @@ function shutDown() {
 
 /* --- Display properties --- */
 
-const PAPERS = [["zine", "Zine"], ["tile", "Tiles"], ["none", "(None)"]];
-const COLORS = [["#3a6ea5", "Blue"], ["#008080", "Teal"], ["#445c04", "Green"], ["#585858", "Gray"], ["#000000", "Black"]];
+const PAPERS = [
+  ["zine", "Zine"],
+  ["tile", "Tiles"],
+  ["none", "(None)"],
+];
+const COLORS = [
+  ["#3a6ea5", "Blue"],
+  ["#008080", "Teal"],
+  ["#445c04", "Green"],
+  ["#585858", "Gray"],
+  ["#000000", "Black"],
+];
 
 export function applyDisplay() {
   byId("wallpaper").dataset.paper = prefs.get("paper", "zine");
@@ -676,7 +934,13 @@ export function applyDisplay() {
 
 function openDisplay() {
   findWindow("display")?.close();
-  const draft = { paper: prefs.get("paper", "zine"), color: prefs.get("color", COLORS[0][0]), saver: prefs.get("saver", "0"), fulldrag: prefs.get("fulldrag", ""), animate: prefs.get("animate", "") };
+  const draft = {
+    paper: prefs.get("paper", "zine"),
+    color: prefs.get("color", COLORS[0][0]),
+    saver: prefs.get("saver", "0"),
+    fulldrag: prefs.get("fulldrag", ""),
+    animate: prefs.get("animate", ""),
+  };
   const preview = h("span.monitor-screen");
   const draw = () => {
     color.disabled = draft.paper === "tile";
@@ -693,9 +957,58 @@ function openDisplay() {
   };
   const field = (id, label, control) => [h("label", { for: id, text: label }), control];
   const pages = [
-    ["Background", h("div.sheet-page", null, h("div.monitor", { "aria-hidden": "true" }, preview), h("div.settings", null, ...field("display-paper", "Wallpaper:", select(PAPERS, draft.paper, set("paper"), { id: "display-paper" })), ...field("display-color", "Color:", color)))],
-    ["Screen saver", h("div.sheet-page", null, h("div.monitor", { "aria-hidden": "true" }, h("span.monitor-screen.night")), h("div.settings", null, ...field("display-saver", "Falling blocks:", select([["0", "Never"], ["2", "After 2 minutes"], ["10", "After 10 minutes"]], draft.saver, set("saver"), { id: "display-saver" })), h("span"), h("div", null, h("button.win2k-button.btn", { text: "Preview", onclick: () => startSaver() }))))],
-    ["Effects", h("div.sheet-page", null, checkbox("Animate windows as they open and close", draft.animate === "1", flag("animate")), checkbox("Show window contents while dragging", draft.fulldrag === "1", flag("fulldrag")), h("p", { text: "Animations also stay off while your system asks for reduced motion." }))],
+    [
+      "Background",
+      h(
+        "div.sheet-page",
+        null,
+        h("div.monitor", { "aria-hidden": "true" }, preview),
+        h(
+          "div.settings",
+          null,
+          ...field("display-paper", "Wallpaper:", select(PAPERS, draft.paper, set("paper"), { id: "display-paper" })),
+          ...field("display-color", "Color:", color),
+        ),
+      ),
+    ],
+    [
+      "Screen saver",
+      h(
+        "div.sheet-page",
+        null,
+        h("div.monitor", { "aria-hidden": "true" }, h("span.monitor-screen.night")),
+        h(
+          "div.settings",
+          null,
+          ...field(
+            "display-saver",
+            "Falling blocks:",
+            select(
+              [
+                ["0", "Never"],
+                ["2", "After 2 minutes"],
+                ["10", "After 10 minutes"],
+              ],
+              draft.saver,
+              set("saver"),
+              { id: "display-saver" },
+            ),
+          ),
+          h("span"),
+          h("div", null, h("button.win2k-button.btn", { text: "Preview", onclick: () => startSaver() })),
+        ),
+      ),
+    ],
+    [
+      "Effects",
+      h(
+        "div.sheet-page",
+        null,
+        checkbox("Animate windows as they open and close", draft.animate === "1", flag("animate")),
+        checkbox("Show window contents while dragging", draft.fulldrag === "1", flag("fulldrag")),
+        h("p", { text: "Animations also stay off while your system asks for reduced motion." }),
+      ),
+    ],
   ];
   const { list, holder } = tabs("Display", pages);
   const save = () => {
@@ -708,7 +1021,24 @@ function openDisplay() {
     icon: "display",
     dialog: true,
     width: 360,
-    body: h("div.dialog-body", null, h("div.tabbed", null, list, holder), h("div.win2k-buttons.dialog-buttons", null, h("button.win2k-button.win2k-default.btn.default", { text: "OK", onclick: () => { save(); win.close(); } }), h("button.win2k-button.btn", { text: "Cancel", onclick: () => win.close() }), h("button.win2k-button.btn", { text: "Apply", onclick: save }))),
+    body: h(
+      "div.dialog-body",
+      null,
+      h("div.tabbed", null, list, holder),
+      h(
+        "div.win2k-buttons.dialog-buttons",
+        null,
+        h("button.win2k-button.win2k-default.btn.default", {
+          text: "OK",
+          onclick: () => {
+            save();
+            win.close();
+          },
+        }),
+        h("button.win2k-button.btn", { text: "Cancel", onclick: () => win.close() }),
+        h("button.win2k-button.btn", { text: "Apply", onclick: save }),
+      ),
+    ),
   });
   draw();
   win.open();
@@ -719,7 +1049,25 @@ export function startShell() {
   drawIcons();
   bindIcons();
   bindTaskbar();
-  for (const name of ["folder", "tcc", "sqlite", "mines", "skifree", "game-2048", "tobu", "libbet", "plasma", "badapple", "tunnel", "voxel", "fire3d", "run", "display", "power", "document"]) {
+  for (const name of [
+    "folder",
+    "tcc",
+    "sqlite",
+    "mines",
+    "skifree",
+    "game-2048",
+    "tobu",
+    "libbet",
+    "plasma",
+    "badapple",
+    "tunnel",
+    "voxel",
+    "fire3d",
+    "run",
+    "display",
+    "power",
+    "document",
+  ]) {
     new Image().src = icon16(name);
   }
   addEventListener("keydown", (ev) => {

@@ -5,7 +5,14 @@ const OVERSCAN = 8;
 const NARROW = 460;
 const MIN_COLUMN = 24;
 export function listview(box, { columns, sort, icon, compact, empty = "", signal }) {
+  if (signal?.aborted) {
+    const noop = () => {};
+    return { setItems: noop, sort: noop, select: noop, selected: () => {
+      return;
+    } };
+  }
   let items = [];
+  let labels = [];
   const rows = new Map;
   let at = -1;
   let height = 0;
@@ -13,7 +20,17 @@ export function listview(box, { columns, sort, icon, compact, empty = "", signal
   let touch = false;
   let order = sort;
   const widths = columns.map((column) => column.width);
-  const find = typeahead();
+  const nameAt = (i) => {
+    let text = labels[i];
+    if (text === undefined) {
+      const cell = columns[0]?.cell(items[i]) ?? "";
+      text = typeof cell === "string" ? cell : cell.textContent ?? "";
+      labels[i] = text;
+    }
+    return text;
+  };
+  let indices = [];
+  const find = typeahead(nameAt);
   const base = `win2k-lv-${Math.random().toString(36).slice(2, 8)}`;
   const head = el("div", { class: "win2k-header", role: "row", "aria-rowindex": "1" });
   const body = el("div", { class: "win2k-listview-rows", role: "rowgroup" });
@@ -21,7 +38,7 @@ export function listview(box, { columns, sort, icon, compact, empty = "", signal
     const button = column.compare ? el("button", { type: "button", text: column.label }) : false;
     if (button)
       button.addEventListener("click", () => sortBy(column.id));
-    return el("div", { class: column.numeric ? "win2k-header-item win2k-listview-number" : "win2k-header-item", role: "columnheader" }, button || column.label, sizer(i));
+    return el("div", { class: column.numeric ? "win2k-header-item win2k-listview-number" : "win2k-header-item", role: "columnheader" }, button || el("span", { text: column.label }), sizer(i));
   });
   function sizer(i) {
     const grip = el("span", { class: "win2k-header-grip" });
@@ -40,10 +57,12 @@ export function listview(box, { columns, sort, icon, compact, empty = "", signal
           size(before);
         else if (widths[i] !== before)
           sized();
-      });
+      }, signal);
     });
     grip.addEventListener("dblclick", () => {
-      const cells = [...rows.values()].map((row) => row.children[i]);
+      const cells = [...rows.values()].map((row) => row.children[i]).filter(Boolean);
+      if (!cells.length)
+        return;
       box.style.setProperty("--_cols", widths.map((width, c) => c === i ? "max-content" : `${width}px`).join(" "));
       size(Math.max(...cells.map((cell) => cell.offsetWidth)));
       sized();
@@ -97,14 +116,17 @@ export function listview(box, { columns, sort, icon, compact, empty = "", signal
       body.append(makeRow(at));
   };
   const measure = () => {
-    if (!box.clientWidth || !items.length)
+    if (!box.clientWidth)
       return;
     const small = compact !== undefined && box.clientWidth < NARROW;
     if (small !== narrow) {
       narrow = small;
       box.classList.toggle("win2k-listview-compact", narrow);
-      clear();
+      if (items.length)
+        clear();
     }
+    if (!items.length)
+      return;
     const probe = rows.values().next().value ?? body.appendChild(makeRow(0));
     if (probe.offsetHeight !== height) {
       height = probe.offsetHeight;
@@ -124,11 +146,15 @@ export function listview(box, { columns, sort, icon, compact, empty = "", signal
     const view = box.clientHeight - headHeight();
     if (top < box.scrollTop)
       box.scrollTop = top;
-    else if (top + height > box.scrollTop + view)
+    else if (view >= height && top + height > box.scrollTop + view)
       box.scrollTop = top + height - view;
     draw();
-    rows.get(at)?.setAttribute("aria-selected", "true");
-    box.setAttribute("aria-activedescendant", `${base}-${at}`);
+    const row = rows.get(at);
+    if (row) {
+      row.setAttribute("aria-selected", "true");
+      box.setAttribute("aria-activedescendant", row.id);
+    } else
+      box.removeAttribute("aria-activedescendant");
     if (changed)
       emit(box, "change", { items: [items[at]] });
   };
@@ -144,6 +170,8 @@ export function listview(box, { columns, sort, icon, compact, empty = "", signal
     const compare = column?.compare;
     const tie = columns[0]?.compare;
     items = compare ? next.toSorted((a, b) => sign * compare(a, b) || (tie?.(a, b) ?? 0)) : [...next];
+    labels = new Array(items.length);
+    indices = Array.from({ length: items.length }, (_, i) => i);
     heads.forEach((cell, i) => {
       if (compare && columns[i] === column) {
         cell.setAttribute("aria-sort", order?.descending ? "descending" : "ascending");
@@ -180,7 +208,7 @@ export function listview(box, { columns, sort, icon, compact, empty = "", signal
   const onControl = (event) => closest(event, "a, button, input") !== null;
   body.addEventListener("pointerdown", (event) => {
     touch = event.pointerType === "touch";
-    if (!touch && indexAt(event) >= 0)
+    if (!touch && event.button === 0 && !onControl(event) && indexAt(event) >= 0)
       go(indexAt(event));
   });
   body.addEventListener("click", (event) => {
@@ -203,23 +231,21 @@ export function listview(box, { columns, sort, icon, compact, empty = "", signal
     const to = {
       ArrowDown: at + 1,
       ArrowUp: Math.max(at, 1) - 1,
-      PageDown: at + page,
+      PageDown: at < 0 ? 0 : at + page,
       PageUp: at - page,
       Home: 0,
       End: items.length - 1
     }[key];
     if (to !== undefined)
       go(to);
-    else if (key === "Enter")
+    else if (key === "Enter") {
+      if (at < 0)
+        return;
       activate();
-    else if (key.length === 1) {
-      const names = items.map((item, i) => {
-        const name = columns[0]?.cell(item) ?? "";
-        return { i, textContent: typeof name === "string" ? name : name.textContent };
-      });
-      const found = find(key, names, at);
-      if (found)
-        go(found.i);
+    } else if (key.length === 1) {
+      const found = find(key, indices, at);
+      if (found !== undefined)
+        go(found);
     } else
       return;
     event.preventDefault();

@@ -26,7 +26,9 @@ pub const is_x86_64 = builtin.target.cpu.arch == .x86_64;
 
 pub fn yield() void {
     // A host that refuses to yield is not an error the guest can act on.
-    std.Thread.yield() catch {};
+    std.Thread.yield() catch |err| switch (err) {
+        error.SystemCannotYield => {},
+    };
 }
 
 pub const sleep = runtime.hostSleep;

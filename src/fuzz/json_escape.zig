@@ -1,31 +1,13 @@
-//! Fuzz harness for the JSON string escapers guest text crosses on its
-//! way to the web UI.
+//! Fuzz harness for the three guest-to-JSON escapers: `json_escape.jsonEscape`,
+//! `jsonEscapeAppend`, and `loader/json_utils.writeJsonString`.
 //!
-//! One input is one guest-chosen string (window title, menu/dialog text,
-//! filename, CP1252 byte reaching a UTF-8 store), exactly as a `*A`/`W`
-//! API or a resource parser hands it to an escaper.
-//!
-//! Three escapers share one contract and must agree:
-//! `json_escape.jsonEscape` (src/json_escape.zig) (fixed buffer), `jsonEscapeAppend`
-//! (builder), and `loader/json_utils.writeJsonString` (resource parsers).
-//! Their documented differences are only the framing ones: CR dropped by
-//! the gui pair (CRLF -> LF), `writeJsonString` spells controls `< 0x20`
-//! as `\uXXXX` (including `\n`,`\t`,...) and emits `\uFFFD` escapes for
-//! invalid bytes where the gui pair emits raw U+FFFD bytes. Decoded
-//! values must therefore agree across all three, modulo CR removal and
-//! the `\b`/`\f`/`\n`/`\r`/`\t` short escapes (which decode identically).
-//!
-//! Contracts checked, beyond absence of crashes:
-//! - escaped output, wrapped in quotes, parses as JSON and is valid UTF-8;
-//! - no raw control byte (`< 0x20`) and no unescaped `"`/`\` survives in
-//!   the escaped body (a raw one means the client frame is unparseable);
-//! - all three escapers decode to the same string (gui pair: CR removed;
-//!   loader: CR preserved via `\u000d`);
-//! - fixed-buffer `jsonEscape` at every truncated capacity is a prefix of
-//!   the full escape (never half an escape, never past the buffer:
-//!   canary-checked) and still parses when wrapped;
-//! - valid UTF-8 input without CR round-trips byte-for-byte through the
-//!   gui pair.
+//! Contracts checked:
+//! - Quoted output is valid UTF-8 and parses as JSON.
+//! - No raw control byte (`< 0x20`) or unescaped `"`/`\` survives.
+//! - All three decode identically (GUI pair strips CR; loader preserves CR as `\u000d`).
+//! - Fixed-buffer `jsonEscape` at any capacity emits a valid JSON prefix with no
+//!   half-escapes or sentinel overwrite.
+//! - Valid CR-free UTF-8 round-trips byte-for-byte through the GUI pair.
 
 const std = @import("std");
 const json_escape = @import("../json_escape.zig");

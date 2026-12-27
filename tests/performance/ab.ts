@@ -73,11 +73,17 @@ const summary = Object.fromEntries(
     return [metric, { baseline: quantile(base, 0.5), candidate: quantile(candidate, 0.5), ratioQuartiles: ratio }];
   }),
 );
-console.log(`${"metric".padEnd(12)}${"baseline".padStart(12)}${"candidate".padStart(12)}   ratio p50 [p25, p75]  n=${rounds}`);
+console.log(
+  `${"metric".padEnd(12)}${"baseline".padStart(12)}${"candidate".padStart(12)}   ratio p50 [p25, p75]  n=${rounds}`,
+);
 for (const [metric, row] of Object.entries(summary)) {
   const [low, mid, high] = row.ratioQuartiles ?? [NaN, NaN, NaN];
   console.log(
     `${metric.padEnd(12)}${row.baseline.toFixed(2).padStart(12)}${row.candidate.toFixed(2).padStart(12)}   ${mid!.toFixed(3)} [${low!.toFixed(3)}, ${high!.toFixed(3)}]`,
   );
 }
-if (jsonPath) await Bun.write(jsonPath, `${JSON.stringify({ baseline: head[0], candidate: head[1], args: guest, rounds, summary, samples }, null, 1)}\n`);
+if (jsonPath)
+  await Bun.write(
+    jsonPath,
+    `${JSON.stringify({ baseline: head[0], candidate: head[1], args: guest, rounds, summary, samples }, null, 1)}\n`,
+  );

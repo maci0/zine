@@ -1,38 +1,13 @@
-//! Fuzz harness for the guest `SYSTEMTIME` date/time formatters behind
-//! `GetDateFormatA`/`GetTimeFormatA` in `win32/kernel32/locale.zig`
-//! (`stub_GetDateFormatA`, `stub_GetTimeFormatA`).
+//! Fuzz harness for `GetDateFormatA`/`GetTimeFormatA` (`win32/kernel32/locale.zig`).
+//! Input is 20 bytes: 8 full-range `u16` `SYSTEMTIME` fields + flags + capacity
+//! (`lpFormat` is null; guest pointers are host pointers on native).
 //!
-//! One input is 20 guest-chosen bytes: eight `u16` `SYSTEMTIME` fields
-//! (16 bytes, exactly the struct the guest fills) plus a flags word and
-//! a capacity selector. Every field is full-range `u16` (month 0 and 65535, day
-//! 0, hour 65535, year 0 and 65535) because the guest struct is untrusted and
-//! the stubs fold or recompute rather than validate: month folds mod 12 into
-//! the name table, a real calendar date recomputes its weekday through
-//! `daysFromCivil`, garbage dates fold the caller's weekday mod 7, and the
-//! 12-hour clock folds mod 12. A mistake there indexes a name table out of
-//! bounds, traps in `getDaysInMonth`/calendar arithmetic, or writes past the
-//! caller's buffer.
-//!
-//! The stubs read the struct and write the buffer through
-//! `trace.addr`, which is the identity on native hosts, so the harness
-//! passes host pointers exactly as the locale unit tests do. The
-//! `lpFormat` picture pointer is ignored by both stubs (documented
-//! fallback), so the harness passes null.
-//!
-//! Contracts checked for every flag combination the bits select:
-//!
-//! - the size query (`cch == 0`) agrees with the formatted length, and
-//!   a successful call returns text+NUL that repeats identically;
-//! - a too-small, zero, or negative capacity fails with 0 and writes
-//!   nothing (sentinel-checked);
-//! - output stays inside the 64-byte staging the stubs format into and
-//!   the caller's sentinel-guarded window, NUL-terminated at the
-//!   returned length;
-//! - a real calendar date's weekday name round-trips through
-//!   `civil_time`: the name at `(daysFromCivil + 4) mod 7` is the one
-//!   printed (pair assertion across the formatting boundary);
-//! - the day/month names printed for garbage fields are always members
-//!   of the stub's tables.
+//! Contracts checked:
+//! - Size query (`cch == 0`) equals formatted length; repeat calls match.
+//! - Too-small, zero, or negative capacity returns 0 and writes nothing (sentinel-checked).
+//! - Output fits the 64-byte staging buffer and caller window, NUL-terminated at returned length.
+//! - Real calendar dates match `civil_time` weekday `(daysFromCivil + 4) mod 7`;
+//!   garbage fields still resolve to valid stub table entries.
 
 const std = @import("std");
 const locale = @import("../win32/kernel32/locale.zig");

@@ -1,27 +1,11 @@
-//! Shared manifest for build-time asset digests and compression and server
-//! routing. Every embedded or document-referenced asset has a route.
+//! Build-time asset manifest for digests, gzip precompression, and server routing.
 //!
-//! List dependencies first: the build rewrites references using earlier
-//! assets' digests. The document comes last because it references the script.
-//!
-//! `precompress` enables gzip for the document, styles, scripts, and favicon,
-//! which every visit transfers before paint or script execution or fetches by
-//! URL. Favicon sizes are 961 B raw, 457 B gzip from source, and ~270 B gzip
-//! embedded after stripping. The already-compressed `assets/og.png` relies
-//! on palette encoding for savings.
-//!
-//! Paint icons are a few hundred bytes each and inlined in
-//! the document or script. This adds ~2.5 KiB compressed on the critical
-//! path and removes one request per icon on both first and later paints.
-//! The URL-fetched favicon is listed and served under its document-supplied
-//! digest, so repeat visits skip revalidation. Crawlers that skip the
-//! document can still fetch `/assets/favicon.svg` with revalidation.
-//! The 1200x630 social card uses the same digested route via `og:image`,
-//! giving link-preview crawlers the full card instead of the 16px favicon.
-//!
-//! `/win2kcss/...` routes referenced by `index.html` and `app.js` will be
-//! mounted from the `win2kcss` package's `win2kcss.zig` once its release tag
-//! is pinned in `build.zig.zon`.
+//! Order dependencies first so later assets rewrite earlier digested URLs; `index.html`
+//! comes last. `precompress` gzips text/SVG assets on the critical path (`assets/og.png`
+//! is already palette-compressed). Small paint icons are inlined (~2.5 KiB gzip) to avoid
+//! per-icon requests; `/assets/favicon.svg` and the 1200x630 `og:image` use digested URLs
+//! (while bare `/assets/favicon.svg` remains fetchable for crawlers). `/win2kcss/...`
+//! routes come from the `win2kcss` package.
 
 pub const Asset = struct {
     /// Path under `src/gui`, and the name the build's options module carries

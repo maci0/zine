@@ -176,6 +176,11 @@ pub const Guest = struct {
 /// Active configuration. Set once by `initFromEnv` at startup.
 pub var web_server: WebServer = .{};
 
+/// Native OS sandbox toggle (`ZINE_SANDBOX`). Presence enables Linux Landlock
+/// or macOS Seatbelt, equivalent to `--sandbox`. Ignored on WASI, where
+/// preopens already confine the process.
+pub var sandbox_enabled: bool = false;
+
 /// Same lifetime, for the guest clock.
 pub var clock: Clock = .{};
 
@@ -235,6 +240,7 @@ pub fn initFromEnv(env: *const std.process.Environ.Map) InitError!void {
     const shared = try parseShared(env);
     warnUnknownVars(env);
     web_server = parsed;
+    sandbox_enabled = env.get("ZINE_SANDBOX") != null;
     applyShared(shared);
 }
 
@@ -247,6 +253,7 @@ const known_env_vars = [_][]const u8{
     "ZINE_PROFILE",
     "ZINE_WEB_HOST",
     "ZINE_WEB_PORT",
+    "ZINE_SANDBOX",
     "ZINE_VIRTUAL_CLOCK_NS",
     "ZINE_CLOCK_STEP_NS",
     "ZINE_CWD",
@@ -270,11 +277,12 @@ pub fn findUnknownVars(env: *const std.process.Environ.Map, allocator: std.mem.A
     return unknown.toOwnedSlice(allocator);
 }
 
-/// The settings only a build with a web server reads. A WASI run ignores them,
-/// so without a report it would look configured and serve nothing.
+/// The settings only a native build reads. A WASI run ignores them, so without
+/// a report it would look configured while the setting has no effect.
 const web_only_vars = [_][]const u8{
     "ZINE_WEB_HOST",
     "ZINE_WEB_PORT",
+    "ZINE_SANDBOX",
 };
 
 /// The web-only variables present in `env`.
@@ -735,11 +743,31 @@ test "only the web settings are reported to a build with no web server" {
     try std.testing.expectEqualStrings("ZINE_WEB_HOST", both[0]);
     try std.testing.expectEqualStrings("ZINE_WEB_PORT", both[1]);
 
+    try env.put("ZINE_SANDBOX", "1");
+    const with_sandbox = try findWebOnlyVars(&env, allocator);
+    defer allocator.free(with_sandbox);
+    try std.testing.expectEqual(@as(usize, 3), with_sandbox.len);
+    try std.testing.expectEqualStrings("ZINE_SANDBOX", with_sandbox[2]);
+
     // A web setting the build does not read is not an unknown one either: the
     // two passes report different mistakes and must not both name it.
     const unknown = try findUnknownVars(&env, allocator);
     defer allocator.free(unknown);
     try std.testing.expectEqual(@as(usize, 0), unknown.len);
+}
+
+test "ZINE_SANDBOX toggles sandbox_enabled by presence" {
+    const saved = sandbox_enabled;
+    defer sandbox_enabled = saved;
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+
+    try initFromEnv(&env);
+    try std.testing.expect(!sandbox_enabled);
+
+    try env.put("ZINE_SANDBOX", "");
+    try initFromEnv(&env);
+    try std.testing.expect(sandbox_enabled);
 }
 
 test "guest seed parses decimal and hex, rejects bad values untouched" {

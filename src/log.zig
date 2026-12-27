@@ -239,33 +239,15 @@ fn redactHome(body: []u8) []const u8 {
 
 // ── Control character neutralization ────────────────────────────────
 
-/// Every record quotes guest-controlled text: file names, window titles,
-/// registry values, module paths. A guest that puts an escape sequence in any
-/// of them drives the terminal that renders the log (OSC 52 rewrites the
-/// clipboard, OSC 0/2 rewrites the window title, CSI erases earlier output),
-/// and a carriage return replays a line over an earlier one. Both hide records
-/// from the reader. Tab survives; newline does not, so guest text
-/// cannot forge a log record that reads as a host record. Callers end their
-/// format string with a newline, which this escapes to `\x0a`; `emit` then
-/// appends the record's own terminator.
-/// The C0 range alone is not enough: DEL and the C1 controls (U+0080..U+009F,
-/// CSI among them, raw or UTF-8-encoded) drive terminals the same way, and
-/// the Unicode bidi controls (U+061C, U+200E..U+200F, U+202A..U+202E,
-/// U+2066..U+2069) reorder the rendered record so a guest name can make the
-/// displayed path or value read as another one. Those code points are
-/// escaped too; a raw C1 byte that is not part of a valid UTF-8 sequence is
-/// escaped as well, while the continuation bytes of a printable character
-/// pass through.
-/// Each byte becomes at most `\xNN`, so a body of `n` bytes needs 4n of
-/// room and never truncates.
+/// Escapes terminal-control and log-forging sequences from guest-controlled text:
+/// C0 (except tab; newline becomes `\x0a` so `emit` owns record boundaries), DEL,
+/// C1 (U+0080..U+009F and lone raw C1 bytes), and Unicode bidi controls
+/// (U+061C, U+200E..U+200F, U+202A..U+202E, U+2066..U+2069). Printable UTF-8
+/// continuation bytes pass through. Each byte expands to at most `\xNN` (`dst.len >= 4*src.len`).
 fn neutralizeControlChars(src: []const u8, dst: []u8) []const u8 {
     std.debug.assert(src.len * 4 <= dst.len);
-    // Most records contain no control byte at all; one vector scan proves
-    // it and the copy loop (a byte at a time) is skipped. The scan flags
-    // every byte that can start an escaped sequence: C0/C1/DEL bytes and
-    // the lead bytes of the UTF-8 forms of the bidi controls (0xD8 for
-    // U+061C, 0xE2 for the rest), so a record holding only a bidi control
-    // still takes the copy loop and the loop decides per code point.
+    // Fast-path scan: skip per-byte escaping when no C0/C1/DEL or bidi lead byte
+    // (0xD8 for U+061C, 0xE2 for U+20xx) appears.
     var has_control = false;
     for (src) |c| {
         if ((c < 0x20 and c != '\t') or c == 0x7f or (c >= 0x80 and c <= 0x9f) or c == 0xd8 or c == 0xe2) {

@@ -25,7 +25,9 @@ for (let i = 0; i < argv.length; i += 1) {
 }
 
 if (!expectType || !replyJson) {
-  console.error("Usage: bun tests/scripts/ws_dialog.ts --expect <type> --reply <json> [--url <ws-url>] [--timeout-ms <ms>]");
+  console.error(
+    "Usage: bun tests/scripts/ws_dialog.ts --expect <type> --reply <json> [--url <ws-url>] [--timeout-ms <ms>]",
+  );
   process.exit(2);
 }
 
@@ -38,10 +40,7 @@ const timer = setTimeout(() => {
 let sent = false;
 
 ws.onmessage = (ev) => {
-  const raw =
-    typeof ev.data === "string"
-      ? ev.data
-      : new TextDecoder().decode(ev.data as ArrayBuffer);
+  const raw = typeof ev.data === "string" ? ev.data : new TextDecoder().decode(ev.data as ArrayBuffer);
   const text = raw.startsWith("AUD\0") ? raw.slice(4) : raw;
   let obj: { type?: string };
   try {

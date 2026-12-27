@@ -2,11 +2,12 @@
  * The Command Prompt: the output of every program, and a prompt that starts
  * programs by name.
  */
-import { closeMenus } from "./menu.js";
+
+import { openEditor } from "./editor.js";
 import { files, removeFile } from "./files.js";
 import { guests, launch, settings } from "./guest.js";
-import { openEditor } from "./editor.js";
 import { openAbout } from "./help.js";
+import { closeMenus } from "./menu.js";
 import { PROGRAMS, programById, programForFile } from "./programs.js";
 import { h, plural } from "./ui.js";
 import { createWindow, findWindow } from "./wm.js";
@@ -15,7 +16,14 @@ const MAX_PIECES = 4000;
 const HISTORY = 50;
 
 const output = h("pre", { role: "log", "aria-label": "Program output" });
-const input = h("input.prompt", { type: "text", "aria-label": "Command", autocomplete: "off", autocapitalize: "off", spellcheck: "false", enterkeyhint: "go" });
+const input = h("input.prompt", {
+  type: "text",
+  "aria-label": "Command",
+  autocomplete: "off",
+  autocapitalize: "off",
+  spellcheck: "false",
+  enterkeyhint: "go",
+});
 const line = h("div.console-line", null, h("span", { text: "C:\\>" }), input);
 const pane = h("div.console", null, output, line);
 const past = [];
@@ -23,7 +31,7 @@ let recall = 0;
 let queue = [];
 
 /** Appends text; `kind` is "err", "meta" or null for plain output. */
-export function print(text, kind) {
+export function print(text: string, kind?: string) {
   const last = queue.at(-1);
   if (last && last.kind === kind) last.text += text;
   else queue.push({ text, kind });
@@ -39,7 +47,7 @@ function flush() {
   pane.scrollTop = pane.scrollHeight;
 }
 
-export function openConsole(from) {
+export function openConsole(from?: any) {
   const win =
     findWindow("console") ??
     createWindow({
@@ -83,14 +91,22 @@ const say = (text) => print(`${text}\n`, null);
 function directory() {
   const rows = [
     ...PROGRAMS.map((p) => `${(`${p.id}.exe`).padEnd(24)}${p.label}`),
-    ...[...files.keys()].sort().map((path) => `${path.replace("/drive_c/", "").replaceAll("/", "\\").padEnd(24)}${files.get(path).length.toLocaleString("en-US")} bytes`),
+    ...[...files.keys()]
+      .sort()
+      .map(
+        (path) =>
+          `${path.replace("/drive_c/", "").replaceAll("/", "\\").padEnd(24)}${files.get(path).length.toLocaleString("en-US")} bytes`,
+      ),
   ];
   say(` Directory of C:\\\n\n${rows.map((r) => `  ${r}`).join("\n")}\n`);
   say(`  ${plural(rows.length, "file")}`);
 }
 
 const COMMANDS = {
-  help: () => say("  dir            list programs and files\n  <program>      run it; arguments follow the name\n  type <file>    print a file\n  del <file>     move a file of yours to the bin\n  trace on|off   log every Win32 call (ZINE_TRACE=1)\n  zine --version print the version of the emulator\n  cls            clear the screen\n  exit           close this window"),
+  help: () =>
+    say(
+      "  dir            list programs and files\n  <program>      run it; arguments follow the name\n  type <file>    print a file\n  del <file>     move a file of yours to the bin\n  trace on|off   log every Win32 call (ZINE_TRACE=1)\n  zine --version print the version of the emulator\n  cls            clear the screen\n  exit           close this window",
+    ),
   dir: directory,
   ls: directory,
   cls: () => output.replaceChildren(),
@@ -117,11 +133,16 @@ function ownPath(name) {
   return [...files.keys()].find((p) => p.toLowerCase() === wanted.toLowerCase()) ?? wanted;
 }
 
-export const runVersion = () => launch({ id: "version", label: "zine --version", icon: "zine", host: true, args: ["--version"] });
+export const runVersion = () =>
+  launch({ id: "version", label: "zine --version", icon: "zine", host: true, args: ["--version"] });
 
 /** Runs what was typed at a prompt or in the Run box; says so when it is unknown. */
 export function runLine(text) {
-  const [name = "", ...args] = text.trim().match(/"[^"]*"|\S+/g)?.map((w) => w.replaceAll('"', "")) ?? [];
+  const [name = "", ...args] =
+    text
+      .trim()
+      .match(/"[^"]*"|\S+/g)
+      ?.map((w) => w.replaceAll('"', "")) ?? [];
   const word = name.toLowerCase();
   if (!word) return true;
   if (word === "zine" && (args.length === 0 || args[0] === "--version")) runVersion();

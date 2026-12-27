@@ -80,7 +80,7 @@ The native build serves the same kind of desktop at `http://127.0.0.1:1995`:
 ## Usage
 
 > [!WARNING]
-> Zine is not a sandbox. Guest `Z:\` and absolute POSIX paths still reach the host filesystem. See the [threat model](docs/THREAT_MODEL.md).
+> Zine is not sandboxed by default: guest `Z:\` and absolute POSIX paths reach the host filesystem. Pass `--sandbox` (or `ZINE_SANDBOX=1`) to confine the process with Linux Landlock or macOS Seatbelt (`drive_c/` rw, target dir ro, network blocked; extend with `--sandbox-ro`, `--sandbox-rw`, `--sandbox-net`). See the [threat model](docs/THREAT_MODEL.md).
 
 ```sh
 # Run a Windows executable

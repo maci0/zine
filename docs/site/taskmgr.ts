@@ -3,6 +3,7 @@ import { guestEvents, guests, launch } from "./guest.js";
 import { ListView } from "./listview.js";
 import { menuBar } from "./menu.js";
 import { h, icon16, plural, tabs } from "./ui.js";
+import { graph as wireGraph } from "./win2kcss/js/graph.js";
 import { createWindow, events, findWindow, windows } from "./wm.js";
 
 const SAMPLES = 60;
@@ -14,7 +15,7 @@ const seconds = (ms) => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
 
-export function openTaskManager(from) {
+export function openTaskManager(from?: any) {
   return (findWindow("tasks") ?? build()).open(from);
 }
 
@@ -26,7 +27,13 @@ function build() {
     label: "Open windows",
     columns: [
       { id: "task", label: "Task", width: 236, cell: (w) => w.title, sort: text((w) => w.title) },
-      { id: "state", label: "Status", width: 90, cell: (w) => (w.isMin ? "Minimized" : "Running"), sort: text((w) => w.isMin) },
+      {
+        id: "state",
+        label: "Status",
+        width: 90,
+        cell: (w) => (w.isMin ? "Minimized" : "Running"),
+        sort: text((w) => w.isMin),
+      },
     ],
     icon: (w) => icon16(w.icon),
     sort: { id: "task" },
@@ -35,18 +42,48 @@ function build() {
     onSelect: drawButtons,
   });
   const kill = h("button.win2k-button.btn", { text: "End process", onclick: () => processes.selected?.stop() });
-  const again = h("button.win2k-button.btn", { text: "Run again", onclick: () => {
-    const guest = processes.selected;
-    if (guest) launch(guest.program, { ...guest.options, replace: guest });
-  } });
+  const again = h("button.win2k-button.btn", {
+    text: "Run again",
+    onclick: () => {
+      const guest = processes.selected;
+      if (guest) launch(guest.program, { ...guest.options, replace: guest });
+    },
+  });
   const processes = new ListView({
     label: "Programs",
     columns: [
       { id: "name", label: "Image name", width: 126, cell: (g) => g.program.label, sort: text((g) => g.program.label) },
-      { id: "time", label: "Time", width: 48, num: true, cell: (g) => seconds(performance.now() - g.started), sort: (a, b) => b.started - a.started },
-      { id: "fps", label: "FPS", width: 40, num: true, cell: (g) => (g.resting ? "idle" : String(g.fps)), sort: (a, b) => a.fps - b.fps },
-      { id: "frames", label: "Frames", width: 60, num: true, cell: (g) => g.frames.toLocaleString("en-US"), sort: (a, b) => a.frames - b.frames },
-      { id: "size", label: "Screen", width: 62, cell: (g) => (g.width ? `${g.width}x${g.height}` : "console"), sort: (a, b) => a.width - b.width },
+      {
+        id: "time",
+        label: "Time",
+        width: 48,
+        num: true,
+        cell: (g) => seconds(performance.now() - g.started),
+        sort: (a, b) => b.started - a.started,
+      },
+      {
+        id: "fps",
+        label: "FPS",
+        width: 40,
+        num: true,
+        cell: (g) => (g.resting ? "idle" : String(g.fps)),
+        sort: (a, b) => a.fps - b.fps,
+      },
+      {
+        id: "frames",
+        label: "Frames",
+        width: 60,
+        num: true,
+        cell: (g) => g.frames.toLocaleString("en-US"),
+        sort: (a, b) => a.frames - b.frames,
+      },
+      {
+        id: "size",
+        label: "Screen",
+        width: 62,
+        cell: (g) => (g.width ? `${g.width}x${g.height}` : "console"),
+        sort: (a, b) => a.width - b.width,
+      },
     ],
     icon: (g) => icon16(g.program.icon),
     sort: { id: "name" },
@@ -54,10 +91,19 @@ function build() {
     onOpen: (g) => g.win?.open(),
     onSelect: drawButtons,
   });
-  const graph = h("canvas.graph", { width: 320, height: 120, role: "img", "aria-label": "Frames per second of all programs over the last minute" });
-  const now = h("dd.num");
-  const best = h("dd.num");
-  const count = h("dd.num");
+  const SVG = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Frames per second of all programs over the last minute");
+  svg.append(document.createElementNS(SVG, "polyline"));
+  const graphBox = h("div.win2k-graph.perf-graph", null, svg);
+  const plot = wireGraph(graphBox, { max: 60, step: 4 });
+  const meter = h("meter", { value: "0", max: "60", "aria-label": "Frames per second" }, "0 FPS");
+  const gaugeText = h("span", { text: "0 FPS" });
+  const gauge = h("div.win2k-gauge.perf-gauge", null, meter, gaugeText);
+  const now = h("dd.num", { text: "0" });
+  const best = h("dd.num", { text: "0" });
+  const count = h("dd.num", { text: "0 programs" });
   const history = [];
 
   function drawButtons() {
@@ -67,7 +113,10 @@ function build() {
   const left = h("span");
   const right = h("span");
   function draw() {
-    apps.setItems(windows.filter((w) => !w.opts.dialog && w.id !== "tasks"), { keep: true });
+    apps.setItems(
+      windows.filter((w) => !w.opts.dialog && w.id !== "tasks"),
+      { keep: true },
+    );
     processes.setItems([...guests], { keep: true });
     left.textContent = `Programs: ${guests.size}`;
     right.textContent = `Frames per second: ${rate()}`;
@@ -75,52 +124,61 @@ function build() {
   }
   const rate = () => [...guests].reduce((sum, g) => sum + (g.resting ? 0 : g.fps), 0);
 
-  function drawGraph() {
-    const width = graph.clientWidth;
-    const height = graph.clientHeight;
-    if (!width) return;
-    if (graph.width !== width || graph.height !== height) Object.assign(graph, { width, height });
-    const ctx = graph.getContext("2d");
-    const top = Math.max(60, Math.ceil(Math.max(0, ...history) / 60) * 60);
-    ctx.fillStyle = "#000";
-    ctx.fillRect(0, 0, width, height);
-    ctx.fillStyle = "#008040";
-    const shift = (history.moved ?? 0) % 12;
-    for (let x = width - 1 - shift; x >= 0; x -= 12) ctx.fillRect(x, 0, 1, height);
-    for (let y = height - 1; y >= 0; y -= 12) ctx.fillRect(0, y, width, 1);
-    ctx.fillStyle = "#00ff00";
-    const step = width / SAMPLES;
-    const yOf = (value) => Math.round((height - 3) * (1 - value / top)) + 1;
-    history.forEach((value, i) => {
-      const x = Math.round(width - (history.length - i) * step);
-      const y = yOf(value);
-      const next = yOf(history[i + 1] ?? value);
-      ctx.fillRect(x, y, Math.ceil(step), 1);
-      ctx.fillRect(Math.round(x + step) - 1, Math.min(y, next), 1, Math.abs(next - y) + 1);
-    });
-    now.textContent = String(history.at(-1) ?? 0);
-    best.textContent = String(Math.max(0, ...history));
+  function drawPerf() {
+    const fps = history.at(-1) ?? rate();
+    meter.value = Math.min(60, fps);
+    meter.textContent = gaugeText.textContent = `${fps} FPS`;
+    now.textContent = String(fps);
+    best.textContent = String(Math.max(0, ...history, fps));
     count.textContent = plural(guests.size, "program");
   }
 
   function tick() {
-    history.push(rate());
-    history.moved = (history.moved ?? 0) + 5;
+    const fps = rate();
+    history.push(fps);
     if (history.length > SAMPLES) history.shift();
+    plot.push(fps);
     if (!document.hidden && !win.isMin) {
       draw();
-      drawGraph();
+      drawPerf();
     }
   }
 
   const pages = [
     ["Applications", h("div.sheet-page", null, apps.el, h("div.win2k-buttons.dialog-buttons", null, end, go))],
     ["Processes", h("div.sheet-page", null, processes.el, h("div.win2k-buttons.dialog-buttons", null, again, kill))],
-    ["Performance", h("div.sheet-page", null, h("fieldset.win2k-groupbox.group.grows", null, h("legend", { text: "Frames per second" }), graph), h("fieldset.win2k-groupbox.group", null, h("legend", { text: "Totals" }), h("dl.facts", null, h("dt", { text: "Now:" }), now, h("dt", { text: "Highest in the last minute:" }), best, h("dt", { text: "Running:" }), count)))],
+    [
+      "Performance",
+      h(
+        "div.sheet-page",
+        null,
+        h(
+          "div.perf-row",
+          null,
+          h("fieldset.win2k-groupbox.group", null, h("legend", { text: "FPS" }), gauge),
+          h("fieldset.win2k-groupbox.group.grows", null, h("legend", { text: "Frames per second history" }), graphBox),
+        ),
+        h(
+          "fieldset.win2k-groupbox.group",
+          null,
+          h("legend", { text: "Totals" }),
+          h(
+            "dl.facts",
+            null,
+            h("dt", { text: "Now:" }),
+            now,
+            h("dt", { text: "Highest in the last minute:" }),
+            best,
+            h("dt", { text: "Running:" }),
+            count,
+          ),
+        ),
+      ),
+    ],
   ];
   const { list, holder } = tabs("Task Manager", pages, () => {
     draw();
-    drawGraph();
+    drawPerf();
   });
   const win = createWindow({
     id: "tasks",
@@ -133,7 +191,6 @@ function build() {
     keep: true,
     focus: () => list.querySelector('[aria-selected="true"]'),
     place: (box, w, height) => ({ x: box.w - w - 24, y: box.h - height - 24 }),
-    onSize: drawGraph,
     onClose: () => {
       clearInterval(timer);
       timer = 0;
@@ -145,10 +202,16 @@ function build() {
       menuBar(
         [
           { label: "&File", items: () => [{ label: "&Close", run: () => win.close() }] },
-          { label: "&Windows", items: () => [{ label: "&Minimize all", run: minimizeAll }, { label: "&End all programs", disabled: !guests.size, run: endAll }] },
+          {
+            label: "&Windows",
+            items: () => [
+              { label: "&Minimize all", run: minimizeAll },
+              { label: "&End all programs", disabled: !guests.size, run: endAll },
+            ],
+          },
           { label: "&Help", items: () => [{ label: "&About Zine", href: "#about" }] },
         ],
-        "Task Manager"
+        "Task Manager",
       ),
       h("div.tabbed.roomy", null, list, holder),
       h("div.win2k-statusbar.status", null, left, right),
@@ -161,11 +224,14 @@ function build() {
     for (const guest of [...guests]) guest.stop();
   }
   const refresh = () => {
-    if (win.isOpen && !win.isMin) draw();
+    if (win.isOpen && !win.isMin) {
+      draw();
+      drawPerf();
+    }
   };
   events.addEventListener("change", refresh);
   guestEvents.addEventListener("change", refresh);
-  drawGraph();
+  drawPerf();
   drawButtons();
   return win;
 }

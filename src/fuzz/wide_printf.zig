@@ -1,38 +1,15 @@
-//! Fuzz harness for the counted/uncounted wide and narrow string
-//! formatters behind `_vsnwprintf`/`swprintf`/`sprintf` in
-//! `win32/msvcrt/fmt.zig` (`vsnwprintf`, `swprintf_impl`, `sprintf_impl`).
+//! Fuzz harness for `_vsnwprintf`/`swprintf`/`sprintf` (`win32/msvcrt/fmt.zig`).
+//! Complements `printf_fmt` (core `x86_vsnprintf`/`sscanf_impl`). Input is tested
+//! both widened to raw UTF-16 units and narrow, with args from `printf_fmt.buildArgs`.
 //!
-//! `printf_fmt` fuzzes the shared core `x86_vsnprintf`/`sscanf_impl`
-//! directly. These three wrappers are the only other code a guest format string
-//! reaches: they format through the core, at the width of the format, into the
-//! guest buffer, counted (`_vsnwprintf`: at most `max-1` units plus NUL, `-1`
-//! when truncated) or bounded by the end of guest memory alone
-//! (`swprintf`/`sprintf`: all `len` units plus NUL). A mistake there traps
-//! on a non-ASCII wide format (surrogate pair, unmappable code point),
-//! writes past the caller's window, or reports a length that disagrees
-//! with the bytes written.
-//!
-//! One input is one guest format: bytes are widened to UTF-16 (raw bytes
-//! become code units, so mutations produce surrogates and unmappable
-//! values) and, on the narrow path, used as-is. Arguments are derived
-//! from the input exactly as in `printf_fmt.buildArgs` (every slot safe
-//! to consume as `%s`). A string conversion that takes wide text reads the
-//! same pages as UTF-16; their zero fill terminates it.
-//!
-//! Contracts checked, in addition to the core's (which `printf_fmt` checks):
-//!
-//! - `_vsnwprintf` writes only inside `[0, max)`, NUL-terminates at the
-//!   reported count, returns `-1` exactly when the untruncated length
-//!   does not fit, and its bytes equal the `swprintf` bytes for the same
-//!   format and arguments (pair assertion across the two wrappers);
-//! - `swprintf` and `sprintf` write only inside the sentinel-guarded
-//!   window, NUL-terminate at the returned length, or at the window's last
-//!   unit when the output is longer, and agree with `_vsnwprintf`'s bytes.
-//!   A width can ask for 2^31 units, more than any window: the harness
-//!   makes the window the end of guest memory, with an unmapped page behind;
-//! - a wide format and its ASCII narrow twin format identically when it
-//!   holds no text conversion: MSVC gives %s and %c wide arguments in the
-//!   wide functions and narrow ones in the narrow functions.
+//! Contracts checked:
+//! - `_vsnwprintf` writes within `[0, max)`, NUL-terminates at reported count,
+//!   returns `-1` iff truncated, and matches `swprintf` output.
+//! - `swprintf`/`sprintf` stay within the sentinel-guarded window (bounded at
+//!   guest memory end with an unmapped guard page behind), NUL-terminate at
+//!   returned length or window end, and match `_vsnwprintf`.
+//! - Wide and ASCII narrow formats produce identical output when no `%s`/`%c`
+//!   text conversion is present.
 
 const std = @import("std");
 const fmtmod = @import("../win32/msvcrt/fmt.zig");

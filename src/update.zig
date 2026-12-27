@@ -288,7 +288,7 @@ fn download(client: *std.http.Client, arena: std.mem.Allocator, url: []const u8,
     if (!trustedUrl(url)) return error.UntrustedUrl;
     const io = client.io;
     const buffer = try arena.alloc(u8, limit);
-    const Event = union(enum) { done: anyerror!usize, expired: std.Io.Cancelable!void };
+    const Event = union(enum) { done: @typeInfo(@TypeOf(get)).@"fn".return_type.?, expired: std.Io.Cancelable!void };
     var events: [2]Event = undefined;
     var select: std.Io.Select(Event) = .init(io, &events);
     // Joins the loser, which may still be writing to `buffer`.
@@ -302,7 +302,7 @@ fn download(client: *std.http.Client, arena: std.mem.Allocator, url: []const u8,
     };
 }
 
-fn get(client: *std.http.Client, url: []const u8, auth: ?std.http.Header, buffer: []u8) anyerror!usize {
+fn get(client: *std.http.Client, url: []const u8, auth: ?std.http.Header, buffer: []u8) !usize {
     var request = try client.request(.GET, try std.Uri.parse(url), .{
         .redirect_behavior = @fromBackingInt(3),
         .headers = .{ .user_agent = .{ .override = "zine/" ++ version.string }, .accept_encoding = .omit },

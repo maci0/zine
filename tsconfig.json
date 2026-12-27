@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "isolatedModules": false,
+    "strict": false,
+    "noImplicitAny": false
+  },
+  "include": [
+    "docs/coi-sw.ts",
+    "docs/site/*.ts",
+    "src/gui/*.ts",
+    "src/gui/*.d.ts",
+    "scripts/*.ts",
+    "scripts/*.d.ts"
+  ],
+  "exclude": [
+    "docs/site/win2kcss/**"
+  ]
+}

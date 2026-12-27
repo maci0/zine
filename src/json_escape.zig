@@ -101,7 +101,9 @@ fn escapeInto(sink: anytype, text: []const u8) !void {
 /// `out`.
 pub fn jsonEscape(text: []const u8, out: []u8) usize {
     var sink = FixedSink{ .out = out };
-    escapeInto(&sink, text) catch {};
+    escapeInto(&sink, text) catch |err| switch (err) {
+        error.Truncated => {},
+    };
     return sink.pos;
 }
 

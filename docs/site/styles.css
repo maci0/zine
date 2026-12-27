@@ -624,13 +624,6 @@ a:active {
   text-decoration: underline;
 }
 
-.splitter {
-  flex: none;
-  width: 4px;
-  cursor: col-resize;
-  touch-action: none;
-}
-
 .panes {
   display: flex;
   flex: 1;
@@ -1593,11 +1586,48 @@ a:active {
   min-height: 60px;
 }
 
-.graph {
+.perf-row {
+  display: flex;
+  gap: 8px;
   flex: 1;
-  width: 0;
+  min-height: 76px;
+}
+
+.perf-gauge {
   height: 100%;
-  image-rendering: pixelated;
+  min-height: 62px;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.perf-graph {
+  flex: 1;
+  height: 100%;
+  min-height: 62px;
+}
+
+.clock-btn {
+  display: flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: default;
+}
+
+.clock-btn:focus-visible {
+  outline: 1px dotted currentColor;
+  outline-offset: -1px;
+}
+
+.clock-flyout {
+  position: absolute;
+  inset: auto 0 calc(100% + 4px) auto;
+  width: max-content;
+  max-width: calc(100vw - 8px);
+  padding: 4px;
 }
 
 /* --- Taskbar minor Zine hooks --- */

@@ -1,9 +1,11 @@
 #!/usr/bin/env bun
 /**
- * Gate validator for tracked JS files and inline <script> blocks in tracked HTML.
- * Uses Bun.Transpiler({ loader: "js" }) with zero external dependencies.
+ * Gate validator for tracked web TypeScript/JS files and inline <script> blocks in tracked HTML.
+ * Verifies TS parsing, src/gui/*.js sync with src/gui/*.ts, bun check, and inline HTML scripts.
  */
+import { basename } from "node:path";
 
+const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const jsTranspiler = new Bun.Transpiler({ loader: "js" });
 
 function gitLsFiles(pattern: string): string[] {
@@ -21,20 +23,63 @@ function gitLsFiles(pattern: string): string[] {
     .filter((line) => line.length > 0);
 }
 
-const jsFiles = gitLsFiles("*.js");
-if (jsFiles.length === 0) {
-  console.error("check_web: no tracked scripts found, so nothing was checked");
+const tsWebFiles: string[] = [];
+if (await Bun.file("docs/coi-sw.ts").exists()) tsWebFiles.push("docs/coi-sw.ts");
+for (const dir of ["docs/site", "src/gui"]) {
+  for await (const name of new Bun.Glob("*.ts").scan(dir)) {
+    if (!name.endsWith(".d.ts")) tsWebFiles.push(`${dir}/${name}`);
+  }
+}
+tsWebFiles.sort();
+
+if (tsWebFiles.length === 0) {
+  console.error("check_web: no tracked web TypeScript files found");
   process.exit(1);
 }
 
 let status = 0;
+for (const path of tsWebFiles) {
+  try {
+    tsTranspiler.transformSync(await Bun.file(path).text());
+  } catch (err) {
+    console.error(`check_web: ${path}: ${String(err)}`);
+    status = 1;
+  }
+}
+
+const jsFiles = gitLsFiles("*.js");
 for (const path of jsFiles) {
+  if (path.startsWith("docs/") && !path.startsWith("docs/site/win2kcss/")) {
+    console.error(
+      `check_web: ${path}: plain JS in docs/ is disallowed; author as .ts and compile with scripts/build_web.ts`,
+    );
+    status = 1;
+  }
   try {
     jsTranspiler.transformSync(await Bun.file(path).text());
   } catch (err) {
     console.error(`check_web: ${path}: ${String(err)}`);
     status = 1;
   }
+}
+
+for (const src of ["src/gui/app.ts", "src/gui/dialogs.ts", "src/gui/watchdog.ts"]) {
+  const outPath = src.replace(/\.ts$/, ".js");
+  const expected = `// Generated from ${basename(src)} by scripts/build_web.ts. Do not edit directly.\n${tsTranspiler.transformSync(await Bun.file(src).text())}`;
+  const outFile = Bun.file(outPath);
+  if (!(await outFile.exists()) || (await outFile.text()) !== expected) {
+    console.error(`check_web: ${outPath} is out of date with ${src}; run 'bun scripts/build_web.ts'`);
+    status = 1;
+  }
+}
+
+const typeCheck = Bun.spawnSync(["bun", "check", "--no-script", "--no-pretty"], {
+  stdout: "pipe",
+  stderr: "pipe",
+});
+if (typeCheck.exitCode !== 0) {
+  console.error(`check_web: bun check failed:\n${typeCheck.stdout.toString()}${typeCheck.stderr.toString()}`);
+  status = 1;
 }
 
 const htmlFiles = gitLsFiles("*.html");
@@ -69,5 +114,7 @@ if (status !== 0) {
   process.exit(1);
 }
 
-const total = jsFiles.length + inlineCount;
-console.log(`check_web: every tracked script parses (${total}, including ${inlineCount} inline)`);
+const total = tsWebFiles.length + jsFiles.length + inlineCount;
+console.log(
+  `check_web: ${tsWebFiles.length} TS, ${jsFiles.length} JS, and ${inlineCount} inline scripts pass (${total} total, bun check ok)`,
+);

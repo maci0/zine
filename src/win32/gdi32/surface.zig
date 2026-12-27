@@ -627,7 +627,8 @@ pub const Axis = struct {
         // The first step at or past source pixel `at`: a ceiling division.
         const stepAt = struct {
             fn f(at: i64, d: i64, s: i64) i64 {
-                return if (d == s) at else @divFloor(at * d + s - 1, s);
+                if (s <= 0 or d == s) return at;
+                return @divFloor(at * d + s - 1, s);
             }
         }.f;
         lo = @max(lo, stepAt(@max(0, -src), dst_len, src_len));

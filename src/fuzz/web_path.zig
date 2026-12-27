@@ -1,30 +1,10 @@
-//! Fuzz harness for the static-asset path gate in `src/gui/web_ui.zig`.
+//! Fuzz harness for `src/gui/web_ui.zig` static-asset path gate (`staticPathGateForFuzz`).
 //!
-//! One input is one HTTP request target a browser (or any local client)
-//! sends to the web UI, exactly as `handleClientInner` slices it at the
-//! first `?`. The static branch serves only declared embedded/disk
-//! assets under `src/gui/`; everything else must be refused before a
-//! path reaches `respondAssetFromDisk`, which reads from disk. The
-//! harness drives the raw-bytes gate (`staticPathGateForFuzz`): the
-//! query split, the `/` normalization, the traversal/encoding/null
-//! refusal, and the declared-asset lookup.
-//!
-//! The contract checked here is the one the handler relies on:
-//!
-//! - an allowed path is a declared asset name (what the disk branch
-//!   serves), so it contains no `..`, no `%2e`/`%00` (either case), no
-//!   NUL, and no query tail;
-//! - a refused path carries at least one of those shapes, or is simply
-//!   undeclared;
-//! - `urlDigestForFuzz` on an allowed plain path is null (a plain name
-//!   carries no digest), and a digest it does return decodes from
-//!   exactly 64 hex digits naming an embedded stem/extension pair.
-//!
-//! Escapes that survive the gate unchanged (double encoding, backslash
-//! separators, `/./` segments) are not failures here: the gate answers
-//! `Undeclared` for them, which the handler serves as 404, never as a
-//! file. Only an allowed path that is not a declared asset name breaks
-//! the boundary.
+//! Contract checked here:
+//! - Allowed paths are declared assets only (no `..`, `%2e`/`%00`, NUL, or query tail).
+//! - Refused paths either carry one of those shapes or are `Undeclared` (served as 404).
+//! - `urlDigestForFuzz` returns null on plain paths, or decodes 64 hex digits matching
+//!   an embedded stem/extension pair.
 
 const std = @import("std");
 const web_ui = @import("../gui/web_ui.zig");

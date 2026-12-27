@@ -186,13 +186,20 @@ pub const BatEnv = struct {
         return try out.toOwnedSlice(self.allocator);
     }
 
+    /// Concrete error set for mutually recursive `parseFile` / `runScript`.
+    pub const Error = error{
+        OutOfMemory,
+        NameTooLong,
+        BatchRecursion,
+        StreamTooLong,
+        ReadFailed,
+    } || std.Io.File.OpenError || std.Io.Dir.RealPathError;
+
     /// Parses a Windows batch file and returns the final command to execute,
     /// or null when the file defines no runnable command. This is a simplified
     /// interpreter that handles SET and CALL. Reporting a bad path is the
     /// caller's job, so an unreadable file is returned as an error.
-    /// The error set is spelled out because `parseFile` and `runScript`
-    /// call each other through CALL, which an inferred set cannot resolve.
-    pub fn parseFile(self: *BatEnv, bat_path: []const u8, args: [][]const u8) anyerror!?[][]const u8 {
+    pub fn parseFile(self: *BatEnv, bat_path: []const u8, args: [][]const u8) Error!?[][]const u8 {
         const open_path = if (path_utils.hasDriveLetter(bat_path)) bat_path[2..] else bat_path;
         const io = runtime.io();
         var file = try path_utils.openHostFile(open_path);
@@ -234,7 +241,7 @@ pub const BatEnv = struct {
     /// no filesystem. `script_dir` is the Windows-style, drive-prefixed
     /// directory `%~dp0` expands to. The returned argument list is owned by the
     /// caller.
-    pub fn runScript(self: *BatEnv, script: []const u8, script_dir: []const u8, args: [][]const u8) anyerror!?[][]const u8 {
+    pub fn runScript(self: *BatEnv, script: []const u8, script_dir: []const u8, args: [][]const u8) Error!?[][]const u8 {
         var line_it = std.mem.splitScalar(u8, script, '\n');
 
         while (line_it.next()) |raw_line| {

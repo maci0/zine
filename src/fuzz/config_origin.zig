@@ -1,30 +1,13 @@
-//! Fuzz harness for the operator configuration parser in `config.zig`.
+//! Fuzz harness for `config.zig` (`parseWebConfig`, `parseClock`, `parseGuestCwd`,
+//! `parseGuestSeed`, and WebSocket `Origin` allowlist). Splits input at first NUL
+//! into host and origin values (no NUL → origin derived from host).
 //!
-//! One input is one environment value (and, for the Origin check, one
-//! `Origin` header a browser sends on the WebSocket handshake). The
-//! values arrive from the operator's environment and from any web page the
-//! operator visits. The Origin allowlist is all that keeps a malicious page
-//! from controlling the UI (cross-site WebSocket hijacking), so it is fuzzed as
-//! an untrusted-input surface.
-//!
-//! The input splits at the first NUL (when present) into a host value
-//! and an origin value; without one, the whole input is the host value
-//! and the origin is derived from it. The harness drives the real
-//! parsers (`parseWebConfig` for host/port, `parseClock` for the virtual
-//! clock, `parseGuestCwd` for the guest cwd, `parseGuestSeed` for the
-//! seed) inside a scratch `Environ.Map`, then checks the invariants
-//! startup relies on:
-//!
-//! - a rejected value leaves the parsed config at its defaults (nothing
-//!   half-applied), and an accepted host round-trips through URL
-//!   formatting into `WebServer.url`/`wsUrl` and back through
-//!   `std.Io.net.IpAddress.parse` at the configured port;
-//! - an accepted `Origin` is exactly the canonical
-//!   `http://host:port` spelling for the configured host/port, or, only when
-//!   the bind is loopback, one of the loopback aliases; no other
-//!   string is ever accepted;
-//! - hostile host bytes (spaces, brackets, ports, overlong input) are
-//!   rejected, never copied into the fixed host buffer.
+//! Contracts checked:
+//! - Rejected values leave config at defaults; accepted hosts round-trip through
+//!   `WebServer.url`/`wsUrl` and `std.Io.net.IpAddress.parse`.
+//! - Accepted `Origin` matches only canonical `http://host:port` (plus loopback
+//!   aliases when bound to loopback).
+//! - Hostile host bytes (spaces, brackets, ports, overlong) are rejected before copy.
 
 const std = @import("std");
 const config = @import("../config.zig");

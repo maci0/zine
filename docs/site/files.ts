@@ -2,9 +2,10 @@
  * Files the visitor adds: they stay in this page, as C:\ of the programs. A
  * deleted file waits in the bin until that is emptied.
  */
+
+import { openEditor } from "./editor.js";
 import { launch, settings } from "./guest.js";
 import { menuBar, openMenu } from "./menu.js";
-import { openEditor } from "./editor.js";
 import { programForFile } from "./programs.js";
 import { button, checkbox, clamp, cssUrl, fileSize, h, icon16, icon32, plural } from "./ui.js";
 import { unzip } from "./unzip.js";
@@ -12,8 +13,8 @@ import { createWindow, findWindow, messageBox } from "./wm.js";
 
 const PE_I386 = 0x14c;
 
-export const files = new Map(); // guest path to bytes
-export const bin = new Map();
+export const files: any = new Map(); // guest path to bytes
+export const bin: any = new Map();
 files.forGuest = () => Object.fromEntries(files);
 const argumentsOf = new Map(); // guest path to what was typed as its arguments
 
@@ -57,7 +58,8 @@ export async function addFiles(list, { open = true } = {}) {
   }
   changed();
   if (open) openFiles();
-  if (problems.length) messageBox({ title: "Add files", icon: "warning", text: problems.join("\n"), owner: findWindow("files") });
+  if (problems.length)
+    messageBox({ title: "Add files", icon: "warning", text: problems.join("\n"), owner: findWindow("files") });
   return added;
 }
 
@@ -76,7 +78,13 @@ function restoreFile(path) {
 
 export async function emptyBin() {
   if (!bin.size) return;
-  const answer = await messageBox({ title: "Empty bin", icon: "warning", text: `Delete ${plural(bin.size, "file")} from this page for good?`, buttons: ["Yes", "No"], owner: findWindow("bin") });
+  const answer = await messageBox({
+    title: "Empty bin",
+    icon: "warning",
+    text: `Delete ${plural(bin.size, "file")} from this page for good?`,
+    buttons: ["Yes", "No"],
+    owner: findWindow("bin"),
+  });
   if (answer !== "Yes") return;
   bin.clear();
   changed();
@@ -90,14 +98,18 @@ function peMachine(bytes) {
   return at + 6 <= bytes.length && view.getUint32(at, true) === 0x4550 ? view.getUint16(at + 4, true) : 0;
 }
 
-export function runFile(path, from) {
+export function runFile(path: string, from?: any) {
   const program = programForFile(path);
   if (!program) {
     showFile(path);
     return;
   }
   if (program.icon === "exe" && peMachine(files.get(path)) !== PE_I386) {
-    messageBox({ title: program.label, icon: "stop", text: `${program.label} is not a 32-bit x86 Windows program. Zine runs no 16-bit, 64-bit or ARM programs.` });
+    messageBox({
+      title: program.label,
+      icon: "stop",
+      text: `${program.label} is not a 32-bit x86 Windows program. Zine runs no 16-bit, 64-bit or ARM programs.`,
+    });
     return;
   }
   const args = (argumentsOf.get(path) ?? "").trim().split(/\s+/).filter(Boolean);
@@ -111,13 +123,15 @@ function showFile(path) {
   messageBox({
     title: shortName(path),
     icon: "document",
-    text: binary ? `${dosName(path)} is ${fileSize(bytes.length)} of data. Programs you run can open it.` : text || "The file is empty.",
+    text: binary
+      ? `${dosName(path)} is ${fileSize(bytes.length)} of data. Programs you run can open it.`
+      : text || "The file is empty.",
     owner: findWindow("files"),
   });
 }
 
 /** What double click, Enter or a tap does with a program of the desktop. */
-export function start(program, from) {
+export function start(program: any, from?: any) {
   if (program.user) runFile(program.path, from);
   else if (program.sources) openEditor(program, true, from);
   else launch(program, { from });
@@ -142,7 +156,12 @@ function folderWindow({ id, title, icon, map, side, actions, empty }) {
   }
   function item(path) {
     const program = programForFile(path);
-    const el = h("div.icon", { role: "option", id: `${id}-${path}`, "aria-selected": String(path === selected), "data-tooltip": `${dosName(path)}\n${fileSize(map.get(path).length)}` });
+    const el = h("div.icon", {
+      role: "option",
+      id: `${id}-${path}`,
+      "aria-selected": String(path === selected),
+      "data-tooltip": `${dosName(path)}\n${fileSize(map.get(path).length)}`,
+    });
     el.style.setProperty("--icon", cssUrl(icon32(program?.icon ?? "document")));
     el.append(h("span.icon-img"), h("span.icon-label", { text: shortName(path) }));
     el.path = path;
@@ -167,7 +186,11 @@ function folderWindow({ id, title, icon, map, side, actions, empty }) {
     touch = ev.pointerType !== "mouse";
     choose(ev.target.closest(".icon")?.path ?? null);
   });
-  const run = () => selected && actions(selected).find((a) => a?.bold)?.run();
+  const run = () =>
+    selected &&
+    actions(selected)
+      .find((a) => a?.bold)
+      ?.run();
   list.addEventListener("click", (ev) => touch && ev.target.closest(".icon") && run());
   list.addEventListener("dblclick", (ev) => !touch && ev.target.closest(".icon") && run());
   list.addEventListener("contextmenu", (ev) => {
@@ -181,7 +204,10 @@ function folderWindow({ id, title, icon, map, side, actions, empty }) {
     const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: across, ArrowUp: -across }[ev.key];
     if (step && paths.length) choose(paths[clamp(paths.indexOf(selected) + step, 0, paths.length - 1)]);
     else if (ev.key === "Enter") run();
-    else if (ev.key === "Delete" && selected) actions(selected).find((a) => a?.key === "Del")?.run();
+    else if (ev.key === "Delete" && selected)
+      actions(selected)
+        .find((a) => a?.key === "Del")
+        ?.run();
     else return;
     ev.preventDefault();
   });
@@ -201,9 +227,16 @@ function folderWindow({ id, title, icon, map, side, actions, empty }) {
       menuBar(
         [
           { label: "&File", items: () => [...actions(selected), null, { label: "&Close", run: () => win.close() }] },
-          { label: "&Help", items: () => [{ label: "&Running your own programs", href: "#programs" }, null, { label: "&About Zine", href: "#about" }] },
+          {
+            label: "&Help",
+            items: () => [
+              { label: "&Running your own programs", href: "#programs" },
+              null,
+              { label: "&About Zine", href: "#about" },
+            ],
+          },
         ],
-        title
+        title,
       ),
       h("div.win2k-sunken.sunken.folder", { style: "flex:1" }, side.el, list),
       h("div.win2k-statusbar.status", null, count, size),
@@ -213,14 +246,20 @@ function folderWindow({ id, title, icon, map, side, actions, empty }) {
   return win;
 }
 
-export function openFiles(from) {
+export function openFiles(from?: any) {
   const win = findWindow("files") ?? filesWindow();
   return win.open(from);
 }
 
 function filesWindow() {
   const args = h("input.win2k-edit.field", { type: "text", id: "file-args", autocomplete: "off", spellcheck: "false" });
-  const about = h("div", { hidden: true }, h("p", { id: "file-about" }), h("label", { for: "file-args", text: "Arguments:" }), args);
+  const about = h(
+    "div",
+    { hidden: true },
+    h("p", { id: "file-about" }),
+    h("label", { for: "file-args", text: "Arguments:" }),
+    args,
+  );
   let path = null;
   args.addEventListener("input", () => argumentsOf.set(path, args.value));
   args.addEventListener("keydown", (ev) => {
@@ -240,14 +279,15 @@ function filesWindow() {
       h("p", null, button("Add files...", pickFiles)),
       about,
       h("p", { text: "Add or drop .exe, .dll, .gb or .zip files. They stay in this page; nothing is uploaded." }),
-      h("p", null, trace)
+      h("p", null, trace),
     ),
     update(selected) {
       path = selected;
       const program = selected && programForFile(selected);
       about.hidden = !program;
       if (!program) return;
-      about.querySelector("#file-about").textContent = `${shortName(selected)}, ${fileSize(files.get(selected).length)}`;
+      about.querySelector("#file-about").textContent =
+        `${shortName(selected)}, ${fileSize(files.get(selected).length)}`;
       args.value = argumentsOf.get(selected) ?? "";
     },
   };
@@ -272,7 +312,7 @@ function filesWindow() {
   });
 }
 
-export function openBin(from) {
+export function openBin(from?: any) {
   const win = findWindow("bin") ?? binWindow();
   return win.open(from);
 }
@@ -280,7 +320,14 @@ export function openBin(from) {
 function binWindow() {
   const empty = button("Empty bin", emptyBin);
   const side = {
-    el: h("div.web-view", null, h("h2", { text: "Recycle bin" }), h("hr"), h("p", { text: "Files you deleted from C:\\. Double-click one to put it back." }), h("p", null, empty)),
+    el: h(
+      "div.web-view",
+      null,
+      h("h2", { text: "Recycle bin" }),
+      h("hr"),
+      h("p", { text: "Files you deleted from C:\\. Double-click one to put it back." }),
+      h("p", null, empty),
+    ),
     update() {
       empty.disabled = !bin.size;
     },

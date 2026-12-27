@@ -2075,7 +2075,7 @@ test "CopyFile onto itself and onto a case variant fails without truncating" {
     kernel32_error.SetLastError(0);
     try std.testing.expectEqual(@as(i32, 0), CopyFileA(@intFromPtr("Data.TXT"), @intFromPtr("Data.TXT"), 0));
     try std.testing.expectEqual(@as(u32, 80), kernel32_error.GetLastError());
-    const data = try tmp.dir.readFileAlloc(runtime.io(), "Data.TXT", std.testing.allocator, .unlimited);
+    const data = try tmp.dir.readFileAlloc(runtime.io(), "Data.TXT", std.testing.allocator, .limited(64 * 1024));
     defer std.testing.allocator.free(data);
     try std.testing.expectEqualStrings("ORIGINAL", data);
 

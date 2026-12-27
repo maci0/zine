@@ -1,7 +1,10 @@
-import { closest, el } from "./dom.js";
+import { closest, el, idOf } from "./dom.js";
 const DELAY = 500;
 export function tooltips(root = document.body, { signal } = {}) {
-  const tip = el("div", { class: "win2k-tooltip", id: "win2k-tooltip", role: "tooltip", hidden: true });
+  if (signal?.aborted)
+    return;
+  const tip = el("div", { class: "win2k-tooltip", role: "tooltip", hidden: true });
+  const tipId = idOf(tip);
   tip.style.position = "fixed";
   tip.style.pointerEvents = "none";
   document.body.append(tip);
@@ -10,16 +13,28 @@ export function tooltips(root = document.body, { signal } = {}) {
   const hide = () => {
     clearTimeout(timer);
     tip.hidden = true;
-    owner?.removeAttribute("aria-describedby");
+    if (owner) {
+      const rest = (owner.getAttribute("aria-describedby") ?? "").split(/\s+/).filter((id) => id && id !== tipId);
+      if (rest.length)
+        owner.setAttribute("aria-describedby", rest.join(" "));
+      else
+        owner.removeAttribute("aria-describedby");
+    }
     owner = null;
   };
   const show = (el, x, y) => {
     hide();
+    const text = el.getAttribute("data-tooltip");
+    if (!el.isConnected || !text)
+      return;
     owner = el;
-    tip.textContent = el.getAttribute("data-tooltip");
+    tip.textContent = text;
     (el.closest("dialog") ?? document.body).append(tip);
     tip.hidden = false;
-    el.setAttribute("aria-describedby", tip.id);
+    const ids = (el.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean);
+    if (!ids.includes(tipId))
+      ids.push(tipId);
+    el.setAttribute("aria-describedby", ids.join(" "));
     const { clientWidth, clientHeight } = document.documentElement;
     const top = y + tip.offsetHeight > clientHeight ? el.getBoundingClientRect().top - tip.offsetHeight - 2 : y;
     tip.style.left = `${Math.max(0, Math.min(x, clientWidth - tip.offsetWidth))}px`;

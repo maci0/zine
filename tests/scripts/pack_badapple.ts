@@ -15,21 +15,13 @@ const AUDIO_RATE = 11025;
 const ADPCM_BLOCK_BYTES = 512;
 const ADPCM_BLOCK_SAMPLES = 1 + (ADPCM_BLOCK_BYTES - 4) * 2; // 1017
 
-const IMA_INDEX_TABLE = [
-  -1, -1, -1, -1, 2, 4, 6, 8,
-  -1, -1, -1, -1, 2, 4, 6, 8,
-];
+const IMA_INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
 
 const IMA_STEP_TABLE = [
-  7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
-  19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
-  50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
-  130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
-  337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
-  876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
-  2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
-  5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
-  15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+  7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+  130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060,
+  1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484,
+  7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
 ];
 
 function crc32(data: Uint8Array): number {
@@ -135,12 +127,12 @@ function encodeAdpcmBlocks(pcm: Int16Array): { data: Uint8Array; blocks: number 
         diff -= step;
         vpdiff += step;
       }
-      if (diff >= (step >> 1)) {
+      if (diff >= step >> 1) {
         code |= 2;
         diff -= step >> 1;
         vpdiff += step >> 1;
       }
-      if (diff >= (step >> 2)) {
+      if (diff >= step >> 2) {
         code |= 1;
         vpdiff += step >> 2;
       }
@@ -184,21 +176,30 @@ if (!inputPath || !outputZip) {
 }
 
 const rawVideo = runFfmpeg([
-  "-i", inputPath,
-  "-vf", `scale=${WIDTH}:${HEIGHT}:flags=area,fps=${FPS}`,
-  "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
+  "-i",
+  inputPath,
+  "-vf",
+  `scale=${WIDTH}:${HEIGHT}:flags=area,fps=${FPS}`,
+  "-f",
+  "rawvideo",
+  "-pix_fmt",
+  "gray",
+  "pipe:1",
 ]);
 
 const rawAudioBytes = runFfmpeg([
-  "-i", inputPath,
-  "-vn", "-ac", "1", "-ar", String(AUDIO_RATE),
-  "-f", "s16le", "pipe:1",
+  "-i",
+  inputPath,
+  "-vn",
+  "-ac",
+  "1",
+  "-ar",
+  String(AUDIO_RATE),
+  "-f",
+  "s16le",
+  "pipe:1",
 ]);
-const pcm = new Int16Array(
-  rawAudioBytes.buffer,
-  rawAudioBytes.byteOffset,
-  Math.floor(rawAudioBytes.byteLength / 2),
-);
+const pcm = new Int16Array(rawAudioBytes.buffer, rawAudioBytes.byteOffset, Math.floor(rawAudioBytes.byteLength / 2));
 
 const framePixels = WIDTH * HEIGHT;
 const frameCount = Math.floor(rawVideo.length / framePixels);

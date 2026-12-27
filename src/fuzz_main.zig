@@ -1,47 +1,14 @@
-//! In-process fuzzer driver for the untrusted-input parsers, the x86
-//! instruction decoder, the batch interpreter, the PE string-table walk,
-//! the desktop-listing PE icon extractor,
-//! the MSVCRT printf/scanf and wide-string formatters and the guest
-//! SYSTEMTIME date/time formatters,
-//! the Win32/POSIX path translation,
-//! the WebSocket JSON message dispatch,
-//! the UTF conversion and case-folding boundary,
-//! the operator config and Origin allowlist,
-//! the INI profile parser,
-//! the WAV files of PlaySound,
-//! the release description, checksums and archive of `zine update`,
-//! the JSON string escapers,
-//! the MSVC name demangler,
-//! the static-asset path gate,
-//! the reverse base-relocation walk,
-//! the x86-to-WASM JIT translator, block compiler and block scan,
-//! the code-page conversion boundary, and the PE import-descriptor walk.
+//! In-process fuzzer driver for all 31 targets (`targets` below). Lives at
+//! `src/` root (like `test_root.zig`) so `fuzz/*` harnesses can import parsers.
 //!
-//! Lives at the src/ root so the harness modules under fuzz/ can reach the
-//! parsers with relative imports, the same reason test_root.zig sits here.
+//! Run: `zig build fuzz -Dfuzz-seconds=10`. Failing inputs save to
+//! `zig-out/fuzz/`. External fuzzers (libFuzzer, AFL++, honggfuzz) can call
+//! `harness` in any `src/fuzz/*.zig` module directly.
 //!
-//! Run with `zig build fuzz -Dfuzz-seconds=10`. Each target takes the raw
-//! bytes a PE file supplies to the parser, so the driver mutates a seed corpus.
-//! Failing inputs are written to `zig-out/fuzz/` for minimization and, once
-//! fixed, for a regression test.
-//!
-//! Coverage-guided fuzzers (libFuzzer, AFL++, honggfuzz) can drive the same
-//! harnesses by linking any module under `fuzz/` and calling `harness` per input.
-//!
-//! Targets run on a worker pool (one worker per online CPU, capped at the
-//! target count) because each target gets its own full time window: run
-//! serially, 31 targets at a 60-second budget take 31 minutes. The `path`,
-//! `registry_lookup`, and `imports` targets are the exceptions. `path` pins and restores
-//! the process-wide virtual CWD in `path_utils` (and stages through a
-//! function-local static buffer); `registry_lookup` initializes the
-//! process-wide embedded registry config singleton, whose `init` is not
-//! thread-safe; `imports` registers into the process-global thunk and
-//! native-import tables in `x86/thunks.zig` with no lock (a full table
-//! aborts the process). Running any of them beside another target would let the global
-//! state leak into a neighbour's run. Each runs alone on the main thread after
-//! the pool drains, for the same window. Every other target gets only
-//! its own arena, input buffer and PRNG stream per worker, so parallelism
-//! changes how many inputs fit in a window, never which contract is judged.
+//! Parallel targets run on a CPU-sized worker pool (isolated arena, buffer,
+//! PRNG). `path` (mutates process-wide virtual CWD), `registry_lookup` (non-
+//! thread-safe singleton init), and `imports` (unlocked global thunk/import
+//! tables) run serially on the main thread after the pool drains.
 
 const builtin = @import("builtin");
 const std = @import("std");

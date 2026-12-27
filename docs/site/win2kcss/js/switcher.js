@@ -1,5 +1,7 @@
 import { el } from "./dom.js";
 export function switcher(desktop, { signal } = {}) {
+  if (signal?.aborted)
+    return;
   let list = [];
   let at = 0;
   let panel;

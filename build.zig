@@ -115,33 +115,16 @@ fn fltkIncludeDir(b: *std.Build, layout: FltkLayout) std.Build.LazyPath {
     return wf.getDirectory();
 }
 
-// One warning set for src/gui/fltk_bridge.cpp, shared by the -Dfltk
-// executable and the gate's check-cxx step: a warning only one of them reports
-// could merge past the gate. The FLTK headers reach the compiler as a system
-// include, so their own warnings do not fail either compile.
-//
-// -Weverything is the whole clang set rather than the handful -Wall names,
-// and the suppressions below are exactly the warnings the bridge does not yet
-// compile clean under. -Wsign-conversion and the two implicit float
-// conversions it implies fire in the font table lookup and the input
-// replace; -Wold-style-cast is every C cast in the file;
-// -Wunsafe-buffer-usage flags the pointer arithmetic the pixel blits are
-// written as. -Wpadded is struct layout noise and -Wc++98-compat rejects
-// the C++11 this file is pinned to. Drop a suppression only when its findings
-// are fixed. -Wno-implicit-float-conversion also covers
-// implicit-int-float-conversion. -Wused-but-marked-unused is not a finding in
-// this file: glibc's clang _FORTIFY_SOURCE wrappers (bits/stdio2.h) are static
-// __attribute__((__unused__)), so every fortified snprintf call trips it (12
-// errors under check-cxx, none in a build without fortify).
-// -Wno-gcc-install-dir-libstdcxx silences a clang driver notice about which
-// host GCC directory would be preferred; -Werror would promote it before any
-// source is read. -Wdate-time is named explicitly although -Weverything enables
-// it, so a later suppression cannot lift the ban on `__DATE__`/`__TIME__`. The
-// bridge carries checkout and toolchain paths in its DWARF and type strings
-// (DW_AT_comp_dir, absolute libcxx headers), so every shipped compile
-// names prefix maps stripping them; a debug (-O0) compile is exempt
-// like the other artifacts, whose debug DWARF is path-dependent by
-// design (see the `strip` notes on the native exes).
+// Shared warning set for src/gui/fltk_bridge.cpp (-Dfltk exe and check-cxx).
+// FLTK headers are system includes so their warnings do not fail either compile.
+// Suppressions match current bridge findings only:
+// - sign-conversion / implicit-float-conversion: font lookup and input replace
+// - old-style-cast / unsafe-buffer-usage: C casts and pixel-blit pointer math
+// - padded / c++98-compat: struct layout noise and C++11 target
+// - used-but-marked-unused: glibc clang _FORTIFY_SOURCE static wrappers in bits/stdio2.h
+// - gcc-install-dir-libstdcxx: clang driver notice promoted by -Werror
+// -Wdate-time is explicit so future suppressions cannot allow __DATE__/__TIME__.
+// Shipped modes add prefix maps via fltkBridgeFlags(); debug (-O0) keeps paths.
 const fltk_bridge_cxx_flags = [_][]const u8{
     "-std=c++11",
     // _FORTIFY_SOURCE needs optimization to wrap the fortified libc calls
@@ -205,33 +188,12 @@ fn testDecl(line: []const u8) ?TestDecl {
     return .{ .decl = rest[0..i] };
 }
 
-/// Counts the test declarations (`test "name" {`, anonymous `test {`, and
-/// `test decl {`) under src/ that a `-Dtest-filter` would select, and reports
-/// the total found. A filter that matches nothing otherwise passes after a full
-/// compile: the build runner reports "run test success" with no test count.
-///
-/// Zig matches the filter against the qualified test name, which spells the
-/// source path with dots and without the extension: `x86.decoder` selects the
-/// tests in src/x86/decoder.zig, while `x86/decoder` and `log.zig` select no
-/// named test. Each declaration is therefore matched against its
-/// full qualified name (`<dotted path>.test.<name>`, or
-/// `<dotted path>.decltest.<decl>` for `test decl`), not against the raw line:
-/// a substring that occurs only before `test` in the line (`test` itself, or
-/// leading whitespace) must not count. Anonymous `test {` declarations get a
-/// synthetic name the compiler assigns (`<dotted path>.test_<n>`, in file
-/// order) and always run under any filter, so they count as matched for every
-/// filter, including one that names a different test or matches nothing:
-/// filtering never excludes them (verified against `zig test` on this pinned
-/// toolchain). This check therefore only establishes that a filtered run
-/// selected at least one named test or an anonymous one.
-///
-/// The scan covers every file in src/ rather than the ones src/test_root.zig
-/// reaches, which can only over-count: a filter that matches here matches a
-/// reachable test, so the check fires only when the compiler would have run
-/// nothing. A scan that finds no declarations at all, or hits an unreadable
-/// file, reports the total as inconclusive (0) rather than failing, so neither
-/// a change to the declaration syntax nor an unreadable file is reported as a
-/// filter that matches nothing.
+/// Counts test declarations under src/ matching `-Dtest-filter` (qualified name:
+/// `<dotted.path>.test.<name>` or `<dotted.path>.decltest.<decl>`), preventing
+/// a typoed filter (e.g. `x86/decoder` or `log.zig`) from passing with 0 tests.
+/// Anonymous `test {` blocks always run under any filter, so they always count
+/// as matched. Scans all of src/ (over-counts unreachable files, never false-fails);
+/// returns total=0 (inconclusive) on I/O errors.
 fn testFilterMatches(b: *std.Build, filter: []const u8) struct { matched: usize, total: usize } {
     const io = b.graph.io;
     const gpa = b.allocator;
@@ -609,19 +571,9 @@ fn strippedAsset(allocator: std.mem.Allocator, path: []const u8, content: []cons
     return content;
 }
 
-/// Collapse each line's leading spaces to nothing, and drop lines that held
-/// only spaces (the blank lines the comment strippers leave where a comment
-/// stood). Runs only on the comment-stripped copy, where leading spaces are
-/// pure layout because no line begins inside a string, template or regex:
-/// quoted strings end at their newline, the assets' template literals are
-/// single-line, the document has no `<pre>` or `<textarea>` content whose
-/// leading spaces render, and the SVG favicon has no `<text>`. A
-/// whitespace-only line's newline can go too without joining two tokens: the
-/// previous line's newline is kept, so one newline separates the neighbours,
-/// which is safe for ASI in the script and for whitespace in the stylesheet and
-/// the document. Tabs at a line start are left alone: neither asset indents
-/// with them, and a tab at a line start in source is inside a literal the
-/// walker copied whole, so a line holding only tabs keeps its newline here too.
+/// Collapses leading spaces and blank lines on comment-stripped assets (CSS, JS,
+/// HTML, SVG). Safe because no line starts inside a string/template/regex, and
+/// keeping one separating newline preserves JS ASI; tab-indented lines stay untouched.
 fn collapseLeadingWhitespace(allocator: std.mem.Allocator, content: []const u8) ![]const u8 {
     var out = try std.Io.Writer.Allocating.initCapacity(allocator, content.len);
     defer out.deinit();
@@ -886,8 +838,8 @@ const sbom_toml_version = "0.3.0";
 // as the zine:zigContentHash property rather than a SHA-256 hash entry a
 // scanner would compare 64 hex characters against and never match.
 const sbom_toml_hash = "toml-0.3.0-bV14BRmkAQDSILPPyXc31aAXPtJa1Uh8Frug3i6InAUc";
-const sbom_win2kcss_version = "0.12.0";
-const sbom_win2kcss_sha256 = "e167fc361cf4af8d6692247b05e0484af747e72a83c915a43795184ab76bde4b";
+const sbom_win2kcss_version = "0.14.0";
+const sbom_win2kcss_sha256 = "bd80d5eab03e9e04b9d9f117d50b0b5b417322fd67717b97673a678eb20eae31";
 
 // The SHA-256 of the vendored VanJS repackaging, as hex. VanJS has no upstream
 // version recorded in this tree (the vendored file is a re-wrap, so it matches
@@ -907,27 +859,10 @@ const SystemLibrary = struct {
     consumer: []const u8,
 };
 
-/// CycloneDX 1.5 inventory of the third-party components behind a shipped
-/// artifact. Downstream consumers and vulnerability scanners cannot recover
-/// this by reading the manifests, so it is generated and installed next to the
-/// binaries; `zig build sbom` writes it alone.
-///
-/// The system libraries linked only under -Dfltk (FLTK 1.4 and X11/Cocoa)
-/// and under -Dhost (libwasmer) are undeclared system dependencies: no version
-/// is pinned in-tree, they arrive from the host package manager, and the FLTK
-/// binary is not covered by the byte-identical-rebuild gate. They appear in
-/// the inventory only when the build that produced this document actually
-/// links them, so a default install never claims a component it does not
-/// contain, and a -Dfltk install names its LGPL-licensed library. Each records
-/// the exact version its own header declares (declaredVersion).
-///
-/// No timestamp and no serial number: the byte-identical rebuild gate compares
-/// two builds of one commit, and a generated identity would differ between
-/// them.
-///
-/// The Zig version is the compiler's own `zig_version_string`, so the inventory
-/// names the toolchain that produced the bytes, not the one build.zig.zon asks
-/// for. A rebuild reproduces the artifact only when the two agree.
+/// Generates a deterministic CycloneDX 1.5 SBOM (no timestamp/serial so
+/// `reproducible` stays byte-identical). Includes optional system libraries
+/// (-Dfltk, -Dhost) only when linked, recording their header-declared versions
+/// (`declaredVersion`) and `zig_version_string`.
 fn addSbom(b: *std.Build, system_libraries: []const SystemLibrary) void {
     const zon = @embedFile("build.zig.zon");
     if (std.mem.find(u8, zon, sbom_toml_commit) == null) {
@@ -1461,21 +1396,9 @@ pub fn build(b: *std.Build) void {
         const host_link = b.addSystemCommand(&.{ "cc", "-o" });
         const host_out = host_link.addOutputFileArg2("zine-host", .{});
         host_link.addArtifactArg2(host_obj, .{});
-        // The native exes get this hardening from Zig's linker by default;
-        // zine-host is linked by cc instead, so name it. -pie gives ASLR, which
-        // the 0x70000000 image-base exes avoid. The content-hash build-id stays
-        // the default: it is a function of the bytes, so it is deterministic.
-        //
-        // Compile-only flags are inert at this link step (clang warns 'argument
-        // unused during compilation' for -fstack-protector-strong,
-        // -D_FORTIFY_SOURCE=2, the prefix maps and -Wdate-time). The Zig object
-        // above names the hardening that acts at code generation:
-        // `stack_protector` arms Zig's canaries for every function, which is
-        // safe here because host_main installs no guest FS (no setupFS), unlike
-        // the FLTK exe, and the FORTIFY macro is declared for the module's C
-        // declarations. The prefix maps and -Wdate-time have no Zig equivalent
-        // and need none: the shipped object is stripped (see `strip` above),
-        // and Zig has no `__DATE__`/`__TIME__` builtin.
+        // zine-host links via cc (not Zig's linker): set codegen hardening on the
+        // Zig object (stack_protector is safe here since host_main never calls
+        // setupFS) and link hardening (-pie, full RELRO/BIND_NOW, noexecstack) on cc.
         host_obj.root_module.stack_protector = true;
         host_obj.root_module.addCMacro("_FORTIFY_SOURCE", "2");
         host_link.addArgs(&.{ "-pie", "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack" });

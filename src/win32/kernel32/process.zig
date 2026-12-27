@@ -54,7 +54,7 @@ fn signalChildGroup(pid: i32, sig: std.posix.SIG) void {
         }
     }
     // A child that ended meanwhile is what the signal is for.
-    std.posix.kill(pid, sig) catch {};
+    _ = std.posix.system.kill(pid, sig);
 }
 
 /// SIGTERM + wait, escalating to SIGKILL after grace period (avoids blocking

@@ -263,38 +263,14 @@ pub fn raw_alloc(size: usize) ?*anyopaque {
     return @ptrCast(ptr + 8);
 }
 
-/// Host dynamic-loader variables a spawned child must never inherit: a
-/// guest `putenv("LD_PRELOAD=...")` forwarded through CreateProcessA or
-/// _spawnvp would load a guest library into the fresh child's host process
-/// before it starts, escaping the guest/host boundary. Case-insensitive,
-/// like every Windows env lookup, so a differently-cased spelling in either
-/// the host block or the guest override table is dropped too.
-///
-/// A spawned child's C library and runtimes honour their own variables
-/// before `main`: glibc `GLIBC_TUNABLES` (e.g. `glibc.rtld.optional_static_tls`,
-/// `glibc.malloc.mxfast`) and `MALLOC_*`/`MALLOC_CHECK_` tune allocator
-/// and loader behaviour; `LOCPATH`/`LANGUAGE`/`NLSPATH` and the iconv
-/// `GCONV_PATH` (not an `LD_` name; `LD_DEBUG_OUTPUT` covers the write
-/// side) name files the C library loads; `LOCALDOMAIN`,
-/// `RESOLV_HOST_CONF`, and `HOSTALIASES` redirect name resolution to
-/// guest-chosen files; `OPENSSL_CONF`/`SSL_CERT_FILE`/`SSL_CERT_DIR`
-/// (and the generic `*_CONF`/`*_CERT_FILE` TLS knobs) point a TLS stack
-/// at guest files; and language runtimes load code from `PYTHON*`,
-/// `NODE_OPTIONS`/`NODE_PATH`, `PERL5*`/`PERL5OPT`, `RUBYLIB`/`RUBYOPT`,
-/// `JAVA_TOOL_OPTIONS`/`_JAVA_OPTIONS`/`JDK_JAVA_OPTIONS`, plus the
-/// `GIT_*` exec overrides (`GIT_EXEC_PATH`, `GIT_SSH`, `GIT_CONFIG`,
-/// `GIT_DIR`, …) a spawned git would obey. Every one of those is a
-/// pre-`main` code/file load in the child, so a guest `putenv` naming one must
-/// not ride along either: the child is a fresh zine, and no such name is its
-/// guest's to set. `ZINE_` names are filtered for the same reason.
-///
-/// The filter therefore goes by prefix. An exact list would miss the loader
-/// knobs it does not name: `LD_PROFILE` and `LD_USE_LD_SO` load a library,
-/// `LD_ORIGIN_PATH` feeds `$ORIGIN` expansion, and a future loader variable
-/// would pass until someone added it. Names with no prefix family are listed
-/// exactly; `TMPDIR` is included because allocator and runtime temp-file
-/// creation honours it, letting a guest redirect a child's scratch files into a
-/// guest directory.
+/// Host loader/runtime variables a spawned child must not inherit (case-insensitive).
+/// Prevents guest `putenv` from injecting pre-`main` code/file loads into a child `zine`
+/// via dynamic-linker (`LD_*`, `DYLD_*`), libc/allocator (`GLIBC_*`, `MALLOC_*`,
+/// `GCONV_PATH`, `LOCPATH`, `LANGUAGE`, `NLSPATH`), resolver (`LOCALDOMAIN`,
+/// `RESOLV_*`, `HOSTALIASES`), TLS (`SSL_*`, `OPENSSL_*`), language runtime
+/// (`PYTHON*`, `NODE_*`, `PERL*`, `RUBY*`, `*_JAVA*`, `JDK_JAVA*`), `GIT_*`, or
+/// `TMPDIR` overrides. Matched by prefix so unenumerated family members are caught;
+/// standalone names are listed explicitly. `ZINE_*` is filtered separately.
 pub fn isHostLoaderVar(key: []const u8) bool {
     const prefixes = [_][]const u8{
         "LD_",         "DYLD_",    "MALLOC_", "GLIBC_",

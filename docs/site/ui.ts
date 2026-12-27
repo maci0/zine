@@ -5,7 +5,7 @@ import { tooltips } from "./win2kcss/js/tooltip.js";
 export const REPO = "https://github.com/maci0/zine";
 export const BLOB = `${REPO}/blob/main/`;
 
-export const byId = (id) => document.getElementById(id);
+export const byId = (id: string): any => document.getElementById(id);
 export const icon16 = (name) => `site/icons/${name}-16.svg`;
 export const icon32 = (name) => `site/icons/${name}.svg`;
 /* A stylesheet resolves relative URLs in custom properties against itself. */
@@ -19,9 +19,9 @@ export const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)"
  * Builds an element. `spec` is "tag.class.class"; `props` holds attributes,
  * "on..." listeners and the properties `text`, `value`, `checked`, `disabled`.
  */
-export function h(spec, props, ...children) {
+export function h(spec: string, props?: Record<string, any> | null, ...children: any[]): any {
   const [tag, ...classes] = spec.split(".");
-  const el = document.createElement(tag);
+  const el: any = document.createElement(tag);
   if (classes.length) el.className = classes.join(" ");
   if (tag === "button") el.type = "button";
   for (const [name, value] of Object.entries(props ?? {})) {
@@ -83,16 +83,36 @@ export function button(label, onclick, extra = {}) {
 }
 
 /** A flat toolbar button. `text` is optional; `tip` always names the button. */
-export function tool({ glyph: src, text, tip, onclick, pressed, disabled }) {
+export function tool({
+  glyph: src,
+  text,
+  tip,
+  onclick,
+  pressed,
+  disabled,
+}: {
+  glyph?: string;
+  text?: string;
+  tip?: string;
+  onclick?: any;
+  pressed?: string | boolean;
+  disabled?: boolean;
+}) {
   return h(
     "button.win2k-tool.tool",
     { "aria-label": tip, "data-tooltip": text === tip ? null : tip, "aria-pressed": pressed, onclick, disabled },
     src && image(src),
-    text && h("span", { text })
+    text && h("span", { text }),
   );
 }
 
-export function checkbox(label, checked, onchange, type = "checkbox", extra = {}) {
+export function checkbox(
+  label: string,
+  checked: boolean,
+  onchange?: (v: boolean) => void,
+  type = "checkbox",
+  extra: Record<string, any> = {},
+) {
   const inputCls = type === "radio" ? "input.win2k-radio" : "input.win2k-checkbox";
   const input = h(inputCls, { type, checked, onchange: () => onchange?.(input.checked), ...extra });
   const el = h("label.win2k-label.check", null, input, h("span", null, ...accessLabel(label)));
@@ -100,7 +120,12 @@ export function checkbox(label, checked, onchange, type = "checkbox", extra = {}
   return el;
 }
 
-export const select = (options, value, onchange, extra = {}) => {
+export const select = (
+  options: any[],
+  value?: any,
+  onchange?: (v: string) => void,
+  extra: Record<string, any> = {},
+) => {
   const el = h("select.win2k-select.field", { onchange: () => onchange?.(el.value), ...extra });
   for (const [key, text] of options) el.append(new Option(text, key));
   if (value !== undefined) el.value = value;
@@ -108,7 +133,7 @@ export const select = (options, value, onchange, extra = {}) => {
 };
 
 /** Tabs after the ARIA pattern: arrows move, one tab stop. `pages` is [label, element][]. */
-export function tabs(label, pages, onchange) {
+export function tabs(label: string, pages: any[], onchange?: (idx: number) => void) {
   const list = h("div.win2k-tabs.tabs", { role: "tablist", "aria-label": label });
   const holder = h("div.win2k-tab-page.tab-page");
   const id = `tabs-${++tabCount}`;
@@ -123,8 +148,8 @@ export function tabs(label, pages, onchange) {
     return btn;
   });
   const api = win2kTabs(list);
-  if (onchange) list.addEventListener("win2k:change", (ev) => onchange(buttons.indexOf(ev.detail.tab)));
-  return { list, holder, show: (at) => api.select(buttons[at]) };
+  if (onchange) list.addEventListener("win2k:change", (ev: CustomEvent) => onchange(buttons.indexOf(ev.detail.tab)));
+  return { list, holder, show: (at: number) => api.select(buttons[at]) };
 }
 let tabCount = 0;
 

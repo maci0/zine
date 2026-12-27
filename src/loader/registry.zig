@@ -757,14 +757,12 @@ test "registry: a module name differing only in non-ASCII case is one module" {
     stand_in.name = "café.dll";
     stand_in.path = "bin/café.dll";
     const key_buf = try testing.allocator.alloc(u8, "café.dll".len * 3 + 1);
+    defer testing.allocator.free(key_buf);
     const folded = text_utils.foldKeyUtf8("café.dll", key_buf);
     try testing.expectEqualStrings("cafe\u{0301}.dll", folded);
     try reg.modules.put(folded, &stand_in);
+    defer _ = reg.modules.remove(folded);
     try reg.load_order.append(testing.allocator, &stand_in);
-    defer {
-        _ = reg.modules.remove(folded);
-        testing.allocator.free(key_buf);
-    }
 
     // Both spellings name the same image: the registry key and the lookup
     // fold the accent, so the guest does not see two modules for one file.

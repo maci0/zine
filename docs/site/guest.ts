@@ -5,8 +5,8 @@
  */
 import * as terminal from "./console.js";
 import { menuBar } from "./menu.js";
-import { unzip } from "./unzip.js";
 import { byId, clamp, coarse, glyph, h, icon16, image, plural, prefs } from "./ui.js";
+import { unzip } from "./unzip.js";
 import { area, createWindow, isSmall, messageBox } from "./wm.js";
 
 const SITE = "site/";
@@ -33,7 +33,7 @@ const LONG_PRESS = 450;
 const STILL_FRAMES = 30;
 const STILL_PAUSE = 100;
 
-export const guests = new Set();
+export const guests = new Set<Guest>();
 /** Fires "change" when a program starts, stops, or reports a new frame rate. */
 export const guestEvents = new EventTarget();
 const changed = () => guestEvents.dispatchEvent(new Event("change"));
@@ -65,7 +65,7 @@ async function loadWasm() {
   const resp = await fetch(`${SITE}zine.wasm32.wasm`);
   if (!resp.ok) {
     throw new Error(
-      `site/zine.wasm32.wasm not found (HTTP ${resp.status}). GitHub Pages builds it; for a local copy run: zig build -Darch=wasm32 -Dbrowser_ui=true -Doptimize=safe`
+      `site/zine.wasm32.wasm not found (HTTP ${resp.status}). GitHub Pages builds it; for a local copy run: zig build -Darch=wasm32 -Dbrowser_ui=true -Doptimize=safe`,
     );
   }
   const bytes = await resp.arrayBuffer();
@@ -139,9 +139,18 @@ function rest() {
 /* --- Keys --- */
 
 const NAMED_KEYS = {
-  ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28,
-  Enter: 0x0d, NumpadEnter: 0x0d, ShiftLeft: 0x10, ShiftRight: 0x10,
-  Space: 0x20, Backspace: 0x08, Tab: 0x09, Escape: 0x1b,
+  ArrowLeft: 0x25,
+  ArrowUp: 0x26,
+  ArrowRight: 0x27,
+  ArrowDown: 0x28,
+  Enter: 0x0d,
+  NumpadEnter: 0x0d,
+  ShiftLeft: 0x10,
+  ShiftRight: 0x10,
+  Space: 0x20,
+  Backspace: 0x08,
+  Tab: 0x09,
+  Escape: 0x1b,
 };
 
 function virtualKey(ev) {
@@ -154,7 +163,46 @@ function virtualKey(ev) {
 
 /** A program that runs, or is being loaded. */
 export class Guest {
-  constructor(program, options = {}) {
+  program: any;
+  options: any;
+  id: string;
+  title: string;
+  width: number;
+  height: number;
+  scale: number;
+  fps: number;
+  frames: number;
+  history: number[];
+  started: number;
+  held: Set<number>;
+  rate: number;
+  channels: number;
+  bits: number;
+  audioAt: number;
+  canvas: any;
+  context: any;
+  note: any;
+  screen: any;
+  sizePane: any;
+  ratePane: any;
+  inputPane: any;
+  pad: any;
+  win: any;
+  worker: any;
+  ctrl: any;
+  ring: any;
+  image: any;
+  rgba: any;
+  paused = false;
+  resting = false;
+  closed = false;
+  exited = false;
+  exitCode: any;
+  audio: any;
+  gain: any;
+  [key: string]: any;
+
+  constructor(program: any, options: any = {}) {
     this.program = program;
     this.options = options;
     this.id = `guest-${++serial}`;
@@ -180,9 +228,21 @@ export class Guest {
 
   openWindow() {
     const { program } = this;
-    this.canvas = h("canvas", { width: 1, height: 1, tabindex: 0, role: "application", "aria-label": `${program.label}, program display`, "aria-describedby": "guest-keys-hint" });
+    this.canvas = h("canvas", {
+      width: 1,
+      height: 1,
+      tabindex: 0,
+      role: "application",
+      "aria-label": `${program.label}, program display`,
+      "aria-describedby": "guest-keys-hint",
+    });
     this.context = this.canvas.getContext("2d");
-    this.note = h("div.screen-note", { role: "status" }, h("p", { text: `Loading Zine and ${program.label}...` }), h("div.progress.wait", null, h("i.blocks")));
+    this.note = h(
+      "div.screen-note",
+      { role: "status" },
+      h("p", { text: `Loading Zine and ${program.label}...` }),
+      h("div.progress.wait", null, h("i.blocks")),
+    );
     this.screen = h("div.screen", { style: program.back && `--back:${program.back}` }, this.canvas, this.note);
     this.sizePane = h("span");
     this.ratePane = h("span");
@@ -201,7 +261,12 @@ export class Guest {
       onHide: () => this.syncHidden(),
       onShow: () => this.syncHidden(),
       onClose: () => this.stop(),
-      body: [this.makeMenu(), this.screen, this.pad, h("div.win2k-statusbar.status", null, this.sizePane, this.ratePane, this.inputPane)].filter(Boolean),
+      body: [
+        this.makeMenu(),
+        this.screen,
+        this.pad,
+        h("div.win2k-statusbar.status", null, this.sizePane, this.ratePane, this.inputPane),
+      ].filter(Boolean),
     });
     this.win.el.classList.add("guest");
     this.win.guest = this;
@@ -212,7 +277,7 @@ export class Guest {
       front.activate();
       front.focusInside();
     } else this.win.open(this.options.from);
-    if (program.size) this.setSize(...program.size);
+    if (program.size) this.setSize(program.size[0], program.size[1]);
   }
 
   makeMenu() {
@@ -235,10 +300,19 @@ export class Guest {
         label: "&View",
         items: () => [
           { label: "&Fit to window", checked: this.scale === 0, radio: true, run: () => this.setScale(0) },
-          ...[1, 2, 3, 4].map((n) => ({ label: `&${n}x`, checked: this.scale === n, radio: true, run: () => this.setScale(n) })),
+          ...[1, 2, 3, 4].map((n) => ({
+            label: `&${n}x`,
+            checked: this.scale === n,
+            radio: true,
+            run: () => this.setScale(n),
+          })),
           null,
           ...(this.pad ? [{ label: "&Keypad", checked: !this.pad.hidden, run: () => this.togglePad() }] : []),
-          { label: "F&ull screen", disabled: !document.fullscreenEnabled, run: () => this.canvas.requestFullscreen().catch(() => {}) },
+          {
+            label: "F&ull screen",
+            disabled: !document.fullscreenEnabled,
+            run: () => this.canvas.requestFullscreen().catch(() => {}),
+          },
         ],
       },
       {
@@ -250,14 +324,20 @@ export class Guest {
           { label: "&Output", run: () => terminal.openConsole() },
           { label: "&Keys and controls", href: "#keys" },
         ],
-      }
+      },
     );
     return menuBar(menus, program.label);
   }
 
   makePad() {
-    const key = (vk, label, name) => {
-      const btn = h("button.pad-btn", { "data-vk": vk, "aria-label": name ?? null, "aria-pressed": "false", tabindex: -1, text: label });
+    const key = (vk: number, label: string, name?: string) => {
+      const btn = h("button.pad-btn", {
+        "data-vk": vk,
+        "aria-label": name ?? null,
+        "aria-pressed": "false",
+        tabindex: -1,
+        text: label,
+      });
       const set = (down) => (ev) => {
         ev.preventDefault();
         if (down) btn.setPointerCapture(ev.pointerId);
@@ -276,7 +356,7 @@ export class Guest {
       { role: "group", "aria-label": "Keypad" },
       h("div.pad-cross", null, key(38, "", "Up"), key(37, "", "Left"), key(39, "", "Right"), key(40, "", "Down")),
       h("div.pad-mid", null, mines ? null : key(16, "Select"), key(13, mines ? "New" : "Start")),
-      h("div.pad-ab", null, key(88, mines ? "Flag" : "B"), key(90, mines ? "Dig" : "A"))
+      h("div.pad-ab", null, key(88, mines ? "Flag" : "B"), key(90, mines ? "Dig" : "A")),
     );
     pad.hidden = !coarse;
     return pad;
@@ -362,7 +442,11 @@ export class Guest {
     this.inputPane.replaceChildren(
       hasInput()
         ? h("span", { "data-tooltip": "Keyboard and mouse reach the program", text: "Input ready" })
-        : h("button.linklike", { text: "Reload for input", "data-tooltip": "Keyboard and mouse need one reload of the page", onclick: reloadForInput })
+        : h("button.linklike", {
+            text: "Reload for input",
+            "data-tooltip": "Keyboard and mouse need one reload of the page",
+            onclick: reloadForInput,
+          }),
     );
   }
 
@@ -435,7 +519,7 @@ export class Guest {
   /* --- Input --- */
 
   push(kind, a, b, c) {
-    const { view } = this;
+    const view: Int32Array | null = this.view;
     if (!view) return;
     if (this.resting) this.wake();
     const w = Atomics.load(view, SAB_WRITE_HEAD);
@@ -486,7 +570,10 @@ export class Guest {
         clamp(Math.floor(((ev.clientY - box.top) / (box.height || 1)) * this.height), 0, this.height - 1),
       ];
     };
-    const send = (message, ev) => this.push(EVENT_MOUSE, message, ...at(ev));
+    const send = (message: number, ev: PointerEvent) => {
+      const [x, y] = at(ev);
+      this.push(EVENT_MOUSE, message, x, y);
+    };
     let touch = null; // a finger that has not become a tap, a long press or a drag yet
 
     canvas.addEventListener("pointerdown", (ev) => {
@@ -678,7 +765,7 @@ export class Guest {
  * (the rectangle its window grows out of), behind (a window that stays in
  * front), replace (a guest to end first).
  */
-export function launch(program, options = {}) {
+export function launch(program: any, options: any = {}) {
   options.replace?.end();
   const limit = isSmall() ? MAX_GUESTS_SMALL : MAX_GUESTS;
   if (guests.size >= limit) {

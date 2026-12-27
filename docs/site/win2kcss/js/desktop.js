@@ -5,6 +5,10 @@ const titleBar = (win) => win.querySelector(":scope > .win2k-titlebar");
 const inTitle = (win, selector) => titleBar(win)?.querySelector(selector) ?? null;
 const BAR = 160;
 export function desktop(root, { signal, tasks, outline } = {}) {
+  if (signal?.aborted) {
+    const noop = () => {};
+    return { open: noop, close: noop, minimize: noop, raise: noop, adopt: noop, windows: () => [] };
+  }
   const stack = [];
   const buttons = new Map;
   const minimized = new WeakSet;
@@ -12,12 +16,12 @@ export function desktop(root, { signal, tasks, outline } = {}) {
   const keepsBars = root.matches(".win2k-mdi");
   const visible = () => stack.filter((win) => !win.hidden);
   const setBar = (win, on) => {
-    const button = on ? inTitle(win, ".win2k-minimize") : inTitle(win, ".win2k-restore");
+    const button = on ? inTitle(win, ".win2k-minimize") : bars.get(win)?.button ?? inTitle(win, ".win2k-restore");
     if (on) {
       const taken = [...bars.values()].map(({ slot }) => slot);
       const slot = Array.from({ length: taken.length + 1 }, (_, i) => i).find((i) => !taken.includes(i)) ?? 0;
       const row = Math.max(1, Math.floor(root.clientWidth / BAR));
-      bars.set(win, { css: win.style.cssText, slot });
+      bars.set(win, { css: win.style.cssText, slot, button });
       win.classList.add("win2k-minimized");
       win.style.cssText = `inset: auto auto 0 ${slot % row * BAR}px; width: ${BAR}px; height: auto`;
       win.style.bottom = `${Math.floor(slot / row) * win.offsetHeight}px`;
@@ -65,7 +69,7 @@ export function desktop(root, { signal, tasks, outline } = {}) {
     if (!win.contains(document.activeElement))
       win.focus({ preventScroll: true });
     if (shown)
-      emit(win, "open", undefined, true);
+      emit(win, "open");
   };
   const hide = (win) => {
     const hadFocus = win.contains(document.activeElement);
@@ -75,13 +79,16 @@ export function desktop(root, { signal, tasks, outline } = {}) {
       visible().at(-1)?.focus({ preventScroll: true });
   };
   const minimize = (win) => {
+    const idx = stack.indexOf(win);
+    if (idx < 0)
+      return;
     const from = titleBar(win)?.getBoundingClientRect();
     if (keepsBars) {
       if (bars.has(win))
         return;
       const hadFocus = win.contains(document.activeElement);
       setBar(win, true);
-      stack.unshift(...stack.splice(stack.indexOf(win), 1));
+      stack.unshift(...stack.splice(idx, 1));
       paint();
       if (hadFocus)
         visible().at(-1)?.focus({ preventScroll: true });
@@ -100,16 +107,19 @@ export function desktop(root, { signal, tasks, outline } = {}) {
     hide(win);
   };
   const maximize = (win) => {
-    if (bars.has(win))
+    if (bars.has(win) || win.hidden)
       open(win);
     toggleMaximize(win, true);
   };
   const systemMenu = (win) => {
     const sizes = inTitle(win, ":is(.win2k-maximize, .win2k-restore)") !== null;
     const menu = createMenu([
-      { label: "&Restore", action: () => bars.has(win) ? open(win) : toggleMaximize(win, false) },
-      { label: "&Move", action: () => void moveWithKeys(win, "move", { outline }) },
-      { label: "&Size", action: () => void moveWithKeys(win, "size", { outline }) },
+      {
+        label: "&Restore",
+        action: () => bars.has(win) || minimized.has(win) ? open(win) : toggleMaximize(win, false)
+      },
+      { label: "&Move", action: () => void moveWithKeys(win, "move", { outline, signal }) },
+      { label: "&Size", action: () => void moveWithKeys(win, "size", { outline, signal }) },
       { label: "Mi&nimize", action: () => minimize(win) },
       { label: "Ma&ximize", action: () => maximize(win) },
       "-",
@@ -118,13 +128,13 @@ export function desktop(root, { signal, tasks, outline } = {}) {
     menu.setAttribute("aria-label", "System");
     const items = [...menu.querySelectorAll(".win2k-menu-item")];
     const update = () => {
-      const bar = bars.has(win);
-      const max = isMaximized(win) && !bar;
+      const min = bars.has(win) || minimized.has(win);
+      const max = isMaximized(win) && !min;
       const off = [
-        !max && !bar,
-        max,
-        max || bar || !sizes,
-        bar || !inTitle(win, ".win2k-minimize"),
+        !max && !min,
+        max || win.hidden,
+        max || min || win.hidden || !sizes,
+        min || !inTitle(win, ".win2k-minimize"),
         max || !sizes,
         false
       ];
@@ -158,7 +168,7 @@ export function desktop(root, { signal, tasks, outline } = {}) {
     if (!win.hasAttribute("role"))
       win.setAttribute("role", "region");
     draggable(win, { signal, outline });
-    if (inTitle(win, ".win2k-maximize"))
+    if (inTitle(win, ":is(.win2k-maximize, .win2k-restore)"))
       resizable(win, { signal, outline });
     win.addEventListener("pointerdown", () => raise(win), { signal, capture: true });
     win.addEventListener("focusin", () => raise(win), { signal });
@@ -169,7 +179,7 @@ export function desktop(root, { signal, tasks, outline } = {}) {
       if (button.matches(".win2k-close"))
         close(win);
       else if (bars.has(win))
-        button.matches(".win2k-maximize, .win2k-restore ~ .win2k-restore") ? maximize(win) : open(win);
+        button === bars.get(win)?.button ? open(win) : maximize(win);
       else if (button.matches(".win2k-minimize"))
         minimize(win);
       else if (button.matches(".win2k-maximize, .win2k-restore"))
@@ -206,6 +216,8 @@ export function desktop(root, { signal, tasks, outline } = {}) {
   };
 }
 export function clock(el, { signal } = {}) {
+  if (signal?.aborted)
+    return;
   let timer = 0;
   const tick = () => {
     const now = new Date;

@@ -1,42 +1,15 @@
-//! Fuzz harness for the embedded registry-config lookup behind
-//! `RegQueryValueExA`/`RegOpenKeyExA` in
-//! `src/win32/advapi32/registry_config.zig` (`lookup`/`keyExists`).
+//! Fuzz harness for embedded registry-config lookup (`registry_config.lookup` /
+//! `keyExists`). Splits input at first NUL into `key_path` and `value_name`
+//! (default `ProductName` if no NUL). Embedded TOML is initialized once
+//! (arena-backed); `setAppModule` is not called per input to avoid leaking
+//! overlong-name page allocations.
 //!
-//! One input is one guest-chosen key path and value name, split at the
-//! first NUL into `key_path` and `value_name`; without one, the whole
-//! input is the key path and the value name is `ProductName`, which
-//! the no-NUL seeds carry. Both strings come from the guest PE (a
-//! `RegOpenKeyExA`/`RegQueryValueExA` call), so lengths, case, accents
-//! (NFC/NFD, invalid UTF-8/CP1252), embedded decompositions that grow
-//! when uppercased, and NUL-free overlong paths are all guest-chosen.
-//! The lookup folds both names into fixed stack buffers sized for the
-//! folded form; a key whose folded form overflowed those buffers must
-//! answer "not found", never trap or read past the buffer.
-//!
-//! Contracts checked, beyond absence of crashes (a panic in a safe
-//! build is a failure the driver counts):
-//!
-//! - `keyExists`/`lookup` are repeatable for the same input, including
-//!   the current app module: running twice with the module set and
-//!   cleared agrees with itself after each set;
-//! - a hit is a value the embedded config actually holds: string hits
-//!   are non-empty CP1252 bytes, dword hits are the stored dword, and
-//!   the same spelling in the opposite case (and the NFC/NFD twin when
-//!   the input is valid UTF-8) hits identically. Case folding is the
-//!   documented contract, so a hit that only one spelling finds is a
-//!   fold bug across the trust boundary (guest write vs. config read);
-//! - a miss repeats as a miss under case/NFD respelling too (no twin
-//!   hit may appear for a miss), and an overlong key that cannot fit
-//!   the folded buffers misses cleanly instead of truncating onto a
-//!   real key;
-//! - `setAppModule` is not called per input: a name too long for its static
-//!   buffer gets a page allocation that is never freed (one startup call). Its
-//!   fold is the same `upperIdentity` the case/NFD twins check.
-//!
-//! The harness initializes the embedded config once per process
-//! (arena-backed, so replay leak checks stay clean under the testing
-//! allocator). The embedded TOML is trusted build input, not fuzzed
-//! here; only the guest-chosen lookup names are.
+//! Contracts checked:
+//! - `keyExists`/`lookup` are repeatable with app module set or cleared.
+//! - Hits return stored CP1252/dword values and match identically under opposite
+//!   case and (for valid UTF-8) NFC/NFD twins.
+//! - Misses stay misses under case/NFD respelling; overlong keys miss cleanly
+//!   without truncating onto a real key.
 
 const std = @import("std");
 const registry_config = @import("../win32/advapi32/registry_config.zig");

@@ -1,6 +1,8 @@
 export function tabs(list, { signal } = {}) {
+  if (signal?.aborted)
+    return { select: () => {} };
   const every = () => [...list.querySelectorAll('[role="tab"]')];
-  const all = () => every().filter((tab) => !tab.matches(':disabled, [aria-disabled="true"]'));
+  const all = () => every().filter((tab) => !tab.hidden && !tab.matches(':disabled, [aria-disabled="true"]'));
   const clear = () => {
     for (const tab of every())
       tab.style.order = tab.style.flexBasis = tab.style.flexGrow = "";
@@ -8,7 +10,7 @@ export function tabs(list, { signal } = {}) {
   let width = -1;
   const layout = () => {
     width = list.clientWidth;
-    const items = every();
+    const items = every().filter((tab) => !tab.hidden);
     clear();
     if (items.length < 2 || !width)
       return;
@@ -39,7 +41,7 @@ export function tabs(list, { signal } = {}) {
     });
   };
   const select = (tab, focus = false) => {
-    if (!tab)
+    if (!tab || !all().includes(tab))
       return;
     const changed = tab.getAttribute("aria-selected") !== "true";
     for (const other of every()) {
@@ -72,6 +74,8 @@ export function tabs(list, { signal } = {}) {
       select(all().find((tab) => tab.contains(target)));
   }, { signal });
   list.addEventListener("keydown", (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey)
+      return;
     const tabs = all();
     const at = tabs.indexOf(document.activeElement);
     if (at < 0)

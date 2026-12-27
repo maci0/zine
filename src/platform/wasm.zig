@@ -162,8 +162,9 @@ pub fn closeDuplicate(fd: i32) bool {
 /// Seek on WASM: the fd is a WASI fd, so delegate to fd_seek.
 /// Returns the new file position, or -1 on error.
 pub fn lseek(fd: i32, offset: i64, whence: u32) i64 {
+    const w = std.enums.fromInt(std.os.wasi.whence_t, whence) orelse return -1;
     var new_offset: u64 = undefined;
-    const rc = std.os.wasi.fd_seek(fd, offset, @fromBackingInt(@intCast(whence)), &new_offset);
+    const rc = std.os.wasi.fd_seek(fd, offset, w, &new_offset);
     if (rc != .SUCCESS) return -1;
     return @intCast(new_offset);
 }

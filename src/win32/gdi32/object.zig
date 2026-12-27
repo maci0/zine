@@ -208,6 +208,7 @@ test "DeleteObject frees owned DIB buffers but not caller-owned ones" {
     // Owned registration: DeleteObject must release the allocation.
     const bytes = 64 * 64 * 4;
     const buf = try std.heap.page_allocator.alloc(u8, bytes);
+    errdefer std.heap.page_allocator.free(buf);
     const h = state.nextHandle();
     try std.testing.expect(state.registerDib(h, @intFromPtr(buf.ptr), 64, 64, 32, bytes, true));
     try std.testing.expectEqual(@as(i32, 1), stub_DeleteObject(h));

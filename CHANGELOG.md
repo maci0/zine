@@ -1,19 +1,15 @@
 # Releases and upgrades
 
-The historical `v1` tag (2026-03-22) marks the Win32 Compatibility Milestone
-and nothing else. SemVer releases began after it, at 0.2.0. `v0.2.0`, `v0.8.0`,
-`v0.15.0` and `v0.18.0` have no tags (verify with `git tag -l`); identify those
-releases by their headings and commits. `build.zig.zon` records the current
-package version. Pin a commit to reproduce a build. The project documents no
-deprecation, support-window, or security-backport policy.
+`v1` (2026-03-22) marks the historical Win32 Compatibility Milestone; SemVer started at `0.2.0`. `0.2.0`, `0.8.0`, `0.15.0`, and `0.18.0` have no git tags (verify via `git tag -l`). `build.zig.zon` holds the current version; pin a commit to reproduce a build. No deprecation, support-window, or backport policy is documented.
 
-Changes accumulate under Unreleased. `build.zig.zon` and `--version` stay at
-the latest released number until a release advances them together with the notes.
-Tag the release commit `v<version>`. Never edit a released version
-retroactively. `0.x` versions carry no compatibility promise, so breaking
-changes take the next minor version.
+Changes accumulate under `Unreleased`; `build.zig.zon` and `--version` advance on release with tag `v<version>`. Never edit published notes retroactively. `0.x` carries no compatibility promise; breaking changes take a minor bump.
 
 ### Unreleased
+
+#### Added
+
+- OS sandboxing (`--sandbox`, `ZINE_SANDBOX`, `--sandbox-ro <path>`, `--sandbox-rw <path>`, `--sandbox-net`): confines native runs with Linux Landlock LSM (ABI v1-v6+, degrading handled rights to the running kernel's ABI) or macOS Seatbelt (`sandbox_init` SBPL v1). Defaults to `drive_c/` read-write, target executable directory read-only, and guest TCP networking blocked (permitting the active Web UI bind port), failing closed on unsupported kernels or missing paths.
+- Web UI and demo site: updated vendored `win2kcss` to `v0.14.0`, wired `.win2k-gauge`/`.win2k-graph` in Task Manager Performance, `.win2k-combo` in Run, `.win2k-splitter` in Win32 API Explorer, and `.win2k-calendar` on the taskbar clock; migrated owned web scripts (`docs/` and `src/gui/`) from plain JS to TypeScript compiled via `scripts/build_web.ts` (Bun 1.5), with `bun check` and Biome linting (`biome.json`).
 
 ### 0.24.0 (2026-12-27)
 

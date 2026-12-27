@@ -789,60 +789,26 @@ hardening() {
     printf 'hardening: all native Linux executables are static with a non-executable stack\n'
 }
 
-# tests/benchmark.sh decides what a mode's lines mean (rank tag, case order,
-# wall floor, A/A spread); this step checks those verdicts. It runs only the
-# host pair at a 200 ms guest budget: no zine build, no wasm, no wine. The
-# verdicts of modes 3-8 rest on the same run().
-#
-# Sixteen verdicts, all but the first against a constructed wrong run:
-#   1. unchanged host binary twice (A/A): accepted, and the A/A line
-#      says the pair agreed. Mode 2's 32-bit binary cannot build
-#      everywhere, so only mode 1 must appear; a missing 32-bit
-#      compiler SKIPs that mode inside benchmark.sh and is not a
-#      failure here.
-#   2. the same binary prebuilt with a different rank (a stale or
-#      foreign binary at a supplied path): refused; the script exits 1 and
-#      prints no "Benchmark complete." success banner.
-#   3. a binary printing the right tagged lines instantly, far under
-#      the guest budget its rates claim (a doubled sample in the only
-#      form exact on any machine): refused as INCONCLUSIVE: exit 1
-#      and an INCONCLUSIVE line, no success banner.
-#   4. a stateful binary whose second A/A run prints rates 1000x the
-#      first (a planted spread past the noise floor): the pair must
-#      be INCONCLUSIVE, not "agree within 2x". Case 1 alone cannot tell a
-#      working comparison from one that never compares.
-#   5. slow binaries whose tagged lines carry no number, or a zero
-#      rate: refused by name. A printed 0 is a run that did no counted work, so
-#      identical zero runs must not read as A/A agreement either.
-#   6. a leading-zero budget (08): normalised to decimal, not an octal
-#      arithmetic error.
-#   7. a forged line carrying a positive integer beside a negative
-#      printed rate ("999 -50 Kops/s"): refused, because the rate is
-#      the token immediately before the unit and exactly one integer token may
-#      appear on the line.
-#   8. every mode skipped (no compiler, no zine, no guest PE):
-#      refused with exit 1 and no success banner.
-#   9. a binary whose tag has this run's rank as a prefix
-#      ("benchgate-extra" for rank "benchgate"): refused, because the rank must
-#      be the whole token.
-#  10. a binary replaced during its own single run (ROUNDS=1, the
-#      default the A/A path uses): refused INCONCLUSIVE, because the header's
-#      fingerprint names other bytes than the ones that gave the rates.
-#  11. an even-round median with no python3 on PATH: the exact (a+b)/2, not the
-#      lower middle value.
-#  12. a binary that replaces itself with different bytes (equal
-#      printed rates) on its first A/A invocation: refused as
-#      INCONCLUSIVE, because the two "identical" runs executed different builds.
-#  13. a leading-zero all-zero budget (00): refused by name before any mode
-#      runs.
-#  14. pooled rounds whose per-round extraction does not find the
-#      four rates run_once() accepted: refused by name.
-#  15. an all-zero host budget ("000"): refused by name.
-#  16. an inherited tracing variable (ZINE_TRACE, set but empty):
-#      refused by name before any mode runs.
-# The scratch binaries are built here and handed to benchmark.sh by
-# path; benchmark.sh preserves supplied binaries, so its run() judges the
-# prebuilt ranks.
+# Verify tests/benchmark.sh verdicts using only the host pair at a 200 ms guest
+# budget (modes 3-8 share the same run()). Sixteen cases (all but #1 forged):
+#   1. Unchanged host binary twice (A/A): accepted; missing 32-bit compiler SKIPs
+#      mode 2 without failing.
+#   2. Prebuilt binary with foreign rank: refused (exit 1, no success banner).
+#   3. Instant tagged output under guest budget: refused INCONCLUSIVE.
+#   4. Second A/A run 1000x faster than first: refused INCONCLUSIVE.
+#   5. Missing number or zero rate: refused by name (0-rate A/A must not pass).
+#   6. Leading-zero budget ("08"): normalized to decimal, not octal error.
+#   7. Forged line with extra integer ("999 -50 Kops/s"): refused.
+#   8. All modes skipped: refused (exit 1, no success banner).
+#   9. Prefix-matching rank ("benchgate-extra" for "benchgate"): refused.
+#  10. Binary replaced mid-run (ROUNDS=1): refused INCONCLUSIVE (hash mismatch).
+#  11. Even-round median without python3: exact (a+b)/2, not lower middle.
+#  12. Binary replaces itself on first A/A run (same rates): refused INCONCLUSIVE.
+#  13. Leading-zero all-zero budget ("00"): refused by name before any mode runs.
+#  14. Pooled rounds missing the 4 rates run_once() accepted: refused by name.
+#  15. All-zero host budget ("000"): refused by name.
+#  16. Inherited empty ZINE_TRACE: refused by name before any mode runs.
+# Scratch binaries are built here and passed by path so benchmark.sh preserves them.
 check_bench() {
     local scratch=".scratch/bench-check"
     mkdir -p "$scratch"
@@ -1271,34 +1237,12 @@ compare_installs() {
     printf 'reproducible (%s): every installed file is byte-identical across builds\n' "$label"
 }
 
-# Byte-for-byte reproducibility of a shipped artifact. Both native executables,
-# both wasm executables and the external-stub DLLs are built twice into two
-# install prefixes, the second run starting from a copy of the tree at a
-# different path, so anything the compiler records about the checkout
-# directory or the toolchain's own lib path shows up as a byte difference. The
-# wasm targets ship to browsers and the DLLs ship as the external-stub set.
-# Stripping removes their DWARF in safe mode, and comparing them catches
-# checkout paths that re-enabled debug info would leak.
-#
-# The second build also runs under a different locale and timezone, because a
-# sort order, a formatted date or a number format that reached an artifact would
-# agree under the pinned LC_ALL/TZ both runs otherwise share.
-#
-# The second build is cold: the copy carries only what reaches the compiler, and
-# recompiles from scratch, since a warm cache would prove only that Zig's cache
-# is stable. The gate header above pins ZIG_LOCAL_CACHE_DIR to an absolute path
-# in the main checkout, so a plain `zig build` inside the copied tree would hit
-# the first build's entries (in a trial it took 0.3 s and compared a file
-# against itself). Each second-build subshell therefore repoints both caches and
-# the package dir at the copy's own scratch subtree, which starts empty and
-# recompiles. The source copy is made under the gitignored .scratch/ directory
-# and removed on the way out, not under TMPDIR, which on many hosts is a tmpfs:
-# two full install trees plus a cold cache do not belong in RAM.
-#
-# Removal happens on return, so both install trees and the cold cache are not on
-# disk for every later gate step. The EXIT trap covers the main loop's INT/TERM
-# trap, which exits the process mid-step; reproducible_cleanup clears it, so it
-# stays scoped to this step.
+# Byte-for-byte reproducibility of shipped artifacts (native exes, wasm exes,
+# external-stub DLLs). Builds twice into separate prefixes; the second build runs
+# cold from a copied tree at a different path, with a different locale/timezone
+# and empty ZIG_*_CACHE_DIR / package dir under .scratch/ (not TMPDIR, which is
+# often tmpfs), catching leaked checkout/toolchain paths, DWARF regressions, or
+# locale-dependent output. Cleaned up on return and on EXIT trap.
 reproducible_cleanup() {
     trap - EXIT
     if [[ -n "${reproducible_scratch:-}" && -d "$reproducible_scratch" ]]; then

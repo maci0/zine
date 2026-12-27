@@ -100,9 +100,23 @@ SELECT sqlite_version() AS sqlite, count(*) AS n FROM release;
 
 /* Virtual key codes of the menus below. */
 const VK = {
-  escape: 0x1b, enter: 0x0d, space: 0x20, left: 0x25, right: 0x27,
-  f2: 0x71, f3: 0x72, one: 0x31, two: 0x32, three: 0x33,
-  c: 0x43, f: 0x46, i: 0x49, m: 0x4d, r: 0x52, s: 0x53, w: 0x57,
+  escape: 0x1b,
+  enter: 0x0d,
+  space: 0x20,
+  left: 0x25,
+  right: 0x27,
+  f2: 0x71,
+  f3: 0x72,
+  one: 0x31,
+  two: 0x32,
+  three: 0x33,
+  c: 0x43,
+  f: 0x46,
+  i: 0x49,
+  m: 0x4d,
+  r: 0x52,
+  s: 0x53,
+  w: 0x57,
 };
 
 const gameBoy = (rom, label, icon, blurb) => ({
@@ -121,7 +135,7 @@ const gameBoy = (rom, label, icon, blurb) => ({
   menu: { label: "&Game", items: [["&Start button", "Enter", VK.enter], null, ["E&xit", "Esc", VK.escape]] },
 });
 
-export const PROGRAMS = [
+export const PROGRAMS: any[] = [
   {
     id: "mines",
     label: "Minesweeper",
@@ -161,12 +175,7 @@ export const PROGRAMS = [
     args: ["ski32.exe"],
     menu: {
       label: "&Game",
-      items: [
-        ["&New", "F2", VK.f2],
-        ["&Pause", "F3", VK.f3],
-        null,
-        ["E&xit", "Esc", VK.escape],
-      ],
+      items: [["&New", "F2", VK.f2], ["&Pause", "F3", VK.f3], null, ["E&xit", "Esc", VK.escape]],
     },
   },
   gameBoy("2048.gb", "2048", "game-2048", "Game Boy ROM in an emulator .exe"),
@@ -246,12 +255,7 @@ export const PROGRAMS = [
     args: ["tunnel.exe"],
     menu: {
       label: "&Demo",
-      items: [
-        ["Next &texture", "Space", VK.space],
-        ["Toggle &turbo", "S", VK.s],
-        null,
-        ["E&xit", "Esc", VK.escape],
-      ],
+      items: [["Next &texture", "Space", VK.space], ["Toggle &turbo", "S", VK.s], null, ["E&xit", "Esc", VK.escape]],
     },
   },
   {
@@ -266,12 +270,7 @@ export const PROGRAMS = [
     args: ["voxel.exe"],
     menu: {
       label: "&Demo",
-      items: [
-        ["Next &biome", "Space", VK.space],
-        ["Toggle &autopilot", "M", VK.m],
-        null,
-        ["E&xit", "Esc", VK.escape],
-      ],
+      items: [["Next &biome", "Space", VK.space], ["Toggle &autopilot", "M", VK.m], null, ["E&xit", "Esc", VK.escape]],
     },
   },
   {
@@ -329,7 +328,17 @@ export function programForFile(path) {
   if (/\.gbc?$/i.test(guest)) {
     const { pad, keys, menu, window, size } = programById("tobu");
     const dosPath = `C:\\${guest.replaceAll("/", "\\")}`;
-    return { ...own, icon: "gb", window, size, pad, keys, menu, assets: { "gbemu.exe": "gbemu.exe" }, args: ["gbemu.exe", dosPath] };
+    return {
+      ...own,
+      icon: "gb",
+      window,
+      size,
+      pad,
+      keys,
+      menu,
+      assets: { "gbemu.exe": "gbemu.exe" },
+      args: ["gbemu.exe", dosPath],
+    };
   }
   return null;
 }

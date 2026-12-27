@@ -477,11 +477,11 @@ const SpawnMode = enum(i32) { wait, nowait, overlay, nowaito, detach, _ };
 /// Implementation status: Partially implemented (without host processes, on
 /// WASM, every mode runs the child to its end and returns its exit code)
 pub fn spawnvp(mode_arg: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 {
-    const mode: SpawnMode = @fromBackingInt(@intCast(mode_arg));
     if (cmdname_ptr == 0 or mode_arg < 0 or mode_arg > @backingInt(SpawnMode.detach)) {
         msvcrt.setErrno(22); // EINVAL
         return -1;
     }
+    const mode: SpawnMode = @fromBackingInt(mode_arg);
     const cmdname = trace.c_span(cmdname_ptr);
     if (trace.enable_tracing) trace.print("MSVCRT: _spawnvp(mode={d}, cmd='{s}')\n", .{ mode_arg, cmdname });
     if (comptime !platform.is_native) {
@@ -582,6 +582,7 @@ fn runChild(alloc: std.mem.Allocator, program: []const u8, argv0: u32, cmdline: 
         // Raw readlink: std.process.executablePathAlloc goes through std.Io
         // (TLS), which faults inside the compat-mode SIGSEGV dispatch handler.
         const exe_buf = try alloc.alloc(u8, 4096);
+        errdefer alloc.free(exe_buf);
         const len: isize = @bitCast(std.os.linux.readlink("/proc/self/exe", exe_buf.ptr, exe_buf.len));
         try args.append(alloc, if (len > 0) exe_buf[0..@intCast(len)] else "zine");
     } else {
@@ -607,6 +608,7 @@ fn runChild(alloc: std.mem.Allocator, program: []const u8, argv0: u32, cmdline: 
     // A guest path: `..\..\evil.exe` anchors in drive_c/ as for every other
     // loader.
     const host_buf = try alloc.alloc(u8, 1024);
+    errdefer alloc.free(host_buf);
     const host_len = path_utils.toHostPath(program, host_buf);
     if (host_len == 0) return error.FileNotFound;
     try args.append(alloc, host_buf[0..host_len]);

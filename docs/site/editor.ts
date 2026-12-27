@@ -9,7 +9,7 @@ const edited = new Map(); // program and source title to edited text
 const keyOf = (program, title) => `${program.id}/${title}`;
 
 /** Opens the editor of `program`; `run` starts the program right away. */
-export function openEditor(program, run, from) {
+export function openEditor(program: any, run?: any, from?: any) {
   const id = `source-${program.id}`;
   const win = findWindow(id) ?? build(program, id);
   win.open(from);
@@ -20,9 +20,20 @@ export function openEditor(program, run, from) {
 function build(program, id) {
   const titles = Object.keys(program.sources);
   let current = titles[0];
-  const text = h("textarea.source", { "aria-label": "Source text", spellcheck: "false", autocomplete: "off", autocapitalize: "off", wrap: "off" });
+  const text = h("textarea.source", {
+    "aria-label": "Source text",
+    spellcheck: "false",
+    autocomplete: "off",
+    autocapitalize: "off",
+    wrap: "off",
+  });
   const place = h("span", { "aria-hidden": "true" });
-  const pick = select(titles.map((t) => [t, t]), current, (title) => show(title), { "aria-label": "Sample" });
+  const pick = select(
+    titles.map((t) => [t, t]),
+    current,
+    (title) => show(title),
+    { "aria-label": "Sample" },
+  );
 
   function show(title) {
     current = title;
@@ -48,7 +59,10 @@ function build(program, id) {
     else console.activate();
   }
   /* The window of a compiled program opens to the right of the editor. */
-  const beside = (box) => ({ x: Math.min(win.el.offsetLeft + win.el.offsetWidth + 8, box.w - 260), y: win.el.offsetTop + 24 });
+  const beside = (box) => ({
+    x: Math.min(win.el.offsetLeft + win.el.offsetWidth + 8, box.w - 260),
+    y: win.el.offsetTop + 24,
+  });
 
   text.addEventListener("input", () => {
     edited.set(keyOf(program, current), text.value);
@@ -93,9 +107,16 @@ function build(program, id) {
               { label: "&Output", run: () => openConsole() },
             ],
           },
-          { label: "&Help", items: () => [{ label: "&Credits and licenses", href: "#credits" }, null, { label: "&About Zine", href: "#about" }] },
+          {
+            label: "&Help",
+            items: () => [
+              { label: "&Credits and licenses", href: "#credits" },
+              null,
+              { label: "&About Zine", href: "#about" },
+            ],
+          },
         ],
-        program.label
+        program.label,
       ),
       h(
         "div.win2k-toolbar.toolbar",
@@ -103,7 +124,7 @@ function build(program, id) {
         tool({ glyph: icon16("run"), text: "Run", tip: "Run", onclick: run }),
         tool({ glyph: glyph("delete"), text: "Reset", tip: "Reset", onclick: reset }),
         h("span.win2k-separator.tool-sep"),
-        pick
+        pick,
       ),
       h("div.win2k-sunken.sunken", { style: "flex:1" }, text),
       h("div.win2k-statusbar.status", null, h("span", { text: program.note }), place),

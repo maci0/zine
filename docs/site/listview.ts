@@ -7,7 +7,38 @@ import { coarse, h } from "./ui.js";
 import { listview } from "./win2kcss/js/listview.js";
 
 export class ListView {
-  constructor({ label, columns, icon, sort, compact, empty = "", onOpen, onSelect, onContext }) {
+  columns: any[];
+  sortBy: any;
+  onOpen: any;
+  onSelect: any;
+  onContext: any;
+  el: any;
+  scroll: any;
+  inner: any;
+  items: any[] = [];
+  at = -1;
+
+  constructor({
+    label,
+    columns,
+    icon,
+    sort,
+    compact,
+    empty = "",
+    onOpen,
+    onSelect,
+    onContext,
+  }: {
+    label: string;
+    columns: any[];
+    icon?: any;
+    sort?: any;
+    compact?: any;
+    empty?: string;
+    onOpen?: any;
+    onSelect?: any;
+    onContext?: any;
+  }) {
     this.columns = columns;
     this.sortBy = sort;
     this.onOpen = onOpen;
@@ -35,13 +66,17 @@ export class ListView {
     });
 
     this.el.addEventListener("win2k:change", () => this.onSelect?.(this.selected));
-    this.el.addEventListener("win2k:activate", (ev) => this.onOpen?.(ev.detail.item));
-    this.el.addEventListener("contextmenu", (ev) => {
-      if (!this.selected || ev.target.closest?.("a") || !this.onContext) return;
+    this.el.addEventListener("win2k:activate", (ev: CustomEvent) => this.onOpen?.(ev.detail.item));
+    this.el.addEventListener("contextmenu", (ev: MouseEvent) => {
+      const target = ev.target as Element | null;
+      if (!this.selected || target?.closest?.("a") || !this.onContext) return;
       ev.preventDefault();
       const row = this.el.querySelector('.win2k-listview-row[aria-selected="true"]')?.getBoundingClientRect();
-      const byMouse = ev.button === 2 && Boolean(ev.target.closest?.(".win2k-listview-row"));
-      this.onContext(this.selected, byMouse || !row ? { x: ev.clientX, y: ev.clientY } : { x: row.left + 20, y: row.bottom });
+      const byMouse = ev.button === 2 && Boolean(target?.closest?.(".win2k-listview-row"));
+      this.onContext(
+        this.selected,
+        byMouse || !row ? { x: ev.clientX, y: ev.clientY } : { x: row.left + 20, y: row.bottom },
+      );
     });
   }
 
@@ -49,7 +84,11 @@ export class ListView {
     return this.inner.selected() ?? null;
   }
 
-  sortOn(id, desc) {
+  select(item: any) {
+    this.inner.select(item);
+  }
+
+  sortOn(id: string, desc?: boolean) {
     const col = this.columns.find((c) => c.id === id);
     const same = this.sortBy?.id === id;
     const descending = desc ?? (same ? !this.sortBy.desc : Boolean(col?.desc));
@@ -57,7 +96,8 @@ export class ListView {
     this.inner.sort(id, descending);
   }
 
-  setItems(items, { keep = false } = {}) {
+  setItems(items: any[], { keep = false } = {}) {
+    this.items = items;
     const old = keep ? this.selected : null;
     this.inner.setItems(items);
     if (old && items.includes(old)) this.inner.select(old);

@@ -1,38 +1,17 @@
-//! Fuzz harness for the x86-to-WASM block compiler and the block scan
-//! behind it (`jit/compiler.zig` `JitCompiler.compile`, `runner.scanBlock`).
+//! Fuzz harness for x86-to-WASM block compilation and scanning
+//! (`jit/compiler.zig` `JitCompiler.compile`, `runner.scanBlock`). Uses a fresh
+//! `JitCompiler` per call so each input is independent.
 //!
-//! One input is one slice of guest code, exactly as a guest PE's text
-//! section hands it to the JIT validation loop. The decoder harness
-//! (`decode.zig`) checks one decode's length contract; this one checks the walk
-//! over a whole block: `scanBlock` must step only by in-bounds instruction
-//! lengths and stop at (and include) the first terminator, and `compile` must
-//! either refuse (`error.Untranslatable` and friends) or emit a well-formed
-//! WASM module whose body ends at the last translated instruction. It never
-//! emits a module that claims code it did not translate, and never traps on a
-//! truncated encoding.
-//!
-//! Contracts checked, beyond absence of crashes:
-//!
-//! - scan: the returned length is 0 or ends exactly at a terminator
-//!   (`RET`/`RETF`/`JMP rel`/`HLT`/`INT3`, inclusive) or at the input
-//!   end; every step lands on a decoded instruction boundary, the
-//!   walk is repeatable, and no step exceeds the input;
-//! - compile: a successful compile returns a module with the `\0asm`
-//!   header, the type/import/func/export/code sections, and a `"run"`
-//!   export; compiling again from a fresh compiler reproduces it
-//!   byte-for-byte (no state leaks between blocks);
-//! - differential: compiling the scanBlock prefix and the whole input
-//!   agree whenever the scan stops before the end (the compiler stops
-//!   at control flow, so bytes past the terminator contribute nothing);
-//! - compile never succeeds with an empty module on non-empty input
-//!   that contains a translatable instruction, and refusal is clean:
-//!   the fresh compiler's cache mark is dropped (`isCached` false), so
-//!   a failed block cannot silence its EIP (the `errdefer` in
-//!   `compile` is the contract the run loop relies on).
-//!
-//! A fresh `JitCompiler` per compile keeps each input's verdict
-//! independent (the compiler's `module` builder accumulates sections
-//! across calls by design; the run loop reinits it per block).
+//! Contracts checked:
+//! - `scanBlock`: returns 0 or ends at a terminator (`RET`/`RETF`/`JMP rel`/
+//!   `HLT`/`INT3`, inclusive) or input end; every step lands on an in-bounds
+//!   decoded boundary and is repeatable.
+//! - `compile`: emits a valid WASM module (`\0asm`, type/import/func/export/code
+//!   sections, `"run"` export) reproducibly across fresh compilers.
+//! - Differential: compiling the `scanBlock` prefix matches compiling the full
+//!   input whenever `scanBlock` stops early.
+//! - Non-empty translatable input never produces an empty module; failed compiles
+//!   clear their cache mark (`isCached == false` via `errdefer`).
 
 const std = @import("std");
 const runner = @import("../runner.zig");
