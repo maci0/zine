@@ -6,6 +6,8 @@ Changes accumulate under `Unreleased`; `build.zig.zon` and `--version` advance o
 
 ### Unreleased
 
+### 0.25.0 (2026-12-27)
+
 #### Added
 
 - OS sandboxing (`--sandbox`, `ZINE_SANDBOX`, `--sandbox-ro <path>`, `--sandbox-rw <path>`, `--sandbox-net`): confines native runs with Linux Landlock LSM (ABI v1-v6+, degrading handled rights to the running kernel's ABI) or macOS Seatbelt (`sandbox_init` SBPL v1). Defaults to `drive_c/` read-write, target executable directory read-only, and guest TCP networking blocked (permitting the active Web UI bind port), failing closed on unsupported kernels or missing paths.
