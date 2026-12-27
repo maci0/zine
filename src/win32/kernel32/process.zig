@@ -1982,6 +1982,7 @@ pub fn CreateThread(lpThreadAttributes: usize, dwStackSize: usize, lpStartAddres
 
     _ = live_threads.fetchAdd(1, .monotonic);
     if (comptime platform.is_native) {
+        @import("../thread_limits.zig").markMultithreaded();
         const thread = std.Thread.spawn(.{}, threadWrapper, .{ti}) catch |err| {
             _ = live_threads.fetchSub(1, .monotonic);
             return failThreadStart(ti, "starting it", err);

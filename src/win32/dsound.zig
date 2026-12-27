@@ -56,6 +56,11 @@ pub const SoundBufferState = struct {
     bytes_per_sec: u32 = 176400,
     /// 0 for a free slot of the pool.
     refs: u32 = 0,
+    /// Cached Q15 linear gains for `(volume +| primary_volume, pan)` so steady-state
+    /// mixing and `GetCurrentPosition` polls skip `std.math.pow(10.0, ...)`.
+    cached_gain_vol: i32 = 0,
+    cached_gain_pan: i32 = 0,
+    cached_gain_q15: [2]i32 = .{ 32768, 32768 },
     /// Gives a stream its next samples when it has played the last ones. False when
     /// there are none. Called with `mutex` held.
     next: ?*const fn (*SoundBufferState) bool = null,
@@ -74,14 +79,19 @@ var buffer_pool_count: u32 = 0;
 /// state of its own, but no samples: nothing mixes from it.
 var primary_buffer: SoundBufferState = .{};
 
-/// Look up buffer state by `this` COM pointer. Caller must hold
-/// `mutex` (the pool swap/claim races otherwise).
+/// Look up buffer state by `this` COM pointer in O(1) via pointer-range
+/// arithmetic over the contiguous `buffer_pool` (accounting for Zig's field
+/// offset of `com_obj`). Caller must hold `mutex`.
 inline fn findBufferLocked(this: usize) ?*SoundBufferState {
-    for (&buffer_pool, 0..) |*buf, i| {
-        if (i >= buffer_pool_count) break;
-        if (@intFromPtr(&buf.com_obj) == this) return buf;
+    if (this == @intFromPtr(&primary_buffer.com_obj)) return &primary_buffer;
+    const base = @intFromPtr(&buffer_pool[0].com_obj);
+    const count: usize = buffer_pool_count;
+    const byte_len = count * @sizeOf(SoundBufferState);
+    if (this >= base and this - base < byte_len) {
+        const off = this - base;
+        if (off % @sizeOf(SoundBufferState) == 0) return &buffer_pool[off / @sizeOf(SoundBufferState)];
     }
-    return if (@intFromPtr(&primary_buffer.com_obj) == this) &primary_buffer else null;
+    return null;
 }
 
 /// Takes a slot that no buffer uses, or null. Caller holds `mutex`.
@@ -170,18 +180,76 @@ fn mixUntil(now: i128) void {
 }
 
 /// Adds what `buf` plays from its position on. Returns the frames until its end.
-fn mixBuffer(buf: *const SoundBufferState, out: [][2]i32) usize {
+fn mixBuffer(buf: *SoundBufferState, out: [][2]i32) usize {
     const frame_size: u32 = buf.block_align;
     const frames: usize = buf.size / frame_size;
     if (frames == 0 or out.len == 0) return 0;
     // Only a buffer of DirectSound has a vtable, and goes through the primary one.
     const primary_volume = if (buf.com_obj.lpVtbl != 0) primary_buffer.volume else 0;
-    const gains: volumePanGains = .fromState(buf.volume +| primary_volume, buf.pan);
-    const gain = [2]i32{ @intFromFloat(@round(gains.left_mul * 32768)), @intFromFloat(@round(gains.right_mul * 32768)) };
+    const eff_vol = buf.volume +| primary_volume;
+    if (eff_vol != buf.cached_gain_vol or buf.pan != buf.cached_gain_pan) {
+        const gains: volumePanGains = .fromState(eff_vol, buf.pan);
+        buf.cached_gain_q15 = .{ @intFromFloat(@round(gains.left_mul * 32768)), @intFromFloat(@round(gains.right_mul * 32768)) };
+        buf.cached_gain_vol = eff_vol;
+        buf.cached_gain_pan = buf.pan;
+    }
+    const gain = buf.cached_gain_q15;
     // Positions are 32.32 fixed point.
     const step = (@as(u64, buf.bytes_per_sec / frame_size) << 32) / output_rate;
     const ns_position = @as(u128, buf.play_cursor) * std.time.ns_per_s + buf.play_remainder;
     var position: u64 = @intCast((ns_position << 32) / (@as(u64, frame_size) * std.time.ns_per_s));
+
+    // Native 44.1 kHz 16-bit non-resampling fast path: when step == 1.0 frame
+    // and sub-frame fraction is 0, interpolation collapses to exact identity
+    // ((a * gain + 0x4000) >> 15), or plain addition at unity gain (32768).
+    if (buf.bits_per_sample == 16 and step == (@as(u64, 1) << 32) and ((position >> 17) & 0x7FFF) == 0 and (buf.channels == 1 or buf.channels == 2)) {
+        var at: usize = @intCast(position >> 32);
+        var done: usize = 0;
+        const unity = gain[0] == 32768 and gain[1] == 32768;
+        while (done < out.len) {
+            if (at >= frames) {
+                if (!buf.looping) return done;
+                at %= frames;
+            }
+            const chunk = @min(out.len - done, frames - at);
+            const src = buf.data + at * frame_size;
+            if (buf.channels == 2) {
+                if (unity) {
+                    for (out[done..][0..chunk], 0..) |*frame, k| {
+                        const p = src + k * 4;
+                        frame[0] += std.mem.readInt(i16, p[0..2], .little);
+                        frame[1] += std.mem.readInt(i16, p[2..4], .little);
+                    }
+                } else {
+                    for (out[done..][0..chunk], 0..) |*frame, k| {
+                        const p = src + k * 4;
+                        const l: i32 = std.mem.readInt(i16, p[0..2], .little);
+                        const r: i32 = std.mem.readInt(i16, p[2..4], .little);
+                        frame[0] += (l * gain[0] + 0x4000) >> 15;
+                        frame[1] += (r * gain[1] + 0x4000) >> 15;
+                    }
+                }
+            } else {
+                if (unity) {
+                    for (out[done..][0..chunk], 0..) |*frame, k| {
+                        const s: i32 = std.mem.readInt(i16, (src + k * 2)[0..2], .little);
+                        frame[0] += s;
+                        frame[1] += s;
+                    }
+                } else {
+                    for (out[done..][0..chunk], 0..) |*frame, k| {
+                        const s: i32 = std.mem.readInt(i16, (src + k * 2)[0..2], .little);
+                        frame[0] += (s * gain[0] + 0x4000) >> 15;
+                        frame[1] += (s * gain[1] + 0x4000) >> 15;
+                    }
+                }
+            }
+            at += chunk;
+            done += chunk;
+        }
+        return out.len;
+    }
+
     const second = @intFromBool(buf.channels > 1);
     switch (buf.bits_per_sample) {
         inline 8, 16, 24, 32 => |bits| for (out, 0..) |*frame, i| {
@@ -223,6 +291,7 @@ pub fn startMixer(now: i128, stream: bool) void {
     mixed_len = 0;
     muted = !heard;
     if (comptime platform.is_native) {
+        @import("thread_limits.zig").markMultithreaded();
         const thread = std.Thread.spawn(.{}, runMixer, .{}) catch |err| {
             log.err("DSOUND: Play: cannot spawn the mixer thread: {t}", .{err});
             return;
@@ -881,7 +950,7 @@ fn stub_DirectSoundEnumerateA(lpDSEnumCallback: usize, lpContext: usize) callcon
 /// What a buffer of 16-bit samples at the output rate adds to one frame.
 fn mixForTest(sample: i16, channels: u16, volume: i32) [2]i32 {
     var samples = [2]i16{ sample, sample };
-    const buf: SoundBufferState = .{ .data = @ptrCast(&samples), .size = 4, .volume = volume, .channels = channels, .block_align = 2 * channels, .bytes_per_sec = @as(u32, output_rate * 2) * channels };
+    var buf: SoundBufferState = .{ .data = @ptrCast(&samples), .size = 4, .volume = volume, .channels = channels, .block_align = 2 * channels, .bytes_per_sec = @as(u32, output_rate * 2) * channels };
     var out = [1][2]i32{.{ 0, 0 }};
     _ = mixBuffer(&buf, &out);
     return out[0];
@@ -1228,7 +1297,7 @@ test "the mixer converts the formats of a buffer" {
     }) |case| {
         const frame_size = case[0] / 4;
         // At half the output rate, every other frame is one of the buffer.
-        const buf: SoundBufferState = .{ .data = @constCast(case[1].ptr), .size = @intCast(case[1].len), .bits_per_sample = case[0], .block_align = frame_size, .bytes_per_sec = output_rate / 2 * @as(u32, frame_size) };
+        var buf: SoundBufferState = .{ .data = @constCast(case[1].ptr), .size = @intCast(case[1].len), .bits_per_sample = case[0], .block_align = frame_size, .bytes_per_sec = output_rate / 2 * @as(u32, frame_size) };
         var out: [4][2]i32 = @splat(.{ 0, 0 });
         _ = mixBuffer(&buf, &out);
         try std.testing.expectEqual(wanted, [2][2]i32{ out[0], out[2] });
@@ -1313,4 +1382,57 @@ test "a duplicate shares the samples and plays by itself" {
     _ = dsbuffer_Release(@ptrFromInt(second));
     _ = dsbuffer_Release(@ptrFromInt(first));
     try std.testing.expect(dsound_DuplicateSoundBuffer(0, @intFromPtr(&primary_buffer.com_obj), @intFromPtr(&second)) < 0);
+}
+
+test "findBufferLocked resolves pool pointers in O(1) and rejects misaligned or out-of-range pointers" {
+    const saved: TestMixer = .init(4);
+    defer saved.deinit();
+    for (0..4) |i| {
+        const p = @intFromPtr(&buffer_pool[i].com_obj);
+        try std.testing.expectEqual(&buffer_pool[i], findBufferLocked(p).?);
+        try std.testing.expect(findBufferLocked(p + 1) == null);
+    }
+    try std.testing.expectEqual(&primary_buffer, findBufferLocked(@intFromPtr(&primary_buffer.com_obj)).?);
+    try std.testing.expect(findBufferLocked(@intFromPtr(&buffer_pool[4].com_obj)) == null);
+    try std.testing.expect(findBufferLocked(0) == null);
+}
+
+test "44.1 kHz 16-bit fast path matches reference gain formula across stereo/mono, volume, pan and looping" {
+    const saved: TestMixer = .init(1);
+    defer saved.deinit();
+    var pcm_stereo = [_][2]i16{ .{ 1000, -2000 }, .{ 32767, -32768 }, .{ -1, 0 }, .{ 12345, -23456 } };
+    const buf: *SoundBufferState = &buffer_pool[0];
+    buf.* = .{
+        .refs = 1,
+        .data = @ptrCast(&pcm_stereo),
+        .size = @sizeOf(@TypeOf(pcm_stereo)),
+        .channels = 2,
+        .bits_per_sample = 16,
+        .block_align = 4,
+        .sample_rate = output_rate,
+        .bytes_per_sec = output_rate * 4,
+        .volume = -602,
+        .pan = -300,
+        .looping = true,
+    };
+    var out: [6][2]i32 = @splat(.{ 0, 0 });
+    try std.testing.expectEqual(@as(usize, 6), mixBuffer(buf, &out));
+    const ref_gains = volumePanGains.fromState(buf.volume, buf.pan);
+    const gl: i32 = @intFromFloat(@round(ref_gains.left_mul * 32768));
+    const gr: i32 = @intFromFloat(@round(ref_gains.right_mul * 32768));
+    for (0..6) |i| {
+        const s = pcm_stereo[i % pcm_stereo.len];
+        try std.testing.expectEqual((@as(i32, s[0]) * gl + 0x4000) >> 15, out[i][0]);
+        try std.testing.expectEqual((@as(i32, s[1]) * gr + 0x4000) >> 15, out[i][1]);
+    }
+    // Cached gain updates automatically when volume changes directly.
+    buf.volume = 0;
+    buf.pan = 0;
+    out = @splat(.{ 0, 0 });
+    try std.testing.expectEqual(@as(usize, 6), mixBuffer(buf, &out));
+    for (0..6) |i| {
+        const s = pcm_stereo[i % pcm_stereo.len];
+        try std.testing.expectEqual(@as(i32, s[0]), out[i][0]);
+        try std.testing.expectEqual(@as(i32, s[1]), out[i][1]);
+    }
 }

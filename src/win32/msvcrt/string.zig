@@ -103,12 +103,93 @@ pub fn strnicmp(s1: [*:0]const u8, s2: [*:0]const u8, count: usize) callconv(.c)
     return 0;
 }
 
+/// 256-bit byte membership table (prompt §5.1; crossover |set| > 4 vs linear
+/// scan of `set`). Lets `strpbrk`/`strcspn`/`strspn` test membership in O(1)
+/// while scanning `s1` lazily to NUL (eliminating eager `strlen` O(N^2) in
+/// tokenizer loops).
+const ByteSet = struct {
+    bits: [4]u64 = @splat(0),
+
+    fn init(set: []const u8) ByteSet {
+        var bs: ByteSet = .{};
+        for (set) |b| bs.bits[b >> 6] |= @as(u64, 1) << @intCast(b & 63);
+        return bs;
+    }
+
+    inline fn contains(self: ByteSet, b: u8) bool {
+        return (self.bits[b >> 6] & (@as(u64, 1) << @intCast(b & 63))) != 0;
+    }
+};
+
+/// Bytes of `s` before NUL or the first byte matching (or not matching) `set`.
+/// Scans lazily to NUL so repeated calls advancing through a large buffer stay
+/// O(N) total instead of O(N^2).
+fn spanLenByte(s: [*:0]const u8, set: []const u8, comptime stop_in_set: bool) usize {
+    if (set.len == 0) return if (stop_in_set) std.mem.span(s).len else 0;
+    var i: usize = 0;
+    if (set.len <= 4) {
+        while (s[i] != 0) : (i += 1) {
+            const b = s[i];
+            const found = switch (set.len) {
+                1 => b == set[0],
+                2 => b == set[0] or b == set[1],
+                3 => b == set[0] or b == set[1] or b == set[2],
+                else => b == set[0] or b == set[1] or b == set[2] or b == set[3],
+            };
+            if (found == stop_in_set) return i;
+        }
+        return i;
+    }
+    const bs = ByteSet.init(set);
+    while (s[i] != 0) : (i += 1) {
+        if (bs.contains(s[i]) == stop_in_set) return i;
+    }
+    return i;
+}
+
+/// Adaptive chunked substring search over a NUL-terminated haystack: avoids
+/// eager `strlen` (O(N^2) in `while ((p = strstr(p, needle)))` loops) while
+/// delegating each chunk to `std.mem.find` (Two-Way O(H+N) worst case).
+fn findSubstringLazy(comptime T: type, haystack: [*]const T, needle: []const T) ?[*]const T {
+    if (needle.len == 0) return haystack;
+    var p = haystack;
+    var chunk: usize = @max(@as(usize, 64), needle.len * 2);
+    while (true) {
+        const avail = boundedLen(T, p, chunk);
+        if (avail < needle.len) return null;
+        if (std.mem.find(T, p[0..avail], needle)) |idx| return p + idx;
+        if (avail < chunk) return null;
+        p += avail - (needle.len - 1);
+        chunk = @min(chunk * 2, 65536);
+    }
+}
+
 pub fn strchr(s: [*:0]const u8, c: i32) callconv(.c) ?[*:0]const u8 {
-    const target = @as(u8, @intCast(c & 0xFF));
-    const span = std.mem.span(s);
-    if (target == 0) return @ptrCast(s + span.len);
-    if (std.mem.findScalar(u8, span, target)) |idx| return @ptrCast(s + idx);
-    return null;
+    const target: u8 = @intCast(c & 0xFF);
+    if (target == 0) return @ptrCast(s + std.mem.span(s).len);
+    var i: usize = 0;
+    // Align to 8 bytes so SWAR word loads never cross a 4 KiB page boundary.
+    while ((@intFromPtr(s + i) & 7) != 0) : (i += 1) {
+        const b = s[i];
+        if (b == target) return @ptrCast(s + i);
+        if (b == 0) return null;
+    }
+    const ones: u64 = 0x0101_0101_0101_0101;
+    const highs: u64 = 0x8080_8080_8080_8080;
+    const mask: u64 = @as(u64, target) *% ones;
+    while (true) : (i += 8) {
+        const word = @as(*const u64, @ptrCast(@alignCast(s + i))).*;
+        const z0 = (word -% ones) & ~word & highs;
+        const x = word ^ mask;
+        const z1 = (x -% ones) & ~x & highs;
+        if ((z0 | z1) != 0) {
+            for (0..8) |k| {
+                const b = s[i + k];
+                if (b == target) return @ptrCast(s + i + k);
+                if (b == 0) return null;
+            }
+        }
+    }
 }
 
 pub fn strrchr(s: [*:0]const u8, c: i32) callconv(.c) ?[*:0]const u8 {
@@ -120,39 +201,38 @@ pub fn strrchr(s: [*:0]const u8, c: i32) callconv(.c) ?[*:0]const u8 {
 }
 
 pub fn strstr(haystack: [*:0]const u8, needle: [*:0]const u8) callconv(.c) ?[*:0]const u8 {
-    const h = std.mem.span(haystack);
     const n = std.mem.span(needle);
     if (n.len == 0) return haystack;
-    if (std.mem.find(u8, h, n)) |idx| return @ptrCast(haystack + idx);
-    return null;
+    if (n.len == 1) return strchr(haystack, n[0]);
+    const found = findSubstringLazy(u8, haystack, n) orelse return null;
+    return @ptrCast(found);
 }
 
 pub fn strpbrk(s1: [*:0]const u8, s2: [*:0]const u8) callconv(.c) ?[*]u8 {
-    const sp1 = std.mem.span(s1);
-    const sp2 = std.mem.span(s2);
-    if (std.mem.findAny(u8, sp1, sp2)) |idx| return @ptrFromInt(@intFromPtr(s1) + idx);
-    return null;
+    const idx = spanLenByte(s1, std.mem.span(s2), true);
+    if (s1[idx] == 0) return null;
+    return @ptrFromInt(@intFromPtr(s1) + idx);
 }
 
 pub fn strcspn(s1: [*:0]const u8, s2: [*:0]const u8) callconv(.c) usize {
-    const sp1 = std.mem.span(s1);
-    return std.mem.findAny(u8, sp1, std.mem.span(s2)) orelse sp1.len;
-}
-
-/// Units of `s` before the first one that is in `set`, or that is not.
-fn spanLen(comptime T: type, s: []const T, set: []const T, stop_in_set: bool) usize {
-    for (s, 0..) |unit, i| {
-        if ((std.mem.findScalar(T, set, unit) != null) == stop_in_set) return i;
-    }
-    return s.len;
+    return spanLenByte(s1, std.mem.span(s2), true);
 }
 
 pub fn strspn(s1: [*:0]const u8, s2: [*:0]const u8) callconv(.c) usize {
-    return spanLen(u8, std.mem.span(s1), std.mem.span(s2), false);
+    return spanLenByte(s1, std.mem.span(s2), false);
+}
+
+fn spanLenWide(s: [*:0]const u16, set: []const u16, comptime stop_in_set: bool) usize {
+    if (set.len == 0) return if (stop_in_set) std.mem.span(s).len else 0;
+    var i: usize = 0;
+    while (s[i] != 0) : (i += 1) {
+        if ((std.mem.findScalar(u16, set, s[i]) != null) == stop_in_set) return i;
+    }
+    return i;
 }
 
 pub fn wcsspn(s1: [*:0]const u16, s2: [*:0]const u16) callconv(.c) usize {
-    return spanLen(u16, std.mem.span(s1), std.mem.span(s2), false);
+    return spanLenWide(s1, std.mem.span(s2), false);
 }
 
 pub fn wcsrev(s: [*:0]u16) callconv(.c) [*:0]u16 {
@@ -460,11 +540,14 @@ fn countedUnits(str: [*]const u16, count: usize) []const u16 {
 }
 
 pub fn wcschr(str: [*]const u16, c: i32) callconv(.c) ?[*]const u16 {
-    const target = @as(u16, @intCast(c & 0xFFFF));
-    const len = wcslen(str);
-    if (target == 0) return str + len;
-    if (std.mem.findScalar(u16, str[0..len], target)) |idx| return str + idx;
-    return null;
+    const target: u16 = @intCast(c & 0xFFFF);
+    if (target == 0) return str + wcslen(str);
+    var i: usize = 0;
+    while (true) : (i += 1) {
+        const u = str[i];
+        if (u == target) return str + i;
+        if (u == 0) return null;
+    }
 }
 
 pub fn wcsrchr(str: [*]const u16, c: i32) callconv(.c) ?[*]const u16 {
@@ -476,13 +559,10 @@ pub fn wcsrchr(str: [*]const u16, c: i32) callconv(.c) ?[*]const u16 {
 }
 
 pub fn wcsstr(haystack: [*]const u16, needle: [*]const u16) callconv(.c) ?[*]const u16 {
-    const h = haystack[0..wcslen(haystack)];
     const n = needle[0..wcslen(needle)];
     if (n.len == 0) return haystack;
-    // std.mem.find skips by the needle's first unit (memmem), replacing the
-    // per-offset compare with its worst case on a long haystack.
-    if (std.mem.find(u16, h, n)) |idx| return haystack + idx;
-    return null;
+    if (n.len == 1) return wcschr(haystack, n[0]);
+    return findSubstringLazy(u16, haystack, n);
 }
 
 /// `parseLong` on the host view of a guest string, storing the guest end
@@ -767,16 +847,23 @@ pub fn scanFloatPrefix(comptime T: type, s: []const u8, start: usize) ?struct { 
     return .{ .end = end, .value = v };
 }
 
-/// Parses the longest numeric prefix of `str` and stores the guest address of
-/// its end. ERANGE and an infinity for a value too large.
+/// Parses the longest numeric prefix of `str` without scanning past the prefix
+/// (avoids O(N^2) eager `strlen` when parsing numbers in a loop over a large
+/// buffer), storing the guest end address. ERANGE and infinity on overflow.
 fn parseDouble(comptime Char: type, str: [*:0]const Char, end_ptr: ?*align(1) u32) f64 {
-    const text = std.mem.span(str);
     // No numeral needs more characters than this to round correctly.
     var buf: [1024]u8 = undefined;
     var start: usize = 0;
-    while (start < text.len and (text[start] == ' ' or text[start] -% '\t' <= '\r' - '\t')) start += 1;
+    while (true) : (start += 1) {
+        const ch = str[start];
+        if (ch != ' ' and ch -% '\t' > '\r' - '\t') break;
+    }
     var len: usize = 0;
-    while (len < buf.len and start + len < text.len and text[start + len] < 0x80) : (len += 1) buf[len] = @intCast(text[start + len]);
+    while (len < buf.len) : (len += 1) {
+        const ch = str[start + len];
+        if (ch == 0 or ch >= 0x80) break;
+        buf[len] = @intCast(ch);
+    }
     const scanned = scanFloatPrefix(f64, buf[0..len], 0);
     if (end_ptr) |end| end.* = @truncate(x86_memory.hostToGuest(@intFromPtr(str + if (scanned) |found| start + found.end else 0)));
     const value = if (scanned) |found| found.value else return 0;
@@ -795,10 +882,16 @@ pub fn wcstod(str: [*:0]const u16, end_ptr: ?*align(1) u32) callconv(.c) f64 {
 }
 
 pub fn atof(str: [*:0]const u8) callconv(.c) f64 {
-    const s = std.mem.span(str);
-    var i: usize = 0;
-    while (i < s.len and std.ascii.isWhitespace(s[i])) i += 1;
-    if (scanFloatPrefix(f64, s, i)) |scanned| return scanned.value;
+    var start: usize = 0;
+    while (str[start] != 0 and std.ascii.isWhitespace(str[start])) start += 1;
+    var buf: [1024]u8 = undefined;
+    var len: usize = 0;
+    while (len < buf.len) : (len += 1) {
+        const ch = str[start + len];
+        if (ch == 0) break;
+        buf[len] = ch;
+    }
+    if (scanFloatPrefix(f64, buf[0..len], 0)) |scanned| return scanned.value;
     return 0.0;
 }
 
@@ -863,17 +956,18 @@ fn Tokenizer(comptime T: type) type {
         fn next(str: ?[*:0]T, delimiters: ?[*:0]const T) ?[*:0]T {
             mutex.lock();
             defer mutex.unlock();
-            const text = std.mem.span(str orelse state orelse return null);
+            const base: [*:0]T = str orelse state orelse return null;
             const set = std.mem.span(delimiters orelse return null);
             state = null;
-            const start = spanLen(T, text, set, false);
-            if (start == text.len) return null;
-            const end = start + spanLen(T, text[start..], set, true);
-            if (end < text.len) {
-                text[end] = 0;
-                state = text[end + 1 ..].ptr;
+            const start = if (T == u8) spanLenByte(base, set, false) else spanLenWide(base, set, false);
+            if (base[start] == 0) return null;
+            const tok: [*:0]T = @ptrCast(base + start);
+            const tok_len = if (T == u8) spanLenByte(tok, set, true) else spanLenWide(tok, set, true);
+            if (tok[tok_len] != 0) {
+                tok[tok_len] = 0;
+                state = @ptrCast(tok + tok_len + 1);
             }
-            return @ptrCast(text[start..].ptr);
+            return tok;
         }
     };
 }
@@ -1741,4 +1835,43 @@ test "strtod and wcstod report where the number ends" {
 test "the wide classes hold for ASCII letters too" {
     for ([_]i32{ 'A', 'z', 0xE9, 0x416 }) |c| try std.testing.expect(iswalpha(c) != 0);
     for ([_]i32{ '1', ' ', 0x20AC, -1 }) |c| try std.testing.expectEqual(0, iswalpha(c));
+}
+
+test "strchr, strpbrk, strcspn, strspn, strstr and wcsstr handle alignment, bitset crossover and chunk boundaries" {
+    // Exercise strchr across all 8 alignment offsets, NUL search, high bytes, and misses.
+    var aligned_buf: [64:0]u8 align(8) = @splat('x');
+    aligned_buf[31] = 0xFE;
+    aligned_buf[32] = '\n';
+    for (0..8) |off| {
+        const p: [*:0]const u8 = @ptrCast(aligned_buf[off..].ptr);
+        try std.testing.expectEqual(@intFromPtr(&aligned_buf[32]), @intFromPtr(strchr(p, '\n').?));
+        try std.testing.expectEqual(@intFromPtr(&aligned_buf[31]), @intFromPtr(strchr(p, 0xFE).?));
+        try std.testing.expectEqual(@intFromPtr(&aligned_buf[64]), @intFromPtr(strchr(p, 0).?));
+        try std.testing.expect(strchr(p, 'z') == null);
+    }
+
+    // Exercise ByteSet crossover (|set| <= 4 vs |set| > 4) including high bytes.
+    const small_set: [:0]const u8 = ",;\t";
+    const big_set: [:0]const u8 = " ,;\t\r\n:=\xE9";
+    const sample: [:0]const u8 = "alpha\xE9beta,gamma";
+    try std.testing.expectEqual(@as(usize, 10), strcspn(sample, small_set));
+    try std.testing.expectEqual(@as(usize, 5), strcspn(sample, big_set));
+    try std.testing.expectEqual(@intFromPtr(sample.ptr + 5), @intFromPtr(strpbrk(sample, big_set).?));
+    try std.testing.expectEqual(@as(usize, 0), strspn(sample, big_set));
+    try std.testing.expectEqual(@as(usize, 5), strspn(" ,:=\xE9abc", big_set));
+    try std.testing.expect(strpbrk("abc", "") == null);
+    try std.testing.expectEqual(@as(usize, 3), strcspn("abc", ""));
+
+    // Exercise adaptive chunk boundary crossing in strstr and wcsstr (64-byte initial chunk).
+    var long_hay: [200:0]u8 = @splat('a');
+    @memcpy(long_hay[62..68], "needle");
+    try std.testing.expectEqual(@intFromPtr(&long_hay[62]), @intFromPtr(strstr(&long_hay, "needle").?));
+    try std.testing.expect(strstr(&long_hay, "missing") == null);
+    try std.testing.expectEqual(@intFromPtr(&long_hay[62]), @intFromPtr(strstr(&long_hay, "n").?));
+
+    var wide_hay: [200:0]u16 = @splat('a');
+    for ("needle", 0..) |ch, k| wide_hay[62 + k] = ch;
+    try std.testing.expectEqual(@intFromPtr(&wide_hay[62]), @intFromPtr(wcsstr(&wide_hay, utf16("needle")).?));
+    try std.testing.expect(wcsstr(&wide_hay, utf16("missing")) == null);
+    try std.testing.expectEqual(@intFromPtr(&wide_hay[62]), @intFromPtr(wcschr(&wide_hay, 'n').?));
 }

@@ -66,10 +66,78 @@ const stubs_mpr = if (embed_stubs) @import("win32/mpr.zig") else void;
 const stubs_mspdb60 = if (embed_stubs) @import("win32/mspdb60.zig") else void;
 const stubs_rcdll = if (embed_stubs) @import("win32/rcdll.zig") else void;
 
+fn lazyRegisterFn(comptime mod: type) *const fn (*Environment) Environment.RegisterError!void {
+    return struct {
+        fn call(environment: *Environment) Environment.RegisterError!void {
+            try mod.register(environment);
+        }
+    }.call;
+}
+
+/// Comptime-sorted table of deferred builtin DLL registrars. Materializing a
+/// DLL only on first import/`LoadLibrary`/`GetModuleHandle` avoids ~40 fake PE
+/// header mappings and ~1,000+ hash-map inserts on every CLI/compiler launch.
+const lazy_builtin_registrars: []const Environment.LazyRegistrar = if (!embed_stubs) &.{} else blk: {
+    const base = [_]Environment.LazyRegistrar{
+        .{ .dll_name = "advapi32.dll", .register_fn = lazyRegisterFn(stubs_advapi32) },
+        .{ .dll_name = "cards.dll", .register_fn = lazyRegisterFn(stubs_cards) },
+        .{ .dll_name = "comctl32.dll", .register_fn = lazyRegisterFn(stubs_comctl32) },
+        .{ .dll_name = "comdlg32.dll", .register_fn = lazyRegisterFn(stubs_comdlg32) },
+        .{ .dll_name = "d3d8.dll", .register_fn = lazyRegisterFn(stubs_d3d8) },
+        .{ .dll_name = "ddraw.dll", .register_fn = lazyRegisterFn(stubs_ddraw) },
+        .{ .dll_name = "dinput.dll", .register_fn = lazyRegisterFn(stubs_dinput) },
+        .{ .dll_name = "dinput8.dll", .register_fn = lazyRegisterFn(stubs_dinput8) },
+        .{ .dll_name = "dsound.dll", .register_fn = lazyRegisterFn(stubs_dsound) },
+        .{ .dll_name = "gdi32.dll", .register_fn = lazyRegisterFn(stubs_gdi32) },
+        .{ .dll_name = "icmp.dll", .register_fn = lazyRegisterFn(stubs_icmp) },
+        .{ .dll_name = "imagehlp.dll", .register_fn = lazyRegisterFn(stubs_imagehlp) },
+        .{ .dll_name = "imm32.dll", .register_fn = lazyRegisterFn(stubs_imm32) },
+        .{ .dll_name = "iphlpapi.dll", .register_fn = lazyRegisterFn(stubs_iphlpapi) },
+        .{ .dll_name = "kernel32.dll", .register_fn = lazyRegisterFn(stubs_kernel32) },
+        .{ .dll_name = "mag_hook.dll", .register_fn = lazyRegisterFn(stubs_mag_hook) },
+        .{ .dll_name = "mfc42.dll", .register_fn = lazyRegisterFn(stubs_mfc42) },
+        .{ .dll_name = "mpr.dll", .register_fn = lazyRegisterFn(stubs_mpr) },
+    } ++ (if (platform.is_wasm) [_]Environment.LazyRegistrar{
+        // MSPDB60's stub is only needed on WASM where the real DLL cannot run.
+        .{ .dll_name = "mspdb60.dll", .register_fn = lazyRegisterFn(stubs_mspdb60) },
+    } else [_]Environment.LazyRegistrar{}) ++ [_]Environment.LazyRegistrar{
+        .{ .dll_name = "mss32.dll", .register_fn = lazyRegisterFn(stubs_mss32) },
+        .{ .dll_name = "msvcp60.dll", .register_fn = lazyRegisterFn(stubs_msvcp60) },
+        .{ .dll_name = "msvcrt.dll", .register_fn = lazyRegisterFn(stubs_msvcrt) },
+        .{ .dll_name = "nddeapi.dll", .register_fn = lazyRegisterFn(stubs_nddeapi) },
+        .{ .dll_name = "ntdll.dll", .register_fn = lazyRegisterFn(stubs_ntdll) },
+        .{ .dll_name = "ole32.dll", .register_fn = lazyRegisterFn(stubs_ole32) },
+        .{ .dll_name = "oleaut32.dll", .register_fn = lazyRegisterFn(stubs_oleaut32) },
+        // Real RCDLL.DLL fails to compile DIALOG templates under emulation.
+        .{ .dll_name = "rcdll.dll", .register_fn = lazyRegisterFn(stubs_rcdll) },
+        .{ .dll_name = "rpcrt4.dll", .register_fn = lazyRegisterFn(stubs_rpcrt4) },
+        .{ .dll_name = "setupapi.dll", .register_fn = lazyRegisterFn(stubs_setupapi) },
+        .{ .dll_name = "shell32.dll", .register_fn = lazyRegisterFn(stubs_shell32) },
+        .{ .dll_name = "shlwapi.dll", .register_fn = lazyRegisterFn(stubs_shlwapi) },
+        .{ .dll_name = "user32.dll", .register_fn = lazyRegisterFn(stubs_user32) },
+        .{ .dll_name = "vdmdbg.dll", .register_fn = lazyRegisterFn(stubs_vdmdbg) },
+        .{ .dll_name = "version.dll", .register_fn = lazyRegisterFn(stubs_version) },
+        .{ .dll_name = "wininet.dll", .register_fn = lazyRegisterFn(stubs_wininet) },
+        .{ .dll_name = "winmm.dll", .register_fn = lazyRegisterFn(stubs_winmm) },
+        .{ .dll_name = "winspool.drv", .register_fn = lazyRegisterFn(stubs_winspool) },
+        .{ .dll_name = "ws2_32.dll", .register_fn = lazyRegisterFn(stubs_ws2_32) },
+        .{ .dll_name = "wsock32.dll", .register_fn = lazyRegisterFn(stubs_wsock32) },
+    };
+    for (1..base.len) |i| {
+        if (std.mem.order(u8, base[i - 1].dll_name, base[i].dll_name) != .lt) {
+            @compileError("lazy_builtin_registrars must be strictly sorted by lowercase dll_name");
+        }
+    }
+    break :blk &base;
+};
+
 // DLL Stub Registration
 
-/// Register all Win32 DLL stubs with the given environment.
-/// In embedded mode (default): registers all stub functions directly.
+/// Register Win32 DLL stubs with the given environment.
+/// In embedded mode (default): wires lightweight process/renderer hooks eagerly
+/// and installs lazy per-DLL registrars materialized on first use. On guest-
+/// memory targets (WASM), MSVCRT and MSVCP60 register eagerly so
+/// `relocateDataExports` places their data exports before import resolution.
 /// In external mode (-Dexternal-stubs): skips registration so the loader
 /// picks up the DLLs from disk via the registry search paths.
 pub fn registerAllStubs(environment: *Environment, not_implemented_addr: usize) !void {
@@ -95,53 +163,18 @@ pub fn registerAllStubs(environment: *Environment, not_implemented_addr: usize) 
         return;
     }
 
-    try stubs_msvcrt.register(environment);
-    try stubs_kernel32.register(environment);
-    try stubs_advapi32.register(environment);
+    stubs_kernel32.initHooks(environment);
     @import("win32/advapi32/registry_config.zig").init(environment.allocator);
-    try stubs_imagehlp.register(environment);
-    try stubs_user32.register(environment);
-    try stubs_rpcrt4.register(environment);
-    try stubs_comdlg32.register(environment);
-    try stubs_ntdll.register(environment);
-    try stubs_mfc42.register(environment);
-    try stubs_winmm.register(environment);
-    try stubs_ddraw.register(environment);
-    try stubs_gdi32.register(environment);
-    try stubs_dinput.register(environment);
-    try stubs_dinput8.register(environment);
-    try stubs_dsound.register(environment);
-    try stubs_d3d8.register(environment);
-    try stubs_mss32.register(environment);
-    try stubs_shell32.register(environment);
-    try stubs_comctl32.register(environment);
-    try stubs_ole32.register(environment);
-    try stubs_oleaut32.register(environment);
-    try stubs_imm32.register(environment);
-    try stubs_version.register(environment);
-    try stubs_wsock32.register(environment);
-    try stubs_ws2_32.register(environment);
-    try stubs_winspool.register(environment);
-    try stubs_nddeapi.register(environment);
-    try stubs_cards.register(environment);
-    try stubs_icmp.register(environment);
-    try stubs_iphlpapi.register(environment);
-    try stubs_wininet.register(environment);
-    try stubs_vdmdbg.register(environment);
-    try stubs_mag_hook.register(environment);
-    try stubs_shlwapi.register(environment);
-    try stubs_msvcp60.register(environment);
-    try stubs_setupapi.register(environment);
-    try stubs_mpr.register(environment);
+    stubs_user32.initHooks();
+    stubs_winmm.initHooks();
+    try environment.setLazyRegistrars(lazy_builtin_registrars);
 
-    // MSPDB60 and RCDLL stubs. The real RCDLL.DLL fails to compile DIALOG
-    // templates under the emulator on native, so register the embedded stub
-    // (which handles STRINGTABLE + DIALOG) on every platform. MSPDB60's
-    // stub is only needed on WASM where the real DLL cannot run.
-    if (comptime platform.is_wasm) {
-        try stubs_mspdb60.register(environment);
+    // Guest-memory targets (WASM) relocate builtin data exports into guest RAM
+    // before import resolution; materialize the two data-exporting DLLs first.
+    if (comptime platform.uses_guest_memory) {
+        try stubs_msvcrt.register(environment);
+        try stubs_msvcp60.register(environment);
     }
-    try stubs_rcdll.register(environment);
 }
 
 var dll_path_buf: [std.fs.max_path_bytes]u8 = undefined;

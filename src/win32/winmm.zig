@@ -45,9 +45,15 @@ const absent = .{
     .{ "joyGetPosEx", 2, JOYERR_UNPLUGGED },
 };
 
+/// Wires UI volume-slider callback without materializing WINMM exports.
+pub fn initHooks() void {
+    renderer.on_volume_change = &handleVolumeFromUI;
+}
+
 /// Registers WINMM.dll functions with the environment.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
+    initHooks();
     const m = "WINMM.dll";
     try environment.addBuiltinExportComptime(m, "timeGetTime", stubs.timeGetTime);
     try environment.addBuiltinExportComptime(m, "waveOutSetVolume", stubs.waveOutSetVolume);
@@ -99,8 +105,6 @@ pub fn register(environment: *env.Environment) !void {
 
     // There is no mixer, auxiliary, recording, MCI or joystick device.
     inline for (absent) |e| try environment.addBuiltinExportComptime(m, e[0], shared.answering(e[1], e[2], .{ .message = "WINMM: " ++ e[0] }));
-
-    renderer.on_volume_change = &handleVolumeFromUI;
 }
 
 /// Sanitise a linear gain before it reaches the dB conversion and the

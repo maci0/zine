@@ -131,6 +131,20 @@ fn decodeUtf8(text: []const u8, out: ?[*]u16) usize {
     return units;
 }
 
+/// Returns true when every UTF-16 code unit in `text` is pure ASCII (< 0x80).
+/// Checks 4 code units per word to match `text_utils.isPureAscii`.
+fn isPureAsciiWide(text: []const u16) bool {
+    var i: usize = 0;
+    while (i + 4 <= text.len) : (i += 4) {
+        const chunk = std.mem.readInt(u64, std.mem.sliceAsBytes(text[i..][0..4])[0..8], .little);
+        if (chunk & 0xFF80_FF80_FF80_FF80 != 0) return false;
+    }
+    while (i < text.len) : (i += 1) {
+        if (text[i] >= 0x80) return false;
+    }
+    return true;
+}
+
 /// CP1252 maps every byte to one code point.
 /// Implementation status: Fully implemented
 pub fn MultiByteToWideChar(CodePage: u32, dwFlags: u32, lpMultiByteStr_ptr: usize, cbMultiByte: i32, lpWideCharStr_ptr: usize, cchWideChar: i32) callconv(w32cc.WINAPI) i32 {
@@ -142,6 +156,15 @@ pub fn MultiByteToWideChar(CodePage: u32, dwFlags: u32, lpMultiByteStr_ptr: usiz
         trace.print("MB2WC: ptr=0x{x} ", .{lpMultiByteStr_ptr});
         for (text[0..@min(text.len, 16)]) |b| trace.print("{x:0>2} ", .{b});
         trace.print(" (cbMultiByte={d}, cchWideChar={d})\n", .{ cbMultiByte, cchWideChar });
+    }
+
+    // Pure-ASCII fast path: valid UTF-8 and CP1252 identity (0x00..0x7F),
+    // skipping validation + count + decode multi-pass loops.
+    if (text_utils.isPureAscii(text)) {
+        if (sizeOnlyResult(text.len, lpWideCharStr_ptr, cchWideChar)) |result| return result;
+        const out = @as([*]u16, @ptrFromInt(trace.addr(lpWideCharStr_ptr)));
+        for (out[0..text.len], text) |*unit, b| unit.* = b;
+        return @intCast(text.len);
     }
 
     const MB_ERR_INVALID_CHARS = 8;
@@ -165,6 +188,16 @@ pub fn WideCharToMultiByte(CodePage: u32, dwFlags: u32, lpWideCharStr_ptr: usize
     const utf8 = isUtf8Page(CodePage) orelse return fail(ERROR_INVALID_PARAMETER);
     if (lpWideCharStr_ptr == 0 or cchWideChar == 0) return fail(ERROR_INVALID_PARAMETER);
     const text = guestText(u16, lpWideCharStr_ptr, cchWideChar, 1);
+
+    // Pure-ASCII fast path: 1 byte per code unit in both UTF-8 and CP1252,
+    // never substitutes a default char, avoids counting + encoding two passes.
+    if (isPureAsciiWide(text)) {
+        if (lpUsedDefaultChar) |used| used.* = 0;
+        if (sizeOnlyResult(text.len, lpMultiByteStr_ptr, cbMultiByte)) |result| return result;
+        const out = @as([*]u8, @ptrFromInt(trace.addr(lpMultiByteStr_ptr)))[0..text.len];
+        for (out, text) |*b, w| b.* = @intCast(w);
+        return @intCast(text.len);
+    }
 
     // A CP1252 character is one byte, a surrogate pair included.
     var required: usize = 0;
@@ -1583,4 +1616,27 @@ test "LCMapString fails on a buffer that is too small and on a sort key" {
     try testing.expectEqualStrings("ABC", &out);
     try testing.expectEqual(0, LCMapStringA(0, LCMAP_SORTKEY, @intFromPtr("abc"), -1, 0, 0));
     try testing.expectEqual(ERROR_INVALID_FLAGS, kernel32_error.GetLastError());
+}
+
+test "MultiByteToWideChar and WideCharToMultiByte ASCII fast path matches full path and handles boundaries" {
+    const ascii = "Hello, Win32! 0123456789";
+    var wbuf: [32]u16 = @splat(0xCCCC);
+    var nbuf: [32]u8 = @splat(0xCC);
+    for ([_]u32{ CP_ACP, CP_UTF8 }) |cp| {
+        try testing.expectEqual(@as(i32, ascii.len + 1), MultiByteToWideChar(cp, 8, @intFromPtr(ascii.ptr), -1, 0, 0));
+        try testing.expectEqual(@as(i32, ascii.len + 1), MultiByteToWideChar(cp, 8, @intFromPtr(ascii.ptr), -1, @intFromPtr(&wbuf), wbuf.len));
+        try testing.expect(isPureAsciiWide(wbuf[0 .. ascii.len + 1]));
+        var used: i32 = 1;
+        try testing.expectEqual(@as(i32, ascii.len + 1), WideCharToMultiByte(cp, 0, @intFromPtr(&wbuf), -1, @intFromPtr(&nbuf), nbuf.len, null, &used));
+        try testing.expectEqual(@as(i32, 0), used);
+        try testing.expectEqualStrings(ascii, nbuf[0..ascii.len]);
+        try testing.expectEqual(@as(u8, 0), nbuf[ascii.len]);
+        // Undersized output buffer fails with ERROR_INSUFFICIENT_BUFFER.
+        kernel32_error.SetLastError(0);
+        try testing.expectEqual(@as(i32, 0), WideCharToMultiByte(cp, 0, @intFromPtr(&wbuf), ascii.len, @intFromPtr(&nbuf), 4, null, null));
+        try testing.expectEqual(ERROR_INSUFFICIENT_BUFFER, kernel32_error.GetLastError());
+    }
+    // Non-ASCII unit at any lane position disables the ASCII wide fast path.
+    wbuf[7] = 0x0080;
+    try testing.expect(!isPureAsciiWide(wbuf[0..12]));
 }

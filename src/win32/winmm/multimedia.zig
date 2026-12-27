@@ -304,6 +304,7 @@ pub fn timeSetEvent(uDelay: u32, _: u32, fptc: usize, dwUser: usize, fuEvent: u3
     };
 
     if (comptime platform.is_native) {
+        @import("../thread_limits.zig").markMultithreaded();
         mm_timers[idx].thread = std.Thread.spawn(.{}, mmTimerThread, .{ idx, generation }) catch |err| {
             log.err("WINMM: timeSetEvent: cannot spawn timer thread: {t}", .{err});
             mm_timers[idx].active.store(false, .release);
