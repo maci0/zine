@@ -4,6 +4,7 @@ const w32 = @import("win32");
 const drawing = w32.gdi32.drawing;
 const object = w32.gdi32.object;
 const dc = w32.gdi32.dc;
+const shape = w32.gdi32.shape;
 
 comptime {
     _ = @import("dll_common.zig");
@@ -18,13 +19,13 @@ comptime {
     @export(&drawing.SetPixel, .{ .name = "SetPixel" });
     @export(&drawing.GetPixel, .{ .name = "GetPixel" });
     @export(&drawing.MoveToEx, .{ .name = "MoveToEx" });
-    @export(&drawing.LineTo, .{ .name = "LineTo" });
-    @export(&drawing.Rectangle, .{ .name = "Rectangle" });
+    @export(&shape.LineTo, .{ .name = "LineTo" });
+    @export(&shape.Rectangle, .{ .name = "Rectangle" });
     @export(&drawing.PatBlt, .{ .name = "PatBlt" });
-    @export(&drawing.Ellipse, .{ .name = "Ellipse" });
-    @export(&drawing.RoundRect, .{ .name = "RoundRect" });
-    @export(&drawing.Polygon, .{ .name = "Polygon" });
-    @export(&drawing.Polyline, .{ .name = "Polyline" });
+    @export(&shape.Ellipse, .{ .name = "Ellipse" });
+    @export(&shape.RoundRect, .{ .name = "RoundRect" });
+    @export(&shape.Polygon, .{ .name = "Polygon" });
+    @export(&shape.Polyline, .{ .name = "Polyline" });
 
     // Objects
     @export(&object.GetStockObject, .{ .name = "GetStockObject" });

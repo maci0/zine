@@ -1,7 +1,9 @@
-//! Windows hooks: WH_KEYBOARD, WH_GETMESSAGE and WH_CBT procedures of the guest.
+//! Windows hooks: WH_MSGFILTER, WH_KEYBOARD, WH_GETMESSAGE and WH_CBT procedures of the
+//! guest.
 //! Implementation status: Partially implemented. A WH_CBT procedure hears of
 //! windows CreateWindowEx makes, of dialogs (not of the controls of their
-//! templates) and their activation, DestroyWindow and SetFocus. The other hook
+//! templates) and their activation, DestroyWindow and SetFocus. A WH_MSGFILTER
+//! procedure sees the messages of dialogs, not those of menus. The other hook
 //! types are refused, so that a guest does not wait for calls that never come.
 
 const std = @import("std");
@@ -15,10 +17,12 @@ const process = @import("../kernel32/process.zig");
 const callGuest = @import("../com.zig").callGuest;
 const SetLastError = @import("../kernel32/error.zig").SetLastError;
 
+const WH_MSGFILTER: i32 = -1;
 const WH_KEYBOARD: i32 = 2;
 const WH_GETMESSAGE: i32 = 3;
 pub const WH_CBT: i32 = 5;
 
+const MSGF_DIALOGBOX: i32 = 0;
 pub const HCBT_CREATEWND: i32 = 3;
 pub const HCBT_ACTIVATE: i32 = 5;
 pub const HCBT_DESTROYWND: i32 = 4;
@@ -40,7 +44,7 @@ pub fn SetWindowsHookEx(idHook: i32, lpfn: usize, hmod: usize, dwThreadId: u32) 
         1427 // ERROR_INVALID_FILTER_PROC
     else if (hmod == 0 and dwThreadId == 0)
         1428 // ERROR_HOOK_NEEDS_HMOD
-    else if (idHook != WH_KEYBOARD and idHook != WH_GETMESSAGE and idHook != WH_CBT)
+    else if (idHook != WH_MSGFILTER and idHook != WH_KEYBOARD and idHook != WH_GETMESSAGE and idHook != WH_CBT)
         120 // ERROR_CALL_NOT_IMPLEMENTED
     else
         0;
@@ -139,6 +143,26 @@ pub fn filterMessage(msg: *user32.MSG, removed: bool) bool {
     _ = run(WH_GETMESSAGE, 0, @intFromBool(removed), x86_memory.hostToGuest(@intFromPtr(guest)));
     msg.* = guest.*;
     return true;
+}
+
+/// Shows a message of a dialog, or what CallMsgFilter got, to the WH_MSGFILTER hook.
+/// Whether that took it. `msg` is a guest address.
+pub fn takesFiltered(code: i32, msg: usize) bool {
+    return run(WH_MSGFILTER, code, 0, msg) != 0;
+}
+
+/// `takesFiltered` for a message that is not in the memory of the guest.
+pub fn takesDialogMessage(msg: *const user32.MSG) bool {
+    if (!installed(WH_MSGFILTER)) return false;
+    const guest: *align(1) user32.MSG = @ptrCast(shared.raw_alloc(@sizeOf(user32.MSG)) orelse return false);
+    defer shared.raw_free(@ptrCast(guest));
+    guest.* = msg.*;
+    return takesFiltered(MSGF_DIALOGBOX, x86_memory.hostToGuest(@intFromPtr(guest)));
+}
+
+/// Fully implemented
+pub fn CallMsgFilter(lpMsg: usize, nCode: i32) callconv(w32cc.WINAPI) i32 {
+    return @intFromBool(lpMsg != 0 and takesFiltered(nCode, lpMsg));
 }
 
 /// Asks the WH_CBT hook about an action. False when it forbids it.

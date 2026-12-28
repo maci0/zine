@@ -604,6 +604,43 @@ pub fn UnmapViewOfFile(lpBaseAddress: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
+/// Writes the changes of a view to its file; all of them, whatever the range.
+/// Implementation status: Fully implemented
+pub fn FlushViewOfFile(lpBaseAddress: usize, dwNumberOfBytesToFlush: usize) callconv(w32cc.WINAPI) i32 {
+    _ = dwNumberOfBytesToFlush;
+    const view = blk: {
+        mapping_mutex.lock();
+        defer mapping_mutex.unlock();
+        break :blk for (&views) |*view| {
+            if (view.addr != 0 and lpBaseAddress >= view.addr and lpBaseAddress - view.addr < view.size) break view.*;
+        } else return fail(ERROR_INVALID_ADDRESS);
+    };
+    // Elsewhere the host shares the pages with the file.
+    const gmem = kernel32_mem.guest_memory() orelse return 1;
+    if (view.fd == -1) return 1;
+    host_io.writePositional(host_io.fileFromFd(view.fd), gmem.base[view.addr - gmem.base_addr ..][0..view.size], view.offset) catch return fail(ERROR_WRITE_FAULT);
+    return 1;
+}
+
+/// Also UnlockFile. Implementation status: Stub (no other process of the guest is there to
+/// be kept out)
+pub fn LockFile(hFile: usize, dwFileOffsetLow: u32, dwFileOffsetHigh: u32, bytes_low: u32, bytes_high: u32) callconv(w32cc.WINAPI) i32 {
+    _ = .{ dwFileOffsetLow, dwFileOffsetHigh, bytes_low, bytes_high };
+    return if (hFile == 0 or hFile == 0xFFFFFFFF) fail(ERROR_INVALID_HANDLE) else 1;
+}
+
+/// Implementation status: Stub (see `LockFile`)
+pub fn LockFileEx(hFile: usize, dwFlags: u32, dwReserved: u32, bytes_low: u32, bytes_high: u32, lpOverlapped: usize) callconv(w32cc.WINAPI) i32 {
+    _ = .{ dwFlags, dwReserved, lpOverlapped };
+    return LockFile(hFile, 0, 0, bytes_low, bytes_high);
+}
+
+/// Implementation status: Stub (see `LockFile`)
+pub fn UnlockFileEx(hFile: usize, dwReserved: u32, bytes_low: u32, bytes_high: u32, lpOverlapped: usize) callconv(w32cc.WINAPI) i32 {
+    _ = .{ dwReserved, lpOverlapped };
+    return LockFile(hFile, 0, 0, bytes_low, bytes_high);
+}
+
 /// Closes an open object handle.
 /// Implementation status: Fully implemented (handles both real fds and synthetic handles)
 pub fn CloseHandle(hObject: usize) callconv(w32cc.WINAPI) i32 {
@@ -1027,7 +1064,7 @@ fn searchPath(lp_path: []const u8, file_name: ?[]const u8, extension: []const u8
 }
 
 // Bytes a name of at most 255 takes when folded: decomposed (up to 3x).
-const FIND_KEY_LEN = 768;
+pub const FIND_KEY_LEN = 768;
 const FIND_HANDLE_BASE = 0xF1AD0000;
 
 /// A name a search found. The sort key is folded once instead of on every
@@ -1168,7 +1205,7 @@ fn closeFindHandle(handle: usize) bool {
 /// repeated for every entry matchWildcard sees. Names and patterns compare in
 /// folded, decomposed form: "CAFÉ.TXT" matches "*.txt", and an NFD stored name
 /// an NFC pattern.
-const WildcardMatch = union(enum) {
+pub const WildcardMatch = union(enum) {
     all,
     /// "*" and a literal tail, the usual "*.ext".
     suffix: []const u8,
@@ -1177,7 +1214,7 @@ const WildcardMatch = union(enum) {
     glob: []const u8,
 };
 
-fn prepWildcard(pattern: []const u8, key_buf: []u8) WildcardMatch {
+pub fn prepWildcard(pattern: []const u8, key_buf: []u8) WildcardMatch {
     // "*.*" is every name, one without a dot included.
     if (std.mem.eql(u8, pattern, "*") or std.mem.eql(u8, pattern, "*.*")) return .all;
     const key = text_utils.foldKeyUtf8(pattern, key_buf);
@@ -1186,7 +1223,7 @@ fn prepWildcard(pattern: []const u8, key_buf: []u8) WildcardMatch {
     return .{ .glob = key };
 }
 
-fn matchWildcard(name: []const u8, wildcard: WildcardMatch) bool {
+pub fn matchWildcard(name: []const u8, wildcard: WildcardMatch) bool {
     if (wildcard == .all) return true;
     // Host names are at most 255 bytes, whose fold always fits. A longer one
     // still folds its end whole, where an extension is.
@@ -1422,6 +1459,16 @@ pub fn CreateFileMappingW(hFile: usize, lpFileMappingAttributes: usize, flProtec
 pub fn GetFileAttributesW(lpFileName_ptr: usize) callconv(w32cc.WINAPI) u32 {
     var narrow_buf: [1024]u8 = undefined;
     return fileAttributes(wideArg(lpFileName_ptr, &narrow_buf));
+}
+
+/// The size of the file, as none is compressed.
+/// Implementation status: Fully implemented
+pub fn GetCompressedFileSizeW(lpFileName: usize, lpFileSizeHigh: ?*align(1) u32) callconv(w32cc.WINAPI) u32 {
+    var narrow_buf: [1024]u8 = undefined;
+    const name = wideArg(lpFileName, &narrow_buf) orelse return invalid(ERROR_INVALID_PARAMETER);
+    const stat = host_io.stat(name) orelse return invalid(ERROR_FILE_NOT_FOUND);
+    if (lpFileSizeHigh) |high| high.* = @intCast(stat.size >> 32);
+    return @truncate(stat.size);
 }
 
 /// Retrieves information about the amount of space that is available on a disk volume.

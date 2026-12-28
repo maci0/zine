@@ -5,6 +5,8 @@ const env = @import("../loader/env.zig");
 const trace = @import("../trace.zig");
 const w32cc = @import("../calling_convention.zig");
 const stubs = @import("shell32/shell.zig");
+const browse = @import("shell32/browse.zig");
+const extract = @import("shell32/extract.zig");
 const ord = @import("ordinals.zig").SHELL32;
 const stub_args = @import("shared.zig").stub_args;
 const answering = @import("shared.zig").answering;
@@ -21,33 +23,39 @@ pub const exports = .{
     .{ "DragQueryFileA", stub_args(4) },
     .{ "DragQueryFileW", stub_args(4) },
     .{ "SHGetFileInfoA", &stubs.SHGetFileInfoA },
-    .{ "SHGetPathFromIDListA", &stubs.stub_SHGetPathFromIDListA },
-    .{ "SHBrowseForFolderA", stub_args(1) },
-    .{ "ExtractIconA", answering(3, 0xBEEF, .{}) }, // a dummy HICON
+    .{ "SHGetPathFromIDListA", &browse.SHGetPathFromIDListA },
+    .{ "SHBrowseForFolderA", &browse.SHBrowseForFolderA },
+    .{ "ExtractIconA", &extract.ExtractIconA },
+    .{ "ExtractIconExA", &extract.ExtractIconExA },
+    .{ "ExtractIconExW", &extract.ExtractIconExW },
+    .{ "SHGetMalloc", &extract.SHGetMalloc },
+    .{ "SHChangeNotify", stub_args(4) },
     .{ "Shell_NotifyIconA", answering(2, 1, .{}) }, // TRUE
+    .{ "ShellAboutA", &stubs.ShellAboutA },
     .{ "ShellAboutW", &stubs.ShellAboutW },
     .{ "SHAppBarMessage", stub_args(2) },
     .{ "ShellExecuteW", failing(6, 31) }, // SE_ERR_NOASSOC; above 32 is success
-    .{ "ExtractIconW", answering(3, 0xBEEF, .{}) }, // a dummy HICON
+    .{ "ExtractIconW", &extract.ExtractIconW },
     .{ "Shell_NotifyIconW", answering(2, 1, .{}) }, // TRUE
     .{ "SHGetSpecialFolderPathW", stub_args(4) },
     // --- Unsuffixed name aliases + additional SHELL32 stubs ---
-    .{ "SHGetPathFromIDList", &stubs.stub_SHGetPathFromIDListA },
+    .{ "SHGetPathFromIDList", &browse.SHGetPathFromIDListA },
     .{ "SHGetSpecialFolderLocation", &stubs.SHGetSpecialFolderLocation },
-    .{ "SHBrowseForFolder", stub_args(1) },
+    .{ "SHBrowseForFolder", &browse.SHBrowseForFolderA },
     .{ "ShellExecuteExA", stub_args(1) },
     .{ "SHFileOperationA", failing(1, 120) }, // ERROR_CALL_NOT_IMPLEMENTED
+    .{ "SHFileOperationW", failing(1, 120) },
     .{ "FindExecutableA", stub_args(3) },
     .{ "FindExecutableW", stub_args(3) },
     .{ "SHAddToRecentDocs", stub_args(2) },
-    .{ "SHBrowseForFolderW", stub_args(1) },
+    .{ "SHBrowseForFolderW", &browse.SHBrowseForFolderW },
     .{ "SHCreateDirectoryExW", &@import("kernel32/path.zig").SHCreateDirectoryExW },
     .{ "ShellExecuteExW", stub_args(1) },
     .{ "SHGetDataFromIDListW", failing(5, E_NOTIMPL) },
     .{ "SHGetDesktopFolder", failing(1, E_NOTIMPL) },
-    .{ "SHGetFileInfoW", stub_args(5) },
+    .{ "SHGetFileInfoW", &stubs.SHGetFileInfoW },
     .{ "SHGetFolderPathW", failing(5, E_NOTIMPL) },
-    .{ "SHGetPathFromIDListW", stub_args(2) },
+    .{ "SHGetPathFromIDListW", &browse.SHGetPathFromIDListW },
 };
 
 /// Registers SHELL32.dll functions with the environment.
@@ -57,10 +65,15 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CommandLineToArgvW", CommandLineToArgvW);
     try environment.addBuiltinExportComptime(m, ord.SHGetSpecialFolderPath, stub_args(4));
     try environment.addBuiltinExportComptime(m, ord.SHRestricted, stub_args(1));
-    try environment.addBuiltinExportComptime(m, ord.RunFileDlg, stub_args(6));
+    try environment.addBuiltinExportComptime(m, ord.RunFileDlg, @import("shell32/run.zig").RunFileDlg);
     try environment.addBuiltinExportComptime(m, ord.SHGetNewLinkInfoW, stub_args(5));
-    try environment.addBuiltinExportComptime(m, ord.LinkWindow_RegisterClass, stub_args(0));
+    try environment.addBuiltinExportComptime(m, ord.LinkWindow_RegisterClass, LinkWindow_RegisterClass);
     try environment.addBuiltinExports(m, exports);
+}
+
+/// "Link Window" is a system class of zine's.
+fn LinkWindow_RegisterClass() callconv(w32cc.WINAPI) i32 {
+    return 1;
 }
 
 /// Splits a command line into arguments. Returns their addresses in one block

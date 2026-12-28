@@ -3,7 +3,13 @@ const trace = @import("../../trace.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const renderer = if (@import("builtin").target.os.tag != .windows) @import("../../gui/renderer.zig") else struct {
-    pub fn openFileDialog(_: anytype, _: bool) void {}
+    pub const FileDialog = struct { texts: []const u8, filters: []const u8, filter: u32, flags: u32, is_save: bool, browser: *const void };
+    pub fn openFileDialog(_: ?[]const u8, _: FileDialog) void {}
+    pub const FolderDialog = struct { texts: []const u8, on_disk: bool, browser: *const void };
+    pub fn openFolderDialog(_: FolderDialog) void {}
+    pub fn placesControls() bool {
+        return false;
+    }
     pub fn openColorDialog(_: anytype) void {}
     pub fn openFontDialog(_: []const u8, _: i32, _: bool, _: bool) void {}
     pub fn openPrintDialog(_: i32, _: i32, _: i32, _: i32, _: i32) void {}
@@ -12,6 +18,7 @@ const renderer = if (@import("builtin").target.os.tag != .windows) @import("../.
     pub fn closeCommonDialog() void {}
     pub fn closeFindDialog() void {}
     pub var on_file_uploaded: ?*const fn ([]const u8) void = null;
+    pub var on_file_chosen: ?*const fn ([]const u8, u32, bool) void = null;
     pub var on_cancel_dialog: ?*const fn () void = null;
     pub var on_color_selected: ?*const fn (u32) void = null;
     pub var on_font_chosen: ?*const fn ([]const u8, i32, bool, bool) void = null;
@@ -19,6 +26,10 @@ const renderer = if (@import("builtin").target.os.tag != .windows) @import("../.
     pub var on_find_action: ?*const fn ([]const u8, []const u8, []const u8, bool, bool) void = null;
     pub var on_page_setup_chosen: ?*const fn (i32, i32, i32, i32, i32, i32, i32) void = null;
 };
+const file_browser = if (@import("builtin").target.os.tag != .windows) @import("file_browser.zig") else struct {
+    pub const browser: void = {};
+};
+const path_utils = @import("../../path_utils.zig");
 const kernel32 = @import("../kernel32.zig");
 const json_escape = @import("../../json_escape.zig");
 const runtime = @import("../../runtime.zig");
@@ -162,35 +173,151 @@ fn defExtW(ptr: u32) ?[]const u16 {
     return if (len > 0) ext[0..len] else null;
 }
 
+/// How the user left the file dialog of the FLTK UI, under `dlg_result_mutex`.
+var chosen_filter: ?u32 = null;
+var chosen_read_only: bool = false;
+
+fn handleFileChosen(path: []const u8, filter: u32, read_only: bool) void {
+    {
+        dlg_result_mutex.lock();
+        defer dlg_result_mutex.unlock();
+        chosen_filter = filter;
+        chosen_read_only = read_only;
+    }
+    handleFileUploaded(path);
+}
+
+/// The folder of the last chosen file, where the next dialog starts.
+var last_folder: [1024]u8 = undefined;
+var last_folder_len: usize = 0;
+
+const max_text = 1024;
+
+/// How many units a guest string has, at most `max_text`.
+fn guestLength(comptime C: type, address: u32) usize {
+    const text = @as([*]align(1) const C, @ptrFromInt(trace.addr(address)));
+    var len: usize = 0;
+    while (len < max_text and text[len] != 0) len += 1;
+    return len;
+}
+
+/// A guest string as UTF-8, cut to `out`.
+fn guestText(comptime C: type, address: u32, out: []u8) []const u8 {
+    if (address == 0) return "";
+    const text = @as([*]align(1) const C, @ptrFromInt(trace.addr(address)));
+    var units: [max_text]C = undefined;
+    const len = guestLength(C, address);
+    @memcpy(units[0..len], text[0..len]);
+    return if (C == u8) ansi.toUtf8(units[0..len], out) else text_utils.wideToUtf8(units[0..len], out);
+}
+
+/// The names and patterns of a filter in UTF-8, each with a NUL. A pair that does not fit
+/// `out` ends them.
+fn filterPairs(comptime C: type, address: u32, out: []u8) []const u8 {
+    var at = address;
+    var len: usize = 0;
+    while (at != 0 and guestLength(C, at) > 0) {
+        var end = len;
+        for (0..2) |_| {
+            const text = guestText(C, at, out[end..]);
+            if (end + text.len >= out.len) return out[0..len];
+            out[end + text.len] = 0;
+            end += text.len + 1;
+            at += @intCast((guestLength(C, at) + 1) * @sizeOf(C));
+        }
+        len = end;
+    }
+    return out[0..len];
+}
+
+/// What the dialog shows first.
+fn fileRequest(comptime C: type, ofn: *align(1) const w32.OPENFILENAMEA, is_save: bool, texts: *[8192]u8, filters: *[8192]u8) renderer.FileDialog {
+    var name_buf: [4096]u8 = undefined;
+    var folder_buf: [4096]u8 = undefined;
+    var title_buf: [1024]u8 = undefined;
+    var extension_buf: [128]u8 = undefined;
+    var cwd: [1024]u8 = undefined;
+    var name = guestText(C, ofn.lpstrFile, &name_buf);
+    var folder = guestText(C, ofn.lpstrInitialDir, &folder_buf);
+    if (std.mem.findLastAny(u8, name, "\\/:")) |at| {
+        if (folder.len == 0) folder = name[0 .. at + 1];
+        name = name[at + 1 ..];
+    }
+    if (folder.len == 0) folder = if (last_folder_len > 0) last_folder[0..last_folder_len] else cwd[0..path_utils.copyCurrentDirectory(&cwd)];
+    return .{
+        .texts = std.mem.print(texts, "{s}\x00{s}\x00{s}\x00{s}", .{
+            guestText(C, ofn.lpstrTitle, &title_buf), folder, name, guestText(C, ofn.lpstrDefExt, &extension_buf),
+        }) catch "",
+        .filters = filterPairs(C, ofn.lpstrFilter, filters),
+        .filter = ofn.nFilterIndex,
+        .flags = ofn.Flags,
+        .is_save = is_save,
+        .browser = &file_browser.browser,
+    };
+}
+
 fn commonFileDialog(comptime C: type, lpofn_ptr: usize, is_save: bool) i32 {
+    const ofn: *align(1) w32.OPENFILENAMEA = @ptrFromInt(if (lpofn_ptr != 0) trace.addr(lpofn_ptr) else return 0);
     {
         dlg_result_mutex.lock();
         defer dlg_result_mutex.unlock();
         clearPendingFilePathLocked();
         dialog_cancelled = false;
+        chosen_filter = null;
     }
-
-    const ofn: ?*align(1) w32.OPENFILENAMEA = @ptrFromInt(trace.addr(lpofn_ptr));
-    const filters_json = if (ofn) |o| if (o.lpstrFilter != 0) parseFilterString(C, o.lpstrFilter) else null else null;
+    const filters_json = if (ofn.lpstrFilter != 0) parseFilterString(C, ofn.lpstrFilter) else null;
     defer if (filters_json) |f| std.heap.page_allocator.free(f);
-
-    renderer.openFileDialog(filters_json, is_save);
+    var texts: [8192]u8 = undefined;
+    var filters: [8192]u8 = undefined;
+    const on_file_chosen = renderer.on_file_chosen;
+    renderer.on_file_chosen = &handleFileChosen;
+    renderer.openFileDialog(filters_json, fileRequest(C, ofn, is_save, &texts, &filters));
 
     waitForDialog("on_file_uploaded", &handleFileUploaded, &pending_file_path);
+    renderer.on_file_chosen = on_file_chosen;
     renderer.closeCommonDialog();
 
     const path = takeResult(&pending_file_path) orelse return 0;
     defer file_path_allocator.free(path);
-    const o = ofn orelse return 0;
-    if (!storeFileName(C, o, path)) return 0;
-    if ((o.Flags & w32.OFN_ENABLEHOOK) != 0 and o.lpfnHook != 0) {
+    if (!storeFileName(C, ofn, path)) return 0;
+    if (takeResult(&chosen_filter)) |filter| {
+        if (ofn.lpstrFilter != 0) ofn.nFilterIndex = filter;
+        ofn.Flags = ofn.Flags & ~@as(u32, OFN_READONLY) | @as(u32, if (chosen_read_only) OFN_READONLY else 0);
+        const folder = path[0 .. (std.mem.findScalarLast(u8, path, '\\') orelse 0) + 1];
+        if (folder.len <= last_folder.len) {
+            @memcpy(last_folder[0..folder.len], folder);
+            last_folder_len = folder.len;
+        }
+    }
+    if ((ofn.Flags & w32.OFN_ENABLEHOOK) != 0 and ofn.lpfnHook != 0) {
         // The structure's own address, so a hook that edits it is seen.
-        _ = @import("../com.zig").callGuest(o.lpfnHook, .{ 0xBEEF, w32.WM_INITDIALOG, 0, lpofn_ptr });
+        _ = @import("../com.zig").callGuest(ofn.lpfnHook, .{ 0xBEEF, w32.WM_INITDIALOG, 0, lpofn_ptr });
     }
     return 1;
 }
 
-/// Writes the chosen host path (UTF-8) to the caller's file and title
+/// Asks for a folder, with a `renderer.FolderDialog`. Its path in `buf`, "" for My
+/// Computer. Null when the user cancels, and without the FLTK UI.
+pub fn browseForFolder(texts: []const u8, on_disk: bool, buf: []u8) ?[]const u8 {
+    if (!renderer.placesControls()) return null;
+    resetResult(&pending_file_path);
+    renderer.openFolderDialog(.{ .texts = texts, .on_disk = on_disk, .browser = &file_browser.browser });
+    waitForDialog("on_file_chosen", &handleFolderChosen, &pending_file_path);
+    renderer.closeCommonDialog();
+    const path = takeResult(&pending_file_path) orelse return null;
+    defer file_path_allocator.free(path);
+    if (path.len > buf.len) return null;
+    @memcpy(buf[0..path.len], path);
+    return buf[0..path.len];
+}
+
+fn handleFolderChosen(path: []const u8, _: u32, _: bool) void {
+    handleFileUploaded(path);
+}
+
+const OFN_READONLY = 1;
+
+/// Writes the chosen path (UTF-8) to the caller's file and title
 /// buffers in the API's character set. False when the file buffer is too
 /// small, leaving it untouched.
 fn storeFileName(comptime C: type, ofn: *align(1) w32.OPENFILENAMEA, path: []const u8) bool {
@@ -223,28 +350,28 @@ fn storeFileName(comptime C: type, ofn: *align(1) w32.OPENFILENAMEA, path: []con
 }
 
 /// Creates an Open dialog box that lets the user specify the drive, directory, and the name of a file or set of files to be opened.
-/// Implementation status: Partially implemented (delegates to the host browser's file dialog)
+/// Implementation status: Partially implemented (one file; without templates and custom filters)
 pub fn GetOpenFileNameA(lpofn_ptr: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("COMDLG32: GetOpenFileNameA({x})\n", .{lpofn_ptr});
     return commonFileDialog(u8, lpofn_ptr, false);
 }
 
 /// Creates a Save dialog box that lets the user specify the drive, directory, and name of a file to save.
-/// Implementation status: Partially implemented (delegates to the host browser's file dialog)
+/// Implementation status: Partially implemented (one file; without templates and custom filters)
 pub fn GetSaveFileNameA(lpofn_ptr: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("COMDLG32: GetSaveFileNameA({x})\n", .{lpofn_ptr});
     return commonFileDialog(u8, lpofn_ptr, true);
 }
 
 /// Creates an Open dialog box that lets the user specify the drive, directory, and the name of a file or set of files to be opened (Unicode version).
-/// Implementation status: Partially implemented (delegates to the host browser's file dialog)
+/// Implementation status: Partially implemented (one file; without templates and custom filters)
 pub fn GetOpenFileNameW(lpofn_ptr: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("COMDLG32: GetOpenFileNameW({x})\n", .{lpofn_ptr});
     return commonFileDialog(u16, lpofn_ptr, false);
 }
 
 /// Creates a Save dialog box that lets the user specify the drive, directory, and name of a file to save (Unicode version).
-/// Implementation status: Partially implemented (delegates to the host browser's file dialog)
+/// Implementation status: Partially implemented (one file; without templates and custom filters)
 pub fn GetSaveFileNameW(lpofn_ptr: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("COMDLG32: GetSaveFileNameW({x})\n", .{lpofn_ptr});
     return commonFileDialog(u16, lpofn_ptr, true);
@@ -252,6 +379,33 @@ pub fn GetSaveFileNameW(lpofn_ptr: usize) callconv(w32cc.WINAPI) i32 {
 
 fn handleColorSelected(color: u32) void {
     storeResult(&pending_color, color);
+}
+
+/// The file name of a path, for a title bar. Returns 0, the size that the title
+/// needs when `cchSize` is too small, or a negative value for a path without one.
+/// Implementation status: Fully implemented (the extension stays, as in an Explorer
+/// that shows them).
+pub fn GetFileTitleA(lpszFile: usize, lpszTitle: usize, cchSize: u32) callconv(w32cc.WINAPI) i32 {
+    return fileTitle(lpszFile, lpszTitle, cchSize, false);
+}
+
+/// Wide form of GetFileTitleA.
+/// Implementation status: Fully implemented
+pub fn GetFileTitleW(lpszFile: usize, lpszTitle: usize, cchSize: u32) callconv(w32cc.WINAPI) i32 {
+    return fileTitle(lpszFile, lpszTitle, cchSize, true);
+}
+
+fn fileTitle(path_ptr: usize, title: usize, size: u32, wide: bool) i32 {
+    if (path_ptr == 0) return -1;
+    const path = user32_state.dupGuestText(runtime.gpa(), path_ptr, wide) orelse return -1;
+    defer runtime.gpa().free(path);
+    const name = path[if (std.mem.findLastAny(u8, path, "\\/:")) |i| i + 1 else 0..];
+    if (name.len == 0 or std.mem.findAny(u8, path, "*?[]") != null) return -1;
+    const units = 1 + if (wide) text_utils.utf16Len(name) else text_utils.utf8CodepointCount(name);
+    const room: u16 = @truncate(size); // a WORD
+    if (title == 0 or units > room) return std.math.lossyCast(i16, units);
+    _ = if (wide) user32_state.copyWideToGuest(name, title, room) else user32_state.copyAnsiToGuest(name, title, room);
+    return 0;
 }
 
 /// Creates a Color dialog box that lets the user select a color.
@@ -453,15 +607,7 @@ fn commonPrintDlg(lppd_ptr: usize) i32 {
     const min_page = @as(*align(1) const u16, @ptrCast(pd + 28)).*;
     const max_page = @as(*align(1) const u16, @ptrCast(pd + 30)).*;
     const copies = @as(*align(1) const u16, @ptrCast(pd + 32)).*;
-    if (trace.enable_tracing) trace.print("COMDLG32: PrintDlg(pages={d}-{d}/{d}-{d}, copies={d})\n", .{ from_page, to_page, min_page, max_page, copies });
-
-    resetResult(&pending_print);
-    renderer.openPrintDialog(from_page, to_page, min_page, max_page, copies);
-
-    waitForDialog("on_print_chosen", &handlePrintChosen, &pending_print);
-    renderer.closeCommonDialog();
-
-    if (takeResult(&pending_print)) |pr| {
+    if (runPrintDialog(from_page, to_page, min_page, max_page, copies)) |pr| {
         @as(*align(1) u16, @ptrCast(pd + 24)).* = std.math.lossyCast(u16, pr.from); // nFromPage
         @as(*align(1) u16, @ptrCast(pd + 26)).* = std.math.lossyCast(u16, pr.to); // nToPage
         @as(*align(1) u16, @ptrCast(pd + 32)).* = std.math.lossyCast(u16, pr.copies); // nCopies
@@ -469,11 +615,21 @@ fn commonPrintDlg(lppd_ptr: usize) i32 {
             // Return a dummy printer DC (nonzero handle).
             @as(*align(1) u32, @ptrCast(pd + 16)).* = 1; // hDC
         }
-        if (trace.enable_tracing) trace.print("COMDLG32: PrintDlg -> pages={d}-{d} copies={d} (ok)\n", .{ pr.from, pr.to, pr.copies });
         return 1;
     }
-    if (trace.enable_tracing) trace.print("COMDLG32: PrintDlg -> 0 (cancelled)\n", .{});
     return 0;
+}
+
+/// What the user chose in the host's print dialog, null when cancelled.
+fn runPrintDialog(from: i32, to: i32, min: i32, max: i32, copies: i32) ?PrintResult {
+    if (trace.enable_tracing) trace.print("COMDLG32: PrintDlg(pages={d}-{d}/{d}-{d}, copies={d})\n", .{ from, to, min, max, copies });
+    resetResult(&pending_print);
+    renderer.openPrintDialog(from, to, min, max, copies);
+    waitForDialog("on_print_chosen", &handlePrintChosen, &pending_print);
+    renderer.closeCommonDialog();
+    const chosen = takeResult(&pending_print);
+    if (trace.enable_tracing) trace.print("COMDLG32: PrintDlg -> {any}\n", .{chosen});
+    return chosen;
 }
 
 /// Displays a Print dialog box or a Print Setup dialog box (ANSI).
@@ -486,6 +642,60 @@ pub fn PrintDlgA(lppd: usize) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Host print dialog (FLTK / web).
 pub fn PrintDlgW(lppd: usize) callconv(w32cc.WINAPI) i32 {
     return commonPrintDlg(lppd);
+}
+
+/// PRINTDLGEXA and PRINTDLGEXW: they differ in strings that are never read.
+const PrintDlgExData = extern struct {
+    lStructSize: u32,
+    hwndOwner: u32,
+    hDevMode: u32,
+    hDevNames: u32,
+    hDC: u32,
+    Flags: u32,
+    Flags2: u32,
+    ExclusionFlags: u32,
+    nPageRanges: u32,
+    nMaxPageRanges: u32,
+    lpPageRanges: u32,
+    nMinPage: u32,
+    nMaxPage: u32,
+    nCopies: u32,
+    hInstance: u32,
+    lpPrintTemplateName: u32,
+    lpCallback: u32,
+    nPropertyPages: u32,
+    lphPropertyPages: u32,
+    nStartPage: u32,
+    dwResultAction: u32,
+};
+
+/// Displays the Print property sheet of Windows 2000.
+/// Implementation status: Partially implemented. Shows the host print dialog
+/// (FLTK / web), without the caller's pages and callback, and returns one page range.
+pub fn PrintDlgEx(lppd: usize) callconv(w32cc.WINAPI) i32 {
+    const E_INVALIDARG: i32 = @bitCast(@as(u32, 0x80070057));
+    if (lppd == 0) return E_INVALIDARG;
+    const pd: *align(1) PrintDlgExData = @ptrFromInt(trace.addr(lppd));
+    if (pd.lStructSize != @sizeOf(PrintDlgExData)) return E_INVALIDARG;
+    pd.dwResultAction = 0; // PD_RESULT_CANCEL
+    if (pd.Flags & PD_RETURNDEFAULT != 0) return 0;
+    const PD_NOPAGENUMS = 8;
+    const ranges: ?*align(1) [2]u32 = if (pd.lpPageRanges == 0 or pd.nMaxPageRanges == 0 or pd.Flags & PD_NOPAGENUMS != 0) null else @ptrFromInt(trace.addr(pd.lpPageRanges));
+    const first, const last = if (ranges) |range| (if (pd.nPageRanges > 0) range.* else .{ pd.nMinPage, pd.nMaxPage }) else .{ 0, 0 };
+    const page = std.math.lossyCast;
+    const chosen = runPrintDialog(page(i32, first), page(i32, last), page(i32, pd.nMinPage), page(i32, pd.nMaxPage), page(i32, pd.nCopies)) orelse return 0;
+    if (ranges) |range| {
+        range.* = .{ page(u32, chosen.from), page(u32, chosen.to) };
+        pd.nPageRanges = 1;
+    }
+    pd.nCopies = page(u32, chosen.copies);
+    if (pd.Flags & PD_RETURNDC != 0) {
+        pd.hDC = 1; // as commonPrintDlg
+        // No printer is behind it: what the program reads when it cannot print.
+        @import("../kernel32/error.zig").SetLastError(3012); // ERROR_PRINTER_NOT_FOUND
+    }
+    pd.dwResultAction = 1; // PD_RESULT_PRINT
+    return 0;
 }
 
 /// The JSON output is ASCII, so a wide code unit above 127 is reported as '?'.
@@ -533,13 +743,15 @@ fn parseFilterString(comptime C: type, filter_ptr: usize) ?[]const u8 {
     return result.items;
 }
 
-// --- FindTextA / ReplaceTextA (modeless find/replace dialog) ---
-// FINDREPLACEA layout (32-bit): +0 lStructSize, +4 hwndOwner, +8 hInstance,
+// --- FindText / ReplaceText (modeless find/replace dialog) ---
+// FINDREPLACE layout (32-bit): +0 lStructSize, +4 hwndOwner, +8 hInstance,
 // +12 Flags, +16 lpstrFindWhat, +20 lpstrReplaceWith, +24 wFindWhatLen (u16),
 // +26 wReplaceWithLen (u16), +28 lCustData, +32 lpfnHook, +36 lpTemplateName.
-// The dialog is MODELESS: FindTextA/ReplaceTextA return a dialog hwnd and the
+// The lengths of the W form count characters, whatever its documentation says:
+// NOTEPAD.EXE and COMDLG32 itself do.
+// The dialog is MODELESS: FindText/ReplaceText return a dialog hwnd and the
 // app keeps pumping messages. When the user acts, we fill the caller's
-// FINDREPLACEA and post the registered FINDMSGSTRING message to the owner.
+// FINDREPLACE and post the registered FINDMSGSTRING message to the owner.
 const FR_DOWN: u32 = 0x00000001;
 const FR_MATCHCASE: u32 = 0x00000004;
 const FR_FINDNEXT: u32 = 0x00000008;
@@ -547,7 +759,8 @@ const FR_REPLACE: u32 = 0x00000010;
 const FR_REPLACEALL: u32 = 0x00000020;
 const FR_DIALOGTERM: u32 = 0x00000040;
 
-var find_pfr: usize = 0; // guest FINDREPLACEA pointer (kept alive by the app)
+var find_pfr: usize = 0; // guest FINDREPLACE pointer (kept alive by the app)
+var find_wide: bool = false;
 var find_owner: usize = 0;
 var find_is_replace: bool = false;
 var find_msg: u32 = 0; // registered FINDMSGSTRING id
@@ -572,9 +785,9 @@ fn findWriteBackAndNotify(action: []const u8, find_text: []const u8, replace_tex
         find_pfr = 0;
         new_flags = flags & (FR_DOWN | FR_MATCHCASE) | FR_DIALOGTERM;
     } else {
-        writeFindField(lpstr_find, find_cap, find_text);
+        writeFindField(find_wide, lpstr_find, find_cap, find_text);
         // FindText ignores lpstrReplaceWith, which may then be garbage.
-        if (find_is_replace) writeFindField(lpstr_repl, repl_cap, replace_text);
+        if (find_is_replace) writeFindField(find_wide, lpstr_repl, repl_cap, replace_text);
         new_flags = if (search_down) FR_DOWN else 0;
         if (match_case) new_flags |= FR_MATCHCASE;
         new_flags |= if (std.mem.eql(u8, action, "replace"))
@@ -595,20 +808,13 @@ fn findWriteBackAndNotify(action: []const u8, find_text: []const u8, replace_tex
     }
 }
 
-/// `text` (UTF-8) as the ANSI string at `ptr`, cut to `capacity` bytes with
-/// its NUL.
-fn writeFindField(ptr: u32, capacity: u16, text: []const u8) void {
-    if (ptr == 0 or capacity == 0) return;
-    const dst = @as([*]u8, @ptrFromInt(trace.addr(ptr)))[0..capacity];
-    dst[ansi.fromUtf8(text, dst[0 .. capacity - 1]).len] = 0;
+/// `text` (UTF-8) as the guest string at `ptr`, cut to `capacity` characters
+/// with its NUL.
+fn writeFindField(wide: bool, ptr: u32, capacity: u16, text: []const u8) void {
+    _ = if (wide) user32_state.copyWideToGuest(text, ptr, capacity) else user32_state.copyAnsiToGuest(text, ptr, capacity);
 }
 
-/// The guest's ANSI string at `ptr` (null reads as empty) as UTF-8, cut to `buf`.
-fn readFindField(ptr: u32, buf: []u8) []const u8 {
-    return ansi.toUtf8(trace.c_span(ptr), buf);
-}
-
-fn commonFindText(lpfr_ptr: usize, is_replace: bool) usize {
+fn commonFindText(lpfr_ptr: usize, is_replace: bool, wide: bool) usize {
     if (lpfr_ptr == 0) return 0;
     const pfr = @as([*]u8, @ptrFromInt(trace.addr(lpfr_ptr)));
     const owner = @as(*align(1) const u32, @ptrCast(pfr + 4)).*;
@@ -617,13 +823,14 @@ fn commonFindText(lpfr_ptr: usize, is_replace: bool) usize {
 
     // Initial values from the caller's struct (guest strings).
     var find_buf: [255]u8 = undefined;
-    const find_text = readFindField(lpstr_find, &find_buf);
+    const find_text = user32_state.guestText(lpstr_find, wide, &find_buf);
     var repl_buf: [255]u8 = undefined;
-    const repl_text = if (is_replace) readFindField(lpstr_repl, &repl_buf) else "";
+    const repl_text = if (is_replace) user32_state.guestText(lpstr_repl, wide, &repl_buf) else "";
 
     find_pfr = lpfr_ptr;
     find_owner = owner;
     find_is_replace = is_replace;
+    find_wide = wide;
     if (@atomicLoad(u32, &find_msg, .monotonic) == 0) {
         const class = @import("../user32/class.zig");
         const id = class.RegisterWindowMessageA(@intFromPtr("commdlg_FindReplace"));
@@ -646,20 +853,32 @@ fn commonFindText(lpfr_ptr: usize, is_replace: bool) usize {
     }
     renderer.on_find_action = &findWriteBackAndNotify;
     renderer.openFindDialog(find_text, repl_text, is_replace);
-    if (trace.enable_tracing) trace.print("COMDLG32: {s} -> hwnd={x} owner={x}\n", .{ if (is_replace) "ReplaceTextA" else "FindTextA", hwnd, owner });
+    if (trace.enable_tracing) trace.print("COMDLG32: {s} -> hwnd={x} owner={x}\n", .{ if (is_replace) "ReplaceText" else "FindText", hwnd, owner });
     return hwnd;
 }
 
 /// Creates a modeless Find dialog (FindTextA).
 /// Implementation status: Host find dialog (web / FLTK) + FINDMSG delivery.
 pub fn FindTextA(lpfr: usize) callconv(w32cc.WINAPI) usize {
-    return commonFindText(lpfr, false);
+    return commonFindText(lpfr, false, false);
+}
+
+/// Creates a modeless Find dialog (FindTextW).
+/// Implementation status: Host find dialog (web / FLTK) + FINDMSG delivery.
+pub fn FindTextW(lpfr: usize) callconv(w32cc.WINAPI) usize {
+    return commonFindText(lpfr, false, true);
 }
 
 /// Creates a modeless Replace dialog (ReplaceTextA).
 /// Implementation status: Host find dialog (web / FLTK) + FINDMSG delivery.
 pub fn ReplaceTextA(lpfr: usize) callconv(w32cc.WINAPI) usize {
-    return commonFindText(lpfr, true);
+    return commonFindText(lpfr, true, false);
+}
+
+/// Creates a modeless Replace dialog (ReplaceTextW).
+/// Implementation status: Host find dialog (web / FLTK) + FINDMSG delivery.
+pub fn ReplaceTextW(lpfr: usize) callconv(w32cc.WINAPI) usize {
+    return commonFindText(lpfr, true, true);
 }
 
 // --- PageSetupDlgA/W ---
@@ -795,13 +1014,13 @@ fn guestAddress(slice: anytype) u32 {
 test "find text is cut to the caller's buffer, which may be empty" {
     if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const buf = try guestBuffer(u8, 8);
-    writeFindField(guestAddress(buf), 0, "needle");
+    writeFindField(false, guestAddress(buf), 0, "needle");
     try std.testing.expectEqual(@as(u8, 0xAA), buf[0]);
-    writeFindField(guestAddress(buf), 4, "needle");
+    writeFindField(false, guestAddress(buf), 4, "needle");
     try std.testing.expectEqualStrings("nee\x00\xAA", buf[0..5]);
-    writeFindField(guestAddress(buf), 8, "caf\u{E9}");
+    writeFindField(false, guestAddress(buf), 8, "caf\u{E9}");
     try std.testing.expectEqualStrings("caf\xE9", std.mem.sliceTo(buf, 0));
-    writeFindField(guestAddress(buf), 8, "");
+    writeFindField(false, guestAddress(buf), 8, "");
     try std.testing.expectEqual(@as(u8, 0), buf[0]);
 }
 
@@ -827,6 +1046,46 @@ test "closing the find dialog reports FR_DIALOGTERM and leaves the strings alone
     findWriteBackAndNotify("close", "", "", false, false);
     try std.testing.expectEqual(FR_DIALOGTERM | FR_DOWN | 0x400, pfr[3]);
     try std.testing.expectEqualStrings("a", std.mem.sliceTo(text, 0));
+}
+
+test "the file dialog is asked with the caller's names, filters and folder" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
+    const saved = last_folder_len;
+    defer last_folder_len = saved;
+    inline for (.{ u8, u16 }) |C| {
+        const S = struct {
+            fn put(text: []const u8) !u32 {
+                const to = try guestBuffer(C, text.len + 2);
+                for (text, to[0..text.len]) |from, *unit| unit.* = from;
+                @memset(to[text.len..], 0);
+                return guestAddress(to);
+            }
+        };
+        var ofn: w32.OPENFILENAMEA = .{
+            .lpstrFile = try S.put("C:\\docs\\a.txt"),
+            .lpstrTitle = try S.put("Pick"),
+            .lpstrDefExt = try S.put("txt"),
+            .lpstrFilter = try S.put("Text\x00*.txt\x00All\x00*.*\x00"),
+            .nFilterIndex = 2,
+        };
+        var texts: [8192]u8 = undefined;
+        var filters: [8192]u8 = undefined;
+        const asked = fileRequest(C, &ofn, true, &texts, &filters);
+        try std.testing.expectEqualStrings("Pick\x00C:\\docs\\\x00a.txt\x00txt", asked.texts);
+        try std.testing.expectEqualStrings("Text\x00*.txt\x00All\x00*.*\x00", asked.filters);
+        try std.testing.expectEqual(.{ 2, true }, .{ asked.filter, asked.is_save });
+        // A folder of its own stays, and the last one is used without any.
+        ofn.lpstrInitialDir = try S.put("C:\\other");
+        try std.testing.expectEqualStrings("Pick\x00C:\\other\x00a.txt\x00txt", fileRequest(C, &ofn, true, &texts, &filters).texts);
+        ofn.lpstrInitialDir = 0;
+        ofn.lpstrFile = 0;
+        last_folder[0..6].* = "C:\\new".*;
+        last_folder_len = 6;
+        try std.testing.expectEqualStrings("Pick\x00C:\\new\x00\x00txt", fileRequest(C, &ofn, true, &texts, &filters).texts);
+        // A pair that does not fit is left out whole.
+        var small: [14]u8 = undefined;
+        try std.testing.expectEqualStrings("Text\x00*.txt\x00", filterPairs(C, ofn.lpstrFilter, &small));
+    }
 }
 
 test "a chosen file name arrives in the API's character set" {
@@ -865,4 +1124,20 @@ test "a modal dialog wait ends when another thread stores the result" {
     waitForDialog("on_color_selected", &handleColorSelected, &pending_color);
     thread.join();
     try std.testing.expectEqual(@as(?u32, 0x123456), takeResult(&pending_color));
+}
+
+test "the title of a file is its name, when that fits" {
+    var title: [9]u8 = @splat('x');
+    const out = @intFromPtr(&title);
+    const ask = struct {
+        fn ask(path: [*:0]const u8, to: usize, size: u32) i32 {
+            return GetFileTitleA(@intFromPtr(path), to, size);
+        }
+    }.ask;
+    try std.testing.expectEqual(@as(i32, 0), ask("C:\\notes\\note.txt", out, title.len));
+    try std.testing.expectEqualStrings("note.txt", title[0..8]);
+    try std.testing.expectEqual(@as(i32, 9), ask("note.txt", out, 8));
+    try std.testing.expectEqual(@as(i32, 9), ask("C:note.txt", 0, 0));
+    for ([_][*:0]const u8{ "", "C:\\notes\\", "C:", "*.txt" }) |none| try std.testing.expect(ask(none, out, title.len) < 0);
+    try std.testing.expect(GetFileTitleW(0, out, 4) < 0);
 }

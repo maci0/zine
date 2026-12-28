@@ -681,11 +681,16 @@ fn deleteValue(hKey: usize, name: ?[]const u8) u32 {
 
 /// Enumerates the subkeys of the specified open registry key.
 /// Implementation status: Partially implemented (only the CPU key has a subkey)
-pub fn stub_RegEnumKeyExA(hKey: usize, dwIndex: u32, lpName: usize, lpcchName: usize, lpReserved: usize, lpClass: usize, lpcchClass: usize, lpftLastWriteTime: usize) callconv(w32cc.WINAPI) u32 {
-    _ = lpReserved;
-    _ = lpClass;
-    _ = lpcchClass;
-    _ = lpftLastWriteTime;
+pub fn stub_RegEnumKeyExA(hKey: usize, dwIndex: u32, lpName: usize, lpcchName: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) u32 {
+    return enumKey(u8, hKey, dwIndex, lpName, lpcchName);
+}
+
+/// Implementation status: Partially implemented (see RegEnumKeyExA)
+pub fn RegEnumKeyExW(hKey: usize, dwIndex: u32, lpName: usize, lpcchName: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) u32 {
+    return enumKey(u16, hKey, dwIndex, lpName, lpcchName);
+}
+
+fn enumKey(comptime Unit: type, hKey: usize, dwIndex: u32, lpName: usize, lpcchName: usize) u32 {
     // For CPU registry key, report one subkey "0" (processor 0)
     if (hKey == CPU_REG_HANDLE and dwIndex == 0) {
         // lpcchName is the caller's buffer size in characters. The name needs
@@ -694,14 +699,13 @@ pub fn stub_RegEnumKeyExA(hKey: usize, dwIndex: u32, lpName: usize, lpcchName: u
         if (lpName != 0 and lpcchName != 0) {
             const capacity = @as(*align(1) u32, @ptrFromInt(trace.addr(lpcchName)));
             if (capacity.* < 2) return 234; // ERROR_MORE_DATA
-            const name = @as([*]u8, @ptrFromInt(trace.addr(lpName)));
-            name[0] = '0';
-            name[1] = 0;
+            const name = @as(*align(1) [2]Unit, @ptrFromInt(trace.addr(lpName)));
+            name.* = .{ '0', 0 };
             capacity.* = 1;
         }
         return 0; // ERROR_SUCCESS
     }
-    if (trace.enable_tracing) trace.print("ADVAPI32: RegEnumKeyExA(idx={d}) -> ERROR_NO_MORE_ITEMS\n", .{dwIndex});
+    if (trace.enable_tracing) trace.print("ADVAPI32: RegEnumKeyEx(idx={d}) -> ERROR_NO_MORE_ITEMS\n", .{dwIndex});
     return 259; // ERROR_NO_MORE_ITEMS
 }
 

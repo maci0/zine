@@ -69,6 +69,8 @@ pub const OLEAUT32 = struct {
 
 /// COMCTL32.dll: Common Controls
 pub const COMCTL32 = struct {
+    pub const MenuHelp = ordStr(2);
+    pub const GetEffectiveClientRect = ordStr(4);
     pub const CreateStatusWindowA = ordStr(6);
     pub const CreateMappedBitmap = ordStr(8);
     pub const MakeDragList = ordStr(13);

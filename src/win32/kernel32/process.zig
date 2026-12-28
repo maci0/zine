@@ -127,7 +127,7 @@ pub fn UnhandledExceptionFilter(ExceptionInfo: ?*align(1) const [2]u32) callconv
         const renderer = @import("../../gui/renderer.zig");
         var buf: [512]u8 = undefined;
         const text = std.mem.print(&buf, "This program has performed an illegal operation and will be shut down.\n\nException Code: 0x{X}\nFault Address: 0x{X}", .{ code, addr }) catch "Error";
-        renderer.showMessageBox("Application Error", text);
+        renderer.showMessageBox("Application Error", text, 0x10); // MB_ICONERROR
     }
 
     // Give WebSocket time to flush
@@ -1735,6 +1735,10 @@ pub fn releaseThreadInfoRef(ti: *ThreadInfo) void {
 /// thread, whose exit code it takes.
 var live_threads: std.atomic.Value(u32) = .init(1);
 
+pub fn liveThreads() u32 {
+    return live_threads.load(.acquire);
+}
+
 fn endLiveThread(exit_code: u32) void {
     if (live_threads.fetchSub(1, .acq_rel) == 1) ExitProcess(exit_code);
 }
@@ -2354,6 +2358,47 @@ pub fn GlobalFindAtomW(lpString: usize) callconv(w32cc.WINAPI) u16 {
     var narrow_buf: [256]u8 = undefined;
     const name = ansi.narrowWide(trace.c_span_w(lpString), &narrow_buf);
     return findGlobalAtom("GlobalFindAtomW", name);
+}
+
+fn globalAtomName(comptime Unit: type, atom: u16, lpBuffer: usize, nSize: i32) u32 {
+    if (nSize <= 0) return fail(ERROR_INVALID_PARAMETER);
+    var number: [6]u8 = undefined;
+    global_atom_mutex.lock();
+    defer global_atom_mutex.unlock();
+    const name = if (atom < 0xC000) std.mem.print(&number, "#{d}", .{atom}) catch unreachable else for (global_atoms[0..global_atom_count]) |*e| {
+        if (e.atom == atom) break e.name[0..e.len];
+    } else return fail(6); // ERROR_INVALID_HANDLE
+    const size: u32 = @intCast(nSize);
+    return @min(kernel32_path.copyAnsiString(Unit, name[0..@min(name.len, size - 1)], lpBuffer, size), size);
+}
+
+/// Implementation status: Stub (the host schedules the threads)
+pub fn SetThreadPriorityBoost(hThread: usize, bDisablePriorityBoost: i32) callconv(w32cc.WINAPI) i32 {
+    _ = .{ hThread, bDisablePriorityBoost };
+    return 1;
+}
+
+/// Also GetAtomNameA: the atoms of a program are in the global table.
+/// Implementation status: Fully implemented
+pub fn GlobalGetAtomNameA(nAtom: u16, lpBuffer: usize, nSize: i32) callconv(w32cc.WINAPI) u32 {
+    return globalAtomName(u8, nAtom, lpBuffer, nSize);
+}
+
+/// Implementation status: Fully implemented
+pub fn GlobalGetAtomNameW(nAtom: u16, lpBuffer: usize, nSize: i32) callconv(w32cc.WINAPI) u32 {
+    return globalAtomName(u16, nAtom, lpBuffer, nSize);
+}
+
+test "GlobalGetAtomName gives the name back, cut to the buffer" {
+    const atom = GlobalAddAtomA(@intFromPtr("atom name"));
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqual(9, GlobalGetAtomNameA(atom, @intFromPtr(&buf), buf.len));
+    try std.testing.expectEqualStrings("atom name", buf[0..9]);
+    try std.testing.expectEqual(4, GlobalGetAtomNameA(atom, @intFromPtr(&buf), 5));
+    try std.testing.expectEqualStrings("atom\x00", buf[0..5]);
+    try std.testing.expectEqual(3, GlobalGetAtomNameA(12, @intFromPtr(&buf), buf.len));
+    try std.testing.expectEqualStrings("#12", buf[0..3]);
+    try std.testing.expectEqual(0, GlobalGetAtomNameA(0xFFF0, @intFromPtr(&buf), buf.len));
 }
 
 /// The guest computer name both twins report: one source of truth, so a

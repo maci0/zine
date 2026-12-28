@@ -1,6 +1,6 @@
 # Zine documentation
 
-The website at [maci0.github.io/zine](https://maci0.github.io/zine/) (source: [`docs/index.html`](index.html) and `docs/site/`) is a Win2K desktop that runs programs in the browser. Its windows cover all 37 Win32 DLLs, 2,084 exported symbols, the architecture diagrams, and platform parity.
+The website at [maci0.github.io/zine](https://maci0.github.io/zine/) (source: [`docs/index.html`](index.html) and `docs/site/`) is a Win2K desktop that runs programs in the browser. Its windows cover all 38 Win32 DLLs, 2,098 exported symbols, the architecture diagrams, and platform parity.
 
 ## Getting started
 
@@ -16,7 +16,7 @@ The website at [maci0.github.io/zine](https://maci0.github.io/zine/) (source: [`
 | Document | What it covers |
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Subsystems, comptime platform abstraction, SVG diagrams, execution modes |
-| [API_COVERAGE.md](API_COVERAGE.md) | Per-DLL Win32 export summary, platform parity, and links to all 37 `docs/dlls/` tables |
+| [API_COVERAGE.md](API_COVERAGE.md) | Per-DLL Win32 export summary, platform parity, and links to all 38 `docs/dlls/` tables |
 | [MEMORY_LAYOUT.md](MEMORY_LAYOUT.md) | Combined-buffer `GuestMemory` layout for WASI and macOS |
 | [STATUS.md](STATUS.md) | Canonical implementation state and dated integration suite baseline |
 | [TODO.md](TODO.md) | Prioritized open work |

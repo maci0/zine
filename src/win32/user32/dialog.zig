@@ -10,9 +10,16 @@ const log = @import("../../log.zig");
 const hook = @import("hook.zig");
 const kernel32_error = @import("../kernel32/error.zig");
 const resource = @import("resource.zig");
-const RT_DIALOG = @import("../../pe_resources.zig").RT_DIALOG;
+const pe_resources = @import("../../pe_resources.zig");
+const RT_DIALOG = pe_resources.RT_DIALOG;
+const menu = @import("menu.zig");
+const display = @import("display.zig");
+const owner_draw = @import("owner_draw.zig");
+const icon = @import("icon.zig");
 const window = @import("window.zig");
 const message = @import("message.zig");
+const spin = @import("spin.zig");
+const propsheet = @import("../comctl32/propsheet.zig");
 const runtime = @import("../../runtime.zig");
 const shared = @import("../shared.zig");
 const x86_memory = @import("../../x86/memory.zig");
@@ -25,7 +32,7 @@ pub const DIALOG_HWND: usize = 0x00000456;
 
 /// One running DialogBox call, on its own stack frame. A dialog can open
 /// another, which waits in front of it.
-const Modal = struct { hwnd: usize = 0, result: isize = 0, ended: std.atomic.Value(bool) = .init(false), outer: ?*Modal };
+const Modal = struct { command: ?*const fn (usize, usize) void = null, hwnd: usize = 0, result: isize = 0, ended: std.atomic.Value(bool) = .init(false), outer: ?*Modal };
 /// The innermost one. Guest threads only.
 var modal: ?*Modal = null;
 
@@ -39,6 +46,16 @@ pub fn MessageBoxW(hWnd: usize, lpText: usize, lpCaption: usize, uType: u32) cal
     return messageBox(lpText, lpCaption, uType, true);
 }
 
+/// The language of the buttons is not used.
+pub fn MessageBoxExA(hWnd: usize, lpText: usize, lpCaption: usize, uType: u32, _: u16) callconv(w32cc.WINAPI) i32 {
+    return MessageBoxA(hWnd, lpText, lpCaption, uType);
+}
+
+/// The language of the buttons is not used.
+pub fn MessageBoxExW(hWnd: usize, lpText: usize, lpCaption: usize, uType: u32, _: u16) callconv(w32cc.WINAPI) i32 {
+    return MessageBoxW(hWnd, lpText, lpCaption, uType);
+}
+
 /// No caption reads "Error", as Windows has it.
 fn messageBox(lpText: usize, lpCaption: usize, uType: u32, wide: bool) i32 {
     var caption_buf: [256]u8 = undefined;
@@ -46,6 +63,7 @@ fn messageBox(lpText: usize, lpCaption: usize, uType: u32, wide: bool) i32 {
     const caption = if (lpCaption != 0) user32.guestText(lpCaption, wide, &caption_buf) else "Error";
     const text = if (lpText != 0) user32.guestText(lpText, wide, &text_buf) else "";
     if (trace.enable_tracing) trace.print("USER32: MessageBox(caption='{s}', text='{s}')\n", .{ caption, text });
+    window.paintPending();
     return renderer.showMessageBoxTyped(caption, text, uType);
 }
 
@@ -88,7 +106,7 @@ pub fn DialogBoxIndirectParam(hInstance: usize, hDialogTemplate: usize, hWndPare
 
 /// A template the guest points at. It has no length of its own: the parser reads
 /// as far as the control count tells it, within the guest's memory.
-fn templateInMemory(ptr: usize) ?[]const u8 {
+pub fn templateInMemory(ptr: usize) ?[]const u8 {
     if (ptr == 0) return null;
     const host = trace.addr(ptr);
     var len: usize = 64 * 1024;
@@ -122,10 +140,16 @@ const Template = struct {
     items: []const Item = &.{},
 
     const Item = struct {
-        id: u16,
+        /// Past 0xFFFF for a control without an id of its own.
+        id: u32,
+        /// The id in the template when another control has it too.
+        ctrl_id: ?u16 = null,
         style: u32,
+        exstyle: u32 = 0,
         class: []const u8,
         text: []const u8,
+        /// The icon or bitmap a static shows, when that has a number.
+        resource: u16 = 0,
         x: i32 = 0,
         y: i32 = 0,
         cx: i32 = 0,
@@ -139,18 +163,59 @@ const Template = struct {
     };
 };
 
-/// Popup dialogs on screen, the one in front last. The frontends show one at a
-/// time, so closing it shows the one below again.
-const Popup = struct { hwnd: usize, json: []const u8 };
+/// Popup dialogs on screen, the one in front last. The frontends know the controls
+/// of that one only, so closing it shows the one below again.
+const Popup = struct {
+    hwnd: usize,
+    json: []const u8,
+    /// The client area, once it has another size than the template's.
+    size: ?[2]i32 = null,
+};
 var popups: [8]Popup = undefined;
 var popup_count: usize = 0;
+
+/// What a frontend shows a window in: the main window, the dialog in front, or
+/// nothing for one in a dialog behind that. `root` is that window or dialog.
+pub const Surface = struct { root: usize, kind: enum { window, dialog, none } };
+
+pub fn surfaceOf(hwnd: usize) Surface {
+    var root = hwnd;
+    for (0..user32.MAX_WINDOWS) |_| {
+        for (popups[0..popup_count], 1..) |popup, n| if (popup.hwnd == root) return .{ .root = root, .kind = if (n == popup_count) .dialog else .none };
+        const info = user32.snapshotWindowInfo(root) orelse break;
+        if (info.parent == 0 or root == user32.getGlobalHwnd()) break;
+        root = info.parent;
+    }
+    return .{ .root = root, .kind = .window };
+}
+
+/// The dialog in front, 0 for none.
+pub fn frontPopup() usize {
+    return if (popup_count > 0) popups[popup_count - 1].hwnd else 0;
+}
+
+fn findPopup(hwnd: usize) ?*Popup {
+    for (popups[0..popup_count]) |*popup| if (popup.hwnd == hwnd) return popup;
+    return null;
+}
+
+pub fn isPopup(hwnd: usize) bool {
+    return findPopup(hwnd) != null;
+}
+
+/// Shows the new size of the client area of a popup dialog.
+pub fn popupResized(hwnd: usize, width: i32, height: i32) void {
+    const popup = findPopup(hwnd) orelse return;
+    popup.size = .{ width, height };
+    if (frontPopup() == hwnd) renderer.sizeDialog(width, height);
+}
 
 fn openPopup(hwnd: usize, json: []const u8) void {
     user32.command_target.store(hwnd, .release);
     renderer.on_cancel_dialog = &cancelPopup;
     const infos = user32.snapshotAllWindowInfo();
     forgetControls(infos.entries[0..infos.count], hwnd);
-    renderer.showDialog(json);
+    renderer.showDialog(json, popup_count);
     if (popup_count == popups.len) return;
     popups[popup_count] = .{ .hwnd = hwnd, .json = runtime.gpa().dupe(u8, json) catch return };
     popup_count += 1;
@@ -182,16 +247,20 @@ pub fn closePopup(hwnd: usize) void {
     popup_count -= 1;
     std.mem.copyForwards(Popup, popups[index..popup_count], popups[index + 1 .. popup_count + 1]);
     if (index != popup_count) return;
-    renderer.closeDialog();
+    renderer.closeDialog(popup_count);
     const infos = user32.snapshotAllWindowInfo();
     forgetControls(infos.entries[0..infos.count], hwnd);
     const below: Popup = if (popup_count > 0) popups[popup_count - 1] else .{ .hwnd = 0, .json = "" };
     user32.command_target.store(below.hwnd, .release);
-    if (below.hwnd != 0) renderer.showDialog(below.json) else renderer.on_cancel_dialog = null;
+    if (below.hwnd != 0) renderer.showDialog(below.json, popup_count - 1) else renderer.on_cancel_dialog = null;
+    if (below.size) |size| renderer.sizeDialog(size[0], size[1]);
+    if (menu.GetMenu(below.hwnd) != 0) menu.showDialogBar(menu.GetMenu(below.hwnd));
     // The template has the first texts and marks, the controls the current ones.
     // The controls of the window have lost what was dropped for their namesakes.
     for (infos.entries[0..infos.count]) |*info| {
         if (info.parent == hwnd) continue;
+        // The template does not have the controls the guest added.
+        if (below.hwnd != 0 and window.surfaceOfControl(info) != null and (!info.template or info.parent != below.hwnd)) window.showControl(info);
         if (if (below.hwnd != 0) info.parent == below.hwnd else user32.childWithId(hwnd, info.id) != 0) message.showControlState(info);
     }
 }
@@ -200,7 +269,9 @@ pub fn closePopup(hwnd: usize) void {
 /// reads and changes them like any other child. A WH_CBT hook hears of each.
 /// False when it, or a control itself, refuses and the dialog does not go
 /// without that control.
-fn addControls(hwnd: usize, hInstance: usize, template: *const Template, no_fail: bool) bool {
+/// With `own_ids` the frontend knows each control by its handle: other parts of the
+/// window may use the same ids.
+fn addControls(hwnd: usize, hInstance: usize, template: *const Template, no_fail: bool, own_ids: bool) bool {
     for (template.items) |item| {
         const control = window.newChildHwnd();
         const class = window.classes.find(item.class);
@@ -212,35 +283,66 @@ fn addControls(hwnd: usize, hInstance: usize, template: *const Template, no_fail
             user32.window_info_mutex.lock();
             defer user32.window_info_mutex.unlock();
             const info = user32.getWindowInfoLocked(control) orelse return true;
-            // IDC_STATIC is -1, kept in 16 bits.
-            const id: i32 = if (item.id == 0xFFFF) -1 else item.id;
-            info.* = .{ .hwnd = control, .id = item.id, .ctrl_id = id, .style = @bitCast(item.style | w32.WS_CHILD), .parent = hwnd, .template = true, .rect = item.pixels() };
+            const id: i32 = if (item.ctrl_id) |own| own else if (item.id >= 0xFFFF) -1 else @intCast(item.id); // IDC_STATIC
+            info.* = .{ .hwnd = control, .id = @intCast(if (own_ids) control else item.id), .ctrl_id = id, .style = @bitCast(item.style | w32.WS_CHILD), .exstyle = @bitCast(item.exstyle), .parent = hwnd, .template = true, .rect = item.pixels() };
             if (class) |c| {
                 info.class = c.atom;
                 info.proc = c.class.lpfnWndProc;
             }
         }
         message.setControlClass(control, item.class);
+        window.foldCombo(control);
         user32.hwnd_texts.set(control, item.text);
+        if (std.ascii.eqlIgnoreCase(item.class, "Static")) user32.updateWindowInfo(control, .picture, if (item.resource != 0) icon.named(item.style, hInstance, item.resource) else icon.titled(item.style, hInstance, item.text));
         if (class == null and !hook.installed(hook.WH_CBT)) continue;
-        if (creationAllowed(control, hInstance, hwnd, item.id, item.style | w32.WS_CHILD, 0, item, class != null)) continue;
+        if (creationAllowed(control, hInstance, hwnd, item.ctrl_id orelse @min(item.id, 0xFFFF), item.style | w32.WS_CHILD, item.exstyle, item, class != null)) continue;
         _ = window.stub_DestroyWindow(control);
         if (!no_fail) return false;
     }
     return true;
 }
 
-/// Whether the main window is there: made by CreateWindowEx or as a dialog.
+/// Whether the main window is there: made by CreateWindowEx or as a dialog. A
+/// hidden one of a system class only takes messages, as Calculator's does.
 fn hasMainWindow() bool {
     const main_hwnd = user32.getGlobalHwnd();
-    return main_hwnd == 0x123 or (main_hwnd != 0 and user32.findWindowInfo(main_hwnd) != null);
+    if (main_hwnd == 0x123) return (user32.getWindowStyle() & user32.WS_VISIBLE) != 0 or window.main_class.load(.acquire) != 0;
+    return main_hwnd != 0 and user32.findWindowInfo(main_hwnd) != null;
+}
+
+/// A resource name as the resource calls take it: an ordinal or a guest string.
+fn nameArgument(name: dialog_parser.Name) usize {
+    return switch (name) {
+        .none => 0,
+        .ordinal => |ordinal| ordinal,
+        .string => |units| x86_memory.hostToGuest(@intFromPtr(units.ptr)),
+    };
+}
+
+/// Makes a dialog the main window, as CreateWindowEx does with its own. `area` is
+/// the client area the template gives it.
+fn becomeMain(hwnd: usize, hInstance: usize, style: u32, exstyle: u32, area: user32.RECT, menu_name: dialog_parser.Name, class: ?window.ClassTable.Entry) void {
+    user32.setGlobalHwnd(hwnd);
+    user32.updateWindowInfo(hwnd, .rect, null);
+    user32.setWindowStyle(style);
+    user32.setWindowExStyle(exstyle);
+    window.main_class.store(if (class) |c| c.atom else 0, .release);
+    user32.setGlobalWndproc(if (class) |c| c.class.lpfnWndProc else 0);
+    user32.setWndclassBgBrush(if (class) |c| c.class.hbrBackground else @truncate(display.GetSysColorBrush(15))); // COLOR_3DFACE
+    window.fillFramebuf(display.GetSysColor(15));
+    if (menu_name != .none) menu.showBar(menu.loadMenu(resource.find(pe_resources.RT_MENU, hInstance, nameArgument(menu_name), true)));
+    user32.setWindowX(area.left);
+    user32.setWindowY(area.top);
+    window.setClientSize(area.right - area.left, area.bottom - area.top);
+    // Controls of the program's own classes paint on it. The page has them as text.
+    if (renderer.placesControls()) renderer.setResolution(@intCast(user32.getCurrentClientWidth()), @intCast(user32.getCurrentClientHeight()));
 }
 
 /// Creates a dialog with its controls, sends WM_INITDIALOG and activates it.
 /// Returns 0 when there is no such template or a WH_CBT hook forbids it. A program whose first window is a
 /// modeless dialog has it as its main window; other dialogs pop up over that,
 /// apart from child dialogs, which are part of it.
-fn createDialog(hInstance: usize, data: ?[]const u8, owner: usize, proc: usize, init_param: usize, running: ?*Modal) usize {
+pub fn createDialog(hInstance: usize, data: ?[]const u8, owner: usize, proc: usize, init_param: usize, running: ?*Modal) usize {
     const allocator = runtime.gpa();
     const bytes = data orelse {
         kernel32_error.SetLastError(1814); // ERROR_RESOURCE_NAME_NOT_FOUND
@@ -256,9 +358,18 @@ fn createDialog(hInstance: usize, data: ?[]const u8, owner: usize, proc: usize, 
     const template = &parsed.value;
     const style, const exstyle = templateStyle(bytes);
 
-    // No class name: that of dialogs, which has no WM_CREATE for the guest.
-    const frame: Template.Item = .{ .id = 0, .style = style, .class = "", .text = template.title, .x = template.x, .y = template.y, .cx = template.cx, .cy = template.cy };
+    const names = dialog_parser.parseNames(bytes);
+    var class_buf: [256]u8 = undefined;
+    const class_name = if (names.class == .string) user32.guestText(nameArgument(names.class), true, &class_buf) else "";
+    const class = if (names.class == .ordinal) window.classes.findAtom(names.class.ordinal) else window.classes.find(class_name);
+    // Without a class of the program's own, that of dialogs, which has no
+    // WM_CREATE for the guest.
+    const CW_USEDEFAULT16 = 0x8000;
+    const x: i16 = @bitCast(@as(u16, @truncate(@as(u32, @bitCast(template.x)))));
+    const y: i16 = @bitCast(@as(u16, @truncate(@as(u32, @bitCast(template.y)))));
+    const frame: Template.Item = .{ .id = 0, .style = style, .class = if (class != null) class_name else "", .text = template.title, .x = if (template.x == CW_USEDEFAULT16) 0 else x, .y = y, .cx = template.cx, .cy = template.cy };
 
+    user32.addWindowThread(@import("../kernel32/process.zig").GetCurrentThreadId());
     // The first modal dialog has a fixed handle, which the window text calls know.
     var hwnd = DIALOG_HWND;
     if (running == null or user32.findWindowInfo(hwnd) != null) {
@@ -270,43 +381,101 @@ fn createDialog(hInstance: usize, data: ?[]const u8, owner: usize, proc: usize, 
         defer user32.window_info_mutex.unlock();
         if (user32.getWindowInfoLocked(hwnd)) |info| {
             // DialogBox shows its dialog whatever the template says.
-            info.* = .{ .hwnd = hwnd, .proc = proc, .style = @bitCast(style | if (running != null) user32.WS_VISIBLE else 0), .exstyle = @bitCast(exstyle), .parent = owner, .rect = frame.pixels() };
+            info.* = .{ .hwnd = hwnd, .proc = if (class) |c| c.class.lpfnWndProc else proc, .no_proc = class == null and proc == 0, .class = if (class) |c| c.atom else 0, .style = @bitCast(style | if (running != null) user32.WS_VISIBLE else 0), .exstyle = @bitCast(exstyle), .parent = owner, .rect = frame.pixels() };
             std.mem.writeInt(u32, info.extra[4..8], @truncate(proc), .little); // DWL_DLGPROC
         }
     }
     if (running) |m| m.hwnd = hwnd;
     if (trace.enable_tracing) trace.print("USER32: dialog {x} owner={x} dlgproc={x} controls={d}\n", .{ hwnd, owner, proc, template.items.len });
 
-    if (!creationAllowed(hwnd, hInstance, owner, 0, style, exstyle, frame, false)) {
+    if (!creationAllowed(hwnd, hInstance, owner, 0, style, exstyle, frame, class != null)) {
         user32.removeWindowInfo(hwnd);
         return 0;
     }
-    const is_main = running == null and !hasMainWindow();
-    if (is_main) user32.setGlobalHwnd(hwnd);
+    const is_page = style & w32.WS_CHILD != 0 and isPopup(owner);
+    const is_main = running == null and !is_page and !hasMainWindow();
+    if (is_main) becomeMain(hwnd, hInstance, style, exstyle, frame.pixels(), names.menu, class);
     const DS_NOFAILCREATE = 0x10;
-    if (!addControls(hwnd, hInstance, template, (style & DS_NOFAILCREATE) != 0)) {
+    // The page cannot hide a control, so there a child dialog replaces what the
+    // window shows.
+    const is_part = !is_main and running == null and (style & w32.WS_CHILD) != 0 and renderer.placesControls();
+    if (!addControls(hwnd, hInstance, template, (style & DS_NOFAILCREATE) != 0, is_part)) {
         _ = window.stub_DestroyWindow(hwnd);
         if (is_main) user32.setGlobalHwnd(0);
         return 0;
     }
-    if (running != null or (!is_main and (style & w32.WS_CHILD) == 0)) openPopup(hwnd, json) else renderer.showControls(json);
+    if (is_part) {
+        const infos = user32.snapshotAllWindowInfo();
+        for (infos.entries[0..infos.count]) |*info| if (info.parent == hwnd) window.showControl(info);
+    } else if (running != null or (!is_main and (style & w32.WS_CHILD) == 0)) {
+        openPopup(hwnd, json);
+        const bar = if (names.menu != .none and renderer.placesControls()) menu.loadMenu(resource.find(pe_resources.RT_MENU, hInstance, nameArgument(names.menu), true)) else 0;
+        user32.updateWindowInfo(hwnd, .menu, bar);
+        if (bar != 0) menu.showDialogBar(bar);
+    } else {
+        renderer.showControls(json);
+        // Whatever its style: PuTTY's becomes visible by a WM_SETREDRAW that
+        // answers a notification, and those are not sent.
+        renderer.showWindow(true);
+    }
+    defer dressControls(hwnd);
+    const made = user32.snapshotAllWindowInfo();
+    for (made.entries[0..made.count]) |*info| if (info.parent == hwnd and message.isOfClass(info.hwnd, "msctls_updown32")) spin.adopt(info.hwnd);
 
     // The first control with WS_TABSTOP gets the focus, unless WM_INITDIALOG
     // moves it and returns FALSE. A dialog that may not be activated leaves the
-    // focus where it was.
+    // focus where it was, and one without a procedure gives it to no control.
     const focused = user32.getFocusedHwnd();
     const first = nextTabStop(hwnd, 0, false);
     const keep_default = sendToDialog(hwnd, 0x0110, first, @bitCast(init_param)) != 0; // WM_INITDIALOG
     if (user32.findWindowInfo(hwnd) == null) return hwnd; // The guest destroyed it.
     if ((style & w32.WS_CHILD) == 0 and !hook.allowsActivate(hwnd, if (is_main) 0 else user32.getGlobalHwnd())) {
         if (user32.getFocusedHwnd() != focused) _ = window.stub_SetFocus(focused);
-    } else if (first != 0 and (keep_default or user32.getFocusedHwnd() == focused)) _ = window.stub_SetFocus(first);
+    } else if (first != 0 and proc != 0 and (keep_default or user32.getFocusedHwnd() == focused)) {
+        _ = window.stub_SetFocus(first);
+        if (user32.snapshotWindowInfo(first)) |info| renderer.focusControl(info.id, true);
+    }
     return hwnd;
+}
+
+/// Shows the pictures of the controls, and asks the parent for what a template does
+/// not say of them: their colors and what the owner draws.
+fn dressControls(hwnd: usize) void {
+    if (!renderer.placesControls()) return;
+    const infos = user32.snapshotAllWindowInfo();
+    for (infos.entries[0..infos.count]) |*info| {
+        if (info.parent != hwnd or !info.template) continue;
+        owner_draw.invalidate(info.hwnd);
+        @import("ctl_color.zig").ask(info.hwnd);
+    }
 }
 
 /// Whether `hwnd` is, or was, the handle of a dialog.
 pub fn wasDialog(hwnd: usize) bool {
     return hwnd >= DIALOG_HWND and hwnd < @max(DIALOG_HWND + 1, @atomicLoad(usize, &next_dialog_hwnd, .monotonic));
+}
+
+/// DM_GETDEFID and DM_SETDEFID, null for any other message.
+pub fn defaultButton(hDlg: usize, msg: u32, id: usize) ?isize {
+    const DM_GETDEFID = 0x0400;
+    const DM_SETDEFID = 0x0401;
+    if (msg != DM_GETDEFID and msg != DM_SETDEFID) return null;
+    const BM_SETSTYLE = 0x00F4;
+    const BS_DEFPUSHBUTTON = 1;
+    const all = user32.snapshotAllWindowInfo();
+    const marked = for (all.entries[0..all.count]) |*info| {
+        if (info.parent == hDlg and @as(u32, @bitCast(info.style)) & 0xF == BS_DEFPUSHBUTTON and message.isButton(info.hwnd)) break info;
+    } else null;
+    if (msg == DM_GETDEFID) {
+        const DC_HASDEFID = 0x534B;
+        return if (marked) |button| DC_HASDEFID << 16 | @as(isize, @as(u16, @truncate(@as(u32, @bitCast(button.ctrl_id))))) else 0;
+    }
+    const next = user32.childWithId(hDlg, @bitCast(@as(u32, @truncate(id))));
+    if (marked) |button| if (button.hwnd != next) {
+        _ = message.SendMessageA(button.hwnd, BM_SETSTYLE, 0, 1);
+    };
+    if (next != 0 and message.isButton(next)) _ = message.SendMessageA(next, BM_SETSTYLE, BS_DEFPUSHBUTTON, 1);
+    return 1;
 }
 
 /// Asks the WH_CBT hook, which may subclass the window, and with `create` the
@@ -335,12 +504,42 @@ fn creationAllowed(hwnd: usize, hInstance: usize, parent: usize, id: usize, styl
 /// Calls the dialog's procedure, or the one a hook or the guest put before it.
 fn sendToDialog(hwnd: usize, msg: u32, wParam: usize, lParam: isize) isize {
     const info = user32.snapshotWindowInfo(hwnd) orelse return 0;
-    if (info.proc == 0) return 0;
+    if (info.proc == 0) {
+        var next = modal;
+        while (next) |m| : (next = m.outer) if (m.hwnd == hwnd and msg == w32.WM_COMMAND) if (m.command) |run| {
+            run(hwnd, wParam & 0xFFFF);
+            return 1;
+        };
+        return propsheet.handle(hwnd, msg, wParam, lParam) orelse 0;
+    }
     var err_flag: u32 = 0;
     const result = user32.callWndProcSafe(info.proc, hwnd, msg, wParam, lParam, &err_flag);
     // What DefDlgProc makes of a WM_CLOSE the dialog procedure leaves to it.
     if (msg == w32.WM_CLOSE and result == 0 and info.proc == std.mem.readInt(u32, info.extra[4..8], .little)) cancelPopup();
     return result;
+}
+
+/// Runs a modal dialog of our own. `opened` is called once it is there and `command` with
+/// the ids of its controls; without that its messages go to `propsheet.handle`. -1 when it
+/// could not be made.
+pub fn runHosted(hInstance: usize, data: []const u8, owner: usize, with: anytype, comptime opened: fn (@TypeOf(with), usize) void, command: ?*const fn (usize, usize) void) isize {
+    var self: Modal = .{ .outer = modal, .command = command };
+    modal = &self;
+    defer modal = self.outer;
+    const hwnd = createDialog(hInstance, data, owner, 0, 0, &self);
+    if (hwnd == 0) return -1;
+    opened(with, hwnd);
+    modalMessageLoop(&self);
+    if (user32.findWindowInfo(hwnd) != null) _ = window.stub_DestroyWindow(hwnd);
+    return self.result;
+}
+
+/// Gives the first control of a dialog that takes it the focus.
+pub fn focusFirst(hwnd: usize) void {
+    const first = nextTabStop(hwnd, 0, false);
+    if (first == 0) return;
+    _ = window.stub_SetFocus(first);
+    if (user32.snapshotWindowInfo(first)) |info| renderer.focusControl(info.id, true);
 }
 
 fn dialogBox(hInstance: usize, data: ?[]const u8, owner: usize, proc: usize, init_param: usize) isize {
@@ -370,7 +569,7 @@ fn modalMessageLoop(self: *const Modal) void {
             _ = user32.queue_event.idle(epoch, null, 1 * std.time.ns_per_ms);
             continue;
         };
-        if (!hook.filterMessage(&msg, true)) continue;
+        if (!hook.filterMessage(&msg, true) or hook.takesDialogMessage(&msg)) continue;
         // No mutex is held from here on: the guest may re-enter message APIs.
         switch (msg.message) {
             // WM_QUIT ends this loop and is left for the one around it.
@@ -386,7 +585,7 @@ fn modalMessageLoop(self: *const Modal) void {
                 continue;
             },
         }
-        if (!user32.callTimerProc(msg)) _ = sendToDialog(hwnd, msg.message, msg.wParam, @as(i32, @bitCast(msg.lParam)));
+        if (!user32.callTimerProc(msg) and !message.takeNotice(&msg)) _ = sendToDialog(hwnd, msg.message, msg.wParam, @as(i32, @bitCast(msg.lParam)));
     }
 }
 
@@ -428,34 +627,38 @@ pub fn GetDlgItem(hDlg: usize, nIDDlgItem: i32) callconv(w32cc.WINAPI) usize {
 fn setItemText(hDlg: usize, id: i32, text: []const u8) i32 {
     const control = GetDlgItem(hDlg, id);
     if (control == 0) return 0;
-    user32.hwnd_texts.set(control, text);
-    renderer.updateControlText(message.controlIdOf(control), text);
+    window.showText(control, text);
     return 1;
 }
 
-/// The text of a control, "" for one that is missing.
-fn copyItemText(hDlg: usize, id: i32, buf: []u8) []const u8 {
-    return message.getControlTextInto(GetDlgItem(hDlg, id), buf);
+/// SetDlgItemText: no string empties the control.
+fn setGuestItemText(hDlg: usize, id: i32, lpString: usize, wide: bool) i32 {
+    if (lpString == 0) return setItemText(hDlg, id, "");
+    const text = user32.dupGuestText(runtime.gpa(), lpString, wide) orelse return 0;
+    defer runtime.gpa().free(text);
+    return setItemText(hDlg, id, text);
+}
+
+/// GetDlgItemText: "" for a missing control.
+fn getItemText(hDlg: usize, id: i32, lpString: usize, max: i32, comptime copy: fn ([]const u8, usize, i32) i32) i32 {
+    const control = GetDlgItem(hDlg, id);
+    return if (control == 0) copy("", lpString, max) else window.getWindowText(control, lpString, max, copy);
 }
 
 pub fn SetDlgItemTextA(hDlg: usize, nIDDlgItem: i32, lpString: usize) callconv(w32cc.WINAPI) i32 {
-    var buf: [512]u8 = undefined;
-    return setItemText(hDlg, nIDDlgItem, if (lpString != 0) user32.guestText(lpString, false, &buf) else "");
+    return setGuestItemText(hDlg, nIDDlgItem, lpString, false);
 }
 
 pub fn SetDlgItemTextW(hDlg: usize, nIDDlgItem: i32, lpString: usize) callconv(w32cc.WINAPI) i32 {
-    var buf: [512]u8 = undefined;
-    return setItemText(hDlg, nIDDlgItem, if (lpString != 0) user32.guestText(lpString, true, &buf) else "");
+    return setGuestItemText(hDlg, nIDDlgItem, lpString, true);
 }
 
 pub fn GetDlgItemTextA(hDlg: usize, nIDDlgItem: i32, lpString: usize, cchMax: i32) callconv(w32cc.WINAPI) i32 {
-    var text_buf: [512]u8 = undefined;
-    return user32.copyAnsiToGuest(copyItemText(hDlg, nIDDlgItem, &text_buf), lpString, cchMax);
+    return getItemText(hDlg, nIDDlgItem, lpString, cchMax, user32.copyAnsiToGuest);
 }
 
 pub fn GetDlgItemTextW(hDlg: usize, nIDDlgItem: i32, lpString: usize, cchMax: i32) callconv(w32cc.WINAPI) i32 {
-    var text_buf: [512]u8 = undefined;
-    return user32.copyWideToGuest(copyItemText(hDlg, nIDDlgItem, &text_buf), lpString, cchMax);
+    return getItemText(hDlg, nIDDlgItem, lpString, cchMax, user32.copyWideToGuest);
 }
 
 pub fn SendDlgItemMessageA(hDlg: usize, nIDDlgItem: i32, Msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) isize {
@@ -479,7 +682,9 @@ pub fn GetNextDlgTabItem(hDlg: usize, hCtl: usize, bPrevious: i32) callconv(w32c
 
 fn setChecked(hDlg: usize, id: i32, checked: u32) bool {
     const control = user32.childWithId(hDlg, id);
-    return control != 0 and message.setButtonCheckedOf(control, checked);
+    if (control == 0 or !message.setButtonCheckedOf(control, checked)) return false;
+    renderer.updateControlChecked(message.controlIdOf(control), checked != 0);
+    return true;
 }
 
 /// Check or uncheck a dialog button (BST_CHECKED = 1, BST_UNCHECKED = 0,
@@ -487,9 +692,7 @@ fn setChecked(hDlg: usize, id: i32, checked: u32) bool {
 /// success; real Win32 returns 0 only when the control does not exist.
 pub fn stub_CheckDlgButton(hDlg: usize, nIDButton: i32, uCheck: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("USER32: CheckDlgButton(id={d}, check={d})\n", .{ nIDButton, uCheck });
-    if (!setChecked(hDlg, nIDButton, uCheck)) return 0;
-    renderer.updateControlChecked(nIDButton, uCheck != 0);
-    return 1;
+    return @intFromBool(setChecked(hDlg, nIDButton, uCheck));
 }
 
 pub fn stub_CheckRadioButton(hDlg: usize, nIDFirstButton: i32, nIDLastButton: i32, nIDCheckButton: i32) callconv(w32cc.WINAPI) i32 {
@@ -497,11 +700,7 @@ pub fn stub_CheckRadioButton(hDlg: usize, nIDFirstButton: i32, nIDLastButton: i3
     var any = false;
     var id = nIDFirstButton;
     while (id <= nIDLastButton) : (id += 1) {
-        const is_check = id == nIDCheckButton;
-        if (setChecked(hDlg, id, @intFromBool(is_check))) {
-            any = true;
-            renderer.updateControlChecked(id, is_check);
-        }
+        if (setChecked(hDlg, id, @intFromBool(id == nIDCheckButton))) any = true;
     }
     return if (any) 1 else 0;
 }
@@ -514,7 +713,7 @@ pub fn stub_IsDlgButtonChecked(hDlg: usize, nIDButton: i32) callconv(w32cc.WINAP
 
 pub fn GetDlgItemInt(hDlg: usize, nIDDlgItem: i32, lpTranslated: usize, bSigned: i32) callconv(w32cc.WINAPI) u32 {
     var text_buf: [512]u8 = undefined;
-    const text = copyItemText(hDlg, nIDDlgItem, &text_buf);
+    const text = message.getControlTextInto(GetDlgItem(hDlg, nIDDlgItem), &text_buf);
     var i: usize = 0;
     while (i < text.len and (text[i] == ' ' or text[i] == '\t')) i += 1;
     var neg = false;
@@ -686,7 +885,7 @@ fn handleDialogKey(hDlg: usize, msg: u32, wparam: u32) bool {
         DLGKB_VK_RETURN => {
             const def_btn = findDefaultButton(hDlg);
             if (def_btn != 0) {
-                const id = if (user32.snapshotWindowInfo(def_btn)) |info| @as(u32, @intCast(info.id)) else 1;
+                const id = if (user32.snapshotWindowInfo(def_btn)) |info| @as(u16, @truncate(@as(u32, @bitCast(info.ctrl_id)))) else 1;
                 sendDialogCommand(hDlg, id);
             }
         },
@@ -700,6 +899,7 @@ fn handleDialogKey(hDlg: usize, msg: u32, wparam: u32) bool {
 /// message was consumed (see `handleDialogKey`), 0 otherwise.
 pub fn IsDialogMessageA(hDlg: usize, lpMsg: usize) callconv(w32cc.WINAPI) i32 {
     if (lpMsg == 0) return 0;
+    if (hook.CallMsgFilter(lpMsg, 0) != 0) return 1; // MSGF_DIALOGBOX
 
     // Read the 32-bit guest MSG directly (message at +4, wParam at +8).
     const msg_ptr = @as([*]const u8, @ptrFromInt(trace.addr(lpMsg)));
@@ -723,8 +923,40 @@ pub fn IsDialogMessageA(hDlg: usize, lpMsg: usize) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
 
-pub fn stub_DefDlgProcA(hDlg: usize, Msg: u32, wParam: usize, lParam: usize) callconv(w32cc.WINAPI) usize {
-    _ = .{ hDlg, Msg, wParam, lParam };
+/// The window procedure of a dialog: its dialog procedure (DWL_DLGPROC) and, for
+/// what that leaves, the default. Partially implemented: apart from WM_CLOSE the
+/// defaults are those of DefWindowProc.
+pub fn DefDlgProcA(hDlg: usize, Msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) isize {
+    return askDialogProc(hDlg, Msg, wParam, lParam) orelse window.stub_DefWindowProcA(hDlg, Msg, wParam, lParam);
+}
+
+pub fn DefDlgProcW(hDlg: usize, Msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) isize {
+    return askDialogProc(hDlg, Msg, wParam, lParam) orelse window.DefWindowProcW(hDlg, Msg, wParam, lParam);
+}
+
+/// The result of a message the dialog procedure or the dialog manager handles.
+fn askDialogProc(hDlg: usize, msg: u32, wParam: usize, lParam: isize) ?isize {
+    const info = user32.snapshotWindowInfo(hDlg) orelse return 0;
+    const procedure = std.mem.readInt(u32, info.extra[4..8], .little);
+    // As the window procedure itself it has called this: asking it does not end.
+    if (procedure != 0 and procedure != info.proc) {
+        var err_flag: u32 = 0;
+        const answer = user32.callWndProcSafe(procedure, hDlg, msg, wParam, lParam, &err_flag);
+        switch (msg) {
+            0x0110 => return answer, // WM_INITDIALOG
+            // WM_VKEYTOITEM, CHARTOITEM, QUERYDRAGICON, COMPAREITEM, CTLCOLOR*:
+            // the value itself, not whether there is one.
+            0x002E, 0x002F, 0x0037, 0x0039, 0x0132...0x0138 => if (answer != 0) return answer,
+            else => if (answer != 0) {
+                const now = user32.snapshotWindowInfo(hDlg) orelse return 0;
+                return std.mem.readInt(i32, now.extra[0..4], .little); // DWL_MSGRESULT
+            },
+        }
+    }
+    // Not with the brush of the class.
+    if (msg == w32.WM_ERASEBKGND) return window.eraseDialog(hDlg, wParam);
+    if (msg != w32.WM_CLOSE) return null;
+    cancelPopup();
     return 0;
 }
 
@@ -785,7 +1017,7 @@ test "the controls of a dialog template are windows" {
     };
     for ([_]usize{ hwnd, outer }) |dlg| {
         user32.getWindowInfo(dlg).?.* = .{ .hwnd = dlg };
-        try testing.expect(addControls(dlg, 0, &template, false));
+        try testing.expect(addControls(dlg, 0, &template, false, false));
     }
     defer for ([_]usize{ hwnd, outer }) |dlg| {
         _ = window.stub_DestroyWindow(dlg);

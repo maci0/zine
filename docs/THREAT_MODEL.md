@@ -1184,7 +1184,8 @@ derivation still stands.
 - The MSVC demangler compose is bounded and fuzzed (`b5f2b01`, targets
   `src/fuzz_main.zig:106` demangle, `src/fuzz_main.zig:107` web_path).
 - FLTK host dialogs validate on submit and retain the dialog on error (`bbf7900`,
-  `src/gui/fltk_bridge.cpp:1965`).
+  `src/gui/fltk_bridge.cpp`). The file dialog lists `C:\` and
+  `Z:\` (`src/win32/comdlg32/file_browser.zig`), which the guest reads anyway (rank 1).
 - The edit cache is bounded at 64 KiB and oversize INI rewrites are refused whole
   (`ee57728`, §4, §5, §6).
 

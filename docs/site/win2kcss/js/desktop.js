@@ -15,6 +15,7 @@ export function desktop(root, { signal, tasks, outline } = {}) {
   const bars = new Map;
   const keepsBars = root.matches(".win2k-mdi");
   const visible = () => stack.filter((win) => !win.hidden);
+  let idle = false;
   const setBar = (win, on) => {
     const button = on ? inTitle(win, ".win2k-minimize") : bars.get(win)?.button ?? inTitle(win, ".win2k-restore");
     if (on) {
@@ -35,7 +36,7 @@ export function desktop(root, { signal, tasks, outline } = {}) {
     button?.setAttribute("aria-label", on ? "Restore" : "Minimize");
   };
   const paint = () => {
-    const top = visible().at(-1);
+    const top = idle ? undefined : visible().at(-1);
     stack.forEach((win, i) => {
       win.style.zIndex = String(i + 1);
       win.classList.toggle("win2k-inactive", win !== top);
@@ -45,11 +46,13 @@ export function desktop(root, { signal, tasks, outline } = {}) {
       button.hidden = win.hidden && !minimized.has(win);
       button.setAttribute("aria-pressed", String(win === top));
     });
+    tasks?.style.setProperty("--_n", String([...buttons.values()].filter((button) => !button.hidden).length));
   };
   const raise = (win) => {
     const i = stack.indexOf(win);
     if (i < 0 || i === stack.length - 1 && !win.classList.contains("win2k-inactive"))
       return;
+    idle = false;
     stack.push(...stack.splice(i, 1));
     paint();
   };
@@ -152,7 +155,7 @@ export function desktop(root, { signal, tasks, outline } = {}) {
     const label = win.dataset.title ?? inTitle(win, ".win2k-titlebar-text")?.textContent ?? "";
     const button = el("button", { type: "button", class: "win2k-button win2k-task", title: label }, win.dataset.icon ? el("img", { src: win.dataset.icon, alt: "" }) : false, el("span", { text: label }));
     button.addEventListener("click", () => {
-      if (!win.hidden && visible().at(-1) === win)
+      if (!win.hidden && !win.classList.contains("win2k-inactive"))
         minimize(win);
       else
         open(win);
@@ -201,6 +204,14 @@ export function desktop(root, { signal, tasks, outline } = {}) {
   };
   for (const win of root.querySelectorAll(":scope > .win2k-window:not(dialog)"))
     adopt(win);
+  const leave = (event) => {
+    if (idle || closest(event, ".win2k-window"))
+      return;
+    idle = true;
+    paint();
+  };
+  root.addEventListener("pointerdown", leave, { signal });
+  root.addEventListener("focusin", leave, { signal });
   window.addEventListener("resize", () => {
     for (const win of visible())
       if (!bars.has(win))

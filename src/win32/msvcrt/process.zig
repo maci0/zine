@@ -870,6 +870,13 @@ pub fn abort() callconv(.c) void {
     quickExit(3);
 }
 
+/// Partially implemented: SIGABRT ends the program and SIGTERM and the others do nothing,
+/// as no handler can be installed.
+pub fn raise(sig: i32) callconv(.c) i32 {
+    if (sig == 22) quickExit(3); // SIGABRT
+    return 0;
+}
+
 test "putenv empty value deletes; getenv sees deletion" {
     const msvcrt_mod = msvcrt;
     const saved_vars = msvcrt_mod.msvcrt_env_vars;

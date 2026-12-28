@@ -598,6 +598,18 @@ pub fn GlobalLock(hMem: usize) callconv(w32cc.WINAPI) usize {
     return hMem;
 }
 
+/// The lock count and the flags of a memory object, also LocalFlags: none of a fixed one.
+/// Implementation status: Fully implemented
+pub fn GlobalFlags(hMem: usize) callconv(w32cc.WINAPI) u32 {
+    return if (hMem == 0) 0x8000 else 0; // GMEM_INVALID_HANDLE
+}
+
+/// Implementation status: Stub (the size of a free block that is always there)
+pub fn HeapCompact(hHeap: usize, dwFlags: u32) callconv(w32cc.WINAPI) u32 {
+    _ = .{ hHeap, dwFlags };
+    return 0x10_0000;
+}
+
 /// Decrements the lock count associated with a memory object.
 /// Implementation status: Stub
 pub fn GlobalUnlock(hMem: usize) callconv(w32cc.WINAPI) i32 {

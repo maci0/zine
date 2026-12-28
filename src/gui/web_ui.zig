@@ -36,10 +36,28 @@ var active_handlers: std.atomic.Value(u32) = .init(0);
 
 var g_allocator: std.mem.Allocator = undefined;
 
-/// Last frame held by all clients (avoids resending identical synthetic WM_PAINT
-/// frames every 16 ms). `sent_frame_len == 0` forces resend. Guarded by `clients_mutex`.
+/// Last BGRA frame held by all clients (avoids resending identical synthetic
+/// WM_PAINT frames every 16 ms). Owned exclusively by `frameSenderLoop`.
 var sent_frame: []u8 = &.{};
 var sent_frame_len: usize = 0;
+/// Scratch RGBA payload buffer for dirty-rect encoding; owned by `frameSenderLoop`.
+var rgba_buf: []u8 = &.{};
+
+/// Active connected client count for lock-free early exit in `pushFrame`.
+var client_count: std.atomic.Value(u32) = .init(0);
+/// Monotonic counter bumped by `pushFrame` / `forgetSentFrame` to wake `frameSenderLoop`.
+var frame_seq: std.atomic.Value(u32) = .init(0);
+/// Forces `frameSenderLoop` to emit a full frame on its next pass.
+var frame_reset: std.atomic.Value(bool) = .init(false);
+/// True while `frameSenderLoop` is parked on `frame_cond`.
+var sender_waiting: std.atomic.Value(bool) = .init(false);
+var frame_mutex: runtime.Mutex = .{};
+var frame_cond: runtime.Condition = .{};
+
+/// Binary frame header prefix (`FRM\0` + little-endian u16 x, y, w, h) followed
+/// by packed `w * h * 4` RGBA bytes.
+const frame_magic = [4]u8{ 'F', 'R', 'M', 0 };
+const frame_header_len: usize = 12;
 
 /// Per-process client id sequence for log correlation (u32 because 32-bit targets
 /// reject 64-bit `std.atomic.Value.fetchAdd`).
@@ -57,11 +75,14 @@ pub fn init() !void {
     g_allocator = std.heap.page_allocator;
     clients = .empty;
     sent_frame = try g_allocator.alloc(u8, renderer.framebuf_bytes);
+    rgba_buf = try g_allocator.alloc(u8, renderer.framebuf_bytes);
 
     // Black until the guest paints.
     renderer.fillPixels(renderer.framebuf_bytes, .{ 0, 0, 0, 255 });
 
     if (comptime platform.is_native) {
+        const sender = try std.Thread.spawn(.{}, frameSenderLoop, .{});
+        sender.detach();
         const thread = try std.Thread.spawn(.{}, serverLoop, .{});
         thread.detach();
     }
@@ -132,27 +153,232 @@ fn broadcastLocked(parts: []const []const u8, op: std.http.Server.WebSocket.Opco
             // clients_mutex so deregister-then-close stays atomic against this
             // removal (handlers close after deregistering).
             const dead = clients.swapRemove(i);
+            client_count.store(@intCast(clients.items.len), .release);
             dead.stream.close(runtime.io());
         }
     }
 }
 
-/// Pushes the current framebuffer to all connected Web UI clients, unless it
-/// is the frame they already hold.
+const DirtyFrame = struct {
+    header: [frame_header_len]u8,
+    payload: []const u8,
+};
+
+fn buildFrameHeader(x: u16, y: u16, w: u16, h: u16) [frame_header_len]u8 {
+    var header: [frame_header_len]u8 = undefined;
+    header[0..4].* = frame_magic;
+    std.mem.writeInt(u16, header[4..6], x, .little);
+    std.mem.writeInt(u16, header[6..8], y, .little);
+    std.mem.writeInt(u16, header[8..10], w, .little);
+    std.mem.writeInt(u16, header[10..12], h, .little);
+    return header;
+}
+
+/// Converts packed BGRA pixels to RGBA using 8-pixel SIMD vectors on little-endian hosts.
+fn swizzleBgraToRgba(src: []const u8, dst_rgba: []u8) void {
+    const len = src.len;
+    std.debug.assert(dst_rgba.len == len and (len & 3) == 0);
+    var i: usize = 0;
+    if (comptime builtin.cpu.arch.endian() == .little) {
+        const Vec = @Vector(8, u32);
+        const mask_ga: Vec = @splat(0xFF00FF00);
+        const mask_b: Vec = @splat(0x000000FF);
+        const mask_r: Vec = @splat(0x00FF0000);
+        const shift16: @Vector(8, u5) = @splat(16);
+        while (i + 32 <= len) : (i += 32) {
+            const chunk: [32]u8 = src[i..][0..32].*;
+            const v: Vec = @bitCast(chunk);
+            const swizzled: Vec = (v & mask_ga) | ((v & mask_b) << shift16) | ((v & mask_r) >> shift16);
+            dst_rgba[i..][0..32].* = @bitCast(swizzled);
+        }
+    }
+    while (i < len) : (i += 4) {
+        dst_rgba[i] = src[i + 2];
+        dst_rgba[i + 1] = src[i + 1];
+        dst_rgba[i + 2] = src[i];
+        dst_rgba[i + 3] = src[i + 3];
+    }
+}
+
+/// Single-pass copy of BGRA pixels into `dst_bgra` and swizzle into `dst_rgba`.
+/// Reading each pixel once keeps `dst_bgra` identical to what `dst_rgba` sends
+/// even while the guest thread concurrently draws into the framebuffer.
+fn copyAndSwizzleBgraToRgba(src: []const u8, dst_bgra: []u8, dst_rgba: []u8) void {
+    const len = src.len;
+    std.debug.assert(dst_bgra.len == len and dst_rgba.len == len and (len & 3) == 0);
+    var i: usize = 0;
+    if (comptime builtin.cpu.arch.endian() == .little) {
+        const Vec = @Vector(8, u32);
+        const mask_ga: Vec = @splat(0xFF00FF00);
+        const mask_b: Vec = @splat(0x000000FF);
+        const mask_r: Vec = @splat(0x00FF0000);
+        const shift16: @Vector(8, u5) = @splat(16);
+        while (i + 32 <= len) : (i += 32) {
+            const chunk: [32]u8 = src[i..][0..32].*;
+            dst_bgra[i..][0..32].* = chunk;
+            const v: Vec = @bitCast(chunk);
+            const swizzled: Vec = (v & mask_ga) | ((v & mask_b) << shift16) | ((v & mask_r) >> shift16);
+            dst_rgba[i..][0..32].* = @bitCast(swizzled);
+        }
+    }
+    while (i < len) : (i += 4) {
+        const b = src[i];
+        const g = src[i + 1];
+        const r = src[i + 2];
+        const a = src[i + 3];
+        dst_bgra[i] = b;
+        dst_bgra[i + 1] = g;
+        dst_bgra[i + 2] = r;
+        dst_bgra[i + 3] = a;
+        dst_rgba[i] = r;
+        dst_rgba[i + 1] = g;
+        dst_rgba[i + 2] = b;
+        dst_rgba[i + 3] = a;
+    }
+}
+
+/// Diffs `src` (BGRA) against `prev` (BGRA), updates `prev` for the minimal
+/// dirty bounding box, and writes packed RGBA pixels into `out_rgba`.
+/// Returns `null` when dimensions are invalid or no pixels changed.
+fn encodeDirtyFrame(
+    src: []const u8,
+    prev: []u8,
+    out_rgba: []u8,
+    w: u32,
+    h: u32,
+    force_full: bool,
+) ?DirtyFrame {
+    if (w == 0 or h == 0 or w > std.math.maxInt(u16) or h > std.math.maxInt(u16)) return null;
+    const stride: usize = @as(usize, w) * 4;
+    const total_bytes: usize = stride * @as(usize, h);
+    if (total_bytes > src.len or total_bytes > prev.len or total_bytes > out_rgba.len) return null;
+
+    if (force_full) {
+        copyAndSwizzleBgraToRgba(src[0..total_bytes], prev[0..total_bytes], out_rgba[0..total_bytes]);
+        return .{
+            .header = buildFrameHeader(0, 0, @intCast(w), @intCast(h)),
+            .payload = out_rgba[0..total_bytes],
+        };
+    }
+
+    var min_y: u32 = h;
+    var max_y: u32 = 0;
+    var min_x: u32 = w;
+    var max_x: u32 = 0;
+
+    for (0..h) |y_idx| {
+        const y: u32 = @intCast(y_idx);
+        const row_off = y_idx * stride;
+        const src_row = src[row_off .. row_off + stride];
+        const prev_row = prev[row_off .. row_off + stride];
+        if (std.mem.eql(u8, src_row, prev_row)) continue;
+
+        if (min_y == h) min_y = y;
+        max_y = y;
+
+        // Narrow left bound only while a pixel earlier than `min_x` can exist.
+        if (min_x > 0) {
+            var x: u32 = 0;
+            while (x < min_x) : (x += 1) {
+                const px = @as(usize, x) * 4;
+                if (!std.mem.eql(u8, src_row[px .. px + 4], prev_row[px .. px + 4])) {
+                    min_x = x;
+                    break;
+                }
+            }
+        }
+        // Narrow right bound only while a pixel past `max_x` can exist.
+        if (max_x + 1 < w) {
+            var x: u32 = w - 1;
+            while (true) {
+                const px = @as(usize, x) * 4;
+                if (!std.mem.eql(u8, src_row[px .. px + 4], prev_row[px .. px + 4])) {
+                    if (x > max_x) max_x = x;
+                    break;
+                }
+                if (x <= max_x or x == 0) break;
+                x -= 1;
+            }
+        }
+    }
+
+    if (min_y == h) return null;
+    // Concurrent guest writes between row-eql and pixel scan could revert a row;
+    // fall back to full row span if bounds did not converge.
+    if (min_x > max_x) {
+        min_x = 0;
+        max_x = w - 1;
+    }
+
+    const rect_w: u32 = max_x - min_x + 1;
+    const rect_h: u32 = max_y - min_y + 1;
+    const row_bytes: usize = @as(usize, rect_w) * 4;
+    var out_pos: usize = 0;
+    for (min_y..max_y + 1) |y_idx| {
+        const off = y_idx * stride + @as(usize, min_x) * 4;
+        copyAndSwizzleBgraToRgba(
+            src[off .. off + row_bytes],
+            prev[off .. off + row_bytes],
+            out_rgba[out_pos .. out_pos + row_bytes],
+        );
+        out_pos += row_bytes;
+    }
+
+    return .{
+        .header = buildFrameHeader(@intCast(min_x), @intCast(min_y), @intCast(rect_w), @intCast(rect_h)),
+        .payload = out_rgba[0..out_pos],
+    };
+}
+
+/// Dedicated background thread that diffs, swizzles, and broadcasts frames so
+/// `pushFrame` never stalls the guest thread on memory scans or socket writes.
+fn frameSenderLoop() void {
+    var last_seq: u32 = 0;
+    var sent_w: u32 = 0;
+    var sent_h: u32 = 0;
+    while (true) {
+        const seq = frame_seq.load(.seq_cst);
+        if (seq == last_seq) {
+            frame_mutex.lock();
+            sender_waiting.store(true, .seq_cst);
+            if (frame_seq.load(.seq_cst) == last_seq) {
+                frame_cond.wait(&frame_mutex, null);
+            }
+            sender_waiting.store(false, .release);
+            frame_mutex.unlock();
+            continue;
+        }
+        last_seq = seq;
+
+        if (client_count.load(.acquire) == 0) continue;
+
+        const w = renderer.frameWidth();
+        const h = renderer.frameHeight();
+        const force_full = frame_reset.swap(false, .acq_rel) or (w != sent_w) or (h != sent_h) or (sent_frame_len == 0);
+        const dirty = encodeDirtyFrame(renderer.global_framebuf, sent_frame, rgba_buf, w, h, force_full) orelse continue;
+        sent_w = w;
+        sent_h = h;
+        sent_frame_len = @as(usize, w) * @as(usize, h) * 4;
+
+        clients_mutex.lock();
+        if (clients.items.len > 0) {
+            broadcastLocked(&.{ &dirty.header, dirty.payload }, .binary);
+        }
+        clients_mutex.unlock();
+    }
+}
+
+/// Signals `frameSenderLoop` to push the current framebuffer to connected clients.
+/// Non-blocking on the guest thread: takes no socket I/O or full-buffer lock.
 pub fn pushFrame() void {
     if (comptime !platform.is_native) return;
-
-    const payload = visibleFrame();
-    clients_mutex.lock();
-    defer clients_mutex.unlock();
-    if (clients.items.len == 0) return;
-    if (std.mem.eql(u8, payload, sent_frame[0..sent_frame_len])) return;
-    // Send the copy: the guest can still draw into the framebuffer, and what
-    // the next push compares against has to be what the clients received.
-    sent_frame_len = payload.len;
-    const frame = sent_frame[0..sent_frame_len];
-    @memcpy(frame, payload);
-    broadcastLocked(&.{frame}, .binary);
+    if (client_count.load(.acquire) == 0) return;
+    _ = frame_seq.fetchAdd(1, .seq_cst);
+    if (sender_waiting.load(.seq_cst)) {
+        frame_mutex.lock();
+        frame_cond.signal();
+        frame_mutex.unlock();
+    }
 }
 
 fn visibleFrame() []const u8 {
@@ -163,13 +389,19 @@ fn visibleFrame() []const u8 {
     return renderer.global_framebuf[0..@intCast(len)];
 }
 
-/// Makes the next `pushFrame` send whatever it holds. A `set_resolution`
-/// message clears every client's canvas, so the frame they had is gone.
+/// Makes the next `pushFrame` send a full frame. A `set_resolution` message
+/// clears every client's canvas, so the pixels they held are gone.
 pub fn forgetSentFrame() void {
     if (comptime !platform.is_native) return;
-    clients_mutex.lock();
-    defer clients_mutex.unlock();
-    sent_frame_len = 0;
+    frame_reset.store(true, .release);
+    if (client_count.load(.acquire) != 0) {
+        _ = frame_seq.fetchAdd(1, .seq_cst);
+        if (sender_waiting.load(.seq_cst)) {
+            frame_mutex.lock();
+            frame_cond.signal();
+            frame_mutex.unlock();
+        }
+    }
 }
 
 /// Sends a JSON-encoded message to all connected Web UI clients.
@@ -735,9 +967,33 @@ fn deregister(stream: std.Io.net.Stream) bool {
     for (clients.items, 0..) |entry, i| {
         if (entry.stream.socket.handle != stream.socket.handle) continue;
         _ = clients.swapRemove(i);
+        client_count.store(@intCast(clients.items.len), .release);
         return true;
     }
     return false;
+}
+
+/// Disables Nagle's algorithm so small dirty-rect frames leave immediately
+/// instead of waiting for TCP delayed ACK. Ignored on non-TCP sockets (tests).
+fn setTcpNoDelay(stream: std.Io.net.Stream) void {
+    const one: i32 = 1;
+    if (comptime builtin.os.tag == .linux) {
+        _ = std.os.linux.setsockopt(
+            stream.socket.handle,
+            std.os.linux.IPPROTO.TCP,
+            std.os.linux.TCP.NODELAY,
+            std.mem.asBytes(&one),
+            @sizeOf(i32),
+        );
+    } else if (comptime builtin.os.tag == .macos) {
+        _ = std.posix.system.setsockopt(
+            stream.socket.handle,
+            std.posix.IPPROTO.TCP,
+            std.posix.TCP.NODELAY,
+            std.mem.asBytes(&one),
+            @sizeOf(i32),
+        );
+    }
 }
 
 fn handleClientInner(stream: std.Io.net.Stream) !void {
@@ -789,26 +1045,41 @@ fn handleClientInner(stream: std.Io.net.Stream) !void {
             // the replay waits for the lock to be pushed, so it is not lost.
             var ws = blk: {
                 defer clients_mutex.unlock();
+                setTcpNoDelay(stream);
                 var ws = try req.respondWebSocket(.{ .key = upgrade.websocket.? });
                 try ws.flush();
                 // Frame last: the replayed set_resolution clears the canvas,
                 // and a client drops a frame that does not fit the size it
-                // knows. The guest may be mid-paint, so this frame is sent
-                // without being remembered: its next push goes out even if the
-                // pixels match.
+                // knows. The guest may be mid-paint, so `frame_reset` ensures
+                // the next push refreshes the full frame.
                 {
                     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
                     defer arena.deinit();
                     try replayCachedState(&ws, arena.allocator());
+                    const w_px = renderer.frameWidth();
+                    const h_px = renderer.frameHeight();
+                    const frame = visibleFrame();
+                    const expected_len = @as(u64, w_px) * @as(u64, h_px) * 4;
+                    if (frame.len > 0 and frame.len == expected_len and
+                        w_px <= std.math.maxInt(u16) and h_px <= std.math.maxInt(u16))
+                    {
+                        const rgba = try arena.allocator().alloc(u8, frame.len);
+                        swizzleBgraToRgba(frame, rgba);
+                        var header = buildFrameHeader(0, 0, @intCast(w_px), @intCast(h_px));
+                        var parts = [2][]const u8{ &header, rgba };
+                        try ws.writeMessageVec(&parts, .binary);
+                    } else {
+                        try ws.writeMessage(frame, .binary);
+                    }
                 }
-                sent_frame_len = 0;
-                try ws.writeMessage(visibleFrame(), .binary);
+                frame_reset.store(true, .release);
                 clients.append(g_allocator, .{ .stream = stream, .client_id = current_client_id }) catch |err| {
                     // Broadcasts will never reach this client; it stays on its
                     // first frame. Its handler thread still serves it, so log a
                     // warning and keep the connection.
                     warnClient("cannot register for broadcasts: {}", .{err});
                 };
+                client_count.store(@intCast(clients.items.len), .release);
                 break :blk ws;
             };
             // The connection is live for broadcasts now; this record is the
@@ -2699,4 +2970,75 @@ test "no broadcast reaches a client before its 101 response" {
         var buf: [64]u8 = undefined;
         try std.testing.expect(std.mem.startsWith(u8, client.received(&buf), "HTTP/1.1 101 "));
     }
+}
+
+test "copyAndSwizzleBgraToRgba handles SIMD and scalar tail lengths" {
+    const pixel_counts = [_]usize{ 1, 7, 8, 9, 17 };
+    for (pixel_counts) |n| {
+        const len = n * 4;
+        var src: [17 * 4]u8 = undefined;
+        var bgra: [17 * 4]u8 = undefined;
+        var rgba: [17 * 4]u8 = undefined;
+        for (0..n) |i| {
+            src[i * 4 + 0] = @intCast((i * 3 + 1) & 0xff); // B
+            src[i * 4 + 1] = @intCast((i * 5 + 2) & 0xff); // G
+            src[i * 4 + 2] = @intCast((i * 7 + 3) & 0xff); // R
+            src[i * 4 + 3] = 0xff; // A
+        }
+        copyAndSwizzleBgraToRgba(src[0..len], bgra[0..len], rgba[0..len]);
+        try std.testing.expectEqualSlices(u8, src[0..len], bgra[0..len]);
+        for (0..n) |i| {
+            try std.testing.expectEqual(src[i * 4 + 2], rgba[i * 4 + 0]);
+            try std.testing.expectEqual(src[i * 4 + 1], rgba[i * 4 + 1]);
+            try std.testing.expectEqual(src[i * 4 + 0], rgba[i * 4 + 2]);
+            try std.testing.expectEqual(src[i * 4 + 3], rgba[i * 4 + 3]);
+        }
+    }
+}
+
+test "encodeDirtyFrame emits minimal RGBA dirty rect and skips unchanged frames" {
+    const w: u32 = 16;
+    const h: u32 = 12;
+    const total = w * h * 4;
+    var src: [total]u8 = @splat(0);
+    var prev: [total]u8 = @splat(0);
+    var out: [total]u8 = @splat(0);
+
+    // Force full frame when empty buffers match.
+    const full = encodeDirtyFrame(&src, &prev, &out, w, h, true).?;
+    try std.testing.expectEqualSlices(u8, &frame_magic, full.header[0..4]);
+    try std.testing.expectEqual(@as(u16, 0), std.mem.readInt(u16, full.header[4..6], .little));
+    try std.testing.expectEqual(@as(u16, 0), std.mem.readInt(u16, full.header[6..8], .little));
+    try std.testing.expectEqual(@as(u16, w), std.mem.readInt(u16, full.header[8..10], .little));
+    try std.testing.expectEqual(@as(u16, h), std.mem.readInt(u16, full.header[10..12], .little));
+    try std.testing.expectEqual(@as(usize, total), full.payload.len);
+
+    // Unchanged frame returns null.
+    try std.testing.expect(encodeDirtyFrame(&src, &prev, &out, w, h, false) == null);
+
+    // Mutate a 3x2 rect at (5, 4) with BGRA (10, 20, 30, 255).
+    for (4..6) |y| {
+        for (5..8) |x| {
+            const off = (y * w + x) * 4;
+            src[off + 0] = 10;
+            src[off + 1] = 20;
+            src[off + 2] = 30;
+            src[off + 3] = 255;
+        }
+    }
+    const dirty = encodeDirtyFrame(&src, &prev, &out, w, h, false).?;
+    try std.testing.expectEqual(@as(u16, 5), std.mem.readInt(u16, dirty.header[4..6], .little));
+    try std.testing.expectEqual(@as(u16, 4), std.mem.readInt(u16, dirty.header[6..8], .little));
+    try std.testing.expectEqual(@as(u16, 3), std.mem.readInt(u16, dirty.header[8..10], .little));
+    try std.testing.expectEqual(@as(u16, 2), std.mem.readInt(u16, dirty.header[10..12], .little));
+    try std.testing.expectEqual(@as(usize, 3 * 2 * 4), dirty.payload.len);
+    // Verify RGBA order (30, 20, 10, 255).
+    for (0..6) |p| {
+        try std.testing.expectEqualSlices(u8, &.{ 30, 20, 10, 255 }, dirty.payload[p * 4 .. p * 4 + 4]);
+    }
+    // `prev` was updated, so a second pass sees no diff.
+    try std.testing.expect(encodeDirtyFrame(&src, &prev, &out, w, h, false) == null);
+    // Invalid dimensions return null.
+    try std.testing.expect(encodeDirtyFrame(&src, &prev, &out, 0, h, true) == null);
+    try std.testing.expect(encodeDirtyFrame(&src, &prev, &out, w + 1, h, true) == null);
 }

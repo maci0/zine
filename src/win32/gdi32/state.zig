@@ -7,8 +7,10 @@
 //! gdi32/dc -> gdi32`). The facade re-exports every name.
 
 const std = @import("std");
+const FontKey = @import("../../gui/font_sheet.zig").Key;
 const runtime = @import("../../runtime.zig");
 const w32 = @import("../constants.zig");
+const region = @import("region.zig");
 
 /// Shared handle counter for GDI objects. Atomic, or two guest threads creating
 /// objects at once could get the same handle.
@@ -64,8 +66,13 @@ pub const ObjectType = enum {
 pub const BrushData = struct {
     /// RGB color value.
     color: u32,
-    /// Brush style (0 = solid).
+    /// BS_SOLID (0), BS_NULL (1), BS_HATCHED (2) or BS_PATTERN (3).
     style: i32,
+    /// The rows of an 8x8 pattern of two colors, the first pixel in the high bit. A set
+    /// bit of a hatch has `color`, one of a bitmap the background color of the DC.
+    bits: [8]u8 = @splat(0),
+    /// COLORREFs of a pattern of more colors, which DeleteObject frees.
+    pixels: ?*const [64]u32 = null,
 };
 
 /// Data for solid or styled pens.
@@ -90,9 +97,18 @@ pub const FontData = struct {
     charset: u32 = 0,
     /// Italic flag.
     italic: bool = false,
+    underline: bool = false,
+    strike_out: bool = false,
+    /// lfPitchAndFamily asks for FIXED_PITCH.
+    fixed_pitch: bool = false,
     /// Face name (up to 31 chars + null).
     face_name: [32]u8 = @as([32]u8, @splat(0)),
     face_len: u8 = 0,
+
+    /// What the frontend draws the font by.
+    pub fn key(self: FontData) FontKey {
+        return .{ .face = self.face_name, .height = self.height, .bold = self.weight >= 600, .italic = self.italic, .fixed_pitch = self.fixed_pitch };
+    }
 
     /// Derive tmHeight from the font height parameter.
     /// Win32 convention: negative = character height, positive = cell height.
@@ -155,6 +171,8 @@ pub const GdiObject = struct {
         brush: BrushData,
         pen: PenData,
         font: FontData,
+        /// Rectangles as `region.zig` keeps them, from `region.allocator`.
+        region: []w32.RECT,
         none: void,
     },
 };
@@ -302,7 +320,9 @@ pub fn stockObject(fnObject: i32, handle: usize) ?GdiObject {
         7 => .{ .Pen, .{ .pen = .{ .color = 0, .width = 1, .style = 0 } } }, // BLACK_PEN
         8 => .{ .Pen, .{ .pen = .{ .color = 0, .width = 0, .style = 5 } } }, // NULL_PEN
         // 9 is unassigned in the wingdi.h GetStockObject numbering.
-        10...14, 16...17 => .{ .Font, .{ .font = .{} } },
+        10, 11, 16 => .{ .Font, .{ .font = .{ .fixed_pitch = true } } }, // OEM_, ANSI_ and SYSTEM_FIXED_FONT
+        12...14 => .{ .Font, .{ .font = .{} } },
+        17 => .{ .Font, .{ .font = .{ .face_name = "MS Shell Dlg".* ++ @as([20]u8, @splat(0)), .face_len = 12 } } }, // DEFAULT_GUI_FONT
         15 => .{ .Palette, .{ .none = {} } }, // DEFAULT_PALETTE
         else => return null,
     };
@@ -482,7 +502,7 @@ pub const DeviceContext = struct {
     map_mode: i32,
     /// Where LineTo starts.
     position: w32.POINT = .{},
-    /// Viewport/child origin offset applied when drawing to the screen DC.
+    /// Viewport origin (SetViewportOrgEx), added to drawing coordinates.
     origin_x: i32 = 0,
     origin_y: i32 = 0,
     /// Window origin offset (SetWindowOrgEx / OffsetWindowOrgEx); subtracted from drawing coords.
@@ -490,9 +510,64 @@ pub const DeviceContext = struct {
     win_origin_y: i32 = 0,
     /// Whether it draws on the selected bitmap only, never on the screen.
     memory: bool = false,
+    /// The part of the screen a child window's DC draws on.
+    area: ?w32.RECT = null,
+    /// What the guest clips drawing to, in pixels from the DC's corner, null for
+    /// nothing. This and the next two come from `region.allocator`.
+    clip: ?[]w32.RECT = null,
+    /// What of the window neither its children nor windows before it cover, or null.
+    visible: ?[]w32.RECT = null,
+    /// What is drawn on: the two together, or null for everything.
+    drawn: ?[]w32.RECT = null,
+    /// Where patterns start (SetBrushOrgEx).
+    brush_origin: w32.POINT = .{},
+    /// ALTERNATE (1) or WINDING (2).
+    poly_fill: i32 = 1,
+    /// AD_COUNTERCLOCKWISE (1) or AD_CLOCKWISE (2).
+    arc_direction: i32 = 1,
+    /// It belongs to a control whose text the frontend draws, in its own font.
+    ui_text: bool = false,
+    /// Takes the text drawn into it, which then is not in the bitmap.
+    text_log: ?*TextLog = null,
 
+    /// Where the guest's (0, 0) is on the surface, which starts at the screen's
+    /// corner for a child window that lies partly beyond it.
     pub fn effectiveOrigin(self: DeviceContext) w32.POINT {
+        const from = self.corner();
+        const logical = self.logicalOrigin();
+        return .{ .x = logical.x +% from.x, .y = logical.y +% from.y };
+    }
+
+    /// Where the guest's (0, 0) is from the DC's corner.
+    pub fn logicalOrigin(self: DeviceContext) w32.POINT {
         return .{ .x = self.origin_x -% self.win_origin_x, .y = self.origin_y -% self.win_origin_y };
+    }
+
+    /// Where the DC's corner is on the surface.
+    pub fn corner(self: DeviceContext) w32.POINT {
+        const area = self.area orelse return .{};
+        return .{ .x = @min(area.left, 0), .y = @min(area.top, 0) };
+    }
+};
+
+/// Text of an owner-drawn control for the frontend to draw, one run per line: the
+/// number of the look, the box (x, y, width, height) in pixels, the COLORREF, and
+/// the text in UTF-8.
+pub const TextLog = struct {
+    writer: std.Io.Writer,
+    look: usize = 0,
+
+    /// Leaves out a run that does not fit.
+    pub fn add(self: *TextLog, x: i32, y: i32, width: i32, height: i32, color: u32, text: []const u8) void {
+        var utf8: [512]u8 = undefined;
+        const before = self.writer.end;
+        self.writer.print("{d} {d} {d} {d} {d} {d} ", .{ self.look, x, y, width, height, color }) catch return self.cut(before);
+        for (@import("../../ansi.zig").toUtf8(text, &utf8)) |byte| if (byte >= ' ') self.writer.writeByte(byte) catch return self.cut(before);
+        self.writer.writeByte('\n') catch return self.cut(before);
+    }
+
+    fn cut(self: *TextLog, end: usize) void {
+        self.writer.end = end;
     }
 };
 
@@ -515,7 +590,7 @@ pub const empty_dc: DeviceContext = .{
 };
 
 /// Global table of active Device Contexts.
-pub var dc_entries: [128]DeviceContext = @as([128]DeviceContext, @splat(empty_dc));
+pub var dc_entries: [256]DeviceContext = @splat(empty_dc);
 /// Current number of registered DCs.
 pub var dc_count: usize = 0;
 
@@ -542,12 +617,72 @@ pub fn unregisterDc(handle: usize) bool {
     gdi_mutex.lock();
     defer gdi_mutex.unlock();
     const i = dc_index.find(handle) orelse return false;
+    const dc = &dc_entries[i];
+    for ([_]*?[]w32.RECT{ &dc.clip, &dc.visible, &dc.drawn }) |list| replaceList(list, null);
     dc_index.swapRemove(i, empty_dc);
     return true;
 }
 
+/// Puts a copy of `rects` in place of a list; nothing when there is no memory for it.
+fn replaceList(list: *?[]w32.RECT, rects: ?[]const w32.RECT) void {
+    if (list.*) |old| region.allocator.free(old);
+    list.* = if (rects) |new| region.allocator.dupe(w32.RECT, new) catch null else null;
+}
+
+/// Replaces what of a DC is drawn on, by the guest's choice or by that of the window.
+pub fn setDcClip(handle: usize, comptime which: enum { clip, visible }, rects: ?[]const w32.RECT) void {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    const dc = getDc(handle) orelse return;
+    const list = &@field(dc, @tagName(which));
+    if (if (list.*) |old| rects != null and region.equal(old, rects.?) else rects == null) return;
+    replaceList(list, rects);
+    refreshDrawn(dc);
+}
+
+/// Works out `drawn` again. Caller holds `gdi_mutex`.
+pub fn refreshDrawn(dc: *DeviceContext) void {
+    var both: region.Buffer = undefined;
+    const clip = dc.clip orelse return replaceList(&dc.drawn, dc.visible);
+    const visible = dc.visible orelse return replaceList(&dc.drawn, clip);
+    replaceList(&dc.drawn, region.combine(&both, clip, visible, .both) orelse clip);
+}
+
+/// Copies a list of a DC, or null when it has none.
+pub fn copyDcClip(handle: usize, comptime which: enum { clip, drawn }, out: *region.Buffer) ?[]w32.RECT {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    const dc = getDc(handle) orelse return null;
+    const list = @field(dc, @tagName(which)) orelse return null;
+    @memcpy(out[0..list.len], list);
+    return out[0..list.len];
+}
+
+/// Copies the rectangles of a region object, or null for another handle.
+pub fn copyRegion(handle: usize, out: *region.Buffer) ?[]w32.RECT {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    const object = &gdi_objects[gdi_index.find(handle) orelse return null];
+    if (object.data != .region) return null;
+    const list = object.data.region;
+    @memcpy(out[0..list.len], list);
+    return out[0..list.len];
+}
+
+/// Replaces the rectangles of a region object. False for another handle or no memory.
+pub fn storeRegion(handle: usize, rects: []const w32.RECT) bool {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    const object = &gdi_objects[gdi_index.find(handle) orelse return false];
+    if (object.data != .region) return false;
+    const new = region.allocator.dupe(w32.RECT, rects) catch return false;
+    region.allocator.free(object.data.region);
+    object.data.region = new;
+    return true;
+}
+
 /// Registers a new DeviceContext handle in the global table. False when all
-/// 128 slots are live: the caller must return NULL rather than a handle that
+/// slots are live: the caller must return NULL rather than a handle that
 /// names no entry, or SelectObject and TextOut would do nothing while reporting
 /// success.
 pub fn registerDc(handle: usize) bool {
@@ -639,7 +774,16 @@ pub fn offsetViewportOrg(handle: usize, dx: i32, dy: i32) w32.POINT {
     return old;
 }
 
-/// Updates the drawing origin offset (viewport or child client offset) for a DC.
+/// Makes a DC that of a child window: see `area` and `ui_text`.
+pub fn setDcArea(handle: usize, area: ?w32.RECT, ui_text: bool) void {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    const dc = getDc(handle) orelse return;
+    dc.area = area;
+    dc.ui_text = ui_text;
+}
+
+/// Sets the viewport origin of a DC.
 pub fn setDcOrigin(handle: usize, x: i32, y: i32) w32.POINT {
     gdi_mutex.lock();
     defer gdi_mutex.unlock();

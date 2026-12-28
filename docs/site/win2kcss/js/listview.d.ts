@@ -34,7 +34,7 @@ export interface ListViewOptions<T> {
 /**
  * Populates an empty `.win2k-listview` (requires `aria-label` and `listview.css`).
  * Supports single selection via pointer, arrows, Home/End, Page Up/Down, and
- * typeahead; switches to two-line `compact` rows below 460 px.
+ * typeahead; switches to two-line `compact` rows below 460px.
  *
  * Fires `win2k:change` (`detail.items`), `win2k:activate` (`detail.item`) on
  * Enter/double-click/tap, and `win2k:resize` (`detail.id`, `detail.width`) on column resize.

@@ -198,54 +198,34 @@ bash tests/fixture_check.sh
 
 ### Fuzzing the PE parsers
 
-`zig build fuzz` mutates the seed corpora of its 31 targets and feeds every input to the
-parser under Zig's safety checks. The `targets` array in `src/fuzz_main.zig` lists them.
-They cover:
+`zig build fuzz` mutates the seed corpora of 31 targets (`targets` in `src/fuzz_main.zig`) under Zig safety checks:
 
-- PE data: the menu, dialog, icon, and PE header parsers, the string-table,
-  resource-directory, export-directory, and import-descriptor walks, PE icon extraction,
-  and relocations;
-- code: the x86 instruction decoder, the JIT translator, and the JIT block compiler;
-- scripts and settings: the batch script interpreter, the `.rc` resource compiler, INI
-  parsing and writing, registry lookup, and config origin;
-- text: printf formatting including its wide variant, text conversion including code-page
-  conversion, date/time formatting, JSON escaping, and MSVC name demangling;
-- paths, network input, and files: path handling, the WebSocket frame parser, the web UI
-  static-asset path gate, the WAV files of PlaySound, and the release archive of
-  `zine update`.
+- PE data: menu, dialog, icon, PE header, string-table, resource/export/import walks, PE icon extraction, relocations;
+- code: x86 decoder, JIT translator, JIT block compiler;
+- scripts/settings: batch interpreter, `.rc` resource compiler, INI parse/write, registry lookup, config origin;
+- text: `printf`/wide `printf`, text/code-page conversion, date/time formatting, JSON escaping, MSVC demangling;
+- paths/network/files: path handling, WebSocket frame parser, web UI static-asset path gate, PlaySound WAVs, `zine update` release archives.
 
-A failing input is written to `zig-out/fuzz/<target>-<n>.bin`. Minimize it, fix the cause,
-and add its bytes to the `seeds` array of that target's harness in `src/fuzz/`.
+Failing inputs write to `zig-out/fuzz/<target>-<n>.bin`; minimize, fix, and add bytes to the target's `seeds` in `src/fuzz/`.
 
 ```sh
 zig build fuzz -Dfuzz-seconds=30            # per target
 zig build fuzz -Dfuzz-seconds=30 -- menu.bin pe.exe   # also replay captured files
 ```
 
-The harnesses check the parser's output as well as the absence of crashes:
+Harnesses check output contracts as well as crash freedom:
 
-- A menu that parses must render as a valid JSON menu object.
-- A successful `PEParser.parse` must place its headers inside the file.
-- A resource or export lookup that resolves must return bytes the mapped image holds, and
-  the same ones twice.
-- A compiled `.rc` script must emit a `.res` image whose records all fit, and the same
-  image twice, since the `#define` table lives in the process.
-- The length of a decoded instruction must stay inside the bytes it was given and inside
-  the 15-byte encoding limit, and the same bytes must decode the same way twice.
+- Parsed menus render valid JSON menu objects.
+- `PEParser.parse` places headers inside the file.
+- Resolved resource/export lookups return bytes inside the mapped image, deterministically.
+- `.rc` compilation emits `.res` images whose records fit, deterministically (`#define` table is process-global).
+- Decoded instruction lengths stay within input bounds and the 15-byte limit, deterministically.
 
-`zig build test` replays the same seeds plus a fixed mutation sweep under
-`std.testing.allocator`, so a leak or a broken contract fails the normal gate. libFuzzer
-or AFL++ can drive the same harnesses by calling `harness` in `src/fuzz/menu.zig` and
-`src/fuzz/pe.zig`.
+`zig build test` replays these seeds plus a fixed mutation sweep under `std.testing.allocator`. libFuzzer/AFL++ can drive `harness` in `src/fuzz/menu.zig` and `src/fuzz/pe.zig`.
 
 ### CLI tests
 
-`test-cli` checks the built executable's version against `build.zig.zon`, stdout/stderr
-separation, help aliases, and the status of invalid options. Every build also fails when
-the manifest and `src/version.zig` disagree. `test-cli` supports native and plain wasm32
-builds. It does not run wasm64, whose 64-bit WASI imports need a custom runtime, or
-`-Djit_host` builds, which need one too. The tests ignore an inherited `ZINE_LOG_LEVEL`
-and set their own values when they check log-level validation.
+`test-cli` checks `--version` against `build.zig.zon`, stdout/stderr separation, help aliases, and invalid-option exit codes (every build also enforces `build.zig.zon` vs `src/version.zig` agreement). It covers native and plain `wasm32` (not `wasm64` or `-Djit_host`, which need custom runtimes) and ignores inherited `ZINE_LOG_LEVEL` during log-level validation.
 
 ### Before opening a pull request
 
@@ -279,7 +259,7 @@ For fast iteration: `zig build test -Dtest-filter=<substring>` (`-Darch` is igno
 src/
   x86/         x86 interpreter (decoder, executor, FPU, SSE, thunks)
   loader/      PE loader, import resolution, resource parsers
-  win32/       Win32 API stubs (37 embedded modules; 36 standalone DLLs)
+  win32/       Win32 API stubs (38 embedded modules; 37 standalone DLLs)
   jit/         x86-to-WASM basic block JIT compiler
   gui/         Web UI (HTTP server + JS frontend) and FLTK native backend
   platform/    Linux/WASM platform abstraction

@@ -1,0 +1,16 @@
+{
+  "printWidth": 120,
+  "tabWidth": 2,
+  "useTabs": false,
+  "semi": true,
+  "singleQuote": false,
+  "trailingComma": "all",
+  "ignorePatterns": [
+    "docs/site/win2kcss/**",
+    "docs/site/data.json",
+    "src/gui/win2kcss/**",
+    "src/gui/*.js",
+    "zig-out/**",
+    ".zig-cache/**"
+  ]
+}

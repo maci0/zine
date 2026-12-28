@@ -25,38 +25,34 @@ export function screenSaver(canvas, {
     const w = target.width || 152;
     const h = target.height || 112;
     if (saverKind === "none") {
-      return () => {
-        ctx.fillStyle = "#3a6ea5";
-        ctx.fillRect(0, 0, w, h);
-      };
+      return () => ctx.clearRect(0, 0, w, h);
     }
     if (saverKind === "starfield") {
-      const stars = Array.from({ length: 90 }, () => ({
-        x: (rand() - 0.5) * 2,
-        y: (rand() - 0.5) * 2,
-        z: rand()
-      }));
+      const large = w > 240;
+      const scale = Math.min(w, h) * 0.65;
+      const star = (z) => ({ x: (rand() - 0.5) * w * z / scale, y: (rand() - 0.5) * h * z / scale, z });
+      const stars = Array.from({ length: large ? 200 : 60 }, () => star(0.05 + rand() * 0.95));
       return (dt) => {
         ctx.fillStyle = "#000";
         ctx.fillRect(0, 0, w, h);
         const cx = w / 2;
         const cy = h / 2;
-        const scale = Math.min(w, h) * 0.65;
         for (const s of stars) {
           s.z -= dt * 0.35;
-          if (s.z <= 0.02) {
-            s.x = (rand() - 0.5) * 2;
-            s.y = (rand() - 0.5) * 2;
-            s.z = 1;
-          }
-          const px = cx + s.x / s.z * scale;
-          const py = cy + s.y / s.z * scale;
-          if (px < 0 || px >= w || py < 0 || py >= h)
+          const px = Math.round(cx + s.x / s.z * scale);
+          const py = Math.round(cy + s.y / s.z * scale);
+          if (s.z <= 0.02 || px < 0 || px >= w || py < 0 || py >= h) {
+            Object.assign(s, star(1));
             continue;
-          const shade = s.z < 0.35 ? "#fff" : s.z < 0.7 ? "#c0c0c0" : "#808080";
-          const sz = s.z < 0.25 && w > 240 ? 2 : 1;
-          ctx.fillStyle = shade;
-          ctx.fillRect(Math.round(px), Math.round(py), sz, sz);
+          }
+          ctx.fillStyle = s.z < 0.5 ? "#fff" : s.z < 0.8 ? "#c0c0c0" : "#808080";
+          const size = large ? Math.ceil((1 - s.z) * 4) : 1;
+          if (size < 3)
+            ctx.fillRect(px, py, size, size);
+          else {
+            ctx.fillRect(px + 1, py, size - 2, size);
+            ctx.fillRect(px, py + 1, size, size - 2);
+          }
         }
       };
     }
@@ -93,6 +89,7 @@ export function screenSaver(canvas, {
     let steps = 0;
     let accum = 0;
     let fresh = true;
+    let started = false;
     const project = (p) => {
       const [gx = 0, gy = 0, gz = 0] = p;
       const dx = gx - G / 2;
@@ -107,40 +104,52 @@ export function screenSaver(canvas, {
       dir = dirs[Math.floor(rand() * dirs.length)] ?? [1, 0, 0];
       pipeColor = palette[Math.floor(rand() * palette.length)] ?? "#20b030";
       used.add(key(cur));
+      started = true;
+    };
+    const radius = Math.max(2.5, Math.min(w, h) / 40);
+    const shade = (color, amount) => `color-mix(in srgb, ${color}, ${amount < 0 ? "#000" : "#fff"} ${Math.abs(amount)}%)`;
+    const bands = [
+      [2, 0, -60],
+      [1.7, 0.1, -25],
+      [1.15, 0.25, 0],
+      [0.6, 0.4, 35],
+      [0.22, 0.45, 80]
+    ];
+    const drawJoint = (p) => {
+      const [x = 0, y = 0] = project(p);
+      const r = radius * 1.45;
+      const ball = ctx.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.05, x, y, r);
+      ball.addColorStop(0, shade(pipeColor, 85));
+      ball.addColorStop(0.35, pipeColor);
+      ball.addColorStop(1, shade(pipeColor, -65));
+      ctx.fillStyle = ball;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
     };
     const drawSegment = (a, b, joint) => {
       const [ax = 0, ay = 0] = project(a);
       const [bx = 0, by = 0] = project(b);
-      const radius = Math.max(2.5, Math.min(w, h) / 42);
-      ctx.lineCap = "round";
-      ctx.strokeStyle = "#111";
-      ctx.lineWidth = radius * 2 + 1.5;
-      ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      ctx.lineTo(bx, by);
-      ctx.stroke();
-      ctx.strokeStyle = pipeColor;
-      ctx.lineWidth = radius * 2;
-      ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      ctx.lineTo(bx, by);
-      ctx.stroke();
-      ctx.strokeStyle = "rgba(255,255,255,0.45)";
-      ctx.lineWidth = Math.max(1, radius * 0.55);
-      ctx.beginPath();
-      ctx.moveTo(ax - radius * 0.25, ay - radius * 0.25);
-      ctx.lineTo(bx - radius * 0.25, by - radius * 0.25);
-      ctx.stroke();
-      if (joint) {
-        ctx.fillStyle = pipeColor;
+      const length = Math.hypot(bx - ax, by - ay) || 1;
+      const ux = (bx - ax) / length;
+      const uy = (by - ay) / length;
+      let nx = uy;
+      let ny = -ux;
+      if (nx + ny > 0)
+        [nx, ny] = [-nx, -ny];
+      ctx.lineCap = "butt";
+      let early = 0;
+      for (const [width, offset, amount] of bands) {
+        early++;
+        ctx.strokeStyle = shade(pipeColor, amount);
+        ctx.lineWidth = radius * width;
         ctx.beginPath();
-        ctx.arc(ax, ay, radius * 1.3, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = "rgba(255,255,255,0.55)";
-        ctx.beginPath();
-        ctx.arc(ax - radius * 0.35, ay - radius * 0.35, radius * 0.45, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.moveTo(ax - ux * early + nx * radius * offset, ay - uy * early + ny * radius * offset);
+        ctx.lineTo(bx + nx * radius * offset, by + ny * radius * offset);
+        ctx.stroke();
       }
+      if (joint)
+        drawJoint(a);
     };
     const stepPipe = () => {
       if (steps > 110) {
@@ -157,6 +166,7 @@ export function screenSaver(canvas, {
       if (!valid(next) || rand() < 0.32) {
         const choices = dirs.filter((d) => valid([(cur[0] ?? 0) + (d[0] ?? 0), (cur[1] ?? 0) + (d[1] ?? 0), (cur[2] ?? 0) + (d[2] ?? 0)]));
         if (!choices.length) {
+          drawJoint(cur);
           resetPipe();
           return;
         }
@@ -165,7 +175,8 @@ export function screenSaver(canvas, {
       }
       const dest = [(cur[0] ?? 0) + (dir[0] ?? 0), (cur[1] ?? 0) + (dir[1] ?? 0), (cur[2] ?? 0) + (dir[2] ?? 0)];
       used.add(key(dest));
-      drawSegment(cur, dest, turned);
+      drawSegment(cur, dest, turned || started);
+      started = false;
       cur = dest;
       steps++;
     };
@@ -220,8 +231,8 @@ export function screenSaver(canvas, {
     previewing = true;
     const full = el("canvas", {
       class: "win2k-screensaver",
-      width: window.innerWidth,
-      height: window.innerHeight,
+      width: Math.round(window.innerWidth * devicePixelRatio),
+      height: Math.round(window.innerHeight * devicePixelRatio),
       "aria-label": "Screen saver preview"
     });
     full.popover = "manual";

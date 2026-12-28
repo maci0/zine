@@ -27,18 +27,6 @@ pub fn EnumDisplaySettingsA(lpszDeviceName: usize, iModeNum: u32, lpDevMode: usi
     return 1; // TRUE = success
 }
 
-var cursor_count: std.atomic.Value(i32) = std.atomic.Value(i32).init(0);
-
-pub fn ShowCursor(bShow: i32) callconv(w32cc.WINAPI) i32 {
-    // Atomic RMW: concurrent guest threads racing ShowCursor must not lose
-    // an increment (the classic counter race this atomic closes).
-    const delta: i32 = if (bShow != 0) 1 else -1;
-    _ = cursor_count.fetchAdd(delta, .acq_rel);
-    const cursor_count_now = cursor_count.load(.acquire);
-    if (trace.enable_tracing) trace.print("USER32: ShowCursor({d}) -> {d}\n", .{ bShow, cursor_count_now });
-    return cursor_count_now;
-}
-
 pub fn GetSysColor(nIndex: i32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("USER32: GetSysColor({d})\n", .{nIndex});
     // Windows 2000 "Windows Standard" scheme; COLORREF is 0x00BBGGRR
@@ -84,10 +72,15 @@ pub fn GetSysColorBrush(nIndex: i32) callconv(w32cc.WINAPI) usize {
 /// The color a brush argument paints: a brush, a system color index plus one, or
 /// what GetSysColorBrush returned. Null for no or an unknown brush.
 pub fn brushColor(hbr: usize) ?u32 {
+    return if (brushOf(hbr)) |brush| brush.color else null;
+}
+
+/// The same with its style and pattern.
+pub fn brushOf(hbr: usize) ?@import("../gdi32.zig").BrushData {
     const index = if (hbr & ~@as(usize, 0x1F) == 0xB0000000) hbr & 0x1F else hbr -% 1;
-    if (index <= 28) return GetSysColor(@intCast(index));
+    if (index <= 28) return .{ .color = GetSysColor(@intCast(index)), .style = 0 };
     const object = @import("../gdi32.zig").copyObject(hbr) orelse return null;
-    return if (object.obj_type == .Brush) object.data.brush.color else null;
+    return if (object.data == .brush) object.data.brush else null;
 }
 
 test "brushColor names one color per system index" {

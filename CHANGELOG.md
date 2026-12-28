@@ -6,6 +6,39 @@ Changes accumulate under `Unreleased`; `build.zig.zon` and `--version` advance o
 
 ### Unreleased
 
+#### Added
+
+- Web UI: offloaded framebuffer diffing, SIMD BGRA-to-RGBA conversion, and WebSocket broadcasts to a dedicated async sender thread (`frameSenderLoop`) with `TCP_NODELAY`; switched binary screen frames to `FRM\0` dirty-rectangle RGBA updates and opaque desynchronized Canvas2D (`{ alpha: false, desynchronized: true }`), removing guest-thread frame-push stalls and client-side per-pixel JS swizzle loops.
+- FLTK UI: every control, menu, dialog and message box is drawn as in Windows 2000 (11px UI font, 3D edges, focus rectangles, etched disabled text, scroll bar and combo arrows), at any screen scale. New widgets: editable and simple combo boxes, calendar, hot key, link, scroll bar, column header with sorting and resizing, tree lines, and a right-click menu in text fields. Message boxes, the title bar and programs without an icon use the win2kcss icons.
+- FLTK UI: child controls follow the program's placement, stacking, visibility, enabled state, colors, fonts (`WM_SETFONT`), focus and pictures, and owner-drawn controls draw themselves (`WM_DRAWITEM`). The web page keeps its own layout.
+- FLTK UI: the Open and Save As dialogs of Windows 2000 over the program's drives (`C:` and `Z:`), with file types, places, list and details views, new folders, renaming, and the questions about missing and existing files. Page Setup takes margins in inches or millimeters.
+- FLTK UI: toolbars and rebars, image lists, the system image list (`SHGetFileInfo`), working scroll bars and trackbars, up-down controls with a buddy, size grips, menu bars in dialogs, and dialogs over dialogs. Lists and trees hold up to 4096 rows with icons, sorting, item data, callbacks and virtual rows.
+- GDI text in the font that is selected, with its metrics, weight, slant, underline and strikeout; `DrawTextEx`; MSIMG32 (`AlphaBlend`, `TransparentBlt`, `GradientFill`), also as `GdiAlphaBlend` and so on.
+- Accelerator tables (`LoadAccelerators`, `TranslateAccelerator`), so the shortcuts of a menu work, and control characters for Ctrl with a letter.
+- `WM_INITMENU` and `WM_INITMENUPOPUP` before a menu opens (FLTK menu bar, every context menu), `WM_NOTIFY` for list views, tree views, tabs and links, list view columns, mouse capture, and per-thread message queues.
+- USER32 `DrawIcon`, `DrawIconEx`, `InvertRect`, `DrawFrameControl` (push buttons), `DrawFocusRect`, `DefDlgProc`, `MessageBoxEx`, `ScrollWindowEx`; edit control messages `EM_GETHANDLE`, `EM_SETHANDLE`, `EM_GETMODIFY`, `EM_SETMODIFY` and, in the fields of a dialog, `EM_SETSEL`, `EM_REPLACESEL`, `EM_SETREADONLY` and `EM_LIMITTEXT`; COMDLG32 `GetFileTitle`, `PrintDlgEx`, `FindTextW`, `ReplaceTextW`; SHELL32 `ShellAboutA`; the Unicode path functions of SHLWAPI; MSVCP60 `std::string`; the texts of 27 common errors in `FormatMessage`.
+- FLTK UI: MDI frames and child windows, property sheets and wizards, Browse for Folder, the Run dialog, tool tips, the date picker and month calendar, `ComboBoxEx32`, "Link Window", list views as icons, small icons, list and details with multiple selection, and the guest's own cursors.
+- The clipboard: text formats and those a program registers, delayed rendering, viewers. In the FLTK UI it exchanges text with the host's, which a guest can read within 5 seconds of user input.
+- Subclassing of system controls, `WM_CTLCOLOR*`, `WM_GETDLGCODE`, `WH_MSGFILTER`, `TabbedTextOut`, `ToUnicode`, `GetKeyNameText`, `SendInput` and DDEML handles (no server ever answers).
+- GDI regions and clipping, pens, pattern brushes, arcs and curves. CARDS draws all faces and backs.
+- MSSWCH and MSACM32, so the On-Screen Keyboard and ClipBook of Windows 2000 start.
+- The window station `WinSta0` and its desktop `Default`, `GetTokenInformation`, `CheckTokenMembership` and `GetNumberFormat`. `NtQuerySystemInformation` lists the idle process and the guest with its CPU time, so Task Manager shows processes and its graphs.
+
+#### Fixed
+
+- FLTK UI: File > Open and Save As no longer end the program where the host's GTK chooser crashes, and show the program's file types.
+- Notepad of Windows 2000 opens, saves and searches files, asks before it drops changed text, changes its font, and no longer ends when Word Wrap is switched. Notepad2 edits text.
+- FLTK UI: an edit control always shows the scroll bars of its style, wraps by it, and shows no part of a line at its end. It has the caret from the start, and the focus returns to the program after a dialog closes. No key stays down when it is released over a dialog.
+- `DrawText` breaks, clips, aligns and shortens as documented, `DrawEdge` knows `BF_SOFT`, `BF_FLAT` and `BF_MONO` and draws only the sides it is asked for, and `ExtTextOut` honors its steps and clipping.
+- A key pressed on a system control of the main window no longer ends the program (Sound Recorder).
+- A control holds 64 KB of text instead of 512 bytes, so a long text in a dialog shows and reads back whole.
+- `LVM_GETITEM` answers a program that leaves `iSubItem` unset: Select Scheme of Notepad2 opens with the current scheme selected.
+- FLTK UI: a one-line edit control uses the UI font, and a date field shows `M/D/YYYY`.
+- The IP address control has its four parts in the FLTK UI. What the user enters there or in a hot key control reaches the program, and the key of `HKM_SETHOTKEY` shows.
+- A program whose child windows paint themselves no longer repaints them 60 times a second while it is idle.
+- Dialog templates with a menu, a class name, numbered titles or several controls without an id; icons with 1 to 32 bits per pixel; tabs in menu texts, which now align the accelerators.
+- A menu bar added or removed at run time resizes the client area, and a status bar docks to its parent.
+
 ### 0.25.0 (2026-12-27)
 
 #### Added

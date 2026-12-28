@@ -499,6 +499,31 @@ pub fn vkToDIK(vk: usize) u8 {
         0x21 => 0xC9, // VK_PRIOR (PageUp) -> DIK_PGUP
         0x22 => 0xD1, // VK_NEXT (PageDown) -> DIK_PGDN
         0x2D => 0xD2, // VK_INSERT -> DIK_INSERT
+        0xBD => 0x0C, // VK_OEM_MINUS -> DIK_MINUS
+        0xBB => 0x0D, // VK_OEM_PLUS -> DIK_EQUALS
+        0xDB => 0x1A, // VK_OEM_4 -> DIK_LBRACKET
+        0xDD => 0x1B, // VK_OEM_6 -> DIK_RBRACKET
+        0xBA => 0x27, // VK_OEM_1 -> DIK_SEMICOLON
+        0xDE => 0x28, // VK_OEM_7 -> DIK_APOSTROPHE
+        0xC0 => 0x29, // VK_OEM_3 -> DIK_GRAVE
+        0xDC => 0x2B, // VK_OEM_5 -> DIK_BACKSLASH
+        0xBC => 0x33, // VK_OEM_COMMA -> DIK_COMMA
+        0xBE => 0x34, // VK_OEM_PERIOD -> DIK_PERIOD
+        0xBF => 0x35, // VK_OEM_2 -> DIK_SLASH
+        0x14 => 0x3A, // VK_CAPITAL -> DIK_CAPITAL
+        0x90 => 0x45, // VK_NUMLOCK -> DIK_NUMLOCK
+        0x91 => 0x46, // VK_SCROLL -> DIK_SCROLL
+        0x60...0x69 => ([_]u8{ 0x52, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49 })[vk - 0x60], // VK_NUMPAD0 to 9
+        0x6A => 0x37, // VK_MULTIPLY -> DIK_MULTIPLY
+        0x6B => 0x4E, // VK_ADD -> DIK_ADD
+        0x6D => 0x4A, // VK_SUBTRACT -> DIK_SUBTRACT
+        0x6E => 0x53, // VK_DECIMAL -> DIK_DECIMAL
+        0x6F => 0xB5, // VK_DIVIDE -> DIK_DIVIDE
+        0x2C => 0xB7, // VK_SNAPSHOT -> DIK_SYSRQ
+        0x13 => 0xC5, // VK_PAUSE -> DIK_PAUSE
+        0x5B => 0xDB, // VK_LWIN -> DIK_LWIN
+        0x5C => 0xDC, // VK_RWIN -> DIK_RWIN
+        0x5D => 0xDD, // VK_APPS -> DIK_APPS
         else => 0,
     };
 }

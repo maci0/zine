@@ -711,6 +711,11 @@ pub fn vsnprintf(out: [*]u8, max: usize, format: [*:0]const u8, ap: [*]const u32
     return printBounded(u8, out, max, format, @intFromPtr(ap));
 }
 
+/// Implementation status: Partially implemented
+pub fn vsprintf(out: [*]u8, format: [*:0]const u8, ap: [*]const u32) callconv(.c) i32 {
+    return sprintf_impl(out, format, @intFromPtr(ap));
+}
+
 /// The wide form of `vsnprintf`, counting UTF-16 units.
 /// Implementation status: Partially implemented
 pub fn vsnwprintf(out: [*]u16, max: usize, format: [*:0]const u16, ap: [*]const u32) callconv(.c) i32 {

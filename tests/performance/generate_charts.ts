@@ -3,13 +3,15 @@
  * Generates offline interactive HTML & SVG performance charts for Zine.
  *
  * Reads the saved baseline and optimized E2E JSONs, 1-100B scaling JSONs, and
- * macOS `sample` folded stacks, then produces:
- *   - scaling_sweeps.svg              (13-panel 10^0..10^11 log-log scaling comparison, M/P/N/A)
+ * Linux `perf`/`bpftrace` or macOS `sample` folded stacks + syscall summaries,
+ * then produces:
+ *   - scaling_sweeps.svg              (multi-panel 10^0..10^11 log-log scaling comparison, M/P/N/A)
  *   - e2e_summary.svg                 (wall/instruction speedups, retired insns, binary sizes)
  *   - memory_allocs.svg               (Peak RSS, physical footprint, CountingAllocator counts)
- *   - latency_percentiles.svg         (p50/p95/p99 latency comparison across E2E workloads)
- *   - flamegraph_cpubench_{baseline,optimized,diff}.svg
- *   - flamegraph_gdi_{baseline,optimized,diff}.svg
+ *   - latency_percentiles.svg         (p50/p90/p95/p99[/p99.9] latency comparison across E2E workloads)
+ *   - hw_counters.svg                 (IPC, cache/branch miss rates, page faults & csw when present)
+ *   - syscalls_<name>.svg             (top syscall time & call counts when Linux strace/eBPF data present)
+ *   - flamegraph_<profile>_{baseline,optimized,diff}.svg (on-CPU and off-CPU auto-discovered)
  *   - index.html                      (self-contained offline interactive dashboard)
  *
  * Usage:
@@ -17,8 +19,8 @@
  *   bun tests/performance/generate_charts.ts --campaign-dir docs/performance/campaign
  * */
 
-import { existsSync, mkdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 
@@ -29,6 +31,7 @@ interface SummaryStats {
   p90?: number;
   p95?: number;
   p99?: number;
+  p999?: number;
   max?: number;
   mean?: number;
   stdev?: number;
@@ -184,17 +187,45 @@ function fmtPower(n: number): string {
 }
 
 function niceWorkloadLabel(name: string): string {
-  const map: Record<string, string> = {
-    startup_native_aarch64: "Startup (native)",
+  const exact: Record<string, string> = {
     startup_wasm32_wasmtime: "Startup (wasm32)",
-    startup_native_path200: "Startup PATH=200 (native)",
-    cpubench_fixed_native_aarch64: "CPU Fixed (native)",
+    startup_native_path200: "Startup PATH=200",
     cpubench_fixed_wasm32_wasmtime: "CPU Fixed (wasm32)",
-    cpubench_rates_native_aarch64: "CPU Rates (native)",
-    gdi_bench_native_aarch64: "GDI Blit (native)",
     gdi_bench_wasm32_wasmtime: "GDI Blit (wasm32)",
+    io_bench_wasm32_wasmtime: "Win32 I/O (wasm32)",
   };
-  return map[name] ?? name;
+  if (exact[name]) return exact[name]!;
+  if (name.startsWith("startup_native_")) return `Startup (${name.slice("startup_native_".length)})`;
+  if (name.startsWith("cpubench_fixed_native_")) return `CPU Fixed (${name.slice("cpubench_fixed_native_".length)})`;
+  if (name.startsWith("cpubench_fixed_interp_")) return `CPU Interp (${name.slice("cpubench_fixed_interp_".length)})`;
+  if (name.startsWith("cpubench_rates_native_")) return `CPU Rates (${name.slice("cpubench_rates_native_".length)})`;
+  if (name.startsWith("gdi_bench_native_")) return `GDI Blit (${name.slice("gdi_bench_native_".length)})`;
+  if (name.startsWith("io_bench_native_")) return `Win32 I/O (${name.slice("io_bench_native_".length)})`;
+  return name;
+}
+
+function niceBinaryLabel(key: string): string {
+  const map: Record<string, string> = {
+    zine_x86_64: "zine.x86_64 (Linux x86_64)",
+    zine_x86: "zine.x86 (Linux x86)",
+    zine_aarch64_linux: "zine.aarch64-linux (Linux aarch64)",
+    zine_aarch64: "zine.aarch64 (macOS native)",
+    zine_wasm32: "zine.wasm32.wasm (WASI CLI)",
+    zine_wasm32_browser: "zine.wasm32-browser.wasm (Browser + JIT host)",
+    zine_wasm64: "zine.wasm64.wasm (WASM64)",
+  };
+  return map[key] ?? key;
+}
+
+function profilerLabel(meta: Record<string, unknown>, fallback = "CPU sampling"): string {
+  const osStr = String(meta.os ?? "");
+  if (meta.platform === "linux" || osStr.toLowerCase().includes("linux")) {
+    return "Linux perf record / bpftrace";
+  }
+  if (meta.platform === "darwin" || osStr.toLowerCase().includes("darwin")) {
+    return "macOS /usr/bin/sample (1 ms)";
+  }
+  return fallback;
 }
 
 function p50Of(w: WorkloadEntry | undefined, key: string): number {
@@ -245,7 +276,7 @@ function renderScalingSweepsSvg(base: ScalingReport, opt: ScalingReport): string
     `  <text x="${marginL}" y="36" font-size="22" font-weight="700">Zine 1 to 100B Scaling Sweeps (ReleaseSafe)</text>`,
   );
   out.push(
-    `  <text x="${marginL}" y="58" font-size="13" class="muted">Baseline (${escXml(base.git_rev.slice(0, 7))}) vs Optimized (${escXml(opt.git_rev.slice(0, 7))}) across 13 core subsystems. Solid line + filled circle = Measured (M); dashed line + hollow diamond = Projected (P); shaded region = N/A.</text>`,
+    `  <text x="${marginL}" y="58" font-size="13" class="muted">Baseline (${escXml(base.git_rev.slice(0, 7))}) vs Optimized (${escXml(opt.git_rev.slice(0, 7))}) across ${keys.length} core subsystems. Solid line + filled circle = Measured (M); dashed line + hollow diamond = Projected (P); shaded region = N/A.</text>`,
   );
 
   // Legend
@@ -448,7 +479,7 @@ function renderE2eSummarySvg(base: E2eReport, opt: E2eReport): string {
   const baseByName = new Map(base.workloads.map((w) => [w.name, w]));
   const abByName = new Map((opt.ab_comparisons ?? []).map((a) => [a.name, a]));
   const rows = opt.workloads
-    .filter((w) => w.name !== "cpubench_rates_native_aarch64" && baseByName.has(w.name))
+    .filter((w) => !w.name.startsWith("cpubench_rates_") && baseByName.has(w.name))
     .map((w) => {
       const b = baseByName.get(w.name)!;
       const ab = abByName.get(w.name);
@@ -577,11 +608,9 @@ function renderE2eSummarySvg(base: E2eReport, opt: E2eReport): string {
     `  <text x="${pcX + 16}" y="${pcY + 26}" font-size="14.5" font-weight="700">C. Shipped Binary Sizes (ReleaseSafe, stripped)</text>`,
   );
 
-  const binEntries = [
-    { key: "zine_aarch64", label: "zine.aarch64 (macOS native)" },
-    { key: "zine_wasm32", label: "zine.wasm32.wasm (WASI CLI)" },
-    { key: "zine_wasm32_browser", label: "zine.wasm32-browser.wasm (Browser + JIT host)" },
-  ].filter((e) => base.binaries[e.key] && opt.binaries[e.key]);
+  const binEntries = Object.keys(opt.binaries)
+    .filter((k) => Boolean(base.binaries[k] && opt.binaries[k]))
+    .map((key) => ({ key, label: niceBinaryLabel(key) }));
 
   const maxBytes =
     Math.max(1, ...binEntries.flatMap((e) => [base.binaries[e.key]!.bytes, opt.binaries[e.key]!.bytes])) * 1.12;
@@ -633,8 +662,11 @@ function renderMemoryAllocsSvg(
   out.push(
     `  <text x="32" y="38" font-size="22" font-weight="700">Memory Footprint &amp; Heap Allocation Reductions</text>`,
   );
+  const rssSource = String(
+    e2eOpt.meta.counters ?? (e2eOpt.meta.platform === "linux" ? "GNU /usr/bin/time -v" : "macOS /usr/bin/time -l"),
+  );
   out.push(
-    `  <text x="32" y="60" font-size="13" class="muted">Process peak RSS (macOS /usr/bin/time -l) and per-operation heap allocation counts (CountingAllocator at top measured scale).</text>`,
+    `  <text x="32" y="60" font-size="13" class="muted">Process peak RSS (${escXml(rssSource)}) and per-operation heap allocation counts (CountingAllocator at top measured scale).</text>`,
   );
 
   // Panel A: Peak RSS (MiB)
@@ -655,7 +687,7 @@ function renderMemoryAllocsSvg(
 
   const baseByName = new Map(e2eBase.workloads.map((w) => [w.name, w]));
   const rssRows = e2eOpt.workloads
-    .filter((w) => w.name !== "cpubench_rates_native_aarch64" && baseByName.has(w.name))
+    .filter((w) => !w.name.startsWith("cpubench_rates_") && baseByName.has(w.name))
     .map((w) => {
       const b = baseByName.get(w.name)!;
       const bMiB = p50Of(b, "max_rss_bytes") / (1024 * 1024);
@@ -703,22 +735,24 @@ function renderMemoryAllocsSvg(
     `  <text x="${pbX + 16}" y="${pbY + 26}" font-size="14.5" font-weight="700">B. Heap Allocation Count at Max Measured Scale (log10)</text>`,
   );
 
-  const allocBenches = ["menu_parser", "dialog_parser", "jit_compile_block", "bat_env_expand", "json_escape"];
-  const allocRows = allocBenches
+  const allocRows = Object.keys(scOpt.benchmarks)
     .filter((k) => scBase.benchmarks[k] && scOpt.benchmarks[k])
     .map((k) => {
       const bm = scBase.benchmarks[k]!.rows.filter((r) => r.label === "M");
       const om = scOpt.benchmarks[k]!.rows.filter((r) => r.label === "M");
-      const topB = bm[bm.length - 1]!;
-      const topO = om[om.length - 1]!;
+      const topB = bm[bm.length - 1];
+      const topO = om[om.length - 1];
       return {
-        label: `${k} (${fmtPower(topO.n)})`,
-        baseAllocs: topB.alloc_count ?? 0,
-        optAllocs: topO.alloc_count ?? 0,
-        baseBytes: topB.alloc_bytes ?? 0,
-        optBytes: topO.alloc_bytes ?? 0,
+        label: topO ? `${k} (${fmtPower(topO.n)})` : k,
+        baseAllocs: topB?.alloc_count ?? 0,
+        optAllocs: topO?.alloc_count ?? 0,
+        baseBytes: topB?.alloc_bytes ?? 0,
+        optBytes: topO?.alloc_bytes ?? 0,
       };
-    });
+    })
+    .filter((r) => r.baseAllocs > 0 || r.optAllocs > 0)
+    .sort((a, b) => Math.max(b.baseAllocs, b.optAllocs) - Math.max(a.baseAllocs, a.optAllocs))
+    .slice(0, 8);
 
   const maxLog = Math.ceil(Math.log10(Math.max(100, ...allocRows.flatMap((r) => [r.baseAllocs, r.optAllocs]))));
   const barLeftB = pbX + 175;
@@ -763,47 +797,53 @@ function renderMemoryAllocsSvg(
   return out.join("\n");
 }
 
-/** 4. Latency Percentiles (p50 / p95 / p99) before vs after SVG. */
+/** 4. Latency Percentiles (p50 / p90 / p95 / p99 [/ p99.9]) before vs after SVG. */
 function renderLatencyPercentilesSvg(base: E2eReport, opt: E2eReport): string {
-  const width = 1120;
-  const height = 470;
-  const out: string[] = [];
-  out.push(svgHeader(width, height, "Zine E2E Wall-Time Latency Percentiles (p50, p95, p99)"));
-  out.push(
-    `  <text x="32" y="38" font-size="22" font-weight="700">End-to-End Wall-Time Latency Distribution (p50 / p95 / p99)</text>`,
-  );
-  out.push(
-    `  <text x="32" y="60" font-size="13" class="muted">Filled circle = p50 median; thick bar = p50 to p95; thin whisker = p95 to p99. Warm runs on ${escXml(String(opt.meta.cpu ?? "host"))}.</text>`,
-  );
-
-  // Legend
-  out.push(`  <circle cx="42" cy="82" r="5" fill="${COLORS.baseline}"/>`);
-  out.push(`  <text x="54" y="86" font-size="12" class="muted">Baseline p50-p95-p99</text>`);
-  out.push(`  <circle cx="222" cy="82" r="5" fill="${COLORS.optimized}"/>`);
-  out.push(`  <text x="234" y="86" font-size="12" class="muted">Optimized p50-p95-p99</text>`);
-
+  const width = 1200;
   const baseByName = new Map(base.workloads.map((w) => [w.name, w]));
   const rows = opt.workloads
-    .filter((w) => w.name !== "cpubench_rates_native_aarch64" && baseByName.has(w.name))
+    .filter((w) => !w.name.startsWith("cpubench_rates_") && baseByName.has(w.name))
     .map((w) => {
       const b = baseByName.get(w.name)!;
       return {
         label: niceWorkloadLabel(w.name),
+        runs: w.runs,
         b50: statOf(b, "wall_ms", "p50"),
+        b90: statOf(b, "wall_ms", "p90"),
         b95: statOf(b, "wall_ms", "p95"),
         b99: statOf(b, "wall_ms", "p99"),
+        b999: statOf(b, "wall_ms", "p999"),
         o50: statOf(w, "wall_ms", "p50"),
+        o90: statOf(w, "wall_ms", "p90"),
         o95: statOf(w, "wall_ms", "p95"),
         o99: statOf(w, "wall_ms", "p99"),
+        o999: statOf(w, "wall_ms", "p999"),
+        oIqr: statOf(w, "wall_ms", "iqr"),
       };
     });
+  const has999 = rows.some((r) => r.b999 > 0 || r.o999 > 0);
+  const height = Math.max(470, 160 + rows.length * 46);
+  const out: string[] = [];
+  out.push(svgHeader(width, height, "Zine E2E Wall-Time Latency Percentiles (p50, p90, p95, p99)"));
+  out.push(
+    `  <text x="32" y="38" font-size="22" font-weight="700">End-to-End Wall-Time Latency Distribution (p50 / p90 / p95 / p99${has999 ? " / p99.9" : ""})</text>`,
+  );
+  out.push(
+    `  <text x="32" y="60" font-size="13" class="muted">Filled circle = p50; thick bar = p50..p95 (tick at p90); thin whisker = p95..${has999 ? "p99.9" : "p99"}. Warm runs on ${escXml(String(opt.meta.cpu ?? "host"))}.</text>`,
+  );
+
+  // Legend
+  out.push(`  <circle cx="42" cy="82" r="5" fill="${COLORS.baseline}"/>`);
+  out.push(`  <text x="54" y="86" font-size="12" class="muted">Baseline</text>`);
+  out.push(`  <circle cx="152" cy="82" r="5" fill="${COLORS.optimized}"/>`);
+  out.push(`  <text x="164" y="86" font-size="12" class="muted">Optimized</text>`);
 
   const plotL = 220;
-  const plotR = width - 190;
+  const plotR = width - 270;
   const plotT = 104;
   const plotB = height - 46;
   const plotW = plotR - plotL;
-  const maxMs = Math.max(100, ...rows.flatMap((r) => [r.b99, r.o99])) * 1.1;
+  const maxMs = Math.max(100, ...rows.flatMap((r) => [r.b999 || r.b99, r.o999 || r.o99])) * 1.1;
 
   out.push(
     `  <rect x="${plotL}" y="${plotT}" width="${plotW}" height="${plotB - plotT}" fill="${COLORS.panelBg}" stroke="${COLORS.border}"/>`,
@@ -829,37 +869,216 @@ function renderLatencyPercentilesSvg(base: E2eReport, opt: E2eReport): string {
     const cyB = plotT + 22 + i * step;
     const cyO = cyB + 15;
     out.push(
-      `  <text x="${plotL - 12}" y="${(cyB + 11).toFixed(1)}" font-size="12" font-weight="600" text-anchor="end">${escXml(r.label)}</text>`,
+      `  <text x="${plotL - 12}" y="${(cyB + 11).toFixed(1)}" font-size="12" font-weight="600" text-anchor="end">${escXml(r.label)} (n=${r.runs})</text>`,
     );
 
+    const bTop = r.b999 || r.b99;
+    const oTop = r.o999 || r.o99;
     // Baseline whisker
     out.push(
-      `  <line x1="${xOf(r.b50).toFixed(1)}" y1="${cyB.toFixed(1)}" x2="${xOf(r.b99).toFixed(1)}" y2="${cyB.toFixed(1)}" stroke="${COLORS.baselineLight}" stroke-width="2"/>`,
+      `  <line x1="${xOf(r.b50).toFixed(1)}" y1="${cyB.toFixed(1)}" x2="${xOf(bTop).toFixed(1)}" y2="${cyB.toFixed(1)}" stroke="${COLORS.baselineLight}" stroke-width="2"/>`,
     );
     out.push(
       `  <line x1="${xOf(r.b50).toFixed(1)}" y1="${cyB.toFixed(1)}" x2="${xOf(r.b95).toFixed(1)}" y2="${cyB.toFixed(1)}" stroke="${COLORS.baseline}" stroke-width="4.5"/>`,
     );
+    if (r.b90 > 0) {
+      out.push(
+        `  <line x1="${xOf(r.b90).toFixed(1)}" y1="${(cyB - 4).toFixed(1)}" x2="${xOf(r.b90).toFixed(1)}" y2="${(cyB + 4).toFixed(1)}" stroke="#ffffff" stroke-width="1.4"/>`,
+      );
+    }
     out.push(`  <circle cx="${xOf(r.b50).toFixed(1)}" cy="${cyB.toFixed(1)}" r="4.5" fill="${COLORS.baseline}"/>`);
-    out.push(`  <circle cx="${xOf(r.b99).toFixed(1)}" cy="${cyB.toFixed(1)}" r="2.5" fill="${COLORS.baseline}"/>`);
+    out.push(`  <circle cx="${xOf(bTop).toFixed(1)}" cy="${cyB.toFixed(1)}" r="2.5" fill="${COLORS.baseline}"/>`);
 
     // Optimized whisker
     out.push(
-      `  <line x1="${xOf(r.o50).toFixed(1)}" y1="${cyO.toFixed(1)}" x2="${xOf(r.o99).toFixed(1)}" y2="${cyO.toFixed(1)}" stroke="${COLORS.optimizedLight}" stroke-width="2"/>`,
+      `  <line x1="${xOf(r.o50).toFixed(1)}" y1="${cyO.toFixed(1)}" x2="${xOf(oTop).toFixed(1)}" y2="${cyO.toFixed(1)}" stroke="${COLORS.optimizedLight}" stroke-width="2"/>`,
     );
     out.push(
       `  <line x1="${xOf(r.o50).toFixed(1)}" y1="${cyO.toFixed(1)}" x2="${xOf(r.o95).toFixed(1)}" y2="${cyO.toFixed(1)}" stroke="${COLORS.optimized}" stroke-width="4.5"/>`,
     );
+    if (r.o90 > 0) {
+      out.push(
+        `  <line x1="${xOf(r.o90).toFixed(1)}" y1="${(cyO - 4).toFixed(1)}" x2="${xOf(r.o90).toFixed(1)}" y2="${(cyO + 4).toFixed(1)}" stroke="#ffffff" stroke-width="1.4"/>`,
+      );
+    }
     out.push(`  <circle cx="${xOf(r.o50).toFixed(1)}" cy="${cyO.toFixed(1)}" r="4.5" fill="${COLORS.optimized}"/>`);
-    out.push(`  <circle cx="${xOf(r.o99).toFixed(1)}" cy="${cyO.toFixed(1)}" r="2.5" fill="${COLORS.optimized}"/>`);
+    out.push(`  <circle cx="${xOf(oTop).toFixed(1)}" cy="${cyO.toFixed(1)}" r="2.5" fill="${COLORS.optimized}"/>`);
 
+    const bTail = r.b999 > 0 ? ` / ${r.b999.toFixed(1)}` : "";
+    const oTail = r.o999 > 0 ? ` / ${r.o999.toFixed(1)}` : "";
     out.push(
-      `  <text x="${plotR + 12}" y="${(cyB + 4).toFixed(1)}" font-size="10.5" class="muted">B: ${r.b50.toFixed(1)} / ${r.b95.toFixed(1)} / ${r.b99.toFixed(1)} ms</text>`,
+      `  <text x="${plotR + 12}" y="${(cyB + 4).toFixed(1)}" font-size="10.2" class="muted">B: ${r.b50.toFixed(1)} / ${r.b90.toFixed(1)} / ${r.b95.toFixed(1)} / ${r.b99.toFixed(1)}${bTail} ms</text>`,
     );
     out.push(
-      `  <text x="${plotR + 12}" y="${(cyO + 4).toFixed(1)}" font-size="10.5" font-weight="700" fill="${COLORS.optimized}">O: ${r.o50.toFixed(1)} / ${r.o95.toFixed(1)} / ${r.o99.toFixed(1)} ms</text>`,
+      `  <text x="${plotR + 12}" y="${(cyO + 4).toFixed(1)}" font-size="10.2" font-weight="700" fill="${COLORS.optimized}">O: ${r.o50.toFixed(1)} / ${r.o90.toFixed(1)} / ${r.o95.toFixed(1)} / ${r.o99.toFixed(1)}${oTail} ms (IQR ${r.oIqr.toFixed(1)})</text>`,
     );
   }
 
+  out.push("</svg>\n");
+  return out.join("\n");
+}
+
+/** 4b. Hardware Counters (IPC, Cache/Branch Misses or Page Faults/CSW) SVG. */
+function renderHwCountersSvg(base: E2eReport, opt: E2eReport): string | null {
+  const baseByName = new Map(base.workloads.map((w) => [w.name, w]));
+  const rows = opt.workloads
+    .filter((w) => !w.name.startsWith("cpubench_rates_") && baseByName.has(w.name))
+    .map((w) => {
+      const b = baseByName.get(w.name)!;
+      return {
+        label: niceWorkloadLabel(w.name),
+        bIpc: p50Of(b, "ipc"),
+        oIpc: p50Of(w, "ipc"),
+        bCacheMiss: p50Of(b, "cache_miss_rate_pct"),
+        oCacheMiss: p50Of(w, "cache_miss_rate_pct"),
+        bBranchMiss: p50Of(b, "branch_miss_rate_pct"),
+        oBranchMiss: p50Of(w, "branch_miss_rate_pct"),
+        bFaults: p50Of(b, "page_reclaims"),
+        oFaults: p50Of(w, "page_reclaims"),
+      };
+    });
+  const hasIpc = rows.some((r) => r.bIpc > 0 || r.oIpc > 0);
+  const hasCache = rows.some((r) => r.bCacheMiss > 0 || r.oCacheMiss > 0);
+  const hasFaults = rows.some((r) => r.bFaults > 0 || r.oFaults > 0);
+  if (!hasIpc && !hasCache && !hasFaults) return null;
+
+  const width = 1240;
+  const height = Math.max(420, 160 + rows.length * 44);
+  const out: string[] = [];
+  out.push(svgHeader(width, height, "Zine Hardware Counters: IPC, Cache Misses, and Page Reclaims"));
+  out.push(
+    `  <text x="32" y="38" font-size="22" font-weight="700">Hardware Counters &amp; Microarchitectural Efficiency</text>`,
+  );
+  out.push(
+    `  <text x="32" y="60" font-size="13" class="muted">Baseline vs Optimized IPC and ${hasCache ? "Cache Miss Rate (%)" : "Minor Page Faults (Reclaims)"} on ${escXml(String(opt.meta.cpu ?? "host"))}.</text>`,
+  );
+
+  // Panel A: IPC
+  const paX = 32;
+  const paY = 84;
+  const paW = 580;
+  const paH = height - 110;
+  out.push(
+    `  <rect x="${paX}" y="${paY}" width="${paW}" height="${paH}" rx="8" fill="${COLORS.panelBg}" stroke="${COLORS.border}"/>`,
+  );
+  out.push(
+    `  <text x="${paX + 16}" y="${paY + 26}" font-size="14.5" font-weight="700">A. Instructions Per Cycle (IPC, higher is better)</text>`,
+  );
+  const maxIpc = Math.max(1, ...rows.flatMap((r) => [r.bIpc, r.oIpc])) * 1.2;
+  const barLeftA = paX + 185;
+  const barWA = paW - 265;
+  const step = (paH - 60) / Math.max(1, rows.length);
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]!;
+    const ry = paY + 48 + i * step;
+    out.push(
+      `  <text x="${barLeftA - 10}" y="${(ry + 15).toFixed(1)}" font-size="11.5" text-anchor="end">${escXml(r.label)}</text>`,
+    );
+    if (hasIpc) {
+      const wb = Math.max(2, (r.bIpc / maxIpc) * barWA);
+      const wo = Math.max(2, (r.oIpc / maxIpc) * barWA);
+      out.push(
+        `  <rect x="${barLeftA}" y="${ry.toFixed(1)}" width="${wb.toFixed(1)}" height="12" rx="2" fill="${COLORS.baselineFill}" opacity="0.85"/>`,
+      );
+      out.push(
+        `  <text x="${(barLeftA + wb + 6).toFixed(1)}" y="${(ry + 10).toFixed(1)}" font-size="10.5" class="muted">${r.bIpc.toFixed(2)}</text>`,
+      );
+      out.push(
+        `  <rect x="${barLeftA}" y="${(ry + 15).toFixed(1)}" width="${wo.toFixed(1)}" height="12" rx="2" fill="${COLORS.optimizedFill}"/>`,
+      );
+      out.push(
+        `  <text x="${(barLeftA + wo + 6).toFixed(1)}" y="${(ry + 25).toFixed(1)}" font-size="10.5" font-weight="700">${r.oIpc.toFixed(2)}</text>`,
+      );
+    } else {
+      out.push(
+        `  <text x="${barLeftA}" y="${(ry + 15).toFixed(1)}" font-size="11" class="sub">PMU counters unavailable</text>`,
+      );
+    }
+  }
+
+  // Panel B: Cache Miss % (when perf stat hardware events present) OR Page Reclaims
+  const pbX = 632;
+  const pbY = 84;
+  const pbW = 576;
+  const pbH = height - 110;
+  out.push(
+    `  <rect x="${pbX}" y="${pbY}" width="${pbW}" height="${pbH}" rx="8" fill="${COLORS.panelBg}" stroke="${COLORS.border}"/>`,
+  );
+  out.push(
+    `  <text x="${pbX + 16}" y="${pbY + 26}" font-size="14.5" font-weight="700">B. ${hasCache ? "Cache Miss Rate (%, lower is better)" : "Minor Page Faults / Reclaims (lower is better)"}</text>`,
+  );
+  const barLeftB = pbX + 185;
+  const barWB = pbW - 285;
+  const maxB = hasCache
+    ? Math.max(5, ...rows.flatMap((r) => [r.bCacheMiss, r.oCacheMiss])) * 1.2
+    : Math.max(100, ...rows.flatMap((r) => [r.bFaults, r.oFaults])) * 1.15;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]!;
+    const ry = pbY + 48 + i * step;
+    out.push(
+      `  <text x="${barLeftB - 10}" y="${(ry + 15).toFixed(1)}" font-size="11.5" text-anchor="end">${escXml(r.label)}</text>`,
+    );
+    const bv = hasCache ? r.bCacheMiss : r.bFaults;
+    const ov = hasCache ? r.oCacheMiss : r.oFaults;
+    const wb = Math.max(2, (bv / maxB) * barWB);
+    const wo = Math.max(2, (ov / maxB) * barWB);
+    const fmt = (v: number): string => (hasCache ? `${v.toFixed(2)}%` : Math.round(v).toLocaleString());
+    out.push(
+      `  <rect x="${barLeftB}" y="${ry.toFixed(1)}" width="${wb.toFixed(1)}" height="12" rx="2" fill="${COLORS.baselineFill}" opacity="0.85"/>`,
+    );
+    out.push(
+      `  <text x="${(barLeftB + wb + 6).toFixed(1)}" y="${(ry + 10).toFixed(1)}" font-size="10.5" class="muted">${fmt(bv)}</text>`,
+    );
+    out.push(
+      `  <rect x="${barLeftB}" y="${(ry + 15).toFixed(1)}" width="${wo.toFixed(1)}" height="12" rx="2" fill="${COLORS.optimizedFill}"/>`,
+    );
+    const brNote = hasCache && r.oBranchMiss > 0 ? ` (br ${r.oBranchMiss.toFixed(2)}%)` : "";
+    out.push(
+      `  <text x="${(barLeftB + wo + 6).toFixed(1)}" y="${(ry + 25).toFixed(1)}" font-size="10.5" font-weight="700">${fmt(ov)}${brNote}</text>`,
+    );
+  }
+
+  out.push("</svg>\n");
+  return out.join("\n");
+}
+
+interface SyscallReportEntry {
+  syscall: string;
+  seconds: number;
+  calls: number;
+  usecs_per_call: number;
+}
+
+/** 4c. Syscall Latency & Count Breakdown SVG (from profile_linux.ts strace/eBPF JSON). */
+function renderSyscallsSvg(label: string, syscalls: SyscallReportEntry[]): string {
+  const top = syscalls.slice(0, 12);
+  const width = 1120;
+  const height = Math.max(320, 120 + top.length * 28);
+  const out: string[] = [];
+  out.push(svgHeader(width, height, `Syscall Time and Count Breakdown: ${label}`));
+  out.push(`  <text x="32" y="36" font-size="20" font-weight="700">Syscall Breakdown: ${escXml(label)}</text>`);
+  out.push(
+    `  <text x="32" y="56" font-size="12.5" class="muted">Top syscalls by cumulative wall time (ms) and call count (scoped to benchmark process tree).</text>`,
+  );
+
+  const plotL = 170;
+  const plotW = 600;
+  const maxMs = Math.max(0.1, ...top.map((s) => s.seconds * 1000)) * 1.15;
+  for (let i = 0; i < top.length; i++) {
+    const s = top[i]!;
+    const y = 84 + i * 26;
+    const ms = s.seconds * 1000;
+    const bw = Math.max(2, (ms / maxMs) * plotW);
+    out.push(
+      `  <text x="${plotL - 10}" y="${y + 13}" font-size="11.5" class="mono" text-anchor="end">${escXml(s.syscall)}</text>`,
+    );
+    out.push(
+      `  <rect x="${plotL}" y="${y}" width="${bw.toFixed(1)}" height="18" rx="3" fill="${COLORS.optimizedFill}"/>`,
+    );
+    out.push(
+      `  <text x="${(plotL + bw + 8).toFixed(1)}" y="${y + 13}" font-size="11" class="muted">${ms.toFixed(2)} ms | ${s.calls.toLocaleString()} calls (${s.usecs_per_call} us/call)</text>`,
+    );
+  }
   out.push("</svg>\n");
   return out.join("\n");
 }
@@ -1060,6 +1279,7 @@ function renderInteractiveDashboardHtml(
   scBase: ScalingReport,
   scOpt: ScalingReport,
   profiles: Record<string, { baseline: Record<string, number>; optimized: Record<string, number> }>,
+  extraCharts: { hwCounters: boolean; syscallSvgs: string[] },
 ): string {
   const payload = {
     e2e_baseline: e2eBase,
@@ -1235,7 +1455,7 @@ function renderInteractiveDashboardHtml(
         </div>
         <div class="svg-wrap" style="margin-top:16px;">
           <img src="latency_percentiles.svg" alt="Latency percentiles chart">
-        </div>
+        </div>${extraCharts.hwCounters ? `\n        <div class="svg-wrap" style="margin-top:16px;">\n          <img src="hw_counters.svg" alt="Hardware counters chart">\n        </div>` : ""}${extraCharts.syscallSvgs.map((f) => `\n        <div class="svg-wrap" style="margin-top:16px;">\n          <img src="${escXml(f)}" alt="Syscall breakdown chart">\n        </div>`).join("")}
       </div>
     </section>
 
@@ -1258,22 +1478,19 @@ function renderInteractiveDashboardHtml(
         <div id="scaling-table-wrap" style="margin-top:12px;"></div>
       </div>
       <div class="card">
-        <h2>All 13 Subsystems Overview (10^0 to 10^11)</h2>
+        <h2>All Subsystems Overview (10^0 to 10^11)</h2>
         <div class="svg-wrap">
-          <img src="scaling_sweeps.svg" alt="13-panel scaling sweeps">
+          <img src="scaling_sweeps.svg" alt="Multi-panel scaling sweeps">
         </div>
       </div>
     </section>
 
     <section id="tab-flamegraphs" class="section">
       <div class="card">
-        <h2>Interactive CPU Flamegraph Viewer</h2>
+        <h2>Interactive On-CPU &amp; Off-CPU Flamegraph Viewer</h2>
         <div class="controls">
           <label for="fg-workload">Workload:</label>
-          <select id="fg-workload">
-            <option value="cpubench_fixed">cpubench_fixed (x86 CPU + REP + Sieve)</option>
-            <option value="gdi_bench">gdi_bench (StretchDIBits + BitBlt + PatBlt)</option>
-          </select>
+          <select id="fg-workload"></select>
           <label for="fg-mode">View:</label>
           <select id="fg-mode">
             <option value="optimized">Optimized</option>
@@ -1366,15 +1583,21 @@ function renderInteractiveDashboardHtml(
         " | Host: " + (e2eOpt.meta.cpu || "") + " (" + (e2eOpt.meta.os || "") + ")" +
         " | Zig " + (e2eOpt.meta.zig || "");
 
-      // KPI cards
+      // KPI cards (platform-agnostic lookup)
       const baseMap = new Map(e2eBase.workloads.map((w) => [w.name, w]));
       const optMap = new Map(e2eOpt.workloads.map((w) => [w.name, w]));
-      const stB = baseMap.get("startup_native_aarch64");
-      const stO = optMap.get("startup_native_aarch64");
-      const gdiB = baseMap.get("gdi_bench_native_aarch64");
-      const gdiO = optMap.get("gdi_bench_native_aarch64");
-      const cpuB = baseMap.get("cpubench_fixed_native_aarch64");
-      const cpuO = optMap.get("cpubench_fixed_native_aarch64");
+      const findNative = (map, prefix) => {
+        for (const [k, v] of map.entries()) {
+          if (k.startsWith(prefix) && !k.includes("path200")) return v;
+        }
+        return undefined;
+      };
+      const stB = findNative(baseMap, "startup_native_");
+      const stO = findNative(optMap, "startup_native_");
+      const gdiB = findNative(baseMap, "gdi_bench_native_");
+      const gdiO = findNative(optMap, "gdi_bench_native_");
+      const cpuB = findNative(baseMap, "cpubench_fixed_interp_") || findNative(baseMap, "cpubench_fixed_native_");
+      const cpuO = findNative(optMap, "cpubench_fixed_interp_") || findNative(optMap, "cpubench_fixed_native_");
 
       const rssDrop = stB && stO ? ((p50(stB, "max_rss_bytes") - p50(stO, "max_rss_bytes")) / p50(stB, "max_rss_bytes")) * 100 : 0;
       const gdiInsSp = gdiB && gdiO ? p50(gdiB, "instructions_retired") / p50(gdiO, "instructions_retired") : 0;
@@ -1450,7 +1673,7 @@ function renderInteractiveDashboardHtml(
       const e2eRows = [];
       for (const w of e2eOpt.workloads) {
         const b = baseMap.get(w.name);
-        if (!b || w.name === "cpubench_rates_native_aarch64") continue;
+        if (!b || w.name.startsWith("cpubench_rates_")) continue;
         const bw = p50(b, "wall_ms"), ow = p50(w, "wall_ms");
         const bi = p50(b, "instructions_retired") / 1e6, oi = p50(w, "instructions_retired") / 1e6;
         const br = p50(b, "max_rss_bytes") / 1048576, orss = p50(w, "max_rss_bytes") / 1048576;
@@ -1627,8 +1850,11 @@ function renderInteractiveDashboardHtml(
       metricSel.addEventListener("change", renderScalingExplorer);
       renderScalingExplorer();
 
-      // Interactive Flamegraph Viewer
+      // Interactive Flamegraph Viewer (dynamically populated from discovered profiles)
       const fgWorkload = document.getElementById("fg-workload");
+      for (const key of Object.keys(PROFILES)) {
+        fgWorkload.appendChild(el("option", { value: key }, key));
+      }
       const fgMode = document.getElementById("fg-mode");
       const fgSearch = document.getElementById("fg-search");
       const fgReset = document.getElementById("fg-reset");
@@ -1837,55 +2063,102 @@ async function main(): Promise<void> {
   await Bun.write(join(chartsDir, "memory_allocs.svg"), renderMemoryAllocsSvg(e2eBase, e2eOpt, scBase, scOpt));
   await Bun.write(join(chartsDir, "latency_percentiles.svg"), renderLatencyPercentilesSvg(e2eBase, e2eOpt));
 
-  // Generate before / after / differential SVG flamegraphs for each profiled workload
-  const profileNames = [
-    { key: "cpubench_fixed", short: "cpubench", label: "CPU Fixed (x86 ALU + Sieve + REP)" },
-    { key: "gdi_bench", short: "gdi", label: "GDI Blit (StretchDIBits + BitBlt + PatBlt)" },
-  ];
+  const hwSvg = renderHwCountersSvg(e2eBase, e2eOpt);
+  if (hwSvg) {
+    await Bun.write(join(chartsDir, "hw_counters.svg"), hwSvg);
+  }
+
+  // Auto-discover all `.folded` profiles (on-CPU and off-CPU) under profiles/optimized & profiles/baseline
+  const profBaseDir = join(campaignDir, "profiles", "baseline");
+  const profOptDir = join(campaignDir, "profiles", "optimized");
+  const profKeys = new Set<string>();
+  for (const dir of [profBaseDir, profOptDir]) {
+    if (!existsSync(dir)) continue;
+    for (const f of readdirSync(dir)) {
+      if (f.endsWith(".folded")) {
+        profKeys.add(basename(f, ".folded"));
+      }
+    }
+  }
+
   const embeddedProfiles: Record<string, { baseline: Record<string, number>; optimized: Record<string, number> }> = {};
+  const profToolLabel = profilerLabel(e2eOpt.meta);
+  const shortAlias: Record<string, string> = { cpubench_fixed: "cpubench", gdi_bench: "gdi" };
 
-  for (const prof of profileNames) {
-    const baseFoldedPath = join(campaignDir, "profiles", "baseline", `${prof.key}.folded`);
-    const optFoldedPath = join(campaignDir, "profiles", "optimized", `${prof.key}.folded`);
-    if (!existsSync(baseFoldedPath) || !existsSync(optFoldedPath)) continue;
+  for (const key of [...profKeys].sort()) {
+    const baseFoldedPath = join(profBaseDir, `${key}.folded`);
+    const optFoldedPath = join(profOptDir, `${key}.folded`);
+    const hasBase = existsSync(baseFoldedPath);
+    const hasOpt = existsSync(optFoldedPath);
+    if (!hasBase && !hasOpt) continue;
 
-    const baseMap = parseFolded(await Bun.file(baseFoldedPath).text());
-    const optMap = parseFolded(await Bun.file(optFoldedPath).text());
-    embeddedProfiles[prof.key] = {
+    const baseMap = hasBase ? parseFolded(await Bun.file(baseFoldedPath).text()) : new Map<string, number>();
+    const optMap = hasOpt ? parseFolded(await Bun.file(optFoldedPath).text()) : new Map<string, number>();
+    embeddedProfiles[key] = {
       baseline: Object.fromEntries(baseMap),
       optimized: Object.fromEntries(optMap),
     };
 
-    await Bun.write(
-      join(chartsDir, `flamegraph_${prof.short}_baseline.svg`),
-      renderFlamegraphSvg(
-        `CPU Flamegraph (Baseline): ${prof.label}`,
-        `macOS /usr/bin/sample (1 ms) on baseline ${String(e2eBase.meta.git_short ?? "")}`,
-        baseMap,
-      ),
-    );
-    await Bun.write(
-      join(chartsDir, `flamegraph_${prof.short}_optimized.svg`),
-      renderFlamegraphSvg(
-        `CPU Flamegraph (Optimized): ${prof.label}`,
-        `macOS /usr/bin/sample (1 ms) on optimized ${String(e2eOpt.meta.git_short ?? "")}`,
-        optMap,
-      ),
-    );
-    await Bun.write(
-      join(chartsDir, `flamegraph_${prof.short}_diff.svg`),
-      renderFlamegraphSvg(
-        `Differential CPU Flamegraph: ${prof.label}`,
-        `Optimized vs Baseline normalized stack share`,
-        optMap,
-        baseMap,
-      ),
-    );
+    const short = shortAlias[key] ?? key;
+    const isOffCpu = key.endsWith("_offcpu");
+    const kindLabel = isOffCpu ? "Off-CPU Flamegraph" : "CPU Flamegraph";
+    if (hasBase && baseMap.size > 0) {
+      await Bun.write(
+        join(chartsDir, `flamegraph_${short}_baseline.svg`),
+        renderFlamegraphSvg(
+          `${kindLabel} (Baseline): ${key}`,
+          `${profToolLabel} on baseline ${String(e2eBase.meta.git_short ?? "")}`,
+          baseMap,
+        ),
+      );
+    }
+    if (hasOpt && optMap.size > 0) {
+      await Bun.write(
+        join(chartsDir, `flamegraph_${short}_optimized.svg`),
+        renderFlamegraphSvg(
+          `${kindLabel} (Optimized): ${key}`,
+          `${profToolLabel} on optimized ${String(e2eOpt.meta.git_short ?? "")}`,
+          optMap,
+        ),
+      );
+    }
+    if (hasBase && hasOpt && baseMap.size > 0 && optMap.size > 0) {
+      await Bun.write(
+        join(chartsDir, `flamegraph_${short}_diff.svg`),
+        renderFlamegraphSvg(
+          `Differential ${kindLabel}: ${key}`,
+          `Optimized vs Baseline normalized stack share`,
+          optMap,
+          baseMap,
+        ),
+      );
+    }
+  }
+
+  // Render syscall breakdown SVGs if Linux profile JSONs exist under profiles/optimized
+  const syscallSvgs: string[] = [];
+  if (existsSync(profOptDir)) {
+    for (const f of readdirSync(profOptDir).sort()) {
+      if (!f.endsWith("_profile.json")) continue;
+      const data = (await Bun.file(join(profOptDir, f)).json()) as {
+        name?: string;
+        syscalls?: { syscalls?: SyscallReportEntry[] };
+      };
+      if (data.syscalls?.syscalls && data.syscalls.syscalls.length > 0) {
+        const lbl = data.name ?? basename(f, "_profile.json");
+        const svgName = `syscalls_${lbl}.svg`;
+        await Bun.write(join(chartsDir, svgName), renderSyscallsSvg(lbl, data.syscalls.syscalls));
+        syscallSvgs.push(svgName);
+      }
+    }
   }
 
   await Bun.write(
     join(chartsDir, "index.html"),
-    renderInteractiveDashboardHtml(e2eBase, e2eOpt, scBase, scOpt, embeddedProfiles),
+    renderInteractiveDashboardHtml(e2eBase, e2eOpt, scBase, scOpt, embeddedProfiles, {
+      hwCounters: Boolean(hwSvg),
+      syscallSvgs,
+    }),
   );
 
   console.log(`Generated charts, flamegraphs, and interactive dashboard in ${chartsDir}`);

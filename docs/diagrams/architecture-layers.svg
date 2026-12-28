@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 824 776" width="824" height="776" role="img" aria-labelledby="title desc" shape-rendering="crispEdges">
   <title id="title">Zine layers</title>
-  <desc id="desc">Exploded view of six layers. 1, command line: src/main.zig, src/wasm_main.zig, src/clispec.zig. 2, loader: src/runner.zig, src/pe.zig, src/loader. 3, execution: directly on the CPU on x86 Linux, in 32-bit compat mode on x86_64 Linux, in the interpreter on macOS and WASI. 4, Win32 API: 37 DLL modules in src/win32, thread and process blocks, and the GUI in src/gui. 5, host services: files, paths, clock, random numbers and locks. 6, platform: one of the Linux, macOS and WASI backends, chosen at compile time.</desc>
+  <desc id="desc">Exploded view of six layers. 1, command line: src/main.zig, src/wasm_main.zig, src/clispec.zig. 2, loader: src/runner.zig, src/pe.zig, src/loader. 3, execution: directly on the CPU on x86 Linux, in 32-bit compat mode on x86_64 Linux, in the interpreter on macOS and WASI. 4, Win32 API: 38 DLL modules in src/win32, thread and process blocks, and the GUI in src/gui. 5, host services: files, paths, clock, random numbers and locks. 6, platform: one of the Linux, macOS and WASI backends, chosen at compile time.</desc>
   <style>
     text { font: 13px Tahoma, Verdana, "DejaVu Sans", sans-serif; fill: #000 }
     .m { font: 12px "Lucida Console", Consolas, "DejaVu Sans Mono", Menlo, monospace }
@@ -78,7 +78,7 @@
   <text class="n" x="381" y="412">4</text>
   <text class="h" x="398" y="412" fill="#0A246A">Win32 API</text>
   <text class="m" x="372" y="436">src/win32/</text>
-  <text x="548" y="436">37 DLL modules</text>
+  <text x="548" y="436">38 DLL modules</text>
   <text class="m" x="372" y="456">src/win32/teb.zig</text>
   <text x="548" y="456">Thread and process blocks (TEB, PEB)</text>
   <text class="m" x="372" y="476">src/gui/</text>

@@ -133,7 +133,7 @@
             <div class="wizard-main finish">
               <h2 tabindex="-1">The desktop is yours</h2>
               <p>The icons on the left start everything in this page. The Start menu has the same programs, the documents, a Run box and a Shut Down button.</p>
-              <p>Zine implements <span data-total="full">214</span> of the <span data-total="exports">2,084</span> functions in its <span data-total="dlls">37</span> DLLs fully and <span data-total="partial">1,031</span> in part, so many programs do not run yet. If yours does not, the <a href="#coverage">API list</a> shows what is missing.</p>
+              <p>Zine implements <span data-total="full">232</span> of the <span data-total="exports">2,098</span> functions in its <span data-total="dlls">38</span> DLLs fully and <span data-total="partial">1,100</span> in part, so many programs do not run yet. If yours does not, the <a href="#coverage">API list</a> shows what is missing.</p>
               <p>To see this window again, open Zine on the desktop.</p>
             </div>
           </div>
@@ -163,7 +163,7 @@
                   <h3>On your computer</h3>
                   <p>The downloads have the same Win32 functions and show programs on a desktop like this one, which the zine process serves to your browser.</p>
                   <h3>What to expect</h3>
-                  <p>Of <span data-total="exports">2,084</span> exported functions, <span data-total="full">214</span> are fully and <span data-total="partial">1,031</span> partially implemented. The rest are stubs that let a program start without doing the work, and <span data-total="data">15</span> data exports. See <a href="#coverage">What the status means</a>.</p>
+                  <p>Of <span data-total="exports">2,098</span> exported functions, <span data-total="full">232</span> are fully and <span data-total="partial">1,100</span> partially implemented. The rest are stubs that let a program start without doing the work, and <span data-total="data">17</span> data exports. See <a href="#coverage">What the status means</a>.</p>
                 </article>
 
                 <article id="programs" class="topic" data-book="First steps" data-keys="arguments, C:, drop files, own programs, SQLite, Tiny C Compiler, trace, ZIP, ZINE_TRACE">
@@ -241,7 +241,7 @@
                         <tr><th scope="row">Platform backend</th><td><code>src/platform/native.zig</code></td><td><code>src/platform/native.zig</code></td><td><code>src/platform/native.zig</code></td><td><code>src/platform/macos.zig</code></td><td><code>src/platform/macos.zig</code></td><td><code>src/platform/wasm.zig</code></td></tr>
                         <tr><th scope="row">Guest execution</th><td>Direct native (or <code>--interpret</code>)</td><td>Compat64 <code>CS=0x23</code> (or <code>--interpret</code>)</td><td>Software interpreter (<code>GuestMemory</code>)</td><td>Compat64 LDT (or <code>--interpret</code>)</td><td>Software interpreter (<code>GuestMemory</code>)</td><td>Software interpreter (<code>GuestMemory</code>)</td></tr>
                         <tr><th scope="row">Address space</th><td>Direct 32-bit (exe base <code>0x70000000</code>)</td><td>Low 4 GB via <code>MAP_32BIT</code></td><td>32-bit virtual buffer in <code>mmap</code></td><td>Low 4 GB via Mach VM (<code>__TEXT</code> at <code>0x70000000</code>)</td><td>32-bit virtual buffer in 16 KB <code>mmap</code></td><td>32-bit virtual buffer in WASI linear memory</td></tr>
-                        <tr><th scope="row">Embedded Win32 stubs</th><td>36 modules</td><td>36 modules</td><td>36 modules</td><td>36 modules</td><td>36 modules</td><td>37 modules (includes <code>mspdb60</code>)</td></tr>
+                        <tr><th scope="row">Embedded Win32 stubs</th><td>37 modules</td><td>37 modules</td><td>37 modules</td><td>37 modules</td><td>37 modules</td><td>38 modules (includes <code>mspdb60</code>)</td></tr>
                         <tr><th scope="row">Web UI (HTTP + WS)</th><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>No (host browser provides UI)</td></tr>
                         <tr><th scope="row">Native FLTK 1.4 GUI</th><td>Optional (<code>-Dfltk</code>)</td><td>Optional (<code>-Dfltk</code>)</td><td>Optional (<code>-Dfltk</code>)</td><td>Optional (<code>-Dfltk</code>)</td><td>Optional (<code>-Dfltk</code>)</td><td>No</td></tr>
                         <tr><th scope="row">POSIX threads, pipe, dup</th><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>No (single-threaded)</td></tr>
@@ -255,15 +255,15 @@
 
                 <article id="coverage" class="topic" data-book="Reference" data-title="What the status means" data-keys="API coverage, COM, data export, DLLs, exports, no-op, standalone DLL, stub">
                   <h2>What the status means</h2>
-                  <p>Zine embeds <span data-total="dlls">37</span> DLLs with <span data-total="exports">2,084</span> exports. The list in <a href="#overview" class="js-only">Win32 API</a> is generated from <code>src/win32/</code>.</p>
+                  <p>Zine embeds <span data-total="dlls">38</span> DLLs with <span data-total="exports">2,098</span> exports. The list in <a href="#overview" class="js-only">Win32 API</a> is generated from <code>src/win32/</code>.</p>
                   <div class="table">
                     <table>
                       <thead><tr><th scope="col">Status</th><th scope="col">Exports</th><th scope="col">Meaning</th></tr></thead>
                       <tbody>
-                        <tr><th scope="row"><span class="st st-full" aria-hidden="true"></span>Fully implemented</th><td data-total="full">214</td><td>The source marks the function as complete.</td></tr>
-                        <tr><th scope="row"><span class="st st-partial" aria-hidden="true"></span>Partially implemented</th><td data-total="partial">1,031</td><td>It does its work with gaps, such as options it ignores.</td></tr>
-                        <tr><th scope="row"><span class="st st-stub" aria-hidden="true"></span>Stub or no-op fallback</th><td data-total="stub">824</td><td>It returns a fixed answer so that a program that imports it can start.</td></tr>
-                        <tr><th scope="row"><span class="st st-data" aria-hidden="true"></span>Data export</th><td data-total="data">15</td><td>A variable of the DLL, not a function.</td></tr>
+                        <tr><th scope="row"><span class="st st-full" aria-hidden="true"></span>Fully implemented</th><td data-total="full">232</td><td>The source marks the function as complete.</td></tr>
+                        <tr><th scope="row"><span class="st st-partial" aria-hidden="true"></span>Partially implemented</th><td data-total="partial">1,100</td><td>It does its work with gaps, such as options it ignores.</td></tr>
+                        <tr><th scope="row"><span class="st st-stub" aria-hidden="true"></span>Stub or no-op fallback</th><td data-total="stub">749</td><td>It returns a fixed answer so that a program that imports it can start.</td></tr>
+                        <tr><th scope="row"><span class="st st-data" aria-hidden="true"></span>Data export</th><td data-total="data">17</td><td>A variable of the DLL, not a function.</td></tr>
                       </tbody>
                     </table>
                   </div>

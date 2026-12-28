@@ -73,13 +73,36 @@ for (const src of ["src/gui/app.ts", "src/gui/dialogs.ts", "src/gui/watchdog.ts"
   }
 }
 
-const typeCheck = Bun.spawnSync(["bun", "check", "--no-script", "--no-pretty"], {
-  stdout: "pipe",
-  stderr: "pipe",
-});
-if (typeCheck.exitCode !== 0) {
-  console.error(`check_web: bun check failed:\n${typeCheck.stdout.toString()}${typeCheck.stderr.toString()}`);
-  status = 1;
+const allTsFiles: string[] = [...tsWebFiles];
+for (const dir of ["scripts", "tests/scripts", "tests/performance"]) {
+  for await (const name of new Bun.Glob("*.ts").scan(dir)) {
+    if (!name.endsWith(".d.ts")) allTsFiles.push(`${dir}/${name}`);
+  }
+}
+allTsFiles.sort();
+
+function runTool(label: string, cmd: string[]): boolean {
+  const proc = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });
+  if (proc.exitCode !== 0) {
+    console.error(`check_web: ${label} failed:\n${proc.stdout.toString()}${proc.stderr.toString()}`);
+    status = 1;
+    return false;
+  }
+  return true;
+}
+
+const ranTools: string[] = [];
+if (runTool("bun check", ["bun", "check", "--no-script", "--no-pretty"])) ranTools.push("bun check");
+if (runTool("bun lint", ["bun", "lint", "--quiet", "--no-script", ...allTsFiles])) ranTools.push("bun lint");
+if (runTool("bun fmt", ["bun", "fmt", "--check", "--no-script", ...allTsFiles])) ranTools.push("bun fmt");
+if (Bun.which("biome")) {
+  if (runTool("biome", ["biome", "check", "--diagnostic-level=error"])) ranTools.push("biome");
+}
+if (Bun.which("oxlint")) {
+  if (runTool("oxlint", ["oxlint", "--quiet", ...allTsFiles])) ranTools.push("oxlint");
+}
+if (Bun.which("oxfmt")) {
+  if (runTool("oxfmt", ["oxfmt", "--check", ...allTsFiles])) ranTools.push("oxfmt");
 }
 
 const htmlFiles = gitLsFiles("*.html");
@@ -116,5 +139,5 @@ if (status !== 0) {
 
 const total = tsWebFiles.length + jsFiles.length + inlineCount;
 console.log(
-  `check_web: ${tsWebFiles.length} TS, ${jsFiles.length} JS, and ${inlineCount} inline scripts pass (${total} total, bun check ok)`,
+  `check_web: ${tsWebFiles.length} TS, ${jsFiles.length} JS, and ${inlineCount} inline scripts pass (${total} total, ${ranTools.join(" + ")} ok)`,
 );

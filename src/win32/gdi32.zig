@@ -11,6 +11,8 @@ const runtime = @import("../runtime.zig");
 const object = @import("gdi32/object.zig");
 const dc = @import("gdi32/dc.zig");
 const drawing = @import("gdi32/drawing.zig");
+const clipping = @import("gdi32/clipping.zig");
+const shape = @import("gdi32/shape.zig");
 
 pub const state = @import("gdi32/state.zig");
 pub const nextHandle = state.nextHandle;
@@ -39,6 +41,8 @@ pub const getDc = state.getDc;
 pub const copyDc = state.copyDc;
 pub const unregisterDc = state.unregisterDc;
 pub const registerDc = state.registerDc;
+pub const setDcArea = state.setDcArea;
+pub const setDcClip = state.setDcClip;
 pub const setDcOrigin = state.setDcOrigin;
 pub const getDcOrigin = state.getDcOrigin;
 pub const bindDcBitmap = state.bindDcBitmap;
@@ -71,7 +75,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CreatePalette", object.stub_CreatePalette);
     try environment.addBuiltinExportComptime(m, "SelectPalette", object.stub_SelectPalette);
     try environment.addBuiltinExportComptime(m, "RealizePalette", object.stub_RealizePalette);
-    try environment.addBuiltinExportComptime(m, "CreateRectRgn", object.stub_CreateRectRgn);
+    try environment.addBuiltinExportComptime(m, "CreateHatchBrush", object.CreateHatchBrush);
+    try environment.addBuiltinExportComptime(m, "CreateDIBPatternBrushPt", object.CreateDIBPatternBrushPt);
     try environment.addBuiltinExportComptime(m, "CreateBrushIndirect", object.CreateBrushIndirect);
     try environment.addBuiltinExportComptime(m, "CreatePenIndirect", object.CreatePenIndirect);
     try environment.addBuiltinExportComptime(m, "CreateFontA", object.CreateFontA);
@@ -101,6 +106,9 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "SetROP2", dc.SetROP2);
     try environment.addBuiltinExportComptime(m, "GetTextMetricsA", dc.GetTextMetricsA);
     try environment.addBuiltinExportComptime(m, "GetTextMetricsW", dc.GetTextMetricsW);
+    try environment.addBuiltinExportComptime(m, "GdiAlphaBlend", drawing.AlphaBlend);
+    try environment.addBuiltinExportComptime(m, "GdiGradientFill", drawing.GradientFill);
+    try environment.addBuiltinExportComptime(m, "GdiTransparentBlt", drawing.TransparentBlt);
     try environment.addBuiltinExportComptime(m, "GetTextExtentPoint32A", dc.GetTextExtentPoint32A);
     try environment.addBuiltinExportComptime(m, "GetTextExtentPoint32W", dc.GetTextExtentPoint32W);
     try environment.addBuiltinExportComptime(m, "SetTextAlign", dc.SetTextAlign);
@@ -112,11 +120,13 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "TranslateCharsetInfo", dc.stub_TranslateCharsetInfo);
     try environment.addBuiltinExportComptime(m, "GetCharWidthA", dc.GetCharWidthA);
     try environment.addBuiltinExportComptime(m, "GetCharWidth32A", dc.GetCharWidthA);
-    try environment.addBuiltinExportComptime(m, "GetCharWidthW", dc.GetCharWidthA);
-    try environment.addBuiltinExportComptime(m, "GetCharWidth32W", dc.GetCharWidthA);
+    try environment.addBuiltinExportComptime(m, "GetCharWidthW", dc.GetCharWidthW);
+    try environment.addBuiltinExportComptime(m, "GetCharWidth32W", dc.GetCharWidthW);
     try environment.addBuiltinExportComptime(m, "SetWindowExtEx", dc.SetWindowExtEx);
     try environment.addBuiltinExportComptime(m, "SetViewportExtEx", dc.SetViewportExtEx);
-    try environment.addBuiltinExportComptime(m, "RectVisible", dc.stub_RectVisible);
+    inline for (.{ "SetPolyFillMode", "GetPolyFillMode", "SetArcDirection", "GetArcDirection", "GetROP2", "GetStretchBltMode", "GetMapMode", "GetWindowExtEx", "LPtoDP", "DPtoLP", "SetBrushOrgEx" }) |name|
+        try environment.addBuiltinExportComptime(m, name, @field(dc, name));
+    try environment.addBuiltinExportComptime(m, "GetViewportExtEx", dc.GetWindowExtEx);
     try environment.addBuiltinExportComptime(m, "GetBkMode", dc.GetBkMode);
     try environment.addBuiltinExportComptime(m, "GetBkColor", dc.GetBkColor);
     try environment.addBuiltinExportComptime(m, "CreateDCW", dc.CreateDCA);
@@ -131,20 +141,11 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "SetPixel", drawing.SetPixel);
     try environment.addBuiltinExportComptime(m, "GetPixel", drawing.GetPixel);
     try environment.addBuiltinExportComptime(m, "MoveToEx", drawing.MoveToEx);
-    try environment.addBuiltinExportComptime(m, "LineTo", drawing.LineTo);
-    try environment.addBuiltinExportComptime(m, "Rectangle", drawing.Rectangle);
     try environment.addBuiltinExportComptime(m, "SetDIBitsToDevice", drawing.SetDIBitsToDevice);
     try environment.addBuiltinExportComptime(m, "GetDIBits", drawing.GetDIBits);
     try environment.addBuiltinExportComptime(m, "PatBlt", drawing.PatBlt);
     try environment.addBuiltinExportComptime(m, "ExtTextOutA", drawing.ExtTextOutA);
     try environment.addBuiltinExportComptime(m, "ExtTextOutW", drawing.ExtTextOutW);
-    try environment.addBuiltinExportComptime(m, "IntersectClipRect", drawing.stub_IntersectClipRect);
-    try environment.addBuiltinExportComptime(m, "ExcludeClipRect", drawing.stub_IntersectClipRect);
-    try environment.addBuiltinExportComptime(m, "CombineRgn", drawing.stub_CombineRgn);
-    try environment.addBuiltinExportComptime(m, "Ellipse", drawing.Ellipse);
-    try environment.addBuiltinExportComptime(m, "RoundRect", drawing.RoundRect);
-    try environment.addBuiltinExportComptime(m, "Polygon", drawing.Polygon);
-    try environment.addBuiltinExportComptime(m, "Polyline", drawing.Polyline);
 
     try environment.addBuiltinExportComptime(m, "GetTextFaceA", dc.GetTextFaceA);
     try environment.addBuiltinExportComptime(m, "GetTextFaceW", dc.GetTextFaceW);
@@ -160,13 +161,27 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetDIBColorTable", object.GetDIBColorTable);
     try environment.addBuiltinExportComptime(m, "SetDIBColorTable", object.SetDIBColorTable);
     try environment.addBuiltinExportComptime(m, "SetDIBits", drawing.SetDIBits);
-    try environment.addBuiltinExportComptime(m, "GetTextExtentExPointW", dc.GetTextExtentExPointA);
+    try environment.addBuiltinExportComptime(m, "GetTextExtentExPointW", dc.GetTextExtentExPointW);
     try environment.addBuiltinExportComptime(m, "CreateFontW", object.CreateFontW);
     try environment.addBuiltinExportComptime(m, "GetCurrentPositionEx", dc.GetCurrentPositionEx);
     try environment.addBuiltinExportComptime(m, "EnumFontsA", object.EnumFontsA);
     try environment.addBuiltinExportComptime(m, "GetTextAlign", dc.GetTextAlign);
     try environment.addBuiltinExportComptime(m, "CreateICA", dc.CreateDCA);
-    try environment.addBuiltinExportComptime(m, "PtVisible", dc.PtVisible);
+
+    // Lines and shapes (shape.zig)
+    inline for (.{
+        "LineTo",     "Rectangle",    "RoundRect", "Ellipse", "Polygon", "PolyPolygon", "Polyline", "PolylineTo", "PolyPolyline",
+        "PolyBezier", "PolyBezierTo", "Arc",       "ArcTo",   "Chord",   "Pie",
+    }) |name| try environment.addBuiltinExportComptime(m, name, @field(shape, name));
+
+    // Regions (clipping.zig)
+    inline for (.{
+        "CreateRectRgn",    "CreateRectRgnIndirect", "SetRectRgn",    "CreateRoundRectRgn", "CreateEllipticRgn", "CreateEllipticRgnIndirect",
+        "CreatePolygonRgn", "CreatePolyPolygonRgn",  "CombineRgn",    "OffsetRgn",          "EqualRgn",          "GetRgnBox",
+        "PtInRegion",       "RectInRegion",          "FillRgn",       "PaintRgn",           "InvertRgn",         "FrameRgn",
+        "SelectClipRgn",    "ExtSelectClipRgn",      "OffsetClipRgn", "IntersectClipRect",  "ExcludeClipRect",   "GetClipRgn",
+        "GetClipBox",       "PtVisible",             "RectVisible",
+    }) |name| try environment.addBuiltinExportComptime(m, name, @field(clipping, name));
 
     // Not implemented: these return 0, for failure or for nothing to report.
     inline for (.{
@@ -174,27 +189,27 @@ pub fn register(environment: *env.Environment) !void {
             "GdiFlush",
         } },
         .{ 1, .{
-            "AbortDoc",  "CreateBitmapIndirect", "CreateRectRgnIndirect", "DeleteEnhMetaFile", "EndDoc", "EndPage",
+            "AbortDoc",  "CreateBitmapIndirect", "DeleteEnhMetaFile", "EndDoc", "EndPage",
             "GetLayout", "StartPage",
         } },
         .{ 2, .{
-            "CopyEnhMetaFileA",   "GetClipBox",    "GetClipRgn",        "GetNearestPaletteIndex",
-            "PlayMetaFile",       "ResizePalette", "SelectClipRgn",     "SetAbortProc",
-            "SetEnhMetaFileBits", "SetLayout",     "SetMetaFileBitsEx", "StartDocA",
-            "StartDocW",
+            "CopyEnhMetaFileA", "GetNearestPaletteIndex",
+            "PlayMetaFile",     "ResizePalette",
+            "SetAbortProc",     "SetEnhMetaFileBits",
+            "SetLayout",        "SetMetaFileBitsEx",
+            "StartDocA",        "StartDocW",
         } },
         .{ 3, .{
-            "CreatePolygonRgn",             "DPtoLP",            "FillRgn", "GetBitmapBits", "GetEnhMetaFileBits", "GetEnhMetaFileHeader",
-            "GetEnhMetaFilePaletteEntries", "GetMetaFileBitsEx", "LPtoDP",  "OffsetRgn",     "PlayEnhMetaFile",    "PolyBezier",
-            "PtInRegion",
+            "GetBitmapBits",                "GetEnhMetaFileBits", "GetEnhMetaFileHeader",
+            "GetEnhMetaFilePaletteEntries", "GetMetaFileBitsEx",  "PlayEnhMetaFile",
         } },
         .{ 4, .{
-            "EnumFontFamiliesW",  "EnumFontsW",           "EnumMetaFile",  "GetPaletteEntries", "GetSystemPaletteEntries",
-            "PlayMetaFileRecord", "SetBitmapDimensionEx", "SetBrushOrgEx",
+            "EnumFontFamiliesW",  "EnumFontsW",           "EnumMetaFile", "GetPaletteEntries", "GetSystemPaletteEntries",
+            "PlayMetaFileRecord", "SetBitmapDimensionEx",
         } },
         .{ 5, .{
             "EnumFontFamiliesExA", "EnumFontFamiliesExW", "Escape", "ExtCreatePen", "ExtFloodFill",
-            "GetWinMetaFileBits",  "SetRectRgn",
+            "GetWinMetaFileBits",
         } },
         .{ 6, .{
             "LineDDA", "ScaleWindowExtEx",

@@ -61,8 +61,8 @@ pub fn register(environment: *env.Environment) !void {
         "_flushall", "setvbuf", "rewind", "ferror", "feof",   "freopen", "fgets", "_fsopen", "_fcloseall", "_fdopen",
     });
     try registerNamed(environment, fmt, &.{
-        "__stdio_common_vfprintf", "__stdio_common_vsprintf", "__stdio_common_vfscanf", "__stdio_common_vsscanf", "puts", "fputs",
-        "vprintf",                 "vfprintf",                "_vsnprintf",             "_vsnwprintf",
+        "__stdio_common_vfprintf", "__stdio_common_vsprintf", "__stdio_common_vfscanf", "__stdio_common_vsscanf", "puts",     "fputs",
+        "vprintf",                 "vfprintf",                "_vsnprintf",             "_vsnwprintf",            "vsprintf",
     });
     try registerNamed(environment, misc, &.{
         "mbtowc", "setlocale", "localeconv", "qsort", "bsearch", "_errno", "strerror", "perror", "_pclose", "rand", "srand", "abs", "labs", "llabs",
@@ -103,7 +103,7 @@ pub fn register(environment: *env.Environment) !void {
         .{ "_strerror", misc.strerrorWithMessage },                  .{ "_flsbuf", io.fputc },
         .{ "_filbuf", io.fgetc },                                    .{ "_CxxThrowException", CxxThrowException },
         .{ "?terminate@@YAXXZ", terminate },                         .{ "_ltow", string.itow },
-        .{ "wcscoll", string.wcscmp },
+        .{ "wcscoll", string.wcscmp },                               .{ "raise", process.raise },
     }) |alias| try environment.addBuiltinExportComptime(m, alias[0], alias[1]);
     // Unsupported: these report failure, or nothing where there is none to report.
     inline for (.{

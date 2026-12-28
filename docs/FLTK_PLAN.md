@@ -1,7 +1,7 @@
 # FLTK GUI backend: renderer abstraction and native pipeline
 
 > Status: complete except audio playback, which has no FLTK backend. Checked against
-> `src/gui/` on 2026-12-23. Current state lives in
+> `src/gui/` on 2026-12-28. Current state lives in
 > [`STATUS.md`](STATUS.md) and [`TODO.md`](TODO.md).
 
 ## Goal
@@ -16,8 +16,9 @@ dispatches Win32 GUI elements to native FLTK widgets and renders the framebuffer
 graph TD
     subgraph "Win32 Stubs (callers)"
         U32["user32 (window, dialog, menu, message, input)"]
-        COM["comdlg32 (file/font dialogs)"]
-        CTL["comctl32 (status bar, image lists)"]
+        COM["comdlg32 (common dialogs)"]
+        CTL["comctl32 (status bar, toolbars, image lists)"]
+        GDI["gdi32 (text in host fonts)"]
         DD["ddraw / d3d8 (framebuffer blit)"]
         DS["dsound / winmm (audio)"]
         DI["dinput (keyboard state)"]
@@ -34,6 +35,7 @@ graph TD
     U32 --> R
     COM --> R
     CTL --> R
+    GDI --> R
     DD --> R
     DS --> R
     DI --> R
@@ -50,6 +52,8 @@ graph TD
 - `web_ui.zig` serializes everything to JSON and pushes it over WebSocket.
 - `fltk_ui.zig` has one entry point, `send(Command)`, which copies the command's strings and queues it for the FLTK event loop thread.
 - `fltk_bridge.cpp` is a C++ bridge with C-callable wrappers around FLTK 1.4 widgets.
+- Only the FLTK backend places controls where the guest wants them (`renderer.placesControls()`). Such calls use `toFltk` alone, and the web page keeps its own layout.
+- GDI text comes from a font sheet: the FLTK thread draws the 224 characters of a font once (`fltk_draw_font`), and [`font_sheet.zig`](../src/gui/font_sheet.zig) keeps their coverage for the guest's thread.
 - An output function in `renderer.zig` calls both `pushRecord` (JSON for the web clients) and `toFltk` (a `Command`). Each does nothing when another backend is active.
 - Win32 stubs set the input callbacks (`on_command`, `on_resize`, `on_key_event`, `on_close`, etc.), and the backends call them when user input arrives.
 
@@ -63,8 +67,8 @@ built with CMake, while Zig's build system compiles this one file directly.
 | File | Purpose |
 |---|---|
 | [`fltk_bridge.h`](../src/gui/fltk_bridge.h) | C header: the `fltk_*` functions, the `FLTK_EVT_*` events, and `fltk_callbacks`, handed to `fltk_init` |
-| [`fltk_bridge.cpp`](../src/gui/fltk_bridge.cpp) | `ZineWindow` (guest input), `ZineDialog` (every dialog), controls, menus, Win2K colors, key code → VK mapping |
-| [`fltk_ui.zig`](../src/gui/fltk_ui.zig) | `Command` queue, JSON records (menus, dialogs, icon, file filters) → bridge calls, event dispatch |
+| [`fltk_bridge.cpp`](../src/gui/fltk_bridge.cpp) | `ZineWindow` (guest input), `ZineDialog` (every dialog), controls, menus, Win2K look, key code → VK mapping |
+| [`fltk_ui.zig`](../src/gui/fltk_ui.zig) | `Command` queue, JSON records (menus, dialogs, icon) → bridge calls, event dispatch |
 
 `zig build -Dfltk` compiles the bridge against the system FLTK 1.4 headers and
 links the shared libraries. [`USER_GUIDE.md`](USER_GUIDE.md) lists the supported
@@ -77,19 +81,31 @@ zig-out/bin/zine.x86_64 --fltk path/to/gui_app.exe
 
 ### Win32 to FLTK widget mapping
 
-| Feature | FLTK widget | Bridge calls |
+The `Zine*` classes derive from the FLTK widget named after them and draw it as Windows 2000 does.
+
+| Feature | Widget | Bridge calls |
 |---|---|---|
-| Main window | `Fl_Double_Window`, `Fl_Menu_Bar`, `Fl_Box` canvas | `fltk_init`, `fltk_set_title`, `fltk_resize_window`, `fltk_set_framebuf` |
-| Window icon | `Fl_ICO_Image` | `fltk_set_icon` |
-| Menu bar, context menu | one `Fl_Menu_Item` array | `fltk_menu_item`, `fltk_menu_submenu`, `fltk_menu_show_bar`, `fltk_menu_popup` |
-| Controls | `Fl_Button`, `Fl_Input`, `Fl_Hold_Browser`, `Fl_Choice`, `Fl_Tabs`, `Fl_Progress`, `Fl_Slider`, `Fl_Spinner`, `Fl_Box` | `fltk_add_control`, `fltk_update_control_*`, `fltk_set_listbox_items` |
-| Status bar | `Fl_Box` with N pane boxes on it | `fltk_statusbar_set_parts`, `fltk_statusbar_set_text` |
-| Edit control | `Fl_Input` / `Fl_Multiline_Input` | `fltk_edit_*` |
-| Message box, guest dialogs | `ZineDialog` | `fltk_message_box`, `fltk_show_dialog`, `fltk_add_dialog_item` |
-| File dialog | `Fl_Native_File_Chooser` | `fltk_open_file_dialog` |
+| Main window | `ZineWindow` (`Fl_Double_Window`), `ZineMenuBar`, `ZineCanvas` | `fltk_init`, `fltk_set_title`, `fltk_resize_window`, `fltk_set_window_margins`, `fltk_set_framebuf` |
+| Window icon | `Fl_ICO_Image` with the mask FLTK leaves out | `fltk_set_icon` |
+| Menu bar, context menu | one `Fl_Menu_Item` array, in the main window or a dialog | `fltk_menu_item`, `fltk_menu_submenu`, `fltk_menu_show_bar`, `fltk_menu_popup` |
+| Button, check box, radio button, group box | `ZineButton`, `ZineCheck`, `ZineGroup` | `fltk_add_control`, `fltk_set_control_pictures` (owner-drawn, bitmaps, icons) |
+| Static, link, unknown class | `ZineText`, `ZineLink` | `fltk_update_control_text` |
+| Edit | `ZineField` (`Fl_Input`), `ZineEditor` (`Fl_Text_Editor`) | `fltk_edit_*` for the main window's, `fltk_select_control_text`, `fltk_set_control_limit` |
+| List box, list view, tree view | `ZineList` (`Fl_Hold_Browser`) | `fltk_set_listbox_items`, `fltk_set_list_columns`, `fltk_set_list_pictures` |
+| Combo box | `ZineChoice` for a list alone, `ZineCombo` with a field | `fltk_set_listbox_items` |
+| Toolbar, rebar | `ZineToolbar`, `Fl_Box` | `fltk_set_toolbar` |
+| Scroll bar, trackbar, up-down | `ZineScrollBar`, `ZineTrackbar`, `ZineSpinner` | `fltk_set_scroll`, `fltk_set_track_steps`, `fltk_set_spin_buddy` |
+| Tabs, progress bar, header, status bar with size grip | `ZineTabs`, `ZineProgress`, `ZineHeader`, `ZineStatusBar` | `fltk_update_control_*`, `fltk_statusbar_*` |
+| Calendar, hot key, date | `ZineCalendar`, `ZineHotkey`, `ZineText` | `fltk_update_control_text` |
+| Font, style, order and place of a control | any | `fltk_set_control_font`, `fltk_set_control_style`, `fltk_place_control` |
+| Message box, guest dialogs | `ZineDialog`, one over the other | `fltk_message_box`, `fltk_show_dialog`, `fltk_add_dialog_item` |
+| File dialog | `ZineFileDialog`; [`file_browser.zig`](../src/win32/comdlg32/file_browser.zig) lists the folders | `fltk_open_file_dialog`, `fltk_add_file` |
 | Color, font, print, page setup, find/replace dialogs | `ZineDialog` | `fltk_open_*_dialog` |
 | Clipboard (guest → host) | `Fl::copy()` | `fltk_set_clipboard` |
 | Audio | Needs an external library (miniaudio, PortAudio) | none |
+
+Before a menu opens, `FLTK_EVT_MENU_OPEN` lets the guest answer `WM_INITMENU` for up to 100 ms.
+A key that the focused control does not use goes to the guest, for its accelerators.
 
 ### Event loop integration
 
@@ -115,26 +131,22 @@ context menu that the guest waits for, the guest gets its default answer.
 ## Win2K theming strategy
 
 FLTK's visual model was designed around the same Win95/2000-era 3D border system that
-`win2k.css` replicates. The bridge sets the Win2K system colors at init:
+`win2k.css` replicates. The bridge runs `Fl::scheme("none")` and replaces the box types,
+label types and colors (`set_look`):
 
-| CSS variable | Hex | Status |
-|---|---|---|
-| `--sys-face` (`FL_BACKGROUND_COLOR`) | `#D4D0C8` | ✅ Set in `fltk_init()` |
-| `--sys-window` (`FL_BACKGROUND2_COLOR`) | `#FFFFFF` | ✅ Set |
-| `--sys-text` (`FL_FOREGROUND_COLOR`) | `#000000` | ✅ Set |
-| `--sys-sel` (`FL_SELECTION_COLOR`) | `#0A246A` | ✅ Set |
-| `--sys-gray-text` (`FL_INACTIVE_COLOR`) | `#595959` | ✅ Set |
-
-The bridge uses `Fl::scheme("none")`, the classic look closest to Win2K.
-
-### Future theming work
-
-| Element | Approach |
+| Element | Source |
 |---|---|
-| Custom 3D box types | `Fl::set_boxtype()` with custom draw functions |
-| Title bar gradient | Custom `draw()` override with interpolated RGB |
-| Caption button glyphs | Custom `Fl_Button` subclass |
-| Font: MS Sans Serif/Tahoma | `Fl::set_font(FL_HELVETICA, "Tahoma")` |
+| System colors | the `sys_*` constants, from the `--sys-*` variables of `win2k.css` |
+| Disabled text | `#808080` over a white copy one pixel down and right |
+| 3D edges | box types that draw `DrawEdge`'s lines |
+| Font | the first of Tahoma, DejaVu Sans Condensed and Verdana that the host has, at 11 pixels |
+| Icons | `src/gui/win2kcss/icons/*.svg`, and `src/win32/shell32/icons.bin` made by `scripts/shell-icons.ts` |
+
+The window manager draws the title bar and its buttons.
+
+FLTK sets these limits: a separator in a menu is as high as an entry, the last entry is a
+pixel short, the caret is two pixels wide, a scroll bar shorter than three times its width
+has no arrows, and an unfocused text editor dims its selection.
 
 ## Verification
 

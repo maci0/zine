@@ -11,7 +11,7 @@ Last verified: 2026-08-08 (dated baseline; re-measurement requires external MSVC
 | Native x86 (interpreter, web backend) | **158 PASS / 0 FAIL** | `SKIP_BUILD=1 ./tests/test_msvc_cli.sh --native` |
 | Native x86_64 (compat mode) | **158 PASS / 0 FAIL** | `SKIP_BUILD=1 ./tests/test_msvc_cli.sh --native64` |
 | WASM32 (wasmtime) | **128 PASS / 0 FAIL** | `SKIP_BUILD=1 ./tests/test_msvc_cli.sh --wasmtime` |
-| FLTK (x86_64, Xvfb) | **20 PASS / 0 FAIL** | `SKIP_BUILD=1 ./tests/fltk_smoke.sh` |
+| FLTK (x86_64, Xvfb), 2026-12-28 | 18 PASS / 2 FAIL (`dlgt_app`, `clr_gui`) | `SKIP_BUILD=1 ./tests/fltk_smoke.sh` |
 
 Builds (Zig 0.17.1; do not pass `--` between `zig build` and `-D` flags):
 
@@ -37,7 +37,7 @@ Both wasm32 builds write `zig-out/bin/zine.wasm32.wasm`: rebuild plain (`zig bui
 - Hot-block counters log at 10/100/1000/10000 hits and print a summary on normal exit.
 - Fixed in that slice: CF/OF calculation in `translateAlu`/`translateGroup1` (ADD/SUB/CMP), FS-relative memory ops via `JitCpuState.fs_base`, and 8/16-bit register masking preserving upper bits (AH/CH/DH/BH at offset 8).
 
-The MSVC suite tests CLI tools end-to-end (`CL`/`LINK`/`RC`/`CVTRES`/`DUMPBIN`/`LIB`, etc.), startup checks (`NMAKE`, `MIDL`, `MC`, `UNDNAME`, `EDITBIN`, etc.), and GUI apps against the web backend. `tests/fltk_smoke.sh` runs 20 self-exiting GUI apps under Xvfb with `zine.x86_64 --fltk` (20/0 green); interactive dialogs (ChooseColor/ChooseFont/Print/PageSetup/Find) and context menus were verified manually under Xvfb.
+The MSVC suite tests CLI tools end-to-end (`CL`/`LINK`/`RC`/`CVTRES`/`DUMPBIN`/`LIB`, etc.), startup checks (`NMAKE`, `MIDL`, `MC`, `UNDNAME`, `EDITBIN`, etc.), and GUI apps against the web backend. `tests/fltk_smoke.sh` runs 20 self-exiting GUI apps under Xvfb with `zine.x86_64 --fltk`; common dialogs, menus and the controls of Notepad, Notepad2, Calculator, Minesweeper, Task Manager, Sound Recorder, PuTTY and PuTTYgen were checked by eye under Xvfb on 2026-12-28.
 
 ## Implemented Windows GUI surface (web and FLTK backends)
 
@@ -52,7 +52,8 @@ operation is implemented once:
   SetWindowTextA updates) serves Button/Static children, dialog control texts, and the
   selected-item text of ListBox/ComboBox.
 - Menus: parsed PE menu resources, Win2K-styled dropdowns, accelerator underlines, and
-  `TrackPopupMenu` context menus (web popup / `Fl_Menu_Button`).
+  `TrackPopupMenu` context menus. `WM_INITMENU` and `WM_INITMENUPOPUP` come before a menu
+  opens; accelerator tables (LoadAccelerators, TranslateAccelerator) work.
 - Dialogs: DialogBoxParamA from PE dialog templates (DLU-to-pixel scaling), modal
   dialogs on FLTK, `WM_INITDIALOG`, control inventory and item text.
 - Common controls: Button/Static, status bar (`msctls_statusbar32`), progress bar
@@ -62,9 +63,14 @@ operation is implemented once:
   guest clipboard writes.
 - Window icon: RT_ICON and RT_GROUP_ICON extraction (`loader/icon_parser.zig`),
   base64-encoded and shown in the title bar, taskbar, and favicon.
-- File dialogs: GetOpenFileNameA and GetSaveFileNameA (web file upload via WS / native
-  FLTK `Fl_Native_File_Chooser`) fill in the OPENFILENAMEA fields.
-- Keyboard: TranslateMessage produces WM_CHAR (US layout, Shift handled), and
+- GDI text: with FLTK, in the selected font of the host (CP1252 characters, no rotation),
+  measured by the same glyphs (`gui/font_sheet.zig`); otherwise in a built-in 5x7 font.
+  DrawText/DrawTextEx break, align, clip, and shorten.
+- File dialogs: GetOpenFileNameA/W and GetSaveFileNameA/W fill in the OPENFILENAME fields.
+  The web page uploads a file. FLTK shows the Windows 2000 dialog over `C:\` and `Z:\` and
+  honors title, folder, filters, default extension, and the flags for missing and existing
+  files; it picks one file.
+- Keyboard: TranslateMessage produces WM_CHAR (US layout, with Shift and Control), and
   GetKeyboardState/GetKeyState read renderer state. `GetAsyncKeyState` is registered to
   the same `GetKeyState` handler, so it reports the current key state without the
   low-bit "pressed since last call" semantics Win32 specifies. `PeekMessageA` is a
@@ -77,7 +83,8 @@ operation is implemented once:
 - Edit controls: WM_CHAR insertion into the control buffer, WM_GETTEXT/GetWindowText
   read-back (edit control and main-window title), EM_SETSEL/EM_GETSEL/EM_REPLACESEL/
   EM_LIMITTEXT/EM_SETREADONLY, and WM_COPY. Text typed in a dialog reaches its edit
-  control with `EN_CHANGE`; a control holds at most 512 bytes.
+  control with `EN_CHANGE`; a control holds at most 64 KB, of which
+  the web page lets the user type 512 characters.
 - RichEdit: detection of the `RichEdit20A`/`RICHEDIT`/`RichEdit` classes, which share
   the EDIT text code (real RichEdit is an EDIT superset), plus the RichEdit 2.0 EM_*
   messages: EM_EXGETSEL/EM_EXSETSEL (CHARRANGE), EM_GETSELTEXT, EM_GETTEXTRANGE
@@ -93,18 +100,18 @@ operation is implemented once:
 - Checkboxes and radio buttons: BM_* get/set-check, auto-toggle on click, WS_GROUP
   radio-group mutual exclusion.
 - ListBox: LB_* messages (add/count/get text/selection/delete) go to the shared
-  item-list operations. The web backend renders `.win2k-listbox`; FLTK uses an `Fl_...`
-  list widget.
-- ComboBox: CB_* messages. The web backend renders a dropdown and list; FLTK uses
-  `Fl_Choice`.
+  item-list operations, up to 4096 rows. The web backend renders `.win2k-listbox`; FLTK
+  uses a `Fl_Hold_Browser` for lists and trees.
+- ComboBox: CB_* messages. The web backend renders a dropdown and list; FLTK has
+  the drop-down list and the one with a field.
 - TabControl: TCM_* messages. The MSVC6 SDK uses `0x1307`/`0x130C` (TCIF_PARAM-era)
   numbers that differ from newer SDKs, and Zine handles them explicitly.
 - ListView: LVM_* messages (columns/items/selection), shown as web table rows or an
-  FLTK browser.
+  FLTK browser with columns, icons, sorting, and virtual rows.
 - TreeView: TVM_* messages (TVM_INSERTITEMA at 0x1100 with TVINSERTSTRUCT, TVM_GETITEMA
   with the TVITEM layout: index in `hItem` +4, output buffer `pszText` +16). The web
-  backend renders `.win2k-treeview`; FLTK uses `Fl_Hold_Browser` with the items
-  rendered flat.
+  backend renders `.win2k-treeview`; FLTK draws lines, buttons,
+  and icons.
 - Header control: HDM_* messages (HDM_INSERTITEMA pszText at +8), shown as a web
   `.win2k-header` bar.
 - UpDown, Trackbar, and DateTimePicker: msctls_updown32 (UDM_SETRANGE32/GETRANGE32/
@@ -112,10 +119,14 @@ operation is implemented once:
   (TBM_SETRANGE/GETRANGEMIN/MAX/SETPOS/GETPOS), and SysDateTimePick32
   (DTM_SETSYSTEMTIME/GETSYSTEMTIME with a SYSTEMTIME mirror; MSVC6 has GDT_VALID = 0,
   unlike modern SDKs). The web backend shows a range input, a value box, and date text;
-  FLTK uses Fl_Slider, Fl_Spinner, and a box.
+  FLTK has a trackbar with ticks, arrows beside the buddy, and a field without a drop-down.
 - MonthCal, Tooltip, and Animation: SysMonthCal32 (MCM_GETCURSEL/SETCURSEL/GETTODAY/
   SETTODAY with SYSTEMTIME), tooltips_class32 (TTM_ADDTOOLA captures the tip text;
   TTM_ACTIVATE/DELTOOL/SETMAXTIPWIDTH), and SysAnimate32 (ACM_OPEN/PLAY/STOP).
+- FLTK only: controls stand where the program puts them, with its fonts (WM_SETFONT),
+  stacking, focus, disabled state, pictures, and WM_DRAWITEM; toolbars, rebars, image
+  lists, and the system image list (SHGetFileInfo); scroll bars of windows and controls;
+  menu bars in dialogs, dialogs over dialogs, and the size grip.
 - WM_CTLCOLOR: brush color mapping (system colors and CreateSolidBrush), applied by the
   renderer on both backends.
 - ChooseColor: ChooseColorA with a host color chooser (FLTK `Fl_Color_Chooser` / web
@@ -129,7 +140,7 @@ operation is implemented once:
 - PrintDlg: PrintDlgA/W with a host print dialog (web page-range/copies form / FLTK
   modal). It writes back nFromPage/nToPage/nCopies, returns a dummy printer DC on
   PD_RETURNDC, and returns without any UI on PD_RETURNDEFAULT.
-- FindText and ReplaceText: modeless Find/Replace dialogs (FindTextA/ReplaceTextA return
+- FindText and ReplaceText: modeless Find/Replace dialogs (FindTextA/W and ReplaceTextA/W return
   a dialog hwnd and the app keeps pumping). Host actions (find_next / replace /
   replace_all / close) fill the caller's FINDREPLACEA (lpstrFindWhat/lpstrReplaceWith/
   Flags incl. FR_FINDNEXT/FR_DOWN/FR_MATCHCASE/FR_REPLACE*) and post the registered
@@ -185,15 +196,15 @@ and LIB.EXE (which spawns link.exe). That slice fixed two root causes:
 - Win32 API layers: KERNEL32, MSVCRT, USER32, GDI32, NTDLL, COMDLG32, ADVAPI32 (registry
   via `registry.toml`), SHELL32, COMCTL32, SHLWAPI, DDRAW/D3D7, D3D8, DSOUND, DINPUT(8),
   WINMM, WS2_32/WSOCK32, OLEAUT32, MSS32, MFC42 (ordinal dummy stubs), IMAGEHLP, RPCRT4,
-  and the remaining stub modules (37 in total, mspdb60 WASM-only). See
+  and the remaining stub modules (38 in total, mspdb60 WASM-only). See
   `ARCHITECTURE.md` for the module map.
 - MSVC CLI toolchain: CL, LINK, RC (including `NAME ICON "file.ico"`, which produces
   RT_ICON and RT_GROUP_ICON), CVTRES, DUMPBIN, LIB, NMAKE, UNDNAME, EDITBIN, MIDL, MC,
   and more. `.bat`/`.cmd` wrappers (VCVARS32.BAT) are parsed natively. See
   `CLI_STATUS.md`.
 - PE loading: imports and relocations, resource trees (dialogs, menus, icons, string
-  tables, version), and DLL mode. `zig build -Ddll=all` builds 36 stub DLLs as real
-  Windows DLLs; the 37th embedded module, `mpr`, has no external DLL entry point in
+  tables, version), and DLL mode. `zig build -Ddll=all` builds 37 stub DLLs as real
+  Windows DLLs; the 38th embedded module, `mpr`, has no external DLL entry point in
   `build.zig`.
 - x86 core: interpreter with decode cache, SSE/SSE2, x87 FPU, and an x86-to-WASM JIT
   compiler with end-to-end host execution via `zine-host` / `-Djit_host=true` (see the

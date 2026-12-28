@@ -15,17 +15,10 @@ var io_instance: std.Io = std.Options.debug_io;
 var gpa_instance: ?std.mem.Allocator = null;
 var environ_instance: std.process.Environ = .empty;
 
-/// Maximum number of registered guest->host thunks.
-///
-/// Lives here (not in `x86/thunks.zig`) so both the thunk registry and the
-/// profiler's parallel stats tables can size from one constant without the
-/// profiler importing x86-core internals.
+/// Max registered guest->host thunks (shared by thunk registry and profiler without circular imports).
 pub const MAX_THUNKS = 4096;
 
-/// Directory of the main executable as a Win32 path (backslash-separated),
-/// terminated with a trailing `\`. Set at startup, before guest code runs.
-/// Lives here rather than in the kernel32 stub facade so low-level bridges
-/// (`win32/host_io.zig`) can read it without importing API stub modules.
+/// Main executable Win32 directory with trailing `\`, set at startup for low-level bridges (`win32/host_io.zig`).
 pub var main_exe_dir: []u8 = &.{};
 
 var main_exe_dir_buf: [512]u8 = undefined;
@@ -72,11 +65,7 @@ pub fn environ() std.process.Environ {
     return environ_instance;
 }
 
-/// Writes emulator-owned output (help, version) to stdout. A failed write is
-/// reported on stderr and ends the process: help and version text are the
-/// entire result of a successful run, so a partial write is a failure. Guest
-/// output is not routed through here. Exit status 1 on failure, separate from
-/// the usage-error status 2.
+/// Writes emulator-owned CLI output (help, version) to stdout; exits 1 on write failure (guest stdout bypasses this).
 pub fn writeCliOut(bytes: []const u8) void {
     std.Io.File.stdout().writeStreamingAll(io(), bytes) catch {
         std.debug.print("Error: failed to write to stdout.\n", .{});
@@ -493,6 +482,12 @@ fn hostMonoNanoTimestampRaw() i128 {
         return @as(i128, ts.sec) * 1_000_000_000 + ts.nsec;
     }
     return std.Io.Timestamp.now(io(), .awake).nanoseconds;
+}
+
+/// Processor time of all threads of the process. None passes under a virtual clock.
+pub fn processCpuNanoseconds() i128 {
+    if (useVirtualClock()) return 0;
+    return std.Io.Timestamp.now(io(), .cpu_process).nanoseconds;
 }
 
 /// Nanoseconds on the monotonic clock. Pairs with `monoMilliTimestamp`

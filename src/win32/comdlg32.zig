@@ -10,6 +10,8 @@ pub const exports = .{
     .{ "GetSaveFileNameA", &stubs.GetSaveFileNameA },
     .{ "GetOpenFileNameW", &stubs.GetOpenFileNameW },
     .{ "GetSaveFileNameW", &stubs.GetSaveFileNameW },
+    .{ "GetFileTitleA", &stubs.GetFileTitleA },
+    .{ "GetFileTitleW", &stubs.GetFileTitleW },
     .{ "ChooseColorA", &stubs.ChooseColorA },
     .{ "ChooseFontA", &stubs.ChooseFontA },
     .{ "PrintDlgA", &stubs.PrintDlgA },
@@ -19,11 +21,13 @@ pub const exports = .{
     .{ "ReplaceTextA", &stubs.ReplaceTextA },
     // --- Unicode (W) COMDLG32 stubs ---
     .{ "PrintDlgW", &stubs.PrintDlgW },
+    .{ "PrintDlgExA", &stubs.PrintDlgEx },
+    .{ "PrintDlgExW", &stubs.PrintDlgEx },
     .{ "ChooseColorW", &stubs.ChooseColorA },
     .{ "ChooseFontW", &stubs.ChooseFontW },
     .{ "PageSetupDlgW", &stubs.PageSetupDlgW },
-    .{ "FindTextW", stub_args(1) },
-    .{ "ReplaceTextW", stub_args(1) },
+    .{ "FindTextW", &stubs.FindTextW },
+    .{ "ReplaceTextW", &stubs.ReplaceTextW },
 };
 
 /// Registers COMDLG32.dll functions with the environment.

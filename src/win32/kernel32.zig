@@ -371,14 +371,18 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "SetCurrentDirectoryW", kernel32_path.SetCurrentDirectoryW);
     try environment.addBuiltinExportComptime(m, "GetCurrentDirectoryW", kernel32_path.GetCurrentDirectoryW);
     try environment.addBuiltinExportComptime(m, "GetShortPathNameW", kernel32_path.GetLongPathNameW);
-    try environment.addBuiltinExportComptime(m, "GetNumberFormatW", stub_args6);
+    try environment.addBuiltinExportComptime(m, "GetNumberFormatA", kernel32_locale.GetNumberFormatA);
+    try environment.addBuiltinExportComptime(m, "GetNumberFormatW", kernel32_locale.GetNumberFormatW);
     try environment.addBuiltinExportComptime(m, "GetVersionExW", kernel32_time.GetVersionExW);
     try environment.addBuiltinExportComptime(m, "GetComputerNameW", kernel32_process.GetComputerNameW);
     try environment.addBuiltinExportComptime(m, "GetComputerNameA", kernel32_process.GetComputerNameA);
     try environment.addBuiltinExportComptime(m, "GlobalAddAtomA", kernel32_process.GlobalAddAtomA);
     try environment.addBuiltinExportComptime(m, "GlobalFindAtomA", kernel32_process.GlobalFindAtomA);
     try environment.addBuiltinExportComptime(m, "GlobalFindAtomW", kernel32_process.GlobalFindAtomW);
-    try environment.addBuiltinExportComptime(m, "GetStringTypeExA", stub_args5);
+    try environment.addBuiltinExportComptime(m, "GetStringTypeExA", kernel32_locale.GetStringTypeA);
+    try environment.addBuiltinExportComptime(m, "GetStringTypeExW", kernel32_locale.GetStringTypeExW);
+    try environment.addBuiltinExportComptime(m, "WaitForSingleObjectEx", WaitForSingleObjectEx);
+    try environment.addBuiltinExportComptime(m, "SwitchToThread", SwitchToThread);
     try environment.addBuiltinExportComptime(m, "EnumCalendarInfoA", stub_args4);
     try environment.addBuiltinExportComptime(m, "GlobalDeleteAtom", stub_args1);
     try environment.addBuiltinExportComptime(m, "GetEnvironmentVariableW", kernel32_process.GetEnvironmentVariableW);
@@ -386,6 +390,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "OutputDebugStringW", kernel32_error.OutputDebugStringW);
     try environment.addBuiltinExportComptime(m, "SetConsoleTitleW", stub_args1);
     try environment.addBuiltinExportComptime(m, "GetWindowsDirectoryW", kernel32_path.GetWindowsDirectoryW);
+    try environment.addBuiltinExportComptime(m, "GetSystemWindowsDirectoryW", kernel32_path.GetWindowsDirectoryW);
     try environment.addBuiltinExportComptime(m, "GetFullPathNameW", kernel32_path.GetFullPathNameW);
     try environment.addBuiltinExportComptime(m, "GetSystemDirectoryW", kernel32_file.GetSystemDirectoryW);
 
@@ -431,7 +436,21 @@ pub fn register(environment: *env.Environment) !void {
     // GetPrivateProfileStringW already registered above with kernel32_profile.GetPrivateProfileStringW
     try environment.addBuiltinExportComptime(m, "DeleteAtom", stub_args1);
     try environment.addBuiltinExportComptime(m, "GlobalAddAtomW", kernel32_process.GlobalAddAtomW);
-    try environment.addBuiltinExportComptime(m, "GlobalGetAtomNameW", stub_args3);
+    try environment.addBuiltinExportComptime(m, "GlobalGetAtomNameA", kernel32_process.GlobalGetAtomNameA);
+    try environment.addBuiltinExportComptime(m, "GetAtomNameA", kernel32_process.GlobalGetAtomNameA);
+    try environment.addBuiltinExportComptime(m, "GetAtomNameW", kernel32_process.GlobalGetAtomNameW);
+    try environment.addBuiltinExportComptime(m, "GetSystemPowerStatus", kernel32_sysinfo.GetSystemPowerStatus);
+    try environment.addBuiltinExportComptime(m, "FlushViewOfFile", kernel32_file.FlushViewOfFile);
+    try environment.addBuiltinExportComptime(m, "LockFile", kernel32_file.LockFile);
+    try environment.addBuiltinExportComptime(m, "UnlockFile", kernel32_file.LockFile);
+    try environment.addBuiltinExportComptime(m, "LockFileEx", kernel32_file.LockFileEx);
+    try environment.addBuiltinExportComptime(m, "UnlockFileEx", kernel32_file.UnlockFileEx);
+    try environment.addBuiltinExportComptime(m, "GlobalFlags", kernel32_mem.GlobalFlags);
+    try environment.addBuiltinExportComptime(m, "LocalFlags", kernel32_mem.GlobalFlags);
+    try environment.addBuiltinExportComptime(m, "HeapCompact", kernel32_mem.HeapCompact);
+    try environment.addBuiltinExportComptime(m, "SetThreadPriorityBoost", kernel32_process.SetThreadPriorityBoost);
+    try environment.addBuiltinExportComptime(m, "ConvertDefaultLocale", kernel32_locale.ConvertDefaultLocale);
+    try environment.addBuiltinExportComptime(m, "GlobalGetAtomNameW", kernel32_process.GlobalGetAtomNameW);
     try environment.addBuiltinExportComptime(m, "EnumDateFormatsW", stub_args3);
     try environment.addBuiltinExportComptime(m, "EnumTimeFormatsW", stub_args3);
 
@@ -440,7 +459,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "FreeResource", kernel32_resource.FreeResource);
     try environment.addBuiltinExportComptime(m, "FindFirstChangeNotificationW", kernel32_sync.stub_FindFirstChangeNotificationW);
     try environment.addBuiltinExportComptime(m, "FindNextChangeNotification", kernel32_sync.stub_FindNextChangeNotification);
-    try environment.addBuiltinExportComptime(m, "FindCloseChangeNotification", stub_args1);
+    try environment.addBuiltinExportComptime(m, "FindFirstChangeNotificationA", kernel32_sync.stub_FindFirstChangeNotificationW);
+    try environment.addBuiltinExportComptime(m, "FindCloseChangeNotification", kernel32_file.CloseHandle);
     try environment.addBuiltinExportComptime(m, "GetLongPathNameW", kernel32_path.GetLongPathNameW);
     try environment.addBuiltinExportComptime(m, "GetPrivateProfileSectionW", kernel32_profile.GetPrivateProfileSectionW);
     try environment.addBuiltinExportComptime(m, "WritePrivateProfileSectionW", kernel32_profile.stub_WritePrivateProfileSectionW);
@@ -489,7 +509,13 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "OpenEventW", kernel32_sync.OpenEventW);
     try environment.addBuiltinExportComptime(m, "OpenFileMappingW", kernel32_file.OpenFileMappingW);
     try environment.addBuiltinExportComptime(m, "GetDiskFreeSpaceW", kernel32_file.GetDiskFreeSpaceA);
-    try environment.addBuiltinExportComptime(m, "GetLogicalDriveStringsW", stub_args2);
+    try environment.addBuiltinExportComptime(m, "GetLogicalDriveStringsA", kernel32_path.GetLogicalDriveStringsA);
+    try environment.addBuiltinExportComptime(m, "GetLogicalDriveStringsW", kernel32_path.GetLogicalDriveStringsW);
+    try environment.addBuiltinExportComptime(m, "GetLogicalDrives", kernel32_path.GetLogicalDrives);
+    try environment.addBuiltinExportComptime(m, "GetSystemDefaultLangID", kernel32_locale.GetUserDefaultLangID);
+    try environment.addBuiltinExportComptime(m, "GetCompressedFileSizeW", kernel32_file.GetCompressedFileSizeW);
+    try environment.addBuiltinExportComptime(m, "Process32FirstW", stub_args2);
+    try environment.addBuiltinExportComptime(m, "Process32NextW", stub_args2);
     try environment.addBuiltinExportComptime(m, "CreateSemaphoreW", kernel32_sync.CreateSemaphoreW);
     try environment.addBuiltinExportComptime(m, "OpenSemaphoreW", kernel32_sync.OpenSemaphoreW);
     try environment.addBuiltinExportComptime(m, "DosDateTimeToFileTime", kernel32_time.DosDateTimeToFileTime);
@@ -499,6 +525,19 @@ pub fn register(environment: *env.Environment) !void {
 fn WaitForMultipleObjectsEx(nCount: u32, lpHandles: usize, bWaitAll: i32, dwMilliseconds: u32, bAlertable: i32) callconv(w32cc.WINAPI) u32 {
     _ = bAlertable;
     return kernel32_sync.WaitForMultipleObjects(nCount, lpHandles, bWaitAll, dwMilliseconds);
+}
+
+/// Implementation status: Partially implemented (never alertable)
+fn WaitForSingleObjectEx(hHandle: usize, dwMilliseconds: u32, bAlertable: i32) callconv(w32cc.WINAPI) u32 {
+    _ = bAlertable;
+    return kernel32_sync.WaitForSingleObject(hHandle, dwMilliseconds);
+}
+
+/// FALSE: whether another thread ran is not known.
+/// Implementation status: Partially implemented
+fn SwitchToThread() callconv(w32cc.WINAPI) i32 {
+    kernel32_time.Sleep(0);
+    return 0;
 }
 
 /// Implementation status: Partially implemented (never alertable)

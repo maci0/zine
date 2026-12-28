@@ -173,6 +173,8 @@ pub fn dispatchFromSignal(uctx: *signal_context.ucontext_t, thunk_id: u32) void 
         return;
     }
 
+    if (target_addr == @intFromPtr(&thunks.not_implemented_stub)) thunks.exitUnimplemented(ret_addr);
+
     if (entry.helper) |helper| return runHelper(uctx, helper, guest_esp, ret_addr);
 
     // Only what the stub takes: the guest's stack may end right after it.

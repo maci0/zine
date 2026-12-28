@@ -11,12 +11,14 @@ const MF_POPUP: u16 = 0x0010;
 /// The item is the last of its list.
 const MF_END: u16 = 0x0080;
 
-/// Parses a binary menu resource and returns a JSON string representing the menu.
+/// Parses a binary menu resource, a MENU or a MENUEX, and returns a JSON string
+/// representing the menu. The `flags` of an item are its MF_*, MFT_* and MFS_* bits.
 pub fn parseMenuResource(allocator: std.mem.Allocator, data: []const u8) ![]const u8 {
     // MENUITEMTEMPLATEHEADER: versionNumber(2), then the bytes between the
     // header and the first item(2). Version 1 is MENUEX, another item layout.
     var offset: usize = 0;
-    if (try takeU16(data, &offset) != 0) return error.InvalidMenuResource;
+    const version = try takeU16(data, &offset);
+    if (version > 1) return error.InvalidMenuResource;
     const gap = try takeU16(data, &offset);
     offset += gap;
     if (offset > data.len) return error.InvalidMenuResource;
@@ -31,7 +33,7 @@ pub fn parseMenuResource(allocator: std.mem.Allocator, data: []const u8) ![]cons
     const writer = &aw.writer;
     try writer.writeAll("{\"type\":\"menu\",\"menu\":[");
 
-    try parseItems(allocator, writer, &name_utf8, data, &offset, 0);
+    try parseItems(allocator, writer, &name_utf8, data, &offset, 0, version == 1);
     try writer.writeAll("]}");
 
     var list = aw.toArrayList();
@@ -44,6 +46,26 @@ pub fn parseMenuResource(allocator: std.mem.Allocator, data: []const u8) ![]cons
 /// unbounded walk overflows the stack well before the input is exhausted.
 pub const max_popup_depth = 32;
 
+const Item = struct { flags: u16, id: u16 };
+
+/// The part of an item before its name. MENUEX: dwType(4), dwState(4), uId(4), then a
+/// word with 1 for a popup and MF_END, on a boundary of 4 bytes.
+fn takeItem(data: []const u8, offset: *usize, extended: bool) error{InvalidMenuResource}!Item {
+    if (!extended) {
+        const flags = try takeU16(data, offset);
+        return .{ .flags = flags, .id = if ((flags & MF_POPUP) != 0) 0 else try takeU16(data, offset) };
+    }
+    try alignTo4(data, offset);
+    const kind = try takeU32(data, offset);
+    const state = try takeU32(data, offset);
+    const id: u16 = @truncate(try takeU32(data, offset));
+    const place = try takeU16(data, offset);
+    const is_popup = (place & 1) != 0;
+    var flags: u16 = @truncate((kind & 0x0A00) | (state & 0x100B)); // MFT_SEPARATOR, MFT_RADIOCHECK; MFS_*
+    if (is_popup) flags |= MF_POPUP;
+    return .{ .flags = flags | (place & MF_END), .id = if (is_popup) 0 else id };
+}
+
 /// Parses one item list, up to and including its MF_END item, into the
 /// elements of a JSON array.
 fn parseItems(
@@ -53,15 +75,15 @@ fn parseItems(
     data: []const u8,
     offset: *usize,
     depth: u32,
+    extended: bool,
 ) !void {
     var first = true;
     while (offset.* < data.len) {
         if (!first) try writer.writeAll(",");
         first = false;
         if (depth > max_popup_depth) return error.MenuNestingTooDeep;
-        const flags = try takeU16(data, offset);
-        const is_popup = (flags & MF_POPUP) != 0;
-        const id = if (is_popup) 0 else try takeU16(data, offset);
+        const item = try takeItem(data, offset, extended);
+        const is_popup = (item.flags & MF_POPUP) != 0;
 
         // Decode UTF-16LE name straight into the reusable UTF-8 buffer, preserving
         // the exact surrogate validation errors of std.unicode.utf16LeToUtf8Alloc.
@@ -69,9 +91,7 @@ fn parseItems(
         while (true) {
             const c = try takeU16(data, offset);
             if (c == 0) break;
-            if (c == '\t') {
-                try name_utf8.appendSlice(allocator, "   ");
-            } else if (c >= 0xD800 and c < 0xDC00) {
+            if (c >= 0xD800 and c < 0xDC00) {
                 // High surrogate: must be followed by a low surrogate before NUL.
                 const low = try takeU16(data, offset);
                 if (low == 0) return error.DanglingSurrogateHalf;
@@ -84,16 +104,20 @@ fn parseItems(
             }
         }
 
-        try writer.print("{{\"id\":{d},\"name\":\"", .{id});
+        try writer.print("{{\"id\":{d},\"name\":\"", .{item.id});
         try json_utils.writeJsonString(writer, name_utf8.items);
-        try writer.print("\",\"flags\":{d}", .{flags});
+        try writer.print("\",\"flags\":{d}", .{item.flags});
         if (is_popup) {
+            if (extended) {
+                try alignTo4(data, offset);
+                _ = try takeU32(data, offset); // dwHelpId
+            }
             try writer.writeAll(",\"popup\":[");
-            try parseItems(allocator, writer, name_utf8, data, offset, depth + 1);
+            try parseItems(allocator, writer, name_utf8, data, offset, depth + 1, extended);
             try writer.writeAll("]");
         }
         try writer.writeAll("}");
-        if ((flags & MF_END) != 0) return;
+        if ((item.flags & MF_END) != 0) return;
     }
 }
 
@@ -101,6 +125,18 @@ fn takeU16(data: []const u8, offset: *usize) error{InvalidMenuResource}!u16 {
     if (data.len - offset.* < 2) return error.InvalidMenuResource;
     defer offset.* += 2;
     return std.mem.readInt(u16, data[offset.*..][0..2], .little);
+}
+
+fn takeU32(data: []const u8, offset: *usize) error{InvalidMenuResource}!u32 {
+    if (data.len - offset.* < 4) return error.InvalidMenuResource;
+    defer offset.* += 4;
+    return std.mem.readInt(u32, data[offset.*..][0..4], .little);
+}
+
+fn alignTo4(data: []const u8, offset: *usize) error{InvalidMenuResource}!void {
+    const aligned = std.mem.alignForward(usize, offset.*, 4);
+    if (aligned > data.len) return error.InvalidMenuResource;
+    offset.* = aligned;
 }
 
 // Tests
@@ -164,7 +200,7 @@ test "parseMenuResource: popup submenu nests children" {
     );
 }
 
-test "parseMenuResource: tabs widen and JSON metacharacters escape" {
+test "parseMenuResource: tabs and JSON metacharacters escape" {
     var data: std.ArrayList(u8) = .empty;
     defer data.deinit(testing.allocator);
     try data.appendSlice(testing.allocator, &.{ 0, 0, 0, 0 });
@@ -174,7 +210,7 @@ test "parseMenuResource: tabs widen and JSON metacharacters escape" {
     const json = try parseMenuResource(testing.allocator, data.items);
     defer testing.allocator.free(json);
     try testing.expectEqualStrings(
-        "{\"type\":\"menu\",\"menu\":[{\"id\":7,\"name\":\"O   \\\"q\\\\\",\"flags\":128}]}",
+        "{\"type\":\"menu\",\"menu\":[{\"id\":7,\"name\":\"O\\u0009\\\"q\\\\\",\"flags\":128}]}",
         json,
     );
 }
@@ -233,8 +269,9 @@ test "parseMenuResource: Unicode menus release every allocation on failure" {
 test "parseMenuResource: truncated input is rejected" {
     // Shorter than the 4-byte template header.
     try testing.expectError(error.InvalidMenuResource, parseMenuResource(testing.allocator, &.{ 0, 0 }));
-    // MENUEX resources (version 1) have another layout.
+    // The items of a MENUEX (version 1) are longer, and there is no version 2.
     try testing.expectError(error.InvalidMenuResource, parseMenuResource(testing.allocator, &.{ 1, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0, 1, 0, 0, 0 }));
+    try testing.expectError(error.InvalidMenuResource, parseMenuResource(testing.allocator, &.{ 2, 0, 0, 0, 0x80, 0, 1, 0, 0, 0 }));
     // The declared header offset runs past the resource.
     try testing.expectError(error.InvalidMenuResource, parseMenuResource(testing.allocator, &.{ 0, 0, 9, 0, 0x80, 0, 1, 0, 0, 0 }));
     // Header present but first item's flags are cut off.
@@ -245,6 +282,32 @@ test "parseMenuResource: truncated input is rejected" {
         try data.appendSlice(testing.allocator, &.{ 0, 0, 0, 0, 0x80, 0, 1, 0 });
         try data.appendSlice(testing.allocator, name);
         try testing.expectError(error.InvalidMenuResource, parseMenuResource(testing.allocator, data.items));
+    }
+}
+
+/// A MENUEX with a popup of a default, a separator and a checked radio item, then "Help".
+const extended_menu = [_]u8{ 1, 0, 4, 0, 0, 0, 0, 0 } ++ // header, dwHelpId
+    [_]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 'F', 0, 0, 0, 0, 0 } ++ [_]u8{ 0, 0, 0, 0 } ++ // popup, padding, dwHelpId
+    [_]u8{ 0, 0, 0, 0, 0, 0x10, 0, 0, 1, 0, 0, 0, 0, 0, 'O', 0, 0, 0, 0, 0 } ++
+    [_]u8{ 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } ++
+    [_]u8{ 0, 2, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0x80, 0, 'R', 0, 0, 0, 0, 0 } ++
+    [_]u8{ 0, 0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0, 0x80, 0, 'H', 0, 0, 0 };
+
+test "parseMenuResource: MENUEX items carry their type and state" {
+    const json = try parseMenuResource(testing.allocator, &extended_menu);
+    defer testing.allocator.free(json);
+    try testing.expectEqualStrings(
+        "{\"type\":\"menu\",\"menu\":[" ++
+            "{\"id\":0,\"name\":\"F\",\"flags\":16,\"popup\":[" ++
+            "{\"id\":1,\"name\":\"O\",\"flags\":4096}," ++
+            "{\"id\":0,\"name\":\"\",\"flags\":2048}," ++
+            "{\"id\":2,\"name\":\"R\",\"flags\":648}]}," ++
+            "{\"id\":3,\"name\":\"H\",\"flags\":131}" ++
+            "]}",
+        json,
+    );
+    for (0..extended_menu.len) |length| {
+        if (parseMenuResource(testing.allocator, extended_menu[0..length])) |shorter| testing.allocator.free(shorter) else |_| {}
     }
 }
 

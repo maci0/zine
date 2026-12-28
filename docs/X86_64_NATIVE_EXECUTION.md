@@ -186,7 +186,7 @@ and the System V AMD64 ABI, which Linux and Zig use natively.
 ### Phase 2: calling convention and API stubs
 - [x] `src/calling_convention.zig` already defines `WINAPI` as `.winapi`, which is Win64 on x86_64.
 - [ ] Audit `loader/env.zig` to ensure function pointers for unresolved stubs match the `.Win64` calling convention.
-- [ ] Review all 37 Win32 stub modules (36 standalone DLL sources in `build.zig` under `src/dll/`, plus `mpr`, which has no standalone DLL) to ensure no hardcoded 32-bit types are used where pointers or handle-sized integers should scale to 64-bit.
+- [ ] Review all 38 Win32 stub modules (37 standalone DLL sources in `build.zig` under `src/dll/`, plus `mpr`, which has no standalone DLL) to ensure no hardcoded 32-bit types are used where pointers or handle-sized integers should scale to 64-bit.
 - [ ] Ensure Zig correctly allocates 32-byte shadow space when Zine's `.Win64` functions call back into native Windows code (e.g., callbacks in GUI/Event loops).
 
 ### Phase 3: TEB, PEB, and GS segment

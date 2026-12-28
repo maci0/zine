@@ -8,7 +8,8 @@ export interface DesktopOptions {
 }
 /**
  * Manages child `.win2k-window` elements of `root`: dragging, stacking, sizing
- * (when a maximize button exists), and `win2k-inactive` on background windows.
+ * (when a maximize button exists), and `win2k-inactive` on background windows,
+ * or on all of them after a click on `root` itself.
  *
  * Fires `win2k:open` on show and cancelable `win2k:close` before hide. Title
  * bars animate to/from taskbar buttons over `--win2k-zoom`. Optional `data-icon`

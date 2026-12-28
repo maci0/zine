@@ -8,7 +8,7 @@
  * and labels every power of ten M, P, or N/A.
  */
 
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 const DESCRIPTION =
@@ -39,6 +39,9 @@ const dialog_parser = @import("loader/dialog_parser.zig");
 const menu_parser = @import("loader/menu_parser.zig");
 const bat = @import("bat.zig");
 const jit_compiler = @import("jit/compiler.zig");
+const web_ui = @import("gui/web_ui.zig");
+const pe_icon = @import("gui/pe_icon.zig");
+const msvcrt_str = @import("win32/msvcrt/string.zig");
 
 const CountingAllocator = struct {
     child: std.mem.Allocator,
@@ -384,7 +387,7 @@ fn benchD3d7Rasterize(out: *std.ArrayList(u8), gpa: std.mem.Allocator) !void {
         var chk: u64 = 0;
 
         for (0..reps + 1) |r| {
-            d3d7_rast.ensureAndClearZBuffer(1024, 1024, 1.0);
+            d3d7_rast.clearZBuffer(1024, 1024, 0, 0, 1024, 1024, 1.0);
             const t0 = nowNs();
             var acc: u64 = 0;
             for (0..inner_batch) |_| {
@@ -761,6 +764,398 @@ fn benchJitCompile(out: *std.ArrayList(u8), gpa: std.mem.Allocator) !void {
     }
 }
 
+fn scalarBgraToRgba(src: []const u8, dst: []u8) void {
+    var i: usize = 0;
+    while (i + 4 <= src.len) : (i += 4) {
+        dst[i] = src[i + 2];
+        dst[i + 1] = src[i + 1];
+        dst[i + 2] = src[i];
+        dst[i + 3] = src[i + 3];
+    }
+}
+
+fn benchWebUiDirtyRect(out: *std.ArrayList(u8), gpa: std.mem.Allocator) !void {
+    const max_px: usize = 3162 * 3162;
+    const src = try gpa.alloc(u8, max_px * 4);
+    defer gpa.free(src);
+    const prev = try gpa.alloc(u8, max_px * 4);
+    defer gpa.free(prev);
+    const out_rgba = try gpa.alloc(u8, max_px * 4);
+    defer gpa.free(out_rgba);
+    for (src, 0..) |*b, i| b.* = @truncate(i *% 17 + 5);
+    @memcpy(prev, src);
+
+    const dims = [_]struct { n: u64, w: u32, h: u32 }{
+        .{ .n = 1, .w = 1, .h = 1 },
+        .{ .n = 10, .w = 5, .h = 2 },
+        .{ .n = 100, .w = 10, .h = 10 },
+        .{ .n = 1_000, .w = 40, .h = 25 },
+        .{ .n = 10_000, .w = 100, .h = 100 },
+        .{ .n = 100_000, .w = 320, .h = 313 },
+        .{ .n = 1_000_000, .w = 1000, .h = 1000 },
+        .{ .n = 10_000_000, .w = 3162, .h = 3162 },
+    };
+    for (dims) |d| {
+        const total = @as(usize, d.w) * @as(usize, d.h) * 4;
+        const rx0: u32 = d.w / 3;
+        const ry0: u32 = d.h / 3;
+        const rw: u32 = @max(@as(u32, 1), d.w / 3);
+        const rh: u32 = @max(@as(u32, 1), d.h / 3);
+        const reps: usize = if (d.n <= 100_000) 7 else 5;
+        const inner_batch: usize = if (d.n <= 100) 500 else if (d.n <= 10_000) 20 else 1;
+        var samples: [7]u64 = undefined;
+        var chk: u64 = 0;
+
+        for (0..reps + 1) |r| {
+            @memcpy(prev[0..total], src[0..total]);
+            const t0 = nowNs();
+            var acc: u64 = 0;
+            for (0..inner_batch) |iter| {
+                const mask: u8 = @truncate((iter & 1) + 1);
+                const stride = @as(usize, d.w) * 4;
+                // Flip a localized ~10% rect (rows ry0..ry0+rh, cols rx0..rx0+rw)
+                var y: u32 = ry0;
+                while (y < ry0 + rh and y < d.h) : (y += 1) {
+                    const row_off = @as(usize, y) * stride + @as(usize, rx0) * 4;
+                    src[row_off] ^= mask;
+                    src[row_off + @as(usize, rw - 1) * 4] ^= mask;
+                }
+                if (comptime @hasDecl(web_ui, "encodeDirtyFrames")) {
+                    const batch = web_ui.encodeDirtyFrames(src[0..total], prev[0..total], out_rgba[0..total], d.w, d.h, false);
+                    for (0..batch.count) |bi| {
+                        const p = batch.payloads[bi];
+                        acc +%= p.len;
+                        if (p.len > 0) acc +%= p[0];
+                    }
+                } else if (comptime @hasDecl(web_ui, "encodeDirtyFrame")) {
+                    if (web_ui.encodeDirtyFrame(src[0..total], prev[0..total], out_rgba[0..total], d.w, d.h, false)) |dirty| {
+                        acc +%= dirty.payload.len +% dirty.payload[0];
+                    }
+                } else {
+                    if (!std.mem.eql(u8, src[0..total], prev[0..total])) {
+                        @memcpy(prev[0..total], src[0..total]);
+                        scalarBgraToRgba(src[0..total], out_rgba[0..total]);
+                        acc +%= total +% out_rgba[0];
+                    }
+                }
+            }
+            const dt = nowNs() - t0;
+            if (r > 0) samples[r - 1] = @max(@as(u64, 1), dt / inner_batch);
+            std.mem.doNotOptimizeAway(&acc);
+            chk = acc;
+        }
+        try emitRow(out, gpa, "web_ui_dirty_rect", "pixels", d.n, samples[0..reps], 0, 0, 0, chk);
+    }
+}
+
+fn benchWebUiDirtySplit(out: *std.ArrayList(u8), gpa: std.mem.Allocator) !void {
+    const max_px: usize = 3162 * 3162;
+    const src = try gpa.alloc(u8, max_px * 4);
+    defer gpa.free(src);
+    const prev = try gpa.alloc(u8, max_px * 4);
+    defer gpa.free(prev);
+    const out_rgba = try gpa.alloc(u8, max_px * 4);
+    defer gpa.free(out_rgba);
+    for (src, 0..) |*b, i| b.* = @truncate(i *% 23 + 11);
+    @memcpy(prev, src);
+
+    const dims = [_]struct { n: u64, w: u32, h: u32 }{
+        .{ .n = 100, .w = 10, .h = 10 },
+        .{ .n = 1_000, .w = 40, .h = 25 },
+        .{ .n = 10_000, .w = 100, .h = 100 },
+        .{ .n = 100_000, .w = 320, .h = 313 },
+        .{ .n = 1_000_000, .w = 1000, .h = 1000 },
+        .{ .n = 10_000_000, .w = 3162, .h = 3162 },
+    };
+    for (dims) |d| {
+        const total = @as(usize, d.w) * @as(usize, d.h) * 4;
+        const reps: usize = if (d.n <= 100_000) 7 else 5;
+        const inner_batch: usize = if (d.n <= 1000) 200 else if (d.n <= 10_000) 20 else 1;
+        var samples: [7]u64 = undefined;
+        var chk: u64 = 0;
+
+        for (0..reps + 1) |r| {
+            @memcpy(prev[0..total], src[0..total]);
+            const t0 = nowNs();
+            var acc: u64 = 0;
+            for (0..inner_batch) |iter| {
+                const mask: u8 = @truncate((iter & 1) + 1);
+                // Mutate top-left and bottom-right corners (worst case for single bbox)
+                src[0] ^= mask;
+                src[total - 4] ^= mask;
+                if (comptime @hasDecl(web_ui, "encodeDirtyFrames")) {
+                    const batch = web_ui.encodeDirtyFrames(src[0..total], prev[0..total], out_rgba[0..total], d.w, d.h, false);
+                    for (0..batch.count) |bi| {
+                        const p = batch.payloads[bi];
+                        acc +%= p.len;
+                        if (p.len > 0) acc +%= p[0];
+                    }
+                } else if (comptime @hasDecl(web_ui, "encodeDirtyFrame")) {
+                    if (web_ui.encodeDirtyFrame(src[0..total], prev[0..total], out_rgba[0..total], d.w, d.h, false)) |dirty| {
+                        acc +%= dirty.payload.len +% dirty.payload[0];
+                    }
+                } else {
+                    if (!std.mem.eql(u8, src[0..total], prev[0..total])) {
+                        @memcpy(prev[0..total], src[0..total]);
+                        scalarBgraToRgba(src[0..total], out_rgba[0..total]);
+                        acc +%= total +% out_rgba[0];
+                    }
+                }
+            }
+            const dt = nowNs() - t0;
+            if (r > 0) samples[r - 1] = @max(@as(u64, 1), dt / inner_batch);
+            std.mem.doNotOptimizeAway(&acc);
+            chk = acc;
+        }
+        try emitRow(out, gpa, "web_ui_dirty_split", "pixels", d.n, samples[0..reps], 0, 0, 0, chk);
+    }
+}
+
+fn buildPeWithIcon(gpa: std.mem.Allocator, icon_len: usize) ![]u8 {
+    const rsrc_offset: usize = 512;
+    const rsrc_rva: u32 = 0x2000;
+    const rsrc_len: usize = 180 + icon_len;
+    const buf = try gpa.alloc(u8, rsrc_offset + rsrc_len);
+    @memset(buf, 0);
+    // DOS header
+    buf[0] = 'M';
+    buf[1] = 'Z';
+    std.mem.writeInt(u32, buf[0x3C..0x40], 64, .little);
+    // PE signature + COFF header (at 64)
+    buf[64..68].* = .{ 'P', 'E', 0, 0 };
+    std.mem.writeInt(u16, buf[68 + 2 ..][0..2], 1, .little); // num_sections
+    std.mem.writeInt(u16, buf[68 + 16 ..][0..2], 224, .little); // optional_header_size
+    // Optional header resource data dir (opt_start=88, +96 + 2*8 = 200)
+    std.mem.writeInt(u32, buf[200..204], rsrc_rva, .little);
+    std.mem.writeInt(u32, buf[204..208], @intCast(rsrc_len), .little);
+    // Section 0 (.rsrc) at 88 + 224 = 312
+    std.mem.writeInt(u32, buf[312 + 8 ..][0..4], @intCast(rsrc_len), .little);
+    std.mem.writeInt(u32, buf[312 + 12 ..][0..4], rsrc_rva, .little);
+    std.mem.writeInt(u32, buf[312 + 20 ..][0..4], @intCast(rsrc_offset), .little);
+
+    const sub: u32 = 0x80000000;
+    const r = buf[rsrc_offset..];
+    // Root directory (+0): 2 id entries (RT_ICON=3, RT_GROUP_ICON=14)
+    std.mem.writeInt(u16, r[14..16], 2, .little);
+    std.mem.writeInt(u32, r[16..20], 3, .little);
+    std.mem.writeInt(u32, r[20..24], sub | 32, .little);
+    std.mem.writeInt(u32, r[24..28], 14, .little);
+    std.mem.writeInt(u32, r[28..32], sub | 80, .little);
+    // RT_ICON name dir (+32) -> id 1 -> lang dir (+56) -> data entry (+128)
+    std.mem.writeInt(u16, r[32 + 14 ..][0..2], 1, .little);
+    std.mem.writeInt(u32, r[48..52], 1, .little);
+    std.mem.writeInt(u32, r[52..56], sub | 56, .little);
+    std.mem.writeInt(u16, r[56 + 14 ..][0..2], 1, .little);
+    std.mem.writeInt(u32, r[72..76], 0x0409, .little);
+    std.mem.writeInt(u32, r[76..80], 128, .little);
+    // RT_GROUP_ICON name dir (+80) -> id 1 -> lang dir (+104) -> data entry (+144)
+    std.mem.writeInt(u16, r[80 + 14 ..][0..2], 1, .little);
+    std.mem.writeInt(u32, r[96..100], 1, .little);
+    std.mem.writeInt(u32, r[100..104], sub | 104, .little);
+    std.mem.writeInt(u16, r[104 + 14 ..][0..2], 1, .little);
+    std.mem.writeInt(u32, r[120..124], 0x0409, .little);
+    std.mem.writeInt(u32, r[124..128], 144, .little);
+    // Data entries (+128 icon, +144 group)
+    std.mem.writeInt(u32, r[128..132], rsrc_rva + 180, .little);
+    std.mem.writeInt(u32, r[132..136], @intCast(icon_len), .little);
+    std.mem.writeInt(u32, r[144..148], rsrc_rva + 160, .little);
+    std.mem.writeInt(u32, r[148..152], 20, .little);
+    // GRPICONDIR (+160, 20 bytes)
+    std.mem.writeInt(u16, r[160 + 2 ..][0..2], 1, .little); // idType = 1 (icon)
+    std.mem.writeInt(u16, r[160 + 4 ..][0..2], 1, .little); // idCount = 1
+    r[160 + 6] = 32;
+    r[160 + 7] = 32;
+    std.mem.writeInt(u16, r[160 + 18 ..][0..2], 1, .little); // nId = 1
+    // Icon payload (+180)
+    for (0..icon_len) |i| r[180 + i] = @truncate(i *% 31 + 7);
+    return buf;
+}
+
+fn benchPeIconExtract(out: *std.ArrayList(u8), gpa: std.mem.Allocator) !void {
+    var ca = CountingAllocator{ .child = gpa };
+    const alloc = ca.allocator();
+    const scales = [_]u64{ 10, 100, 1_000, 10_000 };
+    for (scales) |n| {
+        const pe = try buildPeWithIcon(gpa, @intCast(n));
+        defer gpa.free(pe);
+        const reps: usize = 7;
+        const inner_batch: usize = if (n <= 100) 200 else if (n <= 1_000) 50 else 10;
+        var samples: [7]u64 = undefined;
+        var chk: u64 = 0;
+        var ac: u64 = 0;
+        var ab: u64 = 0;
+        var pk: u64 = 0;
+
+        for (0..reps + 1) |r| {
+            ca.reset();
+            const t0 = nowNs();
+            var acc: u64 = 0;
+            for (0..inner_batch) |_| {
+                const b64 = pe_icon.extractIconBase64(alloc, pe) orelse return error.IconExtractFailed;
+                acc +%= b64.len +% b64[0];
+                alloc.free(b64);
+            }
+            const dt = nowNs() - t0;
+            if (r > 0) {
+                samples[r - 1] = @max(@as(u64, 1), dt / inner_batch);
+                ac = ca.alloc_count / inner_batch;
+                ab = ca.alloc_bytes / inner_batch;
+                pk = ca.peak_live_bytes;
+            }
+            std.mem.doNotOptimizeAway(&acc);
+            chk = acc;
+        }
+        try emitRow(out, gpa, "pe_icon_extract", "icon_bytes", n, samples[0..reps], ac, ab, pk, chk);
+    }
+}
+
+fn benchMsvcrtStrchr(out: *std.ArrayList(u8), gpa: std.mem.Allocator) !void {
+    const max_n: usize = 100_000;
+    const buf = try gpa.alloc(u8, max_n + 1);
+    defer gpa.free(buf);
+    for (0..max_n) |i| buf[i] = if ((i % 16) == 15) '\n' else @intCast('a' + (i % 26));
+
+    const scales = [_]u64{ 10, 100, 1_000, 10_000, 100_000 };
+    for (scales) |n| {
+        const len: usize = @intCast(n);
+        const saved = buf[len];
+        buf[len] = 0;
+        defer buf[len] = saved;
+        const reps: usize = if (n <= 10_000) 7 else 5;
+        const inner_batch: usize = if (n <= 100) 200 else if (n <= 1_000) 20 else 1;
+        var samples: [7]u64 = undefined;
+        var chk: u64 = 0;
+
+        for (0..reps + 1) |r| {
+            const t0 = nowNs();
+            var acc: u64 = 0;
+            for (0..inner_batch) |_| {
+                var p: [*:0]const u8 = @ptrCast(buf.ptr);
+                while (msvcrt_str.strchr(p, '\n')) |hit| {
+                    acc +%= 1;
+                    p = @ptrCast(hit + 1);
+                }
+            }
+            const dt = nowNs() - t0;
+            if (r > 0) samples[r - 1] = @max(@as(u64, 1), dt / inner_batch);
+            std.mem.doNotOptimizeAway(&acc);
+            chk = acc;
+        }
+        try emitRow(out, gpa, "msvcrt_strchr_lines", "bytes", n, samples[0..reps], 0, 0, 0, chk);
+    }
+}
+
+fn benchMsvcrtStrpbrk(out: *std.ArrayList(u8), gpa: std.mem.Allocator) !void {
+    const max_n: usize = 100_000;
+    const buf = try gpa.alloc(u8, max_n + 1);
+    defer gpa.free(buf);
+    const delims = ",;:\t\n =()[]{}";
+    for (0..max_n) |i| buf[i] = if ((i % 16) == 15) delims[(i / 16) % delims.len] else @intCast('a' + (i % 26));
+
+    const scales = [_]u64{ 10, 100, 1_000, 10_000, 100_000 };
+    for (scales) |n| {
+        const len: usize = @intCast(n);
+        const saved = buf[len];
+        buf[len] = 0;
+        defer buf[len] = saved;
+        const reps: usize = if (n <= 10_000) 7 else 5;
+        const inner_batch: usize = if (n <= 100) 200 else if (n <= 1_000) 20 else 1;
+        var samples: [7]u64 = undefined;
+        var chk: u64 = 0;
+
+        for (0..reps + 1) |r| {
+            const t0 = nowNs();
+            var acc: u64 = 0;
+            for (0..inner_batch) |_| {
+                var p: [*:0]const u8 = @ptrCast(buf.ptr);
+                while (msvcrt_str.strpbrk(p, ",;:\t\n =()[]{}")) |hit| {
+                    acc +%= hit[0];
+                    p = @ptrCast(hit + 1);
+                }
+            }
+            const dt = nowNs() - t0;
+            if (r > 0) samples[r - 1] = @max(@as(u64, 1), dt / inner_batch);
+            std.mem.doNotOptimizeAway(&acc);
+            chk = acc;
+        }
+        try emitRow(out, gpa, "msvcrt_strpbrk_tokens", "bytes", n, samples[0..reps], 0, 0, 0, chk);
+    }
+}
+
+fn benchMsvcrtStrtod(out: *std.ArrayList(u8), gpa: std.mem.Allocator) !void {
+    const max_n: usize = 100_000;
+    const buf = try gpa.alloc(u8, max_n + 1);
+    defer gpa.free(buf);
+    const tok = "3.14159 ";
+    for (0..max_n) |i| buf[i] = tok[i % tok.len];
+
+    const scales = [_]u64{ 10, 100, 1_000, 10_000, 100_000 };
+    for (scales) |n| {
+        const len: usize = @intCast(n);
+        const saved = buf[len];
+        buf[len] = 0;
+        defer buf[len] = saved;
+        const reps: usize = if (n <= 10_000) 7 else 5;
+        const inner_batch: usize = if (n <= 100) 100 else if (n <= 1_000) 10 else 1;
+        var samples: [7]u64 = undefined;
+        var chk: u64 = 0;
+
+        for (0..reps + 1) |r| {
+            const t0 = nowNs();
+            var sum: f64 = 0;
+            for (0..inner_batch) |_| {
+                var off: usize = 0;
+                while (off + 8 <= len) : (off += 8) {
+                    sum += msvcrt_str.strtod(@ptrCast(buf.ptr + off), null);
+                }
+            }
+            const dt = nowNs() - t0;
+            var acc: u64 = @bitCast(sum);
+            if (r > 0) samples[r - 1] = @max(@as(u64, 1), dt / inner_batch);
+            std.mem.doNotOptimizeAway(&acc);
+            chk = acc;
+        }
+        try emitRow(out, gpa, "msvcrt_strtod_csv", "bytes", n, samples[0..reps], 0, 0, 0, chk);
+    }
+}
+
+fn benchTextEqlIgnoreCaseName(out: *std.ArrayList(u8), gpa: std.mem.Allocator) !void {
+    const max_n: usize = 1_000_000;
+    const a = try gpa.alloc(u8, max_n);
+    defer gpa.free(a);
+    const b = try gpa.alloc(u8, max_n);
+    defer gpa.free(b);
+    for (0..max_n) |i| {
+        const ch: u8 = @intCast('A' + (i % 26));
+        a[i] = ch;
+        b[i] = ch + 32;
+    }
+
+    const scales = [_]u64{ 1, 10, 100, 1_000, 10_000, 100_000, 1_000_000 };
+    for (scales) |n| {
+        const len: usize = @intCast(n);
+        const reps: usize = if (n <= 10_000) 7 else 5;
+        const inner_batch: usize = if (n <= 100) 500 else if (n <= 10_000) 20 else 1;
+        var samples: [7]u64 = undefined;
+        var chk: u64 = 0;
+
+        for (0..reps + 1) |r| {
+            const t0 = nowNs();
+            var acc: u64 = 0;
+            for (0..inner_batch) |_| {
+                // Mix of equal-length case-fold match + same-prefix length-mismatch
+                if (text_utils.eqlIgnoreCaseName(a[0..len], b[0..len])) acc +%= 1;
+                if (len > 1 and text_utils.eqlIgnoreCaseName(a[0..len], b[0 .. len - 1])) acc +%= 2;
+            }
+            const dt = nowNs() - t0;
+            if (r > 0) samples[r - 1] = @max(@as(u64, 1), dt / inner_batch);
+            std.mem.doNotOptimizeAway(&acc);
+            chk = acc;
+        }
+        try emitRow(out, gpa, "text_eql_ignore_case_name", "bytes", n, samples[0..reps], 0, 0, 0, chk);
+    }
+}
+
 pub fn main(init: std.process.Init) !void {
     runtime.init(init.io, std.heap.page_allocator, init.minimal.environ);
     const gpa = std.heap.smp_allocator;
@@ -780,6 +1175,13 @@ pub fn main(init: std.process.Init) !void {
     try benchMenuParser(&out, gpa);
     try benchBatEnv(&out, gpa);
     try benchJitCompile(&out, gpa);
+    try benchWebUiDirtyRect(&out, gpa);
+    try benchWebUiDirtySplit(&out, gpa);
+    try benchPeIconExtract(&out, gpa);
+    try benchMsvcrtStrchr(&out, gpa);
+    try benchMsvcrtStrpbrk(&out, gpa);
+    try benchMsvcrtStrtod(&out, gpa);
+    try benchTextEqlIgnoreCaseName(&out, gpa);
 
     var stdout_buf: [4096]u8 = undefined;
     var w = std.Io.File.stdout().writer(init.io, &stdout_buf);
@@ -950,6 +1352,55 @@ const BENCH_SPECS: Record<string, BenchSpec> = {
     na_reason: null,
     model_family: "linear",
   },
+  web_ui_dirty_rect: {
+    title: "Web UI Dirty-Rect Frame Diff + Swizzle (10% rect)",
+    unit: "pixels",
+    project_up_to: 10 ** 9,
+    na_reason: "Single 32-bit BGRA framebuffer exceeds 4 GiB cap above 10^9 pixels",
+    model_family: "linear",
+  },
+  web_ui_dirty_split: {
+    title: "Web UI Dirty-Rect Frame Diff (2-Corner Split)",
+    unit: "pixels",
+    project_up_to: 10 ** 9,
+    na_reason: "Single 32-bit BGRA framebuffer exceeds 4 GiB cap above 10^9 pixels",
+    model_family: "linear",
+  },
+  pe_icon_extract: {
+    title: "PE Desktop Icon Extraction (extractIconBase64)",
+    unit: "icon_bytes",
+    project_up_to: 10 ** 4,
+    na_reason: "Capped at max_desktop_icon_bytes (64 KiB) by security budget",
+    model_family: "linear",
+  },
+  msvcrt_strchr_lines: {
+    title: "MSVCRT strchr Line Scan Loop",
+    unit: "bytes",
+    project_up_to: 10 ** 9,
+    na_reason: "Exceeds 32-bit guest 4 GiB virtual address space",
+    model_family: "auto",
+  },
+  msvcrt_strpbrk_tokens: {
+    title: "MSVCRT strpbrk Delimiter Token Scan",
+    unit: "bytes",
+    project_up_to: 10 ** 9,
+    na_reason: "Exceeds 32-bit guest 4 GiB virtual address space",
+    model_family: "auto",
+  },
+  msvcrt_strtod_csv: {
+    title: "MSVCRT strtod Numeric Prefix Loop",
+    unit: "bytes",
+    project_up_to: 10 ** 9,
+    na_reason: "Exceeds 32-bit guest 4 GiB virtual address space",
+    model_family: "auto",
+  },
+  text_eql_ignore_case_name: {
+    title: "Filename Case-Insensitive Compare (eqlIgnoreCaseName)",
+    unit: "bytes",
+    project_up_to: 10 ** 9,
+    na_reason: "Single filename/string exceeds 4 GiB working-memory cap",
+    model_family: "linear",
+  },
 };
 
 function roundTo(value: number, digits: number): number {
@@ -1097,6 +1548,19 @@ async function compileAndRunScaling(sourceDir: string, outJson: string, label: s
   try {
     const srcCopy = join(tmp, "src");
     cpSync(join(sourceDir, "src"), srcCopy, { recursive: true });
+    // Expose internal web_ui frame diff helpers ONLY in the temp copy so the
+    // harness benchmarks real production code without mutating tracked src/.
+    const webUiCopy = join(srcCopy, "gui", "web_ui.zig");
+    if (existsSync(webUiCopy)) {
+      let webSrc = readFileSync(webUiCopy, "utf8");
+      webSrc = webSrc.replace(/\nconst DirtyFrame = struct\b/, "\npub const DirtyFrame = struct");
+      webSrc = webSrc.replace(/\nconst DirtyBatch = struct\b/, "\npub const DirtyBatch = struct");
+      webSrc = webSrc.replace(/\nfn encodeDirtyFrames\(/, "\npub fn encodeDirtyFrames(");
+      webSrc = webSrc.replace(/\nfn encodeDirtyFrame\(/, "\npub fn encodeDirtyFrame(");
+      webSrc = webSrc.replace(/\nfn copyAndSwizzleBgraToRgba\(/, "\npub fn copyAndSwizzleBgraToRgba(");
+      writeFileSync(webUiCopy, webSrc);
+    }
+
     await Bun.write(join(srcCopy, "_bench_scaling.zig"), ZIG_HARNESS);
     // Provide minimal build_options module matching default native build
     await Bun.write(
@@ -1106,8 +1570,26 @@ async function compileAndRunScaling(sourceDir: string, outJson: string, label: s
         "pub const embed_stubs = true;\n" +
         "pub const enable_jit_host = false;\n",
     );
-    // Provide minimal web_assets stub module (only referenced if web_ui is imported)
-    await Bun.write(join(srcCopy, "_bench_web_assets.zig"), 'pub const index_html = "";\n');
+    // Synthesize web_assets stub module matching web_asset_paths.zig entries
+    let webAssetsStub = 'pub const index_html: []const u8 = "";\n';
+    const assetPathsFile = join(srcCopy, "gui", "web_asset_paths.zig");
+    if (existsSync(assetPathsFile)) {
+      const assetSrc = readFileSync(assetPathsFile, "utf8");
+      for (const m of assetSrc.matchAll(/\.path\s*=\s*"([^"]+)"/g)) {
+        const p = m[1]!;
+        webAssetsStub += `pub const @"${p}": []const u8 = "";\n`;
+        webAssetsStub += `pub const @"${p}_digest": [32]u8 = @splat(0);\n`;
+        webAssetsStub += `pub const @"${p}_source_digest": [32]u8 = @splat(0);\n`;
+        webAssetsStub += `pub const @"${p}_gzip": []const u8 = "";\n`;
+        webAssetsStub += `pub const @"${p}_gzip_digest": [32]u8 = @splat(0);\n`;
+      }
+    }
+    await Bun.write(join(srcCopy, "_bench_web_assets.zig"), webAssetsStub);
+    await Bun.write(
+      join(srcCopy, "_bench_win2kcss.zig"),
+      "pub const File = struct { path: []const u8, bytes: []const u8, content_type: []const u8 };\n" +
+        "pub const files = [_]File{};\n",
+    );
 
     const binPath = join(tmp, "bench_scaling");
     const cmd = [
@@ -1120,9 +1602,12 @@ async function compileAndRunScaling(sourceDir: string, outJson: string, label: s
       "build_options",
       "--dep",
       "web_assets",
+      "--dep",
+      "win2kcss",
       `-Mroot=${join(srcCopy, "_bench_scaling.zig")}`,
       `-Mbuild_options=${join(srcCopy, "_bench_opts.zig")}`,
       `-Mweb_assets=${join(srcCopy, "_bench_web_assets.zig")}`,
+      `-Mwin2kcss=${join(srcCopy, "_bench_win2kcss.zig")}`,
     ];
 
     const buildProc = Bun.spawnSync(cmd, {

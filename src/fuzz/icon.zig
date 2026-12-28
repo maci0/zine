@@ -1,16 +1,11 @@
-//! Fuzz harness for the PE icon resource parser.
+//! Fuzz harness for the PE icon resource parser and the decoder of its pixels.
 //!
 //! One input carries both untrusted resources the parser crosses: the
-//! RT_GROUP_ICON directory comes first (the 20 bytes it reads, when the input
-//! is long enough) and the RT_ICON payload it points at follows, so a single
-//! input drives the group header, the icon entry, and the ICO output.
+//! RT_GROUP_ICON directory and the RT_ICON payload it points at, so a single
+//! input drives the group header, the choice of an entry, and the ICO output.
 
 const std = @import("std");
 const icon = @import("../loader/icon_parser.zig");
-
-/// The group directory is 6 header bytes plus the 14-byte first entry; a real
-/// group holds more entries but the parser only ever reads the first.
-const group_dir_len = 6 + 14;
 
 /// Seed corpus: a well-formed group with a 32bpp entry, a group with the
 /// wrong magic, a zero-entry group, a group with a huge declared size, and an
@@ -29,6 +24,12 @@ pub const seeds = [_][]const u8{
     &.{ 0, 0, 1, 0, 0, 0, 32, 32, 0, 0, 1, 0, 32, 0, 4, 0, 0, 0, 1, 0 },
     // Declared size far larger than the payload, and a u16-sized icon.
     &.{ 0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 4, 0, 0xFF, 0xFF, 0, 0, 0xFF, 0xFE, 0x01, 0x02, 0x03, 0x04 },
+    // An RT_ICON of 2x1 pixels, 4bpp with one color, and its mask.
+    &.{
+        40, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 1, 0, 4, 0, // size, width, height, planes, bits
+        0, 0, 0, 0, 0,    0, 0, 0, 0,    0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, // one color used
+        1, 2, 3, 0, 0x01, 0, 0, 0, 0x40, 0, 0, 0,
+    },
     // Header only: no icon entry at all.
     &.{ 0, 0, 1, 0, 1, 0 },
 };
@@ -45,6 +46,7 @@ pub const Failure = error{
     IconHeaderBadCount,
     IconHeaderBadOffset,
     IconPayloadLengthMismatch,
+    IconPixelsBadSize,
     /// Reported by the allocator, not by a parser contract violation.
     OutOfMemory,
 };
@@ -57,9 +59,17 @@ const ico_header_len = 22;
 /// structure the base64 field decodes to: a header claiming one image, an
 /// image length that matches the bytes the parser actually received, and a
 /// payload that starts exactly where the header ends.
+/// The input is an RT_ICON and an RT_CURSOR blob too: pixels that decode fill their size.
 pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
-    const group = data[0..@min(data.len, group_dir_len)];
-    const json = icon.parseIconData(allocator, group, data) catch |err| switch (err) {
+    if (try icon.decodeImage(allocator, data)) |image| {
+        defer allocator.free(image.rgba);
+        if (image.rgba.len != @as(usize, image.width) * image.height * 4 or image.width > 256 or image.height > 256) return error.IconPixelsBadSize;
+    }
+    if (try icon.decodeCursor(allocator, data)) |cursor| {
+        defer allocator.free(cursor.image.rgba);
+        if (cursor.image.rgba.len != @as(usize, cursor.image.width) * cursor.image.height * 4) return error.IconPixelsBadSize;
+    }
+    const json = icon.parseIconData(allocator, data, data) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         // A group the header rejects is the documented outcome.
         else => return,

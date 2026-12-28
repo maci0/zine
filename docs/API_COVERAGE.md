@@ -1,48 +1,49 @@
 # Win32 DLL API coverage
 
-The Win32 API window at [maci0.github.io/zine](https://maci0.github.io/zine/#overview) (source: [`docs/index.html`](index.html)) searches and filters all 37 DLLs and 2,084 exported Win32 symbols in a Windows 2000-themed page.
+The Win32 API window at [maci0.github.io/zine](https://maci0.github.io/zine/#overview) (source: [`docs/index.html`](index.html)) searches and filters all 38 DLLs and 2,098 exported Win32 symbols in a Windows 2000-themed page.
 
-This page indexes the 37 embedded Win32 stub modules (`src/win32/`), their standalone
+This page indexes the 38 embedded Win32 stub modules (`src/win32/`), their standalone
 x86-windows DLL counterparts (`src/dll/`), and per-DLL tables (`docs/dlls/`).
 Counts come from the `addBuiltinExport*` and `addBuiltinDataExport` registrations:
 
 - `mfc42` registers 41 ordinal exports in a loop.
 - COM modules (`ddraw`, `d3d7`, `d3d8`, `dinput`, `dinput8`, `dsound`, `ole32`) expose most of their methods through vtables, which these counts leave out. [DX_VTABLES.md](DX_VTABLES.md) lists the `ddraw` and `d3d7` layouts.
 - `d3d7` (reached via `ddraw` `QueryInterface`) and `display_surface.zig` (shared state) are not standalone DLL modules.
-- `mpr` has no `src/dll/` build (`-Dexternal-stubs` produces 36 DLLs).
-- `mspdb60` is WASM-only; the other 36 register on every target.
+- `mpr` has no `src/dll/` build (`-Dexternal-stubs` produces 37 DLLs).
+- `mspdb60` is WASM-only; the other 37 register on every target.
 
 ## Summary
 
-- Embedded DLL modules: 37 (36 on native Linux and macOS, 37 on WASM)
-- Standalone DLL builds (`-Ddll=all`): 36 (all except `mpr`)
-- Total exported symbols: 2084 (Full: 214, Partial: 1031, Stub / No-op: 824, Data: 15; includes 12 variadic `VA` and 9 `__thiscall` exports)
+- Embedded DLL modules: 38 (37 on native Linux and macOS, 38 on WASM)
+- Standalone DLL builds (`-Ddll=all`): 37 (all except `mpr`)
+- Total exported symbols: 2098 (Full: 232, Partial: 1100, Stub / No-op: 749, Data: 17; includes 12 variadic `VA` and 24 `__thiscall` exports)
 
 ## Per-DLL coverage
 
 | DLL | Category | Exports | Data | VA | Thiscall | Full | Partial | Stub / No-op | Standalone DLL | Notes |
 |-----|----------|--------:|-----:|---:|---------:|-----:|--------:|-------------:|:--------------:|-------|
-| [`user32.dll`](dlls/user32.md) | UI | 409 | 0 | 2 | 0 | 2 | 235 | 172 | Yes | Windows, messages, menus, dialogs, controls, clipboard, timers, `wsprintfA/W` |
+| [`user32.dll`](dlls/user32.md) | UI | 412 | 0 | 2 | 0 | 12 | 269 | 131 | Yes | Windows, messages, menus, dialogs, controls, clipboard, timers, `wsprintfA/W` |
 | [`kernel32.dll`](dlls/kernel32.md) | Kernel | 392 | 0 | 0 | 0 | 57 | 241 | 94 | Yes | Files, heap, VirtualAlloc, threads, sync, modules, console, time, NLS |
 | [`msvcrt.dll`](dlls/msvcrt.md) | CRT | 360 | 13 | 10 | 0 | 71 | 232 | 44 | Yes | stdio, printf/scanf, malloc/free, string, math, process/spawn, `_iob`/`__pioinfo` |
-| [`gdi32.dll`](dlls/gdi32.md) | Graphics | 151 | 0 | 0 | 0 | 18 | 64 | 69 | Yes | DCs, bitmaps, pens, brushes, fonts, text metrics, Blt, palettes |
+| [`gdi32.dll`](dlls/gdi32.md) | Graphics | 154 | 0 | 0 | 0 | 18 | 69 | 67 | Yes | DCs, bitmaps, pens, brushes, host fonts, text metrics, Blt, blends, palettes |
 | [`advapi32.dll`](dlls/advapi32.md) | Security / Reg | 83 | 0 | 0 | 0 | 1 | 42 | 40 | Yes | Registry (`Reg*`, TOML-backed config), Crypto/RNG, security descriptors |
 | [`ws2_32.dll`](dlls/ws2_32.md) | Networking | 76 | 0 | 0 | 0 | 8 | 54 | 14 | Yes | Winsock 2 (raw Linux sockets on Linux; stubbed on WASM/macOS) |
 | [`winmm.dll`](dlls/winmm.md) | Multimedia | 66 | 0 | 0 | 0 | 11 | 12 | 43 | Yes | `timeGetTime`, waveOut, MIDI, joystick, mmio |
 | [`wsock32.dll`](dlls/wsock32.md) | Networking | 62 | 0 | 0 | 0 | 8 | 54 | 0 | Yes | Winsock 1.1 forwarding to `ws2_32` |
 | [`mss32.dll`](dlls/mss32.md) | Audio | 51 | 0 | 0 | 0 | 0 | 0 | 51 | Yes | Miles Sound System (AIL) |
-| [`shlwapi.dll`](dlls/shlwapi.md) | Shell Utils | 50 | 0 | 0 | 0 | 20 | 12 | 18 | Yes | Path and string helpers |
+| [`shlwapi.dll`](dlls/shlwapi.md) | Shell Utils | 50 | 0 | 0 | 0 | 20 | 20 | 10 | Yes | Path and string helpers |
 | [`mfc42.dll`](dlls/mfc42.md) | MFC 4.2 | 41 | 0 | 0 | 0 | 0 | 0 | 41 | Yes | 41 ordinal stubs registered dynamically |
-| [`msvcp60.dll`](dlls/msvcp60.md) | C++6 CRT | 39 | 2 | 0 | 9 | 0 | 15 | 22 | Yes | `ostrstream` inserters (thiscall members + cdecl free inserters) |
-| [`comctl32.dll`](dlls/comctl32.md) | UI Controls | 39 | 0 | 0 | 0 | 0 | 11 | 28 | Yes | ListView, TreeView, Tab, Header, Toolbar, ImageList |
-| [`shell32.dll`](dlls/shell32.md) | Shell | 38 | 0 | 0 | 0 | 1 | 6 | 31 | Yes | `ShellExecute`, `SHGetSpecialFolderPath`, drag-and-drop |
+| [`msvcp60.dll`](dlls/msvcp60.md) | C++6 CRT | 39 | 4 | 0 | 24 | 0 | 29 | 6 | Yes | `std::string` and `ostrstream` (thiscall members, cdecl free functions) |
+| [`comctl32.dll`](dlls/comctl32.md) | UI Controls | 39 | 0 | 0 | 0 | 6 | 10 | 23 | Yes | ListView, TreeView, Tab, Header, Toolbar, ImageList |
+| [`shell32.dll`](dlls/shell32.md) | Shell | 39 | 0 | 0 | 0 | 1 | 8 | 30 | Yes | `ShellExecute`, `SHGetSpecialFolderPath`, `SHGetFileInfo`, drag-and-drop |
 | [`ole32.dll`](dlls/ole32.md) | OLE / COM | 31 | 0 | 0 | 0 | 1 | 3 | 27 | Yes | `CoInitialize`, `CoCreateInstance`, `CoTaskMem*`, structured storage |
 | [`mpr.dll`](dlls/mpr.md) | Networking | 25 | 0 | 0 | 0 | 0 | 0 | 25 | No | WNet stubs |
 | [`ntdll.dll`](dlls/ntdll.md) | Kernel | 25 | 0 | 0 | 0 | 9 | 10 | 6 | Yes | `NtQuerySystemInformation`, `Rtl*` helpers |
 | [`oleaut32.dll`](dlls/oleaut32.md) | OLE Automation | 22 | 0 | 0 | 0 | 7 | 9 | 6 | Yes | `SysAllocString`, `Variant*`, `SafeArray*` |
 | [`mspdb60.dll`](dlls/mspdb60.md) | MSVC PDB | 18 | 0 | 0 | 0 | 0 | 0 | 18 | Yes | WASM-only PDB stub for MSVC 6.0 |
-| [`comdlg32.dll`](dlls/comdlg32.md) | Common Dialogs | 17 | 0 | 0 | 0 | 0 | 14 | 3 | Yes | File open/save, font, color, print, find dialogs |
+| [`comdlg32.dll`](dlls/comdlg32.md) | Common Dialogs | 21 | 0 | 0 | 0 | 2 | 18 | 1 | Yes | File open/save, font, color, print, find dialogs |
 | [`nddeapi.dll`](dlls/nddeapi.md) | NetDDE | 26 | 0 | 0 | 0 | 0 | 0 | 26 | Yes | NetDDE stubs |
+| [`msimg32.dll`](dlls/msimg32.md) | Graphics | 3 | 0 | 0 | 0 | 0 | 3 | 0 | Yes | `AlphaBlend`, `TransparentBlt`, `GradientFill` |
 | [`winspool.drv`](dlls/winspool.md) | Printing | 11 | 0 | 0 | 0 | 0 | 1 | 10 | Yes | Printer enumeration and spooler stubs |
 | [`imm32.dll`](dlls/imm32.md) | IME | 10 | 0 | 0 | 0 | 0 | 0 | 10 | Yes | Input Method Editor stubs |
 | [`setupapi.dll`](dlls/setupapi.md) | Devices | 8 | 0 | 0 | 0 | 0 | 0 | 8 | Yes | Device info set stubs |
@@ -65,7 +66,7 @@ Counts come from the `addBuiltinExport*` and `addBuiltinDataExport` registration
 | Capability | Linux x86 | Linux x86_64 | macOS aarch64 / x86_64 | WASI wasm32 / wasm64 |
 |------------|-----------|--------------|------------------------|----------------------|
 | Guest execution | Direct native (or `--interpret`) | Compat64 `CS=0x23` (or `--interpret`) | Software interpreter (`GuestMemory`) | Software interpreter (`GuestMemory`) |
-| Embedded Win32 stubs | 36 | 36 | 36 | 37 (includes `mspdb60`) |
+| Embedded Win32 stubs | 37 | 37 | 37 | 38 (includes `mspdb60`) |
 | Web UI (HTTP + WebSocket) | Yes | Yes | Yes | No |
 | Native FLTK 1.4 GUI | Optional (`-Dfltk`) | Optional (`-Dfltk`) | Optional (`-Dfltk`) | No |
 | POSIX threading / `pipe` / `dup` | Yes | Yes | Yes | No (single-threaded) |

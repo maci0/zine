@@ -8,6 +8,7 @@ const runtime = @import("../runtime.zig");
 const path_utils = @import("../path_utils.zig");
 const web_ui = @import("web_ui.zig");
 const fltk_ui = @import("fltk_ui.zig");
+const font_sheet = @import("font_sheet.zig");
 const browser_ui = @import("browser_ui.zig");
 const desktop_icons = @import("desktop_icons.zig");
 const json_escape = @import("../json_escape.zig");
@@ -188,6 +189,8 @@ pub fn flushScreenIfDirty() void {
 
 /// Callback for menu or control commands (WM_COMMAND).
 pub var on_command: ?*const fn (u32) void = null;
+/// A click on the control with this id, from a frontend that tells those from menu commands.
+pub var on_click: ?*const fn (u32) void = null;
 /// Callback for window resize events (WM_SIZE).
 pub var on_resize: ?*const fn (i32, i32, usize) void = null;
 /// Callback for keyboard events (WM_KEYDOWN/UP).
@@ -202,6 +205,9 @@ pub var on_close: ?*const fn () void = null;
 pub var on_cancel_dialog: ?*const fn () void = null;
 /// Callback for file upload events.
 pub var on_file_uploaded: ?*const fn ([]const u8) void = null;
+/// The same from the file dialog of the FLTK UI: the Win32 path, the number of the file
+/// type from 1, and whether to open the file read-only.
+pub var on_file_chosen: ?*const fn ([]const u8, u32, bool) void = null;
 /// Callback for text find/replace actions.
 pub var on_find_action: ?*const fn ([]const u8, []const u8, []const u8, bool, bool) void = null;
 /// Callback for the color dialog result (0x00RRGGBB).
@@ -209,6 +215,57 @@ pub var on_color_selected: ?*const fn (u32) void = null;
 
 /// Callback for listbox item selection (web/FLTK click).
 pub var on_listbox_select: ?*const fn (u32, i32) void = null;
+/// The width of each character below 256 in the font of the FLTK UI, in 1/64 pixel.
+pub var ui_char_widths: ?[256]u16 = null;
+
+/// How wide the FLTK UI draws a text, null in the other UIs. A character past 255
+/// counts as an M.
+pub fn uiTextWidth(comptime Unit: type, text: []align(1) const Unit) ?i32 {
+    const widths = if (ui_char_widths) |*known| known else return null;
+    var total: u64 = 0;
+    for (text) |unit| total += widths[if (unit < widths.len) unit else 'M'];
+    return std.math.lossyCast(i32, (total + 63) / 64);
+}
+
+/// The user opened (true) or closed a branch of a tree, by the index of its item.
+pub var on_branch: ?*const fn (u32, i32, bool) void = null;
+/// The user clicked a row of a list or tree twice.
+pub var on_row_open: ?*const fn (u32) void = null;
+/// A right click on a control, at (x, y) in the client area of the front window; (-1, -1)
+/// for the menu key.
+pub var on_right_click: ?*const fn (u32, i32, i32) void = null;
+/// The user clicked the check box or the state image of a row: the control's id and the row.
+pub var on_row_check: ?*const fn (u32, i32) void = null;
+/// The user selected (true) or deselected a row of a list that takes several. The row with
+/// the focus follows in `on_listbox_select`.
+pub var on_row_select: ?*const fn (u32, i32, bool) void = null;
+/// A button of the mouse went down on a list view or a tree: the row there, -1 for none, and
+/// the column. It is followed by what that does.
+pub var on_row_hit: ?*const fn (u32, i32, i32) void = null;
+/// A button that `setMenuButtons` shows was clicked: its SC_* command.
+pub var on_menu_button: ?*const fn (u32) void = null;
+/// The user went to a control.
+pub var on_focus: ?*const fn (u32) void = null;
+/// A button of a toolbar: the id of that, the place of the button, and whether it was its
+/// arrow.
+pub var on_tool: ?*const fn (u32, i32, bool) void = null;
+/// The pointer rests at (x, y) of the front window's client area, over the control with
+/// the id or, for 0, over what the guest paints. `showTip` answers.
+pub var on_pointer_rest: ?*const fn (u32, i32, i32) void = null;
+/// The user moved a scroll bar or a trackbar: its id, an SB_* code and where the thumb is.
+pub var on_scroll: ?*const fn (u32, u32, i32) void = null;
+/// A click on the header of a list view's column, or its new width.
+pub var on_column: ?*const fn (u32, i32, ?i32) void = null;
+/// The menu bar of the FLTK UI is about to open. Returns whether the guest is asked for
+/// changes, with `menu_ready` set once it has made them.
+pub var on_menu_open: ?*const fn () bool = null;
+pub var menu_ready: std.atomic.Value(bool) = .init(false);
+/// What the user does with a combo box besides choosing an entry.
+pub const ComboAct = enum(u8) { opens, cancelled, chosen, enter, escape };
+/// Its id and the act. Returns whether the guest is asked for changes, as `on_menu_open`.
+pub var on_combo: ?*const fn (u32, ComboAct) bool = null;
+/// The user's selection in the text editor, in code points.
+pub var on_edit_selection: ?*const fn (i32, i32) void = null;
 /// Callback for text typed in an edit control of a dialog.
 pub var on_control_text: ?*const fn (u32, []const u8) void = null;
 
@@ -271,7 +328,11 @@ pub fn setEditTextFromSlice(text: []const u8) void {
     edit_text_mutex.lock();
     defer edit_text_mutex.unlock();
     setEditTextFromSliceLocked(text);
+    edit_modified.store(false, .release);
 }
+
+/// EM_GETMODIFY: whether the text differs from what the guest set.
+pub var edit_modified: std.atomic.Value(bool) = .init(false);
 
 /// Takes the text the user typed. Both UIs end a line with a line feed; the text
 /// of a Win32 edit control has CR LF there.
@@ -288,7 +349,12 @@ pub fn setEditTextFromUi(text: []const u8) void {
         if (ch == '\n' and (i == 0 or text[i - 1] != '\r')) lines.appendAssumeCapacity('\r');
         lines.appendAssumeCapacity(ch);
     }
-    setEditTextFromSlice(lines.items);
+    edit_text_mutex.lock();
+    defer edit_text_mutex.unlock();
+    if (std.mem.eql(u8, edit_text_data, lines.items)) return;
+    setEditTextFromSliceLocked(lines.items);
+    edit_modified.store(true, .release);
+    edit_undoable.store(true, .release);
 }
 
 /// Test/fuzz hook: installs the cache allocator without bringing up a
@@ -356,7 +422,7 @@ fn setEditTextFromSliceLocked(text: []const u8) void {
 pub fn editInsertChar(cp: u21) void {
     if (!g_allocator_ready) return;
     const backspace = cp == 0x08;
-    if (cp < 0x20 and cp != '\t' and !backspace) return;
+    if ((cp < 0x20 and cp != '\t' and !backspace) or cp == 0x7F) return;
     var utf8: [4]u8 = undefined;
     const added = if (backspace) "" else utf8[0 .. std.unicode.utf8Encode(cp, &utf8) catch return];
     // Mutate under the lock, push after releasing it: `setEditText` writes
@@ -375,6 +441,7 @@ pub fn editInsertChar(cp: u21) void {
             return;
         };
         setEditTextFromSliceLocked(text);
+        edit_modified.store(true, .release);
         break :blk text;
     };
     defer g_allocator.free(text);
@@ -513,9 +580,8 @@ fn cacheControlUpdateLocked(json: []const u8) void {
 
 // --- Lifecycle ---
 
-/// The COLOR_BTNFACE gray one BGRA pixel is, as little-endian bytes: the three
-/// color channels are 0xC0 and alpha is 0xFF.
-const btnface_pixel = [4]u8{ 0xC0, 0xC0, 0xC0, 0xFF };
+/// One opaque BGRA pixel of COLOR_BTNFACE, #D4D0C8.
+const btnface_pixel = [4]u8{ 0xC8, 0xD0, 0xD4, 0xFF };
 
 /// Fills the first `len` bytes of the framebuffer with `pixel`,
 /// rounding down to whole pixels so a partial trailing pixel is left alone.
@@ -717,10 +783,18 @@ pub fn setWindowPos(cx: i32, cy: i32, clientW: i32, clientH: i32) void {
     toFltk(.{ .resize_window = .{ .w = clientW, .h = clientH } });
 }
 
-/// Shows the native edit control (textbox).
-pub fn showEditControl(multiline: bool) void {
+/// Shows or hides the program's window. Only in the FLTK UI: the page is there
+/// from the start.
+pub fn showWindow(visible: bool) void {
+    toFltk(.{ .show_window = visible });
+}
+
+/// Shows the native edit control (textbox). `style` is its window style, which
+/// says in the FLTK UI whether it wraps and which scroll bars it has.
+pub fn showEditControl(style: u32, rich: bool) void {
+    const multiline = style & 4 != 0; // ES_MULTILINE
     pushRecord(.{ .field = &last_edit_control_json }, "{{\"type\":\"show_edit_control\",\"multiline\":{}}}", .{multiline});
-    toFltk(.{ .edit_show = .{ .multiline = multiline } });
+    toFltk(.{ .edit_show = .{ .style = style, .rich = rich } });
 }
 
 /// Resizes the native edit control.
@@ -729,10 +803,51 @@ pub fn resizeEditControl(x: i32, y: i32, width: i32, height: i32) void {
     toFltk(.{ .edit_resize = .{ .x = x, .y = y, .w = width, .h = height } });
 }
 
+/// Gives the native edit control the keyboard. Only in the FLTK UI.
+pub fn focusEditControl() void {
+    toFltk(.edit_focus);
+}
+
+/// The font of the native edit control. Only in the FLTK UI.
+pub fn setEditFont(font: font_sheet.Key) void {
+    toFltk(.{ .edit_font = font });
+}
+
+pub const CursorPicture = struct { width: i32 = 0, height: i32 = 0, hot: [2]u16 = .{ 0, 0 }, rgba: []const u8 = "" };
+
+/// The cursor over what the program draws: one of Windows by its IDC_* number, 0 for none
+/// and -1 for `picture`. Only in the FLTK UI.
+pub fn setCursor(id: i32, picture: CursorPicture) void {
+    toFltk(.{ .set_cursor = .{ .id = id, .rgba = picture.rgba, .w = picture.width, .h = picture.height, .hot_x = picture.hot[0], .hot_y = picture.hot[1] } });
+}
+
+/// The font of a control. Only in the FLTK UI.
+pub fn setControlFont(id: i32, font: font_sheet.Key, underline: bool, strike_out: bool) void {
+    toFltk(.{ .set_control_font = .{ .id = id, .font = font, .underline = underline, .strike_out = strike_out } });
+}
+
 /// Sets the application icon from a JSON description.
 pub fn setIcon(json: []const u8) void {
     pushJson(.{ .field = &icon_json }, json);
     toFltk(.{ .set_icon = json });
+}
+
+/// Shows what the program drew over the menu bar, BGRA with 0 as the alpha of what it did
+/// not. Only in the FLTK UI.
+pub fn setMenuPicture(w: i32, h: i32, pixels: []const u8) void {
+    toFltk(.{ .set_menu_picture = .{ .w = w, .h = h, .pixels = pixels } });
+}
+
+/// Shows the buttons of a maximized MDI window at the ends of the menu bar, with its icon of
+/// 16 by 16 RGBA pixels; null takes them away. Only in the FLTK UI.
+pub fn setMenuButtons(icon: ?[]const u8, can_close: bool, can_minimize: bool) void {
+    toFltk(.{ .set_menu_buttons = .{ .icon = icon orelse "", .shown = icon != null, .can_close = can_close, .can_minimize = can_minimize } });
+}
+
+/// The MDI windows with the controls in each, from the back to the front. Each has its
+/// place, that of its inside, how many controls it has, and their ids. Only in the FLTK UI.
+pub fn setLayers(layers: []const i32) void {
+    toFltk(.{ .set_layers = std.mem.sliceAsBytes(layers) });
 }
 
 /// Sets the application menu from a JSON description.
@@ -749,7 +864,17 @@ pub fn setMenu(json: []const u8) void {
         }
     }
     pushJson(.{ .field = &dynamic_menu_json }, json);
-    toFltk(.{ .set_menu = json });
+    toFltk(.{ .set_menu = .{ .in_dialog = false, .json = json } });
+}
+
+/// Gives the dialog in front a menu bar, where `placesControls`.
+pub fn setDialogMenu(json: []const u8) void {
+    toFltk(.{ .set_menu = .{ .in_dialog = true, .json = json } });
+}
+
+/// Resizes the client area of the dialog in front, where `placesControls`.
+pub fn sizeDialog(w: i32, h: i32) void {
+    toFltk(.{ .size_dialog = .{ .w = w, .h = h } });
 }
 
 // --- Edit Control Operations (EM_* message support) ---
@@ -770,6 +895,23 @@ fn uiOffset(text: []const u8, cp: i32) i32 {
     return @intCast(units - std.mem.countScalar(u8, before, '\r'));
 }
 
+/// Takes the user's selection in the FLTK text editor, byte offsets in its text.
+pub fn setEditSelectionFromUi(start: usize, end: usize) void {
+    const report = on_edit_selection orelse return;
+    edit_text_mutex.lock();
+    const first, const last = .{ guestOffset(edit_text_data, start), guestOffset(edit_text_data, end) };
+    edit_text_mutex.unlock();
+    report(first, last);
+}
+
+/// The code point of `text` that FLTK, which has no CR, has at byte `offset`.
+fn guestOffset(text: []const u8, offset: usize) i32 {
+    var left = offset;
+    var at: usize = 0;
+    while (at < text.len and left > 0) : (at += 1) left -= @intFromBool(text[at] != '\r');
+    return @intCast(text_utils.codepointIndexOfByte(text, at));
+}
+
 /// Replaces the current selection in the native edit control with new text.
 pub fn replaceEditSelection(text: []const u8) void {
     pushRecord(.never, "{{\"type\":\"edit_replacesel\",\"text\":\"{f}\"}}", .{escaped(text)});
@@ -782,10 +924,10 @@ pub fn enableMenuItem(id: u32, enabled: bool) void {
     toFltk(.{ .enable_menu_item = .{ .id = id, .enabled = enabled } });
 }
 
-/// Sets the check state of a menu item by ID.
-pub fn checkMenuItem(id: u32, checked: bool) void {
+/// Sets the check state of a menu item by ID. FLTK marks a `radio` item with a bullet.
+pub fn checkMenuItem(id: u32, checked: bool, radio: bool) void {
     pushRecord(.{ .state = 2 }, "{{\"type\":\"check_menu_item\",\"id\":{d},\"checked\":{}}}", .{ id, checked });
-    toFltk(.{ .check_menu_item = .{ .id = id, .checked = checked } });
+    toFltk(.{ .check_menu_item = .{ .id = id, .checked = checked, .radio = radio } });
 }
 
 // --- Status Bar ---
@@ -794,6 +936,12 @@ pub fn checkMenuItem(id: u32, checked: bool) void {
 pub fn setStatusBarParts(count: usize) void {
     pushRecord(.{ .state = 1 }, "{{\"type\":\"set_statusbar_parts\",\"count\":{d}}}", .{count});
     toFltk(.{ .statusbar_set_parts = count });
+}
+
+/// Sets the right edges of the parts of the status bar, -1 for the bar's own. The
+/// page has parts of equal width.
+pub fn setStatusBarEdges(edges: []const i32) void {
+    toFltk(.{ .statusbar_set_edges = std.mem.sliceAsBytes(edges) });
 }
 
 /// Sets the text for a specific part of the status bar.
@@ -810,20 +958,97 @@ pub fn setClipboard(text: []const u8) void {
     toFltk(.{ .set_clipboard = text });
 }
 
+/// Whether the clipboard of the host has text, in the FLTK UI.
+pub var clipboard_has_text: std.atomic.Value(bool) = .init(false);
+/// When the user last pressed a key or a button, in ms of a clock that wraps.
+var last_input: std.atomic.Value(u32) = .init(0);
+var clipboard_mutex: runtime.Mutex = .{};
+var clipboard_answered: runtime.Condition = .{};
+/// The answer to `readClipboard`, until it takes it.
+var clipboard_text: ?[]u8 = null;
+
+fn inputClock() u32 {
+    return @truncate(@as(u128, @bitCast(@divTrunc(runtime.hostMonoNanoTimestamp(), std.time.ns_per_ms))));
+}
+
+pub fn noteInput() void {
+    last_input.store(@max(1, inputClock()), .release);
+}
+
+/// Whether the user did something in the last 5 seconds. As in a browser, only then may a
+/// guest see what other programs copied.
+pub fn userActed() bool {
+    const last = last_input.load(.acquire);
+    return last != 0 and inputClock() -% last < 5000;
+}
+
+/// The text on the clipboard of the host, owned by the caller; null for none, for a host
+/// that does not answer in half a second, and without `userActed`.
+pub fn readClipboard(allocator: std.mem.Allocator) ?[]u8 {
+    if (!clipboard_has_text.load(.acquire) or !userActed()) return null;
+    clipboard_mutex.lock();
+    defer clipboard_mutex.unlock();
+    if (clipboard_text) |late| g_allocator.free(late);
+    clipboard_text = null;
+    toFltk(.read_clipboard);
+    for (0..50) |_| {
+        if (clipboard_text != null) break;
+        clipboard_answered.wait(&clipboard_mutex, 10 * std.time.ns_per_ms);
+    }
+    const text = clipboard_text orelse return null;
+    defer g_allocator.free(text);
+    clipboard_text = null;
+    return allocator.dupe(u8, text) catch null;
+}
+
+/// The UI's answer to `readClipboard`.
+pub fn clipboardRead(text: []const u8) void {
+    if (text.len > 4 << 20) return;
+    const copy = g_allocator.dupe(u8, text) catch return;
+    clipboard_mutex.lock();
+    defer clipboard_mutex.unlock();
+    if (clipboard_text) |old| g_allocator.free(old);
+    clipboard_text = copy;
+    clipboard_answered.broadcast();
+}
+
+/// Whether the user changed the text editor since the program gave it a text.
+pub var edit_undoable: std.atomic.Value(bool) = .init(false);
+
+/// What the menu of a field does. The numbers are those of the bridge.
+pub const EditCommand = enum(c_int) { undo = 1, cut, copy, paste, delete };
+
+/// Runs a command in the field `id`, 0 for the text editor of the window, in the FLTK UI.
+/// Pasting takes `userActed`.
+pub fn editCommand(id: u32, command: EditCommand) void {
+    if (command == .paste and !userActed()) return;
+    toFltk(.{ .edit_command = .{ .id = id, .command = command } });
+}
+
 // --- Edit Text Push ---
 
 /// Sets the full text content of the native edit control.
 pub fn setEditText(text: []const u8) void {
+    edit_undoable.store(false, .release);
     pushRecord(.never, "{{\"type\":\"set_edit_text\",\"len\":{d},\"text\":\"{f}\"}}", .{ text.len, escaped(text) });
     toFltk(.{ .edit_set_text = text });
 }
 
+// --- Caret ---
+
+/// Shows the caret of the guest at a place of the main window's client area, in the FLTK
+/// UI only; null hides it.
+pub fn showCaret(at: ?[4]i32) void {
+    toFltk(.{ .set_caret = at orelse @splat(0) });
+}
+
 // --- Context Menu ---
 
-/// Displays a context menu at the specified coordinates.
-pub fn showContextMenu(x: i32, y: i32, items_json: []const u8) void {
-    pushRecord(.never, "{{\"type\":\"show_context_menu\",\"x\":{d},\"y\":{d},\"items\":{s}}}", .{ x, y, items_json });
-    toFltk(.{ .show_context_menu = .{ .x = x, .y = y, .json = items_json } });
+/// Displays a context menu at a point of the screen, which is `client` in the client area
+/// of the front window. `alignment` has the TPM_* bits of how the menu lies to it.
+pub fn showContextMenu(screen: [2]i32, client: [2]i32, alignment: u32, items_json: []const u8) void {
+    pushRecord(.never, "{{\"type\":\"show_context_menu\",\"x\":{d},\"y\":{d},\"items\":{s}}}", .{ screen[0], screen[1], items_json });
+    toFltk(.{ .show_context_menu = .{ .x = client[0], .y = client[1], .alignment = alignment, .json = items_json } });
 }
 
 // --- Output: Dialogs ---
@@ -868,15 +1093,17 @@ pub fn messageBoxCancelId(u_type: u32) i32 {
 }
 
 /// Displays a message box with an OK button and does not wait for it.
-pub fn showMessageBox(title: []const u8, text: []const u8) void {
+/// `icon` is one of the MB_ICON* values; the web page shows none.
+pub fn showMessageBox(title: []const u8, text: []const u8, icon: u32) void {
     pushRecord(.never, "{{\"type\":\"message_box\",\"title\":\"{f}\",\"text\":\"{f}\"}}", .{ escaped(title), escaped(text) });
-    toFltk(.{ .show_message_box = .{ .title = title, .text = text, .u_type = null } });
+    toFltk(.{ .show_message_box = .{ .title = title, .text = text, .u_type = null, .icon = icon } });
 }
 
-/// Displays a dialog from a JSON description.
-pub fn showDialog(json: []const u8) void {
+/// Displays a dialog from a JSON description. The page shows no other with it;
+/// FLTK leaves the `behind` dialogs under it on the screen.
+pub fn showDialog(json: []const u8, behind: usize) void {
     pushJson(.{ .field = &active_dialog }, json);
-    toFltk(.{ .show_dialog = json });
+    toFltk(.{ .show_dialog = .{ .json = json, .behind = @intCast(behind) } });
 }
 
 /// Displays a message box with the buttons `u_type` asks for and blocks the
@@ -934,25 +1161,109 @@ const control_classes = [_][]const u8{
     "ComboBox",        "ScrollBar",          "SysTabControl32",   "SysListView32",
     "SysTreeView32",   "SysHeader32",        "SysDateTimePick32", "SysMonthCal32",
     "SysAnimate32",    "msctls_statusbar32", "msctls_progress32", "msctls_trackbar32",
-    "msctls_updown32",
+    "msctls_updown32", "ToolbarWindow32",    "ReBarWindow32",     "ComboBoxEx32",
+    "SysLink",
 };
 
 /// The UIs' spelling of a window class: Win32 class names ignore case, and
 /// guests write "BUTTON" as often as "Button".
 pub fn controlClass(class: []const u8) []const u8 {
     for (control_classes) |known| if (std.ascii.eqlIgnoreCase(class, known)) return known;
-    return class;
+    // The class SHELL32 had before COMCTL32 took it over.
+    return if (std.ascii.eqlIgnoreCase(class, "Link Window")) "SysLink" else class;
 }
 
-/// Add a single child control to the in-place controls container.
-pub fn addControl(class: []const u8, hwnd_id: usize, x: i32, y: i32, w: i32, h: i32, style: u32, text: []const u8) void {
+/// Adds a control to the window or, with `in_dialog`, to the dialog in front. The
+/// page knows only the window, and no extended styles.
+pub fn addControl(in_dialog: bool, class: []const u8, hwnd_id: usize, x: i32, y: i32, w: i32, h: i32, style: u32, exstyle: u32, text: []const u8) void {
     const kind = controlClass(class);
     pushRecord(
         .update,
         "{{\"type\":\"add_control\",\"class\":\"{f}\",\"id\":{d},\"x\":{d},\"y\":{d},\"cx\":{d},\"cy\":{d},\"style\":{d},\"text\":\"{f}\"}}",
-        .{ escaped(kind), hwnd_id, x, y, w, h, style, escaped(text) },
+        .{ escaped(if (std.mem.eql(u8, kind, "ComboBoxEx32")) "ComboBox" else kind), hwnd_id, x, y, w, h, style, escaped(text) },
     );
-    toFltk(.{ .add_control = .{ .class = kind, .id = hwnd_id, .x = x, .y = y, .w = w, .h = h, .style = style, .text = text } });
+    toFltk(.{ .add_control = .{ .in_dialog = in_dialog, .class = kind, .id = hwnd_id, .x = x, .y = y, .w = w, .h = h, .style = style, .exstyle = exstyle, .text = text } });
+}
+
+/// Whether the UI follows a control the guest moves, hides or destroys.
+pub fn placesControls() bool {
+    return active_backend == .fltk;
+}
+
+/// Moves a control and shows or hides it, where `placesControls`.
+pub fn placeControl(id: i32, x: i32, y: i32, w: i32, h: i32, visible: bool) void {
+    toFltk(.{ .place_control = .{ .id = id, .x = x, .y = y, .w = w, .h = h, .visible = visible } });
+}
+
+/// A control's new window style, where `placesControls`.
+pub fn setControlStyle(id: i32, style: u32) void {
+    toFltk(.{ .set_control_style = .{ .id = id, .style = style } });
+}
+
+/// The range, page and position of a scroll bar, where `placesControls`. The user moves
+/// it only through `on_scroll`.
+pub fn setScroll(id: i32, min: i32, max: i32, page: i32, pos: i32, disabled: bool) void {
+    toFltk(.{ .set_scroll = .{ .id = id, .min = min, .max = max, .page = page, .pos = pos, .disabled = disabled } });
+}
+
+/// How far the arrow keys and a click beside the thumb move a trackbar, and every how
+/// many positions it has a tick, where `placesControls`.
+pub fn setTrackSteps(id: i32, line: i32, page: i32, ticks: i32) void {
+    toFltk(.{ .set_track_steps = .{ .id = id, .line = line, .page = page, .ticks = ticks } });
+}
+
+/// The control an up-down control counts in: its arrows stand inside the edge of that,
+/// where `placesControls`.
+pub fn setSpinBuddy(id: i32, buddy: i32) void {
+    toFltk(.{ .set_spin_buddy = .{ .id = id, .buddy = buddy } });
+}
+
+/// Room for scroll bars beside and below the client area of the main window, where
+/// `placesControls`.
+pub fn setWindowMargins(beside: i32, below: i32) void {
+    toFltk(.{ .set_window_margins = .{ .beside = beside, .below = below } });
+}
+
+/// Takes a destroyed control away, where `placesControls`.
+pub fn removeControl(id: i32) void {
+    toFltk(.{ .remove_control = id });
+}
+
+/// Shows what the program drew for an owner-drawn control, where `placesControls`.
+/// `rgb` has the pixels of each look one after another, `text` is a
+/// `gdi32/state.zig` TextLog.
+pub fn setControlPictures(id: i32, w: i32, h: i32, rgb: []const u8, text: []const u8) void {
+    toFltk(.{ .set_control_pictures = .{ .id = id, .w = w, .h = h, .rgb = rgb, .text = text } });
+}
+
+/// The buttons of a toolbar, `height` high and centered in it.
+pub const Toolbar = struct {
+    height: i32,
+    /// Of a picture.
+    w: u32,
+    h: u32,
+    /// The pixels of every button's as RGBA.
+    pictures: []const u8,
+    /// Four i32 for each: its left edge, its width, its command and the flags of
+    /// `fltk_set_toolbar`.
+    buttons: []const u8,
+    /// One for each, with a newline.
+    texts: []const u8,
+    /// The buttons have no edge until the pointer is over them.
+    flat: bool,
+    /// The texts are at the right of the pictures.
+    beside: bool,
+};
+
+/// Shows the buttons of a toolbar, where `placesControls`.
+pub fn setToolbar(id: i32, toolbar: Toolbar) void {
+    toFltk(.{ .set_toolbar = .{ .id = id, .height = toolbar.height, .w = toolbar.w, .h = toolbar.h, .pictures = toolbar.pictures, .buttons = toolbar.buttons, .texts = toolbar.texts, .flat = toolbar.flat, .beside = toolbar.beside } });
+}
+
+/// Shows a tip at the pointer while that is in `area` (left, top, width and height) of the
+/// front window's client area. Only in the FLTK UI.
+pub fn showTip(area: [4]i32, text: []const u8) void {
+    toFltk(.{ .show_tip = .{ .x = area[0], .y = area[1], .w = area[2], .h = area[3], .text = text } });
 }
 
 /// Keeps text that the page already shows, for a client that connects later.
@@ -961,13 +1272,21 @@ pub fn rememberControlText(id: i32, text: []const u8) void {
 }
 
 /// Selects the row, tab or entry at `index` of a control, -1 for none. With
-/// `push` off the page made the choice. The FLTK UI does not show it.
+/// `push` off the user made the choice, and the UI shows it already.
 pub fn setControlSelection(push: bool, id: i32, index: i32) void {
     pushRecord(if (push) .{ .state = 2 } else .{ .kept = 2 }, "{{\"type\":\"set_control_selection\",\"id\":{d},\"index\":{d}}}", .{ id, index });
+    if (push) toFltk(.{ .set_control_selection = .{ .id = id, .index = index } });
 }
 
-/// EM_LIMITTEXT: the most characters the user can type. Not in the FLTK UI.
+/// Selects the characters [start, end) of `text`, that of a field. Only in the FLTK UI.
+pub fn selectControlText(id: i32, text: []const u8, start: u32, end: u32) void {
+    if (active_backend != .fltk) return;
+    toFltk(.{ .select_control_text = .{ .id = id, .start = uiOffset(text, @intCast(start)), .end = uiOffset(text, @intCast(end)) } });
+}
+
+/// EM_LIMITTEXT: the most characters the user can type.
 pub fn setControlLimit(id: i32, limit: u32) void {
+    toFltk(.{ .set_control_limit = .{ .id = id, .limit = limit } });
     pushRecord(.{ .state = 2 }, "{{\"type\":\"set_control_limit\",\"id\":{d},\"limit\":{d}}}", .{ id, limit });
 }
 
@@ -977,12 +1296,28 @@ pub fn updateControlText(id: i32, text: []const u8) void {
     toFltk(.{ .update_control_text = .{ .id = id, .text = text } });
 }
 
-/// Sets the background color of a control (from WM_CTLCOLOR). Color is
-/// 0x00RRGGBB; 0xFFFFFFFF means "use the default".
-pub fn updateControlColor(id: i32, color: u32) void {
-    if (color == 0xFFFFFFFF) return;
-    pushRecord(.{ .state = 2 }, "{{\"type\":\"set_control_color\",\"id\":{d},\"color\":{d}}}", .{ id, color });
-    toFltk(.{ .set_control_color = .{ .id = id, .color = color } });
+/// Shows a day, "2000-12-31", in a date picker or a calendar. The FLTK UI shows the
+/// `clock`, "23:59:59", too when the `format` of DTM_SETFORMAT or the style has fields for
+/// it, and no date for `none`. It gives back day and clock with a space between them, or
+/// "" for none, through `on_control_text`.
+pub fn showDate(id: i32, day: []const u8, clock: []const u8, none: bool, format: []const u8) void {
+    pushRecord(.{ .state = 2 }, "{{\"type\":\"update_control_text\",\"id\":{d},\"text\":\"{f}\"}}", .{ id, escaped(day) });
+    toFltk(.{ .set_date = .{ .id = id, .day = day, .clock = clock, .none = none, .format = format } });
+}
+
+/// What WM_CTLCOLOR* gives a control, as 0x00RRGGBB.
+pub const ControlColors = struct {
+    pub const Ground = union(enum) { usual, none, color: u32 };
+
+    ground: Ground = .usual,
+    /// 0 for the usual color.
+    text: u32 = 0,
+};
+
+/// Sets the colors of a control. The page follows only the color of the ground.
+pub fn setControlColors(id: i32, colors: ControlColors) void {
+    if (colors.ground == .color) pushRecord(.{ .state = 2 }, "{{\"type\":\"set_control_color\",\"id\":{d},\"color\":{d}}}", .{ id, colors.ground.color });
+    toFltk(.{ .set_control_colors = .{ .id = id, .colors = colors } });
 }
 
 /// Opens the host color chooser dialog (ChooseColor). The request is cached
@@ -992,17 +1327,76 @@ pub fn openColorDialog(initial: u32) void {
     toFltk(.{ .open_color_dialog = initial });
 }
 
+/// What stands beside the text of a row. `parent` is the number of the row above it in
+/// a tree, counted from 1, 0 for none; `parental` marks one whose children are not
+/// made yet. `open` is a selected row of a list that takes several. `state` is an image of the list of states, from 1 on and 0 for none; without
+/// that list 1 is an empty check box and 2 a checked one. For a combo box it is the indent. `images` are in the list of
+/// `setListPictures`, -1 for none, the second
+/// for a selected row of a tree.
+pub const RowShape = extern struct { parent: u16 = 0, open: bool = false, parental: bool = false, images: [2]i16 = .{ -1, -1 }, state: u16 = 0 };
+
+/// The selected row, -1 for none. The list keeps its place with `keep`, else it starts
+/// at the top, and then scrolls to the row `reveal`, -1 for none.
+pub const RowsView = struct { selected: i32, keep: bool, reveal: i32 };
+
 /// Pushes the item list of a listbox control to the backend. `items` is a
-/// newline-joined string (one item per line).
-pub fn setControlItems(id: i32, items: []const u8) void {
+/// newline-joined string (one item per line). `shapes` has one for each item of a
+/// tree, of a list or combo box with images and of a list that takes several, and is empty for the others. The page shows a tree
+/// as a list, and has no pictures.
+pub fn setControlItems(id: i32, items: []const u8, shapes: []const RowShape, view: RowsView) void {
     pushRecord(.{ .state = 2 }, "{{\"type\":\"set_listbox_items\",\"id\":{d},\"items\":\"{f}\"}}", .{ id, escaped(items) });
-    toFltk(.{ .set_listbox_items = .{ .id = id, .items = items } });
+    toFltk(.{ .set_listbox_items = .{ .id = id, .items = items, .shapes = std.mem.sliceAsBytes(shapes), .view = view } });
+}
+
+/// The images of a tree, a list view or a tab control, or those of the `states` of their
+/// rows, as RGBA one after another, where `placesControls`. No size takes them away.
+pub fn setListPictures(id: i32, states: bool, size: [2]u32, pictures: []const u8) void {
+    toFltk(.{ .set_list_pictures = .{ .id = id, .states = states, .w = size[0], .h = size[1], .pictures = pictures } });
+}
+
+/// The place of a tab without the 2 pixels that the selected one grows on every side, and
+/// its image in the list of `setListPictures`, -1 for none.
+pub const TabShape = extern struct { left: i32, top: i32, width: i32, image: i32 };
+
+/// `shapes` has a `TabShape` for each tab. The page starts at `height`, 0 for tabs that are
+/// buttons and have none.
+pub const Tabs = struct { shapes: []const u8, selected: i32, tab_height: i32, height: i32 };
+
+/// Gives a tab control its tabs, whose texts have a line each, where `placesControls`.
+pub fn setTabs(id: i32, texts: []const u8, tabs: Tabs) void {
+    toFltk(.{ .set_tabs = .{ .id = id, .texts = texts, .shapes = tabs.shapes, .selected = tabs.selected, .tab_height = tabs.tab_height, .height = tabs.height } });
+}
+
+/// Scrolls a list or tree to a row, where `placesControls`.
+pub fn revealRow(id: i32, index: i32) void {
+    toFltk(.{ .reveal_row = .{ .id = id, .index = index } });
+}
+
+/// LVS_EX_FULLROWSELECT, a row is marked in every column, and LVS_EX_GRIDLINES.
+pub const ListLooks = packed struct(u32) { full_row: bool, ruled: bool, _: u30 = 0 };
+
+/// Gives a list view its columns: the names, one per line, and the width and
+/// LVCFMT_* alignment of each. Only in
+/// the FLTK UI, where the items of `setControlItems` have a tab between columns.
+pub fn setListColumns(id: i32, names: []const u8, shape: []const [2]i32, looks: ListLooks) void {
+    toFltk(.{ .set_list_columns = .{ .id = id, .names = names, .shape = std.mem.sliceAsBytes(shape), .looks = looks } });
 }
 
 /// Updates the checked state of a checkbox/radio button control.
 pub fn updateControlChecked(id: i32, checked: bool) void {
     pushRecord(.{ .state = 2 }, "{{\"type\":\"set_control_checked\",\"id\":{d},\"checked\":{}}}", .{ id, checked });
     toFltk(.{ .update_control_checked = .{ .id = id, .checked = checked } });
+}
+
+/// Shows a control as enabled or disabled. Only in the FLTK UI.
+pub fn enableControl(id: i32, enabled: bool) void {
+    toFltk(.{ .enable_control = .{ .id = id, .enabled = enabled } });
+}
+
+/// Gives a control the keyboard, an edit control with its text selected if
+/// `select`. Only in the FLTK UI.
+pub fn focusControl(id: i32, select: bool) void {
+    toFltk(.{ .focus_control = .{ .id = id, .select = select } });
 }
 
 /// Update the value (position) of a control, e.g. progress-bar fill.
@@ -1017,9 +1411,63 @@ pub fn updateControlRange(id: i32, min: i32, max: i32) void {
     toFltk(.{ .update_control_range = .{ .id = id, .min = min, .max = max } });
 }
 
-/// Opens a file selection dialog. `filters` is a JSON array of descriptions.
-pub fn openFileDialog(filters: ?[]const u8, is_save: bool) void {
-    toFltk(.{ .open_file_dialog = .{ .filters = filters orelse "", .is_save = is_save } });
+/// A folder or file in the file dialog of the FLTK UI.
+pub const FileEntry = struct {
+    name: [:0]const u8,
+    /// Of a drive; else it is the folder's with the name.
+    path: [:0]const u8,
+    type_name: [:0]const u8,
+    /// In the system image list.
+    icon: u8,
+    is_folder: bool,
+    size: u64,
+    /// In seconds since 1970.
+    modified: i96,
+};
+
+/// What is at a path: nothing, not even its folder, a file, or a folder.
+pub const FoundFile = enum(c_int) { missing, no_folder, file, folder };
+
+/// How that dialog reaches the files. See win32/comdlg32/file_browser.zig.
+pub const FileBrowser = struct {
+    list: *const fn (folder: []const u8, patterns: []const u8, add: *const fn (*const FileEntry) void) bool,
+    find: *const fn (folder: []const u8, typed: []const u8, out: *[1024]u8) FoundFile,
+    put: *const fn (folder: []const u8, from: []const u8, to: []const u8) bool,
+    icons: *const fn (small: bool) ?[]const u8,
+};
+
+/// An OPENFILENAME in UTF-8, with Win32 paths.
+pub const FileDialog = struct {
+    /// Four strings, each with a NUL: the title or nothing for the usual one, the open
+    /// folder, the file name, and the extension for a name without one.
+    texts: []const u8,
+    /// Names and patterns in turn, each with a NUL.
+    filters: []const u8,
+    /// The chosen pair, from 1; 0 for the first.
+    filter: u32,
+    flags: u32,
+    is_save: bool,
+    browser: *const FileBrowser,
+};
+
+/// A BROWSEINFO in UTF-8, with Win32 paths.
+pub const FolderDialog = struct {
+    /// Three strings, each with a NUL: the text over the tree, the folder it starts at (""
+    /// for Desktop, a backslash for My Computer) and the one selected first, or "".
+    texts: []const u8,
+    /// Whether the answer must have a path, which My Computer has not.
+    on_disk: bool,
+    browser: *const FileBrowser,
+};
+
+/// Opens a tree of folders in the FLTK UI. The answer goes to `on_file_chosen`.
+pub fn openFolderDialog(dialog: FolderDialog) void {
+    toFltk(.{ .open_folder_dialog = dialog });
+}
+
+/// Opens a file selection dialog. `filters` is a JSON array of descriptions for the web UI.
+pub fn openFileDialog(filters: ?[]const u8, dialog: FileDialog) void {
+    toFltk(.{ .open_file_dialog = dialog });
     if (active_backend != .web_ui) return;
     var listing: std.ArrayList(u8) = .empty;
     defer listing.deinit(g_allocator);
@@ -1028,7 +1476,7 @@ pub fn openFileDialog(filters: ?[]const u8, is_save: bool) void {
         return;
     };
     pushRecord(.{ .field = &active_common_dialog }, "{{\"type\":\"open_file_dialog\"{s}{s}{s}{s},\"path\":\"Desktop\"}}", .{
-        if (is_save) ",\"mode\":\"save\"" else "",
+        if (dialog.is_save) ",\"mode\":\"save\"" else "",
         listing.items,
         if (filters != null) ",\"filters\":" else "",
         filters orelse "",
@@ -1163,13 +1611,15 @@ pub fn closeFindDialog() void {
     toFltk(.close_find_dialog);
 }
 
-/// Closes the active dialog of the guest.
-pub fn closeDialog() void {
+/// Closes the active dialog of the guest, which has `left` others.
+pub fn closeDialog(left: usize) void {
     closeCachedDialog(&active_dialog);
+    toFltk(.{ .close_dialog = @intCast(left) });
 }
 
-/// Closes the common dialog (file, color, font, print, page setup). A guest
-/// dialog under it stays cached, so a client that connects later gets it.
+/// Closes the common dialog (file, color, font, print, page setup) of the page;
+/// those of FLTK close themselves. A guest dialog under it stays cached, so a
+/// client that connects later gets it.
 pub fn closeCommonDialog() void {
     closeCachedDialog(&active_common_dialog);
 }
@@ -1182,7 +1632,6 @@ fn closeCachedDialog(cache: *?[]const u8) void {
     // other cache writer (the guest thread) behind one slow client.
     cacheClear(cache);
     pushJson(.never, "{\"type\":\"close_dialog\"}");
-    toFltk(.close_dialog);
 }
 
 // --- Input: Volume changed from UI ---
@@ -1288,7 +1737,12 @@ test "a dialog, its controls, and a menu are dropped when no backend was initial
     g_allocator_ready = false;
     active_backend = .none;
 
-    inline for (.{ &active_dialog, &last_controls_json, &dynamic_menu_json }, .{ showDialog, showControls, setMenu }) |field, show| {
+    const showDialogAlone = struct {
+        fn call(json: []const u8) void {
+            showDialog(json, 0);
+        }
+    }.call;
+    inline for (.{ &active_dialog, &last_controls_json, &dynamic_menu_json }, .{ showDialogAlone, showControls, setMenu }) |field, show| {
         const before = field.*;
         show("{\"type\": \"custom_dialog\", \"items\": []}");
         const after = field.*;
@@ -1316,7 +1770,7 @@ test "closeDialog frees the dialog it drops from the cache" {
     while (cycle < 3) : (cycle += 1) {
         cacheReplace(&active_dialog, "{\"type\":\"show_dialog\"}");
         try std.testing.expect(active_dialog != null);
-        closeDialog();
+        closeDialog(0);
         try std.testing.expect(active_dialog == null);
     }
 }
@@ -1331,14 +1785,14 @@ test "a common dialog over a guest dialog leaves that one cached" {
     active_dialog = null;
     active_common_dialog = null;
     active_backend = .none;
-    showDialog("{\"type\":\"custom_dialog\"}");
+    showDialog("{\"type\":\"custom_dialog\"}", 0);
     active_backend = .web_ui;
     openPrintDialog(1, 2, 1, 2, 1);
     try std.testing.expect(active_common_dialog != null);
     closeCommonDialog();
     try std.testing.expectEqualStrings("{\"type\":\"custom_dialog\"}", active_dialog.?);
     try std.testing.expectEqual(null, active_common_dialog);
-    closeDialog();
+    closeDialog(0);
     try std.testing.expectEqual(null, active_dialog);
 }
 
@@ -1595,14 +2049,14 @@ test "a client that connects later gets every control and its last state" {
         restoreAllocatorForTest(saved_allocator);
     }
     cached_control_text_updates = .empty;
-    checkMenuItem(4, true);
-    checkMenuItem(40, true);
+    checkMenuItem(4, true, false);
+    checkMenuItem(40, true, false);
     setStatusBarText(1, "old");
-    addControl("msctls_progress32", 7, 0, 0, 1, 1, 0, "");
+    addControl(false, "msctls_progress32", 7, 0, 0, 1, 1, 0, 0, "");
     // A guest sets these all the time: one entry each, however often.
     for (0..300) |i| enableMenuItem(4, i % 2 == 0);
     for (0..300) |i| updateControlValue(7, @intCast(i));
-    checkMenuItem(4, false);
+    checkMenuItem(4, false, false);
     setStatusBarParts(2);
     setStatusBarText(1, "new");
     const want = [_][]const u8{
@@ -1632,7 +2086,7 @@ test "progress updates do not push the controls out of the replay" {
     }
     active_backend = .web_ui;
     cached_control_text_updates = .empty;
-    addControl("msctls_progress32", 310, 0, 0, 10, 10, 0, "");
+    addControl(false, "msctls_progress32", 310, 0, 0, 10, 10, 0, 0, "");
     for (0..2 * MAX_CACHED_CONTROL_UPDATES) |i| updateControlValue(310, @intCast(i % 100));
     updateControlText(31, "other");
     setControlSelection(false, 310, 2);
@@ -1682,9 +2136,9 @@ test "a control reaches the UI under the class spelling it dispatches on" {
     active_backend = .web_ui;
     cached_control_text_updates = .empty;
 
-    addControl("BUTTON", 1, 0, 0, 10, 10, 0, "OK");
-    addControl("SYSLISTVIEW32", 2, 0, 0, 10, 10, 0, "");
-    addControl("MyGuestClass", 3, 0, 0, 10, 10, 0, "");
+    addControl(false, "BUTTON", 1, 0, 0, 10, 10, 0, 0, "OK");
+    addControl(false, "SYSLISTVIEW32", 2, 0, 0, 10, 10, 0, 0, "");
+    addControl(false, "MyGuestClass", 3, 0, 0, 10, 10, 0, 0, "");
     const sent = cached_control_text_updates.items;
     try std.testing.expect(std.mem.find(u8, sent[0], "\"class\":\"Button\"") != null);
     try std.testing.expect(std.mem.find(u8, sent[1], "\"class\":\"SysListView32\"") != null);
@@ -1733,4 +2187,14 @@ test "a record holds guest text of any length" {
     const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, cached_control_text_updates.items[0], .{});
     defer parsed.deinit();
     try std.testing.expectEqualStrings(&text, parsed.value.object.get("text").?.string);
+}
+
+test "a place in the text of FLTK is the same place in the CR LF text of the guest" {
+    const text = "a\r\nb\u{e9}\r\n";
+    for ([_]i32{ 0, 1, 3, 4 }, 0..) |cp, offset| {
+        try std.testing.expectEqual(cp, guestOffset(text, offset));
+    }
+    try std.testing.expectEqual(@as(i32, 5), guestOffset(text, 5)); // behind the two bytes of the letter
+    try std.testing.expectEqual(@as(i32, 7), guestOffset(text, 6));
+    try std.testing.expectEqual(@as(i32, 7), guestOffset(text, 99));
 }

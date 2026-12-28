@@ -766,20 +766,13 @@ fn embeddedWebAssets(b: *std.Build) !*std.Build.Step.Options {
     const options = b.addOptions();
     const allocator = b.allocator;
 
-    // An asset named by digest cannot change under one URL, so a rebuild that
-    // edits it reaches the browser as a new URL and the old one stays cached.
-    // That makes the digest part of the bytes that name the asset, so the
-    // assets are walked in dependency order: each one's references are
-    // rewritten with the digests of the entries already listed, and its digest
-    // is taken over the rewritten bytes.
+    // Walk assets in dependency order: rewrite references to prior digested URLs,
+    // then hash the rewritten bytes.
     var references: std.ArrayList(DigestReference) = .empty;
 
     inline for (web_asset_list.assets) |asset| {
-        // Only the embedded copy, which every visitor downloads, is stripped of
-        // comments (see `strippedAsset`). The digest below is over these served
-        // bytes. The source digest is carried alongside so the server can match
-        // an unedited disk copy to the stripped embedded one by hash; their
-        // bytes never compare equal.
+        // Strip comments only on embedded copies (`strippedAsset`); keep
+        // `_source_digest` so the server can match unedited disk files by hash.
         const source = @embedFile("src/gui/" ++ asset.path);
         var source_digest: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(source, &source_digest, .{});
@@ -798,9 +791,7 @@ fn embeddedWebAssets(b: *std.Build) !*std.Build.Step.Options {
             });
         }
 
-        // Both representations are embedded: the server matches a request's URL
-        // against the digest of the content it holds, and answers with the
-        // content or its compressed variant.
+        // Embed both identity and gzip variants alongside the content digest.
         options.addOption([]const u8, asset.path, content);
         options.addOption([32]u8, asset.path ++ "_digest", digest);
         if (asset.precompress) {
@@ -813,11 +804,7 @@ fn embeddedWebAssets(b: *std.Build) !*std.Build.Step.Options {
             options.addOption([]const u8, asset.path ++ "_gzip", output.written());
         }
 
-        // The document is served under its own name: its URL cannot carry a
-        // digest, because it names the assets that can. The option
-        // name swaps '.' for '_' ("index_html") because Zig option fields
-        // are identifiers; the plain `asset.path` option above already
-        // carries the same bytes under "index.html".
+        // Alias `index.html` as `index_html` (valid Zig identifier).
         if (std.mem.eql(u8, asset.path, "index.html")) {
             options.addOption([]const u8, "index_html", content);
         }
@@ -825,28 +812,15 @@ fn embeddedWebAssets(b: *std.Build) !*std.Build.Step.Options {
     return options;
 }
 
-// The zig-toml revision named below, as a full commit SHA. Every value in the
-// SBOM is a transcription of something the tree already records, and the two a
-// dependency bump would invalidate (this commit and the package version) are
-// re-read from build.zig.zon at build time, so a bump cannot leave the
-// inventory describing the dependency the build no longer uses.
+// SBOM pins for `zig-toml`, re-verified against `build.zig.zon` in `addSbom`.
 const sbom_toml_commit = "4a13e49ce7d19ac2df8b87962d9f23c0f5dd5bdd";
 const sbom_toml_version = "0.3.0";
-// The Zig content hash build.zig.zon pins for that tarball, transcribed
-// from the manifest and re-checked against it in addSbom. It is a Zig
-// multihash (base58btc, not a hex SHA-256), so the inventory carries it
-// as the zine:zigContentHash property rather than a SHA-256 hash entry a
-// scanner would compare 64 hex characters against and never match.
+// Zig base58btc multihash (emitted as `zine:zigContentHash`, not hex SHA-256).
 const sbom_toml_hash = "toml-0.3.0-bV14BRmkAQDSILPPyXc31aAXPtJa1Uh8Frug3i6InAUc";
-const sbom_win2kcss_version = "0.14.0";
-const sbom_win2kcss_sha256 = "bd80d5eab03e9e04b9d9f117d50b0b5b417322fd67717b97673a678eb20eae31";
+const sbom_win2kcss_version = "0.15.0";
+const sbom_win2kcss_sha256 = "c9364bdd032311dfaadf699ea415f3fe70fadf49cd8947fe8c6de83f210aa306";
 
-// The SHA-256 of the vendored VanJS repackaging, as hex. VanJS has no upstream
-// version recorded in this tree (the vendored file is a re-wrap, so it matches
-// no published artifact), so the digest is what checks its bytes: the build
-// refuses to configure on a mismatch, and the inventory carries the same value
-// so a consumer can verify the shipped copy. The vendored file's header points
-// here.
+// Hex SHA-256 of vendored `src/gui/van.min.js`; verified at configure time.
 const sbom_vanjs_sha256 = "8136cb3c24633cbbb26b0dc7154a739d532ef9a0c4f8dd32bb4df752f99ae4c5";
 
 /// A library a build links from the host, as the SBOM describes it.
@@ -1313,7 +1287,7 @@ pub fn build(b: *std.Build) void {
             "comctl32", "comdlg32", "winmm",    "version",  "shlwapi", "ntdll",   "imagehlp", "imm32",
             "setupapi", "winspool", "mss32",    "rpcrt4",   "ws2_32",  "wsock32", "d3d8",     "ddraw",
             "dinput",   "dinput8",  "dsound",   "mspdb60",  "msvcp60", "rcdll",   "mfc42",    "cards",
-            "icmp",     "nddeapi",  "vdmdbg",   "mag_hook",
+            "icmp",     "nddeapi",  "vdmdbg",   "mag_hook", "msimg32", "msacm32", "msswch",
         };
 
         const build_all_dlls = std.mem.eql(u8, arg, "true") or std.mem.eql(u8, arg, "all");

@@ -1,7 +1,6 @@
 import { el, emit } from "./dom.js";
 import { track } from "./drag.js";
-const ROW = 24;
-const PAD = 4;
+const PAD = 3;
 export function taskbar(bar, {
   autohide = false,
   resizable = true,
@@ -24,7 +23,7 @@ export function taskbar(bar, {
       bar.style.removeProperty("--win2k-taskbar-rows");
     }
     if (fire)
-      emit(bar, "resize", { rows: next, height: next * ROW + PAD });
+      emit(bar, "resize", { rows: next, height: bar.offsetHeight });
   };
   const keepOpen = () => bar.matches(":hover") || bar.matches(":focus-within") || bar.querySelector('[aria-expanded="true"]') !== null;
   const show = () => {
@@ -60,11 +59,11 @@ export function taskbar(bar, {
         return;
       const startRows = rowCount;
       const startHeight = bar.offsetHeight;
+      const row = (startHeight - PAD) / startRows;
       let current = startRows;
       track(handle, down, (_dx, dy) => {
-        const desired = Math.max(ROW + PAD, startHeight - dy);
-        const limit = Math.max(1, Math.min(maxRows, Math.floor((window.innerHeight / 2 - PAD) / ROW)));
-        const snapped = Math.max(1, Math.min(limit, Math.round((desired - PAD) / ROW)));
+        const limit = Math.max(1, Math.min(maxRows, Math.floor((window.innerHeight / 2 - PAD) / row)));
+        const snapped = Math.max(1, Math.min(limit, startRows - Math.round(dy / row)));
         if (snapped !== current) {
           current = snapped;
           setRows(snapped, true);

@@ -372,6 +372,16 @@ pub const Module = struct {
         return findResourceInImage(self.mapped_memory, self.resourceDirRva(), .{ .id = resource_type }, .{ .id = resource_id });
     }
 
+    /// The resource at `index` among those of a type, counted from 0.
+    pub fn getResourceAt(self: *Module, resource_type: u32, index: usize) ?[]const u8 {
+        const names = resourcesOfType(self.mapped_memory, self.resourceDirRva(), .{ .id = resource_type }) orelse return null;
+        return if (index < names.len) resourceData(self.mapped_memory, self.resourceDirRva(), names[index]) else null;
+    }
+
+    pub fn countResources(self: *Module, resource_type: u32) usize {
+        return if (resourcesOfType(self.mapped_memory, self.resourceDirRva(), .{ .id = resource_type })) |names| names.len else 0;
+    }
+
     /// Looks a resource up with either key given as an id or a string name.
     pub fn getResourceByKeys(self: *Module, resource_type: ResourceKey, resource_name: ResourceKey) ?[]const u8 {
         return findResourceInImage(self.mapped_memory, self.resourceDirRva(), resource_type, resource_name);
@@ -416,15 +426,24 @@ pub const ResourceKey = union(enum) {
 /// first language, and with `fallback_to_first` the first name entry when none
 /// matches.
 fn findResource(image: []const u8, res_dir_rva: u32, resource_type: ResourceKey, resource_name: ResourceKey, fallback_to_first: bool) ?[]const u8 {
+    const names = resourcesOfType(image, res_dir_rva, resource_type) orelse return null;
+    const name_entry = for (names) |entry| {
+        if (resource_name.matches(image, res_dir_rva, entry.NameOrId)) break entry;
+    } else if (fallback_to_first) names[0] else return null;
+    return resourceData(image, res_dir_rva, name_entry);
+}
+
+/// One entry per name; null for none.
+fn resourcesOfType(image: []const u8, res_dir_rva: u32, resource_type: ResourceKey) ?[]align(1) const ResourceEntry {
     if (res_dir_rva == 0) return null;
     const types = directoryEntries(image, res_dir_rva, 0) orelse return null;
     const type_entry = for (types) |entry| {
         if (resource_type.matches(image, res_dir_rva, entry.NameOrId)) break entry;
     } else return null;
-    const names = directoryEntries(image, res_dir_rva, type_entry.OffsetToData) orelse return null;
-    const name_entry = for (names) |entry| {
-        if (resource_name.matches(image, res_dir_rva, entry.NameOrId)) break entry;
-    } else if (fallback_to_first) names[0] else return null;
+    return directoryEntries(image, res_dir_rva, type_entry.OffsetToData);
+}
+
+fn resourceData(image: []const u8, res_dir_rva: u32, name_entry: ResourceEntry) ?[]const u8 {
     const languages = directoryEntries(image, res_dir_rva, name_entry.OffsetToData) orelse return null;
 
     const data_entry_rva = @as(u64, res_dir_rva) + (languages[0].OffsetToData & RESOURCE_OFFSET_MASK);

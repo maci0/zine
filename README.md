@@ -72,7 +72,7 @@ The native build serves the same kind of desktop at `http://127.0.0.1:1995`:
 - x86 interpreter with SSE/SSE2, x87 FPU, SEH, and TLS
 - x86-to-WASM JIT compiler that works on basic blocks and interleaves with the interpreter
 - PE loader with import resolution, relocations, and resource parsing (dialogs, menus, icons, string tables)
-- 37 embedded Win32 stub modules: kernel32, user32, gdi32, advapi32, shell32, ws2_32, comctl32, ole32, msvcrt, and more. Native builds have 36, and `mspdb60` is WASM only. 36 also build as standalone DLLs, all but `mpr`.
+- 38 embedded Win32 stub modules: kernel32, user32, gdi32, advapi32, shell32, ws2_32, comctl32, ole32, msvcrt, and more. Native builds have 37, and `mspdb60` is WASM only. 37 also build as standalone DLLs, all but `mpr`.
 - Web GUI with a Win2K-style desktop, or a native FLTK window
 - DirectDraw (8/16/32 bpp), untextured and unlit software Direct3D 3/7 triangles, and mixed DirectSound to the web GUI. [Implementation status](docs/STATUS.md) lists unsupported features.
 - Virtual filesystem rooted at `drive_c/`

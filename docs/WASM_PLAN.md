@@ -25,7 +25,7 @@ syscalls.
 | .rsrc write protection | ✅ Complete |
 | In-process child PE execution (`_spawnvp`) | ✅ Complete |
 | TEB/PEB initialization for WASM | ✅ Complete |
-| Win32 stub registration for WASM | ✅ Complete (37 stub modules; 36 on every target plus `mspdb60`, WASM only) |
+| Win32 stub registration for WASM | ✅ Complete (38 stub modules; 37 on every target plus `mspdb60`, WASM only) |
 | x87 FPU instructions | ⚠️ Partial |
 | SSE/SSE2 instructions | ⚠️ Partial (`src/x86/sse.zig`) |
 | x86-to-WASM JIT compiler | ✅ Working (`src/jit/`; blocks execute end-to-end via a host runtime) |
@@ -80,7 +80,7 @@ DUMPBIN-exports.
 │  │  │  - In-process child PE execution        │  │  │
 │  │  └──────────────┬──────────────────────────┘  │  │
 │  │  ┌──────────────▼──────────────────────────┐  │  │
-│  │  │  Win32 API Stubs (37 modules)            │  │  │
+│  │  │  Win32 API Stubs (38 modules)            │  │  │
 │  │  │  kernel32, user32, gdi32, msvcrt, ...   │  │  │
 │  │  │  (platform-agnostic via platform layer) │  │  │
 │  │  └─────────────────────────────────────────┘  │  │
@@ -159,20 +159,13 @@ translates from it.
 
 ## In-process child PE execution
 
-MSVC wrappers (DUMPBIN, LIB, EDITBIN) call `_spawnvp("link.exe", argv)`. On native
-this spawns a child `zine`. On WASM the child runs in process (`spawnChild` in
-`src/wasm_main.zig`):
+MSVC wrappers (DUMPBIN, LIB, EDITBIN) call `_spawnvp("link.exe", argv)`. On native this spawns a child `zine`; on WASM `spawnChild` (`src/wasm_main.zig`) runs it in process:
 
-1. Translate the parent's argv to host strings and resolve the PE path (Win32 to
-   POSIX).
-2. Save the parent's guest memory, main module, argv, command line, thunk state, and
-   TEB base.
-3. Load the PE, allocate a fresh combined buffer, resolve imports and thunks, and
-   publish argv and the command line.
-4. Run a new CPU instance. `ExitProcess`/`exit()` sets `cpu.halted` and stores the
-   exit code.
-5. Restore the saved state, also when the child fails, so that it cannot corrupt the
-   parent. The current directory is not part of the saved state.
+1. Translate parent argv to host strings and resolve the PE path (Win32 to POSIX).
+2. Save parent guest memory, main module, argv, command line, thunk state, and TEB base.
+3. Load the PE into a fresh combined buffer, resolve imports/thunks, and publish argv/command line.
+4. Run a new CPU instance (`ExitProcess`/`exit()` sets `cpu.halted` and exit code).
+5. Restore saved state even on failure (CWD is not saved).
 
 ## WASI runtime compatibility
 

@@ -797,57 +797,21 @@ a:active {
   margin: 4px 0;
 }
 
-.monitor {
-  position: relative;
-  align-self: center;
-  width: 184px;
-  height: 142px;
-  margin: 2px 0 26px;
-  padding: 14px 16px;
-  background: var(--face);
-  box-shadow: inset 0 0 0 1px #000, inset 2px 2px var(--hilight), inset -2px -2px var(--shadow);
-}
-
-.monitor::before {
-  content: "";
-  position: absolute;
-  top: 142px;
-  left: 62px;
-  width: 60px;
-  height: 8px;
-  background: var(--shadow);
-  box-shadow: inset 1px 0 #000, inset -1px 0 #000;
-}
-
-.monitor::after {
-  content: "";
-  position: absolute;
-  top: 149px;
-  left: 32px;
-  width: 120px;
-  height: 10px;
-  background: var(--face);
-  box-shadow: inset 0 0 0 1px #000, inset 2px 2px var(--hilight), inset -2px -2px var(--shadow);
-}
-
-.monitor-screen {
-  display: block;
-  height: 100%;
+.paper-preview {
   background: #3a6ea5 center no-repeat;
-  box-shadow: 0 0 0 1px #000, -1px -1px 0 1px var(--shadow), 1px 1px 0 1px var(--hilight);
 }
 
-.monitor-screen[data-paper="zine"] {
+.paper-preview[data-paper="zine"] {
   background-image: url("ui/paper.svg");
 }
 
-.monitor-screen[data-paper="tile"] {
+.paper-preview[data-paper="tile"] {
   background-image: url("art/wallpaper-tile.svg");
   background-position: 0 0;
   background-repeat: repeat;
 }
 
-.monitor-screen.night {
+.win2k-monitor-screen.night {
   background: #000 url("icons/zine-48.svg") 78% 70% no-repeat;
 }
 

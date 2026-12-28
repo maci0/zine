@@ -644,7 +644,7 @@ function ensureControlsCss() {
   return controlsCssPromise;
 }
 const canvas = gid("screen");
-const ctx = canvas.getContext("2d");
+const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
 const editControl = gid("edit-control");
 const statusBox = gid("status-box");
 const statusEl = gid("status");
@@ -773,31 +773,25 @@ function perFrame(fn) {
     });
   };
 }
-let framePending = null;
-const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
-const paintFrame = perFrame(() => {
-  const pending = framePending;
-  framePending = null;
-  if (!pending)
+let pendingFrames = [];
+function flushPendingFrames() {
+  const list = pendingFrames;
+  if (!list.length)
     return;
-  const data = pending.data;
-  if (littleEndian) {
-    const words = new Uint32Array(data.buffer);
-    for (let i = 0;i < words.length; i++) {
-      const v = words[i];
-      words[i] = v >> 16 & 255 | (v & 255) << 16 | v & 4278255360;
-    }
-  } else {
-    for (let i = 0;i < data.length; i += 4) {
-      const tmp = data[i];
-      data[i] = data[i + 2];
-      data[i + 2] = tmp;
-    }
+  pendingFrames = [];
+  for (let i = 0;i < list.length; i++) {
+    const f = list[i];
+    ctx.putImageData(f.img, f.x, f.y);
   }
-  ctx.putImageData(pending, 0, 0);
-});
-function queueFrame(buffer) {
-  framePending = new ImageData(new Uint8ClampedArray(buffer), currentRenderWidth, currentRenderHeight);
+}
+const paintFrame = perFrame(flushPendingFrames);
+function queueFrame(buffer, x, y, w, h) {
+  if (x === 0 && y === 0 && w === currentRenderWidth && h === currentRenderHeight) {
+    pendingFrames.length = 0;
+  } else if (pendingFrames.length >= 64) {
+    flushPendingFrames();
+  }
+  pendingFrames.push({ img: new ImageData(new Uint8ClampedArray(buffer, 12), w, h), x, y });
   paintFrame();
 }
 const appIconUrl = van.state("");
@@ -2537,7 +2531,11 @@ const RECONNECT_MAX_MS = 15000;
 let reconnectAttempts = 0;
 let reconnectTimer = null;
 let everConnected = false;
+let windowRevealed = false;
 function revealWindow() {
+  if (windowRevealed)
+    return;
+  windowRevealed = true;
   if (document.body.classList.contains("booting"))
     setTimeout(() => document.body.classList.remove("booting"), 50);
 }
@@ -2610,9 +2608,16 @@ If the program has ended, start it again on the host.`;
       const view = new Uint8Array(event.data);
       if (view.length >= 4 && view[0] === 65 && view[1] === 85 && view[2] === 68 && view[3] === 0) {
         handleAudioData(view.subarray(4));
-      } else if (view.length === currentRenderWidth * currentRenderHeight * 4) {
-        revealWindow();
-        queueFrame(event.data);
+      } else if (view.length >= 12 && view[0] === 70 && view[1] === 82 && view[2] === 77 && view[3] === 0) {
+        const dv = new DataView(event.data);
+        const x = dv.getUint16(4, true);
+        const y = dv.getUint16(6, true);
+        const w = dv.getUint16(8, true);
+        const h = dv.getUint16(10, true);
+        if (w > 0 && h > 0 && x + w <= currentRenderWidth && y + h <= currentRenderHeight && view.length === 12 + w * h * 4) {
+          revealWindow();
+          queueFrame(event.data, x, y, w, h);
+        }
       }
       return;
     }
@@ -2639,7 +2644,7 @@ const HOST_MESSAGES = {
     const sizeChanged = msg.width !== currentRenderWidth || msg.height !== currentRenderHeight;
     currentRenderWidth = msg.width;
     currentRenderHeight = msg.height;
-    framePending = null;
+    pendingFrames.length = 0;
     canvas.width = currentRenderWidth;
     canvas.height = currentRenderHeight;
     if (sizeChanged)

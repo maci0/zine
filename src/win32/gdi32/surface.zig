@@ -5,6 +5,7 @@ const std = @import("std");
 const state = @import("state.zig");
 const w32 = @import("../constants.zig");
 const renderer = @import("../../gui/renderer.zig");
+const region = @import("region.zig");
 
 /// GetPixel's "the pixel is not on the surface" sentinel.
 const CLR_INVALID: u32 = 0xFFFFFFFF;
@@ -16,6 +17,16 @@ const opaque_alpha: u32 = 0xFF000000;
 /// framebuffer and of every DIB.
 pub inline fn colorPixel(color: u32) u32 {
     return @byteSwap(color) >> 8 | opaque_alpha;
+}
+
+/// `amount` parts of 255 of one pixel over another.
+fn mixed(under: u32, over: u32, amount: u32) u32 {
+    var out: u32 = 0;
+    inline for (.{ 0, 8, 16 }) |shift| {
+        const sum = (under >> shift & 0xFF) * (255 - amount) + (over >> shift & 0xFF) * amount;
+        out |= (sum + 127) / 255 << shift;
+    }
+    return out;
 }
 
 /// Entries of a color table (RGBQUAD, so BGRX words).
@@ -47,6 +58,15 @@ pub fn readHeader(bmi: usize) w32.BITMAPINFOHEADER {
 }
 
 pub const core_header_size = 12;
+
+/// Where the pixels of a packed DIB are, from its header: past the masks of
+/// BI_BITFIELDS or the color table.
+pub fn bitsOffset(hdr: *const w32.BITMAPINFOHEADER) usize {
+    const masks: usize = if (hdr.biCompression == BI_BITFIELDS and hdr.biSize == @sizeOf(w32.BITMAPINFOHEADER)) 12 else 0;
+    const all: u32 = if (hdr.biBitCount <= 8) @as(u32, 1) << @intCast(hdr.biBitCount) else 0;
+    const colors: usize = if (hdr.biClrUsed != 0) @min(hdr.biClrUsed, 256) else all;
+    return hdr.biSize + masks + colors * @as(usize, if (hdr.biSize == core_header_size) 3 else 4);
+}
 
 /// The color table after a header, copied to `table` when its entries are not
 /// RGBQUADs.
@@ -253,9 +273,13 @@ pub const Surface = struct {
     palette: Palette = grays(256),
     /// Row 0 of the image is the last one stored.
     bottom_up: bool = false,
+    /// Bytes from one row to the next, when they are not those of `w` pixels.
+    pitch: ?usize = null,
     /// Ternary raster operation that shapes and fills are drawn with, their color
     /// being the pattern.
     ink: u8 = pattern_copy,
+    /// The only pixels that are drawn on, as `region.zig` keeps them, or null for all.
+    clip: ?[]const w32.RECT = null,
 
     /// Surface of a registered bitmap; one of an unknown depth has no rows.
     pub fn ofBitmap(dib: *const state.DibInfo) Surface {
@@ -276,7 +300,7 @@ pub const Surface = struct {
     /// Bytes from one row to the next. Rows are padded to a 4-byte boundary (the
     /// Win32 DIB rule): a 24bpp row of width 3 is 12 bytes, 9 used and 3 pad.
     fn stride(self: *const Surface) usize {
-        return @intCast(state.dibRowStride(self.w, self.format.bits()));
+        return self.pitch orelse @intCast(state.dibRowStride(self.w, self.format.bits()));
     }
 
     /// This surface without the rows its buffer does not hold: all of them
@@ -288,6 +312,22 @@ pub const Surface = struct {
         const held = if (row_bytes == 0) 0 else self.buf.len / row_bytes;
         if (held < self.h) fit.h = if (self.bottom_up) 0 else @intCast(held);
         return fit;
+    }
+
+    /// The pixels of this top-down surface inside `area`, as a surface that starts
+    /// at the first of them. The pixels are whole bytes.
+    pub fn view(self: Surface, area: w32.RECT) Surface {
+        std.debug.assert(!self.bottom_up and self.format.bits() % 8 == 0 and self.clip == null);
+        const left: usize = @intCast(std.math.clamp(@as(i64, area.left), 0, self.w));
+        const top: usize = @intCast(std.math.clamp(@as(i64, area.top), 0, self.h));
+        const right: usize = @intCast(std.math.clamp(@as(i64, area.right), 0, self.w));
+        const bottom: usize = @intCast(std.math.clamp(@as(i64, area.bottom), 0, self.h));
+        var part = self;
+        part.pitch = self.stride();
+        part.w = @intCast(right -| left);
+        part.h = @intCast(bottom -| top);
+        part.buf = if (part.w == 0 or part.h == 0) &.{} else self.buf[top * part.pitch.? + left * self.format.bits() / 8 ..];
+        return part;
     }
 
     /// First byte of row `y`, which is below `h`.
@@ -327,13 +367,18 @@ pub const Surface = struct {
         }
     }
 
+    /// Whether the clip lets a pixel be drawn on.
+    fn lets(self: *const Surface, x: i32, y: i32) bool {
+        return if (self.clip) |list| region.contains(list, x, y) else true;
+    }
+
     pub fn setPixel(self: *const Surface, x: i32, y: i32, color: u32) void {
-        if (!self.holds(x, y)) return;
+        if (!self.holds(x, y) or !self.lets(x, y)) return;
         self.fillPixels(@intCast(x), 1, @intCast(y), self.valueOf(color));
     }
 
     /// The stored value of a COLORREF.
-    fn valueOf(self: *const Surface, color: u32) u32 {
+    pub fn valueOf(self: *const Surface, color: u32) u32 {
         return self.format.value(self.palette, colorPixel(color));
     }
 
@@ -341,6 +386,37 @@ pub const Surface = struct {
     /// `setPixel`'s bounds test per pixel.
     pub fn fillSpan(self: *const Surface, x0: i32, x1: i32, y: i32, color: u32) void {
         self.fillArea(x0, y, x1, @as(i64, y) + 1, color);
+    }
+
+    /// Mixes a COLORREF into the pixels of row `y` from `x` on, by how much of each
+    /// is covered. A bitmap with a color table has no shades: half covered counts as
+    /// covered.
+    pub fn blendRow(self: *const Surface, x: i32, y: i32, coverage: []const u8, color: u32) void {
+        const list = self.clip orelse return self.blendWhole(x, y, coverage, color);
+        for (list) |rect| {
+            if (y < rect.top or y >= rect.bottom) continue;
+            const from: usize = @intCast(std.math.clamp(@as(i64, rect.left) - x, 0, @as(i64, @intCast(coverage.len))));
+            const to: usize = @intCast(std.math.clamp(@as(i64, rect.right) - x, 0, @as(i64, @intCast(coverage.len))));
+            if (from < to) self.blendWhole(x +| @as(i32, @intCast(from)), y, coverage[from..to], color);
+        }
+    }
+
+    fn blendWhole(self: *const Surface, x: i32, y: i32, coverage: []const u8, color: u32) void {
+        const skipped: usize = @intCast(@max(0, -@as(i64, x)));
+        if (y < 0 or y >= self.h or x >= self.w or skipped >= coverage.len or self.buf.len == 0) return;
+        const start: usize = @intCast(@max(0, x));
+        const shown = coverage[skipped..][0..@min(coverage.len - skipped, self.w - start)];
+        const row = self.rowPtr(@intCast(y));
+        const over = colorPixel(color);
+        const solid = self.valueOf(color);
+        switch (self.format) {
+            inline else => |f| for (shown, start..) |amount, at| {
+                if (amount == 0) continue;
+                const shaded = f != .index1 and f != .index4 and f != .index8;
+                if (!shaded and amount < 128) continue;
+                f.store(row, at, if (shaded and amount < 255) f.value(self.palette, mixed(f.color(self.palette, f.load(row, at)), over, amount)) else solid);
+            },
+        }
     }
 
     pub fn getPixel(self: *const Surface, x: i32, y: i32) u32 {
@@ -357,6 +433,35 @@ pub const Surface = struct {
 
     /// Draws from (x0, y0) to (x1, y1), with that last pixel only if `closed`.
     pub fn drawLine(self: *const Surface, x0: i32, y0: i32, x1: i32, y1: i32, color: u32, closed: bool) void {
+        self.drawDashed(x0, y0, x1, y1, closed, &.{ .color = color });
+    }
+
+    /// The pixels of a line one pixel wide.
+    pub const Dashes = struct {
+        color: u32,
+        /// Lengths of its strokes and gaps, in turn. None is a solid line.
+        lengths: []const u8 = &.{},
+        /// Color of the gaps, null for none.
+        gap: ?u32 = null,
+        /// How far into the pattern it starts.
+        phase: u64 = 0,
+
+        /// The color `step` pixels from the start.
+        fn at(self: *const Dashes, step: u64) ?u32 {
+            var period: u64 = 0;
+            for (self.lengths) |length| period += length;
+            if (period == 0) return self.color;
+            var rest = (self.phase +% step) % period;
+            for (self.lengths, 0..) |length, i| {
+                if (rest < length) return if (i % 2 == 0) self.color else self.gap;
+                rest -= length;
+            }
+            return self.color;
+        }
+    };
+
+    /// `drawLine` with a pattern of strokes.
+    pub fn drawDashed(self: *const Surface, x0: i32, y0: i32, x1: i32, y1: i32, closed: bool, dashes: *const Dashes) void {
         if (self.buf.len == 0) return;
         const from = [2]i64{ x0, y0 };
         const delta = [2]i64{ @as(i64, x1) - x0, @as(i64, y1) - y0 };
@@ -365,20 +470,20 @@ pub const Surface = struct {
         const major: usize = @intFromBool(length[1] > length[0]);
         const minor = 1 - major;
         const count = length[major] + @intFromBool(closed);
-        if (length[minor] == 0) {
+        if (length[minor] == 0 and dashes.lengths.len == 0) {
             // A clipped fill, however long.
             var low = from;
             var high = [2]i64{ from[0] + 1, from[1] + 1 };
             if (delta[major] < 0) low[major] -= count - 1;
             high[major] = low[major] + count;
-            return self.fillArea(low[0], low[1], high[0], high[1], color);
+            return self.fillArea(low[0], low[1], high[0], high[1], dashes.color);
         }
 
         // Step n is n pixels along the major axis and floor((2 * short * n +
         // long) / (2 * long)) along the minor one: Bresenham's line. Solving
         // both for the surface's edges leaves the steps inside. i128: the
         // products reach 2^66.
-        const long: i128 = length[major];
+        const long: i128 = @max(length[major], 1);
         const short: i128 = length[minor];
         const size = [2]i64{ self.w, self.h };
         const span = struct {
@@ -392,6 +497,7 @@ pub const Surface = struct {
         // The first step whose minor distance is at least `m`.
         const reach = struct {
             fn f(m: i128, l: i128, s: i128) i128 {
+                if (s == 0) return if (m > 0) std.math.maxInt(i64) else 0;
                 return @divFloor(2 * l * m - l + 2 * s - 1, 2 * s);
             }
         }.f;
@@ -405,13 +511,15 @@ pub const Surface = struct {
         const step = [2]i64{ std.math.sign(delta[0]), std.math.sign(delta[1]) };
         at[major] = from[major] + step[major] * @as(i64, @intCast(first));
         at[minor] = from[minor] + step[minor] * @as(i64, @intCast(@divFloor(scaled, 2 * long)));
-        const v = self.valueOf(color);
-        for (0..@intCast(end - first)) |_| {
-            self.fillPixels(@intCast(at[0]), 1, @intCast(at[1]), v);
+        const v = self.valueOf(dashes.color);
+        const gap = if (dashes.gap) |color| self.valueOf(color) else null;
+        for (0..@intCast(end - first)) |n| {
+            const stored = if (dashes.lengths.len == 0) v else if (dashes.at(@as(u64, @intCast(first)) + n)) |color| if (color == dashes.color) v else gap.? else null;
+            if (stored) |value| if (self.lets(@intCast(at[0]), @intCast(at[1]))) self.fillPixels(@intCast(at[0]), 1, @intCast(at[1]), value);
             at[major] += step[major];
             rest += 2 * length[minor];
-            if (rest >= 2 * length[major]) {
-                rest -= 2 * length[major];
+            if (rest >= 2 * @max(length[major], 1)) {
+                rest -= 2 * @max(length[major], 1);
                 at[minor] += step[minor];
             }
         }
@@ -428,6 +536,11 @@ pub const Surface = struct {
 
     /// `fillArea` with a stored pixel value.
     pub fn fillValue(self: *const Surface, left: i64, top: i64, right: i64, bottom: i64, v: u32) void {
+        const list = self.clip orelse return self.fillWhole(left, top, right, bottom, v);
+        for (list) |rect| self.fillWhole(@max(left, rect.left), @max(top, rect.top), @min(right, rect.right), @min(bottom, rect.bottom), v);
+    }
+
+    fn fillWhole(self: *const Surface, left: i64, top: i64, right: i64, bottom: i64, v: u32) void {
         if (self.buf.len == 0) return; // headless (.none backend): no framebuffer
         const x0: usize = @intCast(std.math.clamp(left, 0, self.w));
         const x1: usize = @intCast(std.math.clamp(right, 0, self.w));
@@ -606,7 +719,8 @@ pub const Axis = struct {
         }
     };
 
-    fn clip(self: Axis, dst_limit: u32, src_limit: u32) ?Clipped {
+    /// With the destination pixels from `dst_from`, which is not negative, to `dst_limit`.
+    fn clip(self: Axis, dst_from: i64, dst_limit: i64, src_limit: u32) ?Clipped {
         // Extents are at most 2^31 and origins at most 2^32 from zero, so the
         // products below fit.
         const reach = std.math.maxInt(u32);
@@ -617,8 +731,8 @@ pub const Axis = struct {
         const src = std.math.clamp(if (self.src_len < 0) self.src - src_len + 1 else self.src, -reach, reach);
         const mirrored = (self.dst_len < 0) != (self.src_len < 0);
 
-        var lo: i64 = @max(0, -dst);
-        var hi: i64 = @min(dst_len, @as(i64, dst_limit) - dst);
+        var lo: i64 = @max(0, dst_from - dst);
+        var hi: i64 = @min(dst_len, dst_limit - dst);
         if (mirrored) {
             const from_right = dst_len - hi;
             hi = dst_len - lo;
@@ -682,8 +796,50 @@ pub const BlitMode = struct {
 
 /// Draws `source` on `dest`. False when nothing of it lies on the surface.
 pub fn blit(dest: *const Surface, source: *const Surface, x: Axis, y: Axis, mode: BlitMode) bool {
-    const cols = x.clip(dest.w, source.w) orelse return false;
-    const lines = y.clip(dest.h, source.h) orelse return false;
+    var from = source.*;
+    var copied: []u8 = &.{};
+    defer if (copied.len != 0) std.heap.page_allocator.free(copied);
+    if (dest.clip) |list| if (list.len > 1 and !disjoint(@intFromPtr(source.buf.ptr), source.buf.len, dest.buf)) {
+        // A part drawn first would change what a later one reads.
+        copied = std.heap.page_allocator.dupe(u8, source.buf) catch &.{};
+        if (copied.len != 0) from.buf = copied;
+    };
+    var drew = false;
+    var parts: Parts = .init(dest);
+    while (parts.next()) |part| {
+        const cols = x.clip(part.left, part.right, source.w) orelse continue;
+        const lines = y.clip(part.top, part.bottom, source.h) orelse continue;
+        blitPart(dest, &from, x, y, cols, lines, mode);
+        drew = true;
+    }
+    return drew;
+}
+
+/// The parts of a surface its clip leaves.
+const Parts = struct {
+    list: ?[]const w32.RECT,
+    whole: w32.RECT,
+    at: usize = 0,
+
+    fn init(of: *const Surface) Parts {
+        return .{ .list = of.clip, .whole = .{ .left = 0, .top = 0, .right = std.math.lossyCast(i32, of.w), .bottom = std.math.lossyCast(i32, of.h) } };
+    }
+
+    fn next(self: *Parts) ?w32.RECT {
+        defer self.at += 1;
+        const list = self.list orelse return if (self.at == 0) self.whole else null;
+        if (self.at >= list.len) return null;
+        const rect = list[self.at];
+        return .{
+            .left = @max(rect.left, 0),
+            .top = @max(rect.top, 0),
+            .right = @min(rect.right, self.whole.right),
+            .bottom = @min(rect.bottom, self.whole.bottom),
+        };
+    }
+};
+
+fn blitPart(dest: *const Surface, source: *const Surface, x: Axis, y: Axis, cols: Axis.Clipped, lines: Axis.Clipped, mode: BlitMode) void {
     var src = source.*;
     const mono_colors = [2]u32{ colorPixel(mode.text_color), colorPixel(mode.bk_color) };
     if (src.isMono() and !dest.isMono()) src.palette = &mono_colors;
@@ -711,7 +867,46 @@ pub fn blit(dest: *const Surface, source: *const Surface, x: Axis, y: Axis, mode
             inline else => |op| run.toBgr32(format, op, false),
         },
     }
-    return true;
+}
+
+/// Mixes `source` into `dest` by `opacity` parts of 255 and, if it has alpha, by the
+/// top byte of each of its pixels, whose colors are multiplied by it already.
+pub fn blend(dest: *const Surface, source: *const Surface, x: Axis, y: Axis, opacity: u8, has_alpha: bool) void {
+    var parts: Parts = .init(dest);
+    while (parts.next()) |part| {
+        const cols = x.clip(part.left, part.right, source.w) orelse continue;
+        const lines = y.clip(part.top, part.bottom, source.h) orelse continue;
+        blendPart(dest, source, cols, lines, opacity, has_alpha);
+    }
+}
+
+fn blendPart(dest: *const Surface, source: *const Surface, cols: Axis.Clipped, lines: Axis.Clipped, opacity: u8, has_alpha: bool) void {
+    var row = lines.from(false);
+    for (0..lines.len) |_| {
+        defer row.advance();
+        const dst_row = dest.rowPtr(row.dst);
+        const src_row = source.rowPtr(row.src.pos);
+        var at = cols.from(false);
+        for (0..cols.len) |_| {
+            defer at.advance();
+            const over = switch (source.format) {
+                inline else => |f| f.color(source.palette, f.load(src_row, at.src.pos)),
+            };
+            const alpha = if (has_alpha) over >> 24 else 255;
+            const kept = 255 - alpha * opacity / 255;
+            switch (dest.format) {
+                inline else => |f| {
+                    const under = f.color(dest.palette, f.load(dst_row, at.dst));
+                    var out: u32 = 0;
+                    inline for (.{ 0, 8, 16 }) |shift| {
+                        const sum = (under >> shift & 0xFF) * kept + (over >> shift & 0xFF) * opacity;
+                        out |= @as(u32, @min((sum + 127) / 255, 255)) << shift;
+                    }
+                    f.store(dst_row, at.dst, f.value(dest.palette, out));
+                },
+            }
+        }
+    }
 }
 
 /// A clipped blit, ready for the row kernels.
@@ -893,3 +1088,20 @@ const Blit = struct {
         }
     }
 };
+
+test "a view of a surface keeps to its area" {
+    var px: [4 * 3]u32 = @splat(0);
+    const whole: Surface = .{ .buf = std.mem.sliceAsBytes(&px), .w = 4, .h = 3, .is_screen = false };
+    const part = whole.view(.{ .left = 1, .top = 1, .right = 3, .bottom = 9 });
+    part.fillRect(0, 0, 100, 100, 0xFFFFFF);
+    for (px, 0..) |got, i| {
+        const inside = i / 4 >= 1 and (i % 4 == 1 or i % 4 == 2);
+        try std.testing.expectEqual(@as(u32, if (inside) 0xFFFFFFFF else 0), got);
+    }
+    // One outside, or turned around, has no pixels.
+    for ([_]w32.RECT{ .{ .left = 9, .top = 0, .right = 12, .bottom = 3 }, .{ .left = 3, .top = 2, .right = 1, .bottom = 0 } }) |area| {
+        const none = whole.view(area);
+        none.fillRect(0, 0, 4, 4, 0);
+        try std.testing.expectEqual(@as(usize, 0), none.buf.len);
+    }
+}

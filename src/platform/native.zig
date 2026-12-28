@@ -155,6 +155,8 @@ pub fn mmap(
     shared: bool,
     fixed: bool,
 ) ![]align(4096) u8 {
+    // The stub DLLs run on Windows and map nothing.
+    if (comptime builtin.target.os.tag == .windows) return error.OutOfMemory;
     var prot: std.posix.PROT = .{ .READ = true, .WRITE = true };
     if (executable and (comptime is_x86 or is_x86_64)) prot.EXEC = true;
 

@@ -1,8 +1,5 @@
-// Says so when the page cannot start. app.js cannot report its own failure to
-// load, so this script is deferred ahead of it and of van.min.js, and shows an
-// error for a script that is missing or that never runs. app.js sets
-// __zineAppReady as it starts, and nothing is shown after that. A file of its
-// own, because the page's policy refuses inline scripts.
+// Reports UI load failures before app.js starts (deferred ahead of van.min.js/app.js;
+// separate file because CSP forbids inline scripts). Cleared once app.js sets __zineAppReady.
 window.__zineAppReady = false;
 function zineChunkFailed() {
   if (window.__zineAppReady) return;

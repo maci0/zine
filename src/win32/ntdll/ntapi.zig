@@ -231,54 +231,7 @@ pub fn stub_RtlFreeSid(sid: usize) callconv(w32cc.WINAPI) usize {
 
 pub const RtlUnwind = @import("../kernel32/error.zig").RtlUnwind;
 
-/// Implementation status: Partially implemented
-pub fn NtQuerySystemInformation(systemInformationClass: u32, systemInformation: usize, systemInformationLength: u32, returnLength: usize) callconv(w32cc.WINAPI) u32 {
-    if (trace.enable_tracing) trace.print("NTDLL: NtQuerySystemInformation(class={d}, info={x}, len={d}, ret_len={x})\n", .{ systemInformationClass, systemInformation, systemInformationLength, returnLength });
-    const size: u32 = switch (systemInformationClass) {
-        0 => 44, // SystemBasicInformation
-        2 => 312, // SystemPerformanceInformation
-        3 => 32, // SystemTimeOfDayInformation
-        5 => 136, // SystemProcessInformation
-        8 => 48, // SystemProcessorPerformanceInformation
-        11 => 4, // SystemModuleInformation: a zero module count
-        18 => 32, // SystemPageFileInformation
-        21 => 36, // SystemFileCacheInformation
-        else => return 0xC0000002, // STATUS_NOT_IMPLEMENTED
-    };
-    if (returnLength != 0) trace.writeGuestPtr(returnLength, size);
-    if (systemInformationLength < size) return 0xC0000004; // STATUS_INFO_LENGTH_MISMATCH
-    const info = @as([*]u8, @ptrFromInt(trace.addr(systemInformation)));
-    @memset(info[0..size], 0);
-    switch (systemInformationClass) {
-        0 => @as(*align(1) w32.SYSTEM_BASIC_INFORMATION, @ptrCast(info)).* = .{
-            .PageSize = 4096,
-            .NumberOfPhysicalPages = 1024 * 1024,
-            .AllocationGranularity = 65536,
-            .MinimumUserModeAddress = 0x10000,
-            .MaximumUserModeAddress = 0x7FFEFFFF,
-            .ActiveProcessorsAffinityMask = 1,
-            .NumberOfProcessors = 1,
-        },
-        3 => {
-            // SYSTEMTIMEOFDAY_INFORMATION: BootTime (FILETIME), CurrentTime
-            // (FILETIME), TimeZoneBias, Unknown[3]. Populating CurrentTime
-            // from the guest clock keeps a guest reading the system time
-            // via NTDLL in agreement with GetSystemTime/nanoTimestamp; a zeroed
-            // struct would report 1601.
-            const ticks: i128 = @divFloor(runtime.nanoTimestamp(), 100) + 11644473600 * 10_000_000;
-            const filetime: u64 = @intCast(@max(ticks, 0));
-            @as(*align(1) u64, @ptrCast(info + 8)).* = filetime;
-        },
-        8 => {
-            const qwords = @as([*]align(1) u64, @ptrCast(info));
-            qwords[0] = 100000000; // IdleTime
-            qwords[1] = 200000000; // KernelTime
-            qwords[2] = 150000000; // UserTime
-        },
-        else => {},
-    }
-    return 0;
-}
+pub const NtQuerySystemInformation = @import("system.zig").NtQuerySystemInformation;
 
 /// Implementation status: Partially implemented
 pub fn VerSetConditionMask(mask_lo: u32, mask_hi: u32, typeMask: u32, condition: u8) callconv(w32cc.WINAPI) u64 {

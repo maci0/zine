@@ -162,6 +162,15 @@ pub fn stub_SetFileApisToOEM() callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("KERNEL32: SetFileApisToOEM()\n", .{});
 }
 
+/// A computer on mains power without a battery.
+/// Implementation status: Partially implemented (does not ask the host)
+pub fn GetSystemPowerStatus(lpSystemPowerStatus: usize) callconv(w32cc.WINAPI) i32 {
+    if (lpSystemPowerStatus == 0) return 0;
+    const Status = extern struct { on_mains: u8 = 1, battery: u8 = 128, percent: u8 = 255, reserved: u8 = 0, seconds: u32 = 0xFFFFFFFF, full_seconds: u32 = 0xFFFFFFFF };
+    @as(*align(1) Status, @ptrFromInt(trace.addr(lpSystemPowerStatus))).* = .{};
+    return 1;
+}
+
 /// Retrieves information about the system's current usage of both physical and virtual memory.
 /// Implementation status: Partially implemented (returns hardcoded values)
 pub fn GlobalMemoryStatusEx(buf: [*]u8) callconv(w32cc.WINAPI) i32 {

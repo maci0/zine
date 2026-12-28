@@ -128,7 +128,7 @@ On WASM and macOS, thunks live in a dedicated 24 KB region past the PE image and
 
 ### 5. Win32 API stubs
 
-The Win32 API is implemented in [`src/win32/`](../src/win32/) by 37 embedded stub modules: 36 registered on every target, plus `mspdb60` on WASM only. Of the 37, 36 have a standalone DLL source under `src/dll/`, including `mspdb60`. `mpr` has none, so `-Dexternal-stubs` builds do not produce an `mpr.dll`. `rcdll` is registered on every target because the real RCDLL.DLL fails to compile DIALOG templates on native.
+The Win32 API is implemented in [`src/win32/`](../src/win32/) by 38 embedded stub modules: 37 registered on every target, plus `mspdb60` on WASM only. Of the 38, 37 have a standalone DLL source under `src/dll/`, including `mspdb60`. `mpr` has none, so `-Dexternal-stubs` builds do not produce an `mpr.dll`. `rcdll` is registered on every target because the real RCDLL.DLL fails to compile DIALOG templates on native.
 
 Each registered module exports a `register()` function that adds its exports to the `Environment`. Two entries in the table below are not registered modules of their own: `display_surface.zig` holds state shared by `ddraw` and `d3d7`, and `d3d7/d3d7.zig` has the interfaces that `ddraw.zig` hands out through `QueryInterface`. Unresolved functions fall back to `not_implemented`, which prints a diagnostic and ends the process (native: `std.process.exit(1)`; WASM: trap).
 
@@ -137,7 +137,7 @@ Each registered module exports a `register()` function that adds its exports to 
 | **CRT (C Runtime)** | `msvcrt.zig` (argc/argv/envp, malloc/free, stdio, string functions) |
 | **Kernel** | `kernel32.zig` (process, memory, file I/O, heap, threading, registry), `ntdll.zig` (NT system information queries) |
 | **User Interface** | `user32.zig`, `comctl32.zig`, `comdlg32.zig`, `shell32.zig` |
-| **Graphics** | `gdi32.zig` (GDI, the Graphics Device Interface), `ddraw.zig` (DirectDraw), `d3d7/d3d7.zig` (Direct3D 3/7 interfaces reached via DirectDraw's `QueryInterface`, with a software rasterizer), `d3d8.zig` (Direct3D 8), `display_surface.zig` (the primary surface and display mode that ddraw and d3d7 present through) |
+| **Graphics** | `gdi32.zig` (GDI, the Graphics Device Interface), `msimg32.zig` (blends, gradients), `ddraw.zig` (DirectDraw), `d3d7/d3d7.zig` (Direct3D 3/7 interfaces reached via DirectDraw's `QueryInterface`, with a software rasterizer), `d3d8.zig` (Direct3D 8), `display_surface.zig` (the primary surface and display mode that ddraw and d3d7 present through) |
 | **Audio/Input** | `dsound.zig` (DirectSound), `winmm.zig` (Windows Multimedia), `dinput.zig` (DirectInput), `dinput8.zig` (DirectInput8), `mss32.zig` (Miles Sound System) |
 | **Security/RPC** | `advapi32.zig`, `rpcrt4.zig` (RPC, Remote Procedure Call), `ole32.zig` (OLE, Object Linking and Embedding), `oleaut32.zig` (OLE Automation) |
 | **Networking** | `wsock32.zig`, `ws2_32.zig`, `icmp.zig` |
@@ -329,7 +329,7 @@ sequenceDiagram
 
     CLI->>Main: Parse arguments
     Main->>Env: Environment.init()
-    Main->>Stubs: Register 36 embedded stub modules (37 on WASM, 0 with -Dexternal-stubs)
+    Main->>Stubs: Register 37 embedded stub modules (38 on WASM, 0 with -Dexternal-stubs)
     Main->>Reg: Add search paths (cwd, exe dir)
     Main->>Reg: loadModule(target.exe)
     Reg->>Mod: Module.load() — parse PE, mmap, relocate
@@ -450,7 +450,7 @@ zine/
 │   │   ├── host.zig         # JIT-host interface and CPU state transfer
 │   │   ├── host_wasm.zig    # WASM-side JIT host imports
 │   │   └── wasm.zig         # WASM constants and opcodes
-│   ├── win32/               # Win32 API stub implementations (37 embedded modules, 36 standalone DLLs)
+│   ├── win32/               # Win32 API stub implementations (38 embedded modules, 37 standalone DLLs)
 │   │   ├── shared.zig       # Shared utilities, allocators, generic N-arg stubs
 │   │   ├── teb.zig          # TEB/PEB allocation and FS segment setup
 │   │   ├── thread_limits.zig # MAX_GUEST_THREADS leaf sizing TLS/last-error tables + thread registry
@@ -461,11 +461,12 @@ zine/
 │   │   ├── ordinals.zig     # Ordinal-to-name mapping
 │   │   ├── kernel32.zig, kernel32/   # Process, memory, file I/O, sync, time (+ state.zig globals leaf)
 │   │   ├── msvcrt.zig, msvcrt/       # C runtime (io, math, mem, string, process)
-│   │   ├── user32.zig, user32/       # Window mgmt, messaging, dialogs, input
-│   │   ├── gdi32.zig, gdi32/         # Graphics Device Interface (dc, object, drawing)
+│   │   ├── user32.zig, user32/       # Window mgmt, messaging, dialogs, input, menus, the system controls (edit, hotkey, rows, scroll, spin, toolbar, owner_draw)
+│   │   ├── gdi32.zig, gdi32/         # Graphics Device Interface (dc, object, drawing, font)
+│   │   ├── msimg32.zig               # AlphaBlend, TransparentBlt, GradientFill of gdi32
 │   │   ├── ntdll.zig, ntdll/         # NT system information queries
 │   │   ├── advapi32.zig, advapi32/   # Registry, security, services
-│   │   ├── comdlg32.zig, comdlg32/  # Common dialogs (file open)
+│   │   ├── comdlg32.zig, comdlg32/  # Common dialogs (+ file_browser.zig, the folders behind the FLTK file dialog)
 │   │   ├── ddraw.zig                 # DirectDraw COM vtable emulation
 │   │   ├── dsound.zig                 # DirectSound COM vtable stubs
 │   │   ├── d3d8.zig                   # Direct3D 8 COM vtable stubs
@@ -473,7 +474,7 @@ zine/
 │   │   ├── display_surface.zig          # Primary surface + display mode shared by ddraw and d3d7
 │   │   ├── dinput.zig               # DirectInput COM vtable stubs
 │   │   ├── dinput8.zig               # DirectInput8 stubs
-│   │   ├── shell32.zig, shell32/     # Shell API stubs
+│   │   ├── shell32.zig, shell32/     # Shell API stubs, system image list (icons.zig, icons.bin)
 │   │   ├── comctl32.zig, comctl32/   # Common controls stubs
 │   │   ├── ole32.zig, ole32/         # OLE/COM stubs
 │   │   ├── oleaut32.zig              # OLE Automation stubs
@@ -487,7 +488,8 @@ zine/
 │   │   ├── mspdb60.zig               # MRE/PDB stubs (WASM only)
 │   │   ├── rcdll.zig                 # Resource compiler stubs (STRINGTABLE + DIALOG)
 │   │   ├── imm32.zig, version.zig, winspool.zig, setupapi.zig
-│   │   ├── shlwapi.zig, msvcp60.zig, mpr.zig
+│   │   ├── shlwapi.zig, mpr.zig
+│   │   ├── msvcp60.zig, msvcp60/     # C++ runtime (string, strstream)
 │   │   └── nddeapi.zig, cards.zig, icmp.zig, vdmdbg.zig, mag_hook.zig
 │   ├── gui/
 │   │   ├── renderer.zig     # Rendering API surface & state cache
@@ -497,6 +499,7 @@ zine/
 │   │   ├── web_asset_paths.zig # The embedded-and-precompressed asset list
 │   │   ├── fltk_ui.zig      # FLTK native GUI backend
 │   │   ├── fltk_bridge.h/.cpp # C/C++ bridge to FLTK 1.4 widgets
+│   │   ├── font_sheet.zig   # Glyphs of host fonts, for GDI text
 │   │   ├── app.js           # Frontend JavaScript
 │   │   ├── index.html       # Frontend HTML
 │   │   ├── win2k.css        # Windows 2000 theme CSS

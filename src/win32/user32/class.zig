@@ -95,6 +95,18 @@ fn registerMessageName(label: []const u8, name: []const u8) u32 {
     return id;
 }
 
+/// The name of a registered message or clipboard format in `buf`, "" for none.
+pub fn registeredName(id: u32, buf: *[64]u8) []const u8 {
+    reg_msg_mutex.lock();
+    defer reg_msg_mutex.unlock();
+    for (reg_msgs[0..reg_msg_count]) |*e| {
+        if (e.id != id) continue;
+        @memcpy(buf[0..e.len], e.name[0..e.len]);
+        return buf[0..e.len];
+    }
+    return "";
+}
+
 fn nextRegisteredMsgId() u32 {
     reg_msg_mutex.lock();
     defer reg_msg_mutex.unlock();
@@ -222,13 +234,12 @@ pub fn SetClassLongA(hWnd: usize, nIndex: i32, dwNewLong: u32) callconv(w32cc.WI
     return prev;
 }
 
-/// Copies the class name of a window: a control's, or the one registered.
+/// Copies the class name of a window: the one registered, or a system control's.
 /// Implementation status: Partially implemented (no name for dialogs)
 fn getClassName(hWnd: usize, dst: usize, max: i32, comptime copy: fn ([]const u8, usize, i32) i32) i32 {
     var cls_buf: [64]u8 = undefined;
-    const name = @import("message.zig").copyControlClass(hWnd, &cls_buf) orelse
-        return copy(if (window.classOf(hWnd)) |c| c.name() else "", dst, max);
-    return copy(name, dst, max);
+    if (window.classOf(hWnd)) |c| return copy(c.name(), dst, max);
+    return copy(@import("message.zig").copyControlClass(hWnd, &cls_buf) orelse "", dst, max);
 }
 
 pub fn GetClassNameA(hWnd: usize, lpClassName: usize, nMaxCount: i32) callconv(w32cc.WINAPI) i32 {
@@ -250,18 +261,63 @@ pub fn GetClassLongA(hWnd: usize, nIndex: i32) callconv(w32cc.WINAPI) u32 {
     return result;
 }
 
-/// Fills a WNDCLASS or WNDCLASSEX with a class as it was registered. A name
-/// nobody registered fails, unless it is one of the system's, whose procedure
-/// is not the guest's to call: that reads as the main window's.
-/// Implementation status: Partially implemented
+/// The window procedure of a system class, for a program that builds a class of its
+/// own on it. With WM_NCCREATE the window becomes such a control, whatever its class
+/// is called.
+fn SystemProc(comptime name: []const u8, comptime wide: bool) type {
+    return struct {
+        const export_name = name ++ "WndProc" ++ if (wide) "W" else "A";
+
+        fn proc(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) isize {
+            const message = @import("message.zig");
+            switch (Msg) {
+                0x0081 => { // WM_NCCREATE
+                    message.setControlClass(hWnd, name);
+                    return 1;
+                },
+                0x0001 => return 0, // WM_CREATE
+                else => return message.controlProc(hWnd, Msg, wParam, lParam, wide),
+            }
+        }
+    };
+}
+
+/// The exports are not Windows' own, which keeps these procedures to itself: they
+/// give the procedures an address the guest can call.
+pub fn registerSystemProcs(environment: *@import("../../loader/env.zig").Environment, comptime dll: []const u8) !void {
+    inline for (window.classes_with_procedure) |name| {
+        inline for (.{ false, true }) |wide| {
+            const System = SystemProc(name, wide);
+            try environment.addBuiltinExportComptime(dll, System.export_name, System.proc);
+        }
+    }
+}
+
+/// Address of the procedure of the system class `name`, 0 for one without.
+pub fn systemProc(name: []const u8, wide: bool) u32 {
+    const process = @import("../kernel32/process.zig");
+    inline for (window.classes_with_procedure) |known| if (std.ascii.eqlIgnoreCase(name, known)) {
+        const export_name: [*:0]const u8 = if (wide) SystemProc(known, true).export_name else SystemProc(known, false).export_name;
+        return @truncate(process.GetProcAddress(process.GetModuleHandleA(@intFromPtr("USER32.dll")), @intFromPtr(export_name)));
+    };
+    return 0;
+}
+
+/// Fills a WNDCLASS or WNDCLASSEX with a class as it was registered. A name nobody
+/// registered fails, unless it is one of the system's.
+/// Implementation status: Partially implemented: the procedure of an MDICLIENT and
+/// of a dialog reads as the main window's.
 fn getClassInfo(comptime Class: type, hInstance: usize, lpClassName: usize, lpWndClass: usize, wide: bool) i32 {
     var name_buf: [256]u8 = undefined;
     const name = if (lpClassName > 0xFFFF) user32.guestText(lpClassName, wide, &name_buf) else "";
     const entry = if (lpClassName > 0xFFFF) window.classes.find(name) else window.classes.findAtom(@intCast(lpClassName));
     const class: w32.WNDCLASSEXA = if (entry) |e| e.class else if (window.isSystemClass(name)) .{
-        .lpfnWndProc = @truncate(user32.getGlobalWndproc()),
+        .lpfnWndProc = switch (systemProc(name, wide)) {
+            0 => @truncate(user32.getGlobalWndproc()),
+            else => |proc| proc,
+        },
         .hInstance = @truncate(hInstance),
-        .hCursor = 0x10001, // fake cursor
+        .hCursor = @import("cursor.zig").arrow,
     } else {
         kernel32_error.SetLastError(ERROR_CLASS_NOT_FOUND);
         return 0;
@@ -434,5 +490,5 @@ test "GetClassInfoA fills WNDCLASSA at its own offsets" {
     // hbrBackground, lpszMenuName, lpszClassName
     var raw: [10]u32 = @splat(0xCCCCCCCC);
     try std.testing.expectEqual(@as(i32, 1), GetClassInfoA(0x400000, @intFromPtr("Edit"), @intFromPtr(&raw)));
-    try std.testing.expectEqualSlices(u32, &.{ 0, 0x401000, 0, 0, 0x400000, 0, 0x10001, 0, 0, 0 }, &raw);
+    try std.testing.expectEqualSlices(u32, &.{ 0, 0x401000, 0, 0, 0x400000, 0, @import("cursor.zig").arrow, 0, 0, 0 }, &raw);
 }

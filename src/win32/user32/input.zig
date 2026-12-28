@@ -22,20 +22,30 @@ pub fn GetKeyState(nVirtKey: i32) callconv(w32cc.WINAPI) i16 {
     return @bitCast((state & 0x80) << 8 | (state & 1)); // down, toggled
 }
 
-pub fn stub_SetCursor(hCursor: usize) callconv(w32cc.WINAPI) usize {
-    _ = hCursor;
-    return 0x87654321;
+pub fn GetCursorPos(lpPoint: usize) callconv(w32cc.WINAPI) i32 {
+    if (lpPoint != 0) @as(*align(1) w32.POINT, @ptrFromInt(trace.addr(lpPoint))).* = cursor();
+    return 1;
 }
 
-pub fn GetCursorPos(lpPoint: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpPoint != 0) {
-        renderer.input_mutex.lock();
-        const x, const y = .{ renderer.last_mouse_x, renderer.last_mouse_y };
-        renderer.input_mutex.unlock();
-        const area = @import("window.zig").clientArea(0); // The frontends report client points.
-        @as(*align(1) w32.POINT, @ptrFromInt(trace.addr(lpPoint))).* = .{ .x = area.left +% x, .y = area.top +% y };
-    }
-    return 1;
+/// Where the frontend last had the mouse, in the window it was over.
+pub fn position() w32.POINT {
+    renderer.input_mutex.lock();
+    defer renderer.input_mutex.unlock();
+    return .{ .x = renderer.last_mouse_x, .y = renderer.last_mouse_y };
+}
+
+/// The same on the screen.
+pub fn cursor() w32.POINT {
+    const at = position();
+    // The frontends report client points, FLTK in the dialog in front.
+    const area = @import("window.zig").clientArea(if (renderer.placesControls()) user32.commandTarget() else 0);
+    return .{ .x = area.left +% at.x, .y = area.top +% at.y };
+}
+
+/// Partially implemented: where the mouse is, also when the message is older.
+pub fn GetMessagePos() callconv(w32cc.WINAPI) u32 {
+    const point: w32.POINT = cursor();
+    return @as(u32, @as(u16, @truncate(@as(u32, @bitCast(point.y))))) << 16 | @as(u16, @truncate(@as(u32, @bitCast(point.x))));
 }
 
 /// Bitmap-array atomic like `next_dialog_hwnd` in dialog.zig: guest
@@ -51,6 +61,11 @@ pub fn SetCapture(hWnd: usize) callconv(w32cc.WINAPI) usize {
     // xchg: prev-read and store must be one op or two racing SetCapture
     // calls return the same previous hwnd and lose a capture change.
     return @atomicRmw(usize, &capture_hwnd, .Xchg, hWnd, .monotonic);
+}
+
+/// A destroyed window loses the mouse.
+pub fn forget(hwnd: usize) void {
+    _ = @cmpxchgStrong(usize, &capture_hwnd, hwnd, 0, .monotonic, .monotonic);
 }
 
 pub fn ReleaseCapture() callconv(w32cc.WINAPI) i32 {
@@ -144,12 +159,13 @@ fn advanceDue(t: *TimerEntry, now: i64) bool {
 /// First timer due at `now`, without claiming it (PeekMessageA PM_NOREMOVE).
 /// Claims under timers_mutex like the dispatcher thread, so a peek
 /// never reports an occurrence another producer is concurrently claiming.
-pub fn peekDueTimer(now: i64) ?DueTimer {
+/// `windowless` leaves out the timers of windows.
+pub fn peekDueTimer(now: i64, windowless: bool) ?DueTimer {
     if (active_timer_count.load(.monotonic) == 0) return null;
     timers_mutex.lock();
     defer timers_mutex.unlock();
     for (&timers) |*t| {
-        if (!t.active) continue;
+        if (!t.active or (windowless and t.hwnd != 0)) continue;
         const elapsed = now - t.last_fire;
         if (elapsed >= @as(i64, t.elapse_ms)) return .of(t.*);
     }
@@ -159,12 +175,13 @@ pub fn peekDueTimer(now: i64) ?DueTimer {
 /// Claim the first timer due at `now`: advance it past the elapsed periods
 /// and return its identity. The dispatcher thread and the message pump share
 /// this lock, so the same elapsed period cannot be delivered by both.
-pub fn claimDueTimer(now: i64) ?DueTimer {
+/// `windowless` leaves out the timers of windows.
+pub fn claimDueTimer(now: i64, windowless: bool) ?DueTimer {
     if (active_timer_count.load(.monotonic) == 0) return null;
     timers_mutex.lock();
     defer timers_mutex.unlock();
     for (&timers) |*t| {
-        if (advanceDue(t, now)) return .of(t.*);
+        if ((!windowless or t.hwnd == 0) and advanceDue(t, now)) return .of(t.*);
     }
     return null;
 }
@@ -295,6 +312,13 @@ pub fn stub_GetKeyboardLayout(idThread: u32) callconv(w32cc.WINAPI) usize {
     return 0x04090409; // English US
 }
 
+/// ActivateKeyboardLayout and LoadKeyboardLayout: there is one layout, which is active.
+/// Partially implemented
+pub fn onlyKeyboardLayout(layout: usize, flags: u32) callconv(w32cc.WINAPI) usize {
+    _ = .{ layout, flags };
+    return stub_GetKeyboardLayout(0);
+}
+
 pub fn stub_GetDoubleClickTime() callconv(w32cc.WINAPI) u32 {
     return 500;
 }
@@ -312,11 +336,6 @@ pub fn SetKeyboardState(lpKeyState: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
-pub fn stub_ToAsciiEx(uVirtKey: u32, uScanCode: u32, lpKeyState: usize, lpChar: usize, uFlags: u32, dwhkl: usize) callconv(w32cc.WINAPI) i32 {
-    _ = .{ uVirtKey, uScanCode, lpKeyState, lpChar, uFlags, dwhkl };
-    return 0;
-}
-
 /// Between a virtual key, its scan code and its unshifted character; 0 for none.
 pub fn MapVirtualKey(uCode: u32, uMapType: u32) callconv(w32cc.WINAPI) u32 {
     const scanOf = @import("../dinput.zig").vkToDIK;
@@ -324,7 +343,9 @@ pub fn MapVirtualKey(uCode: u32, uMapType: u32) callconv(w32cc.WINAPI) u32 {
     return switch (uMapType) {
         0 => scanOf(vk) & 0x7F, // MAPVK_VK_TO_VSC
         1, 3 => for (1..256) |key| { // MAPVK_VSC_TO_VK, _EX
-            if (vk != 0 and scanOf(key) == vk) break @intCast(key);
+            // On the number pad the keys without Num Lock: 0x47 is Home.
+            const code = if (vk >= 0x47 and vk <= 0x53) scanOf(key) & 0x7F else scanOf(key);
+            if (vk != 0 and code == vk) break @intCast(key);
         } else 0,
         2 => std.ascii.toUpper(@import("message.zig").charFromVk(vk, false) orelse 0), // MAPVK_VK_TO_CHAR
         else => 0,
@@ -334,6 +355,7 @@ pub fn MapVirtualKey(uCode: u32, uMapType: u32) callconv(w32cc.WINAPI) u32 {
 /// The key that types a character, with 1 in the high byte for Shift; -1 for none.
 pub fn VkKeyScanA(ch: u8) callconv(w32cc.WINAPI) i16 {
     for ([_]bool{ false, true }) |shift| for (0..256) |vk| {
+        if (vk >= 0x60 and vk <= 0x6F) continue; // the number pad
         if (@import("message.zig").charFromVk(@intCast(vk), shift) == ch) return @intCast(vk | @as(usize, @intFromBool(shift)) << 8);
     };
     return switch (ch) {
@@ -344,6 +366,8 @@ pub fn VkKeyScanA(ch: u8) callconv(w32cc.WINAPI) i16 {
 
 test "keys map to characters and scan codes and back" {
     try testing.expectEqual([4]i16{ 'A', 'A' | 1 << 8, 0xBF | 1 << 8, -1 }, [4]i16{ VkKeyScanA('a'), VkKeyScanA('A'), VkKeyScanA('?'), VkKeyScanA(0xE9) });
+    try testing.expectEqual([2]i16{ '8' | 1 << 8, 0xBD }, [2]i16{ VkKeyScanA('*'), VkKeyScanA('-') });
+    try testing.expectEqual([4]u32{ 0x24, 0xBF, 0x6A, 0x2C }, [4]u32{ MapVirtualKey(0x47, 1), MapVirtualKey(0x35, 1), MapVirtualKey(0x37, 1), MapVirtualKey(0xBC, 2) });
     try testing.expectEqual([4]u32{ 0x1E, 'A', 'A', 0 }, [4]u32{ MapVirtualKey('A', 0), MapVirtualKey(0x1E, 1), MapVirtualKey('A', 2), MapVirtualKey(0x100, 0) });
 }
 
@@ -451,11 +475,11 @@ test "peek/claimDueTimer skip the table when no timer is armed" {
         active_timer_count.store(saved_count, .monotonic);
         timers_mutex.unlock();
     }
-    try testing.expect(peekDueTimer(std.math.maxInt(i64)) == null);
-    try testing.expect(claimDueTimer(std.math.maxInt(i64)) == null);
+    try testing.expect(peekDueTimer(std.math.maxInt(i64), false) == null);
+    try testing.expect(claimDueTimer(std.math.maxInt(i64), false) == null);
     _ = armTimer(0xBEEF, 9, 10, 0);
     try testing.expectEqual(@as(u32, 1), active_timer_count.load(.monotonic));
-    try testing.expect(peekDueTimer(runtime.monoMilliTimestamp() + 10_000) != null);
+    try testing.expect(peekDueTimer(runtime.monoMilliTimestamp() + 10_000, false) != null);
     try testing.expectEqual(@as(i32, 1), KillTimer(0xBEEF, 9));
     try testing.expectEqual(@as(u32, 0), active_timer_count.load(.monotonic));
 }
@@ -477,7 +501,7 @@ test "SetTimer keeps the TimerProc and names a timer without a window" {
     const second = armTimer(0, 0, 10_000, 0x402000);
     try testing.expect(first != 0 and second != 0 and first != second);
     try testing.expectEqual(second, armTimer(0, second, 10_000, 0x403000)); // An existing one is replaced.
-    const msg = peekDueTimer(runtime.monoMilliTimestamp() + 20_000).?.message();
+    const msg = peekDueTimer(runtime.monoMilliTimestamp() + 20_000, false).?.message();
     try testing.expectEqual(first, @as(usize, @intCast(msg.wParam)));
     try testing.expectEqual(@as(usize, 0x401000), @as(usize, @intCast(msg.lParam)));
     try testing.expectEqual(@as(i32, 1), KillTimer(0, second));

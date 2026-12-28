@@ -15,8 +15,17 @@ const x86_memory = @import("../../x86/memory.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const menu = @import("menu.zig");
+const mdi = @import("mdi.zig");
+const toolbar = @import("toolbar.zig");
+const combo_ex = @import("combo_ex.zig");
+const scroll = @import("scroll.zig");
+const spin = @import("spin.zig");
 const display = @import("display.zig");
 const drawing = @import("../gdi32/drawing.zig");
+const region = @import("../gdi32/region.zig");
+const shape = @import("../gdi32/shape.zig");
+const owner_draw = @import("owner_draw.zig");
+const ctl_color = @import("ctl_color.zig");
 const kernel32_error = @import("../kernel32/error.zig");
 
 /// ERROR_CLASS_ALREADY_EXISTS
@@ -31,7 +40,7 @@ pub const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
 pub const ClassTable = struct {
     const max_classes = 128;
     const first_atom = 0xC000;
-    const Entry = struct {
+    pub const Entry = struct {
         buf: [255]u8 = @splat(0),
         len: usize = 0,
         atom: u16 = 0,
@@ -284,6 +293,14 @@ fn setWindowSize(w: i32, h: i32, dwStyle: u32, dwExStyle: u32) void {
     user32.setCurrentClientHeight(@max(1, h - adj.top - adj.bottom));
 }
 
+/// Gives the main window the outer size that leaves a client area of this one.
+pub fn setClientSize(w: i32, h: i32) void {
+    const style = user32.getWindowStyle();
+    const exstyle = user32.getWindowExStyle();
+    const adj = user32.calcFrameAdjustments(style, user32.getWindowHasMenu(), exstyle);
+    setWindowSize(w +| adj.left +| adj.right, h +| adj.top +| adj.bottom, style, exstyle);
+}
+
 // Check if an ANSI class name matches a target (case-insensitive)
 fn ansiClassEql(class_ptr: usize, target: []const u8) bool {
     if (class_ptr == 0 or class_ptr <= 0xFFFF) return false;
@@ -293,7 +310,8 @@ fn ansiClassEql(class_ptr: usize, target: []const u8) bool {
 }
 
 /// CreateWindowEx arguments that reach the WndProc as the guest passed them.
-pub const GuestCreateArgs = struct { class: usize, name: usize, instance: usize, param: usize };
+/// `mdi` is for a window with a caption in an MDICLIENT window, from `mdi.create`.
+pub const GuestCreateArgs = struct { class: usize, name: usize, instance: usize, param: usize, mdi: bool = false };
 
 /// CREATESTRUCT, in memory the guest can address. Freed with `raw_free`.
 pub fn newCreateStruct(dwExStyle: u32, dwStyle: u32, x: i32, y: i32, nWidth: i32, nHeight: i32, hWndParent: usize, hMenu: usize, guest: GuestCreateArgs) ?*align(1) [12]u32 {
@@ -365,18 +383,27 @@ fn createWindowExInternal(
         kernel32_error.SetLastError(1407); // ERROR_CANNOT_FIND_WND_CLASS
         return 0;
     }
+    user32.addWindowThread(@import("../kernel32/process.zig").GetCurrentThreadId());
+    if (dwExStyle & mdi.WS_EX_MDICHILD != 0 and !guest.mdi and mdi.isClient(hWndParent)) return mdi.create(dwExStyle, class_name, window_name, dwStyle, .{ x, y, nWidth, nHeight }, hWndParent, guest);
     // Secondary top-level windows (e.g. Delphi secondary forms, TPUtilWindow,
     // WAVEMIX callback window) created after the main form exists get their own
     // unique HWND rather than aliasing onto main_hwnd (0x123).
-    const is_secondary_toplevel = !is_child and user32.getGlobalHwnd() != 0 and user32.getMainFormCreated();
+    // The same goes for one next to a dialog that is the main window, and for a control
+    // such as a tooltip or the hidden field with which Calculator copies.
+    const main_hwnd = user32.getGlobalHwnd();
+    // Windows places the window itself, and y is what ShowWindow gets then.
+    const default_place = !is_child and x == w32.CW_USEDEFAULT;
+    const SW_HIDE = 0;
+    const visible = dwStyle & user32.WS_VISIBLE != 0 and !(default_place and y == SW_HIDE);
+    const dialog_is_main = dialog.wasDialog(main_hwnd) and user32.findWindowInfo(main_hwnd) != null;
+    const is_control = class == null and !std.ascii.eqlIgnoreCase(class_name, "#32770");
+    const is_secondary_toplevel = !is_child and if (main_hwnd == 0) is_control and !visible else dialog_is_main or is_control or user32.getMainFormCreated();
     if (!is_child and !is_secondary_toplevel) {
         const is_first_or_main = (user32.getGlobalHwnd() == 0) or !user32.getMainFormCreated();
 
         if (is_first_or_main) {
-            user32.setWindowStyle(dwStyle);
+            user32.setWindowStyle(if (visible) dwStyle else dwStyle & ~user32.WS_VISIBLE);
             user32.setWindowExStyle(dwExStyle);
-            // Windows places the window itself, and y has another meaning then.
-            const default_place = x == w32.CW_USEDEFAULT;
             user32.setWindowX(if (default_place) 0 else x);
             user32.setWindowY(if (default_place or y == w32.CW_USEDEFAULT) 0 else y);
             menu.showBar(if (hMenu != 0) hMenu else if (class) |c| menu.loadMenu(c.menu) else 0);
@@ -398,7 +425,9 @@ fn createWindowExInternal(
             if (user32.getWindowWidth() > 0 and user32.getWindowHeight() > 0) {
                 renderer.setWindowPos(user32.getWindowWidth(), user32.getWindowHeight(), user32.getCurrentClientWidth(), user32.getCurrentClientHeight());
             }
-            fillFramebufWhite();
+            placeScrollBars(0);
+            renderer.showWindow((user32.getWindowStyle() & user32.WS_VISIBLE) != 0);
+            fillFramebuf(0xFFFFFF);
         }
 
         if (user32.getGlobalHwnd() == 0x00000123 and !user32.getMainFormCreated()) {
@@ -437,8 +466,8 @@ fn createWindowExInternal(
             const size_lp: isize = @bitCast(@as(usize, cw) | (@as(usize, ch) << 16));
             _ = msg_mod.PostMessageA(user32.getGlobalHwnd(), 0x0005, 0, size_lp); // WM_SIZE
             _ = msg_mod.PostMessageA(user32.getGlobalHwnd(), 0x0018, 1, 0); // WM_SHOWWINDOW
-            user32.setNeedsPaint(true);
-        }
+            user32.repaint();
+        } else if (is_first_or_main and (user32.getWindowStyle() & user32.WS_VISIBLE) != 0) sendSize(user32.windowProcOf(user32.getGlobalHwnd()), user32.getGlobalHwnd());
 
         return user32.getGlobalHwnd();
     }
@@ -460,7 +489,7 @@ fn createWindowExInternal(
         defer user32.window_info_mutex.unlock();
         if (user32.getWindowInfoLocked(child_hwnd)) |info| {
             info.* = .{ .hwnd = child_hwnd };
-            info.style = @bitCast(dwStyle);
+            info.style = @bitCast(if (visible) dwStyle else dwStyle & ~user32.WS_VISIBLE);
             info.exstyle = @bitCast(dwExStyle);
             info.parent = hWndParent;
             info.ctrl_id = @bitCast(@as(u32, @truncate(hMenu)));
@@ -469,8 +498,13 @@ fn createWindowExInternal(
                 info.class = c.atom;
                 info.proc = c.class.lpfnWndProc;
             }
+            const is_client = class == null and std.ascii.eqlIgnoreCase(class_name, "MDIClient");
+            if (is_client or guest.mdi) info.mdi.kind = if (is_client) .client else .child;
+            // Its bars appear when they are of use.
+            if (is_client) info.style &= ~@as(i32, user32.WS_HSCROLL | user32.WS_VSCROLL);
         }
     }
+    if (mdi.isClient(child_hwnd)) mdi.clientCreated(child_hwnd, guest.param);
 
     // Remember the control's initial text so GetWindowText / WM_GETTEXT read
     // it back (the edit/rich-edit controls use their own buffer instead).
@@ -490,50 +524,96 @@ fn createWindowExInternal(
         }
     }
 
-    if (is_edit or is_rich_edit) {
+    const msg_mod = @import("message.zig");
+    // The program's own class can be built on one of these.
+    var kind_buf: [64]u8 = undefined;
+    const kind = msg_mod.copyControlClass(child_hwnd, &kind_buf) orelse class_name;
+    const surface = dialog.surfaceOf(child_hwnd);
+    const multiline = (dwStyle & w32.ES_MULTILINE) != 0;
+    // There is one text editor. A dialog, a form with more fields and a field that is a
+    // window of its own have ordinary edit controls.
+    const is_field = !is_edit and std.ascii.eqlIgnoreCase(kind, "Edit") or is_edit and (is_secondary_toplevel or dialog.wasDialog(hWndParent) or mdi.isInside(hWndParent) or surface.kind != .window or (!multiline and user32.getEditHwnd() != 0));
+    if ((is_edit or is_rich_edit) and !is_field) {
         // Multiline edit control: show native textarea in web UI. RichEdit
         // 1.0/2.0 uses the same text machinery (it is a superset of the edit
         // control) plus the EM_* rich messages.
         if (is_edit) user32.setEditHwnd(child_hwnd) else user32.setRichEditHwnd(child_hwnd);
-        renderer.showEditControl((dwStyle & w32.ES_MULTILINE) != 0);
-    } else if (class_name.len > 0 and class_name[0] != '?') {
+        user32.edit_text_handle.store(0, .release);
+        renderer.showEditControl(dwStyle, is_rich_edit);
+        if (nWidth > 0 and nHeight > 0) {
+            const at = placeIn(surface.root, child_hwnd);
+            renderer.resizeEditControl(at.left, at.top, nWidth, nHeight);
+        }
+    } else if (kind.len > 0 and kind[0] != '?') {
         // Standard controls (BUTTON/STATIC) and common controls render as
         // native widgets in the web UI / FLTK. For standard controls the
         // command id reported back on click is the CONTROL ID (the hMenu
         // argument of CreateWindowEx), matching real Win32 WM_COMMAND.
-        const is_std_control = isOneOf(class_name, &std_controls);
-        const is_common_control = isOneOf(class_name, &common_controls);
-        if (is_std_control or is_common_control) {
-            const control_id: usize = if (is_std_control and hMenu != 0) hMenu else child_hwnd;
-            // Store the control id so IsDialogMessage / GetDlgCtrlID can report
-            // the WM_COMMAND id for the default button / tab navigation.
-            user32.updateWindowInfo(child_hwnd, .id, @intCast(control_id));
-            renderer.addControl(class_name, control_id, x, y, nWidth, nHeight, dwStyle, window_name);
+        const is_std_control = is_field or isOneOf(kind, &std_controls);
+        const is_common_control = isOneOf(kind, &common_controls);
+        const is_bar = toolbar.isBarClass(kind);
+        if (is_std_control or is_common_control or is_bar) {
+            // IDC_STATIC, which several controls can have, names none of them.
+            const has_id = is_std_control and hMenu != 0 and hMenu & 0xFFFF != 0xFFFF;
+            user32.updateWindowInfo(child_hwnd, .id, if (has_id) frontendIdFor(child_hwnd, hMenu) else @intCast(child_hwnd));
             // Remember the class per-hwnd so SendMessage SB_*/PBM_* dispatch
             // (which share WM_USER numbers) can tell status bars from progress bars.
-            const msg_mod = @import("message.zig");
-            msg_mod.setControlClass(child_hwnd, class_name);
-            // Ask the parent for the control's background color (WM_CTLCOLOR*)
-            // and apply it to the renderer if a brush was returned.
-            if (is_std_control) {
-                _ = msg_mod.applyCtlColor(child_hwnd, class_name);
-            }
+            msg_mod.setControlClass(child_hwnd, kind);
+            foldCombo(child_hwnd);
+            if (msg_mod.isStatusBar(child_hwnd)) dockStatusBar(child_hwnd);
+            if (is_bar) toolbar.create(child_hwnd, kind);
+            defer if (std.ascii.eqlIgnoreCase(kind, "msctls_updown32")) spin.adopt(child_hwnd);
+            if (std.ascii.eqlIgnoreCase(kind, "Static")) user32.updateWindowInfo(child_hwnd, .picture, @import("icon.zig").titled(dwStyle, guest.instance, window_name));
+            if (user32.snapshotWindowInfo(child_hwnd)) |info| showControl(&info);
+            if (is_std_control) ctl_color.ask(child_hwnd);
         }
     }
+    // One the program paints can have scroll bars, and hide a control behind it.
+    if (!msg_mod.hasControlClass(child_hwnd)) placeControls(child_hwnd) else mdi.layerAround(child_hwnd);
 
     return child_hwnd;
+}
+
+/// What the frontend calls a new control: its id, or its handle when that is no id or
+/// another control of the same surface has it.
+pub fn frontendIdFor(hwnd: usize, id: usize) i32 {
+    const own: i32 = @intCast(hwnd);
+    if (id > 0xFFFF) return own;
+    const root = dialog.surfaceOf(hwnd).root;
+    const all = user32.snapshotAllWindowInfo();
+    for (all.entries[0..all.count]) |*other| {
+        if (other.id == id and other.hwnd != hwnd and dialog.surfaceOf(other.hwnd).root == root) return own;
+    }
+    return @intCast(id);
+}
+
+pub fn createMdiChild(exstyle: u32, class_name: []const u8, window_name: []const u8, style: u32, place: [4]i32, parent: usize, id: usize, guest: GuestCreateArgs) usize {
+    return createWindowExInternal(exstyle, class_name, window_name, style, place[0], place[1], place[2], place[3], parent, id, true, false, false, guest);
+}
+
+/// A child window of a system class, for the calls that make one.
+pub fn createControl(class: []const u8, style: u32, x: i32, y: i32, w: i32, h: i32, parent: usize, id: usize, instance: usize) usize {
+    return createWindowExInternal(0, class, "", style | w32.WS_CHILD, x, y, w, h, parent, id, true, false, false, .{ .class = 0, .name = 0, .instance = instance, .param = 0 });
 }
 
 const std_controls = [_][]const u8{ "Button", "Static", "ComboBox", "ListBox", "ScrollBar" };
 const common_controls = [_][]const u8{
     "SysTabControl32", "SysListView32",     "msctls_statusbar32", "msctls_progress32", "SysTreeView32",  "SysHeader32",  "msctls_trackbar32",
-    "msctls_updown32", "SysDateTimePick32", "SysMonthCal32",      "tooltips_class32",  "tooltips_class", "SysAnimate32",
+    "msctls_updown32", "SysDateTimePick32", "SysMonthCal32",      "tooltips_class32",  "tooltips_class", "SysAnimate32", "ComboBoxEx32",
 };
+/// Those whose windows are controls in the frontends.
+pub const control_classes = std_controls ++ [_][]const u8{"Edit"} ++ common_controls;
 /// System classes without a widget in the frontends.
 const other_system_classes = [_][]const u8{
-    "Edit",         "RichEdit",  "RICHEDIT20A",    "RICHEDIT20W",     "MDIClient",       "#32770",
-    "SysLink",      "ComboLBox", "NativeFontCtl",  "RichEdit50W",     "ToolbarWindow32", "ReBarWindow32",
-    "ComboBoxEx32", "SysPager",  "SysIPAddress32", "msctls_hotkey32",
+    "Edit",     "RichEdit",       "RICHEDIT20A",     "RICHEDIT20W", "MDIClient",       "#32770",
+    "SysLink",  "ComboLBox",      "NativeFontCtl",   "RichEdit50W", "ToolbarWindow32", "ReBarWindow32",
+    "SysPager", "SysIPAddress32", "msctls_hotkey32", "Link Window",
+};
+
+/// Those whose procedure a program can call.
+pub const classes_with_procedure = control_classes ++ [_][]const u8{
+    "RichEdit", "RICHEDIT20A",    "RICHEDIT20W",   "RichEdit50W",     "SysLink",         "NativeFontCtl",
+    "SysPager", "SysIPAddress32", "ReBarWindow32", "ToolbarWindow32", "msctls_hotkey32",
 };
 
 fn isOneOf(class_name: []const u8, names: []const []const u8) bool {
@@ -556,6 +636,16 @@ fn wideClassEql(class_ptr: usize, target: []const u8) bool {
 
 const first_child_hwnd: usize = 0x00001000;
 var next_child_hwnd: usize = first_child_hwnd;
+
+/// A handle for a part of the control `parent` that the frontend draws with it.
+pub fn createInner(parent: usize) usize {
+    const hwnd = newChildHwnd();
+    user32.window_info_mutex.lock();
+    defer user32.window_info_mutex.unlock();
+    const info = user32.getWindowInfoLocked(hwnd) orelse return 0;
+    info.* = .{ .hwnd = hwnd, .parent = parent, .id = 0xFFFF, .style = @bitCast(w32.WS_CHILD | user32.WS_VISIBLE), .rect = .{} };
+    return hwnd;
+}
 
 pub fn newChildHwnd() usize {
     return @atomicRmw(usize, &next_child_hwnd, .Add, 1, .monotonic);
@@ -613,11 +703,10 @@ pub fn CreateWindowExW(
     return createWindowExInternal(dwExStyle, class_name, window_name, dwStyle, x, y, nWidth, nHeight, hWndParent, hMenu, is_child, is_edit, is_rich_edit, .{ .class = lpClassName, .name = lpWindowName, .instance = hInstance, .param = lpParam });
 }
 
-fn fillFramebufWhite() void {
+pub fn fillFramebuf(color: u32) void {
     const screen = @import("../gdi32/surface.zig").screenSurface();
-    screen.fillRect(0, 0, @intCast(screen.w), @intCast(screen.h), 0xFFFFFF);
-    // Ensure WM_ERASEBKGND fires on next BeginPaint to fill with correct color
-    user32.setBgNeedsErase(true);
+    screen.fillRect(0, 0, @intCast(screen.w), @intCast(screen.h), color);
+    user32.repaint(); // in the right color
 }
 
 pub fn stub_SetWindowTextA(hWnd: usize, lpString: usize) callconv(w32cc.WINAPI) i32 {
@@ -634,23 +723,34 @@ pub fn setGuestWindowText(comptime api: []const u8, hWnd: usize, lpString: usize
     if (lpString == 0) return 1;
     const text = user32.dupGuestText(runtime.gpa(), lpString, wide) orelse return 0;
     defer runtime.gpa().free(text);
+    if (trace.enable_tracing) trace.print("USER32: " ++ api ++ "('{s}')\n", .{text});
+    showText(hWnd, text);
+    return 1;
+}
+
+/// `setGuestWindowText` with a host string.
+pub fn showText(window: usize, text: []const u8) void {
+    const hWnd = combo_ex.textHolder(window);
     if (isEditHwnd(hWnd)) {
         renderer.setEditTextFromSlice(text);
         renderer.setEditText(text);
-        return 1;
+        return;
     }
-    if (trace.enable_tracing) trace.print("USER32: " ++ api ++ "('{s}')\n", .{text});
     if (hWnd == user32.getGlobalHwnd() or hWnd == 0) {
-        user32.setMainWindowTitle(text);
-        renderer.setTitle(text);
+        const framed = mdi.framedTitle(text);
+        defer if (framed) |both| runtime.gpa().free(both);
+        user32.setMainWindowTitle(framed orelse text);
+        renderer.setTitle(framed orelse text);
     } else if (hWnd == dialog.DIALOG_HWND) {
         user32.hwnd_texts.set(hWnd, text);
         renderer.setTitle(text);
     } else {
         user32.hwnd_texts.set(hWnd, text);
+        @import("edit.zig").textReplaced(hWnd, false);
         renderer.updateControlText(@import("message.zig").controlIdOf(hWnd), text);
+        owner_draw.invalidate(hWnd);
+        mdi.retitled(hWnd);
     }
-    return 1;
 }
 
 /// Whether the calls about "the window" mean the main one, which keeps its
@@ -665,7 +765,7 @@ fn offsetBy(rect: user32.RECT, dx: i32, dy: i32) user32.RECT {
     return moved;
 }
 
-/// The client area of a window on the screen. A child is all client area here:
+/// The client area of a window on the screen. A control is all client area here:
 /// the frontends draw its border inside.
 pub fn clientArea(hWnd: usize) user32.RECT {
     const adj = user32.calcFrameAdjustments(user32.getWindowStyle(), user32.getWindowHasMenu(), user32.getWindowExStyle());
@@ -675,15 +775,332 @@ pub fn clientArea(hWnd: usize) user32.RECT {
     // As many steps as windows: a cycle of parents ends too.
     for (0..user32.MAX_WINDOWS) |_| {
         const info = user32.snapshotWindowInfo(hwnd) orelse break;
-        const rect = info.rect orelse break;
+        const rect = insetBy(info.rect orelse break, childFrame(&info));
         area = if (area) |a| offsetBy(a, rect.left, rect.top) else rect;
         hwnd = info.parent;
     }
     return offsetBy(area orelse return main_area, main_area.left, main_area.top);
 }
 
+const no_frame: user32.RECT = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
+
+/// `rect` without a frame of these widths.
+fn insetBy(rect: user32.RECT, frame: user32.RECT) user32.RECT {
+    const left, const top = .{ rect.left +| frame.left, rect.top +| frame.top };
+    return .{ .left = left, .top = top, .right = @max(rect.right -| frame.right, left), .bottom = @max(rect.bottom -| frame.bottom, top) };
+}
+
+/// The place of a window inside another one on the screen, with its frame.
+pub fn outerArea(info: *const user32.WindowInfo) user32.RECT {
+    const frame = childFrame(info);
+    return insetBy(clientArea(info.hwnd), .{ .left = -frame.left, .top = -frame.top, .right = -frame.right, .bottom = -frame.bottom });
+}
+
+/// Whether this window inside another one is painted on the canvas, by the program or as
+/// an MDICLIENT window.
+fn isOwnChild(info: *const user32.WindowInfo) bool {
+    if (info.mdi.kind == .client) return true;
+    return info.proc != 0 and info.class != 0 and info.parent != 0 and !info.template and
+        @as(u32, @bitCast(info.style)) & w32.WS_CHILD != 0 and !@import("message.zig").hasControlClass(info.hwnd);
+}
+
+/// Whether a window inside another one shows that the program paints.
+pub fn hasPaintingChild() bool {
+    const all = user32.snapshotAllWindowInfo();
+    for (all.entries[0..all.count]) |*info| if (info.style & WS_VISIBLE != 0 and isOwnChild(info)) return true;
+    return false;
+}
+
+/// The width of the border of such a window: raised from 3 pixels on, else a line. One
+/// with a caption shows it in an MDICLIENT window.
+fn lineOf(info: *const user32.WindowInfo) i32 {
+    const style: u32 = @bitCast(info.style);
+    if (!isOwnChild(info) or (style & user32.WS_CAPTION == user32.WS_CAPTION and info.mdi.kind != .child)) return 0;
+    return mdi.borderOf(info) orelse if (style & user32.WS_THICKFRAME != 0) 4 else if (style & user32.WS_DLGFRAME != 0) 3 else if (style & user32.WS_BORDER != 0) 1 else 0;
+}
+
+/// The widths of the border and the edge of the client area together.
+pub fn edgesOf(info: *const user32.WindowInfo) i32 {
+    const style: u32 = @bitCast(info.style);
+    const exstyle: u32 = @bitCast(info.exstyle);
+    if (!isOwnChild(info) or (style & user32.WS_CAPTION == user32.WS_CAPTION and info.mdi.kind != .child)) return 0;
+    if (mdi.borderOf(info)) |border| return border;
+    return lineOf(info) + @as(i32, if (exstyle & user32.WS_EX_CLIENTEDGE != 0) 2 else 0) + @intFromBool(exstyle & user32.WS_EX_STATICEDGE != 0);
+}
+
+/// How far the edges and the scroll bars of a window the program paints reach into its
+/// `rect`.
+fn childFrame(info: *const user32.WindowInfo) user32.RECT {
+    if (!isOwnChild(info)) return no_frame;
+    const edge = edgesOf(info);
+    const style: u32 = @bitCast(info.style);
+    return .{
+        .left = edge,
+        .top = edge + mdi.captionHeight(info),
+        .right = edge + @as(i32, if (style & user32.WS_VSCROLL != 0) scroll.thickness else 0),
+        .bottom = edge + @as(i32, if (style & user32.WS_HSCROLL != 0) scroll.thickness else 0),
+    };
+}
+
+/// How far the window of a popup dialog reaches past its client area, which is its
+/// `rect`. The `rect` of a child has its frame.
+fn popupFrame(hWnd: usize) user32.RECT {
+    const info = user32.snapshotWindowInfo(hWnd);
+    if (info == null or !dialog.isPopup(hWnd)) return no_frame;
+    const frame = user32.calcFrameAdjustments(@bitCast(info.?.style), info.?.menu != 0, @bitCast(info.?.exstyle));
+    return .{ .left = frame.left, .top = frame.top, .right = frame.right, .bottom = frame.bottom };
+}
+
+/// Changes the menu bar of a popup dialog, which keeps its size.
+pub fn setDialogMenu(hWnd: usize, hMenu: usize) void {
+    const info = user32.snapshotWindowInfo(hWnd) orelse return;
+    const frame = popupFrame(hWnd);
+    user32.updateWindowInfo(hWnd, .menu, hMenu);
+    const rect = info.rect orelse return;
+    placeChild(hWnd, rect.left -| frame.left, rect.top -| frame.top, rect.right -| rect.left +| frame.left +| frame.right, rect.bottom -| rect.top +| frame.top +| frame.bottom, 0);
+}
+
+/// Shows the scroll bars in the frame of a window where it now is.
+pub fn placeScrollBars(hWnd: usize) void {
+    if (!renderer.placesControls()) return;
+    if (isMain(hWnd)) {
+        const style = user32.getWindowStyle();
+        const beside: i32 = if (style & user32.WS_VSCROLL != 0) scroll.thickness else 0;
+        const below: i32 = if (style & user32.WS_HSCROLL != 0) scroll.thickness else 0;
+        renderer.setWindowMargins(beside, below);
+        scroll.place(user32.getGlobalHwnd(), .{ .left = 0, .top = 0, .right = user32.getCurrentClientWidth() +| beside, .bottom = user32.getCurrentClientHeight() +| below }, true, false);
+        return;
+    }
+    const info = user32.snapshotWindowInfo(hWnd) orelse return;
+    const surface = dialog.surfaceOf(hWnd);
+    if (!isOwnChild(&info) or surface.kind == .none) return;
+    // The client area and the bars beside it.
+    var area = placeIn(surface.root, hWnd);
+    const frame = childFrame(&info);
+    area.right +|= frame.right - frame.left;
+    area.bottom +|= frame.bottom - frame.top;
+    scroll.place(hWnd, area, isChildTreeVisible(hWnd, surface.root), surface.kind == .dialog);
+}
+
+/// Gives a window scroll bars in its frame or takes them, `bits` of WS_HSCROLL and
+/// WS_VSCROLL, which changes its client area.
+pub fn setScrollStyle(hWnd: usize, bits: u32, on: bool) void {
+    const old = styleOf(hWnd);
+    const new = if (on) old | bits else old & ~bits;
+    if (new == old) return;
+    _ = stub_SetWindowLongA(hWnd, w32.GWL_STYLE, @bitCast(new));
+    frameChanged(hWnd);
+}
+
+/// Follows a new style: the window keeps its size, and its client area gets what the
+/// frame leaves.
+fn frameChanged(hWnd: usize) void {
+    if (isMain(hWnd)) {
+        if (user32.getWindowWidth() <= 0) return;
+        const frame = user32.calcFrameAdjustments(user32.getWindowStyle(), user32.getWindowHasMenu(), user32.getWindowExStyle());
+        if (user32.getWindowWidth() -| frame.left -| frame.right != user32.getCurrentClientWidth() or
+            user32.getWindowHeight() -| frame.top -| frame.bottom != user32.getCurrentClientHeight()) resizeMain(hWnd, user32.getWindowWidth(), user32.getWindowHeight());
+        return placeScrollBars(hWnd);
+    }
+    const info = user32.snapshotWindowInfo(hWnd) orelse return;
+    if (!isOwnChild(&info)) return;
+    placeScrollBars(hWnd);
+    sendChildSize(&info);
+    user32.repaint();
+}
+
+/// WM_SIZE of a window inside another one.
+pub fn sendChildSize(info: *const user32.WindowInfo) void {
+    if (info.proc == 0 and info.mdi.kind != .client) return;
+    const kind: usize = @as(u32, @bitCast(info.style)) >> 29 & 1 | (@as(u32, @bitCast(info.style)) >> 24 & 1) << 1; // WS_MINIMIZE, WS_MAXIMIZE
+    const area = insetBy(info.rect orelse return, childFrame(info));
+    const width: u32 = @bitCast(area.right -| area.left);
+    const height: u32 = @bitCast(area.bottom -| area.top);
+    _ = @import("message.zig").SendMessageA(info.hwnd, w32.WM_SIZE, kind, @as(i32, @bitCast(height << 16 | (width & 0xFFFF))));
+}
+
+/// Moves the windows inside `hWnd`, not those inside them.
+pub fn moveChildren(hWnd: usize, dx: i32, dy: i32) void {
+    const list = WindowList.children(hWnd);
+    for (list.items[0..list.len]) |child| {
+        const rect = (user32.snapshotWindowInfo(child) orelse continue).rect orelse continue;
+        placeChild(child, rect.left +| dx, rect.top +| dy, 0, 0, w32.SWP_NOSIZE);
+    }
+}
+
+/// Gives a window inside another one a style and a place with it, and tells it.
+pub fn reframe(hWnd: usize, style: u32, rect: user32.RECT) void {
+    {
+        user32.window_info_mutex.lock();
+        defer user32.window_info_mutex.unlock();
+        const info = user32.findWindowInfoLocked(hWnd) orelse return;
+        info.style = @bitCast(style);
+        info.rect = rect;
+    }
+    mdi.placing(hWnd, rect);
+    placeControls(hWnd);
+    sendChildSize(&(user32.snapshotWindowInfo(hWnd) orelse return));
+    user32.repaint();
+}
+
+/// The window whose client area the controls in `hWnd` count from in the frontend.
+pub fn surfaceRoot(hWnd: usize) usize {
+    return dialog.surfaceOf(hWnd).root;
+}
+
+/// The place of `hWnd` in the client area of the window `root` it is inside of.
+pub fn placeIn(root: usize, hWnd: usize) user32.RECT {
+    const area = clientArea(root);
+    return offsetBy(clientArea(hWnd), 0 -% area.left, 0 -% area.top);
+}
+
+/// Where the frontend shows a control, null when it does not or knows another
+/// control in front by the same id.
+pub fn surfaceOfControl(info: *const user32.WindowInfo) ?dialog.Surface {
+    if (info.rect == null or !@import("message.zig").hasControlClass(info.hwnd)) return null;
+    const surface = dialog.surfaceOf(info.hwnd);
+    const front = dialog.frontPopup();
+    if (surface.kind == .none or (surface.kind == .window and front != 0 and user32.childWithId(front, info.ctrl_id) != 0)) return null;
+    return surface;
+}
+
+/// Adds a control to what the frontend shows.
+pub fn showControl(info: *const user32.WindowInfo) void {
+    const surface = dialog.surfaceOf(info.hwnd);
+    if (surface.kind == .none) return;
+    var class_buf: [64]u8 = undefined;
+    const class = @import("message.zig").copyControlClass(info.hwnd, &class_buf) orelse return;
+    const text = user32.hwnd_texts.dupe(runtime.gpa(), info.hwnd);
+    defer runtime.gpa().free(text);
+    const at = placeIn(surface.root, info.hwnd);
+    var style: u32 = @bitCast(info.style);
+    if (!isChildTreeVisible(info.hwnd, surface.root) or isCovered(info)) style &= ~user32.WS_VISIBLE;
+    renderer.addControl(surface.kind == .dialog, class, @intCast(info.id), at.left, at.top, at.right -| at.left, @max(at.bottom -| at.top, info.list_height), style, @bitCast(info.exstyle), text);
+    if (info.font != 0) applyFont(info.hwnd);
+    owner_draw.invalidate(info.hwnd);
+    @import("date.zig").show(info.hwnd);
+}
+
+/// How high a combo box is that shows its entries only when asked.
+const combo_height = 22;
+
+fn dropsDown(hwnd: usize) bool {
+    return styleOf(hwnd) & 3 >= 2 and @import("message.zig").isCombo(hwnd); // CBS_DROPDOWN, CBS_DROPDOWNLIST
+}
+
+/// The height a program gives such a combo box is that of the box with its open list.
+pub fn foldCombo(hwnd: usize) void {
+    if (!dropsDown(hwnd)) return;
+    user32.window_info_mutex.lock();
+    defer user32.window_info_mutex.unlock();
+    const info = user32.findWindowInfoLocked(hwnd) orelse return;
+    const rect = if (info.rect) |*known| known else return;
+    fold(info, rect.bottom -| rect.top);
+    rect.bottom = rect.top +| combo_height;
+}
+
+fn fold(info: *user32.WindowInfo, height: i32) void {
+    if (height > combo_height) info.list_height = height;
+}
+
+/// Shows a control in the font it was given.
+pub fn applyFont(hwnd: usize) void {
+    const info = user32.snapshotWindowInfo(hwnd) orelse return;
+    const object = gdi32.copyObject(info.font) orelse gdi32.stockObject(17, 0) orelse return; // DEFAULT_GUI_FONT
+    if (object.obj_type != .Font) return;
+    const font = object.data.font;
+    if (isEditHwnd(hwnd)) renderer.setEditFont(font.key()) else renderer.setControlFont(info.id, font.key(), font.underline, font.strike_out);
+}
+
+/// Tells the frontend where a control now is and whether it shows.
+pub fn placeControl(info: *const user32.WindowInfo) void {
+    if (!renderer.placesControls()) return;
+    const surface = surfaceOfControl(info) orelse return;
+    const at = placeIn(surface.root, info.hwnd);
+    renderer.placeControl(info.id, at.left, at.top, at.right -| at.left, @max(at.bottom -| at.top, info.list_height), isChildTreeVisible(info.hwnd, surface.root) and !isCovered(info));
+}
+
+/// Whether a window the program paints hides this control behind it: the frontend
+/// shows controls over all that is painted.
+fn isCovered(info: *const user32.WindowInfo) bool {
+    if (@as(u32, @bitCast(info.style)) & WS_CLIPSIBLINGS == 0) return false;
+    const rect = info.rect orelse return false;
+    const all = user32.snapshotAllWindowInfo();
+    for (all.entries[0..all.count]) |*other| {
+        const over = other.rect orelse continue;
+        if (other.parent != info.parent or !isInFront(other, info) or other.style & WS_VISIBLE == 0) continue;
+        if (over.left <= rect.left and over.top <= rect.top and over.right >= rect.right and over.bottom >= rect.bottom and isOwnChild(other)) return true;
+    }
+    return false;
+}
+
+/// Puts a window in front of its siblings.
+pub fn raise(hWnd: usize) void {
+    restack(hWnd, 0);
+    placeControls(hWnd);
+}
+
+/// Puts a window behind its siblings.
+pub fn lower(hWnd: usize) void {
+    restack(hWnd, 1);
+    placeControls(hWnd);
+}
+
+/// Whether `a` is in front of its sibling `b`.
+pub fn isInFront(a: *const user32.WindowInfo, b: *const user32.WindowInfo) bool {
+    return if (a.z != b.z) a.z < b.z else a.hwnd < b.hwnd;
+}
+
+/// Moves a child window among its siblings. `after` is the one in front of it, or 0 for
+/// the front and 1 for the back.
+fn restack(hWnd: usize, after: usize) void {
+    user32.window_info_mutex.lock();
+    defer user32.window_info_mutex.unlock();
+    const info = user32.findWindowInfoLocked(hWnd) orelse return;
+    const infos = user32.window_info_table[0..user32.window_info_count];
+    const before = if (after > 1) user32.findWindowInfoLocked(after) else null;
+    if (before) |front| {
+        if (front.parent != info.parent or front == info) return;
+        const at = front.*;
+        for (infos) |*other| if (other.parent == info.parent and isInFront(&at, other)) {
+            other.z +|= 2;
+        };
+        info.z = at.z +| 1;
+        return;
+    }
+    for (infos) |*other| {
+        if (other == info or other.parent != info.parent) continue;
+        if (after == 1) info.z = @max(info.z, other.z +| 1) else info.z = @min(info.z, other.z -| 1);
+    }
+}
+
+/// `placeControl` for `hWnd`, all inside it and what it can hide.
+fn placeControls(hWnd: usize) void {
+    if (!renderer.placesControls()) return;
+    const infos = user32.snapshotAllWindowInfo();
+    const beside = for (infos.entries[0..infos.count]) |*info| {
+        if (info.hwnd == hWnd) break if (isOwnChild(info)) info.parent else 0;
+    } else 0;
+    for (infos.entries[0..infos.count]) |*info| {
+        if (info.hwnd == hWnd or IsChild(hWnd, info.hwnd) != 0) {
+            if (isOwnChild(info)) placeScrollBars(info.hwnd) else placeControl(info);
+            @import("message.zig").placed(info.hwnd);
+        } else if (beside != 0 and info.parent == beside and @as(u32, @bitCast(info.style)) & WS_CLIPSIBLINGS != 0) placeControl(info);
+    }
+    mdi.layerAround(hWnd);
+}
+
+/// Shows what WS_VISIBLE of `hWnd` now says. A second top-level window takes the
+/// place of the main one while it is there.
+fn visibilityChanged(hWnd: usize, visible: bool) void {
+    const surface = dialog.surfaceOf(hWnd);
+    if (isMain(hWnd)) return renderer.showWindow(visible);
+    if (surface.root == hWnd and surface.kind == .window) return renderer.showWindow(visible or (user32.getWindowStyle() & user32.WS_VISIBLE) != 0);
+    placeControls(hWnd);
+}
+
 pub fn stub_GetClientRect(hWnd: usize, lpRect: *align(1) user32.RECT) callconv(w32cc.WINAPI) i32 {
-    const area = clientArea(hWnd);
+    const area = if (hWnd == desktop_hwnd) desktop else clientArea(hWnd);
     lpRect.* = offsetBy(area, 0 -% area.left, 0 -% area.top);
     if (trace.enable_tracing) trace.print("USER32: GetClientRect({x}) -> {d}x{d}\n", .{ hWnd, lpRect.right, lpRect.bottom });
     return 1;
@@ -691,7 +1108,11 @@ pub fn stub_GetClientRect(hWnd: usize, lpRect: *align(1) user32.RECT) callconv(w
 
 pub fn stub_GetWindowRect(hWnd: usize, lpRect: *align(1) user32.RECT) callconv(w32cc.WINAPI) i32 {
     const has_place = if (user32.snapshotWindowInfo(hWnd)) |info| info.rect != null else false;
-    lpRect.* = if (has_place) clientArea(hWnd) else .{ .left = user32.getWindowX(), .top = user32.getWindowY(), .right = user32.getWindowX() +% user32.getWindowWidth(), .bottom = user32.getWindowY() +% user32.getWindowHeight() };
+    if (has_place) {
+        const area = clientArea(hWnd);
+        const frame = if (dialog.isPopup(hWnd)) popupFrame(hWnd) else if (user32.snapshotWindowInfo(hWnd)) |info| childFrame(&info) else no_frame;
+        lpRect.* = .{ .left = area.left -| frame.left, .top = area.top -| frame.top, .right = area.right +| frame.right, .bottom = area.bottom +| frame.bottom };
+    } else lpRect.* = if (hWnd == desktop_hwnd) desktop else .{ .left = user32.getWindowX(), .top = user32.getWindowY(), .right = user32.getWindowX() +% user32.getWindowWidth(), .bottom = user32.getWindowY() +% user32.getWindowHeight() };
     if (trace.enable_tracing) trace.print("USER32: GetWindowRect({x}) -> {any}\n", .{ hWnd, lpRect.* });
     return 1;
 }
@@ -704,27 +1125,45 @@ pub fn DefWindowProcW(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callc
     return defWindowProc(hWnd, Msg, wParam, lParam, true);
 }
 
+/// WM_ERASEBKGND of a dialog. One that is not the main window draws on that one's
+/// surface, where it would erase what is there.
+pub fn eraseDialog(hWnd: usize, hdc: usize) isize {
+    if (!isMain(hWnd)) return 0;
+    const fb = drawing.getFramebufferForDc(hdc) orelse return 0;
+    fb.fillRect(0, 0, @intCast(fb.w), @intCast(fb.h), display.GetSysColor(15)); // COLOR_3DFACE
+    if (fb.is_screen) renderer.markScreenDirty();
+    return 1;
+}
+
 fn defWindowProc(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: bool) isize {
     // WM_PAINT: call BeginPaint/EndPaint to validate the paint region
     if (Msg == 0x000F) { // WM_PAINT
         _ = stub_BeginPaint(hWnd, 0);
-        _ = stub_EndPaint(0, 0);
+        _ = stub_EndPaint(hWnd, 0);
+        ctl_color.ask(hWnd);
         return 0;
     }
+    if (ctl_color.defWindowProc(Msg, wParam)) |brush| return brush;
 
     // WM_ERASEBKGND: fill the client area with the class's hbrBackground
     if (Msg == 0x0014) { // WM_ERASEBKGND
-        // All windows draw on the main one's surface: a child would erase that.
-        if (!isMain(hWnd)) return 0;
-        const hdc = wParam;
+        // Dialogs and controls draw on the main window's surface: one would erase that.
+        const info = user32.snapshotWindowInfo(hWnd);
+        const background = if (isMain(hWnd))
+            user32.getWndclassBgBrush()
+        else if (info != null and isOwnChild(&info.?))
+            (if (classOf(hWnd)) |entry| entry.class.hbrBackground else 0)
+        else
+            return 0;
         // Without a class brush the application erases the window itself.
-        const color = display.brushColor(user32.getWndclassBgBrush()) orelse return 0;
-        if (drawing.getFramebufferForDc(hdc)) |fb| {
-            fb.fillRect(0, 0, @intCast(fb.w), @intCast(fb.h), color);
-            if (fb.is_screen) renderer.markScreenDirty();
-        }
+        const brush = display.brushOf(background) orelse return 0;
+        const fb = drawing.getFramebufferForDc(wParam) orelse return 0;
+        shape.fillRect(wParam, .{ .right = std.math.lossyCast(i32, fb.w), .bottom = std.math.lossyCast(i32, fb.h) }, &brush);
         return 1;
     }
+
+    if (@import("message.zig").asksContextMenu(hWnd, Msg, wParam, lParam)) return 0;
+    if (mdi.defWindowProc(hWnd, Msg, wParam, lParam)) |answer| return answer;
 
     return switch (Msg) {
         0x0081 => 1, // WM_NCCREATE: must return TRUE to continue creation
@@ -733,6 +1172,7 @@ fn defWindowProc(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: bool
         0x000C => setGuestWindowText("WM_SETTEXT", hWnd, @bitCast(lParam), wide), // WM_SETTEXT
         0x000D => if (lParam == 0 or wParam == 0) 0 else @import("message.zig").getWindowText(hWnd, @bitCast(lParam), std.math.lossyCast(i32, wParam), wide), // WM_GETTEXT
         0x000E => @import("message.zig").getWindowText(hWnd, 0, 0, wide), // WM_GETTEXTLENGTH
+        0x0020 => @import("cursor.zig").defWindowProc(hWnd, wParam, lParam), // WM_SETCURSOR
         0x0084 => 1, // WM_NCHITTEST: HTCLIENT
         0x0112 => blk: { // WM_SYSCOMMAND: SC_CLOSE closes the window
             if (wParam & 0xFFF0 == 0xF060) _ = @import("message.zig").SendMessageA(hWnd, w32.WM_CLOSE, 0, 0);
@@ -740,6 +1180,10 @@ fn defWindowProc(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: bool
         },
         0x0010 => blk: { // WM_CLOSE: destroy the window (→ WM_DESTROY → PostQuitMessage)
             _ = stub_DestroyWindow(hWnd);
+            break :blk 0;
+        },
+        w32.WM_ACTIVATE => blk: { // The focus goes to the window, unless one inside it has it.
+            if (wParam & 0xFFFF != 0 and user32.getFocusedHwnd() == 0 and !dialog.wasDialog(hWnd)) _ = stub_SetFocus(hWnd);
             break :blk 0;
         },
         else => 0,
@@ -764,6 +1208,20 @@ fn windowExtra(hWnd: usize, index: i32, new: ?i32) i32 {
 }
 
 pub fn stub_GetWindowLongA(hWnd: usize, nIndex: i32) callconv(w32cc.WINAPI) i32 {
+    return getWindowLong(hWnd, nIndex, false);
+}
+
+pub fn GetWindowLongW(hWnd: usize, nIndex: i32) callconv(w32cc.WINAPI) i32 {
+    return getWindowLong(hWnd, nIndex, true);
+}
+
+/// The procedure of a system control that the program has not subclassed, or 0.
+fn controlProcOf(hWnd: usize, wide: bool) u32 {
+    var buf: [64]u8 = undefined;
+    return @import("class.zig").systemProc(@import("message.zig").copyControlClass(hWnd, &buf) orelse return 0, wide);
+}
+
+fn getWindowLong(hWnd: usize, nIndex: i32, wide: bool) i32 {
     const is_main = isMain(hWnd);
     var result: i32 = 0;
 
@@ -792,14 +1250,24 @@ pub fn stub_GetWindowLongA(hWnd: usize, nIndex: i32) callconv(w32cc.WINAPI) i32 
     if (nIndex == w32.GWL_WNDPROC and result == 0 and is_main) {
         result = @bitCast(@as(u32, @truncate(user32.getGlobalWndproc())));
     }
+    if (nIndex == w32.GWL_WNDPROC and result == 0) result = @bitCast(controlProcOf(hWnd, wide));
 
     if (trace.enable_tracing) trace.print("USER32: GetWindowLongA(hwnd={x}, index={d}) -> {x}\n", .{ hWnd, nIndex, @as(u32, @bitCast(result)) });
     return result;
 }
 
 pub fn stub_SetWindowLongA(hWnd: usize, nIndex: i32, dwNewLong: i32) callconv(w32cc.WINAPI) i32 {
+    return setWindowLong(hWnd, nIndex, dwNewLong, false);
+}
+
+pub fn SetWindowLongW(hWnd: usize, nIndex: i32, dwNewLong: i32) callconv(w32cc.WINAPI) i32 {
+    return setWindowLong(hWnd, nIndex, dwNewLong, true);
+}
+
+fn setWindowLong(hWnd: usize, nIndex: i32, dwNewLong: i32, wide: bool) i32 {
+    if (hWnd == 0) return kernel32_error.fail(1400); // ERROR_INVALID_WINDOW_HANDLE
     if (nIndex >= 0) return windowExtra(hWnd, nIndex, dwNewLong);
-    const old = stub_GetWindowLongA(hWnd, nIndex);
+    const old = getWindowLong(hWnd, nIndex, wide);
     const is_main = isMain(hWnd);
     var return_value = old;
 
@@ -811,6 +1279,12 @@ pub fn stub_SetWindowLongA(hWnd: usize, nIndex: i32, dwNewLong: i32) callconv(w3
         w32.GWL_STYLE => {
             user32.updateWindowInfo(hWnd, .style, dwNewLong);
             if (is_main) user32.setWindowStyle(@bitCast(dwNewLong));
+            if (((old ^ dwNewLong) & WS_VISIBLE) != 0) visibilityChanged(hWnd, (dwNewLong & WS_VISIBLE) != 0);
+            // The styles of the class.
+            if (!is_main and (old ^ dwNewLong) & 0xFFFF != 0) {
+                renderer.setControlStyle(@import("message.zig").controlIdOf(hWnd), @bitCast(dwNewLong));
+                if ((old ^ dwNewLong) & 3 != 0) @import("message.zig").viewChanged(hWnd);
+            }
         },
         w32.GWL_EXSTYLE => {
             user32.updateWindowInfo(hWnd, .exstyle, dwNewLong);
@@ -821,7 +1295,9 @@ pub fn stub_SetWindowLongA(hWnd: usize, nIndex: i32, dwNewLong: i32) callconv(w3
         w32.GWL_WNDPROC => {
             if (dwNewLong != 0) {
                 const old_u: u32 = @bitCast(old);
-                const new_proc = @as(usize, @bitCast(@as(isize, dwNewLong)));
+                // A control that gets its own procedure back is no longer subclassed.
+                const own = [2]u32{ controlProcOf(hWnd, false), controlProcOf(hWnd, true) };
+                const new_proc = if (std.mem.findScalar(u32, &own, @bitCast(dwNewLong)) != null) 0 else @as(usize, @bitCast(@as(isize, dwNewLong)));
                 user32.window_info_mutex.lock();
                 defer user32.window_info_mutex.unlock();
                 if (user32.getWindowInfoLocked(hWnd)) |info| {
@@ -850,82 +1326,135 @@ pub fn stub_SetWindowLongA(hWnd: usize, nIndex: i32, dwNewLong: i32) callconv(w3
 }
 
 pub fn stub_SetWindowPos(hWnd: usize, hWndInsertAfter: usize, X: i32, Y: i32, cx: i32, cy: i32, uFlags: u32) callconv(w32cc.WINAPI) i32 {
-    _ = hWndInsertAfter;
     if (trace.enable_tracing) trace.print("USER32: SetWindowPos(hwnd={x}, cx={d}, cy={d}, flags={x})\n", .{ hWnd, cx, cy, uFlags });
+    const SWP_NOZORDER = 0x0004;
+    const SWP_FRAMECHANGED = 0x0020;
 
     const is_main_window = isMain(hWnd);
+    if (is_main_window and (uFlags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW)) != 0) _ = setStyleBit(hWnd, user32.WS_VISIBLE, (uFlags & SWP_SHOWWINDOW) != 0);
     if (is_main_window and (uFlags & SWP_NOMOVE) == 0) {
         user32.setWindowX(X);
         user32.setWindowY(Y);
     }
 
     if (is_main_window and (uFlags & w32.SWP_NOSIZE) == 0 and cx > 0 and cy > 0) {
-        setWindowSize(cx, cy, user32.getWindowStyle(), user32.getWindowExStyle());
-        if (trace.enable_tracing) trace.print("  -> client {d}x{d}\n", .{ user32.getCurrentClientWidth(), user32.getCurrentClientHeight() });
-
-        renderer.setResolution(@intCast(user32.getCurrentClientWidth()), @intCast(user32.getCurrentClientHeight()));
-        renderer.setWindowPos(cx, cy, user32.getCurrentClientWidth(), user32.getCurrentClientHeight());
-
-        // Send WM_SIZE synchronously so frameworks (e.g. Delphi VCL) see the
-        // updated client dimensions before the next SetWindowPos call.
-        const cw: u32 = @intCast(@as(u16, @truncate(@as(u32, @bitCast(user32.getCurrentClientWidth())))));
-        const ch: u32 = @intCast(@as(u16, @truncate(@as(u32, @bitCast(user32.getCurrentClientHeight())))));
-        const lparam: isize = @intCast((ch << 16) | cw);
-        const wndproc = user32.windowProcOf(hWnd);
-        if (wndproc != 0) {
-            var err: u32 = 0;
-            _ = user32.callWndProcSafe(wndproc, hWnd, w32.WM_SIZE, w32.SIZE_RESTORED, lparam, &err);
-        } else {
-            user32.postGenericMessage(w32.WM_SIZE, w32.SIZE_RESTORED, lparam);
-        }
+        // Calculator fits its window to the controls in every WM_SIZE.
+        if (in_size.load(.acquire) and cx == user32.getWindowWidth() and cy == user32.getWindowHeight()) return 1;
+        resizeMain(hWnd, cx, cy);
     } else if (!is_main_window) {
+        const SWP_NOACTIVATE = 0x0010;
+        if ((uFlags & SWP_NOZORDER) == 0) restack(hWnd, hWndInsertAfter);
         placeChild(hWnd, X, Y, cx, cy, uFlags);
+        if (uFlags & (SWP_NOACTIVATE | SWP_NOZORDER | SWP_HIDEWINDOW) == 0 and hWndInsertAfter == 0) mdi.raised(hWnd);
         // Child window: if it's the edit/rich-edit control, resize it in the renderer
         if ((hWnd == user32.getEditHwnd() or hWnd == user32.getRichEditHwnd()) and cx > 0 and cy > 0) {
             if (trace.enable_tracing) trace.print("  -> edit control resize to {d}x{d} at ({d},{d})\n", .{ cx, cy, X, Y });
             renderer.resizeEditControl(X, Y, cx, cy);
         }
     }
+    if ((uFlags & SWP_FRAMECHANGED) != 0) frameChanged(hWnd);
 
     return 1;
 }
 
+/// Gives the main window an outer size and sends WM_SIZE at once: Delphi's VCL
+/// reads the new client area before its next SetWindowPos.
+fn resizeMain(hWnd: usize, cx: i32, cy: i32) void {
+    setWindowSize(cx, cy, user32.getWindowStyle(), user32.getWindowExStyle());
+    const cw = user32.getCurrentClientWidth();
+    const ch = user32.getCurrentClientHeight();
+    if (trace.enable_tracing) trace.print("  -> client {d}x{d}\n", .{ cw, ch });
+    renderer.setResolution(@intCast(cw), @intCast(ch));
+    renderer.setWindowPos(cx, cy, cw, ch);
+    placeScrollBars(hWnd);
+    const wndproc = user32.windowProcOf(hWnd);
+    if (wndproc != 0) sendSize(wndproc, hWnd) else user32.postGenericMessage(w32.WM_SIZE, w32.SIZE_RESTORED, clientSizeParam());
+}
+
+/// A menu bar that appears or goes takes its row from the client area; the
+/// window keeps its size.
+pub fn menuBarChanged(hWnd: usize) void {
+    if (user32.snapshotWindowInfo(hWnd) != null) resizeMain(hWnd, user32.getWindowWidth(), user32.getWindowHeight());
+}
+
+/// Whether the main window is handling a WM_SIZE.
+var in_size: std.atomic.Value(bool) = .init(false);
+
+/// The client size of the main window as WM_SIZE has it.
+fn clientSizeParam() isize {
+    const cw: u16 = @truncate(@as(u32, @bitCast(user32.getCurrentClientWidth())));
+    const ch: u16 = @truncate(@as(u32, @bitCast(user32.getCurrentClientHeight())));
+    return @as(i32, @bitCast(@as(u32, ch) << 16 | cw));
+}
+
+/// WM_SIZE of the main window.
+fn sendSize(proc: usize, hWnd: usize) void {
+    var err: u32 = 0;
+    const nested = in_size.swap(true, .acq_rel);
+    defer in_size.store(nested, .release);
+    _ = user32.callWndProcSafe(proc, hWnd, w32.WM_SIZE, w32.SIZE_RESTORED, clientSizeParam(), &err);
+}
+
 const SWP_NOMOVE: u32 = 0x0002;
+const SWP_SHOWWINDOW: u32 = 0x0040;
+const SWP_HIDEWINDOW: u32 = 0x0080;
 const WS_VISIBLE: i32 = 0x10000000;
+const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
+
+/// A status bar takes the lowest rows of its parent, whatever place it is given.
+pub fn dockStatusBar(hWnd: usize) void {
+    const height = 20; // as the frontends draw it
+    const parent = clientArea((user32.snapshotWindowInfo(hWnd) orelse return).parent);
+    const bottom = parent.bottom -| parent.top;
+    user32.updateWindowInfo(hWnd, .rect, .{ .left = 0, .top = bottom -| height, .right = parent.right -| parent.left, .bottom = bottom });
+}
 
 /// Moves a window inside its parent. One with a procedure hears of a new size.
 fn placeChild(hWnd: usize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) void {
-    const SWP_SHOWWINDOW: u32 = 0x0040;
-    const SWP_HIDEWINDOW: u32 = 0x0080;
-    const proc = blk: {
+    defer if (@import("message.zig").isStatusBar(hWnd)) dockStatusBar(hWnd);
+    defer {
+        toolbar.dock(hWnd);
+        if ((flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW)) != 0) visibilityChanged(hWnd, (flags & SWP_SHOWWINDOW) != 0) else placeControls(hWnd);
+    }
+    const is_popup = dialog.isPopup(hWnd);
+    const frame = popupFrame(hWnd);
+    const drops = dropsDown(hWnd);
+    const paints = if (user32.snapshotWindowInfo(hWnd)) |info| !is_popup and isOwnChild(&info) else false;
+    const placed, const width, const height = blk: {
         user32.window_info_mutex.lock();
         defer user32.window_info_mutex.unlock();
         const info = user32.findWindowInfoLocked(hWnd) orelse return;
         if ((flags & SWP_SHOWWINDOW) != 0) info.style |= WS_VISIBLE;
         if ((flags & SWP_HIDEWINDOW) != 0) info.style &= ~WS_VISIBLE;
         const old = info.rect orelse return;
-        const left, const top = if ((flags & SWP_NOMOVE) != 0) .{ old.left, old.top } else .{ x, y };
-        const width, const height = if ((flags & w32.SWP_NOSIZE) != 0) .{ old.right - old.left, old.bottom - old.top } else .{ @max(cx, 0), @max(cy, 0) };
+        const left, const top = if ((flags & SWP_NOMOVE) != 0) .{ old.left, old.top } else .{ x +| frame.left, y +| frame.top };
+        const sized = (flags & w32.SWP_NOSIZE) == 0;
+        if (drops and sized) fold(info, cy);
+        const width = if (sized) @max(cx -| frame.left -| frame.right, 0) else old.right - old.left;
+        const height = if (sized and !drops) @max(cy -| frame.top -| frame.bottom, 0) else old.bottom - old.top;
         info.rect = .{ .left = left, .top = top, .right = left +| width, .bottom = top +| height };
-        if (info.parent == 0 and width > 0 and height > 0) {
+        if (info.parent == 0 and !is_popup and width > 0 and height > 0) {
             if ((flags & SWP_SHOWWINDOW) != 0 or ((info.style & WS_VISIBLE) != 0 and user32.getActiveFormHwnd() == hWnd)) {
                 user32.setActiveFormHwnd(hWnd);
                 renderer.setResolution(@intCast(width), @intCast(height));
-                user32.setNeedsPaint(true);
+                user32.repaint();
             } else if ((flags & SWP_HIDEWINDOW) != 0 and user32.getActiveFormHwnd() == hWnd) {
                 user32.setActiveFormHwnd(0);
                 if (user32.getCurrentClientWidth() > 0 and user32.getCurrentClientHeight() > 0) {
                     renderer.setResolution(@intCast(user32.getCurrentClientWidth()), @intCast(user32.getCurrentClientHeight()));
                 }
-                user32.setNeedsPaint(true);
+                user32.repaint();
             }
         }
-        if (width == old.right - old.left and height == old.bottom - old.top) return;
-        break :blk info.proc;
+        const kept = width == old.right - old.left and height == old.bottom - old.top;
+        // What the program drew does not move along.
+        if (paints and !(kept and left == old.left and top == old.top) and info.style & WS_VISIBLE != 0) user32.repaint();
+        if (kept) return;
+        break :blk .{ info.*, width, height };
     };
-    if (proc == 0) return;
-    var err: u32 = 0;
-    _ = user32.callWndProcSafe(proc, hWnd, w32.WM_SIZE, w32.SIZE_RESTORED, @as(i32, @bitCast((@as(u32, @bitCast(cy)) << 16) | (@as(u32, @bitCast(cx)) & 0xFFFF))), &err);
+    if (is_popup) dialog.popupResized(hWnd, width, height);
+    owner_draw.invalidate(hWnd);
+    sendChildSize(&placed);
 }
 
 pub fn stub_MoveWindow(hWnd: usize, X: i32, Y: i32, nWidth: i32, nHeight: i32, bRepaint: i32) callconv(w32cc.WINAPI) i32 {
@@ -935,6 +1464,8 @@ pub fn stub_MoveWindow(hWnd: usize, X: i32, Y: i32, nWidth: i32, nHeight: i32, b
 
 pub fn stub_ShowWindow(hWnd: usize, nCmdShow: i32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("USER32: ShowWindow(hwnd={x}, nCmdShow={d})\n", .{ hWnd, nCmdShow });
+    if (hWnd == 0) return 0; // A control the program looked for in vain.
+    if (mdi.show(hWnd, nCmdShow)) |was_shown| return was_shown;
 
     if (!isMain(hWnd)) {
         var top_w: i32 = 0;
@@ -942,7 +1473,7 @@ pub fn stub_ShowWindow(hWnd: usize, nCmdShow: i32) callconv(w32cc.WINAPI) i32 {
         var is_top = false;
         user32.window_info_mutex.lock();
         if (user32.findWindowInfoLocked(hWnd)) |info| {
-            if (info.parent == 0) {
+            if (info.parent == 0 and !dialog.isPopup(hWnd)) {
                 is_top = true;
                 if (info.rect) |r| {
                     top_w = r.right -| r.left;
@@ -962,25 +1493,26 @@ pub fn stub_ShowWindow(hWnd: usize, nCmdShow: i32) callconv(w32cc.WINAPI) i32 {
                 }
             }
         }
-        user32.setNeedsPaint(true);
+        user32.repaint();
     }
 
     // When showing (not hiding), trigger a paint cycle and dispatch
-    // WM_SIZE + WM_SHOWWINDOW so Delphi lays out controls
+    // WM_SHOWWINDOW and WM_SIZE so Delphi lays out controls
     if (nCmdShow != 0 and isMain(hWnd)) {
-        user32.setNeedsPaint(true);
+        user32.repaint();
         // Dispatch WM_SHOWWINDOW(TRUE) to the WndProc
         const wndproc_addr = user32.windowProcOf(hWnd);
         if (wndproc_addr != 0) {
             var err: u32 = 0;
             _ = user32.callWndProcSafe(wndproc_addr, hWnd, 0x0018, 1, 0, &err); // WM_SHOWWINDOW
+            if (styleOf(hWnd) & user32.WS_VISIBLE == 0) sendSize(wndproc_addr, hWnd);
         }
     }
     return @intFromBool(setStyleBit(hWnd, user32.WS_VISIBLE, nCmdShow != 0));
 }
 
 /// Sets or clears a style bit and returns whether it was set.
-fn setStyleBit(hWnd: usize, bit: u32, on: bool) bool {
+pub fn setStyleBit(hWnd: usize, bit: u32, on: bool) bool {
     const old = styleOf(hWnd);
     const new = if (on) old | bit else old & ~bit;
     if (new != old) _ = stub_SetWindowLongA(hWnd, w32.GWL_STYLE, @bitCast(new));
@@ -988,17 +1520,16 @@ fn setStyleBit(hWnd: usize, bit: u32, on: bool) bool {
 }
 
 /// Style bits of a window, 0 for one that is unknown.
-fn styleOf(hWnd: usize) u32 {
+pub fn styleOf(hWnd: usize) u32 {
     if (isMain(hWnd)) return user32.getWindowStyle();
     return if (user32.snapshotWindowInfo(hWnd)) |info| @bitCast(info.style) else 0;
 }
 
-/// Where WM_DESTROY goes: the window's own procedure, else the class-wide one. A
-/// system control that is not subclassed handles it itself: the main window's
-/// procedure would take it for its own end and post WM_QUIT.
+/// Where WM_DESTROY goes: the window's own procedure, else the class-wide one for
+/// the main window. That one would take the end of a system control that is not
+/// subclassed for its own and post WM_QUIT.
 fn destroyProcOf(hwnd: usize) usize {
-    if (user32.getWndProc(hwnd)) |proc| return proc;
-    return if (isEditHwnd(hwnd) or @import("message.zig").hasControlClass(hwnd)) 0 else user32.getGlobalWndproc();
+    return user32.getWndProc(hwnd) orelse if (isMain(hwnd)) user32.getGlobalWndproc() else 0;
 }
 
 const WM_NCDESTROY: u32 = 0x0082;
@@ -1012,6 +1543,11 @@ fn sendOwn(proc: usize, hwnd: usize, message: u32) void {
 pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("USER32: DestroyWindow(0x{X})\n", .{hWnd});
     if (!hook.allows(hook.HCBT_DESTROYWND, hWnd, 0)) return 0;
+    const going = user32.snapshotWindowInfo(hWnd);
+    if (going) |*info| mdi.leaving(info);
+    @import("clipboard.zig").leaving(hWnd);
+    defer if (going) |*info| mdi.left(info);
+    const had_focus = dialog.wasDialog(hWnd) and (user32.getFocusedHwnd() == hWnd or IsChild(hWnd, user32.getFocusedHwnd()) != 0);
     // Send WM_DESTROY to WndProc so the app calls PostQuitMessage
     sendOwn(destroyProcOf(hWnd), hWnd, w32.WM_DESTROY);
     if (user32.getActiveFormHwnd() == hWnd) {
@@ -1019,7 +1555,7 @@ pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
         if (user32.getCurrentClientWidth() > 0 and user32.getCurrentClientHeight() > 0) {
             renderer.setResolution(@intCast(user32.getCurrentClientWidth()), @intCast(user32.getCurrentClientHeight()));
         }
-        user32.setNeedsPaint(true);
+        user32.repaint();
     }
     // Release the per-window registry entries so create/destroy cycles don't
     // exhaust the fixed tables. Descendants first (in any order, as every slot
@@ -1057,12 +1593,23 @@ pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
         sendOwn(user32.getWndProc(doomed[last]) orelse 0, doomed[last], WM_NCDESTROY);
     }
     sendOwn(destroyProcOf(hWnd), hWnd, WM_NCDESTROY);
+    if (renderer.placesControls()) for (doomed[0..doomed_count]) |dead| {
+        const info = user32.snapshotWindowInfo(dead) orelse continue;
+        if (info.id != 0xFFFF and surfaceOfControl(&info) != null) renderer.removeControl(info.id);
+    };
     for (doomed[0..doomed_count]) |dead| {
+        if (user32.snapshotWindowInfo(dead)) |info| for ([_]usize{ info.menu, info.mdi.system_menu }) |owned| {
+            _ = menu.stub_DestroyMenu(owned);
+        };
         user32.removeWindowInfo(dead);
+        _ = gdi32.unregisterDc(child_dc | dead);
+        _ = gdi32.unregisterDc(child_frame_dc | dead);
         dialog.closePopup(dead);
         removeProps(dead);
+        scroll.forget(dead);
         user32.hwnd_texts.remove(dead);
         @import("message.zig").releaseControlState(dead);
+        @import("input.zig").forget(dead);
         @import("input.zig").killTimersForWindow(dead);
         if (user32.getFocusedHwnd() == dead) user32.setFocusedHwnd(0);
         if (user32.getEditHwnd() == dead) user32.setEditHwnd(0);
@@ -1070,14 +1617,20 @@ pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     }
     // Keyboard input is delivered to focused_hwnd. It must not point at a
     // window that no longer exists (cleared per doomed window above).
+    if (had_focus and hWnd != user32.commandTarget()) _ = stub_SetFocus(user32.commandTarget());
     return 1;
 }
 
 const WS_DISABLED: u32 = 0x0800_0000;
 
-/// Partially implemented: the frontends do not show a control as disabled.
+/// Partially implemented: the web UI does not show a control as disabled.
 pub fn EnableWindow(hWnd: usize, bEnable: i32) callconv(w32cc.WINAPI) i32 {
-    return @intFromBool(setStyleBit(hWnd, WS_DISABLED, bEnable == 0));
+    if (hWnd == 0) return 0;
+    const message = @import("message.zig");
+    const was_disabled = setStyleBit(hWnd, WS_DISABLED, bEnable == 0);
+    if (message.hasControlClass(hWnd)) renderer.enableControl(message.controlIdOf(hWnd), bEnable != 0);
+    owner_draw.invalidate(hWnd);
+    return @intFromBool(was_disabled);
 }
 
 /// FALSE for no handle and for a window that was destroyed. The windows without
@@ -1104,15 +1657,52 @@ pub fn stub_SetForegroundWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 pub fn stub_GetDesktopWindow() callconv(w32cc.WINAPI) usize {
-    return 0x00010010;
+    return desktop_hwnd;
 }
+
+const desktop_hwnd = 0x00010010;
+/// SM_CXSCREEN and SM_CYSCREEN.
+const desktop: user32.RECT = .{ .left = 0, .top = 0, .right = 1024, .bottom = 768 };
 
 pub fn stub_SetFocus(hWnd: usize) callconv(w32cc.WINAPI) usize {
     const prev = user32.getFocusedHwnd();
     if (!hook.allows(hook.HCBT_SETFOCUS, hWnd, prev)) return 0;
-    user32.setFocusedHwnd(hWnd);
     if (trace.enable_tracing) trace.print("USER32: SetFocus({x}) prev={x}\n", .{ hWnd, prev });
+    if (isEditHwnd(hWnd)) {
+        renderer.focusEditControl();
+    } else if (user32.snapshotWindowInfo(hWnd)) |info| renderer.focusControl(if (isMain(hWnd) or isOwnChild(&info)) 0 else info.id, false);
+    moveFocus(hWnd);
     return prev;
+}
+
+/// The focus is in a window, where the frontend has it by now. Guest threads only: both
+/// windows have handled it when this returns.
+pub fn moveFocus(hWnd: usize) void {
+    const prev = user32.getFocusedHwnd();
+    user32.setFocusedHwnd(hWnd);
+    if (hWnd == prev) return;
+    const message = @import("message.zig");
+    sendFocus(prev, WM_KILLFOCUS, hWnd);
+    message.focusChanged(prev, false);
+    sendFocus(hWnd, WM_SETFOCUS, prev);
+    message.focusChanged(hWnd, true);
+    mdi.focusMoved(hWnd);
+}
+
+const WM_SETFOCUS = 0x0007;
+const WM_KILLFOCUS = 0x0008;
+
+/// Tells a window with a procedure that it has the focus, from `other`, or lost it to
+/// that. A dialog hands it on to a control, which `dialog.zig` does itself.
+fn sendFocus(hWnd: usize, message: u32, other: usize) void {
+    if (hWnd == 0 or dialog.wasDialog(hWnd)) return;
+    const proc = if (isMain(hWnd)) user32.windowProcOf(hWnd) else user32.getWndProc(hWnd) orelse 0;
+    if (proc == 0) {
+        _ = mdi.handle(hWnd, message, other, 0, false);
+        return;
+    }
+    var err: u32 = 0;
+    _ = user32.callWndProcSafe(proc, hWnd, message, other, 0, &err);
 }
 
 pub fn stub_GetFocus() callconv(w32cc.WINAPI) usize {
@@ -1120,9 +1710,9 @@ pub fn stub_GetFocus() callconv(w32cc.WINAPI) usize {
     return user32.getFocusedHwnd();
 }
 
-pub fn stub_IsIconic(hWnd: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hWnd;
-    return 0;
+/// Fully implemented: only a window in an MDICLIENT window can be an icon.
+pub fn IsIconic(hWnd: usize) callconv(w32cc.WINAPI) i32 {
+    return @intFromBool(mdi.isIconic(hWnd));
 }
 
 pub fn stub_UpdateWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
@@ -1133,11 +1723,21 @@ pub fn stub_UpdateWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     const wndproc = if (isMain(hWnd)) user32.getGlobalWndproc() else user32.getWndProc(hWnd) orelse 0;
     if (wndproc != 0) {
         if (trace.enable_tracing) trace.print("USER32: UpdateWindow -> dispatching WM_PAINT to WndProc\n", .{});
+        user32.idle_paint.store(false, .release);
         var err: u32 = 0;
         _ = user32.callWndProcSafe(wndproc, hWnd, w32.WM_PAINT, 0, 0, &err);
     }
     if (isMain(hWnd)) user32.setNeedsPaint(false);
     return 1;
+}
+
+/// Paints what a message loop would, for a box that blocks the program. Windows runs
+/// a loop there. Main guest thread only, which owns every window.
+pub fn paintPending() void {
+    if (!renderer.placesControls() or @import("../kernel32/process.zig").GetCurrentThreadId() != @import("../kernel32/process.zig").main_thread_id) return;
+    if (user32.getNeedsPaint() and IsWindowVisible(user32.getGlobalHwnd()) != 0) _ = stub_UpdateWindow(user32.getGlobalHwnd());
+    owner_draw.drawPending(null);
+    @import("message.zig").showPendingRows(null);
 }
 
 pub fn stub_RedrawWindow(hWnd: usize, lprcUpdate: usize, hrgnUpdate: usize, flags: u32) callconv(w32cc.WINAPI) i32 {
@@ -1152,8 +1752,20 @@ pub fn stub_RedrawWindow(hWnd: usize, lprcUpdate: usize, hrgnUpdate: usize, flag
     return 1;
 }
 
+/// A control that is drawn again asks for its colors again, but not while it is asked.
+fn recolor(hWnd: usize) void {
+    const Asking = struct {
+        var now: std.atomic.Value(bool) = .init(false);
+    };
+    if (!renderer.placesControls() or Asking.now.swap(true, .acq_rel)) return;
+    defer Asking.now.store(false, .release);
+    ctl_color.ask(hWnd);
+}
+
 pub fn stub_InvalidateRect(hWnd: usize, lpRect: usize, bErase: i32) callconv(w32cc.WINAPI) i32 {
-    _ = .{ hWnd, lpRect };
+    _ = lpRect;
+    owner_draw.invalidate(hWnd);
+    recolor(hWnd);
     if (bErase != 0) user32.setBgNeedsErase(true);
     user32.setNeedsPaint(true);
     return 1;
@@ -1193,100 +1805,323 @@ fn movePoints(lpPoints: usize, count: u32, dx: i32, dy: i32) void {
     }
 }
 
+/// A guest RECT of a DC on the surface it draws on.
+pub fn surfaceRect(hdc: usize, lprc: usize) w32.RECT {
+    return surfacePart(hdc, @as(*align(1) const w32.RECT, @ptrFromInt(trace.addr(lprc))).*);
+}
+
+fn surfacePart(hdc: usize, rect: w32.RECT) w32.RECT {
+    const origin = gdi32.getDcOrigin(hdc);
+    return offsetBy(rect, origin.x, origin.y);
+}
+
+/// Implementation status: Fully implemented
+pub fn InvertRect(hDC: usize, lprc: usize) callconv(w32cc.WINAPI) i32 {
+    if (lprc == 0) return 0;
+    const rc = @as(*align(1) const w32.RECT, @ptrFromInt(trace.addr(lprc))).*;
+    return drawing.PatBlt(hDC, rc.left, rc.top, rc.right -| rc.left, rc.bottom -| rc.top, 0x00550009); // DSTINVERT
+}
+
 pub fn stub_FillRect(hDC: usize, lprc: usize, hbr: usize) callconv(w32cc.WINAPI) i32 {
     if (lprc == 0) return 0;
-    const color = display.brushColor(hbr) orelse return 0;
-    if (drawing.getFramebufferForDc(hDC)) |fb| {
-        const origin = gdi32.getDcOrigin(hDC);
-        const rect = @as(*align(1) const w32.RECT, @ptrFromInt(trace.addr(lprc)));
-        fb.fillRect(rect.left +% origin.x, rect.top +% origin.y, rect.right -| rect.left, rect.bottom -| rect.top, color);
-        if (fb.is_screen) renderer.markScreenDirty();
-    }
+    const brush = display.brushOf(hbr) orelse return 0;
+    shape.fillRect(hDC, @as(*align(1) const w32.RECT, @ptrFromInt(trace.addr(lprc))).*, &brush);
     return 1;
 }
 
-/// Ensure the singleton window DC is registered. `registerDc` upserts
-/// by handle under `gdi_mutex`, so calling it on every GetDC/BeginPaint/
-/// GetWindowDC is idempotent and race-free.
-fn ensureWindowDcRegistered() void {
-    _ = gdi32.registerDc(0xDC123);
+/// DC of the desktop and of the windows that fill the frontend's.
+const main_dc: usize = 0xDC123;
+/// The DC of a child window is this with the window's handle.
+const child_dc: usize = 0xDC00_0000;
+
+/// The DC of all of a child window is this with the window's handle.
+const child_frame_dc: usize = 0xDD00_0000;
+/// The DC of all of the main window.
+const frame_dc: usize = 0xDC124;
+
+/// The parts of a window that show: not under a window in front of it or of one it is
+/// inside of, not outside of those, and, where its style says so, not under one inside it
+/// that the program paints. `area` is what its DC covers, in the coordinates of its parent.
+/// Null for all of it. The frontend shows controls over what is painted.
+fn visiblePart(info: *const user32.WindowInfo, area: w32.RECT, out: *[2]region.Buffer) ?[]w32.RECT {
+    const WS_CLIPCHILDREN = 0x0200_0000;
+    var one: [1]w32.RECT = undefined;
+    var left: []w32.RECT = region.ofRect(&one, .{ .left = -0x8000, .top = -0x8000, .right = 0x7FFF, .bottom = 0x7FFF });
+    var into: usize = 0;
+    const all = user32.snapshotAllWindowInfo();
+    const infos = all.entries[0..all.count];
+    if (@as(u32, @bitCast(info.style)) & WS_CLIPCHILDREN != 0) for (infos) |*other| {
+        if (other.parent != info.hwnd or !covers(other)) continue;
+        var hole: [1]w32.RECT = undefined;
+        left = region.combine(&out[into], left, region.ofRect(&hole, other.rect orelse continue), .without) orelse continue;
+        into = 1 - into;
+    };
+    const width, const height = .{ area.right -| area.left, area.bottom -| area.top };
+    // The corner of the DC in the parent of `level`.
+    var x, var y = .{ area.left, area.top };
+    var level = info;
+    for (0..max_nesting) |_| {
+        if (level.parent == 0 or level.rect == null) break;
+        if (@as(u32, @bitCast(level.style)) & WS_CLIPSIBLINGS != 0) for (infos) |*other| {
+            if (other.parent != level.parent or other.hwnd == level.hwnd or !isInFront(other, level) or !covers(other)) continue;
+            var hole: [1]w32.RECT = undefined;
+            left = region.combine(&out[into], left, region.ofRect(&hole, offsetBy(other.rect orelse continue, 0 -| x, 0 -| y)), .without) orelse continue;
+            into = 1 - into;
+        };
+        const parent = for (infos) |*other| {
+            if (other.hwnd == level.parent) break other;
+        } else break;
+        const inside = insetBy(parent.rect orelse break, childFrame(parent));
+        const end_x, const end_y = .{ inside.right -| inside.left, inside.bottom -| inside.top };
+        if (x < 0 or y < 0 or x +| width > end_x or y +| height > end_y) {
+            var room: [1]w32.RECT = undefined;
+            if (region.combine(&out[into], left, region.ofRect(&room, .{ .left = 0 -| x, .top = 0 -| y, .right = end_x -| x, .bottom = end_y -| y }), .both)) |cut| {
+                left = cut;
+                into = 1 - into;
+            }
+        }
+        x +|= inside.left;
+        y +|= inside.top;
+        level = parent;
+    }
+    return if (left.ptr == &one) null else left;
+}
+
+/// Whether a window hides what is behind it.
+fn covers(info: *const user32.WindowInfo) bool {
+    const WS_EX_TRANSPARENT = 0x20;
+    return info.style & WS_VISIBLE != 0 and info.exstyle & WS_EX_TRANSPARENT == 0 and isOwnChild(info);
+}
+
+/// The DC that draws on `hWnd`, which keeps its attributes until the window is
+/// gone. A child window's starts at its corner and ends at its edges.
+fn windowDc(hWnd: usize) usize {
+    // Registered, or SelectObject would have no effect on it.
+    _ = gdi32.registerDc(main_dc);
+    const info = user32.snapshotWindowInfo(hWnd) orelse return main_dc;
+    var parts: [2]region.Buffer = undefined;
+    if (isMain(hWnd) or info.parent == 0) {
+        gdi32.setDcArea(main_dc, null, false);
+        gdi32.setDcClip(main_dc, .visible, visiblePart(&info, info.rect orelse .{}, &parts));
+        return main_dc;
+    }
+    const hdc = child_dc | hWnd;
+    if (!gdi32.registerDc(hdc)) return main_dc;
+    var class_buf: [64]u8 = undefined;
+    const is_control = @import("message.zig").copyControlClass(hWnd, &class_buf) != null;
+    gdi32.setDcArea(hdc, placeIn(user32.activeTargetHwnd(), hWnd), is_control);
+    gdi32.setDcClip(hdc, .visible, visiblePart(&info, insetBy(info.rect orelse .{}, childFrame(&info)), &parts));
+    return hdc;
+}
+
+/// A DC of a window is a new one each time, unless its class has one for each.
+fn forgetClip(hWnd: usize, hdc: usize) void {
+    const CS_OWNDC = 0x20;
+    if (if (classOf(hWnd)) |entry| entry.class.style & CS_OWNDC == 0 else true) gdi32.setDcClip(hdc, .clip, null);
+}
+
+/// The pixels of `frame_dc` while it is out: 0 in the high byte of those the program has
+/// not drawn.
+var frame_pixels: []u32 = &.{};
+/// What programs drew on the menu bar, in the same form.
+var menu_strip: []u32 = &.{};
+const frame_bitmap: usize = 0x0B0B_0124;
+
+/// How far the main window reaches past its client area.
+fn mainFrame() user32.RECT {
+    const adj = user32.calcFrameAdjustments(user32.getWindowStyle(), user32.getWindowHasMenu(), user32.getWindowExStyle());
+    return .{ .left = adj.left, .top = adj.top, .right = adj.right, .bottom = adj.bottom };
+}
+
+fn openFrameDc() usize {
+    if (frame_pixels.len != 0) closeFrameDc();
+    const frame = mainFrame();
+    const screen = @import("../gdi32/surface.zig").screenSurface();
+    const width = std.math.cast(u32, user32.getCurrentClientWidth() +| frame.left +| frame.right) orelse return main_dc;
+    const height = std.math.cast(u32, user32.getCurrentClientHeight() +| frame.top +| frame.bottom) orelse return main_dc;
+    if (width == 0 or height == 0 or @as(u64, width) * height * 4 > gdi32.max_dib_bytes) return main_dc;
+    const pixels = std.heap.page_allocator.alloc(u32, @as(usize, width) * height) catch return main_dc;
+    @memset(pixels, @byteSwap(display.GetSysColor(4)) >> 8); // COLOR_MENU
+    const whole: drawing.FramebufferInfo = .{ .buf = std.mem.sliceAsBytes(pixels), .w = width, .h = height, .is_screen = false };
+    _ = @import("../gdi32/surface.zig").blit(&whole, &screen, .unscaled(frame.left, 0, screen.w), .unscaled(frame.top, 0, screen.h), .{});
+    for (pixels) |*pixel| pixel.* &= 0xFFFFFF;
+    if (!gdi32.registerDib(frame_bitmap, @intFromPtr(pixels.ptr), width, height, 32, pixels.len * 4, false) or !gdi32.registerDc(frame_dc)) {
+        std.heap.page_allocator.free(pixels);
+        return main_dc;
+    }
+    frame_pixels = pixels;
+    gdi32.bindDcBitmap(frame_dc, frame_bitmap);
+    return frame_dc;
+}
+
+/// Shows what was drawn through `frame_dc`. The frame and the caption are the desktop's.
+fn closeFrameDc() void {
+    const pixels = frame_pixels;
+    const dib = gdi32.findDibCopy(frame_bitmap) orelse return;
+    frame_pixels = &.{};
+    _ = gdi32.unregisterDc(frame_dc);
+    _ = gdi32.unregisterObject(frame_bitmap);
+    defer std.heap.page_allocator.free(pixels);
+    const frame = mainFrame();
+    const width: usize = dib.width;
+    const top: usize = @intCast(@max(frame.top, 0));
+    const left: usize = @intCast(@max(frame.left, 0));
+    const screen = @import("../gdi32/surface.zig").screenSurface();
+    var drawn = false;
+    for (top..dib.height) |y| for (left..width) |x| {
+        const pixel = pixels[y * width + x];
+        if (pixel >> 24 == 0) continue;
+        screen.setPixel(@intCast(x - left), @intCast(y - top), @byteSwap(pixel) >> 8);
+        drawn = true;
+    };
+    if (drawn) renderer.markScreenDirty();
+    if (!user32.getWindowHasMenu()) return;
+    const menu_height: usize = @intCast(user32.SM_CYMENU);
+    const strip_width = width -| left -| @as(usize, @intCast(@max(frame.right, 0)));
+    if (menu_strip.len != strip_width * menu_height) {
+        std.heap.page_allocator.free(menu_strip);
+        menu_strip = std.heap.page_allocator.alloc(u32, strip_width * menu_height) catch &.{};
+        @memset(menu_strip, 0);
+    }
+    if (menu_strip.len == 0 or top < menu_height or dib.height < top) return;
+    var on_menu = false;
+    for (0..menu_height) |y| for (0..strip_width) |x| {
+        const pixel = pixels[(top - menu_height + y) * width + left + x];
+        if (pixel >> 24 == 0) continue;
+        menu_strip[y * strip_width + x] = pixel;
+        on_menu = true;
+    };
+    if (on_menu) renderer.setMenuPicture(@intCast(strip_width), @intCast(menu_height), std.mem.sliceAsBytes(menu_strip));
 }
 
 pub fn stub_GetDC(hWnd: usize) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("USER32: GetDC(hwnd={x})\n", .{hWnd});
-    ensureWindowDcRegistered();
-    return 0xDC123;
+    return windowDc(hWnd);
 }
 
 pub fn stub_ReleaseDC(hWnd: usize, hDC: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hWnd;
-    _ = hDC;
+    if (hDC == frame_dc) closeFrameDc() else forgetClip(hWnd, hDC);
     return 1;
 }
 
 pub fn stub_BeginPaint(hWnd: usize, lpPaint: usize) callconv(w32cc.WINAPI) usize {
-    const hdc: usize = 0xDC123;
-
-    // Register the window DC so SelectObject/drawing functions can resolve
-    // its selected pen/brush/font. GetDC does this; BeginPaint must too, or
-    // every drawing call falls back to default colors.
-    ensureWindowDcRegistered();
-    const is_top = isMain(hWnd) or (if (user32.snapshotWindowInfo(hWnd)) |info| info.parent == 0 else false);
-    if (!is_top) {
-        const root_hwnd = user32.activeTargetHwnd();
-        const root_area = clientArea(root_hwnd);
-        const child_area = clientArea(hWnd);
-        _ = gdi32.setDcOrigin(hdc, child_area.left -% root_area.left, child_area.top -% root_area.top);
-    } else {
-        _ = gdi32.setDcOrigin(hdc, 0, 0);
-    }
+    const hdc = windowDc(hWnd);
+    _ = gdi32.setDcOrigin(hdc, 0, 0);
+    forgetClip(hWnd, hdc);
 
     // Erase first: PAINTSTRUCT says what is left to do.
-    const erase = !isMain(hWnd) or user32.getBgNeedsErase();
-    if (isMain(hWnd)) user32.setBgNeedsErase(false);
+    const idle = user32.idle_paint.swap(false, .acq_rel) and hdc == main_dc and !user32.getNeedsPaint() and !user32.getBgNeedsErase();
+    // With nothing to paint nothing shows, or a text would thicken with every pass.
+    if (idle) gdi32.setDcArea(hdc, .{}, false);
+    const erase = !idle and (!isMain(hWnd) or user32.getBgNeedsErase());
+    if (isMain(hWnd) and !idle) user32.setBgNeedsErase(false);
     const wndproc = user32.windowProcOf(hWnd);
     var err_flag: u32 = 0;
-    const erased = !erase or wndproc != 0 and user32.callWndProcSafe(wndproc, hWnd, 0x0014, hdc, 0, &err_flag) != 0; // WM_ERASEBKGND
+    const erased = !erase or wndproc != 0 and user32.callWndProcSafe(wndproc, hWnd, w32.WM_ERASEBKGND, hdc, 0, &err_flag) != 0 or
+        // A dialog procedure leaves it to DefDlgProc.
+        dialog.wasDialog(hWnd) and eraseDialog(hWnd, hdc) != 0;
 
     if (lpPaint != 0) {
         const ps: *align(1) extern struct { hdc: u32, fErase: i32, rcPaint: user32.RECT, reserved: [40]u8 } = @ptrFromInt(trace.addr(lpPaint));
         ps.* = .{ .hdc = @truncate(hdc), .fErase = @intFromBool(!erased), .rcPaint = undefined, .reserved = @splat(0) };
-        _ = stub_GetClientRect(hWnd, &ps.rcPaint);
+        if (idle) ps.rcPaint = .{} else _ = stub_GetClientRect(hWnd, &ps.rcPaint);
     }
     if (trace.enable_tracing) trace.print("USER32: BeginPaint(hwnd={x}) -> dc={x}\n", .{ hWnd, hdc });
     return hdc;
 }
 
-/// Finds the topmost visible child/owned window whose client area contains (x, y)
-/// relative to `root_hwnd`, returning the target HWND and its local coordinates.
-pub fn hitTestMouse(root_hwnd: usize, x: i32, y: i32) struct { hwnd: usize, x: i32, y: i32 } {
+/// The window whose client area the frontend counts the pointer from.
+pub fn frontWindow() usize {
+    const front = if (renderer.placesControls()) user32.command_target.load(.acquire) else 0;
+    return if (front != 0) front else user32.activeTargetHwnd();
+}
+
+/// The window that gets the mouse at (x, y) in `root_hwnd`, with the point in its own
+/// coordinates: the one with the capture, or the visible one in front.
+/// `part` is the HT* number of the frame it is on, else HTCLIENT.
+pub fn hitTestMouse(root_hwnd: usize, x: i32, y: i32) struct { hwnd: usize, x: i32, y: i32, part: u32 = mdi.HTCLIENT } {
     const root_area = clientArea(root_hwnd);
     const screen_x = root_area.left +% x;
     const screen_y = root_area.top +% y;
     const infos = user32.snapshotAllWindowInfo();
-    var i: usize = infos.count;
-    while (i > 0) {
-        i -= 1;
-        const info = &infos.entries[i];
-        if (info.proc == 0 or info.hwnd == root_hwnd) continue;
-        if (!isChildTreeVisible(info.hwnd, root_hwnd)) continue;
-        const area = clientArea(info.hwnd);
-        if (screen_x >= area.left and screen_x < area.right and
-            screen_y >= area.top and screen_y < area.bottom)
-        {
-            return .{ .hwnd = info.hwnd, .x = screen_x -% area.left, .y = screen_y -% area.top };
-        }
-    }
-    return .{ .hwnd = root_hwnd, .x = x, .y = y };
+    const captor = @import("input.zig").GetCapture();
+    const captured = captor == root_hwnd or (captor != 0 and IsChild(root_hwnd, captor) != 0);
+    const hit = if (captured) captor else frontmost(infos.entries[0..infos.count], root_hwnd, screen_x, screen_y, 0);
+    if (hit == 0 or hit == root_hwnd) return .{ .hwnd = root_hwnd, .x = x, .y = y };
+    const area = clientArea(hit);
+    if (!captured and !isIn(area, screen_x, screen_y)) if (user32.snapshotWindowInfo(hit)) |info| {
+        const outer = outerArea(&info);
+        return .{ .hwnd = hit, .x = screen_x, .y = screen_y, .part = mdi.hitTest(&info, screen_x -% outer.left, screen_y -% outer.top) };
+    };
+    return .{ .hwnd = hit, .x = screen_x -% area.left, .y = screen_y -% area.top };
 }
+
+const max_nesting = 32;
+
+/// The window with a procedure in front at a point of the screen inside `parent`, or 0.
+fn frontmost(infos: []const user32.WindowInfo, parent: usize, x: i32, y: i32, depth: u32) usize {
+    if (depth == max_nesting) return 0;
+    var siblings: Siblings = .{ .infos = infos, .parent = parent, .to_front = false };
+    while (siblings.next()) |info| {
+        const area = clientArea(info.hwnd);
+        if (!isIn(area, x, y)) {
+            if (info.mdi.kind == .child and isIn(outerArea(info), x, y)) return info.hwnd;
+            continue;
+        }
+        const inner = frontmost(infos, info.hwnd, x, y, depth + 1);
+        if (inner != 0) return inner;
+        if (takesMouse(info)) return info.hwnd;
+    }
+    return 0;
+}
+
+/// Whether the mouse goes to a window and not to what is behind it. The frontend's widgets
+/// take that of the other controls.
+fn takesMouse(info: *const user32.WindowInfo) bool {
+    const SS_NOTIFY = 0x100;
+    const BS_GROUPBOX = 7;
+    if (info.mdi.kind == .client) return true;
+    const style: u32 = @bitCast(info.style);
+    if (@import("message.zig").isStatic(info.hwnd)) return style & SS_NOTIFY != 0;
+    return info.proc != 0 and !(style & 0xF == BS_GROUPBOX and @import("message.zig").isButton(info.hwnd));
+}
+
+fn isIn(area: user32.RECT, x: i32, y: i32) bool {
+    return x >= area.left and x < area.right and y >= area.top and y < area.bottom;
+}
+
+/// The windows inside `parent`, from the back to the front or the other way.
+const Siblings = struct {
+    infos: []const user32.WindowInfo,
+    parent: usize,
+    to_front: bool,
+    hidden: bool = false,
+    last: ?*const user32.WindowInfo = null,
+
+    fn next(self: *Siblings) ?*const user32.WindowInfo {
+        var found: ?*const user32.WindowInfo = null;
+        for (self.infos) |*info| {
+            if (info.parent != self.parent or info.hwnd == self.parent or (!self.hidden and info.style & WS_VISIBLE == 0)) continue;
+            if (self.last) |last| if (!self.follows(last, info)) continue;
+            if (found) |best| if (!self.follows(info, best)) continue;
+            found = info;
+        }
+        if (found) |info| self.last = info;
+        return found;
+    }
+
+    fn follows(self: *const Siblings, a: *const user32.WindowInfo, b: *const user32.WindowInfo) bool {
+        return if (self.to_front) isInFront(b, a) else isInFront(a, b);
+    }
+};
 
 fn isChildTreeVisible(hwnd: usize, root_hwnd: usize) bool {
     var cur = hwnd;
     var depth: usize = 0;
     while (cur != 0 and cur != root_hwnd and depth < 32) : (depth += 1) {
         const info = user32.snapshotWindowInfo(cur) orelse return false;
-        if ((info.style & WS_VISIBLE) == 0) return false;
-        if (info.parent == 0) return false;
+        if ((info.style & WS_VISIBLE) == 0 or info.parent == 0) return false;
+        if (cur != hwnd and mdi.isIconic(cur)) return false;
         cur = info.parent;
     }
     return cur == root_hwnd;
@@ -1296,41 +2131,81 @@ var painting_children: std.atomic.Value(bool) = .init(false);
 
 pub fn stub_EndPaint(hWnd: usize, lpPaint: usize) callconv(w32cc.WINAPI) i32 {
     _ = lpPaint;
-    _ = gdi32.setDcOrigin(0xDC123, 0, 0);
+    const hdc = windowDc(hWnd);
+    _ = gdi32.setDcOrigin(hdc, 0, 0);
+    forgetClip(hWnd, hdc);
     // Paint visible child controls after the root window has erased/drawn its own background.
     const root_hwnd = user32.activeTargetHwnd();
     if (hWnd == root_hwnd and !painting_children.swap(true, .acq_rel)) {
         defer painting_children.store(false, .release);
         const infos = user32.snapshotAllWindowInfo();
-        for (infos.entries[0..infos.count]) |*info| {
-            if (info.proc == 0 or info.hwnd == root_hwnd) continue;
-            if (!isChildTreeVisible(info.hwnd, root_hwnd)) continue;
-            if (trace.enable_tracing) trace.print("USER32: WM_PAINT dispatch child hwnd={x} proc={x}\n", .{ info.hwnd, info.proc });
-            var err: u32 = 0;
-            _ = user32.callWndProcSafe(info.proc, info.hwnd, w32.WM_PAINT, 0, 0, &err);
-        }
-        _ = gdi32.setDcOrigin(0xDC123, 0, 0);
+        paintInside(infos.entries[0..infos.count], root_hwnd, 0);
     }
-    // Flush any batched screen updates accumulated during BeginPaint..EndPaint
-    renderer.flushScreenIfDirty();
+    // One frame for a window and all in it: each flush can wait for its turn.
+    if (!painting_children.load(.acquire)) renderer.flushScreenIfDirty();
     return 1;
 }
 
-// --- Scroll ---
-
-pub fn stub_SetScrollInfo(hwnd: usize, nBar: i32, lpsi: usize, redraw: i32) callconv(w32cc.WINAPI) i32 {
-    _ = hwnd;
-    _ = nBar;
-    _ = lpsi;
-    _ = redraw;
-    return 0;
+/// Paints the windows inside `parent` that have a procedure, the front ones last.
+fn paintInside(infos: []const user32.WindowInfo, parent: usize, depth: u32) void {
+    if (depth == max_nesting) return;
+    var siblings: Siblings = .{ .infos = infos, .parent = parent, .to_front = true };
+    while (siblings.next()) |info| {
+        if (info.proc != 0 or info.mdi.kind == .client) {
+            if (trace.enable_tracing) trace.print("USER32: WM_PAINT dispatch child hwnd={x} proc={x}\n", .{ info.hwnd, info.proc });
+            drawFrame(info);
+            if (mdi.isIconic(info.hwnd)) continue;
+            var err: u32 = 0;
+            _ = if (info.proc != 0) user32.callWndProcSafe(info.proc, info.hwnd, w32.WM_PAINT, 0, 0, &err) else mdi.handle(info.hwnd, w32.WM_PAINT, 0, 0, false);
+        }
+        paintInside(infos, info.hwnd, depth + 1);
+    }
 }
 
-pub fn stub_GetScrollInfo(hwnd: usize, nBar: i32, lpsi: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hwnd;
-    _ = nBar;
-    _ = lpsi;
-    return 0;
+/// Draws the edge around a window the program paints with its caption, and the corner its
+/// scroll bars leave.
+pub fn drawFrame(info: *const user32.WindowInfo) void {
+    const style: u32 = @bitCast(info.style);
+    const exstyle: u32 = @bitCast(info.exstyle);
+    const both = user32.WS_VSCROLL | user32.WS_HSCROLL;
+    const edge = edgesOf(info);
+    const rect = info.rect orelse return;
+    if (edge == 0 and mdi.captionHeight(info) == 0 and (style & both != both or !isOwnChild(info))) return;
+    const hdc = stub_GetWindowDC(info.hwnd);
+    const fb = drawing.getFramebufferForDc(hdc) orelse return;
+    var rc = surfacePart(hdc, .{ .right = rect.right -| rect.left, .bottom = rect.bottom -| rect.top });
+    const client = insetBy(rc, childFrame(info));
+    if (style & both == both) fb.fillRect(client.right, client.bottom, scroll.thickness, scroll.thickness, display.GetSysColor(15)); // COLOR_3DFACE
+    const shadow, const light = .{ display.GetSysColor(16), display.GetSysColor(20) }; // COLOR_3DSHADOW, COLOR_3DHILIGHT
+    const line = lineOf(info);
+    if (line > 1) {
+        fillBorder(fb, rc.left, rc.top, rc.right, rc.bottom, BF_RECT, display.GetSysColor(22), display.GetSysColor(21)); // COLOR_3DLIGHT, COLOR_3DDKSHADOW
+        _ = InflateRect(&rc, -1, -1);
+        fillBorder(fb, rc.left, rc.top, rc.right, rc.bottom, BF_RECT, light, shadow);
+        _ = InflateRect(&rc, -1, -1);
+        const face = display.GetSysColor(15);
+        for (0..@intCast(line - 2)) |_| {
+            fillBorder(fb, rc.left, rc.top, rc.right, rc.bottom, BF_RECT, face, face);
+            _ = InflateRect(&rc, -1, -1);
+        }
+    } else if (line == 1) {
+        const color = display.GetSysColor(6); // COLOR_WINDOWFRAME
+        fillBorder(fb, rc.left, rc.top, rc.right, rc.bottom, BF_RECT, color, color);
+        _ = InflateRect(&rc, -1, -1);
+    }
+    mdi.drawCaption(info, hdc, &fb, rc);
+    rc.top +|= mdi.captionHeight(info);
+    if (edge > line) {
+        if (exstyle & user32.WS_EX_STATICEDGE != 0) {
+            fillBorder(fb, rc.left, rc.top, rc.right, rc.bottom, BF_RECT, shadow, light);
+            _ = InflateRect(&rc, -1, -1);
+        }
+        if (exstyle & user32.WS_EX_CLIENTEDGE != 0) {
+            fillBorder(fb, rc.left, rc.top, rc.right, rc.bottom, BF_RECT, shadow, light);
+            fillBorder(fb, rc.left +| 1, rc.top +| 1, rc.right -| 1, rc.bottom -| 1, BF_RECT, display.GetSysColor(21), display.GetSysColor(22)); // COLOR_3DDKSHADOW, COLOR_3DLIGHT
+        }
+    }
+    if (fb.is_screen) renderer.markScreenDirty();
 }
 
 // --- Drawing ---
@@ -1357,117 +2232,146 @@ fn fillBorder(fb: anytype, left: i32, top: i32, right: i32, bottom: i32, sides: 
     if ((sides & BF_RIGHT) != 0) fb.fillRect(right - 1, top, 1, bottom - top, bottom_right);
 }
 
+/// Fully implemented, except that BF_DIAGONAL draws the sides without the diagonal.
 pub fn stub_DrawEdge(hdc: usize, qrc: usize, edge: u32, grfFlags: u32) callconv(w32cc.WINAPI) i32 {
     if (qrc == 0) return 0;
-
     const fb = drawing.getFramebufferForDc(hdc) orelse return 0;
-    const rc = @as(*w32.RECT, @ptrFromInt(trace.addr(qrc)));
-
+    const rc = @as(*align(1) w32.RECT, @ptrFromInt(trace.addr(qrc)));
     if (trace.enable_tracing) trace.print("USER32: DrawEdge(edge={x}, flags={x}, rect={d},{d},{d},{d})\n", .{ edge, grfFlags, rc.left, rc.top, rc.right, rc.bottom });
 
-    // Win32 edge flags
-    const BDR_RAISEDOUTER: u32 = 0x0001;
-    const BDR_SUNKENOUTER: u32 = 0x0002;
-    const BDR_RAISEDINNER: u32 = 0x0004;
-    const BDR_SUNKENINNER: u32 = 0x0008;
-    // Edge types (combinations)
-    // EDGE_RAISED = BDR_RAISEDOUTER | BDR_RAISEDINNER = 0x0005
-    // EDGE_SUNKEN = BDR_SUNKENOUTER | BDR_SUNKENINNER = 0x000A
-    // EDGE_ETCHED = BDR_SUNKENOUTER | BDR_RAISEDINNER = 0x0006
-    // EDGE_BUMP   = BDR_RAISEDOUTER | BDR_SUNKENINNER = 0x0009
+    const BDR_RAISEDOUTER = 0x0001;
+    const BDR_SUNKENOUTER = 0x0002;
+    const BDR_RAISEDINNER = 0x0004;
+    const BDR_SUNKENINNER = 0x0008;
+    const BF_MIDDLE = 0x0800;
+    const BF_SOFT = 0x1000;
+    const BF_ADJUST = 0x2000;
+    const BF_FLAT = 0x4000;
+    const BF_MONO = 0x8000;
 
-    // Border flags
-    const BF_MIDDLE: u32 = 0x0800;
-    const BF_ADJUST: u32 = 0x2000;
+    const highlight = display.GetSysColor(20); // COLOR_BTNHIGHLIGHT
+    const light = display.GetSysColor(22); // COLOR_3DLIGHT
+    const shadow = display.GetSysColor(16); // COLOR_BTNSHADOW
+    const dkshadow = display.GetSysColor(21); // COLOR_3DDKSHADOW
+    const face = display.GetSysColor(if (grfFlags & BF_MONO != 0) 5 else 15); // COLOR_WINDOW, COLOR_BTNFACE
 
-    // Win2k system colors for 3D effects (COLORREF = 0x00BBGGRR)
-    const highlight = display.GetSysColor(20); // COLOR_BTNHIGHLIGHT (#FFFFFF)
-    const light = display.GetSysColor(22); // COLOR_3DLIGHT (#D4D0C8)
-    const shadow = display.GetSysColor(16); // COLOR_BTNSHADOW (#808080)
-    const dkshadow = display.GetSysColor(21); // COLOR_3DDKSHADOW (#404040)
-    const face = display.GetSysColor(15); // COLOR_BTNFACE (#D4D0C8)
-
-    // Determine outer and inner edge colors
-    var outer_tl: u32 = face; // top-left color
-    var outer_br: u32 = face; // bottom-right color
-    var inner_tl: u32 = face;
-    var inner_br: u32 = face;
-
-    // Outer edge
-    if ((edge & BDR_RAISEDOUTER) != 0) {
-        outer_tl = light;
-        outer_br = dkshadow;
-    } else if ((edge & BDR_SUNKENOUTER) != 0) {
-        outer_tl = shadow;
-        outer_br = highlight;
+    // Top left and bottom right of the outer and the inner line.
+    const Line = struct { u32, u32 };
+    const soft = grfFlags & BF_SOFT != 0;
+    var outer: ?Line = if (edge & BDR_RAISEDOUTER != 0)
+        .{ if (soft) highlight else light, dkshadow }
+    else if (edge & BDR_SUNKENOUTER != 0)
+        .{ if (soft) dkshadow else shadow, highlight }
+    else
+        null;
+    var inner: ?Line = if (edge & BDR_RAISEDINNER != 0)
+        .{ if (soft) light else highlight, shadow }
+    else if (edge & BDR_SUNKENINNER != 0)
+        .{ if (soft) shadow else dkshadow, light }
+    else
+        null;
+    if (grfFlags & (BF_FLAT | BF_MONO) != 0) {
+        const line = if (grfFlags & BF_MONO != 0) display.GetSysColor(6) else shadow; // COLOR_WINDOWFRAME
+        if (outer != null) outer = .{ line, line };
+        if (inner != null) inner = .{ face, face };
     }
 
-    // Inner edge
-    if ((edge & BDR_RAISEDINNER) != 0) {
-        inner_tl = highlight;
-        inner_br = shadow;
-    } else if ((edge & BDR_SUNKENINNER) != 0) {
-        inner_tl = dkshadow;
-        inner_br = light;
+    var at = surfaceRect(hdc, qrc);
+    var inset: i32 = 0;
+    for ([_]?Line{ outer, inner }) |colors| {
+        const pair = colors orelse continue;
+        fillBorder(fb, at.left, at.top, at.right, at.bottom, grfFlags, pair[0], pair[1]);
+        shrink(&at, grfFlags, 1);
+        inset += 1;
     }
-
-    const has_outer = (edge & (BDR_RAISEDOUTER | BDR_SUNKENOUTER)) != 0;
-    const has_inner = (edge & (BDR_RAISEDINNER | BDR_SUNKENINNER)) != 0;
-    const sides = if (grfFlags & BF_RECT != 0) grfFlags else BF_RECT;
-
-    var left = rc.left;
-    var top = rc.top;
-    var right = rc.right;
-    var bottom = rc.bottom;
-
-    // Fill middle if requested
-    if ((grfFlags & BF_MIDDLE) != 0) {
-        fb.fillRect(left, top, right - left, bottom - top, face);
-    }
-
-    if (has_outer) {
-        fillBorder(fb, left, top, right, bottom, sides, outer_tl, outer_br);
-        left += 1;
-        top += 1;
-        right -= 1;
-        bottom -= 1;
-    }
-    if (has_inner) {
-        fillBorder(fb, left, top, right, bottom, sides, inner_tl, inner_br);
-        left += 1;
-        top += 1;
-        right -= 1;
-        bottom -= 1;
-    }
-
-    // BF_ADJUST: shrink the rect to the interior
-    if ((grfFlags & BF_ADJUST) != 0) {
-        rc.left = left;
-        rc.top = top;
-        rc.right = right;
-        rc.bottom = bottom;
-    }
+    if (grfFlags & BF_MIDDLE != 0) fb.fillRect(at.left, at.top, at.right - at.left, at.bottom - at.top, face);
+    if (grfFlags & BF_ADJUST != 0) shrink(rc, grfFlags, inset);
 
     if (fb.is_screen) renderer.markScreenDirty();
     return 1;
 }
 
+test "DrawEdge draws the sides it is given, inset, soft, flat or mono" {
+    const saved: drawing.SavedTables = .take();
+    defer saved.restore();
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
+    const back = 0xFF102030;
+    const EDGE_RAISED = 0x5;
+    const EDGE_SUNKEN = 0xA;
+    var px: [8 * 8]u32 = @splat(back);
+    const hdc = try drawing.testDc(&px, 8);
+    const color = struct {
+        fn color(index: i32) u32 {
+            const rgb = display.GetSysColor(index);
+            return 0xFF000000 | (rgb & 0xFF) << 16 | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
+        }
+    }.color;
+    const white, const light, const gray, const dark, const face = .{ color(20), color(22), color(16), color(21), color(15) };
+    // The first two pixels of a row from the left and the last two.
+    const cases = [_]struct { u32, u32, [4]u32 }{
+        .{ EDGE_RAISED, BF_RECT, .{ light, white, gray, dark } },
+        .{ EDGE_RAISED, BF_RECT | 0x1000, .{ white, light, gray, dark } }, // BF_SOFT
+        .{ EDGE_SUNKEN, BF_RECT, .{ gray, dark, light, white } },
+        .{ EDGE_RAISED, BF_RECT | 0x4000, .{ gray, face, face, gray } }, // BF_FLAT
+        .{ EDGE_RAISED, BF_RECT | 0x8000, .{ color(6), color(5), color(5), color(6) } }, // BF_MONO
+        .{ EDGE_RAISED, BF_LEFT, .{ light, white, back, back } },
+        .{ EDGE_RAISED, 0, .{ back, back, back, back } },
+    };
+    for (cases) |case| {
+        px = @splat(back);
+        var rc: w32.RECT = .{ .left = 1, .top = 1, .right = 7, .bottom = 7 };
+        try testing.expectEqual(1, stub_DrawEdge(hdc, @intFromPtr(&rc), case[0], case[1] | 0x2000)); // BF_ADJUST
+        const row = px[4 * 8 ..][0..8];
+        try testing.expectEqual(case[2], [4]u32{ row[1], row[2], row[5], row[6] });
+        try testing.expectEqual([3]u32{ back, back, back }, [3]u32{ row[0], row[3], row[7] });
+        const inset = [2]i32{ if (case[1] & BF_LEFT != 0) 3 else 1, if (case[1] & BF_RIGHT != 0) 5 else 7 };
+        try testing.expectEqual(inset, [2]i32{ rc.left, rc.right });
+    }
+    const rc: w32.RECT = .{ .left = 1, .top = 1, .right = 7, .bottom = 7 };
+    _ = stub_DrawEdge(hdc, @intFromPtr(&rc), EDGE_RAISED, BF_RECT | 0x800); // BF_MIDDLE
+    try testing.expectEqual(face, px[4 * 8 + 4]);
+}
+
+/// Moves the sides named by the BF_* bits inward.
+fn shrink(rect: anytype, sides: u32, by: i32) void {
+    if (sides & BF_LEFT != 0) rect.left +|= by;
+    if (sides & BF_TOP != 0) rect.top +|= by;
+    if (sides & BF_RIGHT != 0) rect.right -|= by;
+    if (sides & BF_BOTTOM != 0) rect.bottom -|= by;
+}
+
+/// Inverts every other pixel of the edge, so a second call takes the first back.
 pub fn stub_DrawFocusRect(hDC: usize, lprc: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hDC;
-    _ = lprc;
+    if (lprc == 0) return 0;
+    const fb = drawing.getFramebufferForDc(hDC) orelse return 0;
+    const rc = surfaceRect(hDC, lprc);
+    const right = @min(rc.right, @as(i32, @intCast(@min(fb.w, std.math.maxInt(i32)))));
+    const bottom = @min(rc.bottom, @as(i32, @intCast(@min(fb.h, std.math.maxInt(i32)))));
+    var y = @max(rc.top, 0);
+    while (y < bottom) : (y += 1) {
+        const whole_row = y == rc.top or y == rc.bottom -| 1;
+        var x = @max(rc.left, 0);
+        while (x < right) : (x += 1) {
+            if (!whole_row and x != rc.left and x != rc.right -| 1) continue;
+            if ((x ^ y) & 1 == 0) fb.setPixel(x, y, fb.getPixel(x, y) ^ 0xFFFFFF);
+        }
+    }
+    if (fb.is_screen) renderer.markScreenDirty();
     return 1;
 }
 
 pub fn stub_FrameRect(hDC: usize, lprc: usize, hbr: usize) callconv(w32cc.WINAPI) i32 {
     if (lprc == 0) return 0;
 
-    const fb = drawing.getFramebufferForDc(hDC) orelse return 0;
-    const rc = @as(*const w32.RECT, @ptrFromInt(trace.addr(lprc)));
-
-    const color = display.brushColor(hbr) orelse return 0;
-    fillBorder(fb, rc.left, rc.top, rc.right, rc.bottom, BF_RECT, color, color);
-
-    if (fb.is_screen) renderer.markScreenDirty();
+    const rc = @as(*align(1) const w32.RECT, @ptrFromInt(trace.addr(lprc))).*;
+    const brush = display.brushOf(hbr) orelse return 0;
+    if (rc.right <= rc.left or rc.bottom <= rc.top) return 0;
+    for ([4]w32.RECT{
+        .{ .left = rc.left, .top = rc.top, .right = rc.right, .bottom = rc.top +| 1 },
+        .{ .left = rc.left, .top = rc.bottom -| 1, .right = rc.right, .bottom = rc.bottom },
+        .{ .left = rc.left, .top = rc.top, .right = rc.left +| 1, .bottom = rc.bottom },
+        .{ .left = rc.right -| 1, .top = rc.top, .right = rc.right, .bottom = rc.bottom },
+    }) |side| shape.fillRect(hDC, side, &brush);
     return 1;
 }
 
@@ -1498,17 +2402,15 @@ const WindowList = struct {
         return list;
     }
 
-    /// The children of `parent` in creation order; for 0 the top-level windows.
+    /// The children of `parent`, the one in front first; for 0 the top-level windows.
     fn children(parent: usize) WindowList {
         if (parent == 0) return topLevel();
         var list: WindowList = .{};
-        user32.window_info_mutex.lock();
-        for (user32.window_info_table[0..user32.window_info_count]) |*info| {
-            if (info.parent == parent and info.hwnd != parent and (@as(u32, @bitCast(info.style)) & w32.WS_CHILD) != 0) list.append(info.hwnd);
+        const all = user32.snapshotAllWindowInfo();
+        var siblings: Siblings = .{ .infos = all.entries[0..all.count], .parent = parent, .to_front = false, .hidden = true };
+        while (siblings.next()) |info| {
+            if ((@as(u32, @bitCast(info.style)) & w32.WS_CHILD) != 0) list.append(info.hwnd);
         }
-        user32.window_info_mutex.unlock();
-        // Handles count up; destroying a window reorders the table.
-        std.mem.sort(usize, list.items[0..list.len], {}, std.sort.asc(usize));
         return list;
     }
 
@@ -1546,11 +2448,6 @@ pub fn EnumWindows(lpEnumFunc: usize, lParam: usize) callconv(w32cc.WINAPI) i32 
     return WindowList.topLevel().enumerate(lpEnumFunc, lParam);
 }
 
-pub fn EnumDesktopWindows(hDesktop: usize, lpfn: usize, lParam: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hDesktop;
-    return EnumWindows(lpfn, lParam);
-}
-
 /// Every window belongs to the main thread, as GetWindowThreadProcessId says.
 pub fn EnumThreadWindows(dwThreadId: u32, lpfn: usize, lParam: usize) callconv(w32cc.WINAPI) i32 {
     if (dwThreadId != @import("../kernel32/process.zig").main_thread_id) return 0;
@@ -1581,12 +2478,6 @@ pub fn IsWindowEnabled(hWnd: usize) callconv(w32cc.WINAPI) i32 {
 
 // --- Icons & Cursors ---
 
-pub fn stub_GetIconInfo(hIcon: usize, piconinfo: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hIcon;
-    _ = piconinfo;
-    return 0;
-}
-
 pub fn stub_DestroyIcon(hIcon: usize) callconv(w32cc.WINAPI) i32 {
     // Free the GDI slot LoadImageA/LoadIcon registered, if any: a guest
     // load/destroy loop otherwise burned handle space forever.
@@ -1599,78 +2490,108 @@ pub fn stub_DestroyCursor(hCursor: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
-// --- Clipboard ---
-
-pub fn stub_OpenClipboard(hWndNewOwner: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hWndNewOwner;
-    return 1;
-}
-
-pub fn stub_CloseClipboard() callconv(w32cc.WINAPI) i32 {
-    return 1;
-}
-
-pub fn stub_EmptyClipboard() callconv(w32cc.WINAPI) i32 {
-    return 1;
-}
-
-pub fn stub_GetClipboardData(uFormat: u32) callconv(w32cc.WINAPI) usize {
-    _ = uFormat;
-    return 0;
-}
-
-pub fn stub_SetClipboardData(uFormat: u32, hMem: usize) callconv(w32cc.WINAPI) usize {
-    const CF_TEXT = 1;
-    const CF_UNICODETEXT = 13;
-    if ((uFormat == CF_TEXT or uFormat == CF_UNICODETEXT) and hMem > 0xFFFF) {
-        const text = user32.dupGuestText(runtime.gpa(), hMem, uFormat == CF_UNICODETEXT) orelse return 0;
-        defer runtime.gpa().free(text);
-        renderer.setClipboard(text);
-        // The clipboard may hold text that must not leave the machine (a copied
-        // password, an address, a token), so the trace records the size of the
-        // transfer, never its content.
-        if (trace.enable_tracing) trace.print("USER32: SetClipboardData(text, {d} bytes)\n", .{text.len});
-    }
-    return hMem;
-}
-
-pub fn stub_IsClipboardFormatAvailable(format: u32) callconv(w32cc.WINAPI) i32 {
-    _ = format;
-    return 0;
-}
-
-pub fn stub_GetClipboardOwner() callconv(w32cc.WINAPI) usize {
-    return 0;
-}
-
 // --- Caret ---
 
+/// The one caret of the guest. `hidden` counts HideCaret less ShowCaret, from 1.
+const Caret = struct {
+    hwnd: usize = 0,
+    x: i32 = 0,
+    y: i32 = 0,
+    w: i32 = 0,
+    h: i32 = 0,
+    hidden: u32 = 1,
+
+    /// Where it shows in the main window's client area.
+    fn place(self: *const Caret) ?[4]i32 {
+        if (self.hwnd == 0 or self.hidden != 0) return null;
+        const area, const main_area = .{ clientArea(self.hwnd), clientArea(user32.getGlobalHwnd()) };
+        return .{ area.left -% main_area.left +% self.x, area.top -% main_area.top +% self.y, self.w, self.h };
+    }
+};
+var caret: Caret = .{};
+var caret_mutex: runtime.Mutex = .{};
+
+/// Fully implemented for the FLTK UI; the web page shows none. `hBitmap` is a bitmap or
+/// 1 for a grey caret, which shows solid.
 pub fn stub_CreateCaret(hWnd: usize, hBitmap: usize, nWidth: i32, nHeight: i32) callconv(w32cc.WINAPI) i32 {
-    _ = hWnd;
-    _ = hBitmap;
-    _ = nWidth;
-    _ = nHeight;
+    var w: i32, var h: i32 = .{ @max(nWidth, 1), @max(nHeight, 1) }; // SM_CXBORDER, SM_CYBORDER
+    if (hBitmap > 1) if (@import("icon.zig").bitmapOf(hBitmap)) |bitmap| {
+        w, h = .{ std.math.lossyCast(i32, bitmap.width), std.math.lossyCast(i32, bitmap.height) };
+    };
+    setCaret(.{ .hwnd = hWnd, .w = w, .h = h });
     return 1;
 }
 
 pub fn stub_DestroyCaret() callconv(w32cc.WINAPI) i32 {
+    setCaret(.{});
     return 1;
 }
 
+fn setCaret(new: Caret) void {
+    caret_mutex.lock();
+    defer caret_mutex.unlock();
+    const before = caret.place();
+    caret = new;
+    const now = caret.place();
+    if (!std.meta.eql(before, now)) renderer.showCaret(now);
+}
+
+fn currentCaret() Caret {
+    caret_mutex.lock();
+    defer caret_mutex.unlock();
+    return caret;
+}
+
 pub fn stub_SetCaretPos(X: i32, Y: i32) callconv(w32cc.WINAPI) i32 {
-    _ = X;
-    _ = Y;
+    var new = currentCaret();
+    new.x, new.y = .{ X, Y };
+    setCaret(new);
+    return 1;
+}
+
+pub fn GetCaretPos(lpPoint: *align(1) w32.POINT) callconv(w32cc.WINAPI) i32 {
+    const now = currentCaret();
+    lpPoint.* = .{ .x = now.x, .y = now.y };
+    return 1;
+}
+
+/// Fails unless the caret is in `hWnd`; 0 means any window.
+fn countCaret(hWnd: usize, by: enum { show, hide }) i32 {
+    var new = currentCaret();
+    if (new.hwnd == 0 or (hWnd != 0 and hWnd != new.hwnd)) {
+        kernel32_error.SetLastError(5); // ERROR_ACCESS_DENIED
+        return 0;
+    }
+    new.hidden = if (by == .show) new.hidden -| 1 else new.hidden +| 1;
+    setCaret(new);
     return 1;
 }
 
 pub fn stub_ShowCaret(hWnd: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hWnd;
-    return 1;
+    return countCaret(hWnd, .show);
 }
 
 pub fn stub_HideCaret(hWnd: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hWnd;
-    return 1;
+    return countCaret(hWnd, .hide);
+}
+
+test "the caret shows once it is made, placed and shown, and hides as often as it is asked" {
+    const saved = caret;
+    defer caret = saved;
+    caret = .{};
+    var at: w32.POINT = undefined;
+    try testing.expectEqual(0, stub_ShowCaret(0));
+    try testing.expectEqual(1, stub_CreateCaret(0xB320, 0, 0, 13));
+    try testing.expectEqual(1, stub_SetCaretPos(7, 9));
+    try testing.expectEqual(null, caret.place());
+    try testing.expectEqual(0, stub_ShowCaret(0xB321));
+    try testing.expectEqual(1, stub_ShowCaret(0xB320));
+    try testing.expectEqual([4]i32{ 7, 9, 1, 13 }, caret.place().?);
+    for (0..2) |_| _ = stub_HideCaret(0xB320);
+    _ = stub_ShowCaret(0);
+    try testing.expectEqual(null, caret.place());
+    try testing.expectEqual(1, GetCaretPos(&at));
+    try testing.expectEqual(w32.POINT{ .x = 7, .y = 9 }, at);
 }
 
 // --- Rect Utilities (faithful Win32 implementations) ---
@@ -1816,12 +2737,22 @@ pub fn stub_GetUpdateRect(hWnd: usize, lpRect: usize, bErase: i32) callconv(w32c
     return 0; // no update region
 }
 
+/// The DC of a window with its frame. ReleaseDC shows what is drawn on the main window's,
+/// of which the frontend has the menu bar and not the caption.
 pub fn stub_GetWindowDC(hWnd: usize) callconv(w32cc.WINAPI) usize {
-    // Same registration as GetDC: a DC handed out without a table entry
-    // makes every later SelectObject/drawing call fall back to defaults.
-    _ = hWnd;
-    ensureWindowDcRegistered();
-    return 0xDC123; // same as GetDC
+    const info = user32.snapshotWindowInfo(hWnd) orelse return windowDc(hWnd);
+    if (isMain(hWnd)) return openFrameDc();
+    if (!isOwnChild(&info)) return windowDc(hWnd);
+    const hdc = child_frame_dc | hWnd;
+    if (!gdi32.registerDc(hdc)) return windowDc(hWnd);
+    const frame = childFrame(&info);
+    gdi32.setDcArea(hdc, insetBy(placeIn(user32.activeTargetHwnd(), hWnd), .{ .left = -frame.left, .top = -frame.top, .right = -frame.right, .bottom = -frame.bottom }), false);
+    _ = gdi32.setDcOrigin(hdc, 0, 0);
+    var parts: [2]region.Buffer = undefined;
+    var whole = info;
+    whole.style &= ~@as(i32, 0x0200_0000); // WS_CLIPCHILDREN: the frame has none.
+    gdi32.setDcClip(hdc, .visible, visiblePart(&whole, info.rect orelse .{}, &parts));
+    return hdc;
 }
 
 // Window query / property / rect
@@ -1877,14 +2808,17 @@ fn windowText(hWnd: usize, out: []u8) ?[]u8 {
 
 /// Hands `hWnd`'s text to `copy` with the guest's buffer and count. No text is
 /// the empty string: it reads back as a NUL and a length of 0.
-pub fn getWindowText(hWnd: usize, lpString: usize, nMaxCount: i32, comptime copy: fn ([]const u8, usize, i32) i32) i32 {
+pub fn getWindowText(window: usize, lpString: usize, nMaxCount: i32, comptime copy: fn ([]const u8, usize, i32) i32) i32 {
+    const hWnd = combo_ex.textHolder(window);
     if (isEditHwnd(hWnd)) {
         const text = renderer.copyEditText(runtime.gpa());
         defer if (text.len > 0) runtime.gpa().free(text);
         return copy(text, lpString, nMaxCount);
     }
     var text_buf: [512]u8 = undefined;
-    return copy(windowText(hWnd, &text_buf) orelse "", lpString, nMaxCount);
+    const whole = user32.hwnd_texts.dupe(runtime.gpa(), hWnd);
+    defer runtime.gpa().free(whole);
+    return copy(if (whole.len > text_buf.len) whole else windowText(hWnd, &text_buf) orelse "", lpString, nMaxCount);
 }
 
 /// The CP1252 length when the guest gave no buffer, else what was copied.
@@ -1961,14 +2895,11 @@ test "IsWindow is false once a window is destroyed" {
 }
 
 test "destroying a system control does not reach the main window's procedure" {
-    const message = @import("message.zig");
     const hwnd: usize = 0x1001D;
     const saved_proc = user32.getGlobalWndproc();
     defer user32.setGlobalWndproc(saved_proc);
     user32.setGlobalWndproc(0x401000);
-    try std.testing.expectEqual(@as(usize, 0x401000), destroyProcOf(hwnd));
-    message.setControlClass(hwnd, "Button");
-    defer message.releaseControlState(hwnd);
+    try std.testing.expectEqual(@as(usize, 0x401000), destroyProcOf(user32.getGlobalHwnd()));
     try std.testing.expectEqual(@as(usize, 0), destroyProcOf(hwnd));
     user32.setWndProc(hwnd, 0x402000);
     defer user32.removeWindowInfo(hwnd);
@@ -2049,26 +2980,32 @@ test "DestroyWindow drops focus held by the destroyed window" {
     try testing.expectEqual(@as(usize, 0x1111), user32.getFocusedHwnd());
 }
 
-pub fn stub_IsZoomed(hWnd: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hWnd;
-    return 0;
+/// Fully implemented for the windows that can be maximized, those in an MDICLIENT window.
+pub fn IsZoomed(hWnd: usize) callconv(w32cc.WINAPI) i32 {
+    return @intFromBool(mdi.isZoomed(hWnd));
 }
 
+/// Partially implemented: `bRevert` changes nothing, and the menu of the main window, which
+/// the desktop shows, is only a number.
 pub fn stub_GetSystemMenu(hWnd: usize, bRevert: i32) callconv(w32cc.WINAPI) usize {
-    _ = hWnd;
     _ = bRevert;
     if (trace.enable_tracing) trace.print("USER32: GetSystemMenu\n", .{});
-    return 0x00000BBB;
+    const own = mdi.systemMenu(hWnd);
+    return if (own != 0) own else 0x00000BBB;
 }
 
-/// Partially implemented: a window is hidden or normal, never minimized.
+/// Partially implemented: the main window is hidden or normal, never minimized.
 pub fn GetWindowPlacement(hWnd: usize, lpwndpl: usize) callconv(w32cc.WINAPI) i32 {
     if (lpwndpl == 0) return 0;
     const wp: *align(1) w32.WINDOWPLACEMENT = @ptrFromInt(trace.addr(lpwndpl));
+    // That of a child is in its parent.
+    const info = user32.snapshotWindowInfo(hWnd);
+    const inside = if (info) |known| if (@as(u32, @bitCast(known.style)) & w32.WS_CHILD != 0) known.rect else null else null;
     var rect: user32.RECT = undefined;
-    _ = stub_GetWindowRect(hWnd, &rect);
+    if (inside) |place| rect = if (mdi.isIconic(hWnd) or mdi.isZoomed(hWnd)) info.?.mdi.normal else place else _ = stub_GetWindowRect(hWnd, &rect);
     wp.* = .{
-        .showCmd = @intCast(styleOf(hWnd) >> 28 & 1), // WS_VISIBLE: SW_SHOWNORMAL, else SW_HIDE
+        // WS_VISIBLE: SW_SHOWNORMAL, else SW_HIDE.
+        .showCmd = if (mdi.isIconic(hWnd)) 2 else if (mdi.isZoomed(hWnd)) 3 else @intCast(styleOf(hWnd) >> 28 & 1),
         .ptMinPosition = .{ .x = -1, .y = -1 },
         .ptMaxPosition = .{ .x = -1, .y = -1 },
         .rcNormalPosition = rect,
@@ -2104,11 +3041,14 @@ pub fn IsWindowVisible(hWnd: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 pub fn stub_BringWindowToTop(hWnd: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hWnd;
+    if (isMain(hWnd)) return 1;
+    raise(hWnd);
+    mdi.raised(hWnd);
+    user32.repaint();
     return 1;
 }
 
-/// A window related to `hWnd`; siblings are in creation order.
+/// A window related to `hWnd`; siblings are from the front to the back.
 pub fn GetWindow(hWnd: usize, uCmd: u32) callconv(w32cc.WINAPI) usize {
     const GW_HWNDLAST = 1;
     const GW_HWNDNEXT = 2;
@@ -2291,10 +3231,101 @@ test "a child has a place, a style and a visibility of its own" {
     try testing.expectEqual([2]i32{ 1, 0 }, [2]i32{ stub_ShowWindow(child, 0), IsWindowVisible(inner) });
 }
 
+test "siblings are in creation order until one is moved, and a window that paints is known" {
+    const saved = .{ user32.window_info_table, user32.window_info_count };
+    defer user32.window_info_table, user32.window_info_count = saved;
+    const parent = 0x5C30;
+    for ([_]usize{ 0x5C31, 0x5C32, 0x5C33 }, 0..) |hwnd, i| user32.window_info_table[i] = .{ .hwnd = hwnd, .parent = parent, .style = @bitCast(w32.WS_CHILD) };
+    user32.window_info_count = 3;
+    const GW_HWNDNEXT = 2;
+    const order = struct {
+        fn order() [3]usize {
+            const first = GetTopWindow(parent);
+            const second = GetWindow(first, GW_HWNDNEXT);
+            return .{ first, second, GetWindow(second, GW_HWNDNEXT) };
+        }
+    }.order;
+    try testing.expectEqual([3]usize{ 0x5C31, 0x5C32, 0x5C33 }, order());
+    restack(0x5C33, 0); // HWND_TOP
+    try testing.expectEqual([3]usize{ 0x5C33, 0x5C31, 0x5C32 }, order());
+    restack(0x5C33, 0x5C31);
+    try testing.expectEqual([3]usize{ 0x5C31, 0x5C33, 0x5C32 }, order());
+    restack(0x5C31, 1); // HWND_BOTTOM
+    try testing.expectEqual([3]usize{ 0x5C33, 0x5C32, 0x5C31 }, order());
+
+    try testing.expect(!hasPaintingChild());
+    user32.window_info_table[0].proc = 0x402000;
+    user32.window_info_table[0].class = 1;
+    try testing.expect(!hasPaintingChild()); // hidden
+    user32.window_info_table[0].style = @bitCast(w32.WS_CHILD | user32.WS_VISIBLE);
+    try testing.expect(hasPaintingChild());
+}
+
 /// Retrieves a handle to the window that contains the specified point.
 pub fn WindowFromPoint(x: i32, y: i32) callconv(w32cc.WINAPI) usize {
-    if (trace.enable_tracing) trace.print("USER32: WindowFromPoint({d}, {d}) -> 0x{X}\n", .{ x, y, user32.getGlobalHwnd() });
-    return user32.getGlobalHwnd();
+    const found = windowAt(x, y);
+    if (trace.enable_tracing) trace.print("USER32: WindowFromPoint({d}, {d}) -> 0x{X}\n", .{ x, y, found });
+    return found;
+}
+
+/// The innermost visible and enabled window at a point of the screen, or 0.
+fn windowAt(x: i32, y: i32) usize {
+    const list = WindowList.topLevel();
+    const front = frontWindow();
+    // The popups are in front of the main window, which the list starts with, the newest first.
+    var hwnd = if (IsWindowVisible(front) != 0 and isWithin(front, x, y)) front else 0;
+    var i = list.len;
+    while (hwnd == 0 and i > 0) {
+        i -= 1;
+        if (IsWindowVisible(list.items[i]) != 0 and isWithin(list.items[i], x, y)) hwnd = list.items[i];
+    }
+    if (hwnd == 0) return 0;
+    for (0..max_nesting) |_| {
+        const inner = childAt(hwnd, x, y, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED);
+        if (inner == 0) break;
+        hwnd = inner;
+    }
+    return hwnd;
+}
+
+fn isWithin(hwnd: usize, x: i32, y: i32) bool {
+    var rect: user32.RECT = undefined;
+    _ = stub_GetWindowRect(hwnd, &rect);
+    return x >= rect.left and x < rect.right and y >= rect.top and y < rect.bottom;
+}
+
+const CWP_SKIPINVISIBLE = 1;
+const CWP_SKIPDISABLED = 2;
+const CWP_SKIPTRANSPARENT = 4;
+
+/// The child in front at a point of the screen, or 0.
+fn childAt(parent: usize, x: i32, y: i32, flags: u32) usize {
+    const infos = user32.snapshotAllWindowInfo();
+    var siblings: Siblings = .{ .infos = infos.entries[0..infos.count], .parent = parent, .to_front = false, .hidden = flags & CWP_SKIPINVISIBLE == 0 };
+    while (siblings.next()) |info| {
+        if (@as(u32, @bitCast(info.style)) & w32.WS_CHILD == 0) continue;
+        if (flags & CWP_SKIPDISABLED != 0 and @as(u32, @bitCast(info.style)) & 0x08000000 != 0) continue;
+        if (flags & CWP_SKIPTRANSPARENT != 0 and @as(u32, @bitCast(info.exstyle)) & 0x20 != 0) continue; // WS_EX_TRANSPARENT
+        if (isWithin(info.hwnd, x, y)) return info.hwnd;
+    }
+    return 0;
+}
+
+/// The child at a point of the client area, `hWnd` where there is none, and 0
+/// outside of the area.
+/// Fully implemented
+pub fn ChildWindowFromPointEx(hWnd: usize, x: i32, y: i32, flags: u32) callconv(w32cc.WINAPI) usize {
+    const area = clientArea(hWnd);
+    const at_x = area.left +% x;
+    const at_y = area.top +% y;
+    if (x < 0 or y < 0 or at_x >= area.right or at_y >= area.bottom) return 0;
+    const found = childAt(hWnd, at_x, at_y, flags);
+    return if (found != 0) found else hWnd;
+}
+
+/// Fully implemented
+pub fn ChildWindowFromPoint(hWnd: usize, x: i32, y: i32) callconv(w32cc.WINAPI) usize {
+    return ChildWindowFromPointEx(hWnd, x, y, 0);
 }
 
 /// Determines whether the specified window is a native Unicode window.
@@ -2439,6 +3470,51 @@ test "a new window whitens an 8bpp primary, not the framebuffer behind it" {
     const saved = surface.indexed_screen;
     defer surface.indexed_screen = saved;
     surface.indexed_screen = Screen.get;
-    fillFramebufWhite();
+    fillFramebuf(0xFFFFFF);
     try std.testing.expectEqual(@as([8]u8, @splat(3)), Screen.indices);
+}
+
+test "frame controls have two edges, and focus and inversion take themselves back" {
+    const saved: drawing.SavedTables = .take();
+    defer saved.restore();
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
+    var px: [8 * 7]u32 = @splat(0xFF102030);
+    const hdc = try drawing.testDc(&px, 8);
+    const rc: w32.RECT = .{ .left = 1, .top = 1, .right = 7, .bottom = 6 };
+    const lprc = @intFromPtr(&rc);
+
+    const plain = px;
+    for ([_]*const fn (usize, usize) callconv(w32cc.WINAPI) i32{ &stub_DrawFocusRect, &InvertRect }) |draw| {
+        try testing.expectEqual(@as(i32, 1), draw(hdc, lprc));
+        try testing.expect(!std.mem.eql(u32, &plain, &px));
+        try testing.expectEqual(plain[0], px[0]);
+        try testing.expectEqual(@as(i32, 1), draw(hdc, lprc));
+        try testing.expectEqualSlices(u32, &plain, &px);
+    }
+
+    const DrawFrameControl = @import("frame_control.zig").DrawFrameControl;
+    const DFC_BUTTON = 4;
+    try testing.expectEqual(@as(i32, 1), DrawFrameControl(hdc, lprc, DFC_BUTTON, 0x10)); // DFCS_BUTTONPUSH
+    const raised = px;
+    try testing.expectEqual(@as(i32, 1), DrawFrameControl(hdc, lprc, DFC_BUTTON, 0x210)); // DFCS_PUSHED
+    // Two edges at the top left and the bottom right, and the face between.
+    const at = [_]usize{ 1 * 8 + 1, 2 * 8 + 2, 4 * 8 + 5, 5 * 8 + 6 };
+    for (at, [_]usize{ at[3], at[2], at[1], at[0] }) |i, opposite| try testing.expectEqual(raised[i], px[opposite]);
+    try testing.expectEqual(raised[3 * 8 + 3], px[3 * 8 + 4]);
+    try testing.expectEqual(plain[0], px[0]);
+}
+
+test "a status bar takes the lowest rows of its parent" {
+    const saved = .{ user32.window_info_table, user32.window_info_count };
+    defer user32.window_info_table, user32.window_info_count = saved;
+    user32.window_info_count = 0;
+    for ([_]user32.WindowInfo{
+        .{ .hwnd = 0x5B00, .parent = 0x5B10, .rect = .{ .left = 10, .top = 10, .right = 210, .bottom = 110 } },
+        .{ .hwnd = 0x5B01, .parent = 0x5B00, .rect = .{ .left = 5, .top = 5, .right = 6, .bottom = 6 } },
+    }, 0..) |info, i| user32.window_info_table[i] = info;
+    user32.window_info_count = 2;
+    dockStatusBar(0x5B01);
+    const area = clientArea(0x5B00);
+    const bar = user32.snapshotWindowInfo(0x5B01).?.rect.?;
+    try testing.expectEqual([4]i32{ 0, area.bottom - area.top - 20, area.right - area.left, area.bottom - area.top }, [4]i32{ bar.left, bar.top, bar.right, bar.bottom });
 }

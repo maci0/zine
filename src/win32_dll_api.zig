@@ -33,6 +33,7 @@ pub const gdi32 = struct {
     pub const drawing = @import("win32/gdi32/drawing.zig");
     pub const object = @import("win32/gdi32/object.zig");
     pub const dc = @import("win32/gdi32/dc.zig");
+    pub const shape = @import("win32/gdi32/shape.zig");
 };
 
 pub const shell32 = @import("win32/shell32.zig");
@@ -58,6 +59,9 @@ pub const icmp = @import("win32/icmp.zig");
 pub const imm32 = @import("win32/imm32.zig");
 pub const mag_hook = @import("win32/mag_hook.zig");
 pub const imagehlp = @import("win32/imagehlp.zig");
+pub const msacm32 = @import("win32/msacm32.zig");
+pub const msimg32 = @import("win32/msimg32.zig");
+pub const msswch = @import("win32/msswch.zig");
 pub const oleaut32 = @import("win32/oleaut32.zig");
 pub const mspdb60 = @import("win32/mspdb60.zig");
 pub const nddeapi = @import("win32/nddeapi.zig");

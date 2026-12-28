@@ -90,7 +90,7 @@ const say = (text) => print(`${text}\n`, null);
 
 function directory() {
   const rows = [
-    ...PROGRAMS.map((p) => `${(`${p.id}.exe`).padEnd(24)}${p.label}`),
+    ...PROGRAMS.map((p) => `${`${p.id}.exe`.padEnd(24)}${p.label}`),
     ...[...files.keys()]
       .sort()
       .map(

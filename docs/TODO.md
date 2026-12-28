@@ -2,11 +2,12 @@
 
 Open items in priority order (see [`STATUS.md`](STATUS.md)).
 
-Verified baseline (2026-08-08, not re-measured since): native 158/0, native64 158/0, wasmtime 128/0, FLTK smoke 20/0.
+Verified baseline (2026-08-08, not re-measured since): native 158/0, native64 158/0, wasmtime 128/0. FLTK smoke: 18/2 on 2026-12-28 (`dlgt_app`, `clr_gui` fail).
 
 ## GUI (web and FLTK backends)
 
-Only FLTK audio remains; common dialogs (Open/Save, Color, Font, Print, Page Setup, Find/Replace), standard/common controls, menus, dialogs, clipboard, icons, timers, input, focus, and window-text APIs work on both backends (`--native` 158/0, `--wasmtime` 128/0, FLTK 20/0 under Xvfb).
+Only FLTK audio remains; common dialogs (Open/Save, Color, Font, Print, Page Setup, Find/Replace), standard/common controls, menus, dialogs, clipboard, icons, timers, input, focus, and window-text APIs work on both backends (`--native` 158/0, `--wasmtime` 128/0, FLTK 18/2 under Xvfb).
+The FLTK UI alone has control placement, owner drawing, toolbars, icons in lists, host fonts, and the Windows 2000 file dialog ([`STATUS.md`](STATUS.md)).
 
 - [ ] FLTK audio playback: `setAudioFormat`/`pushAudio` (`src/gui/fltk_ui.zig`) are no-ops; FLTK lacks an audio library ([`FLTK_PLAN.md`](FLTK_PLAN.md)).
 

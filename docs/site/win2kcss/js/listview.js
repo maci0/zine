@@ -118,7 +118,7 @@ export function listview(box, { columns, sort, icon, compact, empty = "", signal
   const measure = () => {
     if (!box.clientWidth)
       return;
-    const small = compact !== undefined && box.clientWidth < NARROW;
+    const small = compact !== undefined && box.offsetWidth < NARROW;
     if (small !== narrow) {
       narrow = small;
       box.classList.toggle("win2k-listview-compact", narrow);

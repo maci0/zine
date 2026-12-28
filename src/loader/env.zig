@@ -346,6 +346,11 @@ pub const Environment = struct {
 
     /// Ensure a BuiltinModule exists for the given DLL name (case-insensitive).
     /// Creates a fake PE header for the module if it doesn't exist yet.
+    /// A module without exports: LoadLibrary finds it.
+    pub fn addBuiltinModule(self: *Environment, name: []const u8) !void {
+        _ = try self.getOrCreateModule(name);
+    }
+
     fn getOrCreateModule(self: *Environment, dll: []const u8) !*BuiltinModule {
         var stack_buf: [128]u8 = undefined;
         var heap_buf: ?[]u8 = null;

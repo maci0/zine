@@ -759,7 +759,11 @@ fn lookupThunkedName(ret_addr: usize) ?[]const u8 {
 /// Fallback function for unimplemented Win32 APIs, moved from main.zig.
 /// It attempts to resolve the name of the missing API and logs a fatal error.
 pub fn not_implemented_stub() callconv(.c) void {
-    const ra = @returnAddress();
+    exitUnimplemented(@returnAddress());
+}
+
+/// Names the missing API that the guest called right before `ra`, and ends the process.
+pub fn exitUnimplemented(ra: usize) noreturn {
     if (lookupUnresolvedName(ra) orelse lookupThunkedName(ra)) |func_name| {
         log.fatal("Unimplemented Win32 API: {s} (called from 0x{X})", .{ func_name, ra });
     } else {

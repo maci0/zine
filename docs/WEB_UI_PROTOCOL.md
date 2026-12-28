@@ -38,53 +38,22 @@ the body is sent.
 
 ### Static asset responses
 
-`Content-Type` comes from the extension: `.html`, `.css`, `.js`, `.json`,
-`.svg`, `.png`, `.ico`, `.wav`. Anything else is served as
-`application/octet-stream`.
+`Content-Type` maps `.html`, `.css`, `.js`, `.json`, `.svg`, `.png`, `.ico`, `.wav` (default `application/octet-stream`).
 
-Assets with a build-time gzip variant (see `respondStaticContent` in
-`web_ui.zig`) are served compressed when the client's `Accept-Encoding`
-negotiates gzip. `Vary: Accept-Encoding` is always sent, and the ETag covers
-the representation actually sent, so a client that revalidates with
-`If-None-Match` gets a 304 only for the encoding it asked for. A 304 repeats
-`ETag`, `Cache-Control`, `Vary`, the security headers below (including
-`Content-Security-Policy`), and `Content-Encoding: gzip` when the revalidated
-representation was compressed.
+Precompressed assets (`respondStaticContent` in `web_ui.zig`) serve gzip when `Accept-Encoding` negotiates it, always sending `Vary: Accept-Encoding` and an encoding-specific `ETag`. `304` responses repeat `ETag`, `Cache-Control`, `Vary`, the security headers below (including CSP), and `Content-Encoding: gzip` when compressed.
 
-The build embeds the document and the assets it names, and serves those assets by
-digest: `/win2k-<64 hex>.css`, `/app-<64 hex>.js`, `/dialogs-<64 hex>.js`,
-`/dialogs-<64 hex>.css`, `/controls-<64 hex>.css`, `/watchdog-<64 hex>.js`,
-`/van.min-<64 hex>.js`, `/assets/favicon-<64 hex>.svg`, `/assets/og-<64 hex>.png`. The
-bytes under one such URL cannot change, so the response carries
-`Cache-Control: public, max-age=31536000, immutable` and is never revalidated. A name
-whose digest does not match embedded bytes is a 404, because a 200 would pin the wrong
-bytes in a cache entry the client was told never to revalidate.
+Embedded assets are served by SHA-256 digest (`/win2k-<64 hex>.css`, `/app-<64 hex>.js`, `/dialogs-<64 hex>.js`, `/dialogs-<64 hex>.css`, `/controls-<64 hex>.css`, `/watchdog-<64 hex>.js`, `/van.min-<64 hex>.js`, `/assets/favicon-<64 hex>.svg`, `/assets/og-<64 hex>.png`) with `Cache-Control: public, max-age=31536000, immutable`; unknown digests return 404. `index.html` cannot carry a digest and uses `Cache-Control: private, no-cache`.
 
-The document names the other assets, so it cannot carry a digest itself. It answers
-`Cache-Control: private, no-cache` and is revalidated on every load, which picks up a
-changed asset on the next one.
+Plain-name requests (`/app.js`) serve the embedded copy (with gzip negotiation) when on-disk `src/gui/` bytes match it, otherwise disk bytes under `private, no-cache`. Only paths in `web_asset_paths.zig` are served; undeclared files under `src/gui/` return 404. On-disk assets over 10 MiB return 413 (embedded assets skip this check).
 
-A declared asset requested by its plain name (`/app.js`) is served from the build, with
-the same gzip negotiation, when the file under `src/gui/` on disk is byte-identical to
-the embedded copy. Otherwise it is read from disk under the same revalidating policy.
-Only the declared assets (`web_asset_paths.zig`, the same list the build embeds) are
-served that way. `src/gui/` also holds the server's own source, so an undeclared path is
-a 404 even when a file under that name exists on disk.
-
-Every asset response, including a 304, carries `X-Content-Type-Options:
-nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a
-`Content-Security-Policy` of
-`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' <ws-url>; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`.
-
-An asset read from disk is refused with 413 when it is over 10 MiB. Embedded assets (the
-HTML shell and the digested, precompressed files) are served without that check.
+Every asset response (including 304) sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' <ws-url>; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`.
 
 ## WebSocket messages
 
 Each text message is one JSON object with a string `type` that says what it is. The
 server pushes three kinds of frame:
 
-- Binary, `width * height * 4` bytes of BGRA: one screen frame.
+- Binary, 12-byte `FRM\0` header (`FRM\0` plus little-endian `u16` `x`, `y`, `w`, `h`) then `w * h * 4` bytes of RGBA: one screen update rectangle.
 - Binary, 4-byte `AUD\0` prefix then PCM: one audio buffer.
 - Text, JSON: window chrome and state.
 
@@ -119,9 +88,9 @@ messages at any time.
 | `show_color_dialog` | `initial` (0xRRGGBB) |
 | `show_context_menu` | `x`, `y`, `items` |
 | `message_box` | `title`, `text`; typed boxes add `buttons` (array of `id`, `label`), `default`, `cancel` |
-| `show_controls`, `add_control`, `set_control_checked`, `set_control_color`, `set_control_limit` (`limit` in characters), `set_control_selection` (`index`, -1 for none), `set_listbox_items`, `update_control_range`, `update_control_text`, `update_control_value` | guest control state |
+| `show_controls`, `add_control`, `set_control_checked`, `set_control_color`, `set_control_limit` (`limit` in characters), `set_control_selection` (`index`, -1 for none), `set_listbox_items` (a tab separates the columns of a list view), `update_control_range`, `update_control_text`, `update_control_value` | guest control state |
 | `show_edit_control`, `set_edit_text`, `resize_edit_control`, `edit_setsel` (`start`, `end` in UTF-16 units), `edit_replacesel` | guest edit control state |
-| `custom_dialog`, `close_dialog`, `close_find_dialog` | dialog lifecycle (`custom_dialog` carries the parsed dialog object: `title`, `cx`, `cy`, `items`; `close_find_dialog` closes only the find/replace dialog) |
+| `custom_dialog`, `close_dialog`, `close_find_dialog` | dialog lifecycle (`custom_dialog` carries the parsed dialog object: `title`, `cx`, `cy`, `items`, an item with an icon or bitmap as its text having its number in `resource`; `close_find_dialog` closes only the find/replace dialog) |
 | `error` | `message`: see below |
 
 `dialogs.js` handles the common-dialog messages (`open_file_dialog`,
@@ -168,7 +137,7 @@ the next frame behind bytes it never read.
 | `color_selected` | `color` (integer, required; `0x000000` to `0xFFFFFF`, a negative value means cancel) |
 | `message_box_select` | `id` (integer, required, i32 range) |
 | `listbox_select` | `id` (integer, required, u32 range), `index` (integer, required, i32 range; a value outside either range is refused with an `error` frame) |
-| `control_text` | `id` (integer, required, u32 range), `text` (string, required, at most 65536 bytes, of which an edit control keeps 512); the whole text of a dialog's edit control after each change by the user |
+| `control_text` | `id` (integer, required, u32 range), `text` (string, required, at most 65536 bytes, of which an edit control keeps 65535); the whole text of a dialog's edit control after each change by the user |
 | `context_menu_select` | `id` (integer, required, u32 range; 0 dismisses the menu) |
 | `cancel_dialog` | none |
 | `text_sync` | `text` (string, required, at most 65536 bytes); the guest reads each line end as CR LF |

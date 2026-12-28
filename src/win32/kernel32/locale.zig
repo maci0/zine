@@ -199,10 +199,49 @@ pub fn WideCharToMultiByte(CodePage: u32, dwFlags: u32, lpWideCharStr_ptr: usize
 
 const FORMAT_MESSAGE_ALLOCATE_BUFFER = 0x0100;
 const FORMAT_MESSAGE_FROM_STRING = 0x0400;
+const FORMAT_MESSAGE_FROM_SYSTEM = 0x1000;
+
+/// The system messages that programs show most, in the words of Windows 2000.
+const system_messages = .{
+    .{ 0, "The operation completed successfully." },
+    .{ 1, "Incorrect function." },
+    .{ 2, "The system cannot find the file specified." },
+    .{ 3, "The system cannot find the path specified." },
+    .{ 4, "The system cannot open the file." },
+    .{ 5, "Access is denied." },
+    .{ 6, "The handle is invalid." },
+    .{ 8, "Not enough storage is available to process this command." },
+    .{ 14, "Not enough storage is available to complete this operation." },
+    .{ 15, "The system cannot find the drive specified." },
+    .{ 18, "There are no more files." },
+    .{ 19, "The media is write protected." },
+    .{ 21, "The device is not ready." },
+    .{ 32, "The process cannot access the file because it is being used by another process." },
+    .{ 80, "The file exists." },
+    .{ 87, "The parameter is incorrect." },
+    .{ 112, "There is not enough space on the disk." },
+    .{ 120, "This function is not supported on this system." },
+    .{ 122, "The data area passed to a system call is too small." },
+    .{ 123, "The filename, directory name, or volume label syntax is incorrect." },
+    .{ 126, "The specified module could not be found." },
+    .{ 127, "The specified procedure could not be found." },
+    .{ 145, "The directory is not empty." },
+    .{ 183, "Cannot create a file when that file already exists." },
+    .{ 206, "The filename or extension is too long." },
+    .{ 1223, "The operation was canceled by the user." },
+    .{ 3012, "No printers were found." },
+};
+
+fn systemMessage(comptime Unit: type, id: u32) ?[:0]const Unit {
+    inline for (system_messages) |message| {
+        if (id == message[0]) return asciiText(Unit, message[1] ++ "\r\n");
+    }
+    return null;
+}
 
 /// Formats a message string.
 /// Implementation status: Partially implemented (inserts stay as they are, and
-/// there is no system message table)
+/// the system has the texts of `system_messages` alone)
 pub fn FormatMessageA(dwFlags: u32, lpSource: ?*anyopaque, dwMessageId: u32, dwLanguageId: u32, lpBuffer: [*]u8, nSize: u32, Arguments: ?*anyopaque) callconv(w32cc.WINAPI) u32 {
     _ = dwLanguageId;
     _ = Arguments;
@@ -221,7 +260,7 @@ fn formatMessage(comptime Unit: type, dwFlags: u32, lpSource: ?*anyopaque, dwMes
     else if (dwMessageId == 2101)
         asciiText(Unit, "invalid directive in preprocessed RC file\n")
     else
-        asciiText(Unit, "Error message not available.\n");
+        (if (dwFlags & FORMAT_MESSAGE_FROM_SYSTEM != 0) systemMessage(Unit, dwMessageId) else null) orelse asciiText(Unit, "Error message not available.\n");
     if (trace.enable_tracing) trace.print("KERNEL32: FormatMessage(id={d}, flags={x}) -> {d}\n", .{ dwMessageId, dwFlags, msg.len });
 
     var out = lpBuffer;
@@ -416,6 +455,11 @@ pub fn GetStringTypeA(Locale: u32, dwInfoType: u32, lpSrcStr: usize, cchSrc: i32
     return stringType(u8, dwInfoType, lpSrcStr, cchSrc, lpCharType);
 }
 
+/// Implementation status: Partially implemented
+pub fn GetStringTypeExW(_: u32, dwInfoType: u32, lpSrcStr: usize, cchSrc: i32, lpCharType: usize) callconv(w32cc.WINAPI) i32 {
+    return stringType(u16, dwInfoType, lpSrcStr, cchSrc, lpCharType);
+}
+
 fn stringType(comptime Unit: type, dwInfoType: u32, lpSrcStr: usize, cchSrc: i32, lpCharType: usize) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetStringType{s}(type={d}, src={x}, len={d})\n", .{ if (Unit == u8) "A" else "W", dwInfoType, lpSrcStr, cchSrc });
     if (lpCharType == 0 or lpSrcStr == 0 or cchSrc == 0) return fail(ERROR_INVALID_PARAMETER);
@@ -555,6 +599,12 @@ pub fn GetSystemDefaultLCID() callconv(w32cc.WINAPI) u32 {
 
 /// Returns the locale identifier for the user default locale.
 /// Implementation status: Partially implemented
+/// The locale behind LOCALE_NEUTRAL, LOCALE_USER_DEFAULT and LOCALE_SYSTEM_DEFAULT; any
+/// other as it is.
+pub fn ConvertDefaultLocale(Locale: u32) callconv(w32cc.WINAPI) u32 {
+    return if (Locale == 0 or Locale == 0x400 or Locale == 0x800) GetUserDefaultLCID() else Locale;
+}
+
 pub fn GetUserDefaultLCID() callconv(w32cc.WINAPI) u32 {
     return default_lcid;
 }
@@ -688,6 +738,166 @@ fn giveText(comptime Unit: type, text: []const u8, out_ptr: usize, capacity: i32
     if (capacity < 0 or (capacity != 0 and out_ptr == 0)) return fail(ERROR_INVALID_PARAMETER);
     if (sizeOnlyResult(text.len + 1, out_ptr, capacity)) |result| return result;
     return @intCast(kernel32_path.copyAnsiString(Unit, text, out_ptr, @intCast(capacity)) + 1);
+}
+
+/// NUMBERFMT.
+const NumberFormat = extern struct {
+    digits: u32 = 2,
+    leading_zero: u32 = 1,
+    grouping: u32 = 3,
+    decimal: u32 = 0,
+    thousand: u32 = 0,
+    negative_order: u32 = 1,
+};
+
+/// How many digits stand before the separator that is `index` groups left of the decimal
+/// point, 0 for none: 3 repeats threes, 32 is a three and twos, 30 one three.
+fn groupSize(grouping: u32, index: usize) usize {
+    var buf: [10]u8 = undefined;
+    const sizes = std.mem.print(&buf, "{d}", .{grouping}) catch return 0;
+    if (index < sizes.len) return sizes[index] - '0';
+    return sizes[sizes.len - 1] - '0';
+}
+
+/// `value` is `-`, digits and a decimal point. Fully implemented for en-US and what the
+/// caller's NUMBERFMT says.
+fn formatNumber(comptime Unit: type, flags: u32, value: usize, format: usize, out: usize, capacity: i32) i32 {
+    const LOCALE_NOUSEROVERRIDE = 0x80000000;
+    if (value == 0 or capacity < 0 or (capacity != 0 and out == 0) or (format != 0 and flags & ~@as(u32, LOCALE_NOUSEROVERRIDE) != 0)) return fail(ERROR_INVALID_PARAMETER);
+    const span = if (Unit == u8) trace.c_span else trace.c_span_w;
+    const text = span(value);
+    const how: NumberFormat = if (format == 0) .{} else @as(*align(1) const NumberFormat, @ptrFromInt(trace.addr(format))).*;
+    const negative = text.len > 0 and text[0] == '-';
+    const number = text[@intFromBool(negative)..];
+    // One digit of its own for a carry.
+    var digits: [128]u8 = undefined;
+    digits[0] = 0;
+    var whole: usize = 1;
+    var len: usize = 1;
+    var point: ?usize = null;
+    for (number, 0..) |unit, i| {
+        if (unit == '.' and point == null) {
+            point = i;
+            continue;
+        }
+        if (unit < '0' or unit > '9' or len == digits.len) return fail(ERROR_INVALID_PARAMETER);
+        digits[len] = @intCast(unit - '0');
+        len += 1;
+        if (point == null) whole = len;
+    }
+    if (len == 1 or how.digits > 9 or how.negative_order > 4) return fail(ERROR_INVALID_PARAMETER);
+    const end = whole + how.digits;
+    if (end + 1 > digits.len) return fail(ERROR_INVALID_PARAMETER);
+    if (len > end) {
+        if (digits[end] >= 5) {
+            var i = end;
+            while (i > 0) {
+                i -= 1;
+                digits[i] += 1;
+                if (digits[i] < 10) break;
+                digits[i] = 0;
+            }
+        }
+    } else @memset(digits[len..end], 0);
+    var first: usize = 0;
+    while (first < whole and digits[first] == 0) first += 1;
+    if (first == whole and how.leading_zero != 0) first -= 1;
+
+    const separators = [_]usize{ how.decimal, how.thousand };
+    var signs: [2][]const Unit = .{ &.{'.'}, &.{','} };
+    if (format != 0) for (separators, &signs) |address, *sign| {
+        sign.* = span(address);
+        // The documented limit is three characters.
+        if (sign.len > 8) return fail(ERROR_INVALID_PARAMETER);
+    };
+
+    var result: [2048]Unit = undefined;
+    var used: usize = 0;
+    const put = struct {
+        fn put(to: []Unit, at: *usize, units: []const Unit) void {
+            for (units) |unit| {
+                to[at.*] = unit;
+                at.* += 1;
+            }
+        }
+    }.put;
+    const is_zero = for (digits[0..end]) |digit| {
+        if (digit != 0) break false;
+    } else true;
+    const minus = negative and !is_zero;
+    if (minus) switch (how.negative_order) {
+        0 => put(&result, &used, &.{'('}),
+        1 => put(&result, &used, &.{'-'}),
+        2 => put(&result, &used, &.{ '-', ' ' }),
+        else => {},
+    };
+    // Whether a separator follows the digit with this many digits after it.
+    var breaks: std.StaticBitSet(digits.len) = .empty;
+    var at: usize = 0;
+    for (0..whole) |group| {
+        const size = groupSize(how.grouping, group);
+        if (size == 0) break;
+        at += size;
+        if (at >= whole) break;
+        breaks.set(at);
+    }
+    for (first..whole) |i| {
+        put(&result, &used, &.{digits[i] + '0'});
+        if (breaks.isSet(whole - 1 - i)) put(&result, &used, signs[1]);
+    }
+    if (how.digits != 0) {
+        put(&result, &used, signs[0]);
+        for (digits[whole..end]) |digit| put(&result, &used, &.{digit + '0'});
+    }
+    if (minus) switch (how.negative_order) {
+        0 => put(&result, &used, &.{')'}),
+        3 => put(&result, &used, &.{'-'}),
+        4 => put(&result, &used, &.{ ' ', '-' }),
+        else => {},
+    };
+    if (sizeOnlyResult(used + 1, out, capacity)) |size| return size;
+    const target: [*]align(1) Unit = @ptrFromInt(trace.addr(out));
+    @memcpy(target[0..used], result[0..used]);
+    target[used] = 0;
+    return @intCast(used + 1);
+}
+
+pub fn GetNumberFormatA(Locale: u32, dwFlags: u32, lpValue: usize, lpFormat: usize, lpNumberStr: usize, cchNumber: i32) callconv(w32cc.WINAPI) i32 {
+    _ = Locale;
+    return formatNumber(u8, dwFlags, lpValue, lpFormat, lpNumberStr, cchNumber);
+}
+
+pub fn GetNumberFormatW(Locale: u32, dwFlags: u32, lpValue: usize, lpFormat: usize, lpNumberStr: usize, cchNumber: i32) callconv(w32cc.WINAPI) i32 {
+    _ = Locale;
+    return formatNumber(u16, dwFlags, lpValue, lpFormat, lpNumberStr, cchNumber);
+}
+
+test "GetNumberFormat groups, rounds and signs" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
+    const S = struct {
+        var out: [64]u8 = undefined;
+        var format: NumberFormat = .{};
+        fn expect(want: []const u8, value: [*:0]const u8, with: ?NumberFormat) !void {
+            if (with) |given| {
+                format = given;
+                format.decimal = @intCast(@intFromPtr(","));
+                format.thousand = @intCast(@intFromPtr("."));
+            }
+            const len = GetNumberFormatA(0x409, 0, @intFromPtr(value), if (with == null) 0 else @intFromPtr(&format), @intFromPtr(&out), out.len);
+            try std.testing.expectEqual(@as(i32, @intCast(want.len + 1)), len);
+            try std.testing.expectEqualStrings(want, out[0..want.len]);
+        }
+    };
+    try S.expect("1,234,567.00", "1234567", null);
+    try S.expect("-999.99", "-999.994", null);
+    try S.expect("1,000.00", "999.995", null);
+    try S.expect("0.50", ".5", null);
+    try S.expect("0.00", "-0.001", null);
+    try S.expect("(1.234.567)", "-1234567", .{ .digits = 0, .negative_order = 0 });
+    try S.expect("12.34.567,0", "1234567", .{ .digits = 1, .grouping = 32 });
+    try S.expect("1234.567 -", "-1234567", .{ .digits = 0, .grouping = 30, .negative_order = 4 });
+    try S.expect(",5", "0.5", .{ .digits = 1, .leading_zero = 0 });
+    try std.testing.expectEqual(0, GetNumberFormatA(0x409, 0, @intFromPtr("12a"), 0, @intFromPtr(&S.out), 64));
 }
 
 /// Retrieves the locale identifier for the current thread.
@@ -1467,6 +1677,14 @@ test "lstrcmpiW folds astral letters as code points" {
     const cap = [_:0]u16{ 0xD801, 0xDC00 };
     const small = [_:0]u16{ 0xD801, 0xDC28 };
     try testing.expectEqual(@as(i32, 0), lstrcmpiW(@intFromPtr(&cap), @intFromPtr(&small)));
+}
+
+test "FormatMessage knows the common system errors by number" {
+    var buf: [128]u8 = undefined;
+    for ([_]u32{ 2, 5, 9999 }, [_][]const u8{ "The system cannot find the file specified.\r\n", "Access is denied.\r\n", "Error message not available.\n" }) |id, want| {
+        const len = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM, null, id, 0, &buf, buf.len, null);
+        try std.testing.expectEqualStrings(want, buf[0..len]);
+    }
 }
 
 test "FormatMessageA returns a caller's string whole and terminated" {

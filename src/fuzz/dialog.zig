@@ -93,6 +93,7 @@ pub const Failure = error{
     DialogOutputItemsNotAnArray,
     DialogItemFieldsNotNumbers,
     DialogItemFieldsOutOfRange,
+    DialogItemIdsRepeat,
     DialogItemClassNotAString,
     DialogItemTextNotAString,
     /// Reported by the allocator, not by a parser contract violation.
@@ -102,7 +103,9 @@ pub const Failure = error{
 /// Runs one resource through the parser and checks the JSON contract: the
 /// output is embedded verbatim in a message the frontend parses, so anything
 /// the parser accepts must be a well-formed `custom_dialog` object. The
-/// geometry comes from u16 resource fields, so each must fit back in a u16.
+/// geometry comes from u16 resource fields, so each must fit back in a u16. A
+/// control without an id, 0xFFFF in the resource, or with one that came before has
+/// 0x10000 and its number, so no two have the same.
 pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
     const json = dialog.parseDialogData(allocator, data) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -126,13 +129,20 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
     const items = parsed.value.object.get("items") orelse return error.DialogOutputItemsNotAnArray;
     if (items != .array) return error.DialogOutputItemsNotAnArray;
 
-    for (items.array.items) |item| {
+    var used: std.AutoHashMapUnmanaged(i64, void) = .empty;
+    defer used.deinit(allocator);
+    for (items.array.items, 0..) |item, i| {
         if (item != .object) return error.DialogOutputItemsNotAnArray;
         const object = item.object;
-        inline for (.{ "id", "x", "y", "cx", "cy" }) |field| {
-            const value = object.get(field) orelse return error.DialogItemFieldsNotNumbers;
-            if (value != .integer) return error.DialogItemFieldsNotNumbers;
-            if (value.integer < 0 or value.integer > 0xFFFF) return error.DialogItemFieldsOutOfRange;
+        const id = object.get("id") orelse return error.DialogItemFieldsNotNumbers;
+        if (id != .integer) return error.DialogItemFieldsNotNumbers;
+        if (id.integer != 0x10000 + i and (id.integer < 0 or id.integer >= 0xFFFF)) return error.DialogItemFieldsOutOfRange;
+        if ((try used.getOrPut(allocator, id.integer)).found_existing) return error.DialogItemIdsRepeat;
+        const resource = object.get("resource") orelse std.json.Value{ .integer = 0 };
+        for ([_]?std.json.Value{ resource, object.get("x"), object.get("y"), object.get("cx"), object.get("cy") }) |value| {
+            const number = value orelse return error.DialogItemFieldsNotNumbers;
+            if (number != .integer) return error.DialogItemFieldsNotNumbers;
+            if (number.integer < 0 or number.integer > 0xFFFF) return error.DialogItemFieldsOutOfRange;
         }
         const style = object.get("style") orelse return error.DialogItemFieldsNotNumbers;
         if (style != .integer or style.integer < 0) return error.DialogItemFieldsNotNumbers;

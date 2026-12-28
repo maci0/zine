@@ -185,7 +185,7 @@ export function dateField(root, { signal } = {}) {
       button.setAttribute("tabindex", prevTab);
   });
   const days = calendar(popup, { signal });
-  dropFrom(popup, input, { signal, indent: 4 });
+  dropFrom(popup, root, { signal, indent: 4 });
   button.popoverTargetElement = popup;
   button.tabIndex = -1;
   popup.addEventListener("beforetoggle", (event) => {

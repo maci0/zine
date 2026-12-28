@@ -2,48 +2,44 @@
 
 ## Setup
 
-Use Zig 0.17.1 (`.minimum_zig_version` in `build.zig.zon`, enforced by `tests/check.sh`) and a POSIX shell. Patch releases can change codegen, so upgrading requires bumping that pin. Only the first build needs network access to fetch the TOML dependency.
+Use Zig 0.17.1 (`.minimum_zig_version` in `build.zig.zon`, enforced by `tests/check.sh`) and a POSIX shell; upgrading requires bumping that pin. Only the first build needs network access (to fetch the TOML dependency).
 
-Unit tests and the gate need no services or Windows fixtures. The gate also requires:
+Unit tests and the gate need no services or Windows fixtures. The gate additionally requires:
 
-- FLTK 1.4 headers (`brew install fltk`, `/usr/local/include/FL`, or `/usr/include/FL`) for `check_cxx`, which compiles `src/gui/fltk_bridge.cpp` without linking (neither FLTK libraries nor X11 are needed; the FLTK GUI build is optional).
-- The exact Bun version in `.bun-version` for gate validators, WebSocket test helpers, and `check_web` (`Bun.Transpiler`).
-- A real git work tree (`git ls-files` fails in a source archive).
+- FLTK 1.4 headers (`brew install fltk`, `/usr/local/include/FL`, or `/usr/include/FL`) for `check_cxx`, which compiles `src/gui/fltk_bridge.cpp` without linking (no FLTK libraries or X11 needed; FLTK GUI builds are optional).
+- Exact Bun version from `.bun-version` for gate validators, WebSocket test helpers, and `check_web` (`Bun.Transpiler`).
+- A git work tree (`git ls-files` fails in a source archive).
 
-Run all commands below from the repo root.
+Run all commands from the repo root.
 
 | Task | Command |
 |---|---|
 | Build (default 32-bit x86) | `zig build` |
 | Debug build | `zig build -Doptimize=debug` |
 | Unit tests | `zig build test` |
-| Run the built interpreter | `zig build run -- drive_c/myapp/app.exe` (debug-mode compile, installs nothing; add `-Doptimize=safe` for the shipped-mode bytes) |
+| Run built interpreter | `zig build run -- drive_c/myapp/app.exe` (debug compile, no install; add `-Doptimize=safe` for shipped-mode bytes) |
 | One test or module | `zig build test -Dtest-filter=<substring> --summary all` |
 | CLI output and exit status | `zig build test-cli` (add `-Darch=x86_64` or `-Darch=wasm32`) |
 | Fix formatting | `zig fmt src build.zig build.zig.zon` |
 | Lint shell scripts | `bash tests/check.sh check_shell` |
 | Check C sources | `bash tests/check.sh check_c` |
-| Check the C++ FLTK bridge | `bash tests/check.sh check_cxx` (needs the FLTK headers named above) |
-| Check the Web UI scripts parse | `bash tests/check.sh check_web` |
-| Check that TypeScript, YAML, JSON, TOML, SVG, HTML and CSS files parse | `bash tests/check.sh check_scripts` |
-| One gate step by name | `bash tests/check.sh <step>` (see below) |
-| Full gate, same as CI | `bash tests/check.sh` |
-| List gate step names | `bash tests/check.sh --list` |
-| List build steps and options | `zig build --help` |
+| Check C++ FLTK bridge | `bash tests/check.sh check_cxx` (needs FLTK headers above) |
+| Check Web UI scripts | `bash tests/check.sh check_web` |
+| Check TS/YAML/JSON/TOML/SVG/HTML/CSS | `bash tests/check.sh check_scripts` |
+| One gate step | `bash tests/check.sh <step>` (see below) |
+| Full gate (matches CI) | `bash tests/check.sh` |
+| List gate steps | `bash tests/check.sh --list` |
+| List build steps/options | `zig build --help` |
 
-`-Dtest-filter` matches a substring of the qualified test name (dotted source path without extension): `-Dtest-filter=x86.decoder` runs the 14 tests in `src/x86/decoder.zig`; `-Dtest-filter="decode: NOP"` runs one test. Paths with slashes or extensions (`x86/decoder`, `log.zig`) fail at configure time instead of passing with zero tests.
+`-Dtest-filter` matches a substring of the qualified test name (dotted path without extension): `-Dtest-filter=x86.decoder` runs the 14 tests in `src/x86/decoder.zig`; `-Dtest-filter="decode: NOP"` runs one test. Slashes or extensions (`x86/decoder`, `log.zig`) fail at configure time.
 
-Unit tests start at the quietest log level because they exercise failure paths; raise it with `ZINE_LOG_LEVEL`. They always run on the host (`-Darch` is ignored); only `test-cli` varies by architecture.
+Unit tests start at the quietest log level (raise with `ZINE_LOG_LEVEL`) and always run on the host (`-Darch` ignored); only `test-cli` varies by architecture.
 
-`-Doptimize` defaults to `safe` (no embedded absolute build paths). `-Dtest-filter=...` and `zig build run` default to `debug`; `zig build run` installs nothing. Override with `-Doptimize=` (the startup line prints the active mode).
+`-Doptimize` defaults to `safe` (no embedded absolute build paths); `-Dtest-filter=...` and `zig build run` default to `debug` (override with `-Doptimize=`; startup prints active mode).
 
 Run `bash tests/check.sh` before every PR; it matches `static-analysis` in `.github/workflows/ci.yml` (`check_ci` enforces parity).
 
-The gate runs formatting (`zig fmt --check`), ShellCheck, `zig cc` on tracked C sources, warning-free `fltk_bridge.cpp` compile, and syntax checks (JS, inline HTML scripts, TS, YAML, JSON, TOML, SVG, HTML, CSS), then target builds, hardening, external-stub DLLs, `-Dexternal-stubs`, byte-identical rebuilds, SBOMs, unit tests, test discovery, shipped-mode tests, native `test-cli`, benchmark self-checks, and fuzzing.
-
-`bash tests/check.sh <step>...` runs a subset in gate order (`--list` prints names; unknown names fail): `check_ci`, `fmt`, `check_shell`, `check_c`, `check_cxx`, `check_web`, `check_scripts`, `build`, `build-x86_64`, `hardening`, `build-wasm32`, `build-wasm64`, `dll`, `external-stubs`, `reproducible`, `check_sbom`, `test`, `check_tests`, `test-shipped`, `test-cli`, `test-cli-x86_64`, `check_bench`, `fuzz`. Commands and `git ls-files` lists live only in `tests/check.sh`.
-
-`ZINE_FUZZ_SECONDS` sets per-target fuzz duration in seconds (default 10; CI 60).
+`bash tests/check.sh <step>...` runs steps in gate order (`--list` prints names; unknown names fail): `check_ci`, `fmt`, `check_shell`, `check_c`, `check_cxx`, `check_web`, `check_scripts`, `build`, `build-x86_64`, `hardening`, `build-wasm32`, `build-wasm64`, `dll`, `external-stubs`, `reproducible`, `check_sbom`, `test`, `check_tests`, `test-shipped`, `test-cli`, `test-cli-x86_64`, `check_bench`, `fuzz`. Commands and `git ls-files` lists live only in `tests/check.sh`. `ZINE_FUZZ_SECONDS` sets per-target fuzz duration (default 10; CI 60).
 
 CI caches:
 

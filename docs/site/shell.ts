@@ -968,8 +968,17 @@ function openDisplay() {
     fulldrag: prefs.get("fulldrag", ""),
     animate: prefs.get("animate", ""),
   };
-  const preview = h("span.monitor-screen");
-  const saverCanvas = h("canvas.monitor-screen.night", { width: 114, height: 84 });
+  const preview = h("div.win2k-monitor-screen.paper-preview");
+  const saverCanvas = h("canvas", { width: 152, height: 112 });
+  const saverScreen = h("div.win2k-monitor-screen.night", null, saverCanvas);
+  const monitor = (screen) =>
+    h(
+      "div.win2k-monitor",
+      { "aria-hidden": "true" },
+      h("div.win2k-monitor-bezel", null, screen),
+      h("div.win2k-monitor-stand"),
+      h("div.win2k-monitor-base"),
+    );
   const saverAbort = new AbortController();
   const isWin2kSaver = (k: string): k is SaverKind => k === "starfield" || k === "marquee" || k === "pipes";
   const saverCtrl = screenSaver(saverCanvas, {
@@ -998,7 +1007,7 @@ function openDisplay() {
       h(
         "div.sheet-page",
         null,
-        h("div.monitor", { "aria-hidden": "true" }, preview),
+        monitor(preview),
         h(
           "div.settings",
           null,
@@ -1012,7 +1021,7 @@ function openDisplay() {
       h(
         "div.sheet-page",
         null,
-        h("div.monitor", { "aria-hidden": "true" }, saverCanvas),
+        monitor(saverScreen),
         h(
           "div.settings",
           null,

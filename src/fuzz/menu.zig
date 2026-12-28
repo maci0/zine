@@ -1,12 +1,12 @@
 //! Fuzz harness for the PE menu resource parser.
 //!
-//! One input is one raw MENUITEMTEMPLATE blob, exactly as a PE resource
+//! One input is one raw MENU or MENUEX template, exactly as a PE resource
 //! directory hands it to `parseMenuResource`.
 
 const std = @import("std");
 const menu = @import("../loader/menu_parser.zig");
 
-/// Seed corpus: a flat menu, a popup menu, a menu whose name needs escaping.
+/// Seed corpus: a flat menu, a popup menu, a menu whose name needs escaping, a MENUEX.
 pub const seeds = [_][]const u8{
     // Header, then one MF_END command item "Exit" (id 0x1001).
     &.{ 0, 0, 0, 0, 0x80, 0, 0x01, 0x10, 0x45, 0, 0x78, 0, 0x69, 0, 0x74, 0, 0, 0 },
@@ -21,6 +21,12 @@ pub const seeds = [_][]const u8{
     &.{ 0, 0, 0, 0, 0x80, 0, 0x07, 0, 0x4F, 0, 0x09, 0, 0x22, 0, 0x5c, 0, 0x1b, 0, 0, 0 },
     // Header only: no items at all.
     &.{ 0, 0, 0, 0 },
+    // MENUEX: a popup with one checked radio item, padded to 4 bytes, and its help id.
+    &.{
+        1, 0, 4, 0, 0, 0, 0, 0, //
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x81, 0, 'F', 0, 0, 0, 0, 0, 0, 0, 0, 0, //
+        0, 2, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0x80, 0, 'R', 0, 0, 0,
+    },
 };
 
 /// Errors that mean the parser misbehaved rather than rejected the input.

@@ -9,30 +9,42 @@ const std = @import("std");
 const w32 = @import("../constants.zig");
 const log = @import("../../log.zig");
 
+/// Partially implemented: the icon becomes the window's, and the handle stands for none.
 pub fn LoadIconA(hInstance: usize, lpIconName: usize) callconv(w32cc.WINAPI) usize {
-    if (state.moduleForInstance(if (hInstance != 0) hInstance else state.main_module_handle)) |m| {
-        if (lpIconName <= 0xFFFF) {
-            if (trace.enable_tracing) trace.print("USER32: LoadIconA(ID={d})\n", .{lpIconName});
-            const icon_parser = @import("../../loader/icon_parser.zig");
-            if (icon_parser.parseIconResource(m.allocator, m, @as(u32, @intCast(lpIconName))) catch |err| blk: {
-                log.warn("LoadIconA: parsing icon resource {d} failed: {t} (no icon shown)", .{ lpIconName, err });
-                break :blk null;
-            }) |json_str| {
-                renderer.setIcon(json_str);
-            }
-        } else {
-            if (trace.enable_tracing) trace.print("USER32: LoadIconA(Name={s})\n", .{trace.c_span(lpIconName)});
-        }
-    }
-
-    return 0x12345678; // Dummy handle
+    return loadIcon(u8, hInstance, lpIconName);
 }
 
-pub fn stub_LoadCursorA(hInstance: usize, lpCursorName: usize) callconv(w32cc.WINAPI) usize {
-    _ = hInstance;
-    _ = lpCursorName;
-    if (trace.enable_tracing) trace.print("USER32: LoadCursorA\n", .{});
-    return 0x87654321; // Dummy handle
+/// Partially implemented: see `LoadIconA`.
+pub fn LoadIconW(hInstance: usize, lpIconName: usize) callconv(w32cc.WINAPI) usize {
+    return loadIcon(u16, hInstance, lpIconName);
+}
+
+fn loadIcon(comptime Char: type, hInstance: usize, name: usize) usize {
+    if (trace.enable_tracing) trace.print("USER32: LoadIcon(0x{X}, 0x{X})\n", .{ hInstance, name });
+    if (hInstance == 0) if (systemIcon(name, false)) |handle| return handle;
+    if (state.moduleForInstance(if (hInstance != 0) hInstance else state.main_module_handle)) |m| {
+        const json = @import("../../loader/icon_parser.zig").parseIconResource(m.allocator, m, @import("../kernel32/resource.zig").resourceKey(Char, name)) catch |err| blk: {
+            log.warn("LoadIcon: parsing icon resource 0x{X} failed: {t} (no icon shown)", .{ name, err });
+            break :blk null;
+        };
+        if (json) |record| renderer.setIcon(record);
+    }
+    return @import("icon.zig").load(hInstance, name, Char == u16, 32) orelse 0x12345678; // Dummy handle
+}
+
+/// The icon of Windows under an IDI_* name; null for another name.
+fn systemIcon(name: usize, small: bool) ?usize {
+    const icons = @import("../shell32/icons.zig");
+    const which: icons.Icon = switch (name) {
+        32512, 32517 => .program, // IDI_APPLICATION, IDI_WINLOGO
+        32513 => .@"error",
+        32514 => .question,
+        32515 => .warning,
+        32516 => .info,
+        else => return null,
+    };
+    const handle = icons.handleOf(which, small);
+    return if (handle != 0) handle else null;
 }
 
 /// Resource-directory entry count, or null when the directory header does not
@@ -288,60 +300,45 @@ pub fn LoadStringW(hInstance: usize, uID: u32, lpBuffer_ptr: usize, nBufferMax: 
     return 0;
 }
 
-pub fn stub_LoadAcceleratorsA(hInstance: usize, lpTableName: usize) callconv(w32cc.WINAPI) usize {
-    _ = hInstance;
-    if (trace.enable_tracing) {
-        if (lpTableName <= 0xFFFF) {
-            trace.print("USER32: LoadAcceleratorsA(ID={d})\n", .{lpTableName});
-        } else {
-            trace.print("USER32: LoadAcceleratorsA(Name={s})\n", .{trace.c_span(lpTableName)});
-        }
-    }
-    return 0xACCE0001; // Dummy accelerator table handle
-}
-
-pub fn stub_LoadAcceleratorsW(hInstance: usize, lpTableName: usize) callconv(w32cc.WINAPI) usize {
-    _ = hInstance;
-    if (trace.enable_tracing) {
-        const window = @import("window.zig");
-        if (lpTableName <= 0xFFFF) {
-            trace.print("USER32: LoadAcceleratorsW(ID={d})\n", .{lpTableName});
-        } else {
-            trace.print("USER32: LoadAcceleratorsW(Name={s})\n", .{window.wideToUtf8(lpTableName)});
-        }
-    }
-    return 0xACCE0001; // Dummy accelerator table handle
-}
-
+/// Partially implemented: see `loadImage`.
 pub fn stub_LoadImageA(hInstance: usize, name: usize, img_type: u32, cx: i32, cy: i32, fuLoad: u32) callconv(w32cc.WINAPI) usize {
-    _ = hInstance;
-    _ = cx;
-    _ = cy;
-    _ = fuLoad;
-    if (trace.enable_tracing) {
-        if (name <= 0xFFFF) {
-            trace.print("USER32: LoadImageA(ID={d}, type={d})\n", .{ name, img_type });
-        } else {
-            trace.print("USER32: LoadImageA(Name={s}, type={d})\n", .{ trace.c_span(name), img_type });
-        }
-    }
-    return 0x11A6E001; // Dummy image handle
+    return loadImage(hInstance, name, img_type, cx, cy, fuLoad, false);
 }
 
+/// Partially implemented: see `loadImage`.
 pub fn stub_LoadImageW(hInstance: usize, name: usize, img_type: u32, cx: i32, cy: i32, fuLoad: u32) callconv(w32cc.WINAPI) usize {
-    _ = hInstance;
-    _ = cx;
-    _ = cy;
-    _ = fuLoad;
-    if (trace.enable_tracing) {
-        const window = @import("window.zig");
-        if (name <= 0xFFFF) {
-            trace.print("USER32: LoadImageW(ID={d}, type={d})\n", .{ name, img_type });
-        } else {
-            trace.print("USER32: LoadImageW(Name={s}, type={d})\n", .{ window.wideToUtf8(name), img_type });
-        }
+    return loadImage(hInstance, name, img_type, cx, cy, fuLoad, true);
+}
+
+/// Loads a bitmap resource in its own size, the icon nearest to `cx`, or a cursor. A file
+/// gets a handle that stands for none.
+fn loadImage(hInstance: usize, name: usize, img_type: u32, cx: i32, cy: i32, flags: u32, wide: bool) usize {
+    if (trace.enable_tracing) trace.print("USER32: LoadImage(0x{X}, type={d}, {d}x{d}, flags={x})\n", .{ name, img_type, cx, cy, flags });
+    const IMAGE_BITMAP = 0;
+    const LR_LOADFROMFILE = 0x0010;
+    const LR_LOADMAP3DCOLORS = 0x1000;
+    if (img_type == IMAGE_BITMAP and flags & LR_LOADFROMFILE == 0) {
+        const GetSysColor = @import("display.zig").GetSysColor;
+        const grays = [_]ColorMap{
+            .{ 0x808080, GetSysColor(16) }, // COLOR_3DSHADOW
+            .{ 0xC0C0C0, GetSysColor(15) }, // COLOR_3DFACE
+            .{ 0xDFDFDF, GetSysColor(22) }, // COLOR_3DLIGHT
+        };
+        const bitmap = loadBitmapFromPE(hInstance, name, wide, if (flags & LR_LOADMAP3DCOLORS != 0) &grays else &.{});
+        if (bitmap != 0) return bitmap;
     }
-    return 0x11A6E001; // Dummy image handle
+    const IMAGE_CURSOR = 2;
+    if (img_type == IMAGE_CURSOR and flags & LR_LOADFROMFILE == 0) {
+        const cursor = @import("cursor.zig");
+        return if (wide) cursor.LoadCursorW(hInstance, name) else cursor.LoadCursorA(hInstance, name);
+    }
+    const IMAGE_ICON = 1;
+    if (img_type == IMAGE_ICON and flags & LR_LOADFROMFILE == 0) {
+        const size: u16 = if (cx > 0) std.math.lossyCast(u16, cx) else 32;
+        if (hInstance == 0) if (systemIcon(name, size <= 16)) |handle| return handle;
+        if (@import("icon.zig").load(hInstance, name, wide, size)) |handle| return handle;
+    }
+    return 0x11A6E001;
 }
 
 /// The resource an instance, 0 for the program itself, has under an id or a name.
@@ -351,75 +348,122 @@ pub fn find(resource_type: u32, hInstance: usize, name: usize, wide: bool) ?[]co
     return module.getResourceByKeys(.{ .id = resource_type }, if (wide) resourceKey(u16, name) else resourceKey(u8, name));
 }
 
-fn loadBitmapFromPE(hInst: usize, lpBitmapName: usize) usize {
-    const mod = state.moduleForInstance(hInst);
-    if (mod) |m| {
-        if (lpBitmapName <= 0xFFFF) {
-            // RT_BITMAP is 2
-            if (m.getResource(2, @as(u32, @intCast(lpBitmapName)))) |bmp_data| {
-                // The header is PE-file data and bmp_data may be shorter
-                // than a BITMAPINFOHEADER; refuse before reading it, and
-                // before sizing an allocation from its dimensions.
-                if (bmp_data.len < @sizeOf(w32.BITMAPINFOHEADER)) return 0;
-                const hdr = @as(*const w32.BITMAPINFOHEADER, @ptrCast(@alignCast(bmp_data.ptr)));
-                // i64 abs: -INT32_MIN has no i32 counterpart.
-                const w64: u64 = @intCast(@abs(@as(i64, hdr.biWidth)));
-                const h64: u64 = @intCast(@abs(@as(i64, hdr.biHeight)));
-                const bitcount = hdr.biBitCount;
+/// COLORMAP: a color of the bitmap and the one it becomes, both COLORREF.
+const ColorMap = [2]u32;
 
-                // u64 product checked against the same cap the GDI bitmap
-                // constructors enforce, before allocating: in u32,
-                // 32768*32768*4 wraps to 0.
-                const gdi32_pre = @import("../gdi32.zig");
-                const total: u64 = w64 * h64 * 4;
-                if (total > gdi32_pre.max_dib_bytes) {
-                    if (trace.enable_tracing) trace.print("USER32: LoadBitmap refused {d}x{d} ({d} bytes, past max_dib_bytes)\n", .{ w64, h64, total });
-                    return 0;
-                }
-                const w: u32 = @intCast(w64);
-                const h: u32 = @intCast(h64);
-                const bytes: usize = @intCast(total);
-                const buf = std.heap.page_allocator.alloc(u8, bytes) catch |err| {
-                    @import("../../log.zig").err("USER32: LoadBitmap: cannot allocate {d} bytes for {d}x{d} resource: {t}", .{ bytes, w, h, err });
-                    @import("../kernel32/error.zig").SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
-                    return 0;
-                };
-                @memset(buf, 0);
+/// Loads a bitmap with the system colors in place of the ones it was drawn with,
+/// or with the `iNumMaps` colors of `lpColorMap`.
+/// Implementation status: Partially implemented (CMB_MASKED makes no mask)
+pub fn CreateMappedBitmap(hInstance: usize, idBitmap: usize, wFlags: u32, lpColorMap: usize, iNumMaps: i32) callconv(w32cc.WINAPI) usize {
+    if (trace.enable_tracing) trace.print("COMCTL32: CreateMappedBitmap(ID={d}, flags={x}, maps={d})\n", .{ idBitmap, wFlags, iNumMaps });
+    const GetSysColor = @import("display.zig").GetSysColor;
+    const system = [_]ColorMap{
+        .{ 0x000000, GetSysColor(18) }, // COLOR_BTNTEXT
+        .{ 0x808080, GetSysColor(16) }, // COLOR_BTNSHADOW
+        .{ 0xC0C0C0, GetSysColor(15) }, // COLOR_BTNFACE
+        .{ 0xFFFFFF, GetSysColor(20) }, // COLOR_BTNHIGHLIGHT
+    };
+    const maps: []align(1) const ColorMap = if (lpColorMap != 0 and iNumMaps > 0)
+        @as([*]align(1) const ColorMap, @ptrFromInt(trace.addr(lpColorMap)))[0..@min(@as(u32, @intCast(iNumMaps)), 256)]
+    else
+        &system;
+    return loadBitmapFromPE(hInstance, idBitmap, false, maps);
+}
 
-                const palette_num_colors: u32 = if (hdr.biClrUsed > 0) hdr.biClrUsed else if (bitcount <= 8) @as(u32, 1) << @as(u5, @intCast(bitcount)) else 0;
-                // biSize and the palette count are PE-supplied: the pixel
-                // array must start inside the resource bytes, or a forged
-                // header points the blit's source past the mapping.
-                const bits_offset64: u64 = @as(u64, hdr.biSize) + @as(u64, palette_num_colors) * 4;
-                if (bits_offset64 > bmp_data.len) {
-                    std.heap.page_allocator.free(buf);
-                    return 0;
-                }
-                const bits_offset: usize = @intCast(bits_offset64);
-                const lpvBits = @intFromPtr(bmp_data.ptr) + bits_offset;
-                const lpbmi = @intFromPtr(bmp_data.ptr);
+fn loadBitmapFromPE(hInst: usize, name: usize, wide: bool, maps: []align(1) const ColorMap) usize {
+    const RT_BITMAP = 2;
+    if (find(RT_BITMAP, hInst, name, wide)) |bmp_data| {
+        // The header is PE-file data and bmp_data may be shorter
+        // than a BITMAPINFOHEADER; refuse before reading it, and
+        // before sizing an allocation from its dimensions.
+        if (bmp_data.len < @sizeOf(w32.BITMAPINFOHEADER)) return 0;
+        const hdr = @as(*const w32.BITMAPINFOHEADER, @ptrCast(@alignCast(bmp_data.ptr)));
+        // i64 abs: -INT32_MIN has no i32 counterpart.
+        const w64: u64 = @intCast(@abs(@as(i64, hdr.biWidth)));
+        const h64: u64 = @intCast(@abs(@as(i64, hdr.biHeight)));
+        const bitcount = hdr.biBitCount;
 
-                const drawing = @import("../gdi32/drawing.zig");
-                drawing.blitDIBToBufferAt(lpvBits, lpbmi, buf, w, h, 0, 0, 0, 0, w, h, null, 0x00CC0020); // SRCCOPY
-
-                const gdi32 = @import("../gdi32.zig");
-                const handle = gdi32.nextHandle();
-                // Owned allocation: DeleteObject releases it, so reload
-                // cycles (per-dialog, per-state icons) don't grow the heap.
-                if (!gdi32.registerDib(handle, @intFromPtr(buf.ptr), w, h, 32, bytes, true)) {
-                    std.heap.page_allocator.free(buf);
-                    return 0;
-                }
-                if (trace.enable_tracing) trace.print("USER32: LoadBitmap loaded {d}x{d} bpp={d} from PE resource\n", .{ w, h, bitcount });
-                return handle;
-            }
+        // u64 product checked against the same cap the GDI bitmap
+        // constructors enforce, before allocating: in u32,
+        // 32768*32768*4 wraps to 0.
+        const gdi32_pre = @import("../gdi32.zig");
+        const total: u64 = w64 * h64 * 4;
+        if (total > gdi32_pre.max_dib_bytes) {
+            if (trace.enable_tracing) trace.print("USER32: LoadBitmap refused {d}x{d} ({d} bytes, past max_dib_bytes)\n", .{ w64, h64, total });
+            return 0;
         }
+        const w: u32 = @intCast(w64);
+        const h: u32 = @intCast(h64);
+        const bytes: usize = @intCast(total);
+        const buf = std.heap.page_allocator.alloc(u8, bytes) catch |err| {
+            @import("../../log.zig").err("USER32: LoadBitmap: cannot allocate {d} bytes for {d}x{d} resource: {t}", .{ bytes, w, h, err });
+            @import("../kernel32/error.zig").SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
+            return 0;
+        };
+        @memset(buf, 0);
+
+        const palette_num_colors: u32 = if (hdr.biClrUsed > 0) hdr.biClrUsed else if (bitcount <= 8) @as(u32, 1) << @as(u5, @intCast(bitcount)) else 0;
+        // biSize and the palette count are PE-supplied: the pixel
+        // array must start inside the resource bytes, or a forged
+        // header points the blit's source past the mapping.
+        const bits_offset64: u64 = @as(u64, hdr.biSize) + @as(u64, palette_num_colors) * 4;
+        if (bits_offset64 > bmp_data.len) {
+            std.heap.page_allocator.free(buf);
+            return 0;
+        }
+        const bits_offset: usize = @intCast(bits_offset64);
+        const mapped: []align(4) u8 = if (maps.len > 0) std.heap.page_allocator.alignedAlloc(u8, .@"4", bmp_data.len) catch {
+            std.heap.page_allocator.free(buf);
+            @import("../kernel32/error.zig").SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
+            return 0;
+        } else &.{};
+        defer std.heap.page_allocator.free(mapped);
+        if (maps.len > 0) {
+            @memcpy(mapped, bmp_data);
+            mapColors(mapped[hdr.biSize..bits_offset], maps);
+        }
+        const lpbmi = @intFromPtr(if (maps.len > 0) mapped.ptr else bmp_data.ptr);
+        const lpvBits = lpbmi + bits_offset;
+
+        const drawing = @import("../gdi32/drawing.zig");
+        drawing.blitDIBToBufferAt(lpvBits, lpbmi, buf, w, h, 0, 0, 0, 0, w, h, null, 0x00CC0020); // SRCCOPY
+
+        const gdi32 = @import("../gdi32.zig");
+        const handle = gdi32.nextHandle();
+        // Owned allocation: DeleteObject releases it, so reload
+        // cycles (per-dialog, per-state icons) don't grow the heap.
+        if (!gdi32.registerDib(handle, @intFromPtr(buf.ptr), w, h, 32, bytes, true)) {
+            std.heap.page_allocator.free(buf);
+            return 0;
+        }
+        if (trace.enable_tracing) trace.print("USER32: LoadBitmap loaded {d}x{d} bpp={d} from PE resource\n", .{ w, h, bitcount });
+        return handle;
     }
     return 0;
 }
 
-fn loadBitmap(hInstance: usize, lpBitmapName: usize) usize {
-    const bmp = loadBitmapFromPE(if (hInstance != 0) hInstance else state.main_module_handle, lpBitmapName);
+/// Replaces colors of a table of RGBQUADs.
+fn mapColors(table: []u8, maps: []align(1) const ColorMap) void {
+    var at: usize = 0;
+    while (at + 4 <= table.len) : (at += 4) {
+        const quad = table[at..][0..3]; // blue, green, red
+        const color = @as(u32, quad[0]) << 16 | @as(u32, quad[1]) << 8 | quad[2];
+        for (maps) |map| if (map[0] == color) {
+            quad.* = .{ @truncate(map[1] >> 16), @truncate(map[1] >> 8), @truncate(map[1]) };
+            break;
+        };
+    }
+}
+
+test "mapColors replaces each color once" {
+    var table = [_]u8{ 0xC0, 0xC0, 0xC0, 0, 0x00, 0x00, 0xFF, 7, 0x10, 0x20, 0x30, 0 };
+    // The second entry would change the result of the first.
+    mapColors(&table, &.{ .{ 0xC0C0C0, 0x0000FF }, .{ 0x0000FF, 0x302010 } });
+    try std.testing.expectEqualSlices(u8, &.{ 0x00, 0x00, 0xFF, 0, 0x30, 0x20, 0x10, 7, 0x10, 0x20, 0x30, 0 }, &table);
+}
+
+fn loadBitmap(hInstance: usize, lpBitmapName: usize, wide: bool) usize {
+    const bmp = loadBitmapFromPE(hInstance, lpBitmapName, wide, &.{});
     return if (bmp != 0) bmp else 0xB17B0001; // Dummy bitmap handle
 }
 
@@ -431,7 +475,7 @@ pub fn LoadBitmapA(hInstance: usize, lpBitmapName: usize) callconv(w32cc.WINAPI)
             trace.print("USER32: LoadBitmapA(Name={s})\n", .{trace.c_span(lpBitmapName)});
         }
     }
-    return loadBitmap(hInstance, lpBitmapName);
+    return loadBitmap(hInstance, lpBitmapName, false);
 }
 
 pub fn LoadBitmapW(hInstance: usize, lpBitmapName: usize) callconv(w32cc.WINAPI) usize {
@@ -443,7 +487,7 @@ pub fn LoadBitmapW(hInstance: usize, lpBitmapName: usize) callconv(w32cc.WINAPI)
             trace.print("USER32: LoadBitmapW(Name={s})\n", .{window.wideToUtf8(lpBitmapName)});
         }
     }
-    return loadBitmap(hInstance, lpBitmapName);
+    return loadBitmap(hInstance, lpBitmapName, true);
 }
 
 // Tests

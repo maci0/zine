@@ -1474,17 +1474,13 @@ pub fn InterlockedExchange(target: usize, value: i32) callconv(w32cc.WINAPI) i32
     return @atomicRmw(i32, ptr, .Xchg, value, .seq_cst);
 }
 
-// File Change Notifications (stub)
+// File change notifications
 
-var next_change_handle: usize = 0xCE000001;
-
+/// An event that is never signaled: nobody watches the folder.
 /// Implementation status: No-op fallback
-pub fn stub_FindFirstChangeNotificationW(path_ptr: usize, watch_subtree: i32, filter: u32) callconv(w32cc.WINAPI) usize {
-    _ = path_ptr;
-    _ = watch_subtree;
-    _ = filter;
-    const h = @atomicRmw(usize, &next_change_handle, .Add, 1, .monotonic);
-    if (trace.enable_tracing) trace.print("KERNEL32: FindFirstChangeNotificationW -> {x}\n", .{h});
+pub fn stub_FindFirstChangeNotificationW(_: usize, _: i32, _: u32) callconv(w32cc.WINAPI) usize {
+    const h = CreateEventA(0, 1, 0, 0);
+    if (trace.enable_tracing) trace.print("KERNEL32: FindFirstChangeNotification -> {x}\n", .{h});
     return h;
 }
 

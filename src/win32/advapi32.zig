@@ -10,6 +10,7 @@ const security = @import("advapi32/security.zig");
 const services = @import("advapi32/services.zig");
 
 const ERROR_NO_MORE_ITEMS = 259;
+const STATUS_NOT_IMPLEMENTED = 0xC0000002;
 
 /// Every export by name, shared with the standalone DLL.
 pub const exports = .{
@@ -21,6 +22,7 @@ pub const exports = .{
     .{ "RegDeleteKeyA", &registry.RegDeleteKeyA },
     .{ "RegDeleteValueA", &registry.stub_RegDeleteValueA },
     .{ "RegEnumKeyExA", &registry.stub_RegEnumKeyExA },
+    .{ "RegEnumKeyExW", &registry.RegEnumKeyExW },
     .{ "RegEnumKeyA", failing(4, ERROR_NO_MORE_ITEMS) },
     .{ "RegQueryInfoKeyA", &registry.RegQueryInfoKeyA },
     .{ "RegFlushKey", stub_args(1) },
@@ -45,7 +47,7 @@ pub const exports = .{
     .{ "RegSetValueW", &registry.stub_RegSetValueW },
     .{ "RegEnumKeyW", failing(4, ERROR_NO_MORE_ITEMS) },
     .{ "LookupPrivilegeValueA", stub_args(3) },
-    .{ "GetTokenInformation", &security.stub_GetTokenInformation },
+    .{ "GetTokenInformation", &security.GetTokenInformation },
     .{ "OpenThreadToken", &security.stub_OpenThreadToken },
     .{ "RegQueryValueW", &registry.stub_RegQueryValueW },
     .{ "QueryServiceStatus", &services.QueryServiceStatus },
@@ -70,9 +72,18 @@ pub const exports = .{
     .{ "LookupAccountSidW", stub_args(7) },
     .{ "FreeSid", &security.FreeSid },
     .{ "GetUserNameW", &services.GetUserNameW },
-    .{ "LookupAccountNameW", stub_args(7) },
+    .{ "ConvertSidToStringSidA", &security.ConvertSidToStringSid(u8).convert },
+    .{ "ConvertSidToStringSidW", &security.ConvertSidToStringSid(u16).convert },
+    .{ "GetSidIdentifierAuthority", &security.GetSidIdentifierAuthority },
+    .{ "GetSidSubAuthority", &security.GetSidSubAuthority },
+    .{ "GetSidSubAuthorityCount", &security.GetSidSubAuthorityCount },
+    .{ "LookupAccountNameA", &security.LookupAccountName(u8).lookup },
+    .{ "LookupAccountNameW", &security.LookupAccountName(u16).lookup },
     .{ "LookupAccountSidA", stub_args(7) },
     .{ "DeleteAce", answering(2, 1, .{}) },
+    .{ "LsaOpenPolicy", failing(4, STATUS_NOT_IMPLEMENTED) },
+    .{ "LsaAddAccountRights", failing(4, STATUS_NOT_IMPLEMENTED) },
+    .{ "LsaClose", stub_args(1) },
     .{ "RegSetValueA", &registry.stub_RegSetValueA },
     .{ "RegQueryValueA", &registry.stub_RegQueryValueA },
     .{ "RegEnumValueW", failing(8, ERROR_NO_MORE_ITEMS) },
@@ -81,8 +92,10 @@ pub const exports = .{
     .{ "GetSecurityDescriptorControl", stub_args(3) },
     .{ "QueryServiceConfigA", stub_args(4) },
     // --- Security / service stubs ---
-    .{ "CheckTokenMembership", answering(3, 1, .{}) },
+    .{ "CheckTokenMembership", &security.CheckTokenMembership },
     .{ "AllocateAndInitializeSid", &security.stub_AllocateAndInitializeSid },
+    .{ "SetEntriesInAclA", &security.SetEntriesInAcl },
+    .{ "SetEntriesInAclW", &security.SetEntriesInAcl },
     .{ "DeregisterEventSource", answering(1, 1, .{}) },
     .{ "ReportEventW", stub_args(9) },
     .{ "RegisterEventSourceW", stub_args(2) },

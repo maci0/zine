@@ -44,11 +44,36 @@ fn takeRect(reader: *std.Io.Reader) ![4]u16 {
     return rect;
 }
 
-/// Skips a menu or class field: 0xFFFF and an ordinal, or a NUL-terminated string.
-fn skipNameOrOrdinal(reader: *std.Io.Reader) !void {
-    var c = try reader.takeInt(u16, .little);
-    if (c == 0xFFFF) return reader.discardAll(2);
-    while (c != 0) c = try reader.takeInt(u16, .little);
+/// A menu or class field of a template.
+pub const Name = union(enum) {
+    none,
+    ordinal: u16,
+    /// UTF-16 with its NUL, inside the template.
+    string: []const u8,
+
+    /// 0xFFFF and an ordinal, or a NUL-terminated string.
+    fn take(reader: *std.Io.Reader, data: []const u8) !Name {
+        const start = reader.seek;
+        var c = try reader.takeInt(u16, .little);
+        if (c == 0xFFFF) return .{ .ordinal = try reader.takeInt(u16, .little) };
+        if (c == 0) return .none;
+        while (c != 0) c = try reader.takeInt(u16, .little);
+        return .{ .string = data[start..reader.seek] };
+    }
+};
+
+/// The menu and the window class a template names, and the title.
+pub const Names = struct { menu: Name = .none, class: Name = .none, title: Name = .none };
+
+/// Reads them from a template, none when it ends before.
+pub fn parseNames(data: []const u8) Names {
+    var reader = std.Io.Reader.fixed(data);
+    // Before them: DLGTEMPLATEEX has 26 bytes, DLGTEMPLATE 18.
+    const is_dialogex = data.len >= 4 and std.mem.readInt(u32, data[0..4], .little) == 0xFFFF_0001;
+    reader.discardAll(if (is_dialogex) 26 else 18) catch return .{};
+    var names: Names = .{};
+    inline for (.{ "menu", "class", "title" }) |name| @field(names, name) = Name.take(&reader, data) catch break;
+    return names;
 }
 
 /// Parses a binary dialog resource from a PE module and returns its JSON representation.
@@ -84,8 +109,8 @@ pub fn parseDialogData(allocator: std.mem.Allocator, data: []const u8) !?[]const
     const cdit = try reader.takeInt(u16, .little);
     const dlg = try takeRect(&reader);
 
-    try skipNameOrOrdinal(&reader); // menu
-    try skipNameOrOrdinal(&reader); // window class
+    _ = try Name.take(&reader, data); // menu
+    _ = try Name.take(&reader, data); // window class
 
     var scratch: std.ArrayList(u8) = .empty;
     defer scratch.deinit(allocator);
@@ -107,6 +132,7 @@ pub fn parseDialogData(allocator: std.mem.Allocator, data: []const u8) !?[]const
     try json_utils.writeJsonString(w, scratch.items);
     try w.print("\", \"x\": {d}, \"y\": {d}, \"cx\": {d}, \"cy\": {d}, \"items\": [", .{ dlg[0], dlg[1], dlg[2], dlg[3] });
 
+    var used: std.StaticBitSet(1 << 16) = .empty;
     var i: usize = 0;
     while (i < cdit) : (i += 1) {
         // align to DWORD
@@ -117,11 +143,18 @@ pub fn parseDialogData(allocator: std.mem.Allocator, data: []const u8) !?[]const
 
         // DLGITEMTEMPLATEEX: helpID(4), exStyle(4), style(4), x(2), y(2), cx(2), cy(2), id(4)
         // DLGITEMTEMPLATE: style(4), exStyle(4), x(2), y(2), cx(2), cy(2), id(2)
-        if (is_dialogex) try reader.discardAll(8);
-        const item_style = try reader.takeInt(u32, .little);
-        if (!is_dialogex) try reader.discardAll(4);
+        if (is_dialogex) try reader.discardAll(4);
+        const first = try reader.takeInt(u32, .little);
+        const second = try reader.takeInt(u32, .little);
+        const item_style, const exstyle = if (is_dialogex) .{ second, first } else .{ first, second };
         const rect = try takeRect(&reader);
-        const id = try reader.takeInt(u16, .little);
+        // Several controls can have the id IDC_STATIC, 0xFFFF, or by mistake another.
+        // Each then gets one past the 16 bits of the others, by which the frontend tells
+        // them apart, and `ctrl_id` has that of the template.
+        const template_id = try reader.takeInt(u16, .little);
+        const repeated = template_id != 0xFFFF and used.isSet(template_id);
+        used.set(template_id);
+        const id: usize = if (template_id == 0xFFFF or repeated) 0x10000 + i else template_id;
         if (is_dialogex) try reader.discardAll(2); // the id's high word
 
         // Window Class array - capture the class name
@@ -149,21 +182,25 @@ pub fn parseDialogData(allocator: std.mem.Allocator, data: []const u8) !?[]const
         }
 
         if (i > 0) try w.writeAll(", ");
-        try w.print("{{\"id\": {d}, \"x\": {d}, \"y\": {d}, \"cx\": {d}, \"cy\": {d}, \"style\": {d}, \"class\": \"", .{ id, rect[0], rect[1], rect[2], rect[3], item_style });
+        try w.print("{{\"id\": {d}, \"x\": {d}, \"y\": {d}, \"cx\": {d}, \"cy\": {d}, \"style\": {d}, \"exstyle\": {d}, \"class\": \"", .{ id, rect[0], rect[1], rect[2], rect[3], item_style, exstyle });
         try json_utils.writeJsonString(w, class_name);
         try w.writeAll("\", \"text\": \"");
 
         // Title array (reuse scratch now that class_name has been written)
         c = try reader.takeInt(u16, .little);
+        var resource: u16 = 0; // An ordinal: the icon or bitmap of a static.
         if (c == 0xFFFF) {
-            _ = try reader.takeInt(u16, .little);
+            resource = try reader.takeInt(u16, .little);
         } else {
             // The first unit was already consumed; CR/LF pairs become a single
             // LF, as the resource compiler stores multi-line text that way.
             try readUtf16StringInto(allocator, &scratch, &reader, c, true);
             try json_utils.writeJsonString(w, scratch.items);
         }
-        try w.writeAll("\"}");
+        try w.writeAll("\"");
+        if (resource != 0) try w.print(", \"resource\": {d}", .{resource});
+        if (repeated) try w.print(", \"ctrl_id\": {d}", .{template_id});
+        try w.writeByte('}');
 
         const creation_data_len = try reader.takeInt(u16, .little);
         try reader.discardAll(creation_data_len);
@@ -251,4 +288,50 @@ test "parseDialogData: a string class name gets the spelling the UIs compare" {
     const json = (try parseDialogData(testing.allocator, std.mem.sliceAsBytes(&(header ++ item)))).?;
     defer testing.allocator.free(json);
     try testing.expect(std.mem.find(u8, json, "\"class\": \"Button\"") != null);
+}
+
+test "parseNames reads the menu and class of both template forms" {
+    const names = [_]u16{ 0xFFFF, 107, 'S', 'c', 'i', 0 };
+    const plain = [_]u16{ 0, 0, 0, 0, 0, 0, 0, 0, 0 } ++ names;
+    const extended = [_]u16{ 1, 0xFFFF } ++ [_]u16{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } ++ names;
+    for ([_][]const u8{ std.mem.sliceAsBytes(&plain), std.mem.sliceAsBytes(&extended) }) |data| {
+        const got = parseNames(data);
+        try std.testing.expectEqual(@as(u16, 107), got.menu.ordinal);
+        try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(names[2..]), got.class.string);
+        // Cut short, it names what came before.
+        try std.testing.expectEqual(Name.none, parseNames(data[0 .. data.len - 1]).class);
+        try std.testing.expectEqual(Name.none, parseNames(data[0..10]).menu);
+    }
+}
+
+test "parseDialogData: controls without an id get one each, a numbered title its resource" {
+    // Two STATIC controls (class ordinal 0x0082) with id 0xFFFF, the first of the
+    // icon 5 and with WS_EX_CLIENTEDGE.
+    const header = [_]u16{ 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0 };
+    const icon = [_]u16{ 3, 0, 0x200, 0, 0, 0, 0, 0, 0xFFFF, 0xFFFF, 0x82, 0xFFFF, 5, 0 };
+    const text = [_]u16{ 0, 0, 0, 0, 0, 0, 0, 0, 0xFFFF, 0xFFFF, 0x82, 'a', 0, 0 };
+    const data = header ++ icon ++ text;
+    const json = (try parseDialogData(std.testing.allocator, std.mem.sliceAsBytes(&data))).?;
+    defer std.testing.allocator.free(json);
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, json, .{});
+    defer parsed.deinit();
+    const items = parsed.value.object.get("items").?.array.items;
+    try std.testing.expectEqual([2]i64{ 0x10000, 0x10001 }, [2]i64{ items[0].object.get("id").?.integer, items[1].object.get("id").?.integer });
+    try std.testing.expectEqual(@as(i64, 5), items[0].object.get("resource").?.integer);
+    try std.testing.expectEqual(@as(i64, 0x200), items[0].object.get("exstyle").?.integer);
+    try std.testing.expectEqualStrings("a", items[1].object.get("text").?.string);
+}
+
+test "parseDialogData: the second control with an id gets another, and keeps its own beside it" {
+    const header = [_]u16{ 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0 };
+    const control = [_]u16{ 0, 0, 0, 0, 0, 0, 0, 0, 7, 0xFFFF, 0x82, 'a', 0, 0 };
+    const data = header ++ control ++ control;
+    const json = (try parseDialogData(std.testing.allocator, std.mem.sliceAsBytes(&data))).?;
+    defer std.testing.allocator.free(json);
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, json, .{});
+    defer parsed.deinit();
+    const items = parsed.value.object.get("items").?.array.items;
+    try std.testing.expectEqual([2]i64{ 7, 0x10001 }, [2]i64{ items[0].object.get("id").?.integer, items[1].object.get("id").?.integer });
+    try std.testing.expectEqual(null, items[0].object.get("ctrl_id"));
+    try std.testing.expectEqual(7, items[1].object.get("ctrl_id").?.integer);
 }

@@ -178,6 +178,31 @@ pub fn GetWindowsDirectoryW(lpBuffer: usize, uSize: u32) callconv(w32cc.WINAPI) 
     return copyAnsiString(u16, windows_directory, lpBuffer, uSize);
 }
 
+const drives = "C:\\\x00";
+
+/// Bit 2 is C:, the only drive.
+/// Implementation status: Fully implemented
+pub fn GetLogicalDrives() callconv(w32cc.WINAPI) u32 {
+    return 1 << 2;
+}
+
+/// Implementation status: Fully implemented
+pub fn GetLogicalDriveStringsA(nBufferLength: u32, lpBuffer: usize) callconv(w32cc.WINAPI) u32 {
+    return copyAnsiString(u8, drives, lpBuffer, nBufferLength);
+}
+
+/// Implementation status: Fully implemented
+pub fn GetLogicalDriveStringsW(nBufferLength: u32, lpBuffer: usize) callconv(w32cc.WINAPI) u32 {
+    return copyAnsiString(u16, drives, lpBuffer, nBufferLength);
+}
+
+test "the drive strings end with an empty one" {
+    var buf: [8]u16 = @splat(0xFFFF);
+    try std.testing.expectEqual(5, GetLogicalDriveStringsW(0, 0));
+    try std.testing.expectEqual(4, GetLogicalDriveStringsW(buf.len, @intFromPtr(&buf)));
+    try std.testing.expectEqualSlices(u16, &.{ 'C', ':', '\\', 0, 0, 0xFFFF }, buf[0..6]);
+}
+
 /// The longest path GetFullPathName resolves.
 const max_full_path = 2048;
 

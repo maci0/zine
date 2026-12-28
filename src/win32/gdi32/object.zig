@@ -100,6 +100,8 @@ pub fn stub_DeleteObject(h: usize) callconv(w32cc.WINAPI) i32 {
     // Stock objects may be "deleted" legally; GetStockObject re-registers
     // them lazily on next use.
     if (state.unregisterObjectCopy(h)) |obj| {
+        if (obj.data == .region) @import("region.zig").allocator.free(obj.data.region);
+        if (obj.data == .brush) if (obj.data.brush.pixels) |pixels| std.heap.page_allocator.destroy(pixels);
         if (obj.obj_type == .Bitmap and obj.data.bitmap.owned and obj.data.bitmap.alloc_len > 0) {
             const dib = obj.data.bitmap;
             const buf: [*]u8 = @ptrFromInt(dib.buffer);
@@ -110,9 +112,73 @@ pub fn stub_DeleteObject(h: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 /// Create a logical brush that has the specified solid color.
-/// Implementation status: Partially implemented
+/// Implementation status: Fully implemented
 pub fn CreateSolidBrush(crColor: u32) callconv(w32cc.WINAPI) usize {
     return createObject("CreateSolidBrush", .Brush, .{ .brush = .{ .color = crColor, .style = 0 } });
+}
+
+/// The rows of a hatch, HS_HORIZONTAL (0) to HS_DIAGCROSS (5).
+fn hatched(color: u32, hatch: usize) state.BrushData {
+    const rows = [6][8]u8{
+        .{ 0, 0, 0, 0xFF, 0, 0, 0, 0 },
+        @splat(0x08),
+        .{ 0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01 },
+        .{ 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80 },
+        .{ 0x08, 0x08, 0x08, 0xFF, 0x08, 0x08, 0x08, 0x08 },
+        .{ 0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81 },
+    };
+    return .{ .color = color, .style = if (hatch < rows.len) 2 else 0, .bits = if (hatch < rows.len) rows[hatch] else @splat(0) };
+}
+
+/// Implementation status: Fully implemented
+pub fn CreateHatchBrush(iHatch: i32, color: u32) callconv(w32cc.WINAPI) usize {
+    return createObject("CreateHatchBrush", .Brush, .{ .brush = hatched(color, std.math.cast(usize, iHatch) orelse 6) });
+}
+
+/// The brush that repeats the corner of a surface, null when that has no pixels.
+fn patternOf(from: *const surface.Surface, mono: bool) ?state.BrushData {
+    if (from.w == 0 or from.h == 0) return null;
+    // One smaller than 8x8 repeats itself.
+    var brush: state.BrushData = .{ .color = 0x808080, .style = 3 };
+    var pixels: [64]u32 = undefined;
+    for (&pixels, 0..) |*pixel, i| {
+        pixel.* = from.getPixel(@intCast(i % 8 % from.w), @intCast(i / 8 % from.h));
+        if (mono and pixel.* != 0) brush.bits[i / 8] |= @as(u8, 0x80) >> @intCast(i % 8);
+    }
+    if (mono) return brush;
+    const kept = std.heap.page_allocator.create([64]u32) catch return null;
+    kept.* = pixels;
+    brush.pixels = kept;
+    brush.color = pixels[0];
+    return brush;
+}
+
+/// Implementation status: Partially implemented (the first 8x8 pixels of a larger bitmap)
+pub fn CreatePatternBrush(hbm: usize) callconv(w32cc.WINAPI) usize {
+    if (trace.enable_tracing) trace.print("GDI32: CreatePatternBrush(0x{x})\n", .{hbm});
+    const bitmap = state.findDibCopy(hbm) orelse return 0;
+    const brush = patternOf(&.ofBitmap(&bitmap), bitmap.bpp == 1 and bitmap.palette == 0) orelse return 0;
+    return createBrush("CreatePatternBrush", brush);
+}
+
+/// A brush of the pixels of a DIB that follow its header.
+/// Implementation status: Partially implemented (as CreatePatternBrush; no palette-index color table)
+pub fn CreateDIBPatternBrushPt(lpPackedDIB: usize, iUsage: u32) callconv(w32cc.WINAPI) usize {
+    _ = iUsage;
+    if (lpPackedDIB == 0) return 0;
+    const bmi = trace.addr(lpPackedDIB);
+    const hdr = surface.readHeader(bmi);
+    const bits = bmi + surface.bitsOffset(&hdr);
+    var dib: @import("drawing.zig").DibSource = .{};
+    defer dib.deinit();
+    if (!dib.open(bits, bmi, null)) return 0;
+    return createBrush("CreateDIBPatternBrushPt", patternOf(&dib.surface, false) orelse return 0);
+}
+
+fn createBrush(api: []const u8, brush: state.BrushData) usize {
+    const handle = createObject(api, .Brush, .{ .brush = brush });
+    if (handle == 0) if (brush.pixels) |pixels| std.heap.page_allocator.destroy(pixels);
+    return handle;
 }
 
 test "DeleteObject removes entries so create/delete cycles stay bounded" {
@@ -148,7 +214,7 @@ test "region handles are registered so DeleteObject frees their slot" {
     }
     state.gdi_object_count = 0;
     for (0..8) |_| {
-        const h = stub_CreateRectRgn(0, 0, 1, 1);
+        const h = @import("clipping.zig").CreateRectRgn(0, 0, 1, 1);
         try std.testing.expect(h != 0);
         try std.testing.expectEqual(@as(i32, 1), stub_DeleteObject(h));
     }
@@ -156,7 +222,7 @@ test "region handles are registered so DeleteObject frees their slot" {
     for (0..state.gdi_objects.len) |i| {
         _ = CreateSolidBrush(@intCast(i));
     }
-    try std.testing.expectEqual(@as(usize, 0), stub_CreateRectRgn(0, 0, 1, 1));
+    try std.testing.expectEqual(@as(usize, 0), @import("clipping.zig").CreateRectRgn(0, 0, 1, 1));
 }
 
 test "GetObjectType reports the OBJ_ constant for each registered type" {
@@ -173,7 +239,7 @@ test "GetObjectType reports the OBJ_ constant for each registered type" {
     try std.testing.expectEqual(@as(u32, 1), GetObjectType(pen)); // OBJ_PEN
     const pal = stub_CreatePalette(0);
     try std.testing.expectEqual(@as(u32, 5), GetObjectType(pal)); // OBJ_PAL
-    const rgn = stub_CreateRectRgn(0, 0, 1, 1);
+    const rgn = @import("clipping.zig").CreateRectRgn(0, 0, 1, 1);
     try std.testing.expectEqual(@as(u32, 8), GetObjectType(rgn)); // OBJ_REGION
     try std.testing.expectEqual(@as(u32, 0), GetObjectType(0xDEADBEEF));
 }
@@ -265,7 +331,16 @@ pub fn CreateFontIndirectW(lplf: ?*align(1) const w32.LOGFONTA) callconv(w32cc.W
 fn logFontData(lplf: ?*align(1) const w32.LOGFONTA) state.FontData {
     // Delphi can place LOGFONT in a packed record, so field reads must allow byte alignment.
     const font = lplf orelse return .{};
-    return .{ .height = font.lfHeight, .width = font.lfWidth, .weight = font.lfWeight, .italic = font.lfItalic != 0, .charset = font.lfCharSet };
+    return .{
+        .height = font.lfHeight,
+        .width = font.lfWidth,
+        .weight = font.lfWeight,
+        .italic = font.lfItalic != 0,
+        .underline = font.lfUnderline != 0,
+        .strike_out = font.lfStrikeOut != 0,
+        .fixed_pitch = font.lfPitchAndFamily & 3 == 1,
+        .charset = font.lfCharSet,
+    };
 }
 
 fn createLogFont(api: []const u8, fd: state.FontData) usize {
@@ -584,23 +659,17 @@ pub fn stub_RealizePalette(_: usize) callconv(w32cc.WINAPI) u32 {
     return 0;
 }
 
-/// Create a rectangular region.
-/// Implementation status: Partially implemented
-pub fn stub_CreateRectRgn(_: i32, _: i32, _: i32, _: i32) callconv(w32cc.WINAPI) usize {
-    if (trace.enable_tracing) trace.print("GDI32: CreateRectRgn\n", .{});
-    return createObject("CreateRectRgn", .Region, .{ .none = {} });
-}
-
 /// Create a logical brush that has the style, color, and pattern specified in a LOGBRUSH structure.
 /// Implementation status: Partially implemented
 pub fn CreateBrushIndirect(lplb: usize) callconv(w32cc.WINAPI) usize {
-    var brush: state.BrushData = .{ .color = 0, .style = 0 };
-    if (lplb != 0) {
-        // LOGBRUSH: { UINT lbStyle; COLORREF lbColor; ULONG_PTR lbHatch; }
-        brush.style = @as(*align(1) const i32, @ptrFromInt(trace.addr(lplb))).*;
-        brush.color = @as(*align(1) const u32, @ptrFromInt(trace.addr(lplb + 4))).*;
-    }
-    return createObject("CreateBrushIndirect", .Brush, .{ .brush = brush });
+    // LOGBRUSH: { UINT lbStyle; COLORREF lbColor; ULONG_PTR lbHatch; }
+    const style, const color, const hatch = if (lplb != 0) @as(*align(1) const [3]u32, @ptrFromInt(trace.addr(lplb))).* else [3]u32{ 0, 0, 0 };
+    return switch (style) {
+        2 => CreateHatchBrush(@bitCast(hatch), color), // BS_HATCHED
+        3 => CreatePatternBrush(hatch), // BS_PATTERN
+        6 => CreateDIBPatternBrushPt(hatch, color), // BS_DIBPATTERNPT
+        else => createObject("CreateBrushIndirect", .Brush, .{ .brush = .{ .color = color, .style = @bitCast(style) } }),
+    };
 }
 
 /// Create a logical pen that has the style, width, and color specified in a structure.
@@ -618,14 +687,32 @@ pub fn CreatePenIndirect(lplgpn: usize) callconv(w32cc.WINAPI) usize {
 
 /// Create a logical font with the specified characteristics.
 /// Implementation status: Partially implemented (stores height, weight, face for metrics)
-pub fn CreateFontA(nHeight: i32, nWidth: i32, _: i32, _: i32, fnWeight: i32, fdwItalic: u32, _: u32, _: u32, fdwCharSet: u32, _: u32, _: u32, _: u32, _: u32, lpszFace: usize) callconv(w32cc.WINAPI) usize {
-    var fd: state.FontData = .{ .height = nHeight, .width = nWidth, .weight = fnWeight, .italic = fdwItalic != 0, .charset = fdwCharSet };
+pub fn CreateFontA(nHeight: i32, nWidth: i32, _: i32, _: i32, fnWeight: i32, fdwItalic: u32, fdwUnderline: u32, fdwStrikeOut: u32, fdwCharSet: u32, _: u32, _: u32, _: u32, fdwPitchAndFamily: u32, lpszFace: usize) callconv(w32cc.WINAPI) usize {
+    var fd: state.FontData = .{
+        .height = nHeight,
+        .width = nWidth,
+        .weight = fnWeight,
+        .italic = fdwItalic != 0,
+        .underline = fdwUnderline != 0,
+        .strike_out = fdwStrikeOut != 0,
+        .fixed_pitch = fdwPitchAndFamily & 3 == 1,
+        .charset = fdwCharSet,
+    };
     if (lpszFace != 0) setFaceName(&fd, @ptrFromInt(trace.addr(lpszFace)));
     return createLogFont("CreateFontA", fd);
 }
 
-pub fn CreateFontW(nHeight: i32, nWidth: i32, _: i32, _: i32, fnWeight: i32, fdwItalic: u32, _: u32, _: u32, fdwCharSet: u32, _: u32, _: u32, _: u32, _: u32, lpszFace: usize) callconv(w32cc.WINAPI) usize {
-    var fd: state.FontData = .{ .height = nHeight, .width = nWidth, .weight = fnWeight, .italic = fdwItalic != 0, .charset = fdwCharSet };
+pub fn CreateFontW(nHeight: i32, nWidth: i32, _: i32, _: i32, fnWeight: i32, fdwItalic: u32, fdwUnderline: u32, fdwStrikeOut: u32, fdwCharSet: u32, _: u32, _: u32, _: u32, fdwPitchAndFamily: u32, lpszFace: usize) callconv(w32cc.WINAPI) usize {
+    var fd: state.FontData = .{
+        .height = nHeight,
+        .width = nWidth,
+        .weight = fnWeight,
+        .italic = fdwItalic != 0,
+        .underline = fdwUnderline != 0,
+        .strike_out = fdwStrikeOut != 0,
+        .fixed_pitch = fdwPitchAndFamily & 3 == 1,
+        .charset = fdwCharSet,
+    };
     if (lpszFace != 0) setWideFaceName(&fd, @ptrFromInt(trace.addr(lpszFace)));
     return createLogFont("CreateFontW", fd);
 }
@@ -647,15 +734,6 @@ pub fn stub_UnrealizeObject(_: usize) callconv(w32cc.WINAPI) i32 {
 pub fn CreateHalftonePalette(_: usize) callconv(w32cc.WINAPI) usize {
     const handle = createObject("CreateHalftonePalette", .Palette, .{ .none = {} });
     if (trace.enable_tracing and handle != 0) trace.print("GDI32: CreateHalftonePalette -> 0x{x}\n", .{handle});
-    return handle;
-}
-
-/// Create a logical brush with the specified bitmap pattern.
-/// Implementation status: Partially implemented
-pub fn CreatePatternBrush(_: usize) callconv(w32cc.WINAPI) usize {
-    // style 3 = pattern
-    const handle = createObject("CreatePatternBrush", .Brush, .{ .brush = .{ .color = 0, .style = 3 } });
-    if (trace.enable_tracing and handle != 0) trace.print("GDI32: CreatePatternBrush -> 0x{x}\n", .{handle});
     return handle;
 }
 

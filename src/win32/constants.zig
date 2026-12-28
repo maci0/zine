@@ -180,6 +180,7 @@ pub const D3DLOCKED_RECT = extern struct {
 pub const WM_DESTROY: u32 = 0x0002;
 /// Window size changed.
 pub const WM_SIZE: u32 = 0x0005;
+pub const WM_ERASEBKGND: u32 = 0x0014;
 /// No operation.
 pub const WM_NULL: u32 = 0;
 /// Window activated.
@@ -194,6 +195,8 @@ pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_QUIT: u32 = 0x0012;
 /// Timer expired.
 pub const WM_TIMER: u32 = 0x0113;
+pub const WM_HSCROLL: u32 = 0x0114;
+pub const WM_VSCROLL: u32 = 0x0115;
 /// Non-system key pressed.
 pub const WM_KEYDOWN: u32 = 0x0100;
 /// Non-system key released.
@@ -221,6 +224,7 @@ pub const WM_LBUTTONDOWN: u32 = 0x0201;
 /// Left mouse button up.
 pub const WM_LBUTTONUP: u32 = 0x0202;
 /// Right mouse button down.
+pub const WM_CONTEXTMENU: u32 = 0x007B;
 pub const WM_RBUTTONDOWN: u32 = 0x0204;
 /// Right mouse button up.
 pub const WM_RBUTTONUP: u32 = 0x0205;

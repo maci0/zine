@@ -1,6 +1,7 @@
 //! GDI Device Context (DC) management.
 const std = @import("std");
 const trace = @import("../../trace.zig");
+const renderer = @import("../../gui/renderer.zig");
 const state = @import("state.zig");
 const display_surface = @import("../display_surface.zig");
 const w32 = @import("../constants.zig");
@@ -8,6 +9,8 @@ const w32cc = @import("../../calling_convention.zig");
 const kernel32_error = @import("../kernel32/error.zig");
 const log = @import("../../log.zig");
 const ansi = @import("../../ansi.zig");
+const Font = @import("font.zig").Font;
+const region = @import("region.zig");
 
 const ERROR_NOT_ENOUGH_MEMORY = 8;
 
@@ -64,7 +67,7 @@ pub fn stub_DeleteDC(hdc: usize) callconv(w32cc.WINAPI) i32 {
     _ = state.unregisterDc(hdc);
     state.gdi_mutex.lock();
     defer state.gdi_mutex.unlock();
-    _ = dropSaved(hdc, 1);
+    if (dropSaved(hdc, 1)) |saved| if (saved.clip) |clip| region.allocator.free(clip);
     return 1;
 }
 
@@ -84,8 +87,14 @@ fn savedLevels(hdc: usize) i32 {
 pub fn SaveDC(hdc: usize) callconv(w32cc.WINAPI) i32 {
     state.gdi_mutex.lock();
     defer state.gdi_mutex.unlock();
-    const dc = state.getDc(hdc) orelse return 0;
-    saved_dcs.append(std.heap.page_allocator, dc.*) catch return 0;
+    var saved = (state.getDc(hdc) orelse return 0).*;
+    saved.visible = null;
+    saved.drawn = null;
+    if (saved.clip) |clip| saved.clip = region.allocator.dupe(w32.RECT, clip) catch return 0;
+    saved_dcs.append(std.heap.page_allocator, saved) catch {
+        if (saved.clip) |clip| region.allocator.free(clip);
+        return 0;
+    };
     return savedLevels(hdc);
 }
 
@@ -99,11 +108,21 @@ pub fn RestoreDC(hdc: usize, nSavedDC: i32) callconv(w32cc.WINAPI) i32 {
     const levels = savedLevels(hdc);
     const target = if (nSavedDC > 0) nSavedDC else levels +| 1 +| nSavedDC;
     if (target < 1 or target > levels) return 0;
+    const visible = dc.visible;
+    const area = dc.area;
+    if (dc.clip) |clip| region.allocator.free(clip);
+    const drawn = dc.drawn;
     dc.* = dropSaved(hdc, target).?;
+    // What the window shows is not the guest's to save.
+    dc.visible = visible;
+    dc.area = area;
+    dc.drawn = drawn;
+    state.refreshDrawn(dc);
     return 1;
 }
 
-/// Drops the states saved for a DC from level `target` on, and returns that one.
+/// Drops the states saved for a DC from level `target` on, and returns that one,
+/// whose clip list is the caller's then.
 fn dropSaved(hdc: usize, target: i32) ?state.DeviceContext {
     var found: ?state.DeviceContext = null;
     var level: i32 = 0;
@@ -112,6 +131,7 @@ fn dropSaved(hdc: usize, target: i32) ?state.DeviceContext {
         if (saved.handle == hdc) {
             level += 1;
             if (level == target) found = saved;
+            if (level > target) if (saved.clip) |clip| region.allocator.free(clip);
             if (level >= target) continue;
         }
         saved_dcs.items[kept] = saved;
@@ -176,8 +196,81 @@ pub fn GetDCOrgEx(_: usize, lpPoint: ?*align(1) w32.POINT) callconv(w32cc.WINAPI
 
 /// Retrieves the current brush origin for the specified device context.
 /// Implementation status: Partially implemented (origin is always 0, 0)
-pub fn GetBrushOrgEx(_: usize, lpPoint: ?*align(1) w32.POINT) callconv(w32cc.WINAPI) i32 {
-    if (lpPoint) |pt| pt.* = .{ .x = 0, .y = 0 };
+pub fn GetBrushOrgEx(hdc: usize, lpPoint: ?*align(1) w32.POINT) callconv(w32cc.WINAPI) i32 {
+    if (lpPoint) |pt| pt.* = (state.copyDc(hdc) orelse state.empty_dc).brush_origin;
+    return 1;
+}
+
+/// Sets where the patterns of brushes start.
+/// Implementation status: Fully implemented
+pub fn SetBrushOrgEx(hdc: usize, x: i32, y: i32, lppt: ?*align(1) w32.POINT) callconv(w32cc.WINAPI) i32 {
+    const old = exchangeAttribute(hdc, "brush_origin", w32.POINT{ .x = x, .y = y }, .{});
+    if (lppt) |pt| pt.* = old;
+    return 1;
+}
+
+/// Implementation status: Fully implemented
+pub fn SetPolyFillMode(hdc: usize, mode: i32) callconv(w32cc.WINAPI) i32 {
+    if (mode != 1 and mode != 2) return 0;
+    return exchangeAttribute(hdc, "poly_fill", mode, 0);
+}
+
+/// Implementation status: Fully implemented
+pub fn GetPolyFillMode(hdc: usize) callconv(w32cc.WINAPI) i32 {
+    return if (state.copyDc(hdc)) |dc| dc.poly_fill else 0;
+}
+
+/// Implementation status: Fully implemented
+pub fn SetArcDirection(hdc: usize, dir: i32) callconv(w32cc.WINAPI) i32 {
+    if (dir != 1 and dir != 2) return 0;
+    return exchangeAttribute(hdc, "arc_direction", dir, 0);
+}
+
+/// Implementation status: Fully implemented
+pub fn GetArcDirection(hdc: usize) callconv(w32cc.WINAPI) i32 {
+    return if (state.copyDc(hdc)) |dc| dc.arc_direction else 0;
+}
+
+/// Implementation status: Fully implemented
+pub fn GetROP2(hdc: usize) callconv(w32cc.WINAPI) i32 {
+    return if (state.copyDc(hdc)) |dc| dc.rop2 else 0;
+}
+
+/// Implementation status: Fully implemented
+pub fn GetStretchBltMode(hdc: usize) callconv(w32cc.WINAPI) i32 {
+    return if (state.copyDc(hdc)) |dc| dc.stretch_mode else 0;
+}
+
+/// Implementation status: Fully implemented
+pub fn GetMapMode(hdc: usize) callconv(w32cc.WINAPI) i32 {
+    return if (state.copyDc(hdc)) |dc| dc.map_mode else 0;
+}
+
+/// Implementation status: Partially implemented (the extents of MM_TEXT, whatever the mode)
+pub fn GetWindowExtEx(hdc: usize, lpsize: ?*align(1) w32.SIZE) callconv(w32cc.WINAPI) i32 {
+    const size = lpsize orelse return 0;
+    if (state.copyDc(hdc) == null) return 0;
+    size.* = .{ .cx = 1, .cy = 1 };
+    return 1;
+}
+
+/// Moves points of a DC to pixels from its corner.
+/// Implementation status: Partially implemented (MM_TEXT, whatever the mode)
+pub fn LPtoDP(hdc: usize, lppt: usize, c: i32) callconv(w32cc.WINAPI) i32 {
+    return movePoints(hdc, lppt, c, 1);
+}
+
+/// Implementation status: Partially implemented (as LPtoDP)
+pub fn DPtoLP(hdc: usize, lppt: usize, c: i32) callconv(w32cc.WINAPI) i32 {
+    return movePoints(hdc, lppt, c, -1);
+}
+
+fn movePoints(hdc: usize, lppt: usize, count: i32, sign: i32) i32 {
+    if (lppt == 0 or count < 0) return 0;
+    const origin = (state.copyDc(hdc) orelse return 0).logicalOrigin();
+    for (@as([*]align(1) w32.POINT, @ptrFromInt(trace.addr(lppt)))[0..@intCast(count)]) |*point| {
+        point.* = .{ .x = point.x +% sign *% origin.x, .y = point.y +% sign *% origin.y };
+    }
     return 1;
 }
 
@@ -187,62 +280,81 @@ pub fn SetROP2(hdc: usize, rop2: i32) callconv(w32cc.WINAPI) i32 {
     return exchangeAttribute(hdc, "rop2", rop2, 13); // R2_COPYPEN
 }
 
-/// Font selected into the DC, defaulting to zeros (13px derived height) when none is.
-fn getSelectedFont(hdc: usize) state.FontData {
-    const dc = state.copyDc(hdc) orelse return .{};
-    if (dc.font != 0) {
-        if (state.copyObject(dc.font)) |obj| {
-            if (obj.obj_type == .Font) return obj.data.font;
-        }
-    }
-    return .{};
-}
-
 /// Retrieves the metrics for the selected font.
-/// Implementation status: Partially implemented (derives metrics from stored font height)
+/// Implementation status: Partially implemented (derived from the height where the
+/// frontend does not draw the font)
 pub fn GetTextMetricsA(hdc: usize, lptm: usize) callconv(w32cc.WINAPI) i32 {
-    if (lptm != 0) {
-        const fd = getSelectedFont(hdc);
-        const h = fd.tmHeight();
-        const aw = fd.aveCharWidth();
-        const tm = @as(*align(1) w32.TEXTMETRICA, @ptrFromInt(trace.addr(lptm)));
-        tm.* = .{}; // zero all fields
-        tm.tmHeight = h;
-        // i64: a guest width can make `aw` exceed the tmHeight range, so
-        // `h * 85` and `aw * 2` in i32 overflow for the largest heights.
-        tm.tmAscent = @intCast(@divTrunc(@as(i64, h) * 85, 100)); // ~85% ascent
-        tm.tmDescent = h - tm.tmAscent;
-        tm.tmInternalLeading = @max(@divTrunc(h, 6), 1);
-        tm.tmExternalLeading = 0;
-        tm.tmAveCharWidth = aw;
-        tm.tmMaxCharWidth = @intCast(std.math.clamp(@as(i64, aw) * 2, std.math.minInt(i32), std.math.maxInt(i32)));
-    }
-    return 1;
+    return textMetrics(u8, hdc, lptm);
 }
 
 /// Retrieves the metrics for the selected font (Unicode).
-/// Implementation status: Partially implemented (the ANSI metrics; TEXTMETRICW is 4 bytes longer and the fields that differ are 0)
+/// Implementation status: Partially implemented (as GetTextMetricsA)
 pub fn GetTextMetricsW(hdc: usize, lptm: usize) callconv(w32cc.WINAPI) i32 {
-    if (lptm != 0) @as(*align(1) u32, @ptrFromInt(trace.addr(lptm + @sizeOf(w32.TEXTMETRICA)))).* = 0;
-    return GetTextMetricsA(hdc, lptm);
+    return textMetrics(u16, hdc, lptm);
 }
 
-/// Computes the width and height of the specified string of text.
-/// Implementation status: Partially implemented (derives from selected font height)
-pub fn GetTextExtentPoint32A(hdc: usize, _: usize, c: i32, lpSize: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpSize != 0) {
-        const fd = getSelectedFont(hdc);
-        const size = @as(*align(1) w32.SIZE, @ptrFromInt(trace.addr(lpSize)));
-        size.cx = fd.advanceWidth(c);
-        size.cy = fd.tmHeight();
-    }
+/// A TEXTMETRICW differs from the ANSI one in the width of its four characters.
+fn textMetrics(comptime Unit: type, hdc: usize, lptm: usize) i32 {
+    if (lptm == 0) return 1;
+    const font: Font = .of(hdc);
+    const height = font.lineHeight();
+    // i64: a guest height or width near the range of i32 overflows the products.
+    const ascent: i32 = if (font.sheet) |sheet| sheet.ascent else @intCast(@divTrunc(@as(i64, height) * 85, 100));
+    const average = font.averageWidth();
+    const letters = if (font.data.height < 0) font.data.tmHeight() else height - @max(@divTrunc(height, 6), 1);
+    const fixed = if (font.sheet) |sheet| sheet.widest == sheet.average_width else font.data.fixed_pitch;
+    const metrics = [11]i32{
+        height,
+        ascent,
+        height - ascent,
+        @max(height - letters, if (font.sheet == null) @max(@divTrunc(height, 6), 1) else 0), // tmInternalLeading
+        0, // tmExternalLeading
+        average,
+        if (font.sheet) |sheet| sheet.widest else if (fixed) average else average *| 2, // tmMaxCharWidth
+        if (font.data.weight == 0) 400 else font.data.weight,
+        0, // tmOverhang
+        96, // tmDigitizedAspectX
+        96, // tmDigitizedAspectY
+    };
+    const characters = [4]Unit{ ' ', 0xFF, '?', ' ' }; // the first, the last, the default and the one between words
+    const TMPF_FIXED_PITCH = 1; // set for a font of variable pitch
+    const styles = [5]u8{
+        @intFromBool(font.data.italic),
+        @intFromBool(font.data.underline),
+        @intFromBool(font.data.strike_out),
+        if (fixed) 0x30 else 0x20 | TMPF_FIXED_PITCH, // FF_MODERN, FF_SWISS
+        @truncate(font.data.charset),
+    };
+    const out = trace.addr(lptm);
+    @as(*align(1) [11]i32, @ptrFromInt(out)).* = metrics;
+    @as(*align(1) [4]Unit, @ptrFromInt(out + 44)).* = characters;
+    @as(*[5]u8, @ptrFromInt(out + 44 + 4 * @sizeOf(Unit))).* = styles;
     return 1;
 }
 
+fn textExtent(comptime Unit: type, hdc: usize, string: usize, count: i32, lpSize: usize) i32 {
+    if (lpSize == 0) return 1;
+    const font: Font = .of(hdc);
+    // GDI takes strings of up to 8192 characters.
+    const width = if (string != 0 and count > 0 and count <= 8192)
+        font.measure(Unit, @as([*]align(1) const Unit, @ptrFromInt(trace.addr(string)))[0..@intCast(count)])
+    else
+        font.data.advanceWidth(count);
+    @as(*align(1) w32.SIZE, @ptrFromInt(trace.addr(lpSize))).* = .{ .cx = width, .cy = font.lineHeight() };
+    return 1;
+}
+
+/// Computes the width and height of the specified string of text.
+/// Implementation status: Partially implemented (from the height of the selected
+/// font where the frontend does not draw it)
+pub fn GetTextExtentPoint32A(hdc: usize, lpString: usize, c: i32, lpSize: usize) callconv(w32cc.WINAPI) i32 {
+    return textExtent(u8, hdc, lpString, c, lpSize);
+}
+
 /// Computes the width and height of the specified string of text (Unicode).
-/// Implementation status: Partially implemented (alias to ANSI)
+/// Implementation status: Partially implemented (as GetTextExtentPoint32A)
 pub fn GetTextExtentPoint32W(hdc: usize, lpString: usize, c: i32, lpSize: usize) callconv(w32cc.WINAPI) i32 {
-    return GetTextExtentPoint32A(hdc, lpString, c, lpSize);
+    return textExtent(u16, hdc, lpString, c, lpSize);
 }
 
 /// Sets the text-alignment flags for the specified device context.
@@ -277,21 +389,32 @@ pub fn stub_UpdateColors(_: usize) callconv(w32cc.WINAPI) i32 {
 /// Retrieves the extent of a string, how many of its characters fit in `max_extent`
 /// (`fit`), and the extent up to each of those (`dx`). Without `fit` the limit does
 /// not apply.
-/// Implementation status: Partially implemented (derives from selected font)
+/// Implementation status: Partially implemented (as GetTextExtentPoint32A)
 pub fn GetTextExtentExPointA(hdc: usize, string: usize, count: i32, max_extent: i32, fit: usize, dx: usize, size: usize) callconv(w32cc.WINAPI) i32 {
-    const fd = getSelectedFont(hdc);
-    var fitting: i32 = @max(count, 0);
-    if (fit != 0) {
-        fitting = @min(fitting, @divTrunc(@max(max_extent, 0), fd.aveCharWidth()));
-        @as(*align(1) i32, @ptrFromInt(trace.addr(fit))).* = fitting;
+    return textExtents(u8, hdc, string, count, max_extent, fit, dx, size);
+}
+
+/// Wide twin of GetTextExtentExPointA.
+pub fn GetTextExtentExPointW(hdc: usize, string: usize, count: i32, max_extent: i32, fit: usize, dx: usize, size: usize) callconv(w32cc.WINAPI) i32 {
+    return textExtents(u16, hdc, string, count, max_extent, fit, dx, size);
+}
+
+fn textExtents(comptime Unit: type, hdc: usize, string: usize, count: i32, max_extent: i32, fit: usize, dx: usize, size: usize) i32 {
+    const font: Font = .of(hdc);
+    const text: ?[*]align(1) const Unit = if (string != 0) @ptrFromInt(trace.addr(string)) else null;
+    const extents: ?[*]align(1) i32 = if (dx != 0) @ptrFromInt(trace.addr(dx)) else null;
+    var extent: i32 = 0;
+    var fitting: i32 = 0;
+    // GDI takes strings of up to 8192 characters.
+    for (0..@intCast(std.math.clamp(count, 0, 8192))) |i| {
+        extent +|= font.advance(if (text) |units| Font.byteOf(units[i]) else ' ');
+        if (fit != 0 and extent > max_extent) break;
+        if (extents) |to| to[i] = extent;
+        fitting += 1;
     }
-    if (dx != 0) {
-        const extents = @as([*]align(1) i32, @ptrFromInt(trace.addr(dx)));
-        // GDI takes strings of up to 8192 characters.
-        for (0..@min(@as(u32, @intCast(fitting)), 8192)) |i| extents[i] = fd.advanceWidth(@intCast(i + 1));
-    }
+    if (fit != 0) @as(*align(1) i32, @ptrFromInt(trace.addr(fit))).* = fitting;
     // A negative count is an error that Windows reports as an empty extent.
-    return GetTextExtentPoint32A(hdc, string, count, size);
+    return textExtent(Unit, hdc, string, count, size);
 }
 
 /// Retrieves character placement information (Unicode).
@@ -307,17 +430,22 @@ pub fn stub_TranslateCharsetInfo(_: usize, _: usize, _: u32) callconv(w32cc.WINA
 }
 
 /// Retrieves the widths of consecutive characters in a specified range.
-/// Implementation status: Partially implemented (uses selected font's aveCharWidth)
+/// Implementation status: Partially implemented (as GetTextExtentPoint32A)
 pub fn GetCharWidthA(hdc: usize, iFirst: u32, iLast: u32, lpBuffer: usize) callconv(w32cc.WINAPI) i32 {
-    const fd = getSelectedFont(hdc);
-    const aw = fd.aveCharWidth();
-    if (lpBuffer != 0 and iLast >= iFirst) {
-        const count = iLast - iFirst + 1;
-        const buf = @as([*]align(1) i32, @ptrFromInt(trace.addr(lpBuffer)));
-        for (0..@min(count, 256)) |i| {
-            buf[i] = aw;
-        }
-    }
+    return charWidths(u8, hdc, iFirst, iLast, lpBuffer);
+}
+
+/// Wide twin of GetCharWidthA.
+pub fn GetCharWidthW(hdc: usize, iFirst: u32, iLast: u32, lpBuffer: usize) callconv(w32cc.WINAPI) i32 {
+    return charWidths(u16, hdc, iFirst, iLast, lpBuffer);
+}
+
+fn charWidths(comptime Unit: type, hdc: usize, first: u32, last: u32, buffer: usize) i32 {
+    const known = std.math.maxInt(Unit);
+    if (buffer == 0 or last < first or first > known) return 1;
+    const font: Font = .of(hdc);
+    const widths = @as([*]align(1) i32, @ptrFromInt(trace.addr(buffer)));
+    for (first..@as(usize, @min(last, known)) + 1, 0..) |char, i| widths[i] = font.advance(Font.byteOf(@as(Unit, @intCast(char))));
     return 1;
 }
 
@@ -336,18 +464,6 @@ pub fn SetWindowExtEx(_: usize, _: i32, _: i32, lpSize: usize) callconv(w32cc.WI
 /// Implementation status: Partially implemented
 pub fn SetViewportExtEx(hdc: usize, x: i32, y: i32, lpSize: usize) callconv(w32cc.WINAPI) i32 {
     return SetWindowExtEx(hdc, x, y, lpSize);
-}
-
-/// Determines whether any part of the specified rectangle is within the clipping region of a DC.
-/// Implementation status: Stub (always returns 1)
-pub fn stub_RectVisible(_: usize, _: usize) callconv(w32cc.WINAPI) i32 {
-    return 1; // TRUE: rect is visible
-}
-
-/// Determines whether a point is in the clipping region, which is everything.
-/// Implementation status: Stub (always returns 1)
-pub fn PtVisible(_: usize, _: i32, _: i32) callconv(w32cc.WINAPI) i32 {
-    return 1;
 }
 
 /// Retrieves the background mix mode of the specified DC.
@@ -442,7 +558,7 @@ pub fn OffsetWindowOrgEx(hdc: usize, x: i32, y: i32, lppt: usize) callconv(w32cc
 /// it. Returns the characters copied with the NUL, or without a buffer how many
 /// there are.
 fn textFace(comptime Unit: type, hdc: usize, count: i32, buffer: usize) i32 {
-    const fd = getSelectedFont(hdc);
+    const fd = Font.of(hdc).data;
     const face = if (fd.face_len > 0) fd.face_name[0..fd.face_len] else "MS Sans Serif";
     if (buffer == 0) return @intCast(face.len + 1);
     if (count <= 0) return 0;

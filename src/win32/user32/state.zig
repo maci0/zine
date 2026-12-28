@@ -216,8 +216,29 @@ pub const WindowInfo = struct {
     extra: [40]u8 = @splat(0),
     /// Its place in the parent's client area; null for the main window.
     rect: ?RECT = null,
+    /// A dialog without a procedure, which the main window's is not for either.
+    no_proc: bool = false,
+    /// Of a combo box with its open list, when `rect` is the closed one; else 0.
+    list_height: i32 = 0,
+    /// Its place among its siblings: the lowest is in front, then the one made first.
+    z: i32 = 0,
     /// A control of a dialog template: it paints itself.
     template: bool = false,
+    /// See `owner_draw.invalidate`.
+    undrawn: bool = false,
+    /// The frontend has other colors for a control than the usual ones.
+    colored: bool = false,
+    /// The HICON or HBITMAP a static shows.
+    picture: usize = 0,
+    /// What an edit control has selected, as far as the program did it.
+    selection: @import("edit.zig").Selection = .{},
+    /// Whether the user changed the text of the edit control since the program set it.
+    undoable: bool = false,
+    /// The HFONT of a control, 0 for that of the UI.
+    font: usize = 0,
+    /// The menu bar of a dialog that is not the main window.
+    menu: usize = 0,
+    mdi: @import("mdi.zig").State = .{},
     // Per-window class-long storage for GetClassLong/SetClassLong:
     // the values SetClassLong stored for this hwnd, keyed below by the
     // GCL_ index. A fixed slot array (not a map) keeps lookups lock-only
@@ -334,7 +355,7 @@ pub fn getWndProc(hwnd: usize) ?usize {
 
 /// The window's own WndProc, else the class-wide one, else 0.
 pub fn windowProcOf(hwnd: usize) usize {
-    if (getWndProc(hwnd)) |proc| return proc;
+    if (snapshotWindowInfo(hwnd)) |info| if (info.proc != 0 or info.no_proc) return info.proc;
     return getGlobalWndproc();
 }
 
@@ -356,8 +377,12 @@ fn FieldType(comptime field: std.meta.FieldEnum(WindowInfo)) type {
 }
 pub var edit_hwnd: std.atomic.Value(usize) = .init(0);
 pub var rich_edit_hwnd: std.atomic.Value(usize) = .init(0);
+/// The guest's LocalAlloc block with the text of the edit control (EM_GETHANDLE), 0
+/// until the guest gives or asks for one.
+pub var edit_text_handle: std.atomic.Value(usize) = .init(0);
 /// Guest-side edit/RichEdit selection (EM_SETSEL/EM_GETSEL), kept in sync
-/// with the frontend via renderer.setEditSelection.
+/// with the frontend via renderer.setEditSelectionUtf16 and, in the FLTK UI,
+/// renderer.on_edit_selection.
 pub var edit_sel_start: std.atomic.Value(i32) = .init(0);
 pub var edit_sel_end: std.atomic.Value(i32) = .init(0);
 
@@ -367,15 +392,30 @@ pub var edit_sel_end: std.atomic.Value(i32) = .init(0);
 // control text uniformly (control-ization of the window text APIs).
 pub var hwnd_texts: TextStore(usize) = .{};
 
-/// Bounded UTF-8 text per window handle, or per part of a status bar. The lock covers
-/// each scan and copy, and only copies leave it: `set` overwrites an entry in
+/// What a control holds of a text, in bytes.
+pub const max_text = 0xFFFF;
+
+/// UTF-8 text up to `max_text` per window handle, or per part of a status bar. The lock
+/// covers each scan and copy, and only copies leave it: `set` overwrites an entry in
 /// place and `remove` moves the last entry into the freed slot, so a slice held
 /// past the lock would read torn bytes or another window's text.
 pub fn TextStore(comptime Key: type) type {
     return struct {
         mutex: runtime_mod.Mutex = .{},
-        entries: [MAX_WINDOWS]struct { key: Key, text: [512]u8, len: u16 } = undefined,
+        entries: [MAX_WINDOWS]Entry = undefined,
         count: usize = 0,
+
+        /// `long` has the text when `short` is too small for it.
+        const Entry = struct {
+            key: Key,
+            short: [512]u8 = undefined,
+            len: u16 = 0,
+            long: []u8 = &.{},
+
+            fn slice(e: *const Entry) []const u8 {
+                return if (e.long.len > 0) e.long else e.short[0..e.len];
+            }
+        };
 
         fn indexLocked(self: *@This(), key: Key) ?usize {
             for (self.entries[0..self.count], 0..) |*e, i| {
@@ -384,18 +424,31 @@ pub fn TextStore(comptime Key: type) type {
             return null;
         }
 
-        /// Dropped when the key is new and every slot is taken.
+        /// Dropped when the key is new and every slot is taken, cut at 512 bytes when
+        /// there is no memory for more.
         pub fn set(self: *@This(), key: Key, text: []const u8) void {
             self.mutex.lock();
             defer self.mutex.unlock();
             const i = self.indexLocked(key) orelse self.count;
             if (i == self.entries.len) return;
             const e = &self.entries[i];
-            const kept = text_utils.truncateUtf8(text, e.text.len);
-            e.key = key;
-            @memcpy(e.text[0..kept.len], kept);
-            e.len = @intCast(kept.len);
+            if (i == self.count) e.* = .{ .key = key };
             self.count = @max(self.count, i + 1);
+            const long: []u8 = if (text.len > e.short.len) runtime_mod.gpa().dupe(u8, text_utils.truncateUtf8(text, max_text)) catch &.{} else &.{};
+            const short = text_utils.truncateUtf8(text, e.short.len);
+            @memcpy(e.short[0..short.len], short);
+            e.len = @intCast(short.len);
+            runtime_mod.gpa().free(e.long);
+            e.long = long;
+        }
+
+        /// The key's whole text, for the caller to free; "" when it has none, or no
+        /// memory is left.
+        pub fn dupe(self: *@This(), allocator: std.mem.Allocator, key: Key) []const u8 {
+            self.mutex.lock();
+            defer self.mutex.unlock();
+            const i = self.indexLocked(key) orelse return "";
+            return allocator.dupe(u8, self.entries[i].slice()) catch "";
         }
 
         /// The key's text copied into `buf`, cut on a UTF-8 boundary so the
@@ -404,7 +457,7 @@ pub fn TextStore(comptime Key: type) type {
             self.mutex.lock();
             defer self.mutex.unlock();
             const e = &self.entries[self.indexLocked(key) orelse return ""];
-            const text = text_utils.truncateUtf8(e.text[0..e.len], buf.len);
+            const text = text_utils.truncateUtf8(e.slice(), buf.len);
             @memcpy(buf[0..text.len], text);
             return buf[0..text.len];
         }
@@ -414,6 +467,7 @@ pub fn TextStore(comptime Key: type) type {
             self.mutex.lock();
             defer self.mutex.unlock();
             const i = self.indexLocked(key) orelse return;
+            runtime_mod.gpa().free(self.entries[i].long);
             self.count -= 1;
             self.entries[i] = self.entries[self.count];
         }
@@ -510,6 +564,14 @@ pub fn setNeedsPaint(v: bool) void {
     needs_paint.store(v, .release);
     if (v) wakeQueue();
 }
+/// Whether the WM_PAINT the guest got is one that only wakes its loop, with nothing to paint.
+pub var idle_paint: std.atomic.Value(bool) = .init(false);
+
+/// Has the main window painted anew, its background first.
+pub fn repaint() void {
+    bg_needs_erase.store(true, .release);
+    setNeedsPaint(true);
+}
 pub const getBgNeedsErase = Field(&bg_needs_erase).get;
 pub const setBgNeedsErase = Field(&bg_needs_erase).set;
 pub const getHasActivated = Field(&has_activated).get;
@@ -563,6 +625,18 @@ pub fn enqueuePendingMessage(msg: MSG) bool {
     return true;
 }
 
+/// Posts a message ahead of those that wait: TranslateMessage's characters come before
+/// the next keystroke.
+pub fn postMessageNext(hwnd: usize, message: u32, wParam: usize, lParam: isize) void {
+    defer wakeQueue();
+    pending_command_mutex.lock();
+    defer pending_command_mutex.unlock();
+    const before = (pending_messages_tail + pending_messages.len - 1) % pending_messages.len;
+    if (before == pending_messages_head) return; // full
+    pending_messages[before] = makeMsg(hwnd, message, wParam, lParam);
+    pending_messages_tail = before;
+}
+
 // --- Shared Helpers ---
 
 pub fn calcFrameAdjustments(dwStyle: u32, bMenu: bool, dwExStyle: u32) struct { left: i32, top: i32, right: i32, bottom: i32 } {
@@ -597,10 +671,10 @@ pub fn calcFrameAdjustments(dwStyle: u32, bMenu: bool, dwExStyle: u32) struct { 
     }
 
     if ((dwStyle & WS_VSCROLL) != 0) {
-        right += 17; // SM_CXVSCROLL
+        right += 16; // SM_CXVSCROLL
     }
     if ((dwStyle & WS_HSCROLL) != 0) {
-        bottom += 17; // SM_CYHSCROLL
+        bottom += 16; // SM_CYHSCROLL
     }
 
     if ((dwExStyle & WS_EX_CLIENTEDGE) != 0) {
@@ -713,6 +787,46 @@ pub fn postMessageOnce(hwnd: usize, message: u32, wParam: usize, lParam: isize) 
         }
     }
     postMessageTo(hwnd, message, wParam, lParam);
+}
+
+/// Posts WM_HSCROLL or WM_VSCROLL. A thumb that still moves takes the place of its last
+/// position when the guest has not read that yet.
+pub fn postScroll(hwnd: usize, message: u32, wParam: usize, lParam: isize) void {
+    const SB_THUMBTRACK = 5;
+    {
+        pending_command_mutex.lock();
+        defer pending_command_mutex.unlock();
+        if (pending_messages_head != pending_messages_tail and wParam & 0xFFFF == SB_THUMBTRACK) {
+            const newest = &pending_messages[(pending_messages_head + pending_messages.len - 1) % pending_messages.len];
+            const now = makeMsg(hwnd, message, wParam, lParam);
+            if (newest.hwnd == now.hwnd and newest.message == now.message and newest.lParam == now.lParam and newest.wParam & 0xFFFF == SB_THUMBTRACK) {
+                newest.* = now;
+                return;
+            }
+        }
+    }
+    postMessageTo(hwnd, message, wParam, lParam);
+}
+
+/// Guest threads that have made a window. All messages share one queue, and only
+/// these take what is for a window: a worker's message loop would lose it.
+var window_threads: [@import("../thread_limits.zig").MAX_GUEST_THREADS + 1]std.atomic.Value(u32) = @splat(.init(0));
+
+/// Records that the thread `id` makes a window.
+pub fn addWindowThread(id: u32) void {
+    for (&window_threads) |*slot| {
+        const taken = slot.cmpxchgStrong(0, id, .acq_rel, .acquire) orelse return;
+        if (taken == id) return;
+    }
+}
+
+/// Whether any thread has made a window, but not the thread `id`.
+pub fn isWindowlessThread(id: u32) bool {
+    for (&window_threads, 0..) |*slot, i| switch (slot.load(.acquire)) {
+        0 => return i != 0,
+        else => |owner| if (owner == id) return false,
+    };
+    return false;
 }
 
 /// Active secondary top-level form (e.g. Delphi modal/popup form); 0 means main_hwnd.

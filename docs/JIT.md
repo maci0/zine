@@ -2,9 +2,7 @@
 
 Status: a partially implemented design and roadmap. The execution, block-cache, and local-layout descriptions were checked on 2026-09-27; unchecked items remain planned.
 
-The experimental JIT translates 32-bit x86 instructions into WebAssembly at
-runtime. `src/jit` reuses the interpreter's decoder (`src/x86/decoder.zig`) and
-leaves the main interpreter loop unchanged.
+The experimental JIT translates 32-bit x86 instructions to WebAssembly at runtime, reusing `src/x86/decoder.zig` without altering the main interpreter loop.
 
 ## Architecture and components
 
@@ -12,40 +10,37 @@ The pipeline has five components.
 
 ### 1. WebAssembly definitions (`wasm.zig`)
 
-Constants and enums for the WASM binary format:
+WASM binary format constants and enums:
 - Section IDs: Custom, Type, Import, Func, Table, Memory, Global, Export, Start, Element, Code, Data, DataCount
 - ValTypes: `i32`, `i64`, `f32`, `f64`
-- Opcodes: i32 arithmetic, comparisons, loads/stores (including 8/16-bit), control flow (`block`, `if`, `br_if`), and i32/i64 conversions
-- BlockType: structured block signatures (`void`, `i32`, and so on)
+- Opcodes: i32 arithmetic, comparisons, loads/stores (including 8/16-bit), control flow (`block`, `if`, `br_if`), i32/i64 conversions
+- BlockType: structured block signatures (`void`, `i32`, etc.)
 
 ### 2. Bytecode emitter (`emitter.zig`)
 
-- `Buffer` accumulates bytecode in a `std.ArrayList(u8)`.
-- `appendUleb128` and `appendIleb128` write unsigned and signed LEB128 values.
-- `WasmModule` tracks the sections (Type, Import, Func, Export, Code) and emits sized binaries. Every module must import its memory from `"env"`.
+- `Buffer` accumulates bytecode in `std.ArrayList(u8)`.
+- `appendUleb128` / `appendIleb128` encode unsigned/signed LEB128.
+- `WasmModule` tracks sections (Type, Import, Func, Export, Code) and emits sized binaries; every module imports memory from `"env"`.
 
 ### 3. Translation helpers (`translate.zig`)
 
-The compiler builds each instruction from these primitives:
-- `emitEffectiveAddress` computes x86 memory operand addresses from the flat `mem_base`/`mem_index`/`mem_scale`/`mem_disp` fields of the compact Instruction struct, with full SIB support (base + index×scale + displacement).
-- `emitLoadOperand` / `emitStoreOperand` handle register, memory (with 8/16/32-bit load and store sizes), immediate, and relative operands. They use the `OpKind` enum and the `op0_reg`/`op1_reg` fields of the compact Instruction.
-- `emitConditionCode` emits the WASM code that evaluates any of the 16 x86 condition codes (JO/JNO/JB/JNB/JZ/JNZ/JBE/JA/JS/JNS/JP/JNP/JL/JGE/JLE/JG).
-- `emitUpdateZfSf` / `emitClearCfOf` compute flags.
-- `emitPush32` / `emitPop32` / `emitPush16` / `emitPop16` adjust ESP and store or load the stack slot. The 16-bit pair moves ESP by 2.
+- `emitEffectiveAddress`: computes x86 memory addresses from `mem_base`/`mem_index`/`mem_scale`/`mem_disp` with full SIB support (base + index×scale + displacement).
+- `emitLoadOperand` / `emitStoreOperand`: register, memory (8/16/32-bit), immediate, and relative operands via `OpKind` and `op0_reg`/`op1_reg`.
+- `emitConditionCode`: evaluates all 16 x86 condition codes (JO/JNO/JB/JNB/JZ/JNZ/JBE/JA/JS/JNS/JP/JNP/JL/JGE/JLE/JG).
+- `emitUpdateZfSf` / `emitClearCfOf`: flag updates.
+- `emitPush32` / `emitPop32` / `emitPush16` / `emitPop16`: adjust ESP (by 4 or 2) and store/load the stack slot.
 
 ### 4. JIT compiler (`compiler.zig`)
 
-The compiler connects the x86 decoder to the WASM emitter.
+Connects `decoder.zig` to the WASM emitter, mapping x86 GPRs (`EAX`..`EDI`) to contiguous `i32` WASM locals.
 
-It maps the x86 general-purpose registers (EAX...EDI) to contiguous WebAssembly local variables (`i32`).
+The loop decodes compact `Instruction` structs with flat `OpKind` operands and dispatches group instructions on `insn.has_modrm`/`insn.modrm_reg` and operands on `insn.op0_kind`/`insn.op1_kind` until an unsupported opcode or block end.
 
-Its translation loop decodes x86 instructions in sequence with `decoder.zig`, which produces compact `Instruction` structs with flat `OpKind` operands, and passes them to the translation helpers until it meets an unsupported opcode or the block ends. Group instructions dispatch on `insn.has_modrm` and `insn.modrm_reg`, operand types on `insn.op0_kind`/`insn.op1_kind`.
+Supported subset: data movement, ALU, multiply/divide, shifts/rotates, and flag ops. Unsupported instructions (FPU, I/O, BCD, segment registers) return `error.UnsupportedOpcode`, rejecting the block to fall back to the interpreter rather than emitting no-ops (`src/jit/compiler.zig`, commit `659f350`).
 
-It translates a subset of the interpreter's instructions, including data movement, ALU, multiply/divide, shifts/rotates, and flag manipulation. Unsupported instructions (including FPU, I/O, BCD, and segment-register operations) return `error.UnsupportedOpcode`, which rejects the block so that the execution loop falls back to the interpreter. They are not compiled as no-ops (`src/jit/compiler.zig`, changed in commit `659f350`).
+`DIV`/`IDIV` handle sign/zero-extended dividends; other dividends and `#DE` save EIP at the instruction and exit to the interpreter. Out-of-bounds or read-only memory accesses exit the same way ([Memory access checks](#memory-access-checks)). `src/jit/lowering_test.zig` compares evaluator output against recorded CPU results.
 
-`DIV` and `IDIV` handle the dividends compilers produce, whose upper half only extends the lower one. For any other dividend, and for every `#DE` case, the block saves EIP at the instruction and returns, so the interpreter executes it. A memory access the interpreter may refuse leaves the block the same way; see [Memory access checks](#memory-access-checks). `src/jit/lowering_test.zig` runs compiled blocks in an evaluator and compares them with results recorded on a CPU.
-
-The fifth component, the [JIT host interface](#jit-host-interface-hostzig--host_wasmzig), is described with the roadmap below.
+Component 5 ([JIT host interface](#jit-host-interface-hostzig--host_wasmzig)) is covered below.
 
 ## Translation concepts
 

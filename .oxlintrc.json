@@ -1,0 +1,17 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "env": {
+    "browser": true,
+    "es2024": true
+  },
+  "ignorePatterns": [
+    "docs/site/win2kcss/**",
+    "src/gui/win2kcss/**",
+    "src/gui/*.js",
+    "zig-out/**",
+    ".zig-cache/**"
+  ],
+  "rules": {
+    "no-unused-vars": "warn"
+  }
+}
