@@ -6,6 +6,8 @@ Changes accumulate under `Unreleased`; `build.zig.zon` and `--version` advance o
 
 ### Unreleased
 
+### 0.26.0 (2026-12-28)
+
 #### Added
 
 - Web UI: offloaded framebuffer diffing, SIMD BGRA-to-RGBA conversion, and WebSocket broadcasts to a dedicated async sender thread (`frameSenderLoop`) with `TCP_NODELAY`; switched binary screen frames to `FRM\0` dirty-rectangle RGBA updates and opaque desynchronized Canvas2D (`{ alpha: false, desynchronized: true }`), removing guest-thread frame-push stalls and client-side per-pixel JS swizzle loops.
