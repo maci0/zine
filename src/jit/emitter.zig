@@ -152,6 +152,8 @@ pub const WasmModule = struct {
     export_section: Buffer,
     /// The Code section (section ID 10).
     code_section: Buffer,
+    /// Reusable final module output buffer (retained across `reset()` calls).
+    out: Buffer,
 
     /// Initializes a new WasmModule builder.
     pub fn init(allocator: std.mem.Allocator) WasmModule {
@@ -162,6 +164,7 @@ pub const WasmModule = struct {
             .func_section = Buffer.init(allocator),
             .export_section = Buffer.init(allocator),
             .code_section = Buffer.init(allocator),
+            .out = Buffer.init(allocator),
         };
     }
 
@@ -172,6 +175,7 @@ pub const WasmModule = struct {
         self.func_section.deinit();
         self.export_section.deinit();
         self.code_section.deinit();
+        self.out.deinit();
     }
 
     /// Clears all sections while retaining their backing buffers for reuse
@@ -182,6 +186,7 @@ pub const WasmModule = struct {
         self.func_section.clearRetainingCapacity();
         self.export_section.clearRetainingCapacity();
         self.code_section.clearRetainingCapacity();
+        self.out.clearRetainingCapacity();
     }
 
     fn uleb128Size(value: u32) usize {
@@ -200,37 +205,71 @@ pub const WasmModule = struct {
         return 1 + uleb128Size(@as(u32, @intCast(len))) + len;
     }
 
-    /// Writes a single section to the output buffer.
-    fn writeSection(out: *Buffer, id: wasm.SectionId, content: *const Buffer) !void {
-        if (content.bytes.items.len == 0) return;
-        try out.append(@backingInt(id));
-        try out.appendUleb128(@as(u32, @intCast(content.bytes.items.len)));
-        try out.appendSlice(content.bytes.items);
-    }
-
-    /// Finalizes the module and returns the complete WASM binary.
-    /// The caller frees the returned slice.
-    pub fn finish(self: *WasmModule) ![]u8 {
-        var out = Buffer.init(self.allocator);
-        errdefer out.deinit();
-
-        const total_size = wasm.magic.len + wasm.version.len +
+    fn encodedSize(self: *const WasmModule) usize {
+        return wasm.magic.len + wasm.version.len +
             sectionEncodedSize(&self.type_section) +
             sectionEncodedSize(&self.import_section) +
             sectionEncodedSize(&self.func_section) +
             sectionEncodedSize(&self.export_section) +
             sectionEncodedSize(&self.code_section);
-        try out.bytes.ensureTotalCapacityPrecise(self.allocator, total_size);
+    }
 
-        try out.appendSlice(&wasm.magic);
-        try out.appendSlice(&wasm.version);
+    fn writeUleb128Slice(dst: []u8, pos: *usize, value: u32) void {
+        var v = value;
+        while (true) {
+            const byte: u8 = @truncate(v & 0x7F);
+            v >>= 7;
+            if (v == 0) {
+                dst[pos.*] = byte;
+                pos.* += 1;
+                break;
+            }
+            dst[pos.*] = byte | 0x80;
+            pos.* += 1;
+        }
+    }
 
-        try writeSection(&out, .type_, &self.type_section);
-        try writeSection(&out, .import, &self.import_section);
-        try writeSection(&out, .func, &self.func_section);
-        try writeSection(&out, .export_, &self.export_section);
-        try writeSection(&out, .code, &self.code_section);
+    fn writeSectionSlice(dst: []u8, pos: *usize, id: wasm.SectionId, content: *const Buffer) void {
+        const items = content.bytes.items;
+        if (items.len == 0) return;
+        dst[pos.*] = @backingInt(id);
+        pos.* += 1;
+        writeUleb128Slice(dst, pos, @as(u32, @intCast(items.len)));
+        @memcpy(dst[pos.*..][0..items.len], items);
+        pos.* += items.len;
+    }
 
-        return out.bytes.toOwnedSlice(self.allocator);
+    fn writeModuleBytes(self: *const WasmModule, dst: []u8) void {
+        var pos: usize = 0;
+        @memcpy(dst[pos..][0..wasm.magic.len], &wasm.magic);
+        pos += wasm.magic.len;
+        @memcpy(dst[pos..][0..wasm.version.len], &wasm.version);
+        pos += wasm.version.len;
+        writeSectionSlice(dst, &pos, .type_, &self.type_section);
+        writeSectionSlice(dst, &pos, .import, &self.import_section);
+        writeSectionSlice(dst, &pos, .func, &self.func_section);
+        writeSectionSlice(dst, &pos, .export_, &self.export_section);
+        writeSectionSlice(dst, &pos, .code, &self.code_section);
+    }
+
+    /// Finalizes the module into the reusable internal output buffer and
+    /// returns a borrowed slice valid until the next `reset()`, `finishBorrowed()`,
+    /// or `deinit()`. Performs zero allocations once capacity is warmed up.
+    pub fn finishBorrowed(self: *WasmModule) ![]const u8 {
+        const total_size = self.encodedSize();
+        self.out.bytes.clearRetainingCapacity();
+        try self.out.bytes.ensureTotalCapacity(self.allocator, total_size);
+        self.out.bytes.items.len = total_size;
+        self.writeModuleBytes(self.out.bytes.items);
+        return self.out.bytes.items;
+    }
+
+    /// Finalizes the module and returns an owned copy of the complete WASM binary.
+    /// The caller frees the returned slice.
+    pub fn finish(self: *WasmModule) ![]u8 {
+        const total_size = self.encodedSize();
+        const dst = try self.allocator.alloc(u8, total_size);
+        self.writeModuleBytes(dst);
+        return dst;
     }
 };

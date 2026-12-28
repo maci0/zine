@@ -44,10 +44,24 @@ fn createThreadForCrt(stack_size: usize, start_address: usize, parameter: usize,
     return kernel32_process.CreateThread(0, stack_size, start_address, parameter, creation_flags, thread_id);
 }
 
+/// Wires process-wide kernel32 hooks (global_env, SEH raise handler, CRT
+/// CreateThread slot, thread-exit cleanup callbacks) without materializing the
+/// full export table. Called eagerly at startup; idempotent.
+pub fn initHooks(environment: *env.Environment) void {
+    state.global_env = environment;
+    @import("../platform/seh_state.zig").raise_exception_addr = @intFromPtr(&kernel32_error.RaiseException);
+    @import("shared.zig").create_thread_handler = &createThreadForCrt;
+    @import("../platform/interpreter_handoff.zig").registerThreadReleases(
+        &kernel32_sync.releaseTlsEntryForCurrentThread,
+        &kernel32_error.releaseLastErrorForCurrentThread,
+        &@import("msvcrt.zig").releaseErrnoForCurrentThread,
+    );
+}
+
 /// Registers KERNEL32.dll functions with the environment.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
-    state.global_env = environment;
+    initHooks(environment);
     const m = "KERNEL32.dll";
 
     // --- File I/O (file.zig) ---
@@ -290,18 +304,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetTimeFormatW", kernel32_locale.stub_GetTimeFormatW);
 
     // --- Misc (error, process, sysinfo, console, path) ---
-    // Registered for the native signal handler, which redirects hardware
-    // faults here without importing this stub layer (see seh_state.zig).
-    @import("../platform/seh_state.zig").raise_exception_addr = @intFromPtr(&kernel32_error.RaiseException);
-    // Guest-thread exit releases its TLS / last-error entries through the
-    // handoff leaf (see platform/interpreter_handoff.zig), not by importing
-    // sync/error from the registry in kernel32/process.zig.
-    @import("shared.zig").create_thread_handler = &createThreadForCrt;
-    @import("../platform/interpreter_handoff.zig").registerThreadReleases(
-        &kernel32_sync.releaseTlsEntryForCurrentThread,
-        &kernel32_error.releaseLastErrorForCurrentThread,
-        &@import("msvcrt.zig").releaseErrnoForCurrentThread,
-    );
     try environment.addBuiltinExportComptime(m, "RaiseException", kernel32_error.RaiseException);
     try environment.addBuiltinExportComptime(m, "SetUnhandledExceptionFilter", kernel32_error.SetUnhandledExceptionFilter);
     try environment.addBuiltinExportComptime(m, "UnhandledExceptionFilter", kernel32_process.UnhandledExceptionFilter);

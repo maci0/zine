@@ -383,6 +383,12 @@ fn resolveImportsIndexed(env: *Environment, mod: *Module, index: *DllIndex) !voi
             if (err != error.FileNotFound and err != error.ModuleNotFound) return err;
         }
 
+        // Hoist builtin/API-set module lookup outside the IAT thunk loop so
+        // `dll_name` is lowercased and hashed once per descriptor, not per import.
+        const cached_builtin = env.resolveBuiltinModule(dll_name);
+        const api_set_builtin = if (cached_builtin == null) env.resolveApiSetBuiltin(dll_name) else null;
+        const not_implemented = env.resolveExport("builtin", "not_implemented");
+
         const thunk_rva = if (import_desc.OriginalFirstThunk == 0) import_desc.FirstThunk else import_desc.OriginalFirstThunk;
 
         var thunk_offset: u32 = 0;
@@ -421,11 +427,11 @@ fn resolveImportsIndexed(env: *Environment, mod: *Module, index: *DllIndex) !voi
                 };
             };
 
-            if (env.resolveExport(dll_name, func_name)) |exp| {
+            if (env.resolveExportWithBuiltin(cached_builtin, api_set_builtin, dll_name, func_name)) |exp| {
                 first_thunk.* = importAddress(exp, dll_name, func_name);
                 continue;
             }
-            if (env.resolveExport("builtin", "not_implemented")) |ni| {
+            if (not_implemented) |ni| {
                 var missing = ni;
                 if (!by_ordinal) missing.name = func_name;
                 first_thunk.* = importAddress(missing, dll_name, func_name);

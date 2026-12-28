@@ -103,10 +103,12 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
 
     var cur_block_eip: u32 = cpu.eip;
     var next_eip: u32 = cpu.eip;
+    var has_wcode: bool = cache.wblock_count != 0;
 
     // Outer dispatch loop: entered only on unchained jumps, indirect branches,
     // stub calls, fallbacks that branch, or SMC flushes.
     outer: while (!cpu.halted) {
+        has_wcode = cache.wblock_count != 0;
         if (trace.enable_instructions or profiler.enabled.load(.monotonic)) {
             cpu.gprs().* = r;
             cpu.eip = next_eip;
@@ -170,6 +172,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 break :outer;
             };
             if (cache.op_count == first_op) rsb = @splat(.{}); // cache was reset
+            has_wcode = cache.wblock_count != 0;
             cur_block_eip = next_eip;
             pc = ops_base + first_op;
         }
@@ -228,6 +231,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                     next_eip = target_eip;
                     continue :outer;
                 };
+                has_wcode = cache.wblock_count != 0;
                 // If translateBlock had to reset the cache, do not patch old op slots!
                 if (cache.op_count < old_op_count) {
                     rsb = @splat(.{});
@@ -271,7 +275,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const link = links[link_idx];
                 const target_op: u16 = @truncate(link);
                 const fall_op: u16 = @truncate(link >> 16);
-                if (cache.pageHasCodeSpan(new_esp, 4)) {
+                if (has_wcode and cache.pageHasCodeSpan(new_esp, 4)) {
                     @branchHint(.unlikely);
                     const target_eip: u32 = @bitCast(pc[1].imm);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), new_esp, 4) != null) {
@@ -293,7 +297,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const new_esp = r[4] -% 4;
                 r[4] = new_esp;
                 Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, new_esp, ret_eip);
-                if (cache.pageHasCodeSpan(new_esp, 4)) {
+                if (has_wcode and cache.pageHasCodeSpan(new_esp, 4)) {
                     @branchHint(.unlikely);
                     _ = mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), new_esp, 4);
                     rsb = @splat(.{});
@@ -309,7 +313,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const new_esp = r[4] -% 4;
                 r[4] = new_esp;
                 Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, new_esp, ret_eip);
-                if (cache.pageHasCodeSpan(new_esp, 4)) {
+                if (has_wcode and cache.pageHasCodeSpan(new_esp, 4)) {
                     @branchHint(.unlikely);
                     _ = mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), new_esp, 4);
                     rsb = @splat(.{});
@@ -326,7 +330,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const new_esp = r[4] -% 4;
                 r[4] = new_esp;
                 Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, new_esp, ret_eip);
-                if (cache.pageHasCodeSpan(new_esp, 4)) {
+                if (has_wcode and cache.pageHasCodeSpan(new_esp, 4)) {
                     @branchHint(.unlikely);
                     _ = mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), new_esp, 4);
                     rsb = @splat(.{});
@@ -1099,7 +1103,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const new_esp = r[4] -% 4;
                 r[4] = new_esp;
                 Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, new_esp, val);
-                if (cache.pageHasCodeSpan(new_esp, 4)) {
+                if (has_wcode and cache.pageHasCodeSpan(new_esp, 4)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), new_esp, 4)) |re| {
                         rsb = @splat(.{});
@@ -1115,7 +1119,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const new_esp = r[4] -% 4;
                 r[4] = new_esp;
                 Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, new_esp, val);
-                if (cache.pageHasCodeSpan(new_esp, 4)) {
+                if (has_wcode and cache.pageHasCodeSpan(new_esp, 4)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), new_esp, 4)) |re| {
                         rsb = @splat(.{});
@@ -1133,7 +1137,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 r[4] = esp2;
                 Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, esp1, r[@as(u3, @truncate(op.a))]);
                 Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, esp2, r[@as(u3, @truncate(op.b))]);
-                if (cache.pageHasCodeSpan(esp2, 8)) {
+                if (has_wcode and cache.pageHasCodeSpan(esp2, 8)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), esp2, 8)) |re| {
                         rsb = @splat(.{});
@@ -1237,7 +1241,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const op = pc[0];
                 const addr = r[@as(u3, @truncate(op.a))] +% @as(u32, @bitCast(op.imm));
                 Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, r[@as(u3, @truncate(op.b))]);
-                if (cache.pageHasCodeSpan(addr, 4)) {
+                if (has_wcode and cache.pageHasCodeSpan(addr, 4)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 4)) |re| {
                         rsb = @splat(.{});
@@ -1252,7 +1256,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const op = pc[0];
                 const addr: u32 = @bitCast(op.imm);
                 Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, r[@as(u3, @truncate(op.a))]);
-                if (cache.pageHasCodeSpan(addr, 4)) {
+                if (has_wcode and cache.pageHasCodeSpan(addr, 4)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 4)) |re| {
                         rsb = @splat(.{});
@@ -1267,7 +1271,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const op = pc[0];
                 const addr = r[@as(u3, @truncate(op.b))] +% (r[@as(u3, @truncate(op.c))] << @as(u2, @truncate(op.c >> 4))) +% @as(u32, @bitCast(op.imm));
                 Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, r[@as(u3, @truncate(op.a))]);
-                if (cache.pageHasCodeSpan(addr, 4)) {
+                if (has_wcode and cache.pageHasCodeSpan(addr, 4)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 4)) |re| {
                         rsb = @splat(.{});
@@ -1282,7 +1286,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const op = pc[0];
                 const addr = r[@as(u3, @truncate(op.a))] +% @as(u32, @bitCast(op.imm));
                 Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, 0);
-                if (cache.pageHasCodeSpan(addr, 4)) {
+                if (has_wcode and cache.pageHasCodeSpan(addr, 4)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 4)) |re| {
                         rsb = @splat(.{});
@@ -1297,7 +1301,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const op = pc[0];
                 const addr = r[@as(u3, @truncate(op.a))] +% @as(u32, @bitCast(op.imm));
                 Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, cpu_mod.signExtend8to32(op.b));
-                if (cache.pageHasCodeSpan(addr, 4)) {
+                if (has_wcode and cache.pageHasCodeSpan(addr, 4)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 4)) |re| {
                         rsb = @splat(.{});
@@ -1312,7 +1316,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const op = pc[0];
                 const addr = r[@as(u3, @truncate(op.a))] +% @as(u32, @bitCast(op.imm));
                 Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, @bitCast(pc[1].imm));
-                if (cache.pageHasCodeSpan(addr, 4)) {
+                if (has_wcode and cache.pageHasCodeSpan(addr, 4)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 4)) |re| {
                         rsb = @splat(.{});
@@ -1328,7 +1332,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const addr = r[@as(u3, @truncate(op.a))] +% @as(u32, @bitCast(op.imm));
                 const val: u16 = @as(u16, op.b) | (@as(u16, op.c) << 8);
                 Mem.write16(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, val);
-                if (cache.pageHasCodeSpan(addr, 2)) {
+                if (has_wcode and cache.pageHasCodeSpan(addr, 2)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 2)) |re| {
                         rsb = @splat(.{});
@@ -1396,7 +1400,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const op = pc[0];
                 const addr = r[@as(u3, @truncate(op.a))] +% @as(u32, @bitCast(op.imm));
                 Mem.write8(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, mem_ops.getReg8(&r, @truncate(op.b)));
-                if (cache.pageHasCode(addr)) {
+                if (has_wcode and cache.pageHasCode(addr)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 1)) |re| {
                         rsb = @splat(.{});
@@ -1411,7 +1415,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const op = pc[0];
                 const addr = r[@as(u3, @truncate(op.a))] +% @as(u32, @bitCast(op.imm));
                 Mem.write8(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, @truncate(r[@as(u2, @truncate(op.b))]));
-                if (cache.pageHasCode(addr)) {
+                if (has_wcode and cache.pageHasCode(addr)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 1)) |re| {
                         rsb = @splat(.{});
@@ -1426,7 +1430,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const op = pc[0];
                 const addr: u32 = @bitCast(op.imm);
                 Mem.write8(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, mem_ops.getReg8(&r, @truncate(op.a)));
-                if (cache.pageHasCode(addr)) {
+                if (has_wcode and cache.pageHasCode(addr)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 1)) |re| {
                         rsb = @splat(.{});
@@ -1441,7 +1445,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const op = pc[0];
                 const addr = r[@as(u3, @truncate(op.b))] +% (r[@as(u3, @truncate(op.c))] << @as(u2, @truncate(op.c >> 4))) +% @as(u32, @bitCast(op.imm));
                 Mem.write8(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, mem_ops.getReg8(&r, @truncate(op.a)));
-                if (cache.pageHasCode(addr)) {
+                if (has_wcode and cache.pageHasCode(addr)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 1)) |re| {
                         rsb = @splat(.{});
@@ -1456,7 +1460,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const op = pc[0];
                 const addr = r[@as(u3, @truncate(op.b))] +% (r[@as(u3, @truncate(op.c))] << @as(u2, @truncate(op.c >> 4))) +% @as(u32, @bitCast(op.imm));
                 Mem.write8(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, @truncate(r[@as(u2, @truncate(op.a))]));
-                if (cache.pageHasCode(addr)) {
+                if (has_wcode and cache.pageHasCode(addr)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 1)) |re| {
                         rsb = @splat(.{});
@@ -1472,7 +1476,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const base_val: u32 = if (op.a == 0xF) 0 else r[@as(u3, @truncate(op.a))];
                 const addr = base_val +% @as(u32, @bitCast(op.imm));
                 Mem.write8(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, op.b);
-                if (cache.pageHasCode(addr)) {
+                if (has_wcode and cache.pageHasCode(addr)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 1)) |re| {
                         rsb = @splat(.{});
@@ -1487,7 +1491,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const op = pc[0];
                 const addr = r[@as(u3, @truncate(op.a))] +% r[@as(u3, @truncate(op.c))] +% @as(u32, @bitCast(op.imm));
                 Mem.write8(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, op.b);
-                if (cache.pageHasCode(addr)) {
+                if (has_wcode and cache.pageHasCode(addr)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 1)) |re| {
                         rsb = @splat(.{});
@@ -1526,7 +1530,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const op = pc[0];
                 const addr = r[@as(u3, @truncate(op.a))] +% @as(u32, @bitCast(op.imm));
                 Mem.write16(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, @truncate(r[@as(u3, @truncate(op.b))]));
-                if (cache.pageHasCodeSpan(addr, 2)) {
+                if (has_wcode and cache.pageHasCodeSpan(addr, 2)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 2)) |re| {
                         rsb = @splat(.{});
@@ -1620,7 +1624,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const addr = r[@as(u3, @truncate(op.a))] +% @as(u32, @bitCast(op.imm));
                 const val = Mem.read32(mem_ptr, mem_base, mem_limit, addr) +% cpu_mod.signExtend8to32(op.b);
                 Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, val);
-                if (cache.pageHasCodeSpan(addr, 4)) {
+                if (has_wcode and cache.pageHasCodeSpan(addr, 4)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 4)) |re| {
                         rsb = @splat(.{});
@@ -1646,7 +1650,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const base_val: u32 = if (op.b == 0xF) 0 else r[@as(u3, @truncate(op.b))];
                 const addr = base_val +% @as(u32, @bitCast(op.imm));
                 Mem.write128(cpu, mem_ptr, mem_base, mem_limit, writable_tail, w0_start, w0_len, addr, cpu.xmm[@as(u3, @truncate(op.a))]);
-                if (cache.pageHasCodeSpan(addr, 16)) {
+                if (has_wcode and cache.pageHasCodeSpan(addr, 16)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 16)) |re| {
                         rsb = @splat(.{});
@@ -1670,7 +1674,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const base_val: u32 = if (op.b == 0xF) 0 else r[@as(u3, @truncate(op.b))];
                 const addr = base_val +% @as(u32, @bitCast(op.imm));
                 Mem.write64(cpu, mem_ptr, mem_base, mem_limit, writable_tail, w0_start, w0_len, addr, @truncate(cpu.xmm[@as(u3, @truncate(op.a))]));
-                if (cache.pageHasCodeSpan(addr, 8)) {
+                if (has_wcode and cache.pageHasCodeSpan(addr, 8)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 8)) |re| {
                         rsb = @splat(.{});
@@ -1688,7 +1692,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const v = cpu.xmm[@as(u3, @truncate(op.a))];
                 Mem.write128(cpu, mem_ptr, mem_base, mem_limit, writable_tail, w0_start, w0_len, addr, v);
                 Mem.write128(cpu, mem_ptr, mem_base, mem_limit, writable_tail, w0_start, w0_len, addr +% 16, v);
-                if (cache.pageHasCodeSpan(addr, 32)) {
+                if (has_wcode and cache.pageHasCodeSpan(addr, 32)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 32)) |re| {
                         rsb = @splat(.{});
@@ -1710,7 +1714,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 cpu.xmm[@as(u3, @truncate(op.a >> 4))] = v1;
                 Mem.write128(cpu, mem_ptr, mem_base, mem_limit, writable_tail, w0_start, w0_len, dst, v0);
                 Mem.write128(cpu, mem_ptr, mem_base, mem_limit, writable_tail, w0_start, w0_len, dst +% 16, v1);
-                if (cache.pageHasCodeSpan(dst, 32)) {
+                if (has_wcode and cache.pageHasCodeSpan(dst, 32)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), dst, 32)) |re| {
                         rsb = @splat(.{});
@@ -1734,7 +1738,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const base_val: u32 = if (op.b == 0xF) 0 else r[@as(u3, @truncate(op.b))];
                 const addr = base_val +% @as(u32, @bitCast(op.imm));
                 Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, @truncate(cpu.xmm[@as(u3, @truncate(op.a))]));
-                if (cache.pageHasCodeSpan(addr, 4)) {
+                if (has_wcode and cache.pageHasCodeSpan(addr, 4)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 4)) |re| {
                         rsb = @splat(.{});
@@ -2551,7 +2555,7 @@ fn runLoop(comptime Callbacks: type, comptime linear: bool, cpu: *Cpu, cache: *B
                 const op = pc[0];
                 const addr = (r[@as(u3, @truncate(op.c))] << @as(u2, @truncate(op.c >> 4))) +% @as(u32, @bitCast(op.imm));
                 Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, r[@as(u3, @truncate(op.a))]);
-                if (cache.pageHasCodeSpan(addr, 4)) {
+                if (has_wcode and cache.pageHasCodeSpan(addr, 4)) {
                     @branchHint(.unlikely);
                     if (mem_ops.handleCodeWrite(cache, @intCast((@intFromPtr(pc) - @intFromPtr(ops_base)) / @sizeOf(Op)), addr, 4)) |re| {
                         rsb = @splat(.{});

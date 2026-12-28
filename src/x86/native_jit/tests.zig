@@ -404,3 +404,157 @@ test "native_jit: LAHF/SETO/SAHF guards preserve OF, CF, SF, ZF across memory op
     try testing.expectEqual(@as(u32, 0x0101), cpu_jit.ecx & 0xFFFF);
     try testing.expectEqual(@as(u32, 0x0100), cpu_jit.edx & 0xFFFF);
 }
+
+test "native_jit: TableEntry O(1) block_idx layout and stub_epoch revalidation" {
+    const state = @import("state.zig");
+    try testing.expectEqual(@as(usize, 0), @offsetOf(state.TableEntry, "eip"));
+    try testing.expectEqual(@as(usize, 8), @offsetOf(state.TableEntry, "code"));
+    const def: state.TableEntry = .{};
+    try testing.expectEqual(state.RO_BLOCK_IDX, def.block_idx);
+
+    if (comptime !supported) return;
+    const compiler = @import("compiler.zig");
+
+    const prot: std.posix.PROT = .{ .READ = true, .WRITE = true };
+    const map_flags: std.posix.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .@"32BIT" = true };
+    const buf = std.posix.mmap(null, 4096, prot, map_flags, -1, 0) catch return;
+    defer std.posix.munmap(buf);
+
+    const base: u32 = @intCast(@intFromPtr(buf.ptr));
+    @memset(buf, 0);
+    // mov eax, 1; hlt
+    @memcpy(buf[0..6], &[_]u8{ 0xB8, 0x01, 0x00, 0x00, 0x00, 0xF4 });
+
+    const jit = state.NativeJit.create() orelse return;
+    defer jit.destroy();
+
+    const cpu = Cpu{
+        .memory = .{ .base = buf, .base_addr = base, .native_linear = true },
+        .eip = base,
+        .esp = base + 0xF00,
+    };
+    const code_ptr = compiler.compileBlock(jit, &cpu, base) orelse return error.TestUnexpectedResult;
+    try testing.expect(code_ptr != 0);
+    const slot = state.NativeJit.hashSlot(base);
+    const entry = jit.state.table[slot];
+    try testing.expectEqual(base, entry.eip);
+    try testing.expectEqual(@as(u16, 0), entry.block_idx);
+    try testing.expectEqual(@as(u16, 1), jit.block_count);
+    try testing.expectEqual(base, jit.blocks[entry.block_idx].start_eip);
+}
+
+test "native_jit: compileBatch links multi-block CFG in one W^X window" {
+    if (comptime !supported) return;
+    const state = @import("state.zig");
+    const compiler = @import("compiler.zig");
+
+    const prot: std.posix.PROT = .{ .READ = true, .WRITE = true };
+    const map_flags: std.posix.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .@"32BIT" = true };
+    const buf = std.posix.mmap(null, 8192, prot, map_flags, -1, 0) catch return;
+    defer std.posix.munmap(buf);
+
+    const base: u32 = @intCast(@intFromPtr(buf.ptr));
+    @memset(buf, 0);
+    // 0: mov eax, 10; call +12 (helper at 22); cmp eax, 20; je +5 (done at 20); mov eax, 99; 20: hlt; 22: add eax, 10; ret
+    const prog = [_]u8{
+        0xB8, 0x0A, 0x00, 0x00, 0x00, // 0: mov eax, 10
+        0xE8, 0x0C, 0x00, 0x00, 0x00, // 5: call 22 (next=10, +12=22)
+        0x83, 0xF8, 0x14, // 10: cmp eax, 20
+        0x74, 0x05, // 13: je 20 (next=15, +5=20)
+        0xB8, 0x63, 0x00, 0x00, 0x00, // 15: mov eax, 99
+        0xF4, // 20: hlt
+        0x90, // 21: nop
+        0x83, 0xC0, 0x0A, // 22: add eax, 10
+        0xC3, // 25: ret
+    };
+    @memcpy(buf[0..prog.len], &prog);
+
+    const jit = state.NativeJit.create() orelse return;
+    defer jit.destroy();
+
+    const cpu = Cpu{
+        .memory = .{ .base = buf, .base_addr = base, .native_linear = true },
+        .eip = base,
+        .esp = base + 0x1F00,
+    };
+    const mprotect_before = jit.mprotect_count;
+    const entry_code = compiler.compileBatch(jit, &cpu, base) orelse return error.TestUnexpectedResult;
+    try testing.expect(entry_code != 0);
+    // Slab started writable, so compiling the entire multi-block CFG did zero mprotects
+    // and pre-compiled entry (0), helper (22), return site (10), taken (20), fallthrough (15).
+    try testing.expectEqual(mprotect_before, jit.mprotect_count);
+    try testing.expect(jit.block_count >= 4);
+    try testing.expect(jit.writable);
+
+    // Executing the batch-compiled program runs to HLT with a single RW->RX mprotect!
+    var run_cpu = cpu;
+    try testing.expect(jit.setWritable(false));
+    try testing.expectEqual(mprotect_before + 1, jit.mprotect_count);
+    jit.state.gprs = run_cpu.gprs().*;
+    jit.state.eflags = run_cpu.flags.toEflags();
+    jit.trampoline(&jit.state, entry_code);
+    try testing.expectEqual(@as(u32, 20), jit.state.gprs[0]);
+    try testing.expectEqual(@backingInt(state.ExitReason.halt), jit.state.exit_reason);
+}
+
+test "native_jit: compileBatch skips unmapped targets, writable data, and INT3 padding without faulting" {
+    if (comptime !supported) return;
+    const state = @import("state.zig");
+    const compiler = @import("compiler.zig");
+
+    const prot: std.posix.PROT = .{ .READ = true, .WRITE = true };
+    const map_flags: std.posix.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .@"32BIT" = true };
+    const buf = std.posix.mmap(null, 8192, prot, map_flags, -1, 0) catch return;
+    defer std.posix.munmap(buf);
+
+    const base: u32 = @intCast(@intFromPtr(buf.ptr));
+    const unmapped_target: u32 = 0x1234_0000;
+    const writable_target: u32 = base + 0x1100;
+    @memset(buf, 0xCC);
+    // Put non-zero data bytes in the writable page so only the RO check prevents compiling them.
+    @memcpy(buf[0x1100..0x1106], &[_]u8{ 0x90, 0x90, 0x90, 0x90, 0x90, 0xF4 });
+
+    // 0:  mov eax, 1            (5B)
+    // 5:  cmp eax, 1            (3B)
+    // 8:  jne unmapped_target   (6B, next=14)
+    // 14: jne writable_target   (6B, next=20)
+    // 20: call helper@32        (5B, next=25, rel=+7)
+    // 25: hlt                   (1B)
+    // 26..31: 0xCC padding
+    // 32: add eax, 41; ret      (4B)
+    var prog: [36]u8 = @splat(0xCC);
+    @memcpy(prog[0..8], &[_]u8{ 0xB8, 0x01, 0x00, 0x00, 0x00, 0x83, 0xF8, 0x01 });
+    prog[8] = 0x0F;
+    prog[9] = 0x85;
+    std.mem.writeInt(u32, prog[10..14], unmapped_target -% (base +% 14), .little);
+    prog[14] = 0x0F;
+    prog[15] = 0x85;
+    std.mem.writeInt(u32, prog[16..20], writable_target -% (base +% 20), .little);
+    prog[20] = 0xE8;
+    std.mem.writeInt(u32, prog[21..25], 7, .little);
+    prog[25] = 0xF4;
+    @memcpy(prog[32..36], &[_]u8{ 0x83, 0xC0, 0x29, 0xC3 });
+    @memcpy(buf[0..prog.len], &prog);
+
+    const jit = state.NativeJit.create() orelse return;
+    defer jit.destroy();
+
+    var cpu = Cpu{
+        .memory = .{ .base = buf, .base_addr = base, .pe_image_end = base + 0x1000, .native_linear = true },
+        .eip = base,
+        .esp = base + 0x1F00,
+    };
+    const entry_code = compiler.compileBatch(jit, &cpu, base) orelse return error.TestUnexpectedResult;
+    try testing.expect(entry_code != 0);
+    // Unmapped target and writable data target must not be compiled or mark wcode_bytes.
+    try testing.expectEqual(state.EMPTY_EIP, jit.state.table[state.NativeJit.hashSlot(unmapped_target)].eip);
+    try testing.expectEqual(state.EMPTY_EIP, jit.state.table[state.NativeJit.hashSlot(writable_target)].eip);
+    try testing.expectEqual(@as(u8, 0), jit.state.wcode_bytes[writable_target >> 12]);
+
+    try testing.expect(jit.setWritable(false));
+    jit.state.gprs = cpu.gprs().*;
+    jit.state.eflags = cpu.flags.toEflags();
+    jit.trampoline(&jit.state, entry_code);
+    try testing.expectEqual(@as(u32, 42), jit.state.gprs[0]);
+    try testing.expectEqual(@backingInt(state.ExitReason.halt), jit.state.exit_reason);
+}

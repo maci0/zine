@@ -28,15 +28,18 @@ pub const O_APPEND: u32 = 0x400;
 /// Fail the open when O_CREAT names a file that already exists.
 pub const O_EXCL: u32 = 0x80;
 
-/// Marks a just-opened fd close-on-exec where the open path did not set it
-/// (non-Linux `std.Io` opens). Without it a guest fd is inherited across
-/// `CreateProcess`/`_spawnvp` execve and keeps its file/port open. Linux raw
-/// opens already pass CLOEXEC; setting it again is idempotent. Best-effort:
-/// only Linux exposes the flag here.
-fn markCloexec(fd: std.posix.fd_t) void {
-    if (comptime builtin.target.os.tag == .linux) {
-        _ = std.os.linux.fcntl(fd, std.os.linux.F.SETFD, 1);
-    }
+/// Monotonic counter bumped on host file mutations (writes, truncates, creates,
+/// closes, deletes, renames) so read caches like the INI cache invalidate even
+/// when rapid guest writes preserve host mtime, size, and inode. 32-bit so
+/// pentium `x86` supports it atomically.
+var fs_write_gen: std.atomic.Value(u32) = .init(0);
+
+pub fn fsWriteGen() u32 {
+    return fs_write_gen.load(.acquire);
+}
+
+pub fn bumpFsWriteGen() void {
+    _ = fs_write_gen.fetchAdd(1, .release);
 }
 
 fn fileFromFd(fd: std.posix.fd_t) std.Io.File {
@@ -138,24 +141,57 @@ fn fsAccessLinux(path: []const u8) bool {
     return @as(isize, @bitCast(rc)) == 0;
 }
 
-fn fsCreateFileLinux(path: []const u8, flags: std.Io.Dir.CreateFileOptions) !std.Io.File {
+/// Result of opening a single host spelling without falling back to other cases.
+const SingleOpen = union(enum) {
+    fd: i32,
+    not_found,
+    access_denied,
+    file_exists,
+};
+
+/// Result of a Win32-semantics open/create including the error classification so
+/// callers (`CreateFile`) avoid a second case-insensitive scan in `openErrorCode`.
+pub const OpenResult = union(enum) {
+    fd: i32,
+    file_not_found,
+    path_not_found,
+    access_denied,
+    file_exists,
+};
+
+/// Result of a Win32-semantics stat including missing-file vs missing-path.
+pub const StatResult = union(enum) {
+    ok: std.Io.File.Stat,
+    file_not_found,
+    path_not_found,
+};
+
+fn linuxOpenError(rc: usize) SingleOpen {
+    return switch (std.os.linux.errno(rc)) {
+        .NOENT, .NOTDIR => .not_found,
+        .EXIST => .file_exists,
+        else => .access_denied,
+    };
+}
+
+fn fsCreateFileLinuxDetailed(path: []const u8, flags: std.Io.Dir.CreateFileOptions) SingleOpen {
     const linux = std.os.linux;
     var buf: [std.posix.PATH_MAX]u8 = undefined;
-    const path_nt = nullTermBuf(path, &buf) orelse return error.FileNotFound;
+    const path_nt = nullTermBuf(path, &buf) orelse return .not_found;
     var oflags: linux.O = .{ .CREAT = true, .CLOEXEC = true };
     oflags.ACCMODE = if (flags.read) .RDWR else .WRONLY;
     if (flags.truncate) oflags.TRUNC = true;
     if (flags.exclusive) oflags.EXCL = true;
     const rc = linux.open(path_nt, oflags, 0o666);
     const fd: isize = @bitCast(rc);
-    if (fd < 0) return error.FileNotFound;
-    return fileFromFd(@intCast(fd));
+    if (fd < 0) return linuxOpenError(rc);
+    return .{ .fd = @intCast(fd) };
 }
 
-fn fsOpenFileLinux(path: []const u8, mode: std.Io.Dir.OpenFileOptions) !std.Io.File {
+fn fsOpenFileLinuxDetailed(path: []const u8, mode: std.Io.Dir.OpenFileOptions) SingleOpen {
     const linux = std.os.linux;
     var buf: [std.posix.PATH_MAX]u8 = undefined;
-    const path_nt = nullTermBuf(path, &buf) orelse return error.FileNotFound;
+    const path_nt = nullTermBuf(path, &buf) orelse return .not_found;
     var oflags: linux.O = .{ .CLOEXEC = true };
     oflags.ACCMODE = switch (mode.mode) {
         .read_only => .RDONLY,
@@ -164,8 +200,8 @@ fn fsOpenFileLinux(path: []const u8, mode: std.Io.Dir.OpenFileOptions) !std.Io.F
     };
     const rc = linux.open(path_nt, oflags, 0);
     const fd: isize = @bitCast(rc);
-    if (fd < 0) return error.FileNotFound;
-    return fileFromFd(@intCast(fd));
+    if (fd < 0) return linuxOpenError(rc);
+    return .{ .fd = @intCast(fd) };
 }
 
 /// The directory and name to hand `std.Io.Dir` for a host path. WASI has no
@@ -202,20 +238,16 @@ fn fsOpenFile(path: []const u8, flags: std.Io.Dir.OpenFileOptions) !std.Io.File 
     return fsFile(false, path, flags);
 }
 
-/// `create` selects the create or the open half of the std.Io.Dir API; path
-/// resolution is identical for both.
-fn fsFile(
+fn fsFileDetailed(
     comptime create: bool,
     path: []const u8,
     flags: if (create) std.Io.Dir.CreateFileOptions else std.Io.Dir.OpenFileOptions,
-) !std.Io.File {
-    const io = runtime.io();
+) SingleOpen {
     if (comptime builtin.target.os.tag == .linux) {
-        if (create) return fsCreateFileLinux(path, flags);
-        return fsOpenFileLinux(path, flags);
+        if (create) return fsCreateFileLinuxDetailed(path, flags);
+        return fsOpenFileLinuxDetailed(path, flags);
     }
-    // Relative path: the WASI cwd (fd 3) may be "/" rather than the real cwd
-    // (zine-host preopens "/" first), so try every preopened dir.
+    const io = runtime.io();
     if (comptime builtin.target.os.tag == .wasi) if (!std.fs.path.isAbsolute(path)) {
         const Opener = struct {
             path: []const u8,
@@ -226,12 +258,35 @@ fn fsFile(
                 return result catch null;
             }
         };
-        return path_utils.tryWasiPreopens(std.Io.File, Opener{ .path = path, .io = io, .create_flags = flags }) orelse error.FileNotFound;
+        const file = path_utils.tryWasiPreopens(std.Io.File, Opener{ .path = path, .io = io, .create_flags = flags }) orelse return .not_found;
+        return .{ .fd = @intCast(file.handle) };
     };
+    const at = hostDir(path) orelse return .not_found;
+    const file = if (create)
+        at.dir.createFile(io, at.rel_path, flags) catch |err| return switch (err) {
+            error.FileNotFound, error.NotDir => .not_found,
+            error.PathAlreadyExists => .file_exists,
+            else => .access_denied,
+        }
+    else
+        at.dir.openFile(io, at.rel_path, flags) catch |err| return switch (err) {
+            error.FileNotFound, error.NotDir => .not_found,
+            else => .access_denied,
+        };
+    return .{ .fd = @intCast(file.handle) };
+}
 
-    const at = hostDir(path) orelse return error.FileNotFound;
-    const result = if (create) at.dir.createFile(io, at.rel_path, flags) else at.dir.openFile(io, at.rel_path, flags);
-    return result catch return error.FileNotFound;
+/// `create` selects the create or the open half of the std.Io.Dir API; path
+/// resolution is identical for both.
+fn fsFile(
+    comptime create: bool,
+    path: []const u8,
+    flags: if (create) std.Io.Dir.CreateFileOptions else std.Io.Dir.OpenFileOptions,
+) !std.Io.File {
+    return switch (fsFileDetailed(create, path, flags)) {
+        .fd => |fd| fileFromFd(fd),
+        else => error.FileNotFound,
+    };
 }
 
 fn tryLower(path: []const u8, buf: []u8) ?[]const u8 {
@@ -268,14 +323,21 @@ const Spellings = struct {
         }
         if (self.tried == .all) return null;
         self.tried = .all;
-        return path_utils.tryCaseInsensitiveResolve(self.path, &self.buf);
+        return switch (path_utils.tryCaseInsensitiveResolveDetailed(self.path, &self.buf, true)) {
+            .found => |p| p,
+            .missing_file, .missing_path => null,
+        };
     }
 };
 
 /// The entry that host path `path` names: itself when it is there, else under
 /// another case, in `buf`.
 fn existingEntry(path: []const u8, buf: []u8) ?[]const u8 {
-    return if (fsStat(path) != null) path else path_utils.tryCaseInsensitiveResolve(path, buf);
+    if (fsStat(path) != null) return path;
+    return switch (path_utils.tryCaseInsensitiveResolveDetailed(path, buf, true)) {
+        .found => |p| p,
+        .missing_file, .missing_path => null,
+    };
 }
 
 /// Where the path `name` is on the host: the entry it names, under any case,
@@ -295,9 +357,28 @@ pub fn hostPath(name: []const u8, existing: bool, out: *[1024]u8) ?[:0]const u8 
 /// Implementation status: Partially implemented
 pub fn stat(path: [*:0]const u8) ?std.Io.File.Stat {
     var host_buf: [1024]u8 = undefined;
-    var spellings = Spellings{ .path = toHost(std.mem.span(path), &host_buf) orelse return null };
-    while (spellings.next()) |p| if (fsStat(p)) |s| return s;
-    return null;
+    return switch (statDetailed(toHost(std.mem.span(path), &host_buf) orelse return null)) {
+        .ok => |s| s,
+        .file_not_found, .path_not_found => null,
+    };
+}
+
+/// Stat an already-translated host path with case-insensitive fallback,
+/// distinguishing missing file from missing parent in one pass.
+pub fn statDetailed(host: []const u8) StatResult {
+    if (host.len == 0) return .path_not_found;
+    if (fsStat(host)) |s| return .{ .ok = s };
+    var buf: [1024]u8 = undefined;
+    if (tryLower(host, &buf)) |lower| {
+        if (!std.mem.eql(u8, lower, host)) {
+            if (fsStat(lower)) |s| return .{ .ok = s };
+        }
+    }
+    return switch (path_utils.tryCaseInsensitiveResolveDetailed(host, &buf, true)) {
+        .found => |p| if (fsStat(p)) |s| .{ .ok = s } else .file_not_found,
+        .missing_file => .file_not_found,
+        .missing_path => .path_not_found,
+    };
 }
 
 /// Determine file-access permissions.
@@ -310,8 +391,9 @@ pub fn access(path: [*:0]const u8, mode: i32) i32 {
     return -1;
 }
 
-/// Raw close on Linux (see fsStatLinux for why std.Io is avoided).
-fn fsClose(file: std.Io.File) void {
+/// Raw close on Linux (see fsStatLinux for why std.Io is avoided). Does not
+/// bump `fsWriteGen`, suitable for internal read-only closes.
+pub fn fsClose(file: std.Io.File) void {
     if (comptime builtin.target.os.tag == .linux) {
         _ = std.os.linux.close(file.handle);
     } else {
@@ -319,19 +401,24 @@ fn fsClose(file: std.Io.File) void {
     }
 }
 
-/// Opens one host spelling. Null means it could not be opened and another
-/// spelling may be tried; -1 means the open itself must fail.
-fn openOnePath(p: []const u8, flags: u32) ?i32 {
+/// Opens one host spelling with error classification. Linux opens already pass
+/// `O_CLOEXEC`, so no follow-up `fcntl(F_SETFD)` is needed.
+fn openOnePathDetailed(p: []const u8, flags: u32) SingleOpen {
     const is_write = flags & (O_WRONLY | O_RDWR) != 0;
     const is_create = is_write and flags & O_CREAT != 0;
     const is_trunc = flags & O_TRUNC != 0;
-    const f = (if (is_create) fsCreateFile(p, .{
+    const opened = if (is_create) fsFileDetailed(true, p, .{
         .read = (flags & O_RDWR) != 0,
         .truncate = is_trunc,
         .exclusive = (flags & O_EXCL) != 0,
-    }) else fsOpenFile(p, .{
+    }) else fsFileDetailed(false, p, .{
         .mode = if (!is_write) .read_only else if ((flags & O_RDWR) != 0) .read_write else .write_only,
-    })) catch return null;
+    });
+    const fd = switch (opened) {
+        .fd => |v| v,
+        else => return opened,
+    };
+    const f = fileFromFd(fd);
     if (is_write and !is_create and is_trunc) {
         // O_TRUNC must actually truncate. If it fails (read-only
         // mount, quota, permissions) the caller would otherwise
@@ -343,24 +430,96 @@ fn openOnePath(p: []const u8, flags: u32) ?i32 {
             if (std.os.linux.errno(rc) != .SUCCESS) {
                 log.err("_open('{s}'): O_TRUNC ftruncate failed, errno {t}", .{ p, std.os.linux.errno(rc) });
                 fsClose(f);
-                return -1;
+                return .access_denied;
             }
         } else {
             f.setLength(runtime.io(), 0) catch |err| {
                 log.err("_open('{s}'): O_TRUNC failed: {t}", .{ p, err });
                 fsClose(f);
-                return -1;
+                return .access_denied;
             };
         }
         if (@import("../platform.zig").lseek(f.handle, 0, 0) < 0) {
             log.err("_open('{s}'): rewind after O_TRUNC failed", .{p});
             fsClose(f);
-            return -1;
+            return .access_denied;
         }
     }
     if (is_write and flags & O_APPEND != 0) _ = @import("../platform.zig").lseek(f.handle, 0, 2);
-    markCloexec(f.handle);
-    return @intCast(f.handle);
+    if (is_create or is_trunc) bumpFsWriteGen();
+    return .{ .fd = fd };
+}
+
+/// Opens an already-translated host path without `O_CREAT`, returning the Win32
+/// failure classification in a single pass.
+pub fn openDetailed(host: []const u8, flags: u32) OpenResult {
+    switch (openOnePathDetailed(host, flags)) {
+        .fd => |fd| return .{ .fd = fd },
+        .access_denied => return .access_denied,
+        .file_exists => return .file_exists,
+        .not_found => {},
+    }
+    var buf: [1024]u8 = undefined;
+    if (tryLower(host, &buf)) |lower| {
+        if (!std.mem.eql(u8, lower, host)) {
+            switch (openOnePathDetailed(lower, flags)) {
+                .fd => |fd| return .{ .fd = fd },
+                .access_denied => return .access_denied,
+                .file_exists => return .file_exists,
+                .not_found => {},
+            }
+        }
+    }
+    return switch (path_utils.tryCaseInsensitiveResolveDetailed(host, &buf, true)) {
+        .found => |resolved| switch (openOnePathDetailed(resolved, flags)) {
+            .fd => |fd| .{ .fd = fd },
+            .access_denied => .access_denied,
+            .file_exists => .file_exists,
+            .not_found => .file_not_found,
+        },
+        .missing_file => .file_not_found,
+        .missing_path => .path_not_found,
+    };
+}
+
+/// Opens the file at host path `host` with `O_CREAT` among `flags`, recording
+/// whether it already existed and returning the classified result in one pass.
+pub fn openCreatingDetailed(host: []const u8, flags: u32, existed: *bool) OpenResult {
+    if (fsStat(host) != null) {
+        existed.* = true;
+        if (flags & O_EXCL != 0) return .file_exists;
+        return switch (openOnePathDetailed(host, flags)) {
+            .fd => |fd| .{ .fd = fd },
+            .file_exists => .file_exists,
+            .access_denied, .not_found => .access_denied,
+        };
+    }
+    var buf: [1024]u8 = undefined;
+    switch (path_utils.tryCaseInsensitiveResolveDetailed(host, &buf, true)) {
+        .found => |found| {
+            existed.* = true;
+            if (flags & O_EXCL != 0) return .file_exists;
+            return switch (openOnePathDetailed(found, flags)) {
+                .fd => |fd| .{ .fd = fd },
+                .file_exists => .file_exists,
+                .access_denied, .not_found => .access_denied,
+            };
+        },
+        .missing_file => |resolved_target| {
+            existed.* = false;
+            var fallback_buf: [1024]u8 = undefined;
+            const target = resolved_target orelse hostPath(host, false, &fallback_buf) orelse return .path_not_found;
+            return switch (openOnePathDetailed(target, flags)) {
+                .fd => |fd| .{ .fd = fd },
+                .file_exists => .file_exists,
+                .access_denied, .not_found => .access_denied,
+            };
+        },
+        .missing_path => {
+            existed.* = false;
+            return .path_not_found;
+        },
+    }
 }
 
 /// Opens the file at host path `host` with O_CREAT among `flags`, and stores
@@ -369,12 +528,10 @@ fn openOnePath(p: []const u8, flags: u32) ?i32 {
 /// creating a second file the guest cannot tell apart from the first. A new
 /// file goes into the directory its path names, whatever the case.
 pub fn openCreating(host: []const u8, flags: u32, existed: *bool) i32 {
-    var buf: [1024]u8 = undefined;
-    const found = existingEntry(host, &buf);
-    existed.* = found != null;
-    if (found != null and flags & O_EXCL != 0) return -1;
-    const target = found orelse hostPath(host, false, &buf) orelse return -1;
-    return openOnePath(target, flags) orelse -1;
+    return switch (openCreatingDetailed(host, flags, existed)) {
+        .fd => |fd| fd,
+        else => -1,
+    };
 }
 
 /// Opens a file.
@@ -392,11 +549,10 @@ pub fn open(path: [*:0]const u8, flags: u32, mode: u32) i32 {
         return openCreating(host, flags, &existed);
     }
 
-    // The exact path comes first: folding or scanning the directory only when
-    // it fails avoids an opendir/readdir scan on every open.
-    var spellings = Spellings{ .path = host };
-    while (spellings.next()) |p| if (openOnePath(p, flags)) |fd| return fd;
-    return -1;
+    return switch (openDetailed(host, flags)) {
+        .fd => |fd| fd,
+        else => -1,
+    };
 }
 
 /// Raw unlink (see fsStat for why std.Io is avoided on Linux).
@@ -405,9 +561,14 @@ pub fn fsDelete(path: []const u8) bool {
         var buf: [std.posix.PATH_MAX]u8 = undefined;
         const path_nt = nullTermBuf(path, &buf) orelse return false;
         const rc = std.os.linux.unlink(path_nt);
-        return @as(isize, @bitCast(rc)) == 0;
+        if (@as(isize, @bitCast(rc)) == 0) {
+            bumpFsWriteGen();
+            return true;
+        }
+        return false;
     }
     std.Io.Dir.cwd().deleteFile(runtime.io(), path) catch return false;
+    bumpFsWriteGen();
     return true;
 }
 
@@ -666,6 +827,7 @@ fn movePath(old_win: []const u8, new_win: []const u8, across_volumes: bool, repl
         const old = spelling orelse continue;
         const outcome = fsRename(old, new_p, replace) orelse
             if (across_volumes and copyDeleteMove(old, new_p, replace)) MoveOutcome.ok else .failed;
+        if (outcome == .ok) bumpFsWriteGen();
         if (outcome != .failed) return outcome;
     }
     return .failed;

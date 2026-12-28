@@ -7,6 +7,7 @@ const log = @import("../../log.zig");
 const kernel32_error = @import("error.zig");
 const builtin = @import("builtin");
 const text_utils = @import("../../text_utils.zig");
+const thread_limits = @import("../thread_limits.zig");
 
 /// Reported when a named-object create opens an existing object instead of creating it.
 const ERROR_ALREADY_EXISTS: u32 = 183;
@@ -58,6 +59,10 @@ pub fn InterlockedDecrement(lpAddend: *i32) callconv(w32cc.WINAPI) i32 {
 // multiple times without deadlocking. We track owner thread + recursion count.
 
 const MAX_CRITICAL_SECTIONS = 256;
+/// Sentinel stored in `CriticalSection.owner` when entered on the single-thread
+/// fast path (avoids a `gettid` syscall). On transition to multithreaded mode,
+/// matches `thread_limits.main_thread_id` so recursive enter/leave stays intact.
+const SINGLE_THREAD_OWNER: std.Thread.Id = std.math.maxInt(std.Thread.Id);
 
 const CriticalSection = struct {
     mutex: runtime.Mutex = .{},
@@ -84,22 +89,93 @@ const CriticalSection = struct {
 };
 
 var cs_table: [MAX_CRITICAL_SECTIONS]CriticalSection = @splat(.{});
-
 var cs_table_mutex: runtime.Mutex = .{};
 
-/// The slot of the section at `addr`, claimed on first use. The caller holds
-/// `cs_table_mutex` and pins the slot (`users`) before dropping it.
-fn findOrCreateCSLocked(addr: usize) ?*CriticalSection {
-    for (&cs_table) |*cs| {
-        if (cs.addr == addr and !cs.deleted) return cs;
+/// Open-addressed hash index (`addr -> cs_table` slot, prompt §5.1, load <= 0.5,
+/// multiplicative Fibonacci hash + backward-shift deletion, matching `gdi32/state.zig`).
+/// Replaces O(256) scans over ~12 KiB of `cs_table` on every Enter/LeaveCriticalSection
+/// with O(1) probes. Verifies `cs_table[idx].addr == addr and !deleted` before trusting
+/// any slot so wholesale test table restores stay safe.
+const CsIndex = struct {
+    const slot_count = MAX_CRITICAL_SECTIONS * 2;
+    const mask = slot_count - 1;
+    var slots: [slot_count]?u16 = @splat(null);
+
+    inline fn home(addr: usize) usize {
+        const shift: u6 = @intCast(64 - @as(u32, @ctz(@as(u32, slot_count))));
+        return @intCast((@as(u64, @truncate(addr)) *% 0x9E3779B97F4A7C15) >> shift);
     }
-    for (&cs_table) |*cs| {
-        if (cs.addr == 0) {
-            cs.* = .{ .addr = addr };
-            return cs;
+
+    inline fn names(idx: usize, addr: usize) bool {
+        return idx < MAX_CRITICAL_SECTIONS and cs_table[idx].addr == addr and !cs_table[idx].deleted;
+    }
+
+    inline fn live(idx: usize) bool {
+        return idx < MAX_CRITICAL_SECTIONS and cs_table[idx].addr != 0 and !cs_table[idx].deleted;
+    }
+
+    fn find(addr: usize) ?usize {
+        var probe = home(addr);
+        for (0..slot_count) |_| {
+            const idx = slots[probe] orelse break;
+            if (names(idx, addr)) return idx;
+            probe = (probe + 1) & mask;
+        }
+        return null;
+    }
+
+    fn put(addr: usize, idx: usize) void {
+        var probe = home(addr);
+        for (0..slot_count) |_| {
+            const cur = slots[probe];
+            if (cur == null or cur.? == idx or !live(cur.?) or names(cur.?, addr)) {
+                slots[probe] = @intCast(idx);
+                return;
+            }
+            probe = (probe + 1) & mask;
         }
     }
-    return null;
+
+    fn remove(addr: usize, idx: usize) void {
+        var hole = home(addr);
+        for (0..slot_count) |_| {
+            if ((slots[hole] orelse return) == idx) break;
+            hole = (hole + 1) & mask;
+        } else return;
+
+        var scan = (hole + 1) & mask;
+        for (0..slot_count) |_| {
+            const resident = slots[scan] orelse break;
+            if (!live(resident)) {
+                slots[scan] = null;
+            } else if (((scan -% home(cs_table[resident].addr)) & mask) >= ((scan -% hole) & mask)) {
+                slots[hole] = resident;
+                hole = scan;
+            }
+            scan = (scan + 1) & mask;
+        }
+        slots[hole] = null;
+    }
+};
+
+/// The slot of the section at `addr`, claimed on first use. Caller holds
+/// `cs_table_mutex` (or is on the single-thread fast path).
+fn findOrCreateCSLocked(addr: usize) ?*CriticalSection {
+    if (CsIndex.find(addr)) |idx| return &cs_table[idx];
+    // Fallback scan handles tests that wholesale-restore `cs_table` without
+    // resetting `CsIndex`, and locates a free slot in the same pass.
+    var free_idx: ?usize = null;
+    for (&cs_table, 0..) |*cs, i| {
+        if (cs.addr == addr and !cs.deleted) {
+            CsIndex.put(addr, i);
+            return cs;
+        }
+        if (free_idx == null and cs.addr == 0) free_idx = i;
+    }
+    const idx = free_idx orelse return null;
+    cs_table[idx] = .{ .addr = addr };
+    CsIndex.put(addr, idx);
+    return &cs_table[idx];
 }
 
 /// Drops one pin (`users`). The last user of a slot that was deleted while in
@@ -114,20 +190,37 @@ fn releaseCS(cs: *CriticalSection) void {
 /// Implementation status: Partially implemented
 pub fn InitializeCriticalSection(lpCriticalSection: usize) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("KERNEL32: InitializeCriticalSection({x})\n", .{lpCriticalSection});
-    if (lpCriticalSection != 0) {
-        cs_table_mutex.lock();
-        defer cs_table_mutex.unlock();
+    if (lpCriticalSection == 0) return;
+    if (thread_limits.isSingleThreaded()) {
         _ = findOrCreateCSLocked(lpCriticalSection);
+        return;
     }
+    cs_table_mutex.lock();
+    defer cs_table_mutex.unlock();
+    _ = findOrCreateCSLocked(lpCriticalSection);
 }
 
 /// Implementation status: Partially implemented
 pub fn EnterCriticalSection(lpCriticalSection: usize) callconv(w32cc.WINAPI) void {
     if (lpCriticalSection == 0) return;
+    if (thread_limits.isSingleThreaded()) {
+        const cs = findOrCreateCSLocked(lpCriticalSection) orelse return;
+        const rec = cs.recursion.load(.monotonic);
+        if (rec == 0) {
+            _ = cs.mutex.tryLock();
+            cs.owner.store(SINGLE_THREAD_OWNER, .monotonic);
+            cs.recursion.store(1, .release);
+        } else {
+            cs.recursion.store(rec + 1, .monotonic);
+        }
+        return;
+    }
     const tid = runtime.currentThreadId();
     cs_table_mutex.lock();
     const cs = findOrCreateCSLocked(lpCriticalSection) orelse return cs_table_mutex.unlock();
-    if (cs.owner.load(.monotonic) == tid) {
+    const owner = cs.owner.load(.monotonic);
+    if (owner == tid or (owner == SINGLE_THREAD_OWNER and tid == thread_limits.main_thread_id.load(.acquire))) {
+        if (owner == SINGLE_THREAD_OWNER) cs.owner.store(tid, .monotonic);
         // Recursive entry: same thread, just bump count. Only the owner
         // touches this counter on this path, but Leave's release path
         // stores 0 under no lock after the final decrement, so atomic
@@ -151,6 +244,18 @@ pub fn EnterCriticalSection(lpCriticalSection: usize) callconv(w32cc.WINAPI) voi
 /// Implementation status: Partially implemented
 pub fn LeaveCriticalSection(lpCriticalSection: usize) callconv(w32cc.WINAPI) void {
     if (lpCriticalSection == 0) return;
+    if (thread_limits.isSingleThreaded()) {
+        const cs = findOrCreateCSLocked(lpCriticalSection) orelse return;
+        const rec = cs.recursion.load(.monotonic);
+        if (rec > 1) {
+            cs.recursion.store(rec - 1, .monotonic);
+        } else {
+            cs.owner.store(0, .monotonic);
+            cs.recursion.store(0, .release);
+            _ = cs.mutex.release();
+        }
+        return;
+    }
     cs_table_mutex.lock();
     const cs = findOrCreateCSLocked(lpCriticalSection) orelse return cs_table_mutex.unlock();
     if (cs.recursion.load(.acquire) > 1) {
@@ -170,21 +275,24 @@ pub fn LeaveCriticalSection(lpCriticalSection: usize) callconv(w32cc.WINAPI) voi
 pub fn DeleteCriticalSection(lpCriticalSection: usize) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("KERNEL32: DeleteCriticalSection({x})\n", .{lpCriticalSection});
     if (lpCriticalSection == 0) return;
-    cs_table_mutex.lock();
-    defer cs_table_mutex.unlock();
-    for (&cs_table) |*cs| {
-        if (cs.addr == lpCriticalSection and !cs.deleted) {
-            // A thread is blocked on this slot. Zeroing it now would reset the
-            // mutex that thread is about to lock, so
-            // mark it and let the last releaseCS reset it.
-            if (cs.users > 0) {
-                cs.deleted = true;
-            } else {
-                cs.* = .{};
-            }
-            return;
+    const single = thread_limits.isSingleThreaded();
+    if (!single) cs_table_mutex.lock();
+    defer if (!single) cs_table_mutex.unlock();
+    const idx = CsIndex.find(lpCriticalSection) orelse blk: {
+        for (&cs_table, 0..) |*cs, i| {
+            if (cs.addr == lpCriticalSection and !cs.deleted) break :blk i;
         }
+        return;
+    };
+    const cs = &cs_table[idx];
+    // Mark deleted/clear before `CsIndex.remove` so backward-shift sees the
+    // slot as dead and keeps probes compact.
+    if (cs.users > 0) {
+        cs.deleted = true;
+    } else {
+        cs.* = .{};
     }
+    CsIndex.remove(lpCriticalSection, idx);
 }
 
 // Slim reader/writer locks. The guest's word, which starts as 0, counts the
@@ -1152,7 +1260,7 @@ var tls_in_use: [MAX_TLS_SLOTS]bool = @as([MAX_TLS_SLOTS]bool, @splat(false));
 /// process.zig's guest thread registry, plus the main thread the guest
 /// starts on. The two tables describe the same population, so with a smaller
 /// one a guest with enough live threads would find this table full.
-const MAX_TLS_THREADS = @import("../thread_limits.zig").MAX_GUEST_THREADS + 1;
+const MAX_TLS_THREADS = thread_limits.MAX_GUEST_THREADS + 1;
 
 const TlsThreadEntry = struct {
     thread_id: u64 = 0,
@@ -1160,13 +1268,25 @@ const TlsThreadEntry = struct {
 };
 
 var tls_threads: [MAX_TLS_THREADS]TlsThreadEntry = @splat(.{});
+/// Set while slot 0 holds values written on the single-thread fast path.
+var tls_single_used: bool = false;
 
 /// The entry handed to a thread the table has no room for. Reads see zero and
 /// writes are dropped, as for a thread without TLS storage. Another thread's
 /// entry would give one guest thread the values of another.
 var tls_overflow_entry: TlsThreadEntry = .{};
 
+fn migrateSingleTlsLocked() void {
+    if (tls_single_used) {
+        if (tls_threads[0].thread_id == 0) {
+            tls_threads[0].thread_id = thread_limits.main_thread_id.load(.acquire);
+        }
+        tls_single_used = false;
+    }
+}
+
 fn getOrCreateTlsEntry() *TlsThreadEntry {
+    migrateSingleTlsLocked();
     const tid = runtime.currentThreadId();
     // Find existing entry for this thread
     for (&tls_threads) |*entry| {
@@ -1198,8 +1318,14 @@ pub fn releaseTlsEntryForCurrentThread() void {
         ko.mutex_obj.wake(ko.mutex_obj.release());
     }
     kernel_objects_mutex.unlock();
+    if (thread_limits.isSingleThreaded() and tls_threads[0].thread_id == 0) {
+        tls_threads[0] = .{};
+        tls_single_used = false;
+        return;
+    }
     tls_mutex.lock();
     defer tls_mutex.unlock();
+    migrateSingleTlsLocked();
     for (&tls_threads) |*entry| {
         if (entry.thread_id == tid) {
             entry.* = .{};
@@ -1226,20 +1352,21 @@ pub fn TlsAlloc() callconv(w32cc.WINAPI) u32 {
 
 /// Implementation status: Partially implemented
 pub fn TlsGetValue(dwTlsIndex: u32) callconv(w32cc.WINAPI) usize {
-    tls_mutex.lock();
-    defer tls_mutex.unlock();
     if (dwTlsIndex >= MAX_TLS_SLOTS) {
         kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
         return 0;
     }
+    if (thread_limits.isSingleThreaded() and tls_threads[0].thread_id == 0) {
+        return tls_threads[0].slots[dwTlsIndex];
+    }
+    tls_mutex.lock();
+    defer tls_mutex.unlock();
     const entry = getOrCreateTlsEntry();
     return entry.slots[dwTlsIndex];
 }
 
 /// Implementation status: Partially implemented
 pub fn TlsSetValue(dwTlsIndex: u32, lpTlsValue: usize) callconv(w32cc.WINAPI) i32 {
-    tls_mutex.lock();
-    defer tls_mutex.unlock();
     // A bad index and an index with no entry both fail, or the guest would read
     // zero after a write that reported TRUE. The overflow entry
     // is the shared dummy getOrCreateTlsEntry returns when the thread table
@@ -1248,6 +1375,13 @@ pub fn TlsSetValue(dwTlsIndex: u32, lpTlsValue: usize) callconv(w32cc.WINAPI) i3
         kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
         return 0;
     }
+    if (thread_limits.isSingleThreaded() and tls_threads[0].thread_id == 0) {
+        tls_threads[0].slots[dwTlsIndex] = lpTlsValue;
+        tls_single_used = true;
+        return 1;
+    }
+    tls_mutex.lock();
+    defer tls_mutex.unlock();
     const entry = getOrCreateTlsEntry();
     if (entry == &tls_overflow_entry) {
         kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
@@ -1259,10 +1393,16 @@ pub fn TlsSetValue(dwTlsIndex: u32, lpTlsValue: usize) callconv(w32cc.WINAPI) i3
 
 /// Implementation status: Partially implemented
 pub fn TlsFree(dwTlsIndex: u32) callconv(w32cc.WINAPI) i32 {
+    if (dwTlsIndex >= MAX_TLS_SLOTS) return 0;
+    if (thread_limits.isSingleThreaded() and tls_threads[0].thread_id == 0) {
+        tls_in_use[dwTlsIndex] = false;
+        tls_threads[0].slots[dwTlsIndex] = 0;
+        return 1;
+    }
     tls_mutex.lock();
     defer tls_mutex.unlock();
-    if (dwTlsIndex >= MAX_TLS_SLOTS) return 0;
     tls_in_use[dwTlsIndex] = false;
+    tls_threads[0].slots[dwTlsIndex] = 0;
     // Clear the value in all thread entries
     for (&tls_threads) |*entry| {
         if (entry.thread_id != 0) {
@@ -1642,8 +1782,18 @@ test "FlsAlloc recycles slots freed by FlsFree across cycles" {
 
 test "critical sections serialize recursive access during concurrent registration" {
     const saved_sections = cs_table;
-    defer cs_table = saved_sections;
+    const saved_index = CsIndex.slots;
+    const saved_spawned = thread_limits.threads_ever_spawned.load(.acquire);
+    const saved_main = thread_limits.main_thread_id.load(.acquire);
+    defer {
+        cs_table = saved_sections;
+        CsIndex.slots = saved_index;
+        thread_limits.threads_ever_spawned.store(saved_spawned, .release);
+        thread_limits.main_thread_id.store(saved_main, .release);
+    }
     cs_table = @as([MAX_CRITICAL_SECTIONS]CriticalSection, @splat(.{}));
+    CsIndex.slots = @splat(null);
+    thread_limits.markMultithreaded();
 
     const Context = struct {
         start: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
@@ -1694,14 +1844,22 @@ test "TLS allocation and values remain isolated across concurrent threads" {
     const saved_next = tls_next;
     const saved_in_use = tls_in_use;
     const saved_threads = tls_threads;
+    const saved_used = tls_single_used;
+    const saved_spawned = thread_limits.threads_ever_spawned.load(.acquire);
+    const saved_main = thread_limits.main_thread_id.load(.acquire);
     defer {
         tls_next = saved_next;
         tls_in_use = saved_in_use;
         tls_threads = saved_threads;
+        tls_single_used = saved_used;
+        thread_limits.threads_ever_spawned.store(saved_spawned, .release);
+        thread_limits.main_thread_id.store(saved_main, .release);
     }
     tls_next = 0;
     tls_in_use = @as([MAX_TLS_SLOTS]bool, @splat(false));
+    tls_single_used = false;
     for (&tls_threads) |*entry| entry.* = .{ .thread_id = 0, .slots = @as([MAX_TLS_SLOTS]usize, @splat(0)) };
+    thread_limits.markMultithreaded();
 
     const Context = struct {
         start: std.atomic.Value(bool) = .init(false),
@@ -2141,8 +2299,15 @@ test "a wide object name counts whole and names what its ANSI form does" {
 test "only the owner releases a mutex and an exiting owner abandons it" {
     if (comptime !platform.is_native) return error.SkipZigTest;
     const saved_objects = kernel_objects;
-    defer kernel_objects = saved_objects;
+    const saved_spawned = thread_limits.threads_ever_spawned.load(.acquire);
+    const saved_main = thread_limits.main_thread_id.load(.acquire);
+    defer {
+        kernel_objects = saved_objects;
+        thread_limits.threads_ever_spawned.store(saved_spawned, .release);
+        thread_limits.main_thread_id.store(saved_main, .release);
+    }
     kernel_objects = @splat(.{});
+    thread_limits.markMultithreaded();
 
     const mutex = CreateMutexA(0, 1, 0);
     const Other = struct {
@@ -2187,14 +2352,22 @@ test "TLS values belong to the thread that set them and end with the thread" {
     const saved_next = tls_next;
     const saved_in_use = tls_in_use;
     const saved_threads = tls_threads;
+    const saved_used = tls_single_used;
+    const saved_spawned = thread_limits.threads_ever_spawned.load(.acquire);
+    const saved_main = thread_limits.main_thread_id.load(.acquire);
     defer {
         tls_next = saved_next;
         tls_in_use = saved_in_use;
         tls_threads = saved_threads;
+        tls_single_used = saved_used;
+        thread_limits.threads_ever_spawned.store(saved_spawned, .release);
+        thread_limits.main_thread_id.store(saved_main, .release);
     }
     tls_next = 0;
     tls_in_use = @as([MAX_TLS_SLOTS]bool, @splat(false));
+    tls_single_used = false;
     for (&tls_threads) |*entry| entry.* = .{ .thread_id = 0, .slots = @as([MAX_TLS_SLOTS]usize, @splat(0)) };
+    thread_limits.markMultithreaded();
 
     const idx = TlsAlloc();
     try std.testing.expect(idx < MAX_TLS_SLOTS);
@@ -2409,4 +2582,100 @@ test "SignalObjectAndWait barrier does not lose wakeups on manual-reset SetEvent
     t.join();
     try std.testing.expectEqual(@as(u32, 0), ctx.bad.load(.monotonic));
     try std.testing.expectEqual(@as(u32, rounds), ctx.arrived);
+}
+
+test "single-thread fast path transitions cleanly to multithreaded for CS and TLS" {
+    const saved_sections = cs_table;
+    const saved_index = CsIndex.slots;
+    const saved_next = tls_next;
+    const saved_in_use = tls_in_use;
+    const saved_threads = tls_threads;
+    const saved_tls_used = tls_single_used;
+    const saved_spawned = thread_limits.threads_ever_spawned.load(.acquire);
+    const saved_main = thread_limits.main_thread_id.load(.acquire);
+    defer {
+        cs_table = saved_sections;
+        CsIndex.slots = saved_index;
+        tls_next = saved_next;
+        tls_in_use = saved_in_use;
+        tls_threads = saved_threads;
+        tls_single_used = saved_tls_used;
+        thread_limits.threads_ever_spawned.store(saved_spawned, .release);
+        thread_limits.main_thread_id.store(saved_main, .release);
+    }
+
+    cs_table = @splat(.{});
+    CsIndex.slots = @splat(null);
+    tls_next = 0;
+    tls_in_use = @splat(false);
+    tls_threads = @splat(.{});
+    tls_single_used = false;
+    thread_limits.threads_ever_spawned.store(false, .release);
+    thread_limits.main_thread_id.store(0, .release);
+
+    // Populate and exercise CsIndex collision + backward-shift delete in single-thread mode.
+    for (1..129) |a| {
+        InitializeCriticalSection(a * 16);
+        EnterCriticalSection(a * 16);
+        EnterCriticalSection(a * 16);
+        LeaveCriticalSection(a * 16);
+        LeaveCriticalSection(a * 16);
+    }
+    for (1..65) |a| DeleteCriticalSection(a * 32);
+    for (1..65) |a| {
+        const surviving = a * 32 - 16;
+        try std.testing.expect(CsIndex.find(surviving) != null);
+    }
+
+    // Hold a CS and set TLS while single-threaded, then transition to multithreaded.
+    const held_cs: usize = 0xCAFE_0000;
+    InitializeCriticalSection(held_cs);
+    EnterCriticalSection(held_cs);
+    const tls_idx = TlsAlloc();
+    try std.testing.expectEqual(@as(i32, 1), TlsSetValue(tls_idx, 0x12345));
+    try std.testing.expectEqual(@as(usize, 0x12345), TlsGetValue(tls_idx));
+    try std.testing.expectEqual(@as(u64, 0), tls_threads[0].thread_id);
+
+    thread_limits.markMultithreaded();
+    // Recursive enter by main thread must still succeed after transition.
+    EnterCriticalSection(held_cs);
+    try std.testing.expectEqual(@as(usize, 0x12345), TlsGetValue(tls_idx));
+
+    if (comptime platform.is_native) {
+        const Ctx = struct {
+            cs: usize,
+            tls_idx: u32,
+            worker_entered: std.atomic.Value(bool) = .init(false),
+            worker_tls_before: usize = 999,
+            worker_tls_after: usize = 0,
+            fn run(self: *@This()) void {
+                self.worker_tls_before = TlsGetValue(self.tls_idx);
+                _ = TlsSetValue(self.tls_idx, 0x99999);
+                self.worker_tls_after = TlsGetValue(self.tls_idx);
+                EnterCriticalSection(self.cs);
+                self.worker_entered.store(true, .release);
+                LeaveCriticalSection(self.cs);
+                releaseTlsEntryForCurrentThread();
+            }
+        };
+        var ctx: Ctx = .{ .cs = held_cs, .tls_idx = tls_idx };
+        const worker = try std.Thread.spawn(.{}, Ctx.run, .{&ctx});
+        // Release one recursion level: worker must still be blocked.
+        LeaveCriticalSection(held_cs);
+        std.Thread.yield() catch |err| switch (err) {
+            error.SystemCannotYield => {},
+        };
+        try std.testing.expect(!ctx.worker_entered.load(.acquire));
+        // Release final recursion level: worker enters and completes.
+        LeaveCriticalSection(held_cs);
+        worker.join();
+        try std.testing.expect(ctx.worker_entered.load(.acquire));
+        try std.testing.expectEqual(@as(usize, 0), ctx.worker_tls_before);
+        try std.testing.expectEqual(@as(usize, 0x99999), ctx.worker_tls_after);
+        try std.testing.expectEqual(@as(usize, 0x12345), TlsGetValue(tls_idx));
+    } else {
+        LeaveCriticalSection(held_cs);
+        LeaveCriticalSection(held_cs);
+    }
+    DeleteCriticalSection(held_cs);
 }

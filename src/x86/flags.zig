@@ -29,15 +29,27 @@ pub const OpSize = enum {
     dword,
 
     pub inline fn bits(self: OpSize) u6 {
-        return @as(u6, 8) << @backingInt(self);
+        return switch (self) {
+            .byte => 8,
+            .word => 16,
+            .dword => 32,
+        };
     }
 
     pub inline fn mask(self: OpSize) u32 {
-        return @as(u32, 0xFFFFFFFF) >> @truncate(32 - self.bits());
+        return switch (self) {
+            .byte => 0x0000_00FF,
+            .word => 0x0000_FFFF,
+            .dword => 0xFFFF_FFFF,
+        };
     }
 
     pub inline fn signBit(self: OpSize) u32 {
-        return @as(u32, 1) << @truncate(self.bits() - 1);
+        return switch (self) {
+            .byte => 0x0000_0080,
+            .word => 0x0000_8000,
+            .dword => 0x8000_0000,
+        };
     }
 };
 
@@ -72,17 +84,41 @@ pub const LazyFlags = struct {
 
     pub inline fn getZF(self: *const LazyFlags) bool {
         if (self.op == .none) return (self.raw_flags & FLAG_ZF) != 0;
+        if (self.size == .dword) return self.result == 0;
         return (self.result & self.size.mask()) == 0;
     }
 
     pub inline fn getSF(self: *const LazyFlags) bool {
         if (self.op == .none) return (self.raw_flags & FLAG_SF) != 0;
+        if (self.size == .dword) return @as(i32, @bitCast(self.result)) < 0;
         return (self.result & self.size.signBit()) != 0;
     }
 
     pub fn getCF(self: *const LazyFlags) bool {
         if (self.op == .none) return (self.raw_flags & FLAG_CF) != 0;
         if (self.forced.cf_set) return self.forced.cf;
+        if (self.size == .dword) {
+            return switch (self.op) {
+                .add => self.result < self.operand1,
+                .sub => self.operand1 < self.operand2,
+                .adc => (@as(u64, self.operand1) + @as(u64, self.operand2) + self.carry_in) > 0xFFFF_FFFF,
+                .sbb => @as(u64, self.operand1) < (@as(u64, self.operand2) + self.carry_in),
+                .neg => self.result != 0,
+                .shl => blk: {
+                    const shift: u6 = @as(u6, @truncate(self.operand2)) & 31;
+                    if (shift == 0) break :blk false;
+                    break :blk ((self.operand1 >> @as(u5, @truncate(32 - shift))) & 1) != 0;
+                },
+                .shr => blk: {
+                    const shift: u6 = @as(u6, @truncate(self.operand2)) & 31;
+                    if (shift == 0) break :blk false;
+                    break :blk ((self.operand1 >> @as(u5, @truncate(shift - 1))) & 1) != 0;
+                },
+                .sar => (self.operand1 >> @truncate(self.operand2 -% 1)) & 1 != 0,
+                .logic, .inc, .dec => false,
+                .none => unreachable,
+            };
+        }
         const m = self.size.mask();
         return switch (self.op) {
             .add => (self.result & m) < (self.operand1 & m),
@@ -118,6 +154,25 @@ pub const LazyFlags = struct {
     pub fn getOF(self: *const LazyFlags) bool {
         if (self.op == .none) return (self.raw_flags & FLAG_OF) != 0;
         if (self.forced.of_set) return self.forced.of;
+        if (self.size == .dword) {
+            return switch (self.op) {
+                .add, .adc => @as(i32, @bitCast((~(self.operand1 ^ self.operand2)) & (self.operand1 ^ self.result))) < 0,
+                .sub, .sbb => @as(i32, @bitCast((self.operand1 ^ self.operand2) & (self.operand1 ^ self.result))) < 0,
+                .neg => (self.result & self.operand1 & 0x8000_0000) != 0,
+                .inc => self.result == 0x8000_0000,
+                .dec => self.result == 0x7FFF_FFFF,
+                .logic, .sar => false,
+                .shl => blk: {
+                    if (@as(u6, @truncate(self.operand2)) != 1) break :blk false;
+                    break :blk (@as(i32, @bitCast(self.result)) < 0) != self.getCF();
+                },
+                .shr => blk: {
+                    if (@as(u6, @truncate(self.operand2)) != 1) break :blk false;
+                    break :blk @as(i32, @bitCast(self.operand1)) < 0;
+                },
+                .none => unreachable,
+            };
+        }
         const sb = self.size.signBit();
         return switch (self.op) {
             .add, .adc => ((~(self.operand1 ^ self.operand2)) & (self.operand1 ^ self.result) & sb) != 0,
@@ -230,12 +285,16 @@ pub const LazyFlags = struct {
         self.raw_flags = kept | status;
     }
 
-    /// Set flags after an ALU operation. `op` must name an ALU operation:
-    /// `.none` means "flags were set explicitly" (see `fromEflags`), and
-    /// storing it here would make the next flag read fall through to the
-    /// `unreachable` arms in `getCF`/`getOF`/`getAF`.
+    /// Set flags after an ALU operation. `op` must name a non-carry ALU op
+    /// (`adc`/`sbb` use `updateCarry`); `.none` is reserved for `fromEflags`.
     pub inline fn update(self: *LazyFlags, op: FlagOp, size: OpSize, result: u32, op1: u32, op2: u32) void {
-        self.updateCarry(op, size, result, op1, op2, 0);
+        std.debug.assert(op != .none and op != .adc and op != .sbb);
+        self.op = op;
+        self.size = size;
+        self.result = result;
+        self.operand1 = op1;
+        self.operand2 = op2;
+        self.forced = .{};
     }
 
     /// Set flags after an ALU operation with carry/borrow input. `op` must
@@ -687,4 +746,41 @@ test "lazy flags: toggleFlag DF" {
     try testing.expect(f.getDF());
     f.toggleFlag(FLAG_DF);
     try testing.expect(!f.getDF());
+}
+
+test "lazy flags: dword fast paths and non-carry update preserve carry_in independence" {
+    var f = LazyFlags{};
+    // Populate carry_in via ADC, then call non-carry update() and confirm
+    // dword ZF/SF/CF/OF agree with architectural results across ops.
+    f.updateCarry(.adc, .dword, 0, 0xFFFF_FFFF, 0, 1);
+    try testing.expect(f.getCF());
+    try testing.expect(f.getZF());
+
+    f.update(.add, .dword, 0x8000_0000, 0x7FFF_FFFF, 1);
+    try testing.expect(!f.getCF());
+    try testing.expect(f.getOF());
+    try testing.expect(f.getSF());
+    try testing.expect(!f.getZF());
+
+    f.update(.sub, .dword, 0xFFFF_FFFF, 0, 1);
+    try testing.expect(f.getCF());
+    try testing.expect(!f.getOF());
+    try testing.expect(f.getSF());
+
+    f.update(.neg, .dword, 0x8000_0000, 0x8000_0000, 0);
+    try testing.expect(f.getCF());
+    try testing.expect(f.getOF());
+
+    f.updateIncDec(.inc, .dword, 0x8000_0000, 0x7FFF_FFFF);
+    try testing.expect(f.getCF()); // preserved from neg
+    try testing.expect(f.getOF());
+
+    f.updateIncDec(.dec, .dword, 0x7FFF_FFFF, 0x8000_0000);
+    try testing.expect(f.getCF());
+    try testing.expect(f.getOF());
+
+    // Subsequent updateCarry with carry_in = 0 must reset carry_in cleanly.
+    f.updateCarry(.sbb, .dword, 0, 5, 5, 0);
+    try testing.expect(!f.getCF());
+    try testing.expect(f.getZF());
 }

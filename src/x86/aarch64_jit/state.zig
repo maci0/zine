@@ -8,21 +8,27 @@ const runtime = @import("../../runtime.zig");
 pub const supported = builtin.cpu.arch == .aarch64 and (builtin.os.tag == .linux or builtin.os.tag == .macos);
 
 pub const CODE_SLAB_SIZE: usize = 4 * 1024 * 1024;
-pub const TABLE_BITS = 12;
+pub const TABLE_BITS = 13;
 pub const TABLE_SIZE: usize = 1 << TABLE_BITS;
 pub const TABLE_MASK: usize = TABLE_SIZE - 1;
-pub const MAX_BLOCKS = 4096;
+pub const MAX_BLOCKS = 8192;
 pub const MAX_BLOCK_INSNS = 64;
 pub const EMPTY_EIP: u32 = 0xFFFF_FFFF;
+pub const RO_BLOCK_IDX: u16 = 0xFFFF;
 
 pub const TableEntry = extern struct {
     eip: u32 = EMPTY_EIP,
-    _pad: u32 = 0,
+    block_idx: u16 = RO_BLOCK_IDX,
+    _pad: u16 = 0,
     code: usize = 0,
 };
 
 comptime {
-    if (supported) std.debug.assert(@sizeOf(TableEntry) == 16);
+    if (supported) {
+        std.debug.assert(@sizeOf(TableEntry) == 16);
+        std.debug.assert(@offsetOf(TableEntry, "eip") == 0);
+        std.debug.assert(@offsetOf(TableEntry, "code") == 8);
+    }
 }
 
 pub const ExitReason = enum(u32) {
@@ -150,7 +156,7 @@ pub const AArch64Jit = struct {
     last_pe_end: u32,
 
     pub fn hashSlot(eip: u32) u16 {
-        return @intCast(((eip *% 0x9E37_79B1) >> 20) & TABLE_MASK);
+        return @intCast(((eip *% 0x9E37_79B1) >> (32 - TABLE_BITS)) & TABLE_MASK);
     }
 
     pub fn setWritable(self: *AArch64Jit, make_writable: bool) bool {
@@ -245,7 +251,7 @@ pub const AArch64Jit = struct {
         self.generation +%= 1;
     }
 
-    pub fn recordBlock(self: *AArch64Jit, start_eip: u32, end_eip: u32, code_hash: u64, slot: u16) void {
+    pub fn recordBlock(self: *AArch64Jit, start_eip: u32, end_eip: u32, code_hash: u64, slot: u16) u16 {
         const idx = self.block_count;
         self.blocks[idx] = .{
             .start_eip = start_eip,
@@ -262,9 +268,24 @@ pub const AArch64Jit = struct {
             self.state.wcode_bytes[p] = 1;
             if (p == 0xF_FFFF) break;
         }
+        return idx;
+    }
+
+    pub fn pageRangeHasCode(self: *const AArch64Jit, addr: u32, len: u32) bool {
+        if (self.block_count == 0 or len == 0) return false;
+        const first_page = addr >> 12;
+        const last_page = (addr +% (len - 1)) >> 12;
+        if (last_page < first_page) return true;
+        var p = first_page;
+        while (p <= last_page) : (p += 1) {
+            if (self.state.wcode_bytes[p] != 0) return true;
+            if (p == 0xF_FFFF) break;
+        }
+        return false;
     }
 
     pub fn checkSmcOverlap(self: *AArch64Jit, addr: u32, size: u32) bool {
+        if (self.block_count == 0) return false;
         const w_end: u64 = @as(u64, addr) + size;
         for (self.blocks[0..self.block_count]) |blk| {
             if (@as(u64, blk.start_eip) < w_end and @as(u64, blk.end_eip) > addr) {

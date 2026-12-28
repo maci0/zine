@@ -10,6 +10,12 @@ const Registry = @import("registry.zig").Registry;
 const x86_cpu = @import("../x86/cpu.zig");
 const x86_thunks = @import("../x86/thunks.zig");
 const platform = @import("../platform.zig");
+const runtime = @import("../runtime.zig");
+const log = @import("../log.zig");
+
+fn ErrorSetOf(comptime func: anytype) type {
+    return @typeInfo(@typeInfo(@TypeOf(func)).@"fn".return_type.?).error_union.error_set;
+}
 
 const Cpu = x86_cpu.Cpu;
 const GuestMemory = x86_cpu.GuestMemory;
@@ -308,6 +314,21 @@ pub const BuiltinByHandle = struct { module: *BuiltinModule, dll_name: []const u
 
 /// The Win32 environment, managing module registration and import resolution.
 pub const Environment = struct {
+    /// Explicit error set for lazy builtin DLL registrars (avoids `anyerror` in
+    /// the loader trust boundary; avoids forcing Linux `mmap`/`mprotect` analysis
+    /// in `x86-windows` stub DLL builds).
+    pub const RegisterError = if (@import("builtin").target.os.tag == .windows)
+        std.mem.Allocator.Error || error{ExportTableTooLarge}
+    else
+        std.mem.Allocator.Error || ErrorSetOf(platform.mmap) || ErrorSetOf(platform.mprotect) || error{ExportTableTooLarge};
+
+    /// Deferred builtin DLL entry: `dll_name` MUST be lowercase and sorted
+    /// lexicographically across the slice passed to `setLazyRegistrars`.
+    pub const LazyRegistrar = struct {
+        dll_name: []const u8,
+        register_fn: *const fn (*Environment) RegisterError!void,
+    };
+
     /// The allocator used for environment metadata.
     allocator: std.mem.Allocator,
     /// The module registry for loading PEs from disk.
@@ -319,6 +340,12 @@ pub const Environment = struct {
     /// its module in O(1) instead of scanning every builtin per call.
     /// `dll_name` borrows the `builtins` map key (freed with it in deinit).
     builtins_by_handle: std.AutoHashMap(usize, BuiltinByHandle),
+    /// Comptime-sorted table of deferred builtin DLL registrars materialized on
+    /// first `resolveExport`/`getBuiltinHandle`/`resolveBuiltinModule`.
+    lazy_registrars: []const LazyRegistrar = &.{},
+    /// Serializes lazy builtin materialization against concurrent LoadLibrary
+    /// or GetModuleHandle calls from guest threads.
+    lazy_mutex: runtime.Mutex = .{},
 
     /// Initializes a new Win32 environment.
     pub fn init(allocator: std.mem.Allocator) Environment {
@@ -328,6 +355,16 @@ pub const Environment = struct {
             .builtins = std.StringHashMap(*BuiltinModule).init(allocator),
             .builtins_by_handle = std.AutoHashMap(usize, BuiltinByHandle).init(allocator),
         };
+    }
+
+    /// Installs a sorted table of lazy builtin DLL registrars. Pre-reserves
+    /// room in `builtins` and `builtins_by_handle` so later lazy inserts do
+    /// not rehash under concurrent readers.
+    pub fn setLazyRegistrars(self: *Environment, registrars: []const LazyRegistrar) std.mem.Allocator.Error!void {
+        self.lazy_registrars = registrars;
+        const reserve: u32 = @intCast(@min(registrars.len + 8, 256));
+        try self.builtins.ensureTotalCapacity(reserve);
+        try self.builtins_by_handle.ensureTotalCapacity(reserve);
     }
 
     /// Frees all resources associated with the environment.
@@ -651,16 +688,101 @@ pub const Environment = struct {
         }
     }
 
-    /// Retrieves the fake PE header handle for a built-in module.
+    /// Retrieves the fake PE header handle for a built-in module,
+    /// materializing its lazy registrar on first request.
     pub fn getBuiltinHandle(self: *Environment, dll_name: []const u8) ?usize {
-        return if (self.findBuiltin(dll_name)) |builtin| builtin.handle else null;
+        return if (self.ensureBuiltin(dll_name)) |builtin| builtin.handle else null;
     }
 
-    /// Case-insensitive lookup of a registered DLL.
+    /// Case-insensitive lookup of an already-registered DLL without locking or
+    /// triggering lazy registration (safe inside `finalizeExports`).
     fn findBuiltin(self: *Environment, dll_name: []const u8) ?*BuiltinModule {
         var lower_buf: [256]u8 = undefined;
         const known = dll_name.len <= lower_buf.len;
         return self.builtins.get(if (known) std.ascii.lowerString(&lower_buf, dll_name) else dll_name);
+    }
+
+    /// Binary search in the sorted `lazy_registrars` slice.
+    fn findLazyRegistrar(self: *const Environment, lower_dll: []const u8) ?*const LazyRegistrar {
+        var lo: usize = 0;
+        var hi: usize = self.lazy_registrars.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            switch (std.mem.order(u8, lower_dll, self.lazy_registrars[mid].dll_name)) {
+                .eq => return &self.lazy_registrars[mid],
+                .lt => hi = mid,
+                .gt => lo = mid + 1,
+            }
+        }
+        return null;
+    }
+
+    /// Case-insensitive lookup of a builtin DLL, running its lazy registrar
+    /// once on first access if not yet materialized.
+    fn ensureBuiltin(self: *Environment, dll_name: []const u8) ?*BuiltinModule {
+        var lower_buf: [256]u8 = undefined;
+        const lower = if (dll_name.len <= lower_buf.len) std.ascii.lowerString(&lower_buf, dll_name) else dll_name;
+        if (self.lazy_registrars.len == 0) return self.builtins.get(lower);
+
+        self.lazy_mutex.lock();
+        defer self.lazy_mutex.unlock();
+        if (self.builtins.get(lower)) |existing| return existing;
+        const reg = self.findLazyRegistrar(lower) orelse return null;
+        reg.register_fn(self) catch |err| {
+            log.err("loader: lazy registration of '{s}' failed: {t}", .{ reg.dll_name, err });
+            return null;
+        };
+        return self.builtins.get(lower);
+    }
+
+    /// Thread-safe lookup of a builtin module by guest handle, synchronizing
+    /// with concurrent lazy DLL materialization under `lazy_mutex`.
+    pub fn getBuiltinByHandle(self: *Environment, handle: usize) ?BuiltinByHandle {
+        if (self.lazy_registrars.len == 0) return self.builtins_by_handle.get(handle);
+        self.lazy_mutex.lock();
+        defer self.lazy_mutex.unlock();
+        return self.builtins_by_handle.get(handle);
+    }
+
+    /// Resolves (and lazily materializes) the builtin module for `dll_name`.
+    /// Intended for hoisting outside an import descriptor's IAT loop.
+    pub fn resolveBuiltinModule(self: *Environment, dll_name: []const u8) ?*const BuiltinModule {
+        return self.ensureBuiltin(dll_name);
+    }
+
+    /// Resolves the Universal CRT / API-set forwarding target builtin module
+    /// for `dll_name` (`api-ms-win-crt-*` -> msvcrt, `api-ms-win-core-*` -> kernel32).
+    pub fn resolveApiSetBuiltin(self: *Environment, dll_name: []const u8) ?*const BuiltinModule {
+        const host_dll = if (std.ascii.startsWithIgnoreCase(dll_name, "api-ms-win-crt-"))
+            "msvcrt.dll"
+        else if (std.ascii.startsWithIgnoreCase(dll_name, "api-ms-win-core-"))
+            "kernel32.dll"
+        else
+            return null;
+        return self.ensureBuiltin(host_dll);
+    }
+
+    /// Resolves an import using pre-hoisted builtin/API-set modules so an IAT
+    /// loop does not re-lowercase or re-hash `dll_name` per imported function.
+    pub fn resolveExportWithBuiltin(
+        self: *Environment,
+        cached_builtin: ?*const BuiltinModule,
+        api_set_builtin: ?*const BuiltinModule,
+        dll_name: []const u8,
+        func_name: []const u8,
+    ) ?BuiltinExport {
+        if (cached_builtin) |builtin| {
+            if (builtin.exports.get(func_name)) |exp| return exp;
+        }
+        const ordinal = if (std.mem.startsWith(u8, func_name, "ordinal_")) std.fmt.parseInt(u32, func_name["ordinal_".len..], 10) catch null else null;
+        const exported = if (ordinal) |n| self.registry.getExportByOrdinal(dll_name, n) else self.registry.getExport(dll_name, func_name);
+        if (exported) |exported_addr| {
+            return .{ .addr = exported_addr, .param_bytes = 0, .is_native = false };
+        }
+        if (api_set_builtin) |host_mod| {
+            return host_mod.exports.get(func_name);
+        }
+        return null;
     }
 
     /// Build a real PE export directory in the fake header page so games
@@ -798,7 +920,7 @@ pub const Environment = struct {
         // Check builtin stubs FIRST: they take priority over PE exports (e.g.
         // proxy/wrapper DLLs like dxwrapper whose forwarding thunks may point
         // to a missing system DLL).
-        if (self.findBuiltin(dll_name)) |builtin| {
+        if (self.ensureBuiltin(dll_name)) |builtin| {
             if (builtin.exports.get(func_name)) |exp| {
                 return exp;
             }
@@ -815,13 +937,8 @@ pub const Environment = struct {
 
         // Windows API set DLLs: redirect api-ms-win-crt-* to MSVCRT.dll
         // and api-ms-win-core-* to kernel32.dll (Universal CRT forwarding).
-        const host_dll = if (std.ascii.startsWithIgnoreCase(dll_name, "api-ms-win-crt-"))
-            "msvcrt.dll"
-        else if (std.ascii.startsWithIgnoreCase(dll_name, "api-ms-win-core-"))
-            "kernel32.dll"
-        else
-            return null;
-        return (self.builtins.get(host_dll) orelse return null).exports.get(func_name);
+        const host_mod = self.resolveApiSetBuiltin(dll_name) orelse return null;
+        return host_mod.exports.get(func_name);
     }
 };
 
@@ -938,4 +1055,46 @@ test "data exports relocate in module then name order, whatever order they regis
         const off: usize = exp.addr - guest_base;
         try testing.expectEqualSlices(u8, &storage[n], buf[off..][0..8]);
     }
+}
+
+test "lazy builtin registrars materialize once on first lookup and forward API sets" {
+    const Calls = struct {
+        var alpha: u32 = 0;
+        var msvcrt: u32 = 0;
+        fn regAlpha(e: *Environment) Environment.RegisterError!void {
+            alpha += 1;
+            try e.addBuiltinExport("ALPHA.dll", "Foo", 0x1111);
+        }
+        fn regMsvcrt(e: *Environment) Environment.RegisterError!void {
+            msvcrt += 1;
+            try e.addBuiltinExport("MSVCRT.dll", "printf", 0x2222);
+        }
+    };
+    Calls.alpha = 0;
+    Calls.msvcrt = 0;
+
+    const table = [_]Environment.LazyRegistrar{
+        .{ .dll_name = "alpha.dll", .register_fn = Calls.regAlpha },
+        .{ .dll_name = "msvcrt.dll", .register_fn = Calls.regMsvcrt },
+    };
+    var env = Environment.init(testing.allocator);
+    defer env.deinit();
+    try env.setLazyRegistrars(&table);
+
+    // Nothing materialized yet.
+    try testing.expectEqual(@as(usize, 0), env.builtins.count());
+    try testing.expect(env.resolveExport("unknown.dll", "Bar") == null);
+    try testing.expectEqual(@as(u32, 0), Calls.alpha);
+
+    // First lookup materializes only alpha.dll; repeated lookups reuse it.
+    try testing.expectEqual(@as(usize, 0x1111), env.resolveExport("ALPHA.DLL", "Foo").?.addr);
+    const alpha_handle = env.getBuiltinHandle("alpha.dll").?;
+    try testing.expectEqualStrings("alpha.dll", env.getBuiltinByHandle(alpha_handle).?.dll_name);
+    try testing.expect(env.getBuiltinByHandle(0xDEAD) == null);
+    try testing.expectEqual(@as(u32, 1), Calls.alpha);
+    try testing.expectEqual(@as(u32, 0), Calls.msvcrt);
+
+    // Universal CRT API-set forwarding materializes msvcrt.dll on demand.
+    try testing.expectEqual(@as(usize, 0x2222), env.resolveExport("api-ms-win-crt-stdio-l1-1-0.dll", "printf").?.addr);
+    try testing.expectEqual(@as(u32, 1), Calls.msvcrt);
 }

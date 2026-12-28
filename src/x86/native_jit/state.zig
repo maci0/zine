@@ -10,21 +10,27 @@ const Cpu = cpu_mod.Cpu;
 pub const supported = builtin.cpu.arch == .x86_64 and (builtin.os.tag == .linux or builtin.os.tag == .macos);
 
 pub const CODE_SLAB_SIZE: usize = 4 * 1024 * 1024;
-pub const TABLE_BITS = 12;
+pub const TABLE_BITS = 13;
 pub const TABLE_SIZE: usize = 1 << TABLE_BITS;
 pub const TABLE_MASK: usize = TABLE_SIZE - 1;
-pub const MAX_BLOCKS = 4096;
+pub const MAX_BLOCKS = 8192;
 pub const MAX_BLOCK_INSNS = 64;
 pub const EMPTY_EIP: u32 = 0xFFFF_FFFF;
+pub const RO_BLOCK_IDX: u16 = 0xFFFF;
 
 pub const TableEntry = extern struct {
     eip: u32 = EMPTY_EIP,
-    _pad: u32 = 0,
+    block_idx: u16 = RO_BLOCK_IDX,
+    _pad: u16 = 0,
     code: usize = 0,
 };
 
 comptime {
-    if (supported) std.debug.assert(@sizeOf(TableEntry) == 16);
+    if (supported) {
+        std.debug.assert(@sizeOf(TableEntry) == 16);
+        std.debug.assert(@offsetOf(TableEntry, "eip") == 0);
+        std.debug.assert(@offsetOf(TableEntry, "code") == 8);
+    }
 }
 
 pub const ExitReason = enum(u32) {
@@ -166,6 +172,7 @@ pub const NativeJit = struct {
     used_slot_count: u16,
     stub_epoch: u32,
     generation: u32,
+    mprotect_count: u32,
     last_mem_ptr: usize,
     last_mem_len: usize,
     last_base_addr: u32,
@@ -196,6 +203,7 @@ pub const NativeJit = struct {
         jit.used_slot_count = 0;
         jit.stub_epoch = 0;
         jit.generation = 1;
+        jit.mprotect_count = 0;
         jit.last_mem_ptr = 0;
         jit.last_mem_len = 0;
         jit.last_base_addr = 0;
@@ -224,6 +232,7 @@ pub const NativeJit = struct {
             if (std.c.mprotect(@ptrCast(self.slab.ptr), self.slab.len, prot) != 0) return false;
         }
         self.writable = want_write;
+        self.mprotect_count +%= 1;
         return true;
     }
 
@@ -253,7 +262,7 @@ pub const NativeJit = struct {
         return @intCast(((eip *% 0x9E37_79B1) >> (32 - TABLE_BITS)) & TABLE_MASK);
     }
 
-    pub fn recordBlock(self: *NativeJit, start_eip: u32, end_eip: u32, code_hash: u64, slot: u16) void {
+    pub fn recordBlock(self: *NativeJit, start_eip: u32, end_eip: u32, code_hash: u64, slot: u16) u16 {
         const idx = self.block_count;
         self.blocks[idx] = .{
             .start_eip = start_eip,
@@ -273,6 +282,7 @@ pub const NativeJit = struct {
             self.state.wcode_bytes[p] = 1;
             if (p == 0xF_FFFF) break;
         }
+        return idx;
     }
 
     pub fn pageRangeHasCode(self: *const NativeJit, addr: u32, len: u32) bool {
@@ -289,6 +299,7 @@ pub const NativeJit = struct {
     }
 
     pub fn checkSmcOverlap(self: *NativeJit, addr: u32, size: u32) bool {
+        if (self.block_count == 0) return false;
         const w_end: u64 = @as(u64, addr) + size;
         for (self.blocks[0..self.block_count]) |blk| {
             if (@as(u64, blk.start_eip) < w_end and @as(u64, blk.end_eip) > addr) {

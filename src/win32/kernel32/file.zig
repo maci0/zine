@@ -84,10 +84,14 @@ fn fileAttributes(file_name: ?[]const u8) u32 {
     const filename = file_name orelse return invalid(ERROR_INVALID_PARAMETER);
     if (trace.enable_tracing) trace.print("KERNEL32: GetFileAttributes('{s}')\n", .{filename});
 
-    if (host_io.stat(filename)) |stat_buf| return fileAttributesForKind(stat_buf.kind);
-
     var host_buf: [1024]u8 = undefined;
-    return invalid(openErrorCode(host_buf[0..path_utils.toHostPath(filename, &host_buf)]));
+    const host_len = path_utils.toHostPath(filename, &host_buf);
+    if (host_len == 0) return invalid(ERROR_PATH_NOT_FOUND);
+    return switch (posix_fs.statDetailed(host_buf[0..host_len])) {
+        .ok => |stat_buf| fileAttributesForKind(stat_buf.kind),
+        .file_not_found => invalid(ERROR_FILE_NOT_FOUND),
+        .path_not_found => invalid(ERROR_PATH_NOT_FOUND),
+    };
 }
 
 /// Why `host_path` could not be used: access denied when it is there, file not
@@ -306,19 +310,22 @@ fn openHandle(name: []const u8, dwDesiredAccess: u32, dwCreationDisposition: u32
     };
     const creates = flags & posix_fs.O_CREAT != 0;
     var existed = false;
-    const fd = if (creates) posix_fs.openCreating(path[0..len], flags, &existed) else posix_fs.open(path[0..len :0], flags, 0o666);
-    if (fd < 0) {
-        const code = openErrorCode(path[0..len]);
-        return invalid(if (existed and dwCreationDisposition == w32.CREATE_NEW)
-            ERROR_FILE_EXISTS
-        else if (creates and code == ERROR_FILE_NOT_FOUND)
-            ERROR_ACCESS_DENIED // A creating open does not miss the file it was to create.
-        else
-            code);
-    }
+    const open_res = if (creates)
+        posix_fs.openCreatingDetailed(path[0..len], flags, &existed)
+    else
+        posix_fs.openDetailed(path[0..len], flags);
+    const fd: i32 = switch (open_res) {
+        .fd => |v| v,
+        .file_exists => return invalid(ERROR_FILE_EXISTS),
+        .file_not_found => return invalid(if (creates) ERROR_ACCESS_DENIED else ERROR_FILE_NOT_FOUND),
+        .path_not_found => return invalid(ERROR_PATH_NOT_FOUND),
+        .access_denied => return invalid(if (existed and dwCreationDisposition == w32.CREATE_NEW) ERROR_FILE_EXISTS else ERROR_ACCESS_DENIED),
+    };
     if (creates) {
         kernel32_error.SetLastError(if (existed) ERROR_ALREADY_EXISTS else 0);
-    } else if (dwFlagsAndAttributes & FILE_FLAG_BACKUP_SEMANTICS == 0) {
+    } else if (dwFlagsAndAttributes & FILE_FLAG_BACKUP_SEMANTICS == 0 and flags & (posix_fs.O_WRONLY | posix_fs.O_RDWR) == 0) {
+        // Writable opens already reject directories with EISDIR; read-only
+        // opens on POSIX succeed on directories and must be rejected here.
         const file = host_io.fileFromFd(fd);
         if (host_io.statFile(file)) |stat| if (stat.kind == .directory) {
             host_io.closeFile(file);
@@ -368,6 +375,9 @@ var views: [64]MappedView = @splat(.{});
 /// concurrently, and unlocked scans could claim one slot twice or tear a view
 /// entry mid-register.
 var mapping_mutex: runtime.Mutex = .{};
+/// Latched true once any mapping or view is registered so `CloseHandle` skips
+/// `mapping_mutex` and both 64-entry scans for processes that never map files.
+var any_mapping_or_view_ever: std.atomic.Value(bool) = .init(false);
 
 /// Leaves closing `fd` to a mapping or view that still uses it, if any.
 fn handDownFdLocked(fd: i32) bool {
@@ -408,6 +418,7 @@ fn addMappingLocked(fd: i32, name: []const u8) ?usize {
         mapping.owns_fd = false;
         @memcpy(mapping.name_buf[0..stored.len], stored);
         mapping.name_len = stored.len;
+        any_mapping_or_view_ever.store(true, .release);
         return MAPPING_HANDLE_BASE + i;
     }
     return null;
@@ -419,6 +430,7 @@ fn addView(new: MappedView) bool {
     for (&views) |*view| {
         if (view.addr != 0) continue;
         view.* = new;
+        any_mapping_or_view_ever.store(true, .release);
         return true;
     }
     return false;
@@ -646,31 +658,36 @@ pub fn UnlockFileEx(hFile: usize, dwReserved: u32, bytes_low: u32, bytes_high: u
 pub fn CloseHandle(hObject: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: CloseHandle({x})\n", .{hObject});
 
-    // File mapping handles carry the 0x40000000 marker (see addMappingLocked).
-    // A marked handle whose slot was never allocated names no object, so the
-    // close fails instead of reporting success over a slot it did not own.
-    if ((hObject & 0xFFFF0000) == MAPPING_HANDLE_BASE) {
-        mapping_mutex.lock();
-        defer mapping_mutex.unlock();
-        const i = hObject - MAPPING_HANDLE_BASE;
-        if (i >= MAX_MAPPINGS or mappings[i].refs == 0) return fail(ERROR_INVALID_HANDLE);
-        const mapping = &mappings[i];
-        mapping.refs -= 1;
-        if (mapping.refs == 0 and mapping.owns_fd and !handDownFdLocked(mapping.fd)) host_io.closeFile(host_io.fileFromFd(mapping.fd));
+    // All synthetic handles (mappings, threads, child processes, kernel sync
+    // objects, find handles) live at >= 0x10000; real file fds (< 0x10000)
+    // bypass all four registry mutexes and table scans.
+    if (hObject >= 0x10000) {
+        // File mapping handles carry the 0x40000000 marker (see addMappingLocked).
+        // A marked handle whose slot was never allocated names no object, so the
+        // close fails instead of reporting success over a slot it did not own.
+        if ((hObject & 0xFFFF0000) == MAPPING_HANDLE_BASE) {
+            mapping_mutex.lock();
+            defer mapping_mutex.unlock();
+            const i = hObject - MAPPING_HANDLE_BASE;
+            if (i >= MAX_MAPPINGS or mappings[i].refs == 0) return fail(ERROR_INVALID_HANDLE);
+            const mapping = &mappings[i];
+            mapping.refs -= 1;
+            if (mapping.refs == 0 and mapping.owns_fd and !handDownFdLocked(mapping.fd)) host_io.closeFile(host_io.fileFromFd(mapping.fd));
+            return 1;
+        }
+
+        // Registries with per-handle release paths (thread, child process,
+        // event/mutex/semaphore, find search). Each returns true only if it
+        // owned the handle.
+        const process_mod = @import("process.zig");
+        if (process_mod.closeThreadHandle(hObject)) return 1;
+        if (process_mod.closeChildProcHandle(hObject)) return 1;
+        if (@import("sync.zig").closeKernelObject(hObject)) return 1;
+        if (closeFindHandle(hObject)) return 1;
+
+        // Don't close other synthetic handles
         return 1;
     }
-
-    // Registries with per-handle release paths (thread, child process,
-    // event/mutex/semaphore, find search). Each returns true only if it
-    // owned the handle.
-    const process_mod = @import("process.zig");
-    if (process_mod.closeThreadHandle(hObject)) return 1;
-    if (process_mod.closeChildProcHandle(hObject)) return 1;
-    if (@import("sync.zig").closeKernelObject(hObject)) return 1;
-    if (closeFindHandle(hObject)) return 1;
-
-    // Don't close other synthetic handles
-    if (hObject >= 0x10000) return 1;
 
     // Don't close stdin/stdout/stderr
     const fd = @as(i32, @bitCast(@as(u32, @truncate(hObject))));
@@ -678,7 +695,7 @@ pub fn CloseHandle(hObject: usize) callconv(w32cc.WINAPI) i32 {
 
     setInheritable(hObject, false);
     // A mapping of the file outlives its handle.
-    {
+    if (any_mapping_or_view_ever.load(.acquire)) {
         mapping_mutex.lock();
         defer mapping_mutex.unlock();
         if (handDownFdLocked(fd)) return 1;
@@ -687,9 +704,11 @@ pub fn CloseHandle(hObject: usize) callconv(w32cc.WINAPI) i32 {
     // Linux the fd is released even on error, so a retried close could hit a
     // recycled fd: the caller must not retry.
     const file = host_io.fileFromFd(fd);
-    const is_open = host_io.statFile(file) != null;
-    if (is_open and host_io.closeFileChecked(file)) return 1;
-    return fail(if (is_open) ERROR_WRITE_FAULT else ERROR_INVALID_HANDLE);
+    return switch (host_io.closeFileDetailed(file)) {
+        .ok => 1,
+        .bad_fd => fail(ERROR_INVALID_HANDLE),
+        .io_error => fail(ERROR_WRITE_FAULT),
+    };
 }
 
 /// Moves the file pointer of the specified file.

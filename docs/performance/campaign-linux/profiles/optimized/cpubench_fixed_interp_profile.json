@@ -1,0 +1,289 @@
+{
+  "name": "cpubench_fixed_interp",
+  "cmd": [
+    "/tmp/baselines/wave2/bin/zine.x86_64",
+    "--quiet",
+    "--no-gui",
+    "--interpret",
+    "--",
+    "/tmp/work/integration/.scratch/fixtures/cpubench_fixed_profile.exe"
+  ],
+  "timestamp_utc": "2026-12-27T12:40:21Z",
+  "capabilities": {
+    "platform": "linux",
+    "arch": "x64",
+    "kernel": "Linux 6.12.120+ x86_64",
+    "perf_event_paranoid": 2,
+    "kptr_restrict": 0,
+    "kallsyms_readable": false,
+    "perf_path": "/usr/local/bin/perf",
+    "perf_prefix": [
+      "/usr/local/bin/perf"
+    ],
+    "perf_version": "perf version 6.8.12",
+    "perf_stat_ok": true,
+    "perf_hw_pmu_ok": false,
+    "perf_stat_error": "hardware PMU counters unavailable (<not supported> in VM); using software perf events",
+    "perf_record_ok": true,
+    "perf_record_event": "cpu-clock",
+    "perf_record_error": null,
+    "bpftrace_path": "/usr/bin/bpftrace",
+    "bpftrace_prefix": [
+      "/usr/bin/sudo",
+      "-n",
+      "/usr/bin/bpftrace"
+    ],
+    "bpftrace_version": "bpftrace v0.20.2",
+    "bpftrace_ok": true,
+    "bpftrace_error": null,
+    "bcc_tools": [],
+    "strace_path": "/usr/bin/strace",
+    "strace_version": "strace -- version 6.8",
+    "valgrind_path": "/usr/bin/valgrind",
+    "gnu_time_path": "/usr/bin/time",
+    "gaps": [
+      "vPMU hardware counters (instructions/cycles/cache-misses) unavailable in VM; using perf SW events + optional callgrind Ir",
+      "BCC tools not installed",
+      "kernel symbols restricted (kptr_restrict=0); stacks will be user-space only"
+    ]
+  },
+  "perf_stat": {
+    "task-clock": 19.07,
+    "page-faults": 272,
+    "minor-faults": 272,
+    "major-faults": 0,
+    "context-switches": 0,
+    "cpu-migrations": 0
+  },
+  "time_v": {
+    "wall_ms": 17.063,
+    "user_s": 0.01,
+    "sys_s": 0,
+    "max_rss_bytes": 3579904,
+    "page_faults": 0,
+    "page_reclaims": 288,
+    "voluntary_csw": 1,
+    "involuntary_csw": 0,
+    "fs_inputs": 0,
+    "fs_outputs": 0
+  },
+  "on_cpu": null,
+  "off_cpu": {
+    "profiler": "bpftrace tracepoint:sched:sched_switch (PID-scoped, microseconds)",
+    "total_us": 0,
+    "folded_path": null,
+    "top_stacks": []
+  },
+  "ebpf": {
+    "tool": "bpftrace v0.20.2",
+    "raw_output_path": "/tmp/baselines/wave2-linux-profiles/cpubench_fixed_interp_ebpf.txt"
+  },
+  "syscalls": {
+    "tool": "strace -- version 6.8",
+    "raw_output_path": "/tmp/baselines/wave2-linux-profiles/cpubench_fixed_interp_strace.txt",
+    "total_time_s": 0.003135,
+    "total_calls": 122,
+    "syscalls": [
+      {
+        "pct_time": 32.07,
+        "seconds": 0.001005,
+        "usecs_per_call": 38,
+        "calls": 26,
+        "errors": 0,
+        "syscall": "getdents64"
+      },
+      {
+        "pct_time": 15.45,
+        "seconds": 0.000484,
+        "usecs_per_call": 23,
+        "calls": 21,
+        "errors": 0,
+        "syscall": "mprotect"
+      },
+      {
+        "pct_time": 12.82,
+        "seconds": 0.000402,
+        "usecs_per_call": 19,
+        "calls": 21,
+        "errors": 1,
+        "syscall": "mmap"
+      },
+      {
+        "pct_time": 7.1,
+        "seconds": 0.000223,
+        "usecs_per_call": 222,
+        "calls": 1,
+        "errors": 0,
+        "syscall": "execve"
+      },
+      {
+        "pct_time": 5.18,
+        "seconds": 0.000162,
+        "usecs_per_call": 18,
+        "calls": 9,
+        "errors": 0,
+        "syscall": "close"
+      },
+      {
+        "pct_time": 4.61,
+        "seconds": 0.000144,
+        "usecs_per_call": 16,
+        "calls": 9,
+        "errors": 0,
+        "syscall": "rt_sigaction"
+      },
+      {
+        "pct_time": 4.14,
+        "seconds": 0.00013,
+        "usecs_per_call": 18,
+        "calls": 7,
+        "errors": 0,
+        "syscall": "open"
+      },
+      {
+        "pct_time": 2.31,
+        "seconds": 0.000072,
+        "usecs_per_call": 18,
+        "calls": 4,
+        "errors": 0,
+        "syscall": "prlimit64"
+      },
+      {
+        "pct_time": 1.97,
+        "seconds": 0.000062,
+        "usecs_per_call": 20,
+        "calls": 3,
+        "errors": 0,
+        "syscall": "write"
+      },
+      {
+        "pct_time": 1.75,
+        "seconds": 0.000055,
+        "usecs_per_call": 27,
+        "calls": 2,
+        "errors": 0,
+        "syscall": "preadv"
+      },
+      {
+        "pct_time": 1.57,
+        "seconds": 0.000049,
+        "usecs_per_call": 16,
+        "calls": 3,
+        "errors": 0,
+        "syscall": "arch_prctl"
+      },
+      {
+        "pct_time": 1.48,
+        "seconds": 0.000046,
+        "usecs_per_call": 23,
+        "calls": 2,
+        "errors": 0,
+        "syscall": "munmap"
+      },
+      {
+        "pct_time": 1.44,
+        "seconds": 0.000045,
+        "usecs_per_call": 22,
+        "calls": 2,
+        "errors": 0,
+        "syscall": "openat"
+      },
+      {
+        "pct_time": 1.32,
+        "seconds": 0.000041,
+        "usecs_per_call": 20,
+        "calls": 2,
+        "errors": 1,
+        "syscall": "faccessat"
+      },
+      {
+        "pct_time": 1.21,
+        "seconds": 0.000038,
+        "usecs_per_call": 37,
+        "calls": 1,
+        "errors": 0,
+        "syscall": "readlink"
+      },
+      {
+        "pct_time": 0.98,
+        "seconds": 0.000031,
+        "usecs_per_call": 30,
+        "calls": 1,
+        "errors": 0,
+        "syscall": "writev"
+      },
+      {
+        "pct_time": 0.67,
+        "seconds": 0.000021,
+        "usecs_per_call": 21,
+        "calls": 1,
+        "errors": 0,
+        "syscall": "modify_ldt"
+      },
+      {
+        "pct_time": 0.65,
+        "seconds": 0.00002,
+        "usecs_per_call": 20,
+        "calls": 1,
+        "errors": 0,
+        "syscall": "pread64"
+      },
+      {
+        "pct_time": 0.59,
+        "seconds": 0.000019,
+        "usecs_per_call": 18,
+        "calls": 1,
+        "errors": 0,
+        "syscall": "gettid"
+      },
+      {
+        "pct_time": 0.58,
+        "seconds": 0.000018,
+        "usecs_per_call": 18,
+        "calls": 1,
+        "errors": 1,
+        "syscall": "ioctl"
+      },
+      {
+        "pct_time": 0.58,
+        "seconds": 0.000018,
+        "usecs_per_call": 18,
+        "calls": 1,
+        "errors": 0,
+        "syscall": "sigaltstack"
+      },
+      {
+        "pct_time": 0.53,
+        "seconds": 0.000017,
+        "usecs_per_call": 16,
+        "calls": 1,
+        "errors": 0,
+        "syscall": "sched_getaffinity"
+      },
+      {
+        "pct_time": 0.52,
+        "seconds": 0.000016,
+        "usecs_per_call": 16,
+        "calls": 1,
+        "errors": 0,
+        "syscall": "statx"
+      },
+      {
+        "pct_time": 0.49,
+        "seconds": 0.000015,
+        "usecs_per_call": 15,
+        "calls": 1,
+        "errors": 0,
+        "syscall": "prctl"
+      }
+    ]
+  },
+  "callgrind_simulated": {
+    "measurement_type": "simulated (valgrind --tool=callgrind Ir)",
+    "ir_total": 106087104,
+    "raw_output_path": "/tmp/baselines/wave2-linux-profiles/cpubench_fixed_interp_callgrind.out"
+  },
+  "notes": [
+    "perf record failed: Error:"
+  ]
+}

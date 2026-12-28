@@ -1,0 +1,2962 @@
+{
+  "label": "wave2",
+  "git_rev": "cf64066ca5280ce8484e226eb636d239fc36d691",
+  "optimize": "ReleaseSafe",
+  "timestamp_utc": "2026-12-27T12:40:20Z",
+  "benchmarks": {
+    "x86_interp_alu": {
+      "title": "x86 Interpreter ALU + Branch Loop",
+      "unit": "guest_insns",
+      "fit": {
+        "model": "O(N): 0.664 ns/op (power-law exponent b=0.998)",
+        "exponent": 0.9985,
+        "fit_range": [
+          100000,
+          10000000
+        ],
+        "holdout_rel_err_pct": 62.02,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 563,
+          "p50_ns": 708,
+          "max_ns": 833,
+          "iqr_ns": 201,
+          "ns_per_op": 708,
+          "ops_per_sec": 1412429.38,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 10,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 607,
+          "p50_ns": 713,
+          "max_ns": 823,
+          "iqr_ns": 192,
+          "ns_per_op": 71.3,
+          "ops_per_sec": 14025245.44,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 667,
+          "p50_ns": 679,
+          "max_ns": 1097,
+          "iqr_ns": 174,
+          "ns_per_op": 6.79,
+          "ops_per_sec": 147275405.01,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 1360,
+          "p50_ns": 1394,
+          "max_ns": 1406,
+          "iqr_ns": 27,
+          "ns_per_op": 1.394,
+          "ops_per_sec": 717360114.78,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 10000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 7781,
+          "p50_ns": 8065,
+          "max_ns": 8439,
+          "iqr_ns": 273,
+          "ns_per_op": 0.8065,
+          "ops_per_sec": 1239925604.46,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 100000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 65380,
+          "p50_ns": 67123,
+          "max_ns": 74712,
+          "iqr_ns": 2278,
+          "ns_per_op": 0.6712,
+          "ops_per_sec": 1489802303.23,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 1400069981
+        },
+        {
+          "n": 1000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 656440,
+          "p50_ns": 660413,
+          "max_ns": 729330,
+          "iqr_ns": 31799,
+          "ns_per_op": 0.6604,
+          "ops_per_sec": 1514203990.53,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 2561746541
+        },
+        {
+          "n": 10000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 6576457,
+          "p50_ns": 6665906,
+          "max_ns": 6874411,
+          "iqr_ns": 104443,
+          "ns_per_op": 0.6666,
+          "ops_per_sec": 1500171169.53,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 2708582349
+        },
+        {
+          "n": 100000000,
+          "label": "P",
+          "p50_ns": 66350180,
+          "ns_per_op": 0.6635,
+          "ops_per_sec": 1507154916.54
+        },
+        {
+          "n": 1000000000,
+          "label": "P",
+          "p50_ns": 663501800,
+          "ns_per_op": 0.6635,
+          "ops_per_sec": 1507154916.54
+        },
+        {
+          "n": 10000000000,
+          "label": "P",
+          "p50_ns": 6635018000,
+          "ns_per_op": 0.6635,
+          "ops_per_sec": 1507154916.54
+        },
+        {
+          "n": 100000000000,
+          "label": "P",
+          "p50_ns": 66350180000,
+          "ns_per_op": 0.6635,
+          "ops_per_sec": 1507154916.54
+        }
+      ]
+    },
+    "x86_rep_movsb": {
+      "title": "x86 Interpreter REP MOVSB",
+      "unit": "bytes",
+      "fit": {
+        "model": "O(N): 0.078 ns/op (power-law exponent b=1.303)",
+        "exponent": 1.3035,
+        "fit_range": [
+          100000,
+          10000000
+        ],
+        "holdout_rel_err_pct": 96.33,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 605,
+          "p50_ns": 708,
+          "max_ns": 724,
+          "iqr_ns": 55,
+          "ns_per_op": 708,
+          "ops_per_sec": 1412429.38,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 10,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 431,
+          "p50_ns": 438,
+          "max_ns": 440,
+          "iqr_ns": 8,
+          "ns_per_op": 43.8,
+          "ops_per_sec": 22831050.23,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 3850
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 438,
+          "p50_ns": 446,
+          "max_ns": 697,
+          "iqr_ns": 226,
+          "ns_per_op": 4.46,
+          "ops_per_sec": 224215246.64,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 3950
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 442,
+          "p50_ns": 603,
+          "max_ns": 729,
+          "iqr_ns": 268,
+          "ns_per_op": 0.603,
+          "ops_per_sec": 1658374792.7,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 4950
+        },
+        {
+          "n": 10000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 556,
+          "p50_ns": 564,
+          "max_ns": 583,
+          "iqr_ns": 25,
+          "ns_per_op": 0.0564,
+          "ops_per_sec": 17730496453.9,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 215
+        },
+        {
+          "n": 100000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 2850,
+          "p50_ns": 2867,
+          "max_ns": 2884,
+          "iqr_ns": 23,
+          "ns_per_op": 0.0287,
+          "ops_per_sec": 34879665155.21,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 1255
+        },
+        {
+          "n": 1000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 37505,
+          "p50_ns": 40694,
+          "max_ns": 255469,
+          "iqr_ns": 25550,
+          "ns_per_op": 0.0407,
+          "ops_per_sec": 24573647220.72,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 27
+        },
+        {
+          "n": 10000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 931503,
+          "p50_ns": 1159720,
+          "max_ns": 2100477,
+          "iqr_ns": 44367,
+          "ns_per_op": 0.116,
+          "ops_per_sec": 8622771013.69,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 91
+        },
+        {
+          "n": 100000000,
+          "label": "P",
+          "p50_ns": 7833300,
+          "ns_per_op": 0.0783,
+          "ops_per_sec": 12766011770.26
+        },
+        {
+          "n": 1000000000,
+          "label": "P",
+          "p50_ns": 78333000,
+          "ns_per_op": 0.0783,
+          "ops_per_sec": 12766011770.26
+        },
+        {
+          "n": 10000000000,
+          "label": "N/A",
+          "reason": "Exceeds 32-bit guest 4 GiB virtual address space (src + dst)"
+        },
+        {
+          "n": 100000000000,
+          "label": "N/A",
+          "reason": "Exceeds 32-bit guest 4 GiB virtual address space (src + dst)"
+        }
+      ]
+    },
+    "x86_rep_stosd": {
+      "title": "x86 Interpreter REP STOSD",
+      "unit": "bytes",
+      "fit": {
+        "model": "O(N): 0.097 ns/op (power-law exponent b=1.157)",
+        "exponent": 1.1573,
+        "fit_range": [
+          100000,
+          10000000
+        ],
+        "holdout_rel_err_pct": 92.35,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 425,
+          "p50_ns": 433,
+          "max_ns": 434,
+          "iqr_ns": 6,
+          "ns_per_op": 433,
+          "ops_per_sec": 2309468.82,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 4500
+        },
+        {
+          "n": 10,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 434,
+          "p50_ns": 669,
+          "max_ns": 725,
+          "iqr_ns": 187,
+          "ns_per_op": 66.9,
+          "ops_per_sec": 14947683.11,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 4500
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 432,
+          "p50_ns": 436,
+          "max_ns": 714,
+          "iqr_ns": 249,
+          "ns_per_op": 4.36,
+          "ops_per_sec": 229357798.17,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 4500
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 483,
+          "p50_ns": 487,
+          "max_ns": 490,
+          "iqr_ns": 4,
+          "ns_per_op": 0.487,
+          "ops_per_sec": 2053388090.35,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 4500
+        },
+        {
+          "n": 10000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 892,
+          "p50_ns": 1025,
+          "max_ns": 1731,
+          "iqr_ns": 36,
+          "ns_per_op": 0.1025,
+          "ops_per_sec": 9756097560.98,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 450
+        },
+        {
+          "n": 100000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 6400,
+          "p50_ns": 6435,
+          "max_ns": 16984,
+          "iqr_ns": 54,
+          "ns_per_op": 0.0644,
+          "ops_per_sec": 15540015540.02,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 450
+        },
+        {
+          "n": 1000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 59778,
+          "p50_ns": 60457,
+          "max_ns": 213284,
+          "iqr_ns": 1279,
+          "ns_per_op": 0.0605,
+          "ops_per_sec": 16540681806.9,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 90
+        },
+        {
+          "n": 10000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 1267956,
+          "p50_ns": 1327711,
+          "max_ns": 1937813,
+          "iqr_ns": 115985,
+          "ns_per_op": 0.1328,
+          "ops_per_sec": 7531759547.07,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 90
+        },
+        {
+          "n": 100000000,
+          "label": "P",
+          "p50_ns": 9661405,
+          "ns_per_op": 0.0966,
+          "ops_per_sec": 10350461449.45
+        },
+        {
+          "n": 1000000000,
+          "label": "P",
+          "p50_ns": 96614050,
+          "ns_per_op": 0.0966,
+          "ops_per_sec": 10350461449.45
+        },
+        {
+          "n": 10000000000,
+          "label": "N/A",
+          "reason": "Exceeds 32-bit guest 4 GiB virtual address space"
+        },
+        {
+          "n": 100000000000,
+          "label": "N/A",
+          "reason": "Exceeds 32-bit guest 4 GiB virtual address space"
+        }
+      ]
+    },
+    "gdi_blit_dib_scaled": {
+      "title": "GDI blitDIBScaled (32bpp 2x Scale)",
+      "unit": "output_pixels",
+      "fit": {
+        "model": "O(N) fit: exp(-2.220) * N^1.070",
+        "exponent": 1.0697,
+        "fit_range": [
+          100000,
+          10000000
+        ],
+        "holdout_rel_err_pct": 46.24,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 69,
+          "p50_ns": 71,
+          "max_ns": 71,
+          "iqr_ns": 1,
+          "ns_per_op": 71,
+          "ops_per_sec": 14084507.04,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 14400
+        },
+        {
+          "n": 10,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 98,
+          "p50_ns": 99,
+          "max_ns": 100,
+          "iqr_ns": 0,
+          "ns_per_op": 9.9,
+          "ops_per_sec": 101010101.01,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 32800
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 178,
+          "p50_ns": 201,
+          "max_ns": 202,
+          "iqr_ns": 22,
+          "ns_per_op": 2.01,
+          "ops_per_sec": 497512437.81,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 8000
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 922,
+          "p50_ns": 1012,
+          "max_ns": 1081,
+          "iqr_ns": 138,
+          "ns_per_op": 1.012,
+          "ops_per_sec": 988142292.49,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 42400
+        },
+        {
+          "n": 10000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 2889,
+          "p50_ns": 2904,
+          "max_ns": 11642,
+          "iqr_ns": 2273,
+          "ns_per_op": 0.2904,
+          "ops_per_sec": 3443526170.8,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 3280
+        },
+        {
+          "n": 100000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 18786,
+          "p50_ns": 18856,
+          "max_ns": 19095,
+          "iqr_ns": 58,
+          "ns_per_op": 0.1886,
+          "ops_per_sec": 5303351718.29,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 212
+        },
+        {
+          "n": 1000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 287673,
+          "p50_ns": 468723,
+          "max_ns": 805445,
+          "iqr_ns": 70026,
+          "ns_per_op": 0.4687,
+          "ops_per_sec": 2133456220.41,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 20
+        },
+        {
+          "n": 10000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 2277894,
+          "p50_ns": 2598944,
+          "max_ns": 5506190,
+          "iqr_ns": 1413670,
+          "ns_per_op": 0.2599,
+          "ops_per_sec": 3847716611.05,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 104
+        },
+        {
+          "n": 100000000,
+          "label": "P",
+          "p50_ns": 39180346.36,
+          "ns_per_op": 0.3918,
+          "ops_per_sec": 2552300050.72
+        },
+        {
+          "n": 1000000000,
+          "label": "P",
+          "p50_ns": 459983175.45,
+          "ns_per_op": 0.46,
+          "ops_per_sec": 2173992557.51
+        },
+        {
+          "n": 10000000000,
+          "label": "P",
+          "p50_ns": 5400271854.5,
+          "ns_per_op": 0.54,
+          "ops_per_sec": 1851758627.98
+        },
+        {
+          "n": 100000000000,
+          "label": "P",
+          "p50_ns": 63400006041.99,
+          "ns_per_op": 0.634,
+          "ops_per_sec": 1577286915.93
+        }
+      ]
+    },
+    "d3d7_rasterize_tri": {
+      "title": "D3D7 Software Triangle Rasterizer (Gouraud + Z)",
+      "unit": "rasterized_pixels",
+      "fit": {
+        "model": "O(N): 0.000 ns/op (power-law exponent b=0.346)",
+        "exponent": 0.3464,
+        "fit_range": [
+          100000,
+          10000000
+        ],
+        "holdout_rel_err_pct": 58.18,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 9,
+          "p50_ns": 9,
+          "max_ns": 9,
+          "iqr_ns": 0,
+          "ns_per_op": 9,
+          "ops_per_sec": 111111111.11,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 10,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 9,
+          "p50_ns": 9,
+          "max_ns": 9,
+          "iqr_ns": 0,
+          "ns_per_op": 0.9,
+          "ops_per_sec": 1111111111.11,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 9,
+          "p50_ns": 9,
+          "max_ns": 9,
+          "iqr_ns": 0,
+          "ns_per_op": 0.09,
+          "ops_per_sec": 11111111111.11,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 9,
+          "p50_ns": 9,
+          "max_ns": 9,
+          "iqr_ns": 0,
+          "ns_per_op": 0.009,
+          "ops_per_sec": 111111111111.11,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 10000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 12,
+          "p50_ns": 12,
+          "max_ns": 12,
+          "iqr_ns": 0,
+          "ns_per_op": 0.0012,
+          "ops_per_sec": 833333333333.33,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 100000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 42,
+          "p50_ns": 43,
+          "max_ns": 51,
+          "iqr_ns": 1,
+          "ns_per_op": 0.0004,
+          "ops_per_sec": 2325581395348.84,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 1000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 50,
+          "p50_ns": 55,
+          "max_ns": 57,
+          "iqr_ns": 3,
+          "ns_per_op": 0.0001,
+          "ops_per_sec": 18181818181818.18,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 10000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 210,
+          "p50_ns": 212,
+          "max_ns": 221,
+          "iqr_ns": 7,
+          "ns_per_op": 0,
+          "ops_per_sec": 47169811320754.72,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 100000000,
+          "label": "P",
+          "p50_ns": 3810,
+          "ns_per_op": 0,
+          "ops_per_sec": 26246719160104.99
+        },
+        {
+          "n": 1000000000,
+          "label": "P",
+          "p50_ns": 38100,
+          "ns_per_op": 0,
+          "ops_per_sec": 26246719160104.98
+        },
+        {
+          "n": 10000000000,
+          "label": "P",
+          "p50_ns": 381000,
+          "ns_per_op": 0,
+          "ops_per_sec": 26246719160104.99
+        },
+        {
+          "n": 100000000000,
+          "label": "P",
+          "p50_ns": 3810000,
+          "ns_per_op": 0,
+          "ops_per_sec": 26246719160104.99
+        }
+      ]
+    },
+    "display_unpack32": {
+      "title": "Display Surface unpack32Block (BGRA->Opaque)",
+      "unit": "pixels",
+      "fit": {
+        "model": "O(N): 0.446 ns/op (power-law exponent b=1.189)",
+        "exponent": 1.1893,
+        "fit_range": [
+          100000,
+          10000000
+        ],
+        "holdout_rel_err_pct": 41.34,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 1,
+          "p50_ns": 1,
+          "max_ns": 2,
+          "iqr_ns": 1,
+          "ns_per_op": 1,
+          "ops_per_sec": 1000000000,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 1000
+        },
+        {
+          "n": 10,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 2,
+          "p50_ns": 2,
+          "max_ns": 2,
+          "iqr_ns": 0,
+          "ns_per_op": 0.2,
+          "ops_per_sec": 5000000000,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 1000
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 18,
+          "p50_ns": 18,
+          "max_ns": 18,
+          "iqr_ns": 0,
+          "ns_per_op": 0.18,
+          "ops_per_sec": 5555555555.56,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 1000
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 169,
+          "p50_ns": 169,
+          "max_ns": 170,
+          "iqr_ns": 0,
+          "ns_per_op": 0.169,
+          "ops_per_sec": 5917159763.31,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 1000
+        },
+        {
+          "n": 10000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 2448,
+          "p50_ns": 2451,
+          "max_ns": 2454,
+          "iqr_ns": 4,
+          "ns_per_op": 0.2451,
+          "ops_per_sec": 4079967360.26,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 40
+        },
+        {
+          "n": 100000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 24471,
+          "p50_ns": 24487,
+          "max_ns": 24890,
+          "iqr_ns": 70,
+          "ns_per_op": 0.2449,
+          "ops_per_sec": 4083799567.12,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 40
+        },
+        {
+          "n": 1000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 304820,
+          "p50_ns": 305939,
+          "max_ns": 608186,
+          "iqr_ns": 4751,
+          "ns_per_op": 0.3059,
+          "ops_per_sec": 3268625444.94,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 2
+        },
+        {
+          "n": 10000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 3675301,
+          "p50_ns": 5855663,
+          "max_ns": 7865210,
+          "iqr_ns": 2484135,
+          "ns_per_op": 0.5856,
+          "ops_per_sec": 1707748550.42,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 2
+        },
+        {
+          "n": 100000000,
+          "label": "P",
+          "p50_ns": 44575265,
+          "ns_per_op": 0.4458,
+          "ops_per_sec": 2243396646.1
+        },
+        {
+          "n": 1000000000,
+          "label": "P",
+          "p50_ns": 445752650,
+          "ns_per_op": 0.4458,
+          "ops_per_sec": 2243396646.1
+        },
+        {
+          "n": 10000000000,
+          "label": "P",
+          "p50_ns": 4457526500,
+          "ns_per_op": 0.4458,
+          "ops_per_sec": 2243396646.1
+        },
+        {
+          "n": 100000000000,
+          "label": "P",
+          "p50_ns": 44575265000,
+          "ns_per_op": 0.4458,
+          "ops_per_sec": 2243396646.1
+        }
+      ]
+    },
+    "unicase_ansi_lower": {
+      "title": "CP1252 Case Folding (toLowerAnsiByte)",
+      "unit": "bytes",
+      "fit": {
+        "model": "O(N): 0.313 ns/op (power-law exponent b=1.001)",
+        "exponent": 1.0013,
+        "fit_range": [
+          100000,
+          10000000
+        ],
+        "holdout_rel_err_pct": 0.22,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 1,
+          "p50_ns": 1,
+          "max_ns": 1,
+          "iqr_ns": 0,
+          "ns_per_op": 1,
+          "ops_per_sec": 1000000000,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 49500
+        },
+        {
+          "n": 10,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 3,
+          "p50_ns": 3,
+          "max_ns": 3,
+          "iqr_ns": 0,
+          "ns_per_op": 0.3,
+          "ops_per_sec": 3333333333.33,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 504500
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 31,
+          "p50_ns": 31,
+          "max_ns": 31,
+          "iqr_ns": 0,
+          "ns_per_op": 0.31,
+          "ops_per_sec": 3225806451.61,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 4903500
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 312,
+          "p50_ns": 312,
+          "max_ns": 332,
+          "iqr_ns": 0,
+          "ns_per_op": 0.312,
+          "ops_per_sec": 3205128205.13,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 48410500
+        },
+        {
+          "n": 10000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 3127,
+          "p50_ns": 3127,
+          "max_ns": 3131,
+          "iqr_ns": 0,
+          "ns_per_op": 0.3127,
+          "ops_per_sec": 3197953309.88,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 19332200
+        },
+        {
+          "n": 100000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 31249,
+          "p50_ns": 31249,
+          "max_ns": 32108,
+          "iqr_ns": 1,
+          "ns_per_op": 0.3125,
+          "ops_per_sec": 3200102403.28,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 193302420
+        },
+        {
+          "n": 1000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 312488,
+          "p50_ns": 312518,
+          "max_ns": 312677,
+          "iqr_ns": 71,
+          "ns_per_op": 0.3125,
+          "ops_per_sec": 3199815690.62,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 96650796
+        },
+        {
+          "n": 10000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 3131095,
+          "p50_ns": 3143026,
+          "max_ns": 3150494,
+          "iqr_ns": 5360,
+          "ns_per_op": 0.3143,
+          "ops_per_sec": 3181647240.59,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 966507979
+        },
+        {
+          "n": 100000000,
+          "label": "P",
+          "p50_ns": 31341030,
+          "ns_per_op": 0.3134,
+          "ops_per_sec": 3190705602.21
+        },
+        {
+          "n": 1000000000,
+          "label": "P",
+          "p50_ns": 313410300,
+          "ns_per_op": 0.3134,
+          "ops_per_sec": 3190705602.21
+        },
+        {
+          "n": 10000000000,
+          "label": "P",
+          "p50_ns": 3134103000,
+          "ns_per_op": 0.3134,
+          "ops_per_sec": 3190705602.21
+        },
+        {
+          "n": 100000000000,
+          "label": "P",
+          "p50_ns": 31341030000,
+          "ns_per_op": 0.3134,
+          "ops_per_sec": 3190705602.21
+        }
+      ]
+    },
+    "text_eql_wide_ci": {
+      "title": "UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase)",
+      "unit": "utf16_units",
+      "fit": {
+        "model": "O(N): 1.255 ns/op (power-law exponent b=1.001)",
+        "exponent": 1.0014,
+        "fit_range": [
+          10000,
+          1000000
+        ],
+        "holdout_rel_err_pct": 0.64,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 1,
+          "p50_ns": 1,
+          "max_ns": 1,
+          "iqr_ns": 0,
+          "ns_per_op": 1,
+          "ops_per_sec": 1000000000,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 10,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 12,
+          "p50_ns": 12,
+          "max_ns": 12,
+          "iqr_ns": 0,
+          "ns_per_op": 1.2,
+          "ops_per_sec": 833333333.33,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 125,
+          "p50_ns": 125,
+          "max_ns": 125,
+          "iqr_ns": 0,
+          "ns_per_op": 1.25,
+          "ops_per_sec": 800000000,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 1261,
+          "p50_ns": 1261,
+          "max_ns": 1263,
+          "iqr_ns": 0,
+          "ns_per_op": 1.261,
+          "ops_per_sec": 793021411.58,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 10000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 12509,
+          "p50_ns": 12509,
+          "max_ns": 12510,
+          "iqr_ns": 1,
+          "ns_per_op": 1.2509,
+          "ops_per_sec": 799424414.42,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 100000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 125041,
+          "p50_ns": 125047,
+          "max_ns": 135249,
+          "iqr_ns": 8,
+          "ns_per_op": 1.2505,
+          "ops_per_sec": 799699313.06,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 1000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 1250349,
+          "p50_ns": 1259002,
+          "max_ns": 1260423,
+          "iqr_ns": 6170,
+          "ns_per_op": 1.259,
+          "ops_per_sec": 794279913.77,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 10000000,
+          "label": "P",
+          "p50_ns": 12547360,
+          "ns_per_op": 1.2547,
+          "ops_per_sec": 796980400.66
+        },
+        {
+          "n": 100000000,
+          "label": "P",
+          "p50_ns": 125473600,
+          "ns_per_op": 1.2547,
+          "ops_per_sec": 796980400.66
+        },
+        {
+          "n": 1000000000,
+          "label": "P",
+          "p50_ns": 1254736000,
+          "ns_per_op": 1.2547,
+          "ops_per_sec": 796980400.66
+        },
+        {
+          "n": 10000000000,
+          "label": "P",
+          "p50_ns": 12547360000,
+          "ns_per_op": 1.2547,
+          "ops_per_sec": 796980400.66
+        },
+        {
+          "n": 100000000000,
+          "label": "P",
+          "p50_ns": 125473600000,
+          "ns_per_op": 1.2547,
+          "ops_per_sec": 796980400.66
+        }
+      ]
+    },
+    "json_escape": {
+      "title": "JSON String Escaping (jsonEscapeAppend)",
+      "unit": "bytes",
+      "fit": {
+        "model": "O(N): 1.676 ns/op (power-law exponent b=1.016)",
+        "exponent": 1.0156,
+        "fit_range": [
+          100000,
+          10000000
+        ],
+        "holdout_rel_err_pct": 3.88,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 35,
+          "p50_ns": 35,
+          "max_ns": 35,
+          "iqr_ns": 0,
+          "ns_per_op": 35,
+          "ops_per_sec": 28571428.57,
+          "alloc_count": 1,
+          "alloc_bytes": 129,
+          "peak_live_bytes": 129,
+          "checksum": 200
+        },
+        {
+          "n": 10,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 37,
+          "p50_ns": 37,
+          "max_ns": 37,
+          "iqr_ns": 0,
+          "ns_per_op": 3.7,
+          "ops_per_sec": 270270270.27,
+          "alloc_count": 1,
+          "alloc_bytes": 143,
+          "peak_live_bytes": 143,
+          "checksum": 2000
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 131,
+          "p50_ns": 131,
+          "max_ns": 131,
+          "iqr_ns": 0,
+          "ns_per_op": 1.31,
+          "ops_per_sec": 763358778.63,
+          "alloc_count": 1,
+          "alloc_bytes": 278,
+          "peak_live_bytes": 278,
+          "checksum": 21400
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 1269,
+          "p50_ns": 1276,
+          "max_ns": 1319,
+          "iqr_ns": 2,
+          "ns_per_op": 1.276,
+          "ops_per_sec": 783699059.56,
+          "alloc_count": 1,
+          "alloc_bytes": 1628,
+          "peak_live_bytes": 1628,
+          "checksum": 216800
+        },
+        {
+          "n": 10000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 11759,
+          "p50_ns": 11760,
+          "max_ns": 11760,
+          "iqr_ns": 1,
+          "ns_per_op": 1.176,
+          "ops_per_sec": 850340136.05,
+          "alloc_count": 1,
+          "alloc_bytes": 15128,
+          "peak_live_bytes": 15128,
+          "checksum": 216900
+        },
+        {
+          "n": 100000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 160050,
+          "p50_ns": 162985,
+          "max_ns": 168376,
+          "iqr_ns": 3222,
+          "ns_per_op": 1.6299,
+          "ops_per_sec": 613553394.48,
+          "alloc_count": 1,
+          "alloc_bytes": 150128,
+          "peak_live_bytes": 150128,
+          "checksum": 108474
+        },
+        {
+          "n": 1000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 1595924,
+          "p50_ns": 1600774,
+          "max_ns": 1637656,
+          "iqr_ns": 7554,
+          "ns_per_op": 1.6008,
+          "ops_per_sec": 624697802.44,
+          "alloc_count": 1,
+          "alloc_bytes": 1500128,
+          "peak_live_bytes": 1500128,
+          "checksum": 1084745
+        },
+        {
+          "n": 10000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 17279283,
+          "p50_ns": 17510575,
+          "max_ns": 18703194,
+          "iqr_ns": 117776,
+          "ns_per_op": 1.7511,
+          "ops_per_sec": 571083473.84,
+          "alloc_count": 1,
+          "alloc_bytes": 15000128,
+          "peak_live_bytes": 15000128,
+          "checksum": 10847456
+        },
+        {
+          "n": 100000000,
+          "label": "P",
+          "p50_ns": 167591575,
+          "ns_per_op": 1.6759,
+          "ops_per_sec": 596688705.86
+        },
+        {
+          "n": 1000000000,
+          "label": "P",
+          "p50_ns": 1675915750,
+          "ns_per_op": 1.6759,
+          "ops_per_sec": 596688705.86
+        },
+        {
+          "n": 10000000000,
+          "label": "N/A",
+          "reason": "Single output string exceeds 4 GiB working-memory cap"
+        },
+        {
+          "n": 100000000000,
+          "label": "N/A",
+          "reason": "Single output string exceeds 4 GiB working-memory cap"
+        }
+      ]
+    },
+    "dialog_parser": {
+      "title": "PE DLGTEMPLATE Parser (parseDialogData)",
+      "unit": "controls",
+      "fit": {
+        "model": "O(N): 153.880 ns/op (power-law exponent b=1.010)",
+        "exponent": 1.0105,
+        "fit_range": [
+          100,
+          10000
+        ],
+        "holdout_rel_err_pct": 48.31,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 306,
+          "p50_ns": 308,
+          "max_ns": 316,
+          "iqr_ns": 2,
+          "ns_per_op": 308,
+          "ops_per_sec": 3246753.25,
+          "alloc_count": 4,
+          "alloc_bytes": 910,
+          "peak_live_bytes": 727,
+          "checksum": 19100
+        },
+        {
+          "n": 10,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 1924,
+          "p50_ns": 2029,
+          "max_ns": 2127,
+          "iqr_ns": 161,
+          "ns_per_op": 202.9,
+          "ops_per_sec": 4928536.22,
+          "alloc_count": 5,
+          "alloc_bytes": 2726,
+          "peak_live_bytes": 2136,
+          "checksum": 111800
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 9868,
+          "p50_ns": 13398,
+          "max_ns": 14505,
+          "iqr_ns": 1034,
+          "ns_per_op": 133.98,
+          "ops_per_sec": 7463800.57,
+          "alloc_count": 10,
+          "alloc_bytes": 25526,
+          "peak_live_bytes": 18994,
+          "checksum": 209560
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 155669,
+          "p50_ns": 167150,
+          "max_ns": 189399,
+          "iqr_ns": 15231,
+          "ns_per_op": 167.15,
+          "ops_per_sec": 5982650.31,
+          "alloc_count": 16,
+          "alloc_bytes": 183848,
+          "peak_live_bytes": 132516,
+          "checksum": 104088
+        },
+        {
+          "n": 10000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 1371138,
+          "p50_ns": 1406102,
+          "max_ns": 1761893,
+          "iqr_ns": 162175,
+          "ns_per_op": 140.6102,
+          "ops_per_sec": 7111859.59,
+          "alloc_count": 22,
+          "alloc_bytes": 1562216,
+          "peak_live_bytes": 1510884,
+          "checksum": 1057288
+        },
+        {
+          "n": 100000,
+          "label": "N/A",
+          "reason": "Win32 DLGTEMPLATE cdit field is u16 (max 65,535 controls)"
+        },
+        {
+          "n": 1000000,
+          "label": "N/A",
+          "reason": "Win32 DLGTEMPLATE cdit field is u16 (max 65,535 controls)"
+        },
+        {
+          "n": 10000000,
+          "label": "N/A",
+          "reason": "Win32 DLGTEMPLATE cdit field is u16 (max 65,535 controls)"
+        },
+        {
+          "n": 100000000,
+          "label": "N/A",
+          "reason": "Win32 DLGTEMPLATE cdit field is u16 (max 65,535 controls)"
+        },
+        {
+          "n": 1000000000,
+          "label": "N/A",
+          "reason": "Win32 DLGTEMPLATE cdit field is u16 (max 65,535 controls)"
+        },
+        {
+          "n": 10000000000,
+          "label": "N/A",
+          "reason": "Win32 DLGTEMPLATE cdit field is u16 (max 65,535 controls)"
+        },
+        {
+          "n": 100000000000,
+          "label": "N/A",
+          "reason": "Win32 DLGTEMPLATE cdit field is u16 (max 65,535 controls)"
+        }
+      ]
+    },
+    "menu_parser": {
+      "title": "PE Menu Resource Parser (parseMenuResource)",
+      "unit": "menu_items",
+      "fit": {
+        "model": "O(N): 127.984 ns/op (power-law exponent b=0.954)",
+        "exponent": 0.9539,
+        "fit_range": [
+          1000,
+          100000
+        ],
+        "holdout_rel_err_pct": 16.04,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 182,
+          "p50_ns": 183,
+          "max_ns": 185,
+          "iqr_ns": 3,
+          "ns_per_op": 183,
+          "ops_per_sec": 5464480.87,
+          "alloc_count": 3,
+          "alloc_bytes": 355,
+          "peak_live_bytes": 355,
+          "checksum": 6200
+        },
+        {
+          "n": 10,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 956,
+          "p50_ns": 959,
+          "max_ns": 964,
+          "iqr_ns": 5,
+          "ns_per_op": 95.9,
+          "ops_per_sec": 10427528.68,
+          "alloc_count": 5,
+          "alloc_bytes": 1755,
+          "peak_live_bytes": 1214,
+          "checksum": 38600
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 10324,
+          "p50_ns": 12825,
+          "max_ns": 16376,
+          "iqr_ns": 3305,
+          "ns_per_op": 128.25,
+          "ops_per_sec": 7797270.96,
+          "alloc_count": 9,
+          "alloc_bytes": 14610,
+          "peak_live_bytes": 8429,
+          "checksum": 72520
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 149129,
+          "p50_ns": 151919,
+          "max_ns": 167080,
+          "iqr_ns": 3156,
+          "ns_per_op": 151.919,
+          "ops_per_sec": 6582455.12,
+          "alloc_count": 13,
+          "alloc_bytes": 86345,
+          "peak_live_bytes": 62168,
+          "checksum": 36026
+        },
+        {
+          "n": 10000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 1287348,
+          "p50_ns": 1330957,
+          "max_ns": 1403537,
+          "iqr_ns": 63829,
+          "ns_per_op": 133.0957,
+          "ops_per_sec": 7513390.74,
+          "alloc_count": 19,
+          "alloc_bytes": 476562,
+          "peak_live_bytes": 427623,
+          "checksum": 361026
+        },
+        {
+          "n": 100000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 11479318,
+          "p50_ns": 12287150,
+          "max_ns": 12946932,
+          "iqr_ns": 751936,
+          "ns_per_op": 122.8715,
+          "ops_per_sec": 8138583.81,
+          "alloc_count": 25,
+          "alloc_bytes": 4921266,
+          "peak_live_bytes": 4872327,
+          "checksum": 3679916
+        },
+        {
+          "n": 1000000,
+          "label": "P",
+          "p50_ns": 127983600,
+          "ns_per_op": 127.9836,
+          "ops_per_sec": 7813501.1
+        },
+        {
+          "n": 10000000,
+          "label": "P",
+          "p50_ns": 1279836000,
+          "ns_per_op": 127.9836,
+          "ops_per_sec": 7813501.1
+        },
+        {
+          "n": 100000000,
+          "label": "P",
+          "p50_ns": 12798360000,
+          "ns_per_op": 127.9836,
+          "ops_per_sec": 7813501.1
+        },
+        {
+          "n": 1000000000,
+          "label": "N/A",
+          "reason": "Exceeds practical PE resource section / JSON output memory limit"
+        },
+        {
+          "n": 10000000000,
+          "label": "N/A",
+          "reason": "Exceeds practical PE resource section / JSON output memory limit"
+        },
+        {
+          "n": 100000000000,
+          "label": "N/A",
+          "reason": "Exceeds practical PE resource section / JSON output memory limit"
+        }
+      ]
+    },
+    "bat_env_expand": {
+      "title": "Batch Env Init & Variable Expansion (BatEnv)",
+      "unit": "variables",
+      "fit": {
+        "model": "O(N) fit: exp(6.195) * N^0.983",
+        "exponent": 0.9827,
+        "fit_range": [
+          100,
+          1000
+        ],
+        "holdout_rel_err_pct": null,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 2437,
+          "p50_ns": 2486,
+          "max_ns": 4570,
+          "iqr_ns": 747,
+          "ns_per_op": 2486,
+          "ops_per_sec": 402252.61,
+          "alloc_count": 4,
+          "alloc_bytes": 1854,
+          "peak_live_bytes": 1854,
+          "checksum": 0
+        },
+        {
+          "n": 10,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 6006,
+          "p50_ns": 6075,
+          "max_ns": 6698,
+          "iqr_ns": 108,
+          "ns_per_op": 607.5,
+          "ops_per_sec": 1646090.53,
+          "alloc_count": 5,
+          "alloc_bytes": 3990,
+          "peak_live_bytes": 3990,
+          "checksum": 0
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 40535,
+          "p50_ns": 45266,
+          "max_ns": 49524,
+          "iqr_ns": 4807,
+          "ns_per_op": 452.66,
+          "ops_per_sec": 2209163.61,
+          "alloc_count": 9,
+          "alloc_bytes": 19352,
+          "peak_live_bytes": 14380,
+          "checksum": 0
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 394846,
+          "p50_ns": 434948,
+          "max_ns": 459892,
+          "iqr_ns": 53148,
+          "ns_per_op": 434.948,
+          "ops_per_sec": 2299125.41,
+          "alloc_count": 15,
+          "alloc_bytes": 162756,
+          "peak_live_bytes": 115560,
+          "checksum": 0
+        },
+        {
+          "n": 10000,
+          "label": "P",
+          "p50_ns": 4179290.48,
+          "ns_per_op": 417.929,
+          "ops_per_sec": 2392750.65
+        },
+        {
+          "n": 100000,
+          "label": "P",
+          "p50_ns": 40157602.49,
+          "ns_per_op": 401.576,
+          "ops_per_sec": 2490188.5
+        },
+        {
+          "n": 1000000,
+          "label": "P",
+          "p50_ns": 385862874.7,
+          "ns_per_op": 385.8629,
+          "ops_per_sec": 2591594.23
+        },
+        {
+          "n": 10000000,
+          "label": "N/A",
+          "reason": "Exceeds OS/Win32 environment block size limits above 10^6 variables"
+        },
+        {
+          "n": 100000000,
+          "label": "N/A",
+          "reason": "Exceeds OS/Win32 environment block size limits above 10^6 variables"
+        },
+        {
+          "n": 1000000000,
+          "label": "N/A",
+          "reason": "Exceeds OS/Win32 environment block size limits above 10^6 variables"
+        },
+        {
+          "n": 10000000000,
+          "label": "N/A",
+          "reason": "Exceeds OS/Win32 environment block size limits above 10^6 variables"
+        },
+        {
+          "n": 100000000000,
+          "label": "N/A",
+          "reason": "Exceeds OS/Win32 environment block size limits above 10^6 variables"
+        }
+      ]
+    },
+    "jit_compile_block": {
+      "title": "x86-to-WASM JIT Block Compiler",
+      "unit": "x86_insns",
+      "fit": {
+        "model": "O(N): 468.808 ns/op (power-law exponent b=0.941)",
+        "exponent": 0.9407,
+        "fit_range": [
+          1000,
+          100000
+        ],
+        "holdout_rel_err_pct": 43.58,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "N/A",
+          "reason": "Minimum block size is 10 x86_insns"
+        },
+        {
+          "n": 10,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 7020,
+          "p50_ns": 8140,
+          "max_ns": 10014,
+          "iqr_ns": 616,
+          "ns_per_op": 814,
+          "ops_per_sec": 1228501.23,
+          "alloc_count": 12,
+          "alloc_bytes": 6993,
+          "peak_live_bytes": 5798,
+          "checksum": 1131
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 40172,
+          "p50_ns": 47639,
+          "max_ns": 69561,
+          "iqr_ns": 27413,
+          "ns_per_op": 476.39,
+          "ops_per_sec": 2099120.47,
+          "alloc_count": 12,
+          "alloc_bytes": 6993,
+          "peak_live_bytes": 5798,
+          "checksum": 11310
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 510097,
+          "p50_ns": 527706,
+          "max_ns": 548565,
+          "iqr_ns": 16087,
+          "ns_per_op": 527.706,
+          "ops_per_sec": 1894994.56,
+          "alloc_count": 12,
+          "alloc_bytes": 6993,
+          "peak_live_bytes": 5798,
+          "checksum": 113100
+        },
+        {
+          "n": 10000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 4123084,
+          "p50_ns": 5359360,
+          "max_ns": 5559448,
+          "iqr_ns": 169317,
+          "ns_per_op": 535.936,
+          "ops_per_sec": 1865894.44,
+          "alloc_count": 12,
+          "alloc_bytes": 6993,
+          "peak_live_bytes": 5798,
+          "checksum": 1131000
+        },
+        {
+          "n": 100000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 39897724,
+          "p50_ns": 40167908,
+          "max_ns": 49660513,
+          "iqr_ns": 9230382,
+          "ns_per_op": 401.6791,
+          "ops_per_sec": 2489549.62,
+          "alloc_count": 12,
+          "alloc_bytes": 6993,
+          "peak_live_bytes": 5798,
+          "checksum": 11310000
+        },
+        {
+          "n": 1000000,
+          "label": "P",
+          "p50_ns": 468807540,
+          "ns_per_op": 468.8075,
+          "ops_per_sec": 2133071.49
+        },
+        {
+          "n": 10000000,
+          "label": "P",
+          "p50_ns": 4688075400,
+          "ns_per_op": 468.8075,
+          "ops_per_sec": 2133071.49
+        },
+        {
+          "n": 100000000,
+          "label": "P",
+          "p50_ns": 46880754000,
+          "ns_per_op": 468.8075,
+          "ops_per_sec": 2133071.49
+        },
+        {
+          "n": 1000000000,
+          "label": "P",
+          "p50_ns": 468807540000,
+          "ns_per_op": 468.8075,
+          "ops_per_sec": 2133071.49
+        },
+        {
+          "n": 10000000000,
+          "label": "P",
+          "p50_ns": 4688075400000,
+          "ns_per_op": 468.8075,
+          "ops_per_sec": 2133071.49
+        },
+        {
+          "n": 100000000000,
+          "label": "P",
+          "p50_ns": 46880754000000,
+          "ns_per_op": 468.8075,
+          "ops_per_sec": 2133071.49
+        }
+      ]
+    },
+    "web_ui_dirty_rect": {
+      "title": "Web UI Dirty-Rect Frame Diff + Swizzle (10% rect)",
+      "unit": "pixels",
+      "fit": {
+        "model": "O(N): 1.372 ns/op (power-law exponent b=1.033)",
+        "exponent": 1.0335,
+        "fit_range": [
+          100000,
+          10000000
+        ],
+        "holdout_rel_err_pct": 20.77,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 10,
+          "p50_ns": 10,
+          "max_ns": 10,
+          "iqr_ns": 0,
+          "ns_per_op": 10,
+          "ops_per_sec": 100000000,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 10,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 22,
+          "p50_ns": 22,
+          "max_ns": 44,
+          "iqr_ns": 0,
+          "ns_per_op": 2.2,
+          "ops_per_sec": 454545454.55,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 154,
+          "p50_ns": 154,
+          "max_ns": 155,
+          "iqr_ns": 1,
+          "ns_per_op": 1.54,
+          "ops_per_sec": 649350649.35,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 135500
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 1473,
+          "p50_ns": 1487,
+          "max_ns": 1496,
+          "iqr_ns": 5,
+          "ns_per_op": 1.487,
+          "ops_per_sec": 672494956.29,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 11420
+        },
+        {
+          "n": 10000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 13369,
+          "p50_ns": 13554,
+          "max_ns": 14901,
+          "iqr_ns": 275,
+          "ns_per_op": 1.3554,
+          "ops_per_sec": 737789582.41,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 89580
+        },
+        {
+          "n": 100000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 125822,
+          "p50_ns": 126465,
+          "max_ns": 135087,
+          "iqr_ns": 6336,
+          "ns_per_op": 1.2647,
+          "ops_per_sec": 790732613.77,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 44175
+        },
+        {
+          "n": 1000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 1256567,
+          "p50_ns": 1268316,
+          "max_ns": 1295001,
+          "iqr_ns": 13602,
+          "ns_per_op": 1.2683,
+          "ops_per_sec": 788447043.17,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 443743
+        },
+        {
+          "n": 10000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 14270165,
+          "p50_ns": 14752791,
+          "max_ns": 15747773,
+          "iqr_ns": 559981,
+          "ns_per_op": 1.4753,
+          "ops_per_sec": 677837840.99,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 4443743
+        },
+        {
+          "n": 100000000,
+          "label": "P",
+          "p50_ns": 137179755,
+          "ns_per_op": 1.3718,
+          "ops_per_sec": 728970539.42
+        },
+        {
+          "n": 1000000000,
+          "label": "P",
+          "p50_ns": 1371797550,
+          "ns_per_op": 1.3718,
+          "ops_per_sec": 728970539.42
+        },
+        {
+          "n": 10000000000,
+          "label": "N/A",
+          "reason": "Single 32-bit BGRA framebuffer exceeds 4 GiB cap above 10^9 pixels"
+        },
+        {
+          "n": 100000000000,
+          "label": "N/A",
+          "reason": "Single 32-bit BGRA framebuffer exceeds 4 GiB cap above 10^9 pixels"
+        }
+      ]
+    },
+    "web_ui_dirty_split": {
+      "title": "Web UI Dirty-Rect Frame Diff (2-Corner Split)",
+      "unit": "pixels",
+      "fit": {
+        "model": "O(N): 1.345 ns/op (power-law exponent b=1.017)",
+        "exponent": 1.0168,
+        "fit_range": [
+          100000,
+          10000000
+        ],
+        "holdout_rel_err_pct": 40.45,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "N/A",
+          "reason": "Minimum block size is 100 pixels"
+        },
+        {
+          "n": 10,
+          "label": "N/A",
+          "reason": "Minimum block size is 100 pixels"
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 368,
+          "p50_ns": 368,
+          "max_ns": 369,
+          "iqr_ns": 0,
+          "ns_per_op": 3.68,
+          "ops_per_sec": 271739130.43,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 91400
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 1578,
+          "p50_ns": 1583,
+          "max_ns": 1636,
+          "iqr_ns": 42,
+          "ns_per_op": 1.583,
+          "ops_per_sec": 631711939.36,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 25200
+        },
+        {
+          "n": 10000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 14051,
+          "p50_ns": 14053,
+          "max_ns": 14057,
+          "iqr_ns": 5,
+          "ns_per_op": 1.4053,
+          "ops_per_sec": 711591830.93,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 4440
+        },
+        {
+          "n": 100000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 130129,
+          "p50_ns": 131050,
+          "max_ns": 131131,
+          "iqr_ns": 966,
+          "ns_per_op": 1.3105,
+          "ops_per_sec": 763067531.48,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 286
+        },
+        {
+          "n": 1000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 1267896,
+          "p50_ns": 1273564,
+          "max_ns": 1282286,
+          "iqr_ns": 10088,
+          "ns_per_op": 1.2736,
+          "ops_per_sec": 785198074.07,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 286
+        },
+        {
+          "n": 10000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 14047804,
+          "p50_ns": 14162072,
+          "max_ns": 14199337,
+          "iqr_ns": 70680,
+          "ns_per_op": 1.4162,
+          "ops_per_sec": 706111365.63,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 270
+        },
+        {
+          "n": 100000000,
+          "label": "P",
+          "p50_ns": 134488560,
+          "ns_per_op": 1.3449,
+          "ops_per_sec": 743557667.66
+        },
+        {
+          "n": 1000000000,
+          "label": "P",
+          "p50_ns": 1344885600,
+          "ns_per_op": 1.3449,
+          "ops_per_sec": 743557667.66
+        },
+        {
+          "n": 10000000000,
+          "label": "N/A",
+          "reason": "Single 32-bit BGRA framebuffer exceeds 4 GiB cap above 10^9 pixels"
+        },
+        {
+          "n": 100000000000,
+          "label": "N/A",
+          "reason": "Single 32-bit BGRA framebuffer exceeds 4 GiB cap above 10^9 pixels"
+        }
+      ]
+    },
+    "pe_icon_extract": {
+      "title": "PE Desktop Icon Extraction (extractIconBase64)",
+      "unit": "icon_bytes",
+      "fit": {
+        "model": "O(N): 0.739 ns/op (power-law exponent b=0.856)",
+        "exponent": 0.8562,
+        "fit_range": [
+          100,
+          10000
+        ],
+        "holdout_rel_err_pct": 40.09,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "N/A",
+          "reason": "Minimum block size is 10 icon_bytes"
+        },
+        {
+          "n": 10,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 74,
+          "p50_ns": 75,
+          "max_ns": 75,
+          "iqr_ns": 1,
+          "ns_per_op": 7.5,
+          "ops_per_sec": 133333333.33,
+          "alloc_count": 1,
+          "alloc_bytes": 44,
+          "peak_live_bytes": 44,
+          "checksum": 21800
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 138,
+          "p50_ns": 138,
+          "max_ns": 139,
+          "iqr_ns": 1,
+          "ns_per_op": 1.38,
+          "ops_per_sec": 724637681.16,
+          "alloc_count": 1,
+          "alloc_bytes": 164,
+          "peak_live_bytes": 164,
+          "checksum": 45800
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 767,
+          "p50_ns": 767,
+          "max_ns": 768,
+          "iqr_ns": 1,
+          "ns_per_op": 0.767,
+          "ops_per_sec": 1303780964.8,
+          "alloc_count": 1,
+          "alloc_bytes": 1364,
+          "peak_live_bytes": 1364,
+          "checksum": 71450
+        },
+        {
+          "n": 10000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 7110,
+          "p50_ns": 7116,
+          "max_ns": 7131,
+          "iqr_ns": 3,
+          "ns_per_op": 0.7116,
+          "ops_per_sec": 1405283867.34,
+          "alloc_count": 1,
+          "alloc_bytes": 13364,
+          "peak_live_bytes": 13364,
+          "checksum": 134290
+        },
+        {
+          "n": 100000,
+          "label": "N/A",
+          "reason": "Capped at max_desktop_icon_bytes (64 KiB) by security budget"
+        },
+        {
+          "n": 1000000,
+          "label": "N/A",
+          "reason": "Capped at max_desktop_icon_bytes (64 KiB) by security budget"
+        },
+        {
+          "n": 10000000,
+          "label": "N/A",
+          "reason": "Capped at max_desktop_icon_bytes (64 KiB) by security budget"
+        },
+        {
+          "n": 100000000,
+          "label": "N/A",
+          "reason": "Capped at max_desktop_icon_bytes (64 KiB) by security budget"
+        },
+        {
+          "n": 1000000000,
+          "label": "N/A",
+          "reason": "Capped at max_desktop_icon_bytes (64 KiB) by security budget"
+        },
+        {
+          "n": 10000000000,
+          "label": "N/A",
+          "reason": "Capped at max_desktop_icon_bytes (64 KiB) by security budget"
+        },
+        {
+          "n": 100000000000,
+          "label": "N/A",
+          "reason": "Capped at max_desktop_icon_bytes (64 KiB) by security budget"
+        }
+      ]
+    },
+    "msvcrt_strchr_lines": {
+      "title": "MSVCRT strchr Line Scan Loop",
+      "unit": "bytes",
+      "fit": {
+        "model": "O(N) fit: exp(-1.204) * N^1.024",
+        "exponent": 1.024,
+        "fit_range": [
+          1000,
+          100000
+        ],
+        "holdout_rel_err_pct": 13.81,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "N/A",
+          "reason": "Minimum block size is 10 bytes"
+        },
+        {
+          "n": 10,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 3,
+          "p50_ns": 3,
+          "max_ns": 3,
+          "iqr_ns": 0,
+          "ns_per_op": 0.3,
+          "ops_per_sec": 3333333333.33,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 37,
+          "p50_ns": 37,
+          "max_ns": 37,
+          "iqr_ns": 0,
+          "ns_per_op": 0.37,
+          "ops_per_sec": 2702702702.7,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 1200
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 362,
+          "p50_ns": 363,
+          "max_ns": 364,
+          "iqr_ns": 1,
+          "ns_per_op": 0.363,
+          "ops_per_sec": 2754820936.64,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 1240
+        },
+        {
+          "n": 10000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 3561,
+          "p50_ns": 3561,
+          "max_ns": 3584,
+          "iqr_ns": 2,
+          "ns_per_op": 0.3561,
+          "ops_per_sec": 2808199943.84,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 625
+        },
+        {
+          "n": 100000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 35220,
+          "p50_ns": 40534,
+          "max_ns": 45620,
+          "iqr_ns": 6229,
+          "ns_per_op": 0.4053,
+          "ops_per_sec": 2467064686.44,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 6250
+        },
+        {
+          "n": 1000000,
+          "label": "P",
+          "p50_ns": 417842.1,
+          "ns_per_op": 0.4178,
+          "ops_per_sec": 2393248569.07
+        },
+        {
+          "n": 10000000,
+          "label": "P",
+          "p50_ns": 4415385.34,
+          "ns_per_op": 0.4415,
+          "ops_per_sec": 2264807991.85
+        },
+        {
+          "n": 100000000,
+          "label": "P",
+          "p50_ns": 46657883.05,
+          "ns_per_op": 0.4666,
+          "ops_per_sec": 2143260548.12
+        },
+        {
+          "n": 1000000000,
+          "label": "P",
+          "p50_ns": 493039199.12,
+          "ns_per_op": 0.493,
+          "ops_per_sec": 2028236298.02
+        },
+        {
+          "n": 10000000000,
+          "label": "N/A",
+          "reason": "Exceeds 32-bit guest 4 GiB virtual address space"
+        },
+        {
+          "n": 100000000000,
+          "label": "N/A",
+          "reason": "Exceeds 32-bit guest 4 GiB virtual address space"
+        }
+      ]
+    },
+    "msvcrt_strpbrk_tokens": {
+      "title": "MSVCRT strpbrk Delimiter Token Scan",
+      "unit": "bytes",
+      "fit": {
+        "model": "O(N) fit: exp(0.526) * N^0.949",
+        "exponent": 0.9489,
+        "fit_range": [
+          1000,
+          100000
+        ],
+        "holdout_rel_err_pct": 5.94,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "N/A",
+          "reason": "Minimum block size is 10 bytes"
+        },
+        {
+          "n": 10,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 10,
+          "p50_ns": 10,
+          "max_ns": 10,
+          "iqr_ns": 0,
+          "ns_per_op": 1,
+          "ops_per_sec": 1000000000,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 0
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 96,
+          "p50_ns": 116,
+          "max_ns": 230,
+          "iqr_ns": 42,
+          "ns_per_op": 1.16,
+          "ops_per_sec": 862068965.52,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 42400
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 1080,
+          "p50_ns": 1245,
+          "max_ns": 1451,
+          "iqr_ns": 339,
+          "ns_per_op": 1.245,
+          "ops_per_sec": 803212851.41,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 71780
+        },
+        {
+          "n": 10000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 9611,
+          "p50_ns": 9620,
+          "max_ns": 16570,
+          "iqr_ns": 1673,
+          "ns_per_op": 0.962,
+          "ops_per_sec": 1039501039.5,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 37772
+        },
+        {
+          "n": 100000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 95737,
+          "p50_ns": 98381,
+          "max_ns": 115465,
+          "iqr_ns": 9185,
+          "ns_per_op": 0.9838,
+          "ops_per_sec": 1016456429.6,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 377725
+        },
+        {
+          "n": 1000000,
+          "label": "P",
+          "p50_ns": 834629.57,
+          "ns_per_op": 0.8346,
+          "ops_per_sec": 1198136319.83
+        },
+        {
+          "n": 10000000,
+          "label": "P",
+          "p50_ns": 7419330.32,
+          "ns_per_op": 0.7419,
+          "ops_per_sec": 1347830540.35
+        },
+        {
+          "n": 100000000,
+          "label": "P",
+          "p50_ns": 65953165.95,
+          "ns_per_op": 0.6595,
+          "ops_per_sec": 1516227440.44
+        },
+        {
+          "n": 1000000000,
+          "label": "P",
+          "p50_ns": 586282037.45,
+          "ns_per_op": 0.5863,
+          "ops_per_sec": 1705663718.34
+        },
+        {
+          "n": 10000000000,
+          "label": "N/A",
+          "reason": "Exceeds 32-bit guest 4 GiB virtual address space"
+        },
+        {
+          "n": 100000000000,
+          "label": "N/A",
+          "reason": "Exceeds 32-bit guest 4 GiB virtual address space"
+        }
+      ]
+    },
+    "msvcrt_strtod_csv": {
+      "title": "MSVCRT strtod Numeric Prefix Loop",
+      "unit": "bytes",
+      "fit": {
+        "model": "O(N) fit: exp(2.890) * N^1.108",
+        "exponent": 1.1082,
+        "fit_range": [
+          1000,
+          100000
+        ],
+        "holdout_rel_err_pct": 239.21,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "N/A",
+          "reason": "Minimum block size is 10 bytes"
+        },
+        {
+          "n": 10,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 38,
+          "p50_ns": 41,
+          "max_ns": 42,
+          "iqr_ns": 2,
+          "ns_per_op": 4.1,
+          "ops_per_sec": 243902439.02,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 4644234359767138000
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 730,
+          "p50_ns": 730,
+          "max_ns": 731,
+          "iqr_ns": 1,
+          "ns_per_op": 7.3,
+          "ops_per_sec": 136986301.37,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 4660508530437015000
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 34784,
+          "p50_ns": 34822,
+          "max_ns": 36210,
+          "iqr_ns": 466,
+          "ns_per_op": 34.822,
+          "ops_per_sec": 28717477.46,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 4660853951910485000
+        },
+        {
+          "n": 10000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 578159,
+          "p50_ns": 578993,
+          "max_ns": 617438,
+          "iqr_ns": 34473,
+          "ns_per_op": 57.8993,
+          "ops_per_sec": 17271365.98,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 4660853951910485000
+        },
+        {
+          "n": 100000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 5558374,
+          "p50_ns": 5730139,
+          "max_ns": 6319557,
+          "iqr_ns": 350731,
+          "ns_per_op": 57.3014,
+          "ops_per_sec": 17451583.64,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 4675630024106180000
+        },
+        {
+          "n": 1000000,
+          "label": "P",
+          "p50_ns": 80144828.96,
+          "ns_per_op": 80.1448,
+          "ops_per_sec": 12477411.37
+        },
+        {
+          "n": 10000000,
+          "label": "P",
+          "p50_ns": 1028090223.56,
+          "ns_per_op": 102.809,
+          "ops_per_sec": 9726772.78
+        },
+        {
+          "n": 100000000,
+          "label": "P",
+          "p50_ns": 13188243353.27,
+          "ns_per_op": 131.8824,
+          "ops_per_sec": 7582510.98
+        },
+        {
+          "n": 1000000000,
+          "label": "P",
+          "p50_ns": 169177528158.24,
+          "ns_per_op": 169.1775,
+          "ops_per_sec": 5910950.53
+        },
+        {
+          "n": 10000000000,
+          "label": "N/A",
+          "reason": "Exceeds 32-bit guest 4 GiB virtual address space"
+        },
+        {
+          "n": 100000000000,
+          "label": "N/A",
+          "reason": "Exceeds 32-bit guest 4 GiB virtual address space"
+        }
+      ]
+    },
+    "text_eql_ignore_case_name": {
+      "title": "Filename Case-Insensitive Compare (eqlIgnoreCaseName)",
+      "unit": "bytes",
+      "fit": {
+        "model": "O(N): 2.505 ns/op (power-law exponent b=1.000)",
+        "exponent": 1.0005,
+        "fit_range": [
+          10000,
+          1000000
+        ],
+        "holdout_rel_err_pct": 0.41,
+        "assumptions": "Steady-state throughput beyond L2/L3 cache transitions; single-threaded; ReleaseSafe."
+      },
+      "rows": [
+        {
+          "n": 1,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 3,
+          "p50_ns": 3,
+          "max_ns": 3,
+          "iqr_ns": 0,
+          "ns_per_op": 3,
+          "ops_per_sec": 333333333.33,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 500
+        },
+        {
+          "n": 10,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 26,
+          "p50_ns": 26,
+          "max_ns": 26,
+          "iqr_ns": 0,
+          "ns_per_op": 2.6,
+          "ops_per_sec": 384615384.62,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 500
+        },
+        {
+          "n": 100,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 251,
+          "p50_ns": 251,
+          "max_ns": 251,
+          "iqr_ns": 0,
+          "ns_per_op": 2.51,
+          "ops_per_sec": 398406374.5,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 500
+        },
+        {
+          "n": 1000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 2529,
+          "p50_ns": 2530,
+          "max_ns": 3151,
+          "iqr_ns": 3,
+          "ns_per_op": 2.53,
+          "ops_per_sec": 395256917,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 20
+        },
+        {
+          "n": 10000,
+          "label": "M",
+          "samples": 7,
+          "min_ns": 25029,
+          "p50_ns": 25033,
+          "max_ns": 25402,
+          "iqr_ns": 210,
+          "ns_per_op": 2.5033,
+          "ops_per_sec": 399472696.04,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 20
+        },
+        {
+          "n": 100000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 250037,
+          "p50_ns": 250171,
+          "max_ns": 252331,
+          "iqr_ns": 2169,
+          "ns_per_op": 2.5017,
+          "ops_per_sec": 399726587.01,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 1
+        },
+        {
+          "n": 1000000,
+          "label": "M",
+          "samples": 5,
+          "min_ns": 2500165,
+          "p50_ns": 2508737,
+          "max_ns": 2524496,
+          "iqr_ns": 18928,
+          "ns_per_op": 2.5087,
+          "ops_per_sec": 398606948.44,
+          "alloc_count": 0,
+          "alloc_bytes": 0,
+          "peak_live_bytes": 0,
+          "checksum": 1
+        },
+        {
+          "n": 10000000,
+          "label": "P",
+          "p50_ns": 25052235,
+          "ns_per_op": 2.5052,
+          "ops_per_sec": 399165982.6
+        },
+        {
+          "n": 100000000,
+          "label": "P",
+          "p50_ns": 250522350,
+          "ns_per_op": 2.5052,
+          "ops_per_sec": 399165982.6
+        },
+        {
+          "n": 1000000000,
+          "label": "P",
+          "p50_ns": 2505223500,
+          "ns_per_op": 2.5052,
+          "ops_per_sec": 399165982.6
+        },
+        {
+          "n": 10000000000,
+          "label": "N/A",
+          "reason": "Single filename/string exceeds 4 GiB working-memory cap"
+        },
+        {
+          "n": 100000000000,
+          "label": "N/A",
+          "reason": "Single filename/string exceeds 4 GiB working-memory cap"
+        }
+      ]
+    }
+  }
+}

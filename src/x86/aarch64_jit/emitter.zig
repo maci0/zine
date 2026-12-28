@@ -22,7 +22,6 @@ const state = @import("state.zig");
 const Instruction = decoder.Instruction;
 const AArch64Jit = state.AArch64Jit;
 const ExitReason = state.ExitReason;
-const TABLE_MASK = state.TABLE_MASK;
 
 /// ARM64 condition codes (4-bit).
 pub const Cond = enum(u4) {
@@ -628,16 +627,14 @@ pub const Emitter = struct {
 
     /// Emits flag-preserving inline hash-table dispatch for guest EIP in `W17`.
     pub fn emitIndirectDispatch(self: *Emitter) void {
+        comptime std.debug.assert(state.TABLE_BITS >= 1 and state.TABLE_BITS <= 16);
         self.mrsNzcv(15);
-        // W9 = ((W17 * 0x9E37_79B1) >> 20) & TABLE_MASK -> byte offset = slot << 4
+        // W9 = (W17 * 0x9E37_79B1) >> (32 - TABLE_BITS) (in 0..TABLE_MASK, zero-extended to X9)
         self.movImm32(10, 0x9E37_79B1);
         self.mul32(9, 17, 10);
-        self.lsrImm32(9, 9, 20);
-        self.movImm32(10, TABLE_MASK);
-        self.andReg32(9, 9, 10, false);
-        self.lslImm32(9, 9, 4);
-        // X11 = &table[slot]
-        self.addReg64(11, 25, 9, 0);
+        self.lsrImm32(9, 9, 32 - state.TABLE_BITS);
+        // X11 = &table[slot] (16-byte TableEntry -> X9 << 4)
+        self.addReg64(11, 25, 9, 4);
         self.ldr32Off(12, 11, 0); // entry.eip
         self.cmpReg32(12, 17);
         const miss0 = self.bCondPlaceholder(.ne);

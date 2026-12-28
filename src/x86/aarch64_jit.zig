@@ -47,23 +47,24 @@ inline fn nzcvToEflags(prev_ef: u32, nzcv: u32) u32 {
 }
 
 fn validateBlocksIfNeeded(jit: *AArch64Jit, cpu: *const Cpu, slot: u16) bool {
-    const eip = jit.state.table[slot].eip;
-    for (jit.blocks[0..jit.block_count]) |*blk| {
-        if (blk.start_eip == eip) {
-            if (blk.validated_epoch == jit.stub_epoch) return true;
-            const len = blk.end_eip -% blk.start_eip;
-            const bytes = cpu.memory.readSlice(blk.start_eip, len) orelse {
-                jit.reset();
-                return false;
-            };
-            if (hashCode(bytes) != blk.code_hash) {
-                jit.reset();
-                return false;
-            }
-            blk.validated_epoch = jit.stub_epoch;
-            return true;
-        }
+    const entry = jit.state.table[slot];
+    if (entry.block_idx == state.RO_BLOCK_IDX) return true;
+    if (entry.block_idx >= jit.block_count) {
+        jit.reset();
+        return false;
     }
+    const blk = &jit.blocks[entry.block_idx];
+    if (blk.validated_epoch == jit.stub_epoch) return true;
+    const len = blk.end_eip -% blk.start_eip;
+    const bytes = cpu.memory.readSlice(blk.start_eip, len) orelse {
+        jit.reset();
+        return false;
+    };
+    if (hashCode(bytes) != blk.code_hash) {
+        jit.reset();
+        return false;
+    }
+    blk.validated_epoch = jit.stub_epoch;
     return true;
 }
 
@@ -95,19 +96,22 @@ fn execGuestRep(jit: *AArch64Jit, cpu: *Cpu, reason: ExitReason) void {
             }
             cpu.edi = edi +% total;
             cpu.ecx = 0;
-            _ = jit.checkSmcOverlap(edi, total);
+            if (jit.pageRangeHasCode(edi, total)) _ = jit.checkSmcOverlap(edi, total);
             return;
         }
-        const delta: u32 = if (df) (0 -% @as(u32, @intCast(elem))) else @intCast(elem);
+        const elem32: u32 = @intCast(elem);
+        const delta: u32 = if (df) (0 -% elem32) else elem32;
         var cur = edi;
         var n = count;
+        var hit_code = false;
         while (n > 0) : (n -= 1) {
             if (is_dword) cpu.memory.write32(cur, cpu.eax) else cpu.memory.write8(cur, @truncate(cpu.eax));
-            _ = jit.checkSmcOverlap(cur, @intCast(elem));
+            if (jit.pageRangeHasCode(cur, elem32)) hit_code = true;
             cur +%= delta;
         }
         cpu.edi = cur;
         cpu.ecx = 0;
+        if (hit_code) jit.reset();
         return;
     }
 
@@ -136,22 +140,25 @@ fn execGuestRep(jit: *AArch64Jit, cpu: *Cpu, reason: ExitReason) void {
             cpu.esi = esi +% total;
             cpu.edi = edi +% total;
             cpu.ecx = 0;
-            _ = jit.checkSmcOverlap(edi, total);
+            if (jit.pageRangeHasCode(edi, total)) _ = jit.checkSmcOverlap(edi, total);
             return;
         }
-        const delta: u32 = if (df) (0 -% @as(u32, @intCast(elem))) else @intCast(elem);
+        const elem32: u32 = @intCast(elem);
+        const delta: u32 = if (df) (0 -% elem32) else elem32;
         var s = esi;
         var d = edi;
         var n = count;
+        var hit_code = false;
         while (n > 0) : (n -= 1) {
             if (is_dword) cpu.memory.write32(d, cpu.memory.read32(s)) else cpu.memory.write8(d, cpu.memory.read8(s));
-            _ = jit.checkSmcOverlap(d, @intCast(elem));
+            if (jit.pageRangeHasCode(d, elem32)) hit_code = true;
             s +%= delta;
             d +%= delta;
         }
         cpu.esi = s;
         cpu.edi = d;
         cpu.ecx = 0;
+        if (hit_code) jit.reset();
         return;
     }
 
@@ -204,18 +211,24 @@ pub fn run(comptime Callbacks: type, cpu: *Cpu) bool {
     if (jit.last_mem_ptr != mem_ptr or jit.last_mem_len != mem_len or
         jit.last_base_addr != mem_base or jit.last_pe_end != cpu.memory.pe_image_end)
     {
-        if (jit.block_count > 0) jit.reset();
+        if (jit.used_slot_count > 0 or jit.block_count > 0) jit.reset();
         jit.last_mem_ptr = mem_ptr;
         jit.last_mem_len = mem_len;
         jit.last_base_addr = mem_base;
         jit.last_pe_end = cpu.memory.pe_image_end;
+    } else if (builtin.is_test and (jit.used_slot_count > 0 or jit.block_count > 0)) {
+        jit.reset();
     } else if (jit.block_count > 0) {
-        if (builtin.is_test) {
-            jit.reset();
-        } else {
-            jit.stub_epoch +%= 1;
-        }
+        jit.stub_epoch +%= 1;
     }
+
+    jit.state.mem_base = mem_base;
+    jit.state.mem_limit = mem_limit;
+    jit.state.mem_ptr = mem_ptr;
+    const init_primary_w = cpu.memory.primaryWritableRange();
+    jit.state.writable_tail = cpu.memory.writableTailStart();
+    jit.state.w0_start = init_primary_w.start;
+    jit.state.w0_len = init_primary_w.len;
 
     var next_eip: u32 = cpu.eip;
 
@@ -233,7 +246,7 @@ pub fn run(comptime Callbacks: type, cpu: *Cpu) bool {
             }
         }
         if (entry_code == 0) {
-            entry_code = compiler.compileBlock(jit, cpu, next_eip) orelse {
+            entry_code = compiler.compileBatch(jit, cpu, next_eip) orelse {
                 cpu.eip = next_eip;
                 if (cpu.memory.readArray(16, next_eip)) |code| {
                     log.err("x86: zero-length instruction at 0x{X} (byte 0x{X:0>2})", .{ next_eip, code[0] });
@@ -253,13 +266,6 @@ pub fn run(comptime Callbacks: type, cpu: *Cpu) bool {
         jit.state.gprs = cpu.gprs().*;
         jit.state.nzcv = eflagsToNzcv(orig_ef);
         jit.state.fs_base = cpu.fs_base;
-        jit.state.mem_base = mem_base;
-        jit.state.mem_limit = mem_limit;
-        const primary_w = cpu.memory.primaryWritableRange();
-        jit.state.writable_tail = cpu.memory.writableTailStart();
-        jit.state.w0_start = primary_w.start;
-        jit.state.w0_len = primary_w.len;
-        jit.state.mem_ptr = mem_ptr;
         jit.state.xmm = cpu.xmm;
 
         jit.trampoline(
@@ -287,7 +293,7 @@ pub fn run(comptime Callbacks: type, cpu: *Cpu) bool {
                     if (validateBlocksIfNeeded(jit, cpu, tslot)) target_code = jit.state.table[tslot].code;
                 }
                 if (target_code == 0) {
-                    target_code = compiler.compileBlock(jit, cpu, next_eip) orelse 0;
+                    target_code = compiler.compileBatch(jit, cpu, next_eip) orelse 0;
                 }
                 if (target_code != 0 and jit.generation == gen_before and patch_site != 0) {
                     const slab_start = @intFromPtr(jit.slab.ptr);
@@ -342,6 +348,10 @@ pub fn run(comptime Callbacks: type, cpu: *Cpu) bool {
                 cpu.eip = next_eip;
                 thunks.dispatch(cpu);
                 next_eip = cpu.eip;
+                const primary_w = cpu.memory.primaryWritableRange();
+                jit.state.writable_tail = cpu.memory.writableTailStart();
+                jit.state.w0_start = primary_w.start;
+                jit.state.w0_len = primary_w.len;
                 if (jit.block_count > 0) jit.stub_epoch +%= 1;
             },
             .rep_stosb, .rep_stosd, .rep_movsb, .rep_movsd, .repnz_scasb => {

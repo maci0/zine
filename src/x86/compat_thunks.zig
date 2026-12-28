@@ -178,10 +178,12 @@ pub fn dispatchFromSignal(uctx: *signal_context.ucontext_t, thunk_id: u32) void 
     if (entry.helper) |helper| return runHelper(uctx, helper, guest_esp, ret_addr);
 
     // Only what the stub takes: the guest's stack may end right after it.
-    var args: [16]u32 = @splat(0);
-    for (args[0..@min(entry.native_param_bytes / 4, 16)], 0..) |*arg, i| {
+    var args: [16]u32 = undefined;
+    const arg_count = @min(entry.native_param_bytes / 4, 16);
+    for (args[0..arg_count], 0..) |*arg, i| {
         arg.* = @as(*align(1) const u32, @ptrFromInt(@as(usize, guest_esp) + i * 4)).*;
     }
+    if (arg_count < 16) @memset(args[arg_count..], 0);
 
     // For variadic functions (printf, sprintf, etc.), the native stub expects
     // the last parameter to be a pointer to the remaining args on the guest stack.
@@ -197,7 +199,7 @@ pub fn dispatchFromSignal(uctx: *signal_context.ucontext_t, thunk_id: u32) void 
 
     // Call the 64-bit stub
     const guest_ecx: u32 = @truncate(@as(usize, @bitCast(regs[REG.RCX])));
-    const result = thunks.callStub(target_addr, entry.typed_call, entry.native_conv, entry.native_param_bytes, args, guest_ecx);
+    const result = thunks.callStub(target_addr, entry.typed_call, entry.native_conv, entry.native_param_bytes, &args, guest_ecx);
     guest_esp += result.pop;
 
     // Set return value and resume guest at the return address
@@ -225,7 +227,12 @@ fn runHelper(uctx: *signal_context.ucontext_t, helper: thunks.RegisterHelper, gu
     var operands: [2]f80 = undefined;
     for (operands[0..helper.x87Operands()]) |*operand| operand.* = popSt0(fp);
     for (0..helper.x87Operands()) |i| cpu.fpu.push(operands[helper.x87Operands() - 1 - i]);
+    const from_slot = if (helper == .longjmp) stackSlot(guest_esp) else null;
     helper.run(&cpu, ret_addr);
+    if (from_slot != null and stackSlot(cpu.esp) != from_slot) {
+        const used = slots_used.load(.monotonic);
+        if (used != 0) _ = slot_maybe_stale.fetchOr(used, .release);
+    }
     if (cpu.fpu.top != 0) pushSt0(fp, cpu.fpu.pop()); // a result
     for (cpu.gprs(), registers) |value, register| gregs[register] = value;
     gregs[REG.RIP] = cpu.eip;
@@ -284,18 +291,43 @@ var saved_states: [MAX_COMPAT_CALLS]SavedState = undefined;
 var call_stacks: []align(4096) u8 = &.{};
 /// One bit per claimed slot.
 var slots_used: std.atomic.Value(u32) = .init(0);
+/// Bitmask of slots that may have been abandoned by a non-local exit
+/// (`leaveThread`, `enterCompatMode`, or `longjmp`). Gates the 32-atomic
+/// `ownedSlots` scan in `claimCallSlot`.
+var slot_maybe_stale: std.atomic.Value(u32) = .init(0);
 /// Host thread id that claimed each slot, 0 while it is free.
 var slot_owners: [MAX_COMPAT_CALLS]std.atomic.Value(u64) = @splat(.init(0));
 var return_thunk_id: u32 = 0;
 var return_stub: u32 = 0;
+threadlocal var cached_tid: u64 = 0;
+
+inline fn currentTid() u64 {
+    if (comptime !platform.is_x86_64) return 0;
+    var tid = cached_tid;
+    if (tid == 0) {
+        @branchHint(.unlikely);
+        tid = platform.threadId();
+        cached_tid = tid;
+    }
+    return tid;
+}
 
 fn claimCallSlot() ?u5 {
-    const tid = platform.threadId();
-    if (slots_used.load(.monotonic) != 0) releaseStaleSlotsOf(tid);
+    const tid = currentTid();
     var used = slots_used.load(.monotonic);
+    if (used != 0 and ((slot_maybe_stale.load(.acquire) & used) != 0 or used == std.math.maxInt(u32))) {
+        @branchHint(.unlikely);
+        releaseStaleSlotsOf(tid);
+        used = slots_used.load(.monotonic);
+    }
     while (used != std.math.maxInt(u32)) {
         const slot: u5 = @intCast(@ctz(~used));
-        used = slots_used.cmpxchgWeak(used, used | (@as(u32, 1) << slot), .acquire, .monotonic) orelse {
+        const bit = @as(u32, 1) << slot;
+        used = slots_used.cmpxchgWeak(used, used | bit, .acquire, .monotonic) orelse {
+            if ((slot_maybe_stale.load(.monotonic) & bit) != 0) {
+                @branchHint(.unlikely);
+                _ = slot_maybe_stale.fetchAnd(~bit, .monotonic);
+            }
             slot_owners[slot].store(tid, .monotonic);
             return slot;
         };
@@ -333,6 +365,10 @@ fn releaseCallSlots(mask: u32) void {
     if (mask == 0) return;
     var left = mask;
     while (left != 0) : (left &= left - 1) slot_owners[@ctz(left)].store(0, .monotonic);
+    if ((slot_maybe_stale.load(.monotonic) & mask) != 0) {
+        @branchHint(.unlikely);
+        _ = slot_maybe_stale.fetchAnd(~mask, .monotonic);
+    }
     _ = slots_used.fetchAnd(~mask, .release);
 }
 
@@ -346,6 +382,8 @@ pub fn leaveThread(exit_code: u32) noreturn {
         log.err("compat_thunks: thread exit outside the compat call stacks", .{});
         std.process.exit(1);
     };
+    const abandoned = active.mask & ~(@as(u32, 1) << @intCast(slot));
+    if (abandoned != 0) _ = slot_maybe_stale.fetchOr(abandoned, .release);
     const state = &saved_states[slot];
     state.result = exit_code;
     asm volatile (
@@ -360,7 +398,8 @@ pub fn leaveThread(exit_code: u32) noreturn {
 
 /// Frees the calls this thread left without returning.
 pub fn releaseStaleSlots() void {
-    releaseStaleSlotsOf(platform.threadId());
+    if (slots_used.load(.monotonic) == 0) return;
+    releaseStaleSlotsOf(currentTid());
 }
 
 fn releaseStaleSlotsOf(tid: u64) void {
@@ -525,6 +564,8 @@ pub fn enterCompatMode(entry_point: u32, guest_esp: u32) noreturn {
     // Build the iretq frame in memory rather than using push instructions,
     // to avoid Zig's x86_64 encoder issues with push operand sizing.
     if (comptime !platform.is_x86_64) unreachable;
+    const used = slots_used.load(.monotonic);
+    if (used != 0) _ = slot_maybe_stale.fetchOr(used, .release);
     asm volatile (
         \\ movw %%r9w, %%ds
         \\ movw %%r9w, %%es
@@ -577,4 +618,24 @@ test "a 32-bit call starts with the control word of Windows and gives the host's
         : [word] "=m" (control_word),
     );
     try std.testing.expectEqual(@as(u16, 0x037F), control_word);
+}
+
+test "compat_thunks: stale slot gating reclaims abandoned slots without leaking" {
+    if (comptime !platform.is_x86_64) return error.SkipZigTest;
+    if (pool_base == null) try init();
+
+    // Claim a slot as if abandoned on this thread (RSP is not on its call stack).
+    const abandoned = claimCallSlot() orelse return error.TestUnexpectedResult;
+    const abandoned_bit = @as(u32, 1) << abandoned;
+    // Without slot_maybe_stale set, claiming a second slot skips the stale scan.
+    const second = claimCallSlot() orelse return error.TestUnexpectedResult;
+    try std.testing.expect(second != abandoned);
+    releaseCallSlots(@as(u32, 1) << second);
+
+    // Marking the slot stale causes the next claimCallSlot() to reclaim it.
+    _ = slot_maybe_stale.fetchOr(abandoned_bit, .release);
+    const reclaimed = claimCallSlot() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(abandoned, reclaimed);
+    releaseCallSlots(@as(u32, 1) << reclaimed);
+    try std.testing.expectEqual(@as(u32, 0), slots_used.load(.monotonic));
 }

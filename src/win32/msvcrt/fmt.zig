@@ -786,12 +786,12 @@ pub const scanf = Variadic(scanfFrom).stub;
 
 /// Public for the fuzz harness (`src/fuzz/printf_fmt.zig`).
 pub fn sscanf_impl(input: [*:0]const u8, format: [*:0]const u8, ap: usize) callconv(.c) i32 {
-    var source: TextSource(u8) = .{ .text = std.mem.span(input) };
+    var source: TextSource(u8) = .{ .ptr = input };
     return scan(u8, &source, format, ap);
 }
 
 fn swscanfFrom(input: [*:0]const u16, format: [*:0]const u16, ap: usize) callconv(.c) i32 {
-    var source: TextSource(u16) = .{ .text = std.mem.span(input) };
+    var source: TextSource(u16) = .{ .ptr = input };
     return scan(u16, &source, format, ap);
 }
 
@@ -805,20 +805,36 @@ fn scanfFrom(format: [*:0]const u8, ap: usize) callconv(.c) i32 {
 }
 
 /// The rest of a string under scan. `io.StreamSource` is its stream twin.
+/// Scans lazily to NUL (or `limit`) so repeated `sscanf` calls over slices of
+/// a large buffer stay O(consumed) instead of O(N^2) eager `strlen`.
 fn TextSource(comptime Char: type) type {
     return struct {
-        text: []const Char,
+        ptr: [*]const Char,
+        limit: usize = std.math.maxInt(usize),
+        known: usize = 0,
+        hit_end: bool = false,
         taken: usize = 0,
 
         const Self = @This();
 
         /// The unit `ahead` places past the next one, or null past the end.
-        fn at(self: *const Self, ahead: usize) ?Char {
-            return if (ahead < self.text.len) self.text[ahead] else null;
+        fn at(self: *Self, ahead: usize) ?Char {
+            if (ahead < self.known) return self.ptr[ahead];
+            if (self.hit_end) return null;
+            while (self.known <= ahead) {
+                if (self.known == self.limit or self.ptr[self.known] == 0) {
+                    self.hit_end = true;
+                    return null;
+                }
+                self.known += 1;
+            }
+            return self.ptr[ahead];
         }
 
         fn skip(self: *Self, count: usize) void {
-            self.text = self.text[count..];
+            self.ptr += count;
+            self.limit -|= count;
+            self.known -|= count;
             self.taken += count;
         }
     };
@@ -1045,9 +1061,7 @@ pub fn stdio_common_vfscanf(_: u64, stream: ?*anyopaque, fmt: [*:0]const u8, _: 
 /// without a terminator.
 /// Implementation status: Partially implemented
 pub fn stdio_common_vsscanf(_: u64, input: [*]const u8, buf_size: usize, fmt: [*:0]const u8, _: usize, ap: [*]const u32) callconv(.c) i32 {
-    var len: usize = 0;
-    while (len < buf_size and input[len] != 0) len += 1;
-    var source: TextSource(u8) = .{ .text = input[0..len] };
+    var source: TextSource(u8) = .{ .ptr = input, .limit = buf_size };
     return scan(u8, &source, fmt, @intFromPtr(ap));
 }
 
@@ -1649,4 +1663,23 @@ test "sscanf returns EOF only when input ends before the first conversion" {
     try check.expect(0, "", "");
     try check.expect(0, "7", "%*d%d");
     try check.expect(1, "7", "%d%d");
+}
+
+test "TextSource scans lazily without exceeding NUL or explicit limit" {
+    var src: TextSource(u8) = .{ .ptr = "12 34\x00XXXX", .limit = 10 };
+    try testing.expectEqual(@as(?u8, '1'), src.at(0));
+    try testing.expectEqual(@as(usize, 1), src.known);
+    try testing.expectEqual(@as(?u8, '2'), src.at(1));
+    src.skip(3);
+    try testing.expectEqual(@as(usize, 3), src.taken);
+    try testing.expectEqual(@as(?u8, '3'), src.at(0));
+    try testing.expectEqual(@as(?u8, null), src.at(2)); // NUL terminator stops scan
+    try testing.expectEqual(@as(?u8, null), src.at(5));
+
+    // Bounded without NUL (stdio_common_vsscanf).
+    const raw = [_]u8{ '9', '8', '7', '6' };
+    var bounded: TextSource(u8) = .{ .ptr = &raw, .limit = 2 };
+    try testing.expectEqual(@as(?u8, '9'), bounded.at(0));
+    try testing.expectEqual(@as(?u8, '8'), bounded.at(1));
+    try testing.expectEqual(@as(?u8, null), bounded.at(2));
 }

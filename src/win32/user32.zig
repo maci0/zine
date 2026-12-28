@@ -31,8 +31,8 @@ const desktop = @import("user32/desktop.zig");
 const keys = @import("user32/keys.zig");
 const w32 = @import("constants.zig");
 
-pub fn register(environment: *env.Environment) !void {
-    // Wire up renderer input callbacks
+/// Wires renderer input callbacks without materializing the USER32 export table.
+pub fn initHooks() void {
     const renderer = @import("../gui/renderer.zig");
     renderer.on_command = &handleCommand;
     renderer.on_click = &message.clicked;
@@ -59,6 +59,10 @@ pub fn register(environment: *env.Environment) !void {
     renderer.on_mouse_event = &handleMouseEvent;
     renderer.on_wheel_event = &handleWheelEvent;
     renderer.on_close = &handleClose;
+}
+
+pub fn register(environment: *env.Environment) !void {
+    initHooks();
 
     const m = "USER32.dll";
 

@@ -311,8 +311,8 @@ pub const Emitter = struct {
         self.b(&.{ 0x45, 0x89, 0xFA }); // mov r10d, r15d
         self.b(&.{ 0x45, 0x69, 0xD2 }); // imul r10d, r10d, 0x9E3779B1
         self.u32le(0x9E37_79B1);
-        self.b(&.{ 0x41, 0xC1, 0xEA, 16 }); // shr r10d, 16
-        self.b(&.{ 0x41, 0x81, 0xE2 }); // and r10d, 0xFFF0
+        self.b(&.{ 0x41, 0xC1, 0xEA, 32 - state.TABLE_BITS - 4 }); // shr r10d, (32 - TABLE_BITS - 4)
+        self.b(&.{ 0x41, 0x81, 0xE2 }); // and r10d, TABLE_MASK << 4
         self.u32le(@as(u32, TABLE_MASK) << 4);
         // cmp dword ptr [r13 + r10 + OFF_TABLE], r15d
         self.b(&.{ 0x47, 0x39, 0xBC, 0x15 });

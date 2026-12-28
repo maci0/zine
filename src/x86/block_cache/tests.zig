@@ -420,3 +420,64 @@ test "block_cache: differential check on extended ALU, SSE2 FP, inline x87, and 
     try testing.expectEqual(cpu_step.flags.toEflags(), cpu_fast.flags.toEflags());
     try testing.expectEqualSlices(u8, &mem_step, &mem_fast);
 }
+
+test "block_cache: lazy wcode_pages stays untouched until first writable block and ignores poison" {
+    const cache = try testing.allocator.create(ir.BlockCache);
+    defer testing.allocator.destroy(cache);
+
+    // Simulate ReleaseSafe 0xAA poison before initInPlace.
+    @memset(std.mem.asBytes(&cache.wcode_pages), 0xAA);
+    cache.initInPlace();
+    try testing.expect(!cache.wcode_pages_initialized);
+    try testing.expectEqual(@as(u16, 0), cache.wblock_count);
+    // With wblock_count == 0, all page queries short-circuit without reading wcode_pages.
+    try testing.expect(!cache.pageHasCode(0x0040_1000));
+    try testing.expect(!cache.pageHasCodeSpan(0x0040_0FFE, 4));
+    try testing.expect(!cache.pageRangeHasCode(0x0040_0000, 0x4000));
+
+    // First writable block lazily zeros wcode_pages before setting only its own page bits.
+    const idx = cache.recordWritableBlock(0x0040_2010, 0x0040_2040, 0xCAFE, 5);
+    try testing.expectEqual(@as(u16, 0), idx);
+    try testing.expect(cache.wcode_pages_initialized);
+    try testing.expect(cache.pageHasCode(0x0040_2000));
+    try testing.expect(cache.pageHasCodeSpan(0x0040_1FFE, 4));
+    try testing.expect(!cache.pageHasCode(0x0040_1000)); // poison cleared
+    try testing.expect(!cache.pageHasCode(0x0040_3000)); // poison cleared
+
+    cache.reset();
+    try testing.expectEqual(@as(u16, 0), cache.wblock_count);
+    try testing.expect(!cache.pageHasCode(0x0040_2000));
+}
+
+test "block_cache: read-only PE .text executes stores and hot_mem_loop with zero writable blocks" {
+    const x86_execute = @import("../execute.zig");
+    // Program in RO .text [0x400000..0x401000) writes into stack/data [0x401000..0x402000).
+    const program = [_]u8{
+        0xBB, 0x00, 0x10, 0x40, 0x00, // mov ebx, 0x401000
+        0xB9, 0x08, 0x00, 0x00, 0x00, // mov ecx, 8
+        0x31, 0xC0, // xor eax, eax
+        0xEB, 0x00, // jmp +0 (fresh hot_mem_loop block)
+        // loop:
+        0x89, 0x04, 0x8B, // mov [ebx + ecx*4], eax
+        0x01, 0xC8, // add eax, ecx
+        0x49, // dec ecx
+        0x75, 0xF8, // jnz loop
+        0x50, // push eax
+        0x5A, // pop edx
+        0xF4, // hlt
+    };
+
+    var mem: [8192]u8 = @splat(0);
+    @memcpy(mem[0..program.len], &program);
+
+    var cpu = Cpu{
+        .memory = .{ .base = &mem, .base_addr = 0x400000, .pe_image_end = 0x401000 },
+        .eip = 0x400000,
+        .esp = 0x401F00,
+    };
+    x86_execute.run(&cpu);
+    try testing.expectEqual(@as(u32, 36), cpu.eax); // 8+7+...+1 = 36
+    try testing.expectEqual(@as(u32, 36), cpu.edx);
+    try testing.expectEqual(@as(u32, 0), cpu.memory.read32(0x401000 + 8 * 4));
+    try testing.expectEqual(@as(u32, 35), cpu.memory.read32(0x401000 + 1 * 4));
+}

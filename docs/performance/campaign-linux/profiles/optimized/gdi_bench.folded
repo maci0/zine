@@ -1,0 +1,16 @@
+[unknown];[unknown] 1
+[unknown];[unknown];[unknown] 239
+[unknown];[unknown];[unknown];[unknown] 38
+[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];asm_exc_page_fault;exc_page_fault;do_user_addr_fault;handle_mm_fault;__handle_mm_fault;handle_pte_fault;do_fault;do_read_fault;filemap_map_pages;next_uptodate_folio 1
+[unknown];[unknown];[unknown];asm_exc_general_protection;exc_general_protection;irqentry_exit;irqentry_exit_to_user_mode;arch_do_signal_or_restart;handle_signal;fpu__clear_user_states 1
+[unknown];[unknown];[unknown];entry_SYSCALL_64_after_hwframe;do_syscall_64;x64_sys_call;__x64_sys_getdents64;iterate_dir;ext4_readdir;ext4_dx_readdir;ext4_htree_fill_tree;ext4_htree_store_dirent 1
+[unknown];[unknown];asm_exc_page_fault;exc_page_fault;do_user_addr_fault;handle_mm_fault;__handle_mm_fault;handle_pte_fault;do_anonymous_page;alloc_anon_folio;vma_alloc_folio_noprof;alloc_pages_mpol_noprof;__alloc_pages_noprof;get_page_from_freelist;rmqueue.constprop.0;_raw_spin_unlock;__raw_callee_save___pv_queued_spin_unlock 1
+[unknown];[unknown];entry_SYSCALL_64_after_hwframe;do_syscall_64;x64_sys_call;set_current_blocked 1
+[unknown];__libc_start_main_impl;__libc_start_call_main;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];___dlopen;dlopen_implementation;_dlerror_run;_dl_catch_error;__GI__dl_catch_exception;dlopen_doit;_dl_open;__GI__dl_catch_exception;dl_open_worker;__GI__dl_catch_exception;dl_open_worker_begin;_dl_map_object;_dl_map_object_from_fd;_dl_map_segments;__mmap64;__mmap64;entry_SYSCALL_64_after_hwframe;do_syscall_64;x64_sys_call;__x64_sys_mmap;ksys_mmap_pgoff;vm_mmap_pgoff;do_mmap;mmap_region;__mmap_region;vm_area_alloc;kmem_cache_alloc_noprof;__memcg_slab_post_alloc_hook 1
+[unknown];__libc_start_main_impl;__libc_start_call_main;[unknown];[unknown];[unknown];[unknown];___syslog_chk;__vsyslog_internal;__tz_convert;__offtime 1
+[unknown];__libc_start_main_impl;__libc_start_call_main;[unknown];[unknown];[unknown];[unknown];sudo_dso_load_v1;___dlopen;dlopen_implementation;_dlerror_run;_dl_catch_error;__GI__dl_catch_exception;dlopen_doit;_dl_open;__GI__dl_catch_exception;dl_open_worker;__GI__dl_catch_exception;dl_open_worker_begin;_dl_map_object_deps;__GI__dl_catch_exception;openaux;_dl_map_object;_dl_map_object_from_fd;_dl_map_segments;memset;asm_exc_page_fault;exc_page_fault;do_user_addr_fault 1
+[unknown];asm_exc_general_protection;exc_general_protection 2
+[unknown];asm_exc_general_protection;exc_general_protection;force_sig;force_sig_info_to_task;_raw_spin_unlock_irqrestore 1
+[unknown];asm_exc_general_protection;exc_general_protection;irqentry_exit;irqentry_exit_to_user_mode;arch_do_signal_or_restart;handle_signal;x64_setup_rt_frame;copy_siginfo_to_user;_copy_to_user 1
+[unknown];entry_SYSCALL_64_after_hwframe;do_syscall_64;x64_sys_call;__x64_sys_rt_sigreturn;restore_sigcontext;fpu__restore_sig 1
+_start;_dl_start;_dl_start_final;_dl_sysdep_start;dl_main;_dl_relocate_object;elf_dynamic_do_Rela;elf_machine_rela_relative;asm_exc_page_fault;exc_page_fault;do_user_addr_fault;handle_mm_fault;__handle_mm_fault;handle_pte_fault;do_wp_page;wp_page_copy;_raw_spin_lock 1

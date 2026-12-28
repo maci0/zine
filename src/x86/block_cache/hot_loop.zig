@@ -605,6 +605,7 @@ pub noinline fn execHotMemLoop(
     var acc: u32 = 0;
     const ops = loop.ops;
     const term = loop.term;
+    const has_wcode = cache.wblock_count != 0;
 
     while (true) {
         inline for (0..MAX_HOT_LOOP_OPS) |slot| {
@@ -633,7 +634,7 @@ pub noinline fn execHotMemLoop(
                 .store32_bd => {
                     const addr = regs[@as(u3, @truncate(op.a))] +% @as(u32, @bitCast(op.imm));
                     Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, regs[@as(u3, @truncate(op.b))]);
-                    if (cache.pageHasCodeSpan(addr, 4)) {
+                    if (has_wcode and cache.pageHasCodeSpan(addr, 4)) {
                         @branchHint(.unlikely);
                         r.* = regs;
                         if (mem_ops.handleCodeWrite(cache, op_idx, addr, 4)) |re| return re;
@@ -642,7 +643,7 @@ pub noinline fn execHotMemLoop(
                 .store32_bisd => {
                     const addr = regs[@as(u3, @truncate(op.b))] +% (regs[@as(u3, @truncate(op.c))] << @as(u2, @truncate(op.c >> 4))) +% @as(u32, @bitCast(op.imm));
                     Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, regs[@as(u3, @truncate(op.a))]);
-                    if (cache.pageHasCodeSpan(addr, 4)) {
+                    if (has_wcode and cache.pageHasCodeSpan(addr, 4)) {
                         @branchHint(.unlikely);
                         r.* = regs;
                         if (mem_ops.handleCodeWrite(cache, op_idx, addr, 4)) |re| return re;
@@ -651,7 +652,7 @@ pub noinline fn execHotMemLoop(
                 .store32_isd => {
                     const addr = (regs[@as(u3, @truncate(op.c))] << @as(u2, @truncate(op.c >> 4))) +% @as(u32, @bitCast(op.imm));
                     Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, regs[@as(u3, @truncate(op.a))]);
-                    if (cache.pageHasCodeSpan(addr, 4)) {
+                    if (has_wcode and cache.pageHasCodeSpan(addr, 4)) {
                         @branchHint(.unlikely);
                         r.* = regs;
                         if (mem_ops.handleCodeWrite(cache, op_idx, addr, 4)) |re| return re;
@@ -690,7 +691,7 @@ pub noinline fn execHotMemLoop(
                 .store8_bd_lo => {
                     const addr = regs[@as(u3, @truncate(op.a))] +% @as(u32, @bitCast(op.imm));
                     Mem.write8(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, @truncate(regs[@as(u2, @truncate(op.b))]));
-                    if (cache.pageHasCode(addr)) {
+                    if (has_wcode and cache.pageHasCode(addr)) {
                         @branchHint(.unlikely);
                         r.* = regs;
                         if (mem_ops.handleCodeWrite(cache, op_idx, addr, 1)) |re| return re;
@@ -699,7 +700,7 @@ pub noinline fn execHotMemLoop(
                 .store8_bisd_lo => {
                     const addr = regs[@as(u3, @truncate(op.b))] +% (regs[@as(u3, @truncate(op.c))] << @as(u2, @truncate(op.c >> 4))) +% @as(u32, @bitCast(op.imm));
                     Mem.write8(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, @truncate(regs[@as(u2, @truncate(op.a))]));
-                    if (cache.pageHasCode(addr)) {
+                    if (has_wcode and cache.pageHasCode(addr)) {
                         @branchHint(.unlikely);
                         r.* = regs;
                         if (mem_ops.handleCodeWrite(cache, op_idx, addr, 1)) |re| return re;
@@ -731,7 +732,7 @@ pub noinline fn execHotMemLoop(
                     const bv: u32 = if (op.b == 0xF) 0 else regs[@as(u3, @truncate(op.b))];
                     const addr = bv +% @as(u32, @bitCast(op.imm));
                     Mem.write128(cpu, mem_ptr, mem_base, mem_limit, writable_tail, w0_start, w0_len, addr, cpu.xmm[@as(u3, @truncate(op.a))]);
-                    if (cache.pageHasCodeSpan(addr, 16)) {
+                    if (has_wcode and cache.pageHasCodeSpan(addr, 16)) {
                         @branchHint(.unlikely);
                         r.* = regs;
                         if (mem_ops.handleCodeWrite(cache, op_idx, addr, 16)) |re| return re;
@@ -745,7 +746,7 @@ pub noinline fn execHotMemLoop(
                     const bv: u32 = if (op.b == 0xF) 0 else regs[@as(u3, @truncate(op.b))];
                     const addr = bv +% @as(u32, @bitCast(op.imm));
                     Mem.write64(cpu, mem_ptr, mem_base, mem_limit, writable_tail, w0_start, w0_len, addr, @truncate(cpu.xmm[@as(u3, @truncate(op.a))]));
-                    if (cache.pageHasCodeSpan(addr, 8)) {
+                    if (has_wcode and cache.pageHasCodeSpan(addr, 8)) {
                         @branchHint(.unlikely);
                         r.* = regs;
                         if (mem_ops.handleCodeWrite(cache, op_idx, addr, 8)) |re| return re;
@@ -759,7 +760,7 @@ pub noinline fn execHotMemLoop(
                     const bv: u32 = if (op.b == 0xF) 0 else regs[@as(u3, @truncate(op.b))];
                     const addr = bv +% @as(u32, @bitCast(op.imm));
                     Mem.write32(cpu, mem_ptr, mem_base, mem_limit, writable_tail, addr, @truncate(cpu.xmm[@as(u3, @truncate(op.a))]));
-                    if (cache.pageHasCodeSpan(addr, 4)) {
+                    if (has_wcode and cache.pageHasCodeSpan(addr, 4)) {
                         @branchHint(.unlikely);
                         r.* = regs;
                         if (mem_ops.handleCodeWrite(cache, op_idx, addr, 4)) |re| return re;
