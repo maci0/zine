@@ -12,7 +12,7 @@ import { basename, join } from "node:path";
 
 const transpiler = new Bun.Transpiler({ loader: "ts" });
 
-const GUI_SOURCES = ["src/gui/app.ts", "src/gui/dialogs.ts", "src/gui/watchdog.ts"] as const;
+const GUI_SOURCES = ["src/gui/app.ts", "src/gui/dialogs.ts", "src/gui/extras.ts", "src/gui/watchdog.ts"] as const;
 
 const DOCS_ROOT_SOURCES = ["docs/coi-sw.ts"] as const;
 

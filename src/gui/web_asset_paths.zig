@@ -20,9 +20,10 @@ pub const Asset = struct {
 
 pub const assets = [_]Asset{
     // Precompressed and digested; listed before app.js so app.js rewrites its
-    // `/dialogs.js`, `/dialogs.css`, and `/controls.css` references to digested URLs.
+    // `/dialogs.js`, `/extras.js`, `/dialogs.css`, and `/controls.css` references to digested URLs.
     .{ .path = "watchdog.js", .precompress = true, .digested_url = true },
     .{ .path = "dialogs.js", .precompress = true, .digested_url = true },
+    .{ .path = "extras.js", .precompress = true, .digested_url = true },
     .{ .path = "dialogs.css", .precompress = true, .digested_url = true },
     .{ .path = "controls.css", .precompress = true, .digested_url = true },
     .{ .path = "app.js", .precompress = true, .digested_url = true },

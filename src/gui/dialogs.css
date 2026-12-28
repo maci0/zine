@@ -178,3 +178,124 @@
     .comdlg-file-list .file-item { height: 24px; }
     .fontdlg-list-item { min-height: 24px; }
 }
+
+/* ===================================================================
+ * Taskbar clock & calendar flyout
+ * =================================================================== */
+
+.win2k-flyout.clock-flyout {
+    position: fixed;
+    inset: auto 4px 30px auto;
+    z-index: 6500;
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 8px;
+    max-width: calc(100vw - 8px);
+}
+.clock-flyout[hidden] { display: none; }
+.clock-flyout-side { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.clock-flyout-analog { width: 124px; height: 124px; flex: none; display: block; forced-color-adjust: none; }
+.clock-flyout-analog line { stroke: var(--sys-text); }
+.clock-flyout-time,
+.clock-flyout-cal { border: var(--win2k-edge) solid transparent; background: var(--win2k-sunken), var(--sys-window); color: var(--sys-window-text); }
+.clock-flyout-time { min-width: 88px; padding: 2px 6px; text-align: center; }
+@media (max-width: 360px) { .win2k-flyout.clock-flyout { flex-direction: column; align-items: center; } }
+
+/* ===================================================================
+ * Display Properties
+ * =================================================================== */
+
+.disp-dialog { width: min(376px, calc(100vw - 36px)); }
+.disp-tabs { flex-wrap: nowrap; }
+.disp-dialog .win2k-tab-page { padding: 10px; }
+
+.disp-monitor { display: flex; flex-direction: column; align-items: center; width: 184px; margin: 0 auto 10px; forced-color-adjust: none; }
+.disp-bezel {
+    position: relative;
+    box-sizing: border-box;
+    width: 184px;
+    padding: 11px 12px 20px;
+    background: #d4d0c8;
+    border-radius: 3px;
+    box-shadow: inset 1px 1px #fff, inset -1px -1px #404040, inset 2px 2px #d4d0c8, inset -2px -2px gray;
+}
+.disp-bezel::before { content: ""; position: absolute; inset: 6px 7px 15px; border: 5px solid; border-color: gray #eee #fff #999; pointer-events: none; }
+.disp-led { position: absolute; right: 13px; bottom: 5px; width: 7px; height: 4px; background: #00c000; border: 1px solid gray; box-shadow: inset 1px 1px #7dff7d; }
+.disp-preview { position: relative; box-sizing: border-box; width: 100%; height: 114px; border: var(--win2k-edge) solid #000; background: var(--sys-desktop) var(--wallpaper, none) center / contain no-repeat; overflow: hidden; }
+.disp-preview > canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+.disp-preview > [hidden] { display: none; }
+.disp-mini-win {
+    position: absolute;
+    left: 22px;
+    top: 22px;
+    width: 112px;
+    height: 68px;
+    display: flex;
+    flex-direction: column;
+    padding: 1px;
+    border: var(--win2k-edge) solid transparent;
+    background: var(--win2k-frame), var(--sys-face);
+    color: var(--sys-text);
+    pointer-events: none;
+}
+.disp-mini-inactive { left: 8px; top: 8px; width: 104px; height: 54px; }
+.disp-mini-title { height: 12px; padding: 0 3px; background: var(--win2k-titlebar); color: var(--sys-title-text); font: 700 8px / 12px var(--win2k-font); white-space: nowrap; overflow: hidden; }
+.disp-mini-inactive > .disp-mini-title { background: var(--win2k-ititlebar); color: var(--sys-ititle-text); }
+.disp-mini-body { flex: 1; margin-top: 1px; padding: 2px 4px; border: var(--win2k-px) solid transparent; background: var(--win2k-sunken-thin), var(--sys-window); color: var(--sys-window-text); font-size: 8px; overflow: hidden; }
+.disp-mini-bar { position: absolute; inset: auto 0 0; height: 10px; background: var(--sys-face); border-top: 1px solid var(--sys-hilight); pointer-events: none; }
+.disp-stand {
+    position: relative;
+    width: 124px;
+    height: 7px;
+    margin-top: 9px;
+    background: linear-gradient(90deg, gray, #fff 28%, #d4d0c8 52%, gray 86%, #404040);
+    box-shadow: inset 0 1px #fff, inset 0 -1px #404040, inset 0 -2px gray;
+}
+.disp-stand::before {
+    content: "";
+    position: absolute;
+    inset: -9px 26px 7px;
+    background: linear-gradient(#0006, transparent 6px), linear-gradient(90deg, gray, #fff 24%, #d4d0c8 50%, gray 86%, #404040);
+}
+.disp-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.disp-row > label { min-width: 72px; }
+.disp-row > :is(select, input) { flex: 1; min-width: 0; }
+.disp-swatches { grid-template-columns: repeat(8, 1fr); margin-top: 8px; }
+
+/* ===================================================================
+ * Performance Monitor
+ * =================================================================== */
+
+.win2k-graph {
+    --_from: round(12px - var(--_shift, 0px), var(--win2k-px));
+    position: relative;
+    height: 64px;
+    overflow: hidden;
+    border: var(--win2k-edge) solid transparent;
+    background:
+        var(--win2k-sunken),
+        repeating-linear-gradient(#0000 0 calc(12px - var(--win2k-px)), #008040 0 12px),
+        repeating-linear-gradient(90deg, #0000 var(--_from) calc(var(--_from) + 12px - var(--win2k-px)), #008040 0 calc(var(--_from) + 12px)),
+        #000;
+    color: #0f0;
+    forced-color-adjust: none;
+}
+.win2k-graph > svg { position: absolute; width: 100%; height: calc(100% - 1px); overflow: visible; fill: none; stroke: currentColor; stroke-width: var(--win2k-px); shape-rendering: crispEdges; }
+.win2k-graph > svg > * { vector-effect: non-scaling-stroke; }
+
+.perf-dialog, .perf-graphs { display: grid; gap: 8px; }
+.perf-dialog { width: min(360px, calc(100vw - 36px)); }
+.perf-graph-head, .perf-stat { display: flex; justify-content: space-between; gap: 6px; }
+.perf-graph-head { margin-bottom: 3px; }
+.perf-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; padding: 6px 8px; border: var(--win2k-edge) solid transparent; background: var(--win2k-sunken), var(--sys-face); }
+.perf-stat-val { font-weight: 700; }
+.clock-flyout-time, .perf-graph-head, .perf-stats { font-variant-numeric: tabular-nums; }
+
+@media (forced-colors: active) {
+    .clock-flyout-analog line { stroke: CanvasText; }
+    .clock-flyout-time, .clock-flyout-cal, .perf-stats, .win2k-graph, .disp-bezel, .disp-bezel::before { border-color: ButtonBorder; }
+    .disp-monitor { forced-color-adjust: auto; }
+    .disp-bezel, .disp-stand, .disp-stand::before { background: ButtonFace; box-shadow: none; }
+}

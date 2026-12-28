@@ -42,7 +42,7 @@ the body is sent.
 
 Precompressed assets (`respondStaticContent` in `web_ui.zig`) serve gzip when `Accept-Encoding` negotiates it, always sending `Vary: Accept-Encoding` and an encoding-specific `ETag`. `304` responses repeat `ETag`, `Cache-Control`, `Vary`, the security headers below (including CSP), and `Content-Encoding: gzip` when compressed.
 
-Embedded assets are served by SHA-256 digest (`/win2k-<64 hex>.css`, `/app-<64 hex>.js`, `/dialogs-<64 hex>.js`, `/dialogs-<64 hex>.css`, `/controls-<64 hex>.css`, `/watchdog-<64 hex>.js`, `/van.min-<64 hex>.js`, `/assets/favicon-<64 hex>.svg`, `/assets/og-<64 hex>.png`) with `Cache-Control: public, max-age=31536000, immutable`; unknown digests return 404. `index.html` cannot carry a digest and uses `Cache-Control: private, no-cache`.
+Embedded assets are served by SHA-256 digest (`/win2k-<64 hex>.css`, `/app-<64 hex>.js`, `/dialogs-<64 hex>.js`, `/extras-<64 hex>.js`, `/dialogs-<64 hex>.css`, `/controls-<64 hex>.css`, `/watchdog-<64 hex>.js`, `/van.min-<64 hex>.js`, `/assets/favicon-<64 hex>.svg`, `/assets/og-<64 hex>.png`) with `Cache-Control: public, max-age=31536000, immutable`; unknown digests return 404. `index.html` cannot carry a digest and uses `Cache-Control: private, no-cache`.
 
 Plain-name requests (`/app.js`) serve the embedded copy (with gzip negotiation) when on-disk `src/gui/` bytes match it, otherwise disk bytes under `private, no-cache`. Only paths in `web_asset_paths.zig` are served; undeclared files under `src/gui/` return 404. On-disk assets over 10 MiB return 413 (embedded assets skip this check).
 

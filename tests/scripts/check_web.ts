@@ -63,7 +63,7 @@ for (const path of jsFiles) {
   }
 }
 
-for (const src of ["src/gui/app.ts", "src/gui/dialogs.ts", "src/gui/watchdog.ts"]) {
+for (const src of ["src/gui/app.ts", "src/gui/dialogs.ts", "src/gui/extras.ts", "src/gui/watchdog.ts"]) {
   const outPath = src.replace(/\.ts$/, ".js");
   const expected = `// Generated from ${basename(src)} by scripts/build_web.ts. Do not edit directly.\n${tsTranspiler.transformSync(await Bun.file(src).text())}`;
   const outFile = Bun.file(outPath);

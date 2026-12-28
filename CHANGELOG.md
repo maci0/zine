@@ -6,6 +6,10 @@ Changes accumulate under `Unreleased`; `build.zig.zon` and `--version` advance o
 
 ### Unreleased
 
+#### Added
+
+- Web UI: added the Windows 2000 Plus! Desktop Suite in a deferred `/extras.js` chunk (`4 KiB` gzip cap, zero pre-interactive bytes): Display Properties (`Appearance` with 8 classic/dark/accessible color schemes, `Background` with 5 HiDPI wallpapers, `Screen Saver & CRT` with live Starfield/3D Pipes/3D Marquee preview and 4 CRT filters, plus persistent `localStorage` restore), Analog Clock & Calendar flyout on `#taskbar-clock`, live Performance Monitor (`win2k.graph` FPS/dirty-rect KB/s + PNG screenshot export) with `#tray-perf` mini-meter, desktop context menu, Start `Settings` submenu, and `win2k.arrange` draggable/marquee desktop icons.
+
 ### 0.26.0 (2026-12-28)
 
 #### Added

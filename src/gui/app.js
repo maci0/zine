@@ -3,62 +3,7 @@ const gid = (id) => document.getElementById(id);
 const appScriptSrc = document.currentScript ? document.currentScript.src : "";
 const { a, div, span, button, input, textarea, select, option, label, fieldset, legend, u, img, wbr } = van.tags;
 window.__zineAppReady = true;
-const ICON_COLORS = {
-  "1": "#780c04",
-  "2": "#ffc0a8",
-  "3": "#f86848",
-  "4": "#e83820",
-  "5": "#d02010",
-  "6": "#a81808",
-  "7": "#6a9ccf",
-  "8": "#64800a",
-  "9": "#ecf8a0",
-  K: "#000",
-  D: "#404040",
-  G: "#808080",
-  F: "#d4d0c8",
-  W: "#fff",
-  N: "#0a246a",
-  B: "#3a6ea5",
-  S: "#a6caf0",
-  g: "#8bac0f",
-  h: "#c8e060",
-  d: "#446104",
-  y: "#fc0",
-  c: "#fff3a8",
-  R: "#f00",
-  r: "#c00000",
-  p: "#ff9090",
-  M: "#a00050",
-  A: "#1e4284",
-  C: "#ffe07c",
-  E: "#6c6860",
-  I: "#c8c4bc",
-  J: "#9c9890",
-  P: "#383e50",
-  Q: "#50586c",
-  T: "#6c8808",
-  X: "#9bbc0f",
-  Z: "#f03020",
-  b: "#306230",
-  i: "#f070a8",
-  j: "#a07018",
-  k: "#ffffdc",
-  q: "#f8cc58",
-  s: "#d8a030",
-  u: "#fff0a0",
-  v: "#e4e0d8",
-  w: "#0c4c10",
-  x: "#a0f080",
-  z: "#30b030",
-  H: "#445c04",
-  l: "#fff8a0",
-  n: "#d8a000",
-  f: "#ffd820",
-  "+": "#c0dc40",
-  "*": "#263600",
-  "=": "#ecb840"
-};
+const ICON_COLORS = Object.fromEntries("1780c04 2ffc0a8 3f86848 4e83820 5d02010 6a81808 76a9ccf 864800a 9ecf8a0 K000 D404040 G808080 Fd4d0c8 Wfff N0a246a B3a6ea5 Sa6caf0 g8bac0f hc8e060 d446104 yfc0 cfff3a8 Rf00 rc00000 pff9090 Ma00050 A1e4284 Cffe07c E6c6860 Ic8c4bc J9c9890 P383e50 Q50586c T6c8808 X9bbc0f Zf03020 b306230 if070a8 ja07018 kffffdc qf8cc58 sd8a030 ufff0a0 ve4e0d8 w0c4c10 xa0f080 z30b030 H445c04 lfff8a0 nd8a000 fffd820 +c0dc40 *263600 =ecb840".split(" ").map((s) => [s[0], "#" + s.slice(1)]));
 const ICON_ROWS = {
   app16: [
     "................",
@@ -579,18 +524,38 @@ function wallpaper(shadow, dark, light, front) {
     for (let i = 0;i < count; i++)
       blocks.push([96 + 48 * (first + i), 56 + 48 * row, 48]);
   });
-  const layer = (color, shape) => `<path fill='${color}' d='${blocks.map(([x, y, size]) => {
-    const edge = size === 48 ? 3 : 1;
-    return `M${x} ${y}` + shape({ size, edge, face: size - 2 * edge, depth: size >> 2 });
+  const layer = (color, shape) => `<path fill='${color}' d='${blocks.map(([x, y, s]) => {
+    const e = s === 48 ? 3 : 1;
+    return `M${x} ${y}` + shape(s, e, s - 2 * e, s >> 2);
   }).join("")}'/>`;
   return svgUrl(480, 360, [
-    layer(shadow, ({ size, depth }) => `h${size}l${depth} ${depth}v${size}h-${size}l-${depth}-${depth}z`),
-    layer(dark, ({ size }) => `h${size}v${size}h-${size}z`),
-    layer(light, ({ size, edge, face }) => `h${size}l-${edge} ${edge}h-${face}v${face}l-${edge} ${edge}z`),
-    layer(front, ({ edge, face }) => `m${edge} ${edge}h${face}v${face}h-${face}z`)
+    layer(shadow, (s, _e, _f, d) => `h${s}l${d} ${d}v${s}h-${s}l-${d}-${d}z`),
+    layer(dark, (s) => `h${s}v${s}h-${s}z`),
+    layer(light, (s, e, f) => `h${s}l-${e} ${e}h-${f}v${f}l-${e} ${e}z`),
+    layer(front, (_s, e, f) => `m${e} ${e}h${f}v${f}h-${f}z`)
   ]);
 }
-gid("desktop-area").style.setProperty("--wallpaper", `url("${wallpaper("#28598e", "#306399", "#4679b0", "#3f73aa")}")`);
+const zWall = `url("${wallpaper("#28598e", "#306399", "#4679b0", "#3f73aa")}")`;
+const uiP = { scheme: "standard", wallpaper: "zine", crt: "none" };
+function applyUi(p, save) {
+  Object.assign(uiP, p);
+  const r = document.documentElement;
+  for (const k of ["scheme", "wallpaper", "crt"])
+    r.dataset[k] = uiP[k];
+  for (const s of ["dark", "accessible"])
+    r.classList.toggle("win2k-" + s, uiP.scheme === s);
+  r.style.setProperty("--wallpaper", uiP.wallpaper === "zine" ? zWall : "none");
+  if (save) {
+    try {
+      localStorage["zine_ui"] = JSON.stringify(uiP);
+    } catch {}
+  }
+}
+try {
+  applyUi(JSON.parse(localStorage["zine_ui"]));
+} catch {
+  applyUi();
+}
 function picture(src, size) {
   return img({ src, alt: "", width: size, height: size });
 }
@@ -614,13 +579,15 @@ function queueControlsBuild(build) {
 function deferredStylesheet(id, href) {
   let css = gid(id);
   if (!css) {
-    css = document.createElement("link");
-    css.id = id;
-    css.rel = "stylesheet";
-    css.href = href;
+    css = Object.assign(document.createElement("link"), { id, rel: "stylesheet", href });
     document.head.appendChild(css);
   }
   return css;
+}
+const BASE_CSS = ["controls", "pickers", "explorer"];
+function loadWin2kCss(names) {
+  for (const s of names)
+    deferredStylesheet(`asset-win2kcss-${s}-css`, `/win2kcss/css/${s}.min.css`);
 }
 function ensureControlsCss() {
   if (controlsCssPromise)
@@ -630,14 +597,10 @@ function ensureControlsCss() {
       controlsCssReady = true;
       resolve();
     };
-    deferredStylesheet("asset-win2kcss-controls-css", "/win2kcss/css/controls.min.css");
-    deferredStylesheet("asset-win2kcss-pickers-css", "/win2kcss/css/pickers.min.css");
-    deferredStylesheet("asset-win2kcss-explorer-css", "/win2kcss/css/explorer.min.css");
+    loadWin2kCss(BASE_CSS);
     const css = deferredStylesheet("asset-controls-css", "/controls.css");
-    if (css.sheet) {
-      done();
-      return;
-    }
+    if (css.sheet)
+      return done();
     css.addEventListener("load", done, { once: true });
     css.addEventListener("error", done, { once: true });
   });
@@ -683,10 +646,14 @@ function setWindowIcon(url) {
   for (const id of ["titlebar-icon", "taskbar-icon"])
     gid(id).src = url;
 }
-gid("minimize-button").addEventListener("click", () => minimizeWindow());
-gid("maximize-button").addEventListener("click", () => maximizeWindow());
-gid("close-button").addEventListener("click", () => closeWindow());
-gid("dialog-close-button").addEventListener("click", () => dismissDialog());
+for (const [id, fn] of [
+  ["minimize-button", minimizeWindow],
+  ["maximize-button", maximizeWindow],
+  ["close-button", closeWindow],
+  ["dialog-close-button", dismissDialog]
+]) {
+  gid(id).onclick = () => fn();
+}
 gid("tray-volume").addEventListener("click", (e) => {
   e.stopPropagation();
   closeHostMenus();
@@ -785,12 +752,46 @@ function flushPendingFrames() {
   }
 }
 const paintFrame = perFrame(flushPendingFrames);
+let pF = 0, pB = 0, pT = 0, pCtx = null;
+const pS = { fps: 0, kbps: 0, frames: 0 };
+function tickPerf() {
+  pS.fps = pF;
+  pS.kbps = pB >> 10;
+  pF = pB = 0;
+  if (pCtx) {
+    const h = Math.min(12, Math.ceil(pS.fps / 5));
+    pCtx.fillStyle = "#030";
+    pCtx.fillRect(0, 0, 18, 14);
+    pCtx.fillStyle = "#0f0";
+    pCtx.fillRect(2, 13 - h, 14, h);
+  }
+  window.ZineUI.onPerf?.(pS);
+  if (!pS.fps && !window.ZineUI.onPerf) {
+    clearInterval(pT);
+    pT = 0;
+  }
+}
+window.ZineUI = {
+  prefs: uiP,
+  apply: applyUi,
+  perf: pS,
+  tick: () => {
+    tickPerf();
+    if (!pT)
+      pT = setInterval(tickPerf, 1000);
+  }
+};
 function queueFrame(buffer, x, y, w, h) {
   if (x === 0 && y === 0 && w === currentRenderWidth && h === currentRenderHeight) {
     pendingFrames.length = 0;
   } else if (pendingFrames.length >= 64) {
     flushPendingFrames();
   }
+  pF++;
+  pS.frames++;
+  pB += buffer.byteLength;
+  if (!pT)
+    pT = setInterval(tickPerf, 1000);
   pendingFrames.push({ img: new ImageData(new Uint8ClampedArray(buffer, 12), w, h), x, y });
   paintFrame();
 }
@@ -889,15 +890,39 @@ function resumeAudio() {
 }
 document.addEventListener("click", resumeAudio);
 document.addEventListener("keydown", resumeAudio);
-globalThis.win2k?.clock(gid("taskbar-clock"));
+const clockEl = gid("taskbar-clock");
+globalThis.win2k?.clock(clockEl);
+const openExtra = (type, d) => (e) => {
+  e?.stopPropagation?.();
+  closeHostMenus();
+  showVolumePopup(false);
+  queueDialogMessage({ type, extra: 1, ...d });
+};
+if (clockEl) {
+  Object.assign(clockEl, {
+    tabIndex: 0,
+    role: "button",
+    onclick: openExtra("toggle_clock_flyout"),
+    onkeydown: (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), clockEl.click())
+  });
+  clockEl.setAttribute("aria-label", "Date and Time");
+}
+const cv = van.tags.canvas({ width: 18, height: 14 });
+pCtx = cv.getContext("2d");
+tickPerf();
+document.querySelector(".win2k-tray")?.insertBefore(button({
+  type: "button",
+  id: "tray-perf",
+  class: "win2k-tray-icon",
+  "aria-label": "Performance Monitor",
+  onclick: openExtra("open_perf_monitor")
+}, cv), gid("tray-volume"));
 const TASKBAR_HEIGHT = 28;
-const CAPTION_HEIGHT = 22;
-const TITLEBAR_ON_SCREEN = 120;
 function clampWindowPosition(x, y, width) {
-  const keep = Math.min(TITLEBAR_ON_SCREEN, width, window.innerWidth);
+  const keep = Math.min(120, width, window.innerWidth);
   return {
     x: Math.min(Math.max(x, keep - width), window.innerWidth - keep),
-    y: Math.max(0, Math.min(y, window.innerHeight - TASKBAR_HEIGHT - CAPTION_HEIGHT))
+    y: Math.max(0, Math.min(y, window.innerHeight - TASKBAR_HEIGHT - 22))
   };
 }
 function setSize(el, width, height) {
@@ -908,60 +933,28 @@ function moveTo(el, x, y) {
   el.style.left = x + "px";
   el.style.top = y + "px";
 }
-function pinWindow(el) {
-  const rect = el.getBoundingClientRect();
-  el.style.margin = "0";
-  el.style.inset = "auto";
-  moveTo(el, rect.left, rect.top);
-  return rect;
-}
-function unpinWindow(el) {
-  el.style.margin = el.style.inset = "";
-}
-function makeDraggable(titlebar, windowElement) {
-  let dragId = null;
-  let dragOffsetX = 0;
-  let dragOffsetY = 0;
-  let dragWidth = 0;
-  titlebar.addEventListener("pointerdown", (e) => {
-    if (e.target.closest(".win2k-titlebar-btn, #titlebar-icon"))
-      return;
-    if (e.pointerType === "mouse" && e.button !== 0)
-      return;
-    if (windowElement === mainWindow)
-      focusGuest();
-    e.preventDefault();
-    if (windowElement === mainWindow && isMaximized)
-      return;
-    dragId = e.pointerId;
-    const rect = pinWindow(windowElement);
-    dragWidth = rect.width;
-    dragOffsetX = e.clientX - rect.left;
-    dragOffsetY = e.clientY - rect.top;
-  });
-  let dragPending = null;
-  const applyDrag = perFrame(() => {
-    if (dragId === null || !dragPending)
-      return;
-    const pos = clampWindowPosition(dragPending.x, dragPending.y, dragWidth);
-    moveTo(windowElement, pos.x, pos.y);
-    dragPending = null;
-  });
-  document.addEventListener("pointermove", (e) => {
-    if (dragId === null || e.pointerId !== dragId)
-      return;
-    dragPending = { x: e.clientX - dragOffsetX, y: e.clientY - dragOffsetY };
-    applyDrag();
-  });
-  const endDrag = (e) => {
-    if (e.pointerId === dragId)
-      dragId = null;
-  };
-  document.addEventListener("pointerup", endDrag);
-  document.addEventListener("pointercancel", endDrag);
-}
-makeDraggable(mainTitlebar, mainWindow);
-makeDraggable(gid("dialog-titlebar"), dialogOverlay);
+mainWindow.addEventListener("pointerdown", (e) => {
+  const t = e.target;
+  if (mainTitlebar.contains(t))
+    focusGuest();
+  if (isMaximized && (t.matches(".win2k-resize") || mainTitlebar.contains(t) && !t.closest(".win2k-titlebar-btn, #titlebar-icon"))) {
+    e.stopImmediatePropagation();
+  }
+}, true);
+mainTitlebar.addEventListener("dblclick", (e) => {
+  if (!e.target.closest(".win2k-titlebar-btn, #titlebar-icon")) {
+    e.stopImmediatePropagation();
+    maximizeWindow();
+  }
+});
+for (const w of [mainWindow, dialogOverlay])
+  globalThis.win2k?.draggable?.(w);
+globalThis.win2k?.resizable?.(mainWindow);
+new ResizeObserver(fitCanvasToContainer).observe(gid("game-container"));
+mainWindow.addEventListener("win2k:resize", () => {
+  flushFitCanvas();
+  sendCanvasSize(0);
+});
 function gameArea() {
   const container = gid("game-container");
   const width = container.clientWidth;
@@ -1016,142 +1009,57 @@ function flushFitCanvas() {
   fitPending = false;
   fitCanvasNow();
 }
-(() => {
-  let resizeId = null;
-  let resizeDir = "";
-  let startX = 0, startY = 0, startRect;
-  const MIN_W = 112;
-  const MIN_H = 27;
-  for (const handle of mainWindow.querySelectorAll(".resize-handle")) {
-    handle.addEventListener("pointerdown", (e) => {
-      if (isMaximized)
-        return;
-      if (e.pointerType === "mouse" && e.button !== 0)
-        return;
-      resizeId = e.pointerId;
-      resizeDir = handle.dataset.dir;
-      startX = e.clientX;
-      startY = e.clientY;
-      const r = pinWindow(mainWindow);
-      setSize(mainWindow, r.width, r.height);
-      startRect = { x: r.left, y: r.top, w: r.width, h: r.height };
-      e.preventDefault();
-      e.stopPropagation();
-    });
-  }
-  let resizePending = null;
-  function applyResize() {
-    if (!resizePending)
-      return;
-    const dx = resizePending.x - startX;
-    const dy = resizePending.y - startY;
-    resizePending = null;
-    let { x, y, w, h } = startRect;
-    if (resizeDir.includes("e")) {
-      w = Math.max(MIN_W, startRect.w + dx);
-    }
-    if (resizeDir.includes("s")) {
-      h = Math.max(MIN_H, startRect.h + dy);
-    }
-    if (resizeDir.includes("w")) {
-      const nw = Math.max(MIN_W, startRect.w - dx);
-      x = startRect.x + startRect.w - nw;
-      w = nw;
-    }
-    if (resizeDir.includes("n")) {
-      const nh = Math.max(MIN_H, startRect.h - dy);
-      y = startRect.y + startRect.h - nh;
-      h = nh;
-    }
-    const pos = clampWindowPosition(x, y, w);
-    moveTo(mainWindow, pos.x, pos.y);
-    setSize(mainWindow, w, h);
-    fitCanvasToContainer();
-  }
-  const applyResizeNextFrame = perFrame(applyResize);
-  document.addEventListener("pointermove", (e) => {
-    if (resizeId === null || e.pointerId !== resizeId)
-      return;
-    resizePending = { x: e.clientX, y: e.clientY };
-    applyResizeNextFrame();
-  });
-  const endResize = (e) => {
-    if (resizeId === null || e.pointerId !== resizeId)
-      return;
-    resizeId = null;
-    applyResize();
-    flushFitCanvas();
-    sendCanvasSize(0);
-  };
-  document.addEventListener("pointerup", endResize);
-  document.addEventListener("pointercancel", endResize);
-})();
 let dialogPreferredWidth = 0;
 let dialogCancel = null;
 let dialogReturnFocus = null;
-const DIALOG_BUILDERS = new Map(Object.entries({
-  show_color_dialog: (msg) => showColorDialog(msg),
-  open_file_dialog: (msg) => openFileDialog(msg),
-  open_font_dialog: (msg) => openFontDialog(msg),
-  show_print_dialog: (msg) => showPrintDialog(msg),
-  show_page_setup_dialog: (msg) => showPageSetupDialog(msg),
-  open_find_dialog: (msg) => openFindDialog(msg)
-}));
-let dialogChunkState = "idle";
+const DIALOG_BUILDERS = new Map;
+const chunks = { d: 0, e: 0 };
 let dialogQueue = [];
-function queueDialogMessage(msg) {
-  if (window.__zineDialogsReady) {
-    dispatchDialogMessage(msg);
-    return;
-  }
-  if (dialogChunkState === "failed") {
-    dialogChunkFailed();
-    return;
-  }
-  dialogQueue.push(msg);
-  if (dialogChunkState === "loading")
-    return;
-  dialogChunkState = "loading";
-  deferredStylesheet("asset-win2kcss-controls-css", "/win2kcss/css/controls.min.css");
-  deferredStylesheet("asset-win2kcss-pickers-css", "/win2kcss/css/pickers.min.css");
-  deferredStylesheet("asset-win2kcss-explorer-css", "/win2kcss/css/explorer.min.css");
-  deferredStylesheet("asset-win2kcss-dialogs-css", "/win2kcss/css/dialogs.min.css");
-  deferredStylesheet("asset-dialogs-css", "/dialogs.css");
-  const load = (src, isFallback) => {
-    const el = document.createElement("script");
-    el.id = "asset-dialogs";
-    el.addEventListener("error", () => {
-      if (!isFallback) {
-        el.remove();
-        load(dialogSiblingUrl(), true);
-        return;
-      }
-      dialogChunkFailed();
-    });
-    el.src = src;
-    document.body.appendChild(el);
-  };
-  window.__zineDialogsLoaded = () => {
-    dialogChunkState = "idle";
-    const queued = dialogQueue;
-    dialogQueue = [];
-    for (const m of queued)
-      dispatchDialogMessage(m);
-  };
-  load("/dialogs.js", false);
-}
-function dialogChunkFailed() {
-  dialogChunkState = "failed";
+function failChunks() {
+  chunks.d = 2;
   dialogQueue = [];
   setStatus("Zine could not load its dialog boxes. Reload the page to try again.", true);
 }
-function dialogSiblingUrl() {
-  const name = "dial" + "ogs.js";
-  const base = gid("asset-app")?.src || appScriptSrc;
-  return base ? new URL(name, base).href : name;
+function flushDialogQueue() {
+  dialogQueue = dialogQueue.filter((m) => window.__zineDialogsReady && (!m.extra || window.__zineExtrasReady) ? (DIALOG_BUILDERS.get(m.type)?.(m), false) : true);
 }
-function dispatchDialogMessage(msg) {
-  DIALOG_BUILDERS.get(msg.type)(msg);
+function loadChunk(k, src, fb) {
+  if (chunks[k])
+    return;
+  chunks[k] = 1;
+  const go = (u) => {
+    const el = Object.assign(document.createElement("script"), {
+      id: "asset-" + fb.slice(0, -3),
+      src: u,
+      onerror: () => {
+        if (u === src) {
+          el.remove();
+          const b = gid("asset-app")?.src || appScriptSrc;
+          go(b ? new URL(fb, b).href : fb);
+        } else
+          failChunks();
+      }
+    });
+    document.body.appendChild(el);
+  };
+  go(src);
+}
+function queueDialogMessage(msg) {
+  if (window.__zineDialogsReady && (!msg.extra || window.__zineExtrasReady))
+    return DIALOG_BUILDERS.get(msg.type)?.(msg);
+  if (chunks.d === 2)
+    return failChunks();
+  dialogQueue.push(msg);
+  window.__zineDialogsLoaded = window.__zineExtrasLoaded = flushDialogQueue;
+  if (!window.__zineDialogsReady) {
+    if (!chunks.d) {
+      loadWin2kCss([...BASE_CSS, "dialogs"]);
+      deferredStylesheet("asset-dialogs-css", "/dialogs.css");
+    }
+    loadChunk("d", "/dialogs.js", "dial" + "ogs.js");
+  }
+  if (msg.extra && !window.__zineExtrasReady)
+    loadChunk("e", "/extras.js", "ext" + "ras.js");
 }
 function setDialogWidth(px) {
   dialogPreferredWidth = px;
@@ -1190,7 +1098,7 @@ function placeDialog({ kind, title, host, describedBy, nodes, width, cancel }) {
   const dialogContent = gid("dialog-content");
   dialogContent.replaceChildren(...nodes);
   indexControls(dialogContent);
-  unpinWindow(dialogOverlay);
+  dialogOverlay.style.margin = dialogOverlay.style.inset = "";
   dialogOverlay.style.display = "flex";
   dialogOverlay.style.width = "";
   dialogPreferredWidth = 0;
@@ -1275,6 +1183,8 @@ function dialogFocusables() {
 function hideDialog() {
   closeEchoDue = dialogKind === "modal";
   window._fileDialogUpdate = null;
+  window.ZineUI?.onDialogClose?.();
+  window.ZineUI.onDialogClose = null;
   const below = coveredDialogs.pop();
   if (below) {
     placeDialog(below);
@@ -1330,7 +1240,7 @@ function updateActiveWindow() {
   mainWindow.classList.toggle("win2k-inactive", inactive);
   mainTitlebar.classList.toggle("inactive", inactive);
   appButton.classList.toggle("active", active);
-  appButton.setAttribute("aria-pressed", active ? "true" : "false");
+  appButton.setAttribute("aria-pressed", String(active));
 }
 document.addEventListener("focusin", (e) => {
   if (e.target === appButton)
@@ -1376,8 +1286,8 @@ function updateMaximizeButton() {
   btn.classList.toggle("win2k-restore", isMaximized);
   btn.classList.toggle("win2k-maximize", !isMaximized);
   btn.setAttribute("aria-label", isMaximized ? "Restore" : "Maximize");
-  btn.setAttribute("aria-expanded", isMaximized ? "true" : "false");
-  btn.setAttribute("aria-pressed", isMaximized ? "true" : "false");
+  btn.setAttribute("aria-expanded", String(isMaximized));
+  btn.setAttribute("aria-pressed", String(isMaximized));
 }
 function maximizeWindow() {
   const before = mainWindow.getBoundingClientRect();
@@ -1393,7 +1303,8 @@ function maximizeWindow() {
     isMaximized = false;
   } else {
     restoreRect = { frame: before, client: shownCanvasSize() };
-    pinWindow(mainWindow);
+    mainWindow.style.margin = "0";
+    mainWindow.style.inset = "auto";
     moveTo(mainWindow, -4, -4);
     mainWindow.style.width = "calc(100vw + 8px)";
     const height = (unit) => `calc(100${unit} - ${TASKBAR_HEIGHT - 8}px)`;
@@ -1432,10 +1343,6 @@ if (showDesktop) {
       minimizeWindow();
   });
 }
-mainTitlebar.addEventListener("dblclick", (e) => {
-  if (!e.target?.closest(".win2k-titlebar-btn, #titlebar-icon"))
-    maximizeWindow();
-});
 const startButton = gid("start-button");
 const startMenu = gid("start-menu");
 const windowMenu = gid("taskbar-context-menu");
@@ -1479,13 +1386,14 @@ function closeStartMenu() {
   if (hadFocus)
     startButton.focus();
 }
-function HostItem(mark, name, run, disabled) {
+function HostItem(mark, name, run, disabled, checked) {
   return div({
-    class: "popup-item" + (disabled ? " disabled" : ""),
-    role: "menuitem",
+    class: "popup-item" + (disabled ? " disabled" : "") + (checked ? " checked" : ""),
+    role: checked === undefined ? "menuitem" : "menuitemcheckbox",
     tabindex: "-1",
     dir: "auto",
-    "aria-disabled": disabled ? "true" : "false",
+    "aria-disabled": String(!!disabled),
+    ...checked !== undefined && { "aria-checked": String(checked) },
     onmouseenter: hoverRow,
     onclick: (e) => {
       e.stopPropagation();
@@ -1526,7 +1434,12 @@ function renderStartMenu() {
   const programs = desktopItems.filter((item) => !item.is_dir && LAUNCHABLE_EXTENSIONS.includes((item.ext || "").toLowerCase()));
   const listingPending = !desktopItemsLoaded && performance.now() - desktopItemsWaitStart < DESKTOP_LISTING_GRACE_MS;
   const note = (text) => div({ class: "popup-item disabled popup-note", role: "menuitem", "aria-disabled": "true" }, text);
-  startMenu.replaceChildren(div({ class: "start-banner", "aria-hidden": "true" }, "Zine ", span("Win32")), SubmenuItem({}, [picture(icon("programs"), 32), "Programs"], listingPending ? note("Reading the Desktop…") : programs.length === 0 ? note(NO_PROGRAMS_TEXT) : programs.map((p) => HostItem(picture(desktopIcon(p, true), 16), p.name, () => launchDesktopItem(p.name)))), HostItem(picture(icon("speaker"), 32), "Volume", () => showVolumePopup(true)), HostItem(picture(icon("zine"), 32), "About Zine", () => queueDialogMessage({ type: "about" })), separator(), HostItem(picture(icon("shutdown"), 32), "Shut Down…", () => queueDialogMessage({ type: "shut_down" })));
+  startMenu.replaceChildren(div({ class: "start-banner", "aria-hidden": "true" }, "Zine ", span("Win32")), SubmenuItem({}, [picture(icon("programs"), 32), "Programs"], listingPending ? note("Reading the Desktop…") : programs.length === 0 ? note(NO_PROGRAMS_TEXT) : programs.map((p) => HostItem(picture(desktopIcon(p, true), 16), p.name, () => launchDesktopItem(p.name)))), SubmenuItem({}, [picture(icon("exe"), 32), "Settings"], [
+    HostItem(picture(icon("exe"), 16), "Display Properties…", openExtra("open_display_props")),
+    HostItem(picture(icon("app16"), 16), "Performance Monitor…", openExtra("open_perf_monitor")),
+    HostItem(null, "CRT Scanlines", () => applyUi({ crt: uiP.crt === "scanlines" ? "none" : "scanlines" }, true), false, uiP.crt === "scanlines"),
+    HostItem(picture(icon("file"), 16), "Save Screenshot", openExtra("screenshot"))
+  ]), HostItem(picture(icon("speaker"), 32), "Volume", () => showVolumePopup(true)), HostItem(picture(icon("zine"), 32), "About Zine", () => queueDialogMessage({ type: "about" })), separator(), HostItem(picture(icon("shutdown"), 32), "Shut Down…", () => queueDialogMessage({ type: "shut_down" })));
 }
 startButton.addEventListener("click", (e) => {
   e.stopPropagation();
@@ -1707,41 +1620,12 @@ function onListKey(e) {
 function sendCommand(id) {
   return sendMessage({ type: "command", id }, "The command was not sent.");
 }
-function makeListboxKey(listEl, onPick) {
-  return (e) => {
-    const rows = [...listEl.querySelectorAll('[role="option"]')];
-    if (rows.length === 0)
-      return;
-    const curId = listEl.getAttribute("aria-activedescendant");
-    let at = rows.findIndex((el) => el.id && el.id === curId);
-    if (at < 0)
-      at = rows.findIndex((el) => el.classList.contains("selected"));
-    if ((e.key === "Enter" || e.key === " ") && at >= 0) {
-      e.preventDefault();
-      onPick(rows[at]);
-      return;
-    }
-    const target = listKeyTarget(e.key, at, rows.length);
-    if (target === undefined)
-      return;
-    e.preventDefault();
-    const next = rows[clampRow(target, rows.length)];
-    listEl.setAttribute("aria-activedescendant", next.id);
-    for (const el of rows) {
-      const on = el === next;
-      el.classList.toggle("selected", on);
-      if (el.hasAttribute("aria-selected"))
-        el.setAttribute("aria-selected", on ? "true" : "false");
-    }
-    next.scrollIntoView({ block: "nearest" });
-  };
-}
 function setMenuItemState(id, state, on, setFlags, clearFlags) {
   for (const row of document.querySelectorAll("[data-cmd-id]")) {
     if (row.dataset.cmdId !== String(id))
       continue;
     row.classList.toggle(state, on);
-    row.setAttribute("aria-" + state, on ? "true" : "false");
+    row.setAttribute("aria-" + state, String(on));
   }
   const update = (items) => {
     for (const item of items) {
@@ -1768,7 +1652,7 @@ function PopupItem(sub, onAfterClick) {
   const isDisabled = (sub.flags & 3) !== 0;
   const attrs = {
     class: "popup-item" + (isChecked ? " checked" : "") + (isDisabled ? " disabled" : ""),
-    "aria-disabled": isDisabled ? "true" : "false",
+    "aria-disabled": String(isDisabled),
     "data-cmd-id": sub.id
   };
   if (sub.popup)
@@ -1778,7 +1662,7 @@ function PopupItem(sub, onAfterClick) {
     dir: "auto",
     tabindex: "-1",
     role: "menuitemcheckbox",
-    "aria-checked": isChecked ? "true" : "false",
+    "aria-checked": String(isChecked),
     onclick: (e) => {
       e.stopPropagation();
       if (isDisabledRow(e.currentTarget))
@@ -1950,7 +1834,7 @@ function renderMenu(menuData) {
     const isDisabled = (item.flags & 3) !== 0;
     const state = {
       class: "menu-item" + (isDisabled ? " disabled" : ""),
-      "aria-disabled": isDisabled ? "true" : "false",
+      "aria-disabled": String(isDisabled),
       "data-cmd-id": item.id,
       role: "menuitem",
       tabindex: "0",
@@ -2052,7 +1936,17 @@ function closeMenusOutside(e) {
     closeStartMenu();
   if (!windowMenu.contains(e.target))
     closeWindowMenu();
+  const cf = gid("clock-flyout");
+  if (cf && !cf.contains(e.target) && !clockEl?.contains(e.target))
+    window.ZineUI.closeClock?.();
 }
+document.addEventListener("contextmenu", (e) => {
+  if (e.target !== gid("desktop-area"))
+    return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  openExtra("open_desktop_menu", { x: e.clientX, y: e.clientY })();
+});
 document.addEventListener("click", closeMenusOutside);
 document.addEventListener("contextmenu", closeMenusOutside);
 function chooseContextItem(id) {
@@ -2075,6 +1969,10 @@ document.addEventListener("keydown", (e) => {
   }
   if (!gid("volume-popup").hidden) {
     showVolumePopup(false);
+    return;
+  }
+  if (window.ZineUI.closeClock?.()) {
+    clockEl?.focus();
     return;
   }
   if (windowMenu.style.display === "block") {
@@ -2183,6 +2081,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
       return frame([" horz", " vert", ""][ssType - 16]);
     return caption(["", " text-align:center;", " text-align:right;"][ssType]);
   }
+  const sendCtrlText = (text, lost) => sendMessage({ type: "control_text", id: item.id, text }, lost);
   if (cls === "Edit") {
     const multiline = sty & 4;
     const edit = (multiline ? textarea : input)({
@@ -2195,8 +2094,8 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
       readOnly: !!(sty & 2048),
       "aria-label": nameOr("Text input"),
       ...id,
-      oninput: () => sendMessage({ type: "control_text", id: item.id, text: edit.value.replace(/\n/g, `\r
-`) }, "The text was not sent.")
+      oninput: () => sendCtrlText(edit.value.replace(/\n/g, `\r
+`), "The text was not sent.")
     });
     return edit;
   }
@@ -2317,7 +2216,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
       "aria-label": nameOr("Date"),
       "data-dtp-id": item.id,
       onchange: () => {
-        sendMessage({ type: "control_text", id: item.id, text: dtpInput.value }, "The date was not sent.");
+        sendCtrlText(dtpInput.value, "The date was not sent.");
         sendCommand(item.id);
       }
     });
@@ -2331,18 +2230,21 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     calEl._cal = globalThis.win2k?.calendar?.(calEl, { value: calValue });
     calEl.addEventListener("win2k:change", (e) => {
       if (e.detail?.value)
-        sendMessage({ type: "control_text", id: item.id, text: e.detail.value }, "The date was not sent.");
+        sendCtrlText(e.detail.value, "The date was not sent.");
       sendCommand(item.id);
     });
     return calEl;
   }
   if (cls === "SysIPAddress32") {
-    const ipEl = div({ ...id, class: "win2k-ip", style: absPos, role: "group", "aria-label": nameOr("IP address") }, input({ type: "text", inputMode: "numeric", maxLength: 3, "aria-label": "Octet 1" }), ".", input({ type: "text", inputMode: "numeric", maxLength: 3, "aria-label": "Octet 2" }), ".", input({ type: "text", inputMode: "numeric", maxLength: 3, "aria-label": "Octet 3" }), ".", input({ type: "text", inputMode: "numeric", maxLength: 3, "aria-label": "Octet 4" }));
+    const ipEl = div({ ...id, class: "win2k-ip", style: absPos, role: "group", "aria-label": nameOr("IP address") }, [1, 2, 3, 4].flatMap((n) => [
+      ...n > 1 ? ["."] : [],
+      input({ type: "text", inputMode: "numeric", maxLength: 3, "aria-label": `Octet ${n}` })
+    ]));
     ipEl._ip = globalThis.win2k?.ipAddress?.(ipEl);
     if (ipEl._ip && /^\d+\.\d+\.\d+\.\d+$/.test(item.text || ""))
       ipEl._ip.value = item.text;
     ipEl.addEventListener("win2k:change", (e) => {
-      sendMessage({ type: "control_text", id: item.id, text: e.detail?.value ?? "" }, "The address was not sent.");
+      sendCtrlText(e.detail?.value ?? "", "The address was not sent.");
       sendCommand(item.id);
     });
     return ipEl;
@@ -2359,7 +2261,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     });
     globalThis.win2k?.shortcutKey?.(hkEl);
     hkEl.addEventListener("change", () => {
-      sendMessage({ type: "control_text", id: item.id, text: hkEl.value }, "The shortcut was not sent.");
+      sendCtrlText(hkEl.value, "The shortcut was not sent.");
       sendCommand(item.id);
     });
     return hkEl;
@@ -2410,7 +2312,7 @@ function showVolumePopup(open) {
   const popup = gid("volume-popup");
   const inside = popup.contains(document.activeElement);
   popup.hidden = !open;
-  gid("tray-volume").setAttribute("aria-expanded", open ? "true" : "false");
+  gid("tray-volume").setAttribute("aria-expanded", String(!!open));
   if (open)
     gid("volume-slider").focus();
   else if (inside)
@@ -2442,44 +2344,10 @@ function onMuteToggle(checked) {
   applyVolume();
   sendVolume(checked ? 0 : Math.round(audioVolume.val * 100));
 }
-let tooltipFor = null;
-let tooltipText = "";
-let tooltipTimer = null;
-function hideTooltip() {
-  clearTimeout(tooltipTimer);
-  gid("tooltip")?.remove();
-  if (tooltipText && !tooltipFor.title)
-    tooltipFor.title = tooltipText;
-  tooltipFor = null;
-  tooltipText = "";
+for (const el of document.querySelectorAll(".win2k-titlebar-btn, .quick-launch-btn, .win2k-tray-icon, #taskbar-clock")) {
+  el.dataset.tooltip = el.getAttribute("aria-label") || "";
 }
-document.addEventListener("pointerover", (e) => {
-  if (tooltipFor?.contains(e.target))
-    return;
-  hideTooltip();
-  const el = e.target?.closest?.("[title], .win2k-titlebar-btn, .quick-launch-btn, .tray-volume");
-  if (!el || e.pointerType !== "mouse")
-    return;
-  tooltipFor = el;
-  tooltipText = el.title;
-  el.removeAttribute("title");
-  const text = tooltipText || el.getAttribute("aria-label");
-  tooltipTimer = setTimeout(() => {
-    const tip = div({ id: "tooltip", "aria-hidden": "true", dir: "auto" }, text);
-    document.body.appendChild(tip);
-    const { width, height } = tip.getBoundingClientRect();
-    moveTo(tip, Math.max(0, Math.min(tooltipX, window.innerWidth - width)), tooltipY + 20 + height > window.innerHeight ? tooltipY - height - 2 : tooltipY + 20);
-  }, 500);
-});
-let tooltipX = 0;
-let tooltipY = 0;
-document.addEventListener("pointermove", (e) => {
-  tooltipX = e.clientX;
-  tooltipY = e.clientY;
-});
-document.addEventListener("pointerdown", hideTooltip);
-document.addEventListener("keydown", hideTooltip);
-document.documentElement.addEventListener("pointerleave", hideTooltip);
+globalThis.win2k?.tooltips?.(document.body);
 function indexControls(root) {
   for (const [key, el] of controlsById) {
     if (!el.isConnected || root?.contains(el))
@@ -2623,9 +2491,10 @@ If the program has ended, start it again on the host.`;
     }
     try {
       const msg = JSON.parse(event.data);
-      if (controlsQueuePending && (msg.type === "message_box" || DIALOG_BUILDERS.has(msg.type))) {
+      const isCommonDlg = /^(show|open)_.*_dialog$/.test(msg.type);
+      if (controlsQueuePending && (msg.type === "message_box" || isCommonDlg)) {
         queueControlsBuild(() => ws.onmessage(event));
-      } else if (DIALOG_BUILDERS.has(msg.type)) {
+      } else if (isCommonDlg) {
         queueDialogMessage(msg);
       } else {
         HOST_MESSAGES[msg.type]?.(msg, event.data);
@@ -2954,7 +2823,7 @@ function showDesktopIcons(msg) {
       if (!el)
         continue;
       el.classList.toggle("selected", on);
-      el.setAttribute("aria-selected", on ? "true" : "false");
+      el.setAttribute("aria-selected", String(on));
     }
     selectedIcon = iconEl;
   };
@@ -2970,8 +2839,7 @@ function showDesktopIcons(msg) {
       role: "button",
       "aria-label": item.name,
       "aria-selected": "false",
-      style: `--win2k-icon:url("${src}")`,
-      title: "Double-click to open " + item.name
+      style: `--win2k-icon:url("${src}")`
     }, div({ class: "desktop-icon-pic", style: `--icon:url("${src}")` }, picture(src, 32)), div({ class: "win2k-icon-label win2k-desktop-icon-label", dir: "auto" }, words));
     iconEl.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -3011,6 +2879,14 @@ function showDesktopIcons(msg) {
     next.focus();
   });
   newDesktop.addEventListener("click", () => selectIcon(null));
+  globalThis.win2k?.arrange?.(newDesktop);
+  newDesktop.addEventListener("win2k:change", (e) => {
+    for (const ic of icons) {
+      const on = !!e.detail?.items?.includes(ic);
+      ic.classList.toggle("selected", on);
+      ic.setAttribute("aria-selected", String(on));
+    }
+  });
 }
 window.addEventListener("resize", perFrame(() => {
   const area = isMaximized && gameArea();
@@ -3031,7 +2907,7 @@ window.addEventListener("resize", perFrame(() => {
   }
 }));
 function isUiInputTarget(t) {
-  return t instanceof Element && !t.matches("#screen") && !t.closest(".win2k-updown, .win2k-tab-control") && (t.matches('input, textarea, select, [contenteditable="true"]') || t.closest("#dialog-overlay, #menu-bar, #start-menu, #taskbar-context-menu, #taskbar, #desktop-area, #context-menu-overlay, #controls-container") || t.matches('[role="menuitem"], [role="menuitemcheckbox"], [role="listbox"], [role="tree"], [role="tab"], [role="option"], [role="treeitem"], .win2k-desktop-icon, .win2k-titlebar-btn, button'));
+  return t instanceof Element && !t.matches("#screen") && !t.closest(".win2k-updown, .win2k-tab-control") && (t.matches('input, textarea, select, [contenteditable="true"]') || t.closest("#dialog-overlay, #menu-bar, #start-menu, #taskbar-context-menu, #taskbar, #desktop-area, #context-menu-overlay, #controls-container, .clock-flyout") || t.matches('[role="menuitem"], [role="menuitemcheckbox"], [role="listbox"], [role="tree"], [role="tab"], [role="option"], [role="treeitem"], .win2k-desktop-icon, .win2k-titlebar-btn, button'));
 }
 window.addEventListener("keydown", (e) => {
   if (isUiInputTarget(e.target))

@@ -709,6 +709,16 @@ function showOwnDialog(title, content) {
   dialogKind = "own";
   dialogCancel = hideDialog;
 }
+for (const [k, v] of Object.entries({
+  show_color_dialog: showColorDialog,
+  open_file_dialog: openFileDialog,
+  open_font_dialog: openFontDialog,
+  show_print_dialog: showPrintDialog,
+  show_page_setup_dialog: showPageSetupDialog,
+  open_find_dialog: openFindDialog
+})) {
+  DIALOG_BUILDERS.set(k, v);
+}
 DIALOG_BUILDERS.set("about", () => {
   const row = (name, value) => value ? [div(name), div({ dir: "auto" }, value)] : [];
   showOwnDialog("About Zine", div({ class: "aboutdlg-body" }, div({
@@ -736,6 +746,35 @@ DIALOG_BUILDERS.set("shut_down", () => {
     run();
   }, hideDialog))));
 });
+function makeListboxKey(listEl, onPick) {
+  return (e) => {
+    const rows = [...listEl.querySelectorAll('[role="option"]')];
+    if (rows.length === 0)
+      return;
+    const curId = listEl.getAttribute("aria-activedescendant");
+    let at = rows.findIndex((el) => el.id && el.id === curId);
+    if (at < 0)
+      at = rows.findIndex((el) => el.classList.contains("selected"));
+    if ((e.key === "Enter" || e.key === " ") && at >= 0) {
+      e.preventDefault();
+      onPick(rows[at]);
+      return;
+    }
+    const target = listKeyTarget(e.key, at, rows.length);
+    if (target === undefined)
+      return;
+    e.preventDefault();
+    const next = rows[clampRow(target, rows.length)];
+    listEl.setAttribute("aria-activedescendant", next.id);
+    for (const el of rows) {
+      const on = el === next;
+      el.classList.toggle("selected", on);
+      if (el.hasAttribute("aria-selected"))
+        el.setAttribute("aria-selected", on ? "true" : "false");
+    }
+    next.scrollIntoView({ block: "nearest" });
+  };
+}
 window.__zineDialogsReady = true;
 if (window.__zineDialogsLoaded)
   window.__zineDialogsLoaded();

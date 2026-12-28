@@ -2380,13 +2380,14 @@ const budget_document: usize = 3 * 1024;
 const budget_stylesheet: usize = 9 * 1024;
 const budget_script: usize = 25 * 1024;
 const budget_dialogs: usize = 9 * 1024;
+const budget_extras: usize = 4 * 1024;
 const budget_dialogs_css: usize = 3 * 1024;
 const budget_controls_css: usize = 2 * 1024;
 const budget_van: usize = 2 * 1024;
 const budget_watchdog: usize = 1 * 1024;
 /// Ceiling on what a first visit transfers before the UI is interactive:
-/// document, stylesheet, app.js, van and watchdog. dialogs.js,
-/// dialogs.css and controls.css transfer only on first dialog or guest
+/// document, stylesheet, app.js, van and watchdog. dialogs.js, extras.js,
+/// dialogs.css and controls.css transfer only on first dialog, extra-UI or guest
 /// control use, so they are ceilinged separately and not counted here.
 const budget_total: usize = 37 * 1024;
 
@@ -2397,6 +2398,7 @@ test "static assets negotiate gzip without changing decoded content" {
         // the script and the document name the other assets by digest.
         .{ @field(built, "app.js"), "application/javascript" },
         .{ @field(built, "dialogs.js"), "application/javascript" },
+        .{ @field(built, "extras.js"), "application/javascript" },
         .{ @field(built, "dialogs.css"), "text/css" },
         .{ @field(built, "controls.css"), "text/css" },
         .{ @field(built, "win2k.css"), "text/css" },
@@ -2465,6 +2467,7 @@ test "precompressed assets stay inside their transfer budget" {
         // dialogs.js loads on first dialog use, not before interactive, so
         // it carries its own ceiling and stays out of the total below.
         .{ .name = "dialogs.js", .bytes = assets.@"dialogs.js_gzip", .limit = budget_dialogs, .deferred = true },
+        .{ .name = "extras.js", .bytes = assets.@"extras.js_gzip", .limit = budget_extras, .deferred = true },
         .{ .name = "dialogs.css", .bytes = assets.@"dialogs.css_gzip", .limit = budget_dialogs_css, .deferred = true },
         // controls.css loads on the first guest control, not before
         // interactive, so it carries its own ceiling outside the total.
