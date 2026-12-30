@@ -54,6 +54,7 @@ const ciText = await Bun.file(".github/workflows/ci.yml").text();
 const depText = await Bun.file(".github/dependabot.yml").text();
 const workflow = Bun.YAML.parse(ciText) as Record<string, unknown>;
 Bun.YAML.parse(depText);
+Bun.YAML.parse(await Bun.file(".github/workflows/macos-tests.yml").text());
 
 const menuText = await Bun.file("src/gui/menu.json").text();
 JSON.parse(menuText);

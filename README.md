@@ -103,8 +103,8 @@ Install the exact version of Zig named in [build.zig.zon](build.zig.zon), then r
 zig build                           # host default (x86 on x86/x86_64 Linux, host arch on aarch64 Linux and macOS)
 zig build -Darch=x86_64             # Linux x86_64
 zig build -Darch=aarch64 -Dos=linux # Linux aarch64 (aarch64-linux-gnu)
-zig build -Darch=aarch64            # macOS Apple Silicon (aarch64-macos)
-zig build -Darch=x86_64 -Dos=macos  # macOS Intel (x86_64-macos)
+zig build -Darch=aarch64            # macOS Apple Silicon (aarch64-macos), also from Linux
+zig build -Darch=x86_64 -Dos=macos  # macOS Intel (x86_64-macos), also from Linux
 zig build -Darch=wasm32             # WASI wasm32
 ```
 

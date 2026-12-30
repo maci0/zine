@@ -19,6 +19,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The &anchors in this job name the steps and variables the macos job reuses.
   static-analysis:
     # ubuntu-24.04 is a floating alias (it advances to each new 24.04
     # runner image), not a dated pin: a moving image changes the compiler,
@@ -41,7 +42,7 @@ jobs:
     # ZIG_GLOBAL_CACHE_DIR/ZIG_LOCAL_CACHE_DIR/ZIG_LOCAL_PKG_DIR pin Zig's
     # caches inside the checkout (the paths the cache step below saves) the
     # same way tests/check.sh does, instead of the runner $HOME default.
-    env:
+    env: &build-env
       LC_ALL: C
       TZ: UTC
       SOURCE_DATE_EPOCH: '0'
@@ -51,12 +52,14 @@ jobs:
     steps:
       # Pinned by commit SHA (third-party actions execute repo-owned code);
       # update the SHA deliberately when bumping the commented version.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # The toolchain version comes from build.zig.zon, which tests/check.sh
       # also reads, so a bump cannot leave CI on another release.
-      - id: zig-version
+      - &zig-version
+        id: zig-version
         shell: bash
         run: |
           set -euo pipefail
@@ -156,7 +159,8 @@ jobs:
       # and fails verification on every run and is never re-saved. The binutils
       # hashes share one printf line, so the key hashes the whole install block
       # instead.
-      - id: apt-debs-version
+      - &apt-debs-version
+        id: apt-debs-version
         shell: bash
         run: |
           set -euo pipefail
@@ -192,7 +196,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .apt-debs
-          key: apt-debs-${{ runner.os }}-fltk_${{ steps.apt-debs-version.outputs.fltk }}-${{ steps.apt-debs-version.outputs.fltk_sha512 }}-shellcheck_${{ steps.apt-debs-version.outputs.shellcheck }}-${{ steps.apt-debs-version.outputs.shellcheck_sha512 }}-binutils_${{ steps.apt-debs-version.outputs.binutils }}-${{ steps.apt-debs-version.outputs.binutils_block }}
+          key: &apt-debs-key apt-debs-${{ runner.os }}-fltk_${{ steps.apt-debs-version.outputs.fltk }}-${{ steps.apt-debs-version.outputs.fltk_sha512 }}-shellcheck_${{ steps.apt-debs-version.outputs.shellcheck }}-${{ steps.apt-debs-version.outputs.shellcheck_sha512 }}-binutils_${{ steps.apt-debs-version.outputs.binutils }}-${{ steps.apt-debs-version.outputs.binutils_block }}
           restore-keys: |
             apt-debs-${{ runner.os }}-
       # Same reporting as the build cache: a miss here means the install steps
@@ -211,14 +215,16 @@ jobs:
             echo "apt-debs cache: miss; the install steps below download the pinned .debs"
             echo "apt-debs cache: miss; the install steps below download the pinned .debs" >> "$GITHUB_STEP_SUMMARY"
           fi
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - &setup-zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ steps.zig-version.outputs.version }}
       # Bun runs the check_web gate step and the WASM test runner locally and in
       # CI, so .bun-version pins it as build.zig.zon pins zig. setup-bun reads
       # that file, and tests/check.sh refuses any other installed version.
       # Pinned by commit SHA like the other actions; bump deliberately.
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - &setup-bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
       # shellcheck (check_shell) and readelf/binutils (hardening) are pinned
@@ -235,7 +241,8 @@ jobs:
       # This step must run before every `tests/check.sh` invocation below: the
       # gate preflight refuses any other shellcheck/binutils, so a gate step run
       # first would check the runner's ambient copies.
-      - name: Install pinned gate tools
+      - &install-gate-tools
+        name: Install pinned gate tools
         run: |
           set -euo pipefail
           shellcheck_version=0.9.0-1
@@ -442,52 +449,35 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  # The macOS packages are cross-compiled, so neither a pull request nor a
+  # release waits for a macOS runner. The tests that need a Mac run in
+  # macos-tests.yml. A separate job, because static-analysis is close to its time
+  # limit.
   macos:
-    runs-on: macos-15
-    env:
-      LC_ALL: C
-      TZ: UTC
-      SOURCE_DATE_EPOCH: '0'
-      ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache/global
-      ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache/local
-      ZIG_LOCAL_PKG_DIR: ${{ github.workspace }}/zig-pkg
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env: *build-env
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *checkout
+      - *zig-version
+      - *apt-debs-version
+      # Restore only: this job never downloads the FLTK archive, so saving here
+      # could store an incomplete set under the key static-analysis uses.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          persist-credentials: false
-      - id: zig-version
-        shell: bash
-        run: |
-          set -euo pipefail
-          version=$(sed -n 's/^ *\.minimum_zig_version = "\(.*\)",*$/\1/p' build.zig.zon)
-          if [[ -z "$version" ]]; then
-            echo "cannot read .minimum_zig_version from build.zig.zon" >&2
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: ${{ steps.zig-version.outputs.version }}
+          path: .apt-debs
+          key: *apt-debs-key
+          restore-keys: |
+            apt-debs-${{ runner.os }}-
+      - *setup-zig
+      - *setup-bun
+      - *install-gate-tools
       - name: Build macOS aarch64
-        run: zig build -Darch=aarch64 --summary all
+        run: bash tests/check.sh build-aarch64-macos
       - name: Build macOS x86_64
-        run: zig build -Darch=x86_64 -Dos=macos --summary all
-      - name: Verify standalone macOS binaries (libSystem only)
-        shell: bash
-        run: |
-          set -euo pipefail
-          for bin in zig-out/bin/zine.aarch64 zig-out/bin/zine.x86_64-macos; do
-            deps=$(otool -L "$bin" | tail -n +2 | awk '{print $1}')
-            if [[ "$deps" != "/usr/lib/libSystem.B.dylib" ]]; then
-              echo "Unexpected dynamic library dependency in $bin:" >&2
-              otool -L "$bin" >&2
-              exit 1
-            fi
-          done
-      - name: Unit tests (macOS aarch64)
-        run: zig build test --summary all
-      - name: CLI tests (macOS aarch64)
-        run: zig build test-cli --summary all
+        run: bash tests/check.sh build-x86_64-macos
+      - name: Libraries, architecture, macOS version and signature
+        run: bash tests/check.sh check_macho
       - name: Package standalone macOS binaries
         shell: bash
         env:
@@ -499,22 +489,21 @@ jobs:
             echo "Expected release tag v$version, got ${RELEASE_TAG:-none}" >&2
             exit 1
           fi
-          mkdir -p zig-out/packages-macos
+          cd zig-out
+          mkdir packages-macos
           for entry in "aarch64:zine.aarch64" "x86_64:zine.x86_64-macos"; do
             arch=${entry%%:*}
             bin=${entry#*:}
             name="zine-$version-macos-$arch-static"
-            stage=$(mktemp -d)
-            mkdir -p "$stage/$name/bin" "$stage/$name/share/licenses" "$stage/$name/share/zine/sbom"
-            cp "zig-out/bin/$bin" "$stage/$name/bin/zine"
-            cp -R zig-out/share/licenses/zine "$stage/$name/share/licenses/zine"
-            cp zig-out/share/zine/sbom/zine.cdx.json "$stage/$name/share/zine/sbom/zine.cdx.json"
-            tar -C "$stage" -czf "zig-out/packages-macos/$name.tar.gz" "$name"
-            tar -xOzf "zig-out/packages-macos/$name.tar.gz" "$name/bin/zine" | cmp - "zig-out/bin/$bin"
-            rm -rf "$stage"
+            tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+              --transform="s|^bin/$bin$|bin/zine|;s|^|$name/|" \
+              -czf "packages-macos/$name.tar.gz" "bin/$bin" share/licenses/zine share/zine/sbom/zine.cdx.json
+            tar -xOzf "packages-macos/$name.tar.gz" "$name/bin/zine" | cmp - "bin/$bin"
           done
-          cd zig-out/packages-macos
-          shasum -a 256 ./*.tar.gz > SHA256SUMS.macos
+          # Compare with the hashes macos-tests.yml prints for its native builds.
+          sha256sum bin/zine.aarch64 bin/zine.x86_64-macos | tee -a "$GITHUB_STEP_SUMMARY"
+          cd packages-macos
+          sha256sum ./*.tar.gz > SHA256SUMS.macos
       - name: Upload standalone macOS packages
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -524,6 +513,10 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+      - name: Unit tests compile for macOS
+        run: bash tests/check.sh test-build-macos
+      - name: Byte-identical macOS rebuild
+        run: bash tests/check.sh reproducible-macos
 
   publish:
     if: github.event_name == 'release'
