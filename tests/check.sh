@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Full pre-PR gate matching .github/workflows/ci.yml (static-analysis job),
+# Full pre-PR gate matching .github/workflows/ci.yml (static-analysis and macos jobs),
 # in order, stopping at first failure.
 #
 # Usage:
@@ -158,6 +158,12 @@ step_names=(
     build-x86_64
     build-aarch64-linux
     hardening
+    # The macOS steps run on Linux too; ci.yml gives them a job of their own.
+    build-aarch64-macos
+    build-x86_64-macos
+    check_macho
+    test-build-macos
+    reproducible-macos
     build-wasm32
     build-wasm64
     # The external-stub DLLs are a shipped target with its own root sources
@@ -192,6 +198,12 @@ step_commands=(
     'zig build -Darch=x86_64 --summary all'
     'zig build -Darch=aarch64 -Dos=linux --summary all'
     'hardening'
+    'zig build -Darch=aarch64 -Dos=macos --summary all'
+    'zig build -Darch=x86_64 -Dos=macos --summary all'
+    'check_macho'
+    # Its own prefix: check_tests reads the host binary at zig-out/test.
+    'zig build test-binary -Darch=aarch64 -Dos=macos -p zig-out/test-macos --summary all'
+    'reproducible aarch64-macos x86_64-macos'
     'zig build -Darch=wasm32 --summary all'
     'zig build -Darch=wasm64 --summary all'
     'zig build -Ddll=all --summary all'
@@ -789,6 +801,29 @@ hardening() {
     printf 'hardening: all native Linux executables are static with a non-executable stack\n'
 }
 
+# The macOS counterpart of hardening: architecture, libraries, minimum macOS
+# version and signature. The builds are cache hits after the two build steps.
+check_macho() {
+    if ! zig build -Darch=aarch64 -Dos=macos --summary all ||
+        ! zig build -Darch=x86_64 -Dos=macos --summary all; then
+        printf 'check_macho: a build failed, so the executables were not checked\n' >&2
+        return 1
+    fi
+    local status=0 damaged=.scratch/check-macho-damaged
+    bun tests/scripts/check_macho.ts aarch64 zig-out/bin/zine.aarch64 || status=1
+    bun tests/scripts/check_macho.ts x86_64 zig-out/bin/zine.x86_64-macos || status=1
+    # One changed byte must fail, or the signature check proves nothing.
+    mkdir -p .scratch
+    cp zig-out/bin/zine.aarch64 "$damaged"
+    printf 'zine' | dd of="$damaged" bs=1 seek=1000000 conv=notrunc status=none
+    if bun tests/scripts/check_macho.ts aarch64 "$damaged" 2>/dev/null; then
+        printf 'check_macho: a damaged executable passed the signature check\n' >&2
+        status=1
+    fi
+    rm -f "$damaged"
+    return "$status"
+}
+
 # Verify tests/benchmark.sh verdicts using only the host pair at a 200 ms guest
 # budget (modes 3-8 share the same run()). Sixteen cases (all but #1 forged):
 #   1. Unchanged host binary twice (A/A): accepted; missing 32-bit compiler SKIPs
@@ -1257,6 +1292,7 @@ reproducible_build() {
         x86) flags=() ;;
         x86_64 | wasm32 | wasm64) flags=("-Darch=$label") ;;
         dll) flags=(-Ddll=all) ;;
+        aarch64-macos | x86_64-macos) flags=("-Darch=${label%-macos}" -Dos=macos) ;;
         *)
             printf 'reproducible: unknown target %s\n' "$label" >&2
             return 1
