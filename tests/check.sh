@@ -196,7 +196,7 @@ step_commands=(
     'zig build -Darch=wasm64 --summary all'
     'zig build -Ddll=all --summary all'
     'zig build -Dexternal-stubs --summary all'
-    'reproducible'
+    'reproducible x86 x86_64 wasm32 wasm64 dll'
     'check_sbom'
     'zig build test --summary all'
     'check_tests'
@@ -1250,8 +1250,23 @@ reproducible_cleanup() {
     fi
     reproducible_scratch=''
 }
+reproducible_build() {
+    local prefix=$1 label=$2
+    local -a flags
+    case "$label" in
+        x86) flags=() ;;
+        x86_64 | wasm32 | wasm64) flags=("-Darch=$label") ;;
+        dll) flags=(-Ddll=all) ;;
+        *)
+            printf 'reproducible: unknown target %s\n' "$label" >&2
+            return 1
+            ;;
+    esac
+    zig build "${flags[@]}" -p "$prefix-$label" --summary all
+}
+# Arguments: the targets to compare, as named in reproducible_build.
 reproducible() {
-    local scratch a b status=0
+    local scratch a b label status=0
     mkdir -p .scratch
     # Absolute: the copy below builds from inside the copied tree, and a
     # relative prefix would name a directory that does not exist there.
@@ -1260,11 +1275,9 @@ reproducible() {
     trap reproducible_cleanup EXIT
     a="$scratch/out-a"
     b="$scratch/out-b"
-    zig build -p "$a" --summary all || status=1
-    zig build -Darch=x86_64 -p "$a-64" --summary all || status=1
-    zig build -Darch=wasm32 -p "$a-wasm32" --summary all || status=1
-    zig build -Darch=wasm64 -p "$a-wasm64" --summary all || status=1
-    zig build -Ddll=all -p "$a-dll" --summary all || status=1
+    for label in "$@"; do
+        reproducible_build "$a" "$label" || status=1
+    done
     mkdir -p "$scratch/tree"
     # -a keeps the copy's timestamps, and only src/ plus the two build files
     # reach the compiler; the rest of the checkout is not an input. zig-pkg
@@ -1295,11 +1308,16 @@ reproducible() {
     # own zig-pkg (already copied above when present) so the second build
     # resolves the pinned TOML from the copy, not the main checkout's package
     # dir.
-    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 ZIG_LOCAL_CACHE_DIR="$scratch/tree/.zig-cache/local" ZIG_GLOBAL_CACHE_DIR="$scratch/tree/.zig-cache/global" ZIG_LOCAL_PKG_DIR="$scratch/tree/zig-pkg" zig build -p "$b" --summary all) || status=1
-    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 ZIG_LOCAL_CACHE_DIR="$scratch/tree/.zig-cache/local" ZIG_GLOBAL_CACHE_DIR="$scratch/tree/.zig-cache/global" ZIG_LOCAL_PKG_DIR="$scratch/tree/zig-pkg" zig build -Darch=x86_64 -p "$b-64" --summary all) || status=1
-    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 ZIG_LOCAL_CACHE_DIR="$scratch/tree/.zig-cache/local" ZIG_GLOBAL_CACHE_DIR="$scratch/tree/.zig-cache/global" ZIG_LOCAL_PKG_DIR="$scratch/tree/zig-pkg" zig build -Darch=wasm32 -p "$b-wasm32" --summary all) || status=1
-    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 ZIG_LOCAL_CACHE_DIR="$scratch/tree/.zig-cache/local" ZIG_GLOBAL_CACHE_DIR="$scratch/tree/.zig-cache/global" ZIG_LOCAL_PKG_DIR="$scratch/tree/zig-pkg" zig build -Darch=wasm64 -p "$b-wasm64" --summary all) || status=1
-    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 ZIG_LOCAL_CACHE_DIR="$scratch/tree/.zig-cache/local" ZIG_GLOBAL_CACHE_DIR="$scratch/tree/.zig-cache/global" ZIG_LOCAL_PKG_DIR="$scratch/tree/zig-pkg" zig build -Ddll=all -p "$b-dll" --summary all) || status=1
+    (
+        cd "$scratch/tree" || exit 1
+        export LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000
+        export ZIG_LOCAL_CACHE_DIR="$PWD/.zig-cache/local" ZIG_GLOBAL_CACHE_DIR="$PWD/.zig-cache/global" ZIG_LOCAL_PKG_DIR="$PWD/zig-pkg"
+        built=0
+        for label in "$@"; do
+            reproducible_build "$b" "$label" || built=1
+        done
+        exit "$built"
+    ) || status=1
     if ((status != 0)); then
         printf 'reproducible: a build failed, so there is nothing to compare (see above)\n' >&2
         reproducible_cleanup
@@ -1307,11 +1325,9 @@ reproducible() {
     fi
     # Every target is compared even when the first one fails: the report should
     # name every difference, and any one fails the step.
-    compare_installs "$a" "$b" "$scratch" x86 || status=1
-    compare_installs "$a-64" "$b-64" "$scratch" x86_64 || status=1
-    compare_installs "$a-wasm32" "$b-wasm32" "$scratch" wasm32 || status=1
-    compare_installs "$a-wasm64" "$b-wasm64" "$scratch" wasm64 || status=1
-    compare_installs "$a-dll" "$b-dll" "$scratch" dll || status=1
+    for label in "$@"; do
+        compare_installs "$a-$label" "$b-$label" "$scratch" "$label" || status=1
+    done
     reproducible_cleanup
     return "$status"
 }
