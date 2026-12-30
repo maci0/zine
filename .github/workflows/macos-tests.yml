@@ -1,0 +1,62 @@
+name: macos tests
+
+# The checks that need a Mac. ci.yml cross-compiles and packages the macOS
+# programs on Linux, and nothing there waits for this workflow, so a missing
+# macOS runner delays neither pull requests nor releases.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: [.github/workflows/macos-tests.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time: a newer push replaces the run that is still waiting.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  macos-tests:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      LC_ALL: C
+      TZ: UTC
+      SOURCE_DATE_EPOCH: '0'
+      ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache/global
+      ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache/local
+      ZIG_LOCAL_PKG_DIR: ${{ github.workspace }}/zig-pkg
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: zig-version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^ *\.minimum_zig_version = "\(.*\)",*$/\1/p' build.zig.zon)
+          if [[ -z "$version" ]]; then
+            echo "cannot read .minimum_zig_version from build.zig.zon" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ steps.zig-version.outputs.version }}
+      - name: Build macOS aarch64
+        run: zig build -Darch=aarch64 --summary all
+      - name: Build macOS x86_64
+        run: zig build -Darch=x86_64 -Dos=macos --summary all
+      # The hashes should equal those of the macos job in ci.yml.
+      - name: Signature and hashes of the native builds
+        run: |
+          set -euo pipefail
+          codesign --verify --strict --verbose=2 zig-out/bin/zine.aarch64
+          cd zig-out
+          shasum -a 256 bin/zine.aarch64 bin/zine.x86_64-macos | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: CLI tests (macOS aarch64)
+        run: zig build test-cli --summary all
+      - name: Unit tests (macOS aarch64)
+        run: zig build test --summary all
