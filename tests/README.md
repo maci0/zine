@@ -17,7 +17,7 @@ Automated checks, harnesses, and benchmarks live under `tests/`. Run from the re
 - `test_cli.sh`: end-to-end CLI suite run by `zig build test-cli` (native and `wasm32` via `wasmtime`).
 - `wasm_test_runner.mjs`: Bun WASI preview1 runner for shipped-mode `wasm32-wasi` tests.
 - `gui_file_dialog.html`: web UI dialog/control harness; `check_web` parses its inline scripts via `Bun.Transpiler`.
-- `scripts/`: Bun utilities — gate validators (`check_web.ts`, `check_scripts.ts`, `check_sbom.ts`), dialog driver for `test_msvc_cli.sh` (`ws_dialog.ts`), and LOC counter (`loc.ts`).
+- `scripts/`: Bun utilities — gate validators (`check_web.ts`, `check_scripts.ts`, `check_sbom.ts`, `check_macho.ts`), dialog driver for `test_msvc_cli.sh` (`ws_dialog.ts`), and LOC counter (`loc.ts`).
 - `fixture_check.sh`: verifies optional local fixtures (MSVC 6.0, Xvfb), then runs MSVC suite (native, native64, interpreter) and FLTK smoke test.
 - `test_msvc_cli.sh`: optional MSVC 6.0 (`CL.EXE`/`LINK.EXE`/`RC.EXE`) integration suite (requires local fixtures).
 - `fltk_smoke.sh`: optional FLTK GUI smoke test (Linux `-Dfltk`).

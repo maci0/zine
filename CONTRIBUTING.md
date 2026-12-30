@@ -37,9 +37,9 @@ Unit tests start at the quietest log level (raise with `ZINE_LOG_LEVEL`) and alw
 
 `-Doptimize` defaults to `safe` (no embedded absolute build paths); `-Dtest-filter=...` and `zig build run` default to `debug` (override with `-Doptimize=`; startup prints active mode).
 
-Run `bash tests/check.sh` before every PR; it matches `static-analysis` in `.github/workflows/ci.yml` (`check_ci` enforces parity).
+Run `bash tests/check.sh` before every PR; it matches `static-analysis` and `macos` in `.github/workflows/ci.yml` (`check_ci` enforces parity). Both run on Linux. Tests that need a Mac run in `.github/workflows/macos-tests.yml` after a push to `main` or by hand (`gh workflow run macos-tests.yml`); pull requests and releases do not wait for them.
 
-`bash tests/check.sh <step>...` runs steps in gate order (`--list` prints names; unknown names fail): `check_ci`, `fmt`, `check_shell`, `check_c`, `check_cxx`, `check_web`, `check_scripts`, `build`, `build-x86_64`, `hardening`, `build-wasm32`, `build-wasm64`, `dll`, `external-stubs`, `reproducible`, `check_sbom`, `test`, `check_tests`, `test-shipped`, `test-cli`, `test-cli-x86_64`, `check_bench`, `fuzz`. Commands and `git ls-files` lists live only in `tests/check.sh`. `ZINE_FUZZ_SECONDS` sets per-target fuzz duration (default 10; CI 60).
+`bash tests/check.sh <step>...` runs steps in gate order (`--list` prints names; unknown names fail): `check_ci`, `fmt`, `check_shell`, `check_c`, `check_cxx`, `check_web`, `check_scripts`, `build`, `build-x86_64`, `build-aarch64-linux`, `hardening`, `build-aarch64-macos`, `build-x86_64-macos`, `check_macho`, `test-build-macos`, `reproducible-macos`, `build-wasm32`, `build-wasm64`, `dll`, `external-stubs`, `reproducible`, `check_sbom`, `test`, `check_tests`, `test-shipped`, `test-cli`, `test-cli-x86_64`, `check_bench`, `fuzz`. Commands and `git ls-files` lists live only in `tests/check.sh`. `ZINE_FUZZ_SECONDS` sets per-target fuzz duration (default 10; CI 60).
 
 CI caches:
 
@@ -68,7 +68,7 @@ Do not bump `build.zig.zon` or `src/version.zig` outside a release (`build.zig` 
 
 Update four items together: `.version` in `build.zig.zon`, `pub const string` in `src/version.zig` (printed by `--version` on native, WASI, and `zine-host`; `build.zig` asserts agreement), [CHANGELOG.md](CHANGELOG.md), and tag `v<version>`. Tagged releases are immutable; fix mistakes in a later release.
 
-Pushing `v<version>` and publishing its GitHub Release triggers CI, which checks the tag against the package version, builds and packages static Linux (`x86`, `x86_64`) and standalone macOS (`aarch64`, `x86_64`, linking only `/usr/lib/libSystem.B.dylib`) archives (each with `bin/zine`, licenses, and CycloneDX SBOM) plus merged `SHA256SUMS`. Confirm with `gh release view v<version>`.
+Pushing `v<version>` and publishing its GitHub Release triggers CI, which checks the tag against the package version, builds and packages static Linux (`x86`, `x86_64`) and standalone macOS (`aarch64`, `x86_64`, linking only `/usr/lib/libSystem.B.dylib`) archives (each with `bin/zine`, licenses, and CycloneDX SBOM) plus merged `SHA256SUMS`. The macOS programs are cross-compiled on Linux and not run before publishing, so check the latest `macos tests` run on `main` before tagging. Confirm with `gh release view v<version>`.
 
 Accumulate user-facing changes under `### Unreleased` in order: breaking changes (with migration step), security fixes, added, fixed. On release, rename to `### <version> (<date>)` and add an empty `### Unreleased` above. Never edit published notes or move published tags (`0.2.0`, `0.8.0`, `0.15.0`, `0.18.0` have no tag).
 
